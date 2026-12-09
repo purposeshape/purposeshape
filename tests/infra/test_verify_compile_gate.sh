@@ -10,11 +10,11 @@
 #       backstop for the heavy --no-run nextest link outside the held slot);
 #       ordering: compile-gate < first --no-run line < @@SEMAPHORE_ACQUIRE@@
 #   W4b (W9): merge-role 'test' plan still contains compile-gate line
-#       (plan-shape is role-invariant; runtime merge-bypass is in compile_gate())
+#       (plan-shape is role-invariant; the runtime bypass is the gate's)
 #   W5: merge-role 'all' plan still contains the compile-gate line
 #       (runtime-bypassed, plan-shape is role-invariant — CAVEAT 1)
-#   W6: structural — verify.sh defines compile_gate() and contains the
-#       DF_VERIFY_ROLE=merge bypass inside it (source grep)
+#   (The runtime merge bypass itself, per role, is pinned by
+#   tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole.)
 #   W7: preservation — clippy, gui-feature cargo check, psi-gate, and nextest
 #       run still present in the 'all' plan; compile-gate carries no
 #       nice/ionice prefix and no 'cargo' token
@@ -200,7 +200,8 @@ assert "W4: compile-gate index < ACQUIRE marker index in test plan (block-entry 
 # ---------------------------------------------------------------------------
 # W4b (W9): merge-role test plan still contains compile-gate (role-invariant)
 # Mirror of W5 for the test action: the plan line is emitted regardless of
-# DF_VERIFY_ROLE; the merge bypass fires at RUNTIME inside compile_gate().
+# DF_VERIFY_ROLE; the merge bypass fires at RUNTIME, when the gate runs
+# (tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole).
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- W4b (W9): merge-role test plan still contains compile-gate (role-invariant) ---"
@@ -216,19 +217,6 @@ echo "--- W5: merge-role all plan still contains compile-gate (runtime bypass) -
 
 assert "W5: merge-role all plan contains compile-gate line (plan-shape role-invariant)" \
     bash -c 'printf "%s\n" "$1" | grep -q "verify\.sh compile-gate"' _ "$PLAN_MERGE"
-
-# ---------------------------------------------------------------------------
-# W6: structural — verify.sh source contains compile_gate() definition and
-#     DF_VERIFY_ROLE=merge bypass inside compile_gate
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- W6: verify.sh structural checks ---"
-
-assert "W6: verify.sh defines compile_gate()" \
-    grep -q "^compile_gate()" "$VERIFY"
-
-assert "W6: compile_gate() contains DF_VERIFY_ROLE=merge bypass" \
-    bash -c 'awk "/^compile_gate\(\)/,/^\}/" "$1" | grep -q "DF_VERIFY_ROLE.*merge"' _ "$VERIFY"
 
 # ---------------------------------------------------------------------------
 # W7: preservation — all expected plan components still present in 'all' plan,

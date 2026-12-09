@@ -612,8 +612,10 @@ pub(super) fn solve_core(
     //
     // RE-MEASURED (task #5711 step-7, unconditional form, applied to a scratch
     // tree and reverted, `cargo test -p reify-constraints --lib`): EXACTLY ONE
-    // failure — `tests::undefined_objective_at_fallback_triggers_no_progress`.
-    // `tests::defined_objective_at_fallback_returns_solved` NO LONGER fails under
+    // failure — `undefined_objective_at_fallback_triggers_no_progress`. (It and
+    // `defined_objective_at_fallback_returns_solved` now live in
+    // `tests/solver_integration/objective_validation.rs`.)
+    // `defined_objective_at_fallback_returns_solved` NO LONGER fails under
     // the unconditional form: its earlier failure was the `ConstraintNonUnique` /
     // flat-objective mechanism documented on `verify_uniqueness`, and the
     // uniqueness half of this blocker is now RESOLVED by #5711 — step-5
@@ -1247,5 +1249,128 @@ mod tests {
             witness.is_none(),
             "no point meets q ≥ 10.2 ∧ q ≤ 10.094, got {witness:?}"
         );
+    }
+
+    /// The OUTCOME RECLASSIFICATION that task #6377's accumulator guard causes,
+    /// pinned at the `solve_core` level rather than left incidental (added by
+    /// amendment after review).
+    ///
+    /// Sibling to `undefined_objective_at_feasible_initial_returns_no_progress`
+    /// (`tests/solver_integration/objective_validation.rs`), and deliberately
+    /// the same fixture shape — the ONLY difference is
+    /// *why* `eval_objective_set` abstains. There the objective expression is
+    /// `Undef` and the per-term `.filter(|v| v.is_finite())?` rejects it. Here
+    /// the expression is a perfectly ordinary finite `x`, and the fold goes
+    /// non-finite in the ACCUMULATOR because `ObjectiveTerm::weight` is
+    /// unvalidated (`reify-ir/src/constraint.rs` — "> 0; default 1.0" is a doc
+    /// comment checked at no construction site).
+    ///
+    /// The unguarded code did not return a milder version of this verdict; it
+    /// returned whichever garbage the poisoned cost surface produced, measured
+    /// with this same fixture and recorded in the PRD under decision 4. Neither
+    /// measured verdict carries the `"solution point"` reason asserted below,
+    /// so this pins the guard and not the surrounding plumbing.
+    ///
+    /// The *fallback-point* site (`"fallback point"`, on the
+    /// optimizer-drifted-infeasible path) reclassifies for the identical reason
+    /// — both sites branch on the same `eval_objective_set(..).is_none()`
+    /// predicate — so it is not re-fixtured here;
+    /// `undefined_objective_at_fallback_triggers_no_progress`
+    /// (`tests/solver_integration/objective_validation.rs`) pins that site's
+    /// wiring.
+    ///
+    /// A `NaN` weight is the fixture because it is the shortest path to a
+    /// non-finite fold. The overflow paths that need no invalid weight at all
+    /// (`eval_objective_set_weight_times_value_overflow_abstains_non_finite_fold`,
+    /// `eval_objective_set_opposing_infinities_abstain_non_finite_fold`) reach the
+    /// same `Err(NonFiniteFold)` at the same `return`, and therefore route to
+    /// this same outcome.
+    #[test]
+    fn non_finite_objective_fold_at_feasible_initial_returns_no_progress() {
+        use crate::solver::cost::ObjectiveAbstention;
+        use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
+        use reify_ir::{AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, Value};
+
+        let x_id = ValueCellId::new("Part", "x");
+
+        // x > 5mm — satisfied when x starts at 10mm, exactly as in the sibling.
+        let x_ref = CompiledExpr::value_ref(x_id.clone(), Type::length());
+        let five_mm = CompiledExpr::literal(
+            Value::Scalar {
+                si_value: 0.005,
+                dimension: DimensionVector::LENGTH,
+            },
+            Type::length(),
+        );
+        let gt_expr = CompiledExpr::binop(BinOp::Gt, x_ref.clone(), five_mm, Type::Bool);
+
+        // Objective: minimize(x) — FINITE at every point of the box, so the
+        // per-term filter has nothing to reject...
+        let mut objective = ObjectiveSet::single(ObjectiveSense::Minimize, x_ref);
+        // ...and the fold is wrecked purely by the weight. Set through the
+        // public field because that is precisely what production can do: the
+        // "> 0; default 1.0" contract is documentation, enforced nowhere.
+        objective.terms[0].weight = f64::NAN;
+
+        let mut current = ValueMap::new();
+        current.insert(
+            x_id.clone(),
+            Value::Scalar {
+                si_value: 0.010,
+                dimension: DimensionVector::LENGTH,
+            },
+        );
+
+        let problem = ResolutionProblem {
+            dependent_cells: Vec::new(),
+            auto_params: vec![AutoParam {
+                id: x_id.clone(),
+                param_type: Type::length(),
+                free: false,
+            }],
+            constraints: vec![(ConstraintNodeId::new("Part", 0), gt_expr)],
+            current_values: current,
+            objective: Some(objective),
+            functions: vec![].into(),
+        };
+
+        let table = domain_table_of(&problem);
+        let initial = super::extract_initial_point(&problem, &table);
+        match super::solve_core(
+            &problem,
+            &table,
+            &initial,
+            SolveRegime::RobustnessFloor,
+            None,
+        )
+        .0
+        {
+            SolveResult::NoProgress { reason } => {
+                // Whole-string, so the assertion covers BOTH halves the site
+                // composes: which cause fired, and where it was measured.
+                assert_eq!(
+                    reason,
+                    format!(
+                        "{} at solution point",
+                        ObjectiveAbstention::NonFiniteFold.reason()
+                    ),
+                    "the reason must name the FOLD specifically. Every term here \
+                     is well defined (so not `Undefined`) and every term VALUE \
+                     is finite (so not `NonFiniteTerm`) — only the weight makes \
+                     the accumulator non-finite, and each of the three causes \
+                     renders its own sentence. Comparing the whole string rather \
+                     than a substring is what makes that three-way, since \
+                     `NonFiniteTerm`'s sentence would satisfy a loose \
+                     \"non-finite\" match. Got: {reason}"
+                );
+            }
+            other => panic!(
+                "a NaN-weighted (hence non-finite) objective fold must fail \
+                 closed as a NoProgress that names the objective. Anything else \
+                 is the pre-#6377 behaviour: the NaN reaches the cost surface \
+                 and the verdict becomes whatever Nelder-Mead does with it; \
+                 got {other:?}"
+            ),
+        }
     }
 }

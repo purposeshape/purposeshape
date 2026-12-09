@@ -77,6 +77,13 @@ impl ChildDeclarations {
         self.0.get(step)
     }
 
+    /// Each child declared, with its declaration, in the order of steps.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Step, &Declaration)> {
+        self.0
+            .iter()
+            .map(|(step, declaration)| (step, &**declaration))
+    }
+
     /// The steps at which these and `other` differ: declared by one only,
     /// or declared otherwise.
     pub fn differing_steps(&self, other: &ChildDeclarations) -> Vec<Step> {
@@ -92,7 +99,7 @@ impl ChildDeclarations {
 /// The ancestors of a path whose runs declared the next step down toward
 /// it (contract 7.1): none for a root; for a child a run declared, those of
 /// its declarer and the declarer; for any other path, those of its parent.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct RunDeclarers(Arc<[PathId]>);
 
 impl RunDeclarers {

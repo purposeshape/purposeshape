@@ -151,11 +151,27 @@ shapes! {
     /// given an answer that is not a failure.
     InnerSolveDeferred,
     /// The first request on a snapshot edited from one that a live request
-    /// is on, where every live request there has been told an answer at
-    /// each path it demanded, and the two snapshots hold equal limit
-    /// settings: what the new snapshot inherits is taken then (contract
-    /// 4.4).
+    /// is on, answered in full or not, whatever limit settings the two
+    /// snapshots hold: what the new snapshot inherits is taken then
+    /// (contract 4.4, 7.6).
     Inherited,
+    /// The first request on a snapshot edited from one a live request is
+    /// on demands a path that a live request there demanded and had not
+    /// been told when the new request was made. What is inherited is taken then, and nothing
+    /// answered there afterwards is served in the new snapshot (contract
+    /// 4.4).
+    InheritedWhileUnanswered,
+    /// An `InheritedWhileUnanswered` request on a snapshot made by an edit
+    /// from one other than the latest: a preview branching from an earlier
+    /// snapshot.
+    InheritedWhileUnansweredOffLatest,
+    /// The first request on a snapshot edited from one whose own first
+    /// request inherited and, when the new request was made, had not been
+    /// answered in full, with no turn of the core since it was opened. The
+    /// source's confirmation was then outstanding, a walk going on only in
+    /// a turn, and the new snapshot starts from what it still had to check
+    /// as well as its own edit (contract 4.4, third bullet).
+    InheritedFromUnfinishedInheritance,
     /// After an `Inherited` request is answered in full, a node read by an
     /// answer demanded in both snapshots, which reads a changed input
     /// itself or through what it reads, answers the same in both: the
@@ -177,6 +193,38 @@ shapes! {
     /// both, whose run declares a child in the later snapshot that it did
     /// not declare in the earlier one (contract 7.1, leaf μ₂).
     InheritedChildAppeared,
+    /// After an `Inherited` request is answered in full, a solve kept in
+    /// the snapshot edited from and answered in the new one, whose trials
+    /// there rested on a node that, in the new one, reads the solve's
+    /// unknown, or the solve, outside any view, directly or through what it
+    /// reads (PRD 13.1 point 3, leaf ν). The solve's re-check must not wait
+    /// on that node.
+    InheritedSolveRestedOnCameToReadItsUnknown,
+    /// After an `Inherited` request on a snapshot whose depth setting
+    /// differs from that of the snapshot it was edited from is answered in
+    /// full, a path kept there and answered in the new one that answers
+    /// too deep in the new one and did not in the earlier (contract 7.6,
+    /// leaf ξ₃).
+    InheritedLimitMadePathTooDeep,
+    /// As `InheritedLimitMadePathTooDeep`, a path that answered too deep in
+    /// the earlier snapshot and does not in the new one.
+    InheritedLimitMadeTooDeepPathLegal,
+    /// After an `Inherited` request on a snapshot whose children setting
+    /// differs from that of the snapshot it was edited from is answered in
+    /// full, a path kept there and answered in the new one that answers
+    /// "too many children" in exactly one of the two (contract 7.6, leaf
+    /// ξ₃).
+    InheritedChildrenSettingMovedNode,
+    /// The first request on a snapshot edited from one where a live request
+    /// had been told a path and then had it dropped from its demand, no
+    /// live request there still keeping it, the edit having changed an
+    /// input that path's answer read there, demands that path: it was not
+    /// kept, so it is answered afresh, never inherited as it was (contract
+    /// 4.4, sixth bullet).
+    DroppedEditedDemandedAgain,
+    /// A replacement of a request's demand demanding a path the request did
+    /// not demand, told after it.
+    ReplacedDemandGainedPath,
     /// A final answer the debug mode re-derived from its snapshot's index
     /// (check 3 of PRD 5.5), so a run shows check 3 ran.
     AnswerRederived,
@@ -208,6 +256,24 @@ shapes! {
     /// A read through the view of a probe that ran trials inside another
     /// probe's trial, which depended on the inner probe's own substitution.
     NestedViewReadDependedOnOwn,
+    /// A read a probe's trial made through its one view that its edited
+    /// snapshot spoke for, of an element of a collection whose count
+    /// depended on the trial (catalogue C14).
+    EditedTrialCountOnTrial,
+    /// A read an edited snapshot spoke for of a member of a guard whose
+    /// condition depended on the trial.
+    EditedTrialGuardOnTrial,
+    /// A read an edited snapshot spoke for that reached a supposed place
+    /// whose parent the trial answered absent.
+    EditedTrialSupposedBelowAbsentParent,
+    /// A read an edited snapshot spoke for that reached a supposed place
+    /// whose supposed value is of another type than its node's kind
+    /// answers.
+    EditedTrialSupposedOtherType,
+    /// A read an edited snapshot spoke for that the probe flagged as not
+    /// depending on its view, which a fresh core on the unedited snapshot
+    /// answered alike.
+    EditedTrialReadDidNotDepend,
 }
 
 /// What a run reached.

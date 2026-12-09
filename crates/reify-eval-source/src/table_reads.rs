@@ -1,11 +1,15 @@
 //! What a member table's constraints can read (PRD 5.6 items 5 and 6): for
 //! each constraint that gives a verdict, and for anything inside an instance
 //! of the table, the instance's parameters and cells, and the names of the
-//! scope that wrote the braces the table is written in. Leaf ρ (#10661) reads
-//! it for `constrained`, and the instance's `problem` for its outside reads.
-//! It also lists the unknowns a table holds that `problem` cannot list yet.
+//! scope that wrote the braces the table is written in. The instance's
+//! `problem` reads it for its outside reads. `constrained` (D3) reads a
+//! definition's own constraints, what each instance it writes is given and
+//! has written in its braces, and what its units that may make instances
+//! read; `inside` stays one union over everything below, which `constrained`
+//! does not read. It also lists the unknowns a table holds that `problem`
+//! cannot list yet.
 
-use reify_core::PathName;
+use reify_core::{PathKey, PathName};
 
 /// What one member table's constraints can read. A definition's table and
 /// a sub's or a keyed entry's braces carry their own; a group's branch
@@ -16,12 +20,43 @@ pub struct TableReads {
     /// Per constraint that gives a verdict, in the instance's numbering:
     /// table order, into branches.
     pub constraints: Vec<Readable>,
+    /// Per instance the table writes, a single sub or a keyed collection's
+    /// entry, in table order, into branches: what it is given and what is
+    /// written in its braces can read. Empty for a braces table. Boxed, as
+    /// `making` is, so a member table held inline in an enum's variant stays
+    /// small.
+    pub written: Box<[WrittenReads]>,
+    /// What the units of the table's own text that may make instances (rule
+    /// B, design 15.1) can read: its members', the arguments it writes and
+    /// the members of the braces it writes, a verdict's units left out,
+    /// since a verdict is counted as itself. Empty for a braces table.
+    pub making: Box<Readable>,
     /// What anything inside an instance of the table can read: its
     /// constraints, the constraints of the instances below it, and those of
     /// any instance a unit of its own text may make.
     pub inside: Readable,
     /// The unknowns the table holds that `problem` cannot list yet.
     pub unlisted: Vec<UnlistedUnknown>,
+}
+
+/// What one instance a table writes can read, in the writer's terms.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WrittenReads {
+    /// The sub, or the keyed collection whose entry it is.
+    pub sub: PathName,
+    /// The entry's key, for a keyed collection's entry.
+    pub key: Option<PathKey>,
+    /// Each argument written for it, in its order of writing.
+    pub arguments: Vec<ArgumentRead>,
+    /// Each constraint written in its braces, in the braces' numbering.
+    pub braces_constraints: Vec<Readable>,
+}
+
+/// What the argument written for `parameter` can read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArgumentRead {
+    pub parameter: PathName,
+    pub read: Readable,
 }
 
 /// What a constraint can read through any chain of the instance's own

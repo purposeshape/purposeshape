@@ -9,6 +9,7 @@ use reify_ir::{
 };
 
 use crate::ffi;
+use crate::ffi_fault::FfiFault;
 use crate::history_decode::{
     decode_boolean_history, decode_local_feature_history, decode_loft_history, decode_sweep_history,
 };
@@ -30,6 +31,7 @@ pub(crate) fn boolean_fuse_with_history(
         let l = store.get(left)?;
         let r = store.get(right)?;
         let history = ffi::ffi::boolean_fuse_with_history(l, r)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_boolean_history(history)
     };
@@ -46,6 +48,7 @@ pub(crate) fn boolean_cut_with_history(
         let l = store.get(left)?;
         let r = store.get(right)?;
         let history = ffi::ffi::boolean_cut_with_history(l, r)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_boolean_history(history)
     };
@@ -62,6 +65,7 @@ pub(crate) fn boolean_common_with_history(
         let l = store.get(left)?;
         let r = store.get(right)?;
         let history = ffi::ffi::boolean_common_with_history(l, r)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_boolean_history(history)
     };
@@ -78,13 +82,12 @@ pub(crate) fn boolean_common_with_history(
 /// concise.
 ///
 /// `build` receives `&OcctShape` (borrowed from `store`).  The closure must
-/// return the raw `Result` from the cxx bridge so that the error type's
-/// `Display` impl can be used to produce a descriptive `OperationFailed`
-/// message.  Because the `UniquePtr<LocalFeatureOpHistory>` returned by
+/// return the raw `Result` from the cxx bridge so that its exception can be
+/// decoded into an `FfiFault` for the `OperationFailed` message.  Because the `UniquePtr<LocalFeatureOpHistory>` returned by
 /// `build` does not borrow from the `OcctShape`, the shared borrow of the
 /// store ends as soon as `build` returns, allowing the subsequent insert
 /// to take it mutably.
-fn run_local_feature_with_history<F, E>(
+fn run_local_feature_with_history<F>(
     store: &mut ShapeStore,
     shape_id: GeometryHandleId,
     build: F,
@@ -92,8 +95,7 @@ fn run_local_feature_with_history<F, E>(
 where
     F: FnOnce(
         &ffi::ffi::OcctShape,
-    ) -> Result<cxx::UniquePtr<ffi::ffi::LocalFeatureOpHistory>, E>,
-    E: std::fmt::Display,
+    ) -> Result<cxx::UniquePtr<ffi::ffi::LocalFeatureOpHistory>, cxx::Exception>,
 {
     // DEFENSE-IN-DEPTH (task 2821 / esc-2655-26 #4): `BRepFilletAPI_MakeFillet`
     // and `BRepFilletAPI_MakeChamfer` iterate parent edges of ONE solid; a
@@ -117,8 +119,9 @@ where
     }
     let (result_shape, records) = {
         let shape = store.get(shape_id)?;
-        let history =
-            build(shape).map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+        let history = build(shape)
+            .map_err(FfiFault::from)
+            .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_local_feature_history(history)
     };
     let handle = store.insert(result_shape, ReprPolicy::Classify)?;
@@ -229,6 +232,7 @@ pub(crate) fn extrude_with_history(
     let (result_shape, records) = {
         let profile_shape = store.get(profile_id)?;
         let history = ffi::ffi::make_prism_with_history(profile_shape, 0.0, 0.0, distance)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_sweep_history(history)
     };
@@ -256,6 +260,7 @@ pub(crate) fn revolve_with_history(
             axis_dir[2],
             angle_rad,
         )
+        .map_err(FfiFault::from)
         .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_sweep_history(history)
     };
@@ -273,6 +278,7 @@ pub(crate) fn sweep_with_history(
         let path_shape = store.get(path_id)?;
         validate_sweep_pose(profile_shape, path_shape)?;
         let history = ffi::ffi::make_pipe_with_history(profile_shape, path_shape)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_sweep_history(history)
     };
@@ -297,6 +303,7 @@ pub(crate) fn loft_with_history(
         // is_solid hard-coded to `true` to match `GeometryOp::Loft`'s
         // contract; the FFI exposes the flag for forward-compatibility.
         let history = ffi::ffi::make_loft_with_history(&vec, true)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         decode_loft_history(history)
     };

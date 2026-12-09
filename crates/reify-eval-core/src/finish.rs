@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::content::Content;
 use crate::dependence::Dependence;
 use crate::event::RequestId;
-use crate::index::{Entry, Indexes, NodeKey};
+use crate::index::{Entry, Indexes, NodeKey, Views};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
@@ -31,7 +31,8 @@ pub(crate) struct Place<'a> {
 /// `store` at the end of the chain its reads took it through, and returns
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
-/// on and what it read. The content of a value not hashed by value is that of the chain's
+/// on, what it read and, where the record of what its trials rested on was
+/// made, what its views read outside them. The content of a value not hashed by value is that of the chain's
 /// key, which covers what the run read through its views. A run that read
 /// through a view is filed after the record of what its trials rested on,
 /// at the key of its first such read, and not at all where that cannot be
@@ -66,20 +67,24 @@ pub(crate) fn filed(
         outcome: outcome.clone(),
         content,
     };
-    if !opened_view {
+    let views = if !opened_view {
         store.file(chain, result);
+        Views::NoneOpened
     } else if chain.has_read_through_view() {
-        let rested_on =
-            recording.finish(place.path, declaration.content(), place.limits, place.paths);
-        if let Some(rested_on) = rested_on {
+        let declared = declaration.content();
+        let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
+        Views::Opened(recorded.map(|(rested_on, outside)| {
             store.file_rested_on(chain, rested_on, result, place.alternatives);
-        }
-    }
+            outside
+        }))
+    } else {
+        Views::Opened(None)
+    };
     Entry {
         declaration: Some(declaration),
         children_declared: children,
         reads: reads.into(),
-        opened_view,
+        views,
         run_declarers,
         ..Entry::settled(outcome, content, dependence)
     }

@@ -801,20 +801,21 @@ structure S {
     }
 }
 
-/// Connect `a @ face("top") -> b @ face("bottom")` (structure WITH a geometry body).
-/// After implementation: compile should succeed, engine.check() should return a
+/// Connect `a @ point(0mm, 0mm, 0mm) -> b @ point(0mm, 0mm, 0mm)` (structure WITH a
+/// geometry body). Compile should succeed, engine.check() should return a
 /// constraint result for the frame_constraint id, and the compatibility constraint
 /// should be present (MockConstraintChecker makes all Satisfied).
-/// Behavior covered: connect with ad-hoc ports generates frame constraints (eval path).
+/// Behavior covered: connect with @point ad-hoc ports generates frame constraints
+/// (eval path); @face/@edge frame alignments are refused at compile time instead.
 #[test]
-fn eval_connect_ad_hoc_ports_frame_constraint_in_results() {
+fn eval_connect_point_selector_ports_frame_constraint_in_results() {
     let source = r#"
 trait T { param d : Length }
 structure def S {
     port a : out T { param d : Length = 5mm }
     port b : in T { param d : Length = 5mm }
     let body = box(10mm, 10mm, 10mm)
-    connect a @ face("top") -> b @ face("bottom")
+    connect a @ point(0mm, 0mm, 0mm) -> b @ point(0mm, 0mm, 0mm)
 }
 "#;
     let parsed = reify_syntax::parse(source, ModulePath::single("test"));

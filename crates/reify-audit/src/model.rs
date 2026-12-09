@@ -286,16 +286,16 @@ fn fold_whitespace(s: &str) -> String {
 }
 
 /// The record a [`Finding`] is serialised as: its typed fields, with the kind
-/// spelled as its token, beside the fields derived from them.
+/// spelled as its token, beside the fields derived from them. A key outside
+/// these is refused on read, naming it.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FindingWire {
     pattern: Pattern,
     kind: String,
     severity: Severity,
     subject: Subject,
     subject_key: String,
-    /// Legacy mirror of `subject_key`, deleted by #8809 (PRD D5).
-    task_id: String,
     summary: String,
     detail: String,
     evidence: Vec<EvidenceRef>,
@@ -308,7 +308,6 @@ impl From<Finding> for FindingWire {
             kind: finding.kind.token().to_string(),
             severity: finding.severity,
             subject_key: finding.subject_key().to_string(),
-            task_id: finding.subject_key().to_string(),
             summary: finding.summary(),
             subject: finding.subject,
             detail: finding.detail,
@@ -330,7 +329,6 @@ impl TryFrom<FindingWire> for Finding {
             evidence: wire.evidence,
         };
         agrees("subject_key", &wire.subject_key, finding.subject_key())?;
-        agrees("task_id", &wire.task_id, finding.subject_key())?;
         agrees("summary", &wire.summary, &finding.summary())?;
         Ok(finding)
     }
@@ -1328,12 +1326,11 @@ mod tests {
         }
 
         #[test]
-        fn a_finding_serialises_its_typed_and_legacy_keys() {
+        fn a_finding_serialises_exactly_its_typed_and_derived_keys() {
             let value = to_value(&g_allow_at_line_9());
             let keys: BTreeSet<&str> = value.as_object().expect("an object").keys().map(String::as_str).collect();
             let expected = [
-                "pattern", "kind", "severity", "subject", "subject_key", "task_id", "summary", "detail",
-                "evidence",
+                "pattern", "kind", "severity", "subject", "subject_key", "summary", "detail", "evidence",
             ];
             assert_eq!(keys, BTreeSet::from(expected));
         }
@@ -1355,11 +1352,10 @@ mod tests {
         }
 
         #[test]
-        fn subject_key_and_the_legacy_task_id_are_the_subjects_key() {
+        fn subject_key_is_the_subjects_key() {
             for finding in one_of_every_locus() {
                 let value = to_value(&finding);
                 assert_eq!(value["subject_key"], finding.subject().key(), "{value}");
-                assert_eq!(value["task_id"], finding.subject().key(), "{value}");
             }
         }
 
@@ -1436,12 +1432,22 @@ mod tests {
 
         #[test]
         fn a_derived_field_disagreeing_with_the_fields_is_rejected_naming_both() {
-            for (key, stale) in [("summary", "untracked: x"), ("subject_key", "b.rs"), ("task_id", "b.rs")] {
+            for (key, stale) in [("summary", "untracked: x"), ("subject_key", "b.rs")] {
                 let mut value = to_value(&g_allow_at_line_9());
                 value[key] = json!(stale);
                 let error = rejection(value);
                 assert!(error.contains(key) && error.contains(stale), "{key}: {error}");
             }
+        }
+
+        /// The legacy `task_id` mirror is gone from the contract, so a record
+        /// still carrying it is refused rather than silently read.
+        #[test]
+        fn a_record_carrying_the_deleted_task_id_key_is_rejected_naming_it() {
+            let mut value = to_value(&phantom_done_for_task_8612());
+            value["task_id"] = json!("8612");
+            let error = rejection(value);
+            assert!(error.contains("task_id"), "{error}");
         }
     }
 

@@ -2,36 +2,81 @@
 //! yet (`Unbuilt`). A cell that asks one answers this crate's failure under
 //! `no-kind-supplied`, naming it: never a default.
 //!
-//! Forms of the tree are found by one census before the first round: the
+//! Forms of the tree, and of the body of every function written in source
+//! the unit reaches, are found by one census before the first round: the
 //! evaluator has no hook for them, and some panic without engine context.
-//! The census is conservative: a form in an arm no round would take still
-//! counts. Reads are the reader's to find, when the walk asks for one, so a
-//! read in an untaken arm fails nothing (rule A).
+//! The census is conservative: a form in an arm no round would take, or in
+//! a function no round calls, still counts. Reads are the reader's to find,
+//! when the walk asks for one, so a read in an untaken arm fails nothing
+//! (rule A). A constructor call and a call of a function written in source
+//! are built (#10651), and so is a member read on a structure value,
+//! whatever its receiver and wherever it is written: the walk reads a field
+//! the value carries and opens the value for any other member (#10652).
+//! Inside a function body every state test is refused,
+//! `determined` included: no determinacy map is there, and `determined`
+//! would answer undefined rather than refuse. Outside one, `determined` is
+//! built, and so are `constrained`, `partially_determined` and
+//! `undetermined` of a value read of a member of an instance: a reference
+//! of the unit whose steps end in a member step no `/braces` step precedes,
+//! since only an instance declares the `constrained` node they read. Of
+//! anything else, an instance read as a value, a structural query or
+//! presence test of one, or a `let` of a sub's braces, they are refused.
+//! A call the existing compile
+//! left a built-in's although it names a function written in source, which
+//! the second output finds ([`Unit::unresolved_call`]), is refused after
+//! every form: evaluated, it would answer undefined.
 
 use std::ops::ControlFlow;
 
-use reify_core::Type;
-use reify_ir::{CompiledExpr, CompiledExprKind, DeterminacyPredicateKind, Value};
+use reify_core::{PathStep, Type};
+use reify_eval_source::{Reference, ReferenceRead, ReferenceTable, Unit};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::failure::Unbuilt;
 
-/// The first form of `tree`, in pre-order, that no kind evaluates yet.
-pub(crate) fn census(tree: &CompiledExpr) -> Option<Unbuilt> {
-    fn visit(node: &CompiledExpr) -> ControlFlow<Unbuilt> {
-        if let Some(unbuilt) = unbuilt_form(node) {
-            return ControlFlow::Break(unbuilt);
-        }
-        node.try_for_each_child(&mut visit)
+/// The first form of `unit`'s tree, in pre-order, then of each of its
+/// reached functions' parameter defaults, `let`s and result in turn, that no
+/// kind evaluates yet; failing that, a call the compile left unresolved.
+pub(crate) fn census(unit: &Unit) -> Option<Unbuilt> {
+    forms(&unit.tree, &unit.functions, &unit.references)
+        .or_else(|| unit.unresolved_call().map(|_| Unbuilt::UnresolvedCall))
+}
+
+fn forms(
+    tree: &CompiledExpr,
+    functions: &[CompiledFunction],
+    references: &ReferenceTable,
+) -> Option<Unbuilt> {
+    let bodies = functions.iter().flat_map(|function| {
+        let defaults = function.param_defaults.iter().flatten();
+        let lets = function.body.let_bindings.iter().map(|(_, value)| value);
+        defaults
+            .chain(lets)
+            .chain(std::iter::once(&function.body.result_expr))
+    });
+    let tree = std::iter::once((tree, false));
+    tree.chain(bodies.map(|body| (body, true)))
+        .find_map(|(node, in_function)| visit(node, in_function, references).break_value())
+}
+
+fn visit(
+    node: &CompiledExpr,
+    in_function: bool,
+    references: &ReferenceTable,
+) -> ControlFlow<Unbuilt> {
+    if let Some(unbuilt) = unbuilt_form(node, in_function, references) {
+        return ControlFlow::Break(unbuilt);
     }
-    match visit(tree) {
-        ControlFlow::Break(unbuilt) => Some(unbuilt),
-        ControlFlow::Continue(()) => None,
-    }
+    node.try_for_each_child(&mut |child| visit(child, in_function, references))
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
 /// geometry member no kind supplies is blocked (scenario G1).
-fn unbuilt_form(node: &CompiledExpr) -> Option<Unbuilt> {
+fn unbuilt_form(
+    node: &CompiledExpr,
+    in_function: bool,
+    references: &ReferenceTable,
+) -> Option<Unbuilt> {
     let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
     if !read
         && matches!(
@@ -41,17 +86,18 @@ fn unbuilt_form(node: &CompiledExpr) -> Option<Unbuilt> {
     {
         return Some(Unbuilt::SelectorOrGeometry);
     }
-    if opens_a_structure_value(node) {
-        return Some(Unbuilt::OpeningAValue);
-    }
     match &node.kind {
-        CompiledExprKind::StructureInstanceCtor { .. } => Some(Unbuilt::MakingAnInstance),
-        CompiledExprKind::UserFunctionCall { .. } => Some(Unbuilt::UserFunction),
-        CompiledExprKind::DeterminacyPredicate { kind, .. } => match kind {
+        CompiledExprKind::DeterminacyPredicate { .. } if in_function => Some(Unbuilt::StateTest),
+        CompiledExprKind::DeterminacyPredicate { kind, cell } => match kind {
             DeterminacyPredicateKind::Determined => None,
             DeterminacyPredicateKind::Undetermined
             | DeterminacyPredicateKind::Constrained
-            | DeterminacyPredicateKind::PartiallyDetermined => Some(Unbuilt::StateTest),
+            | DeterminacyPredicateKind::PartiallyDetermined => {
+                let admitted = references
+                    .get(cell)
+                    .is_some_and(names_a_member_of_an_instance);
+                (!admitted).then_some(Unbuilt::StateTest)
+            }
         },
         CompiledExprKind::AdHocSelector { .. }
         | CompiledExprKind::ResolveSelector { .. }
@@ -60,6 +106,8 @@ fn unbuilt_form(node: &CompiledExpr) -> Option<Unbuilt> {
         | CompiledExprKind::ReflectiveCellList(_) => Some(Unbuilt::PurposeReflection),
         CompiledExprKind::MetaAccess { .. } => Some(Unbuilt::MetaAccess),
         CompiledExprKind::Literal(_)
+        | CompiledExprKind::StructureInstanceCtor { .. }
+        | CompiledExprKind::UserFunctionCall { .. }
         | CompiledExprKind::ValueRef(_)
         | CompiledExprKind::BinOp { .. }
         | CompiledExprKind::UnOp { .. }
@@ -80,30 +128,17 @@ fn unbuilt_form(node: &CompiledExpr) -> Option<Unbuilt> {
     }
 }
 
-/// The type the existing compile gives an element of a structural query and
-/// a purpose's generic subject: a copy of reify-compiler's
-/// `WILDCARD_STRUCTURE_KIND`, recorded in PRD section 16.
-const WILDCARD_STRUCTURE: &str = "Structure";
-
-/// A member read on a structure value that the second output's walk did not
-/// type: the compiler lowers `<receiver>.<member>` on a structure-typed
-/// receiver to an index by the member's name. Only a parameter read through
-/// a read of a concrete structure type stays built, since the walk routes
-/// every other member of such a receiver to a reference. A receiver that is
-/// not a read, or a read typed as the wildcard structure (an element of
-/// `self.children` and its kin) or as a trait object, is opening a value
-/// (#10652); an index computed from data is #10886's.
-fn opens_a_structure_value(node: &CompiledExpr) -> bool {
-    let CompiledExprKind::IndexAccess { object, index } = &node.kind else {
-        return false;
-    };
-    if !matches!(index.kind, CompiledExprKind::Literal(Value::String(_))) {
+/// Whether `reference`, a reference of a unit, is a value read of a member
+/// of an instance: its steps end in a member step no `/braces` step
+/// precedes. A structural query, a presence test or an argument's unknown
+/// of that path is none.
+pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
+    if reference.read != ReferenceRead::Value {
         return false;
     }
-    let read = matches!(object.kind, CompiledExprKind::ValueRef(_));
-    match &object.result_type {
-        Type::StructureRef(name) => !read || name == WILDCARD_STRUCTURE,
-        Type::TraitObject(_) => true,
+    match reference.steps.as_slice() {
+        [.., PathStep::Braces, PathStep::Member(_)] => false,
+        [.., PathStep::Member(_)] => true,
         _ => false,
     }
 }
@@ -112,58 +147,102 @@ fn opens_a_structure_value(node: &CompiledExpr) -> bool {
 mod tests {
     use super::census;
     use crate::failure::Unbuilt;
-    use crate::test_support::{compiled, member_unit};
+    use crate::test_support::{compiled, in_entry, member_of, member_unit};
 
     const SOURCE: &str = "structure def Plate { param t : Length = 1mm }\n\
                           fn twice(x : Length) -> Length { x * 2 }\n\
                           structure def A { param t : Length = 1mm  sub s : Plate  \
+                          let e = self.s  \
                           let c = Plate()  \
                           let f = twice(t)  \
                           let k = constrained(t)  \
                           let pd = partially_determined(t)  \
                           let u = undetermined(t)  \
+                          let ks = constrained(self.s.t)  \
+                          let ke = constrained(self.e.t)  \
+                          let kv = constrained(self.s)  \
+                          let kq = constrained(self.s.children)  \
+                          let kp = constrained(present(self.s))  \
+                          let pdq = partially_determined(self.s.children)  \
+                          let up = undetermined(present(self.s))  \
                           let plain = t * 2 + 1mm  \
-                          let d = if determined(self.s.t) then t else 0mm }\n";
+                          let d = if determined(self.s.t) then t else 0mm  \
+                          sub b : Plate { let w = t * 2  let kw = constrained(w) } }\n";
 
     fn census_of(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(SOURCE);
-        census(&member_unit(&definitions, "A", member).tree)
+        let unit = member_unit(&definitions, "A", member);
+        census(unit)
     }
 
-    /// Member reads on a collection's element value: through a computed
-    /// index, through a conditional, through a quantifier's binder, through
-    /// a binder over `self.children`, which the walk types as the wildcard
-    /// structure, and through a binder typed as a trait object.
-    const VALUES: &str = "trait Tr { param d : Length = 1mm }\n\
-                          structure def Vent { param w : Length = 2mm  pub let r = w / 2 }\n\
-                          structure def B { sub vs : List<Vent>  constraint vs.count == 2  \
-                          param ts : List<Tr>  \
-                          param i : Int = 0  \
-                          let wi = vs[i].w  \
-                          let pick = (if i > 0 then vs[0] else vs[1]).w  \
-                          let q = forall v in vs: v.w > 1mm  \
-                          let qc = forall c in self.children: c.r == c.r  \
-                          let qw = forall c in self.children: c.w == c.w  \
-                          let qt = forall t in ts: t.d > 0mm }\n";
+    /// Built by #10651: these two once pinned `MakingAnInstance` and
+    /// `UserFunction`, which no longer exist.
+    #[test]
+    fn making_an_instance_and_a_user_function_are_built() {
+        assert_eq!(census_of("c"), None);
+        assert_eq!(census_of("f"), None);
+    }
 
-    fn census_of_value_read(member: &str) -> Option<Unbuilt> {
-        let definitions = compiled(VALUES);
-        census(&member_unit(&definitions, "B", member).tree)
+    /// Functions with a state test in a parameter default, a `let`, and the
+    /// result: `determined` is refused there too, as no determinacy map is.
+    const IN_FUNCTIONS: &str = "fn d(x : Length) -> Bool { determined(x) }\n\
+                                fn k(x : Length) -> Bool { let y = constrained(x); y }\n\
+                                fn twice(x : Length) -> Length { x * 2 }\n\
+                                structure def F { param t : Length = 1mm  \
+                                let via_result = d(t)  \
+                                let via_let = k(t)  \
+                                let plain = twice(t) }\n";
+
+    fn census_in_functions(member: &str) -> Option<Unbuilt> {
+        let definitions = compiled(IN_FUNCTIONS);
+        let unit = member_unit(&definitions, "F", member);
+        census(unit)
     }
 
     #[test]
-    fn making_an_instance_is_not_built() {
-        assert_eq!(census_of("c"), Some(Unbuilt::MakingAnInstance));
+    fn every_state_test_in_a_reached_function_body_is_not_built() {
+        assert_eq!(census_in_functions("via_result"), Some(Unbuilt::StateTest));
+        assert_eq!(census_in_functions("via_let"), Some(Unbuilt::StateTest));
+        assert_eq!(census_in_functions("plain"), None);
+    }
+
+    /// A state test of a member of an instance is built: of the instance's
+    /// own, of a sub's, and of an instance opened from a value.
+    #[test]
+    fn a_state_test_of_a_member_of_an_instance_is_built() {
+        for member in ["k", "pd", "u", "ks", "ke"] {
+            assert_eq!(census_of(member), None, "`{member}`");
+        }
+    }
+
+    /// `constrained` answers for a value read of a member of an instance:
+    /// an instance read as a value, a structural query or presence test of
+    /// one, or a `let` of a sub's braces, is none.
+    #[test]
+    fn a_state_test_of_what_is_no_member_of_an_instance_is_not_built() {
+        assert_eq!(census_of("kv"), Some(Unbuilt::StateTest), "`self.s`");
+        let definitions = compiled(SOURCE);
+        let braces_let = member_of(&definitions, "A", "b")
+            .braces
+            .as_ref()
+            .and_then(|braces| {
+                braces
+                    .iter()
+                    .find(|member| member.name.as_ref().is_some_and(|n| n.as_str() == "kw"))
+            })
+            .and_then(|member| member.unit)
+            .expect("`b`'s braces write `kw` with a unit");
+        let unit = definitions
+            .get(&in_entry("A"))
+            .expect("SOURCE defines A")
+            .units
+            .get(braces_let);
+        assert_eq!(census(unit), Some(Unbuilt::StateTest), "a braces `let`");
     }
 
     #[test]
-    fn a_user_function_is_not_built() {
-        assert_eq!(census_of("f"), Some(Unbuilt::UserFunction));
-    }
-
-    #[test]
-    fn the_state_tests_but_determined_are_not_built() {
-        for member in ["k", "pd", "u"] {
+    fn a_state_test_of_a_query_or_presence_of_a_sub_is_not_built() {
+        for member in ["kq", "kp", "pdq", "up"] {
             assert_eq!(census_of(member), Some(Unbuilt::StateTest), "`{member}`");
         }
     }
@@ -174,21 +253,32 @@ mod tests {
         assert_eq!(census_of("d"), None);
     }
 
-    #[test]
-    fn a_member_read_on_a_structure_value_that_is_not_a_read_opens_a_value() {
-        assert_eq!(census_of_value_read("wi"), Some(Unbuilt::OpeningAValue));
-        assert_eq!(census_of_value_read("pick"), Some(Unbuilt::OpeningAValue));
-    }
+    /// Calls the existing compile leaves a built-in's although they name a
+    /// function written in source (#7686): a function calling itself, one
+    /// computing a number so, and one calling a function declared after it,
+    /// which the unit does not otherwise reach. A function calling a
+    /// built-in, and the built-in called inline, stay built.
+    const UNRESOLVED: &str = "structure def Plate { param t : Length }\n\
+                              fn rec(n : Int) -> Plate { if n <= 0 then Plate(t: 1mm) else rec(n - 1) }\n\
+                              fn fact(n : Int) -> Int { if n <= 0 then 1 else n * fact(n - 1) }\n\
+                              fn early(n : Int) -> Int { later(n) }\n\
+                              fn later(n : Int) -> Int { n + 1 }\n\
+                              fn positive(x : Real) -> Real { abs(x) }\n\
+                              structure def A { let r = rec(2)  let f = fact(3) == 6  \
+                              let e = early(3)  let p = positive(-2.0)  let a = abs(-2.0) }\n";
 
     #[test]
-    fn a_concretely_typed_binders_parameter_read_is_built() {
-        assert_eq!(census_of_value_read("q"), None);
-    }
-
-    #[test]
-    fn a_member_read_through_a_binder_the_walk_cannot_type_opens_a_value() {
-        assert_eq!(census_of_value_read("qc"), Some(Unbuilt::OpeningAValue));
-        assert_eq!(census_of_value_read("qw"), Some(Unbuilt::OpeningAValue));
-        assert_eq!(census_of_value_read("qt"), Some(Unbuilt::OpeningAValue));
+    fn a_call_the_compile_left_unresolved_is_not_built() {
+        let definitions = compiled(UNRESOLVED);
+        for (member, called) in [("r", "rec"), ("f", "fact"), ("e", "later")] {
+            let unit = member_unit(&definitions, "A", member);
+            assert_eq!(unit.unresolved_call(), Some(called), "{member}");
+            assert_eq!(census(unit), Some(Unbuilt::UnresolvedCall), "{member}");
+        }
+        for member in ["p", "a"] {
+            let unit = member_unit(&definitions, "A", member);
+            assert_eq!(unit.unresolved_call(), None, "{member}");
+            assert_eq!(census(unit), None, "{member}");
+        }
     }
 }

@@ -173,41 +173,17 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
 /// `gui/src-tauri/src/kernel_status.rs` "register only when available"
 /// pattern this submit mirrors).
 ///
-/// # Always-defined (regardless of `cfg(has_occt)`)
-///
-/// Unconditionally compiled (rather than `#[cfg(has_occt)]`) so that
-/// `tests/inventory_registration.rs`, which references `register::occt_factory`
-/// outside any cfg gate, *compiles* under stub-mode builds. This is a
-/// compile-time requirement: the test binary must type-check in stub mode even
-/// though the factory pin assertion is never reached at runtime (the test
-/// early-returns when `OCCT_AVAILABLE` is false — stub-mode runs are a no-op).
-///
-/// Note the deliberate asymmetry with Manifold: Manifold twin-gates both
-/// `manifold_factory` and its `inventory::submit!` under
-/// `#[cfg(feature = "stub_register")]`. OCCT cannot follow that pattern because
-/// `cfg(has_occt)` is set only when building the OCCT crate itself, not when
-/// compiling the integration-test binary — so `occt_factory` must stay ungated
-/// for the test binary to compile under stub mode.
-///
-/// The function body references `crate::OcctKernelHandle::spawn()`, which
-/// resolves to the real handle under `cfg(has_occt)` and to the stub
-/// (`crates/reify-kernel-occt/src/stubs.rs`) otherwise — both define
-/// `pub fn spawn() -> Self` and `impl GeometryKernel for OcctKernelHandle`, so
-/// the return type compiles in both modes. Under stub mode the returned handle's
-/// every geometry operation surfaces an "OCCT not available" error; callers must
-/// check `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)` before invoking
-/// the factory — the `inventory::submit!` gate already prevents stub-mode dispatch.
+/// Unconditionally compiled. Its body names `crate::OcctKernelHandle`, which
+/// is gated on `cfg(has_occt)`; build.rs fails closed without OCCT
+/// (kernel-interface PRD R5), so that cfg is always set and the handle is the
+/// real one. β₂ #8936 and β₃ #8957 sweep the gate.
 pub fn occt_factory() -> Box<dyn GeometryKernel> {
     Box::new(crate::OcctKernelHandle::spawn())
 }
 
-// `cfg(has_occt)` is the deliberate gate, mirroring the existing
-// `gui/src-tauri/src/kernel_status.rs:48-57` "register only when available"
-// pattern. When OCCT C++ libs are absent, the submit doesn't fire — the
-// `reify_eval::collect_registry()` set is left empty and the engine surfaces
-// "no geometry kernel registered" cleanly via the existing error paths,
-// strictly preferable to a non-functional stub registration that would
-// error on every operation while still appearing in the registry.
+// `cfg(has_occt)` is always set since kernel-interface β₁ #8935 (build.rs
+// fails closed without OCCT), so this submit always fires; β₂ #8936 and
+// β₃ #8957 sweep the gate.
 #[cfg(has_occt)]
 inventory::submit! {
     KernelRegistration {

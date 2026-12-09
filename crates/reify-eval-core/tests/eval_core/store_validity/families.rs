@@ -4,6 +4,7 @@
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Ref, Step};
 
 use super::family::{Family, Holds, Varied};
+use crate::probe;
 use crate::toy;
 
 /// The input of `toy::ints`: one int unknown tried at each of `values` in
@@ -542,6 +543,98 @@ pub fn a_solve_over_plain_cells() -> Family {
     }
 }
 
+/// A solve over t whose constraints are c0 = t - 2 and c1 = m, the cell m
+/// reading the input "k": c1 reads nothing that depends on t, so it is a
+/// member of what the trials rested on, and m and k lie in its cone and
+/// are not. Only m reads k. Where k is 1 or 5, t is 2; where k is -1, no
+/// candidate holds. k and the unrelated input vary, so that an edit to k,
+/// with each request left live, reaches a kept solve only through what
+/// its views read outside them (contract 4.4, 6).
+pub fn a_member_over_a_cell_over_an_input() -> Family {
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", toy::solve_over(&["t"], &[&["c0"], &["c1"]])),
+            ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            (
+                "c0",
+                toy::cell_over([toy::sibling(&["t"]), toy::constant(-2)]),
+            ),
+            ("c1", toy::cell_over([toy::sibling(&["m"])])),
+            ("m", toy::cell(&["k"])),
+        ]),
+    );
+    let k = |value: i64| Some(toy::input_of(value));
+    Family {
+        name: "a member over a cell over an input",
+        fixed: vec![members, root, (InputKey::named("problem"), ints(0..=4, 2))],
+        varied: vec![
+            varied("k", vec![("1", k(1)), ("5", k(5)), ("-1", k(-1))]),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![toy::member("t"), toy::member("c1"), toy::member("m")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
+/// A solve under root's member e, a scope whose run declares the cell
+/// c = 2u unless u is zero (`toy::ScopeDeclaringByRun`), and whose result
+/// declares the scope i, i's binding "c" naming e/c. i's members: a solve
+/// over x whose constraint is k = x + r - 4, and r, the cell over i's
+/// binding "c", which reads c as absent, so as 0, where e declares no c.
+/// r reads nothing of the trial, so what the trials rested on holds r's
+/// answer, and through it c's declaration, which e's run declared and e's
+/// answer, its members, does not hold. Where u is 0, 1 or 2, x is 4, 2 or
+/// 0. u and the unrelated input vary, so that an edit to u, with each
+/// request left live, declares otherwise, newly or no longer a child
+/// whose declarer above the kept solve answers alike (esc-10566-3,
+/// contract 4.4, 7.1).
+pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> Family {
+    let e = toy::scope_declaring_by_run(toy::input("u"), "e.members");
+    let i = toy::scope("i.members").bind("c", toy::sibling(&["c"]));
+    let [members, root] = toy::root_scope("root", toy::members([("e", e)]));
+    let i_members = toy::members([
+        ("solve", toy::solve_over(&["x"], &[&["k"]])),
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("r", toy::cell_over([Binding::Passed(Ref::binding("c"))])),
+        (
+            "k",
+            toy::cell_over([
+                toy::sibling(&["x"]),
+                toy::sibling(&["r"]),
+                toy::constant(-4),
+            ]),
+        ),
+    ]);
+    let u = |value: i64| Some(toy::input_of(value));
+    let e_path = toy::member("e");
+    let i_path = e_path.child(Step::named("i"));
+    Family {
+        name: "a solve under a scope whose run declares the child its trials read",
+        fixed: vec![
+            members,
+            root,
+            toy::named("e.members", toy::members([("i", i)])),
+            toy::named("i.members", i_members),
+            (InputKey::named("problem"), ints(0..=5, 1)),
+        ],
+        varied: vec![
+            varied("u", vec![("0", u(0)), ("1", u(1)), ("2", u(2))]),
+            unrelated(),
+        ],
+        asked: vec![i_path.child(Step::named("solve")), e_path.clone()],
+        never_asked: vec![
+            i_path.child(Step::named("x")),
+            i_path.child(Step::named("r")),
+            e_path.child(Step::named("c")),
+        ],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
 /// Cells behind a guard: b = 1 + y, and a guard g on the input "on",
 /// given b, declares d = b + 1 and e = d. The term y, the guard's
 /// condition and the depth setting (at 1, d and e are too deep) vary.
@@ -852,5 +945,119 @@ pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
         never_asked: vec![toy::member("nothing")],
         places: Vec::new(),
         holds: Holds::NoSolve,
+    }
+}
+
+/// The members of a root whose probe, an opaque view-opener, supposes u
+/// to be 0 in its one trial and reads `seen` through its view, and whose
+/// reader answers, hashed by value, how many of the probe's reads
+/// depended on that view.
+fn members_of_a_probe_reading(seen: Declaration) -> Option<Input> {
+    let probe = probe::probe(
+        toy::input("problem"),
+        [toy::sibling(&["u"])],
+        [toy::sibling(&["seen"])],
+    );
+    Some(toy::input_of(toy::members([
+        ("u", toy::cell(&["u0"])),
+        ("seen", seen),
+        ("probe", probe),
+        ("reader", probe::depended_reads(toy::sibling(&["probe"]))),
+    ])))
+}
+
+/// An opaque view-opener and a reader of its log by value: seen reads 0
+/// through the view either way, as a cell over u, which depended on the
+/// view, or as a cell over the input zero, which did not. The probe's
+/// content is where its chain of reads ends, so its fault class is a key
+/// past a read through a view that holds what each item read but not
+/// whether it depended on the view (contract 5.3, 6): a reader stored
+/// under one is found under the other. The members and the unrelated
+/// input vary.
+pub fn an_opaque_view_opener_telling_whether_its_read_depended() -> Family {
+    Family {
+        name: "an opaque view-opener telling whether its read depended",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints([0], 1)),
+            toy::named("u0", 9_i64),
+            toy::named("zero", 0_i64),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "seen = u, which depended on the view",
+                        members_of_a_probe_reading(toy::cell_over([toy::sibling(&["u"])])),
+                    ),
+                    (
+                        "seen = zero, which did not",
+                        members_of_a_probe_reading(toy::cell(&["zero"])),
+                    ),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("reader"), toy::member("seen")],
+        never_asked: vec![toy::member("probe"), toy::member("u")],
+        places: Vec::new(),
+        holds: Holds::NoSolve,
+    }
+}
+
+/// The members of a solve over u tried at 1, 2 and 3, with the cell c =
+/// u - 2: its one constraint is c, as `through_c` says, or u itself.
+fn members_of_a_solve_over_u(through_c: bool) -> Option<Input> {
+    let constraint = match through_c {
+        true => toy::sibling(&["c"]),
+        false => toy::sibling(&["u"]),
+    };
+    Some(toy::input_of(toy::members([
+        (
+            "solve",
+            toy::solve(toy::input("problem"), [toy::sibling(&["u"])], [constraint]),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), toy::constant(-2)]),
+        ),
+    ])))
+}
+
+/// A solve whose constraint is the cell c = u - 2 or its unknown u itself.
+/// Through c, a kind runs under every trial: the solve holds at 2 with the
+/// toy cell and at 1 with the toy cell one version on, negated. Directly,
+/// the place a trial supposes answers and no kind runs: it holds at 1 with
+/// either. Its fault class: a record of what a solve's trials rested on
+/// that holds no version of the kinds that ran under them (contract 5.3,
+/// 6), so that a store handed to a core with another version of a kind
+/// serves a result that version would not give. The members and the
+/// unrelated input vary.
+pub fn a_solve_over_its_unknown_through_a_cell_or_directly() -> Family {
+    Family {
+        name: "a solve over its unknown through a cell or directly",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints(1..=3, 1)),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "the constraint is c = u - 2",
+                        members_of_a_solve_over_u(true),
+                    ),
+                    ("the constraint is u", members_of_a_solve_over_u(false)),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![toy::member("u"), toy::member("c")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
     }
 }

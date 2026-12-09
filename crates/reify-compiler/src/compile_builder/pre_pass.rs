@@ -8,7 +8,7 @@
 use reify_ast::{
     Declaration, FieldDef, FnDef, ParsedModule, TraitDecl, TypeAliasDecl, UnitDecl,
 };
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, SourceSpan};
 
 use crate::CompiledModule;
 use crate::annotations::is_known_module_pragma;
@@ -108,35 +108,39 @@ impl ExpectedPathOrigin {
     }
 }
 
-/// Check the top-of-file `module` declaration against the resolver-derived path.
+/// Check `parsed`'s top-of-file `module` declaration against its resolver-derived
+/// `parsed.path`.
 ///
 /// Returns `None` if the declared path matches the expected path (spec §7.1: correct).
-/// Returns a Warning coded [`DiagnosticCode::ModuleDeclMissing`] if `declared` is `None`.
-/// Returns an Error coded [`DiagnosticCode::ModulePathMismatch`] if `declared` is `Some`
-/// but doesn't match; the error names the declaration that fixes it.
+/// Returns a Warning coded [`DiagnosticCode::ModuleDeclMissing`] if the file declares none.
+/// Returns an Error coded [`DiagnosticCode::ModulePathMismatch`] if the declared path
+/// doesn't match; the error names the declaration that fixes it.
+/// Either diagnostic is labelled on the `module` declaration, or at the top of the file
+/// when it has none.
 ///
-/// This is a pure helper so it can be unit-tested without a full compilation context.
-/// Re-exported from the crate root so `reify-cli` can call it via `reify_compiler::check_module_path_decl`.
-pub fn check_module_path_decl(
-    declared: Option<&ModulePath>,
-    expected: &ModulePath,
-) -> Option<Diagnostic> {
-    module_path_decl_diag(declared, expected, ExpectedPathOrigin::FileLocation)
+/// It builds the same diagnostic the compile attaches to a file-located module, without
+/// a compilation context.
+pub fn check_module_path_decl(parsed: &ParsedModule) -> Option<Diagnostic> {
+    module_path_decl_diag(parsed, ExpectedPathOrigin::FileLocation)
 }
 
-fn module_path_decl_diag(
-    declared: Option<&ModulePath>,
-    expected: &ModulePath,
-    origin: ExpectedPathOrigin,
-) -> Option<Diagnostic> {
-    match declared {
+fn module_path_decl_diag(parsed: &ParsedModule, origin: ExpectedPathOrigin) -> Option<Diagnostic> {
+    let expected = &parsed.path;
+    match parsed.declared_module_path.as_ref() {
         None => Some(
             Diagnostic::warning(format!(
                 "W_MODULE_DECL_MISSING: file has no top-of-file `module` declaration; \
                  expected `{}` (spec \u{00a7}7.1)",
                 module_declaration(expected)
             ))
-            .with_code(DiagnosticCode::ModuleDeclMissing),
+            .with_code(DiagnosticCode::ModuleDeclMissing)
+            .with_label(DiagnosticLabel::new(
+                header_span(parsed),
+                format!(
+                    "expected `{}` at the top of the file",
+                    module_declaration(expected)
+                ),
+            )),
         ),
         Some(d) if d != expected => Some(
             Diagnostic::error(format!(
@@ -147,7 +151,11 @@ fn module_path_decl_diag(
                 origin.describe(),
                 module_declaration(expected)
             ))
-            .with_code(DiagnosticCode::ModulePathMismatch),
+            .with_code(DiagnosticCode::ModulePathMismatch)
+            .with_label(DiagnosticLabel::new(
+                header_span(parsed),
+                format!("declares `{}`", module_declaration(d)),
+            )),
         ),
         Some(_) => None,
     }
@@ -160,11 +168,21 @@ pub(crate) fn attach_module_path_diag(
     parsed: &ParsedModule,
     origin: ExpectedPathOrigin,
 ) {
-    if let Some(diag) =
-        module_path_decl_diag(parsed.declared_module_path.as_ref(), &parsed.path, origin)
-    {
+    if let Some(diag) = module_path_decl_diag(parsed, origin) {
         compiled.diagnostics.push(diag);
     }
+}
+
+/// Where a header diagnostic points: the `module` declaration, else the top of the file.
+fn header_span(parsed: &ParsedModule) -> SourceSpan {
+    parsed
+        .declarations
+        .iter()
+        .find_map(|decl| match decl {
+            Declaration::Module(m) => Some(m.span),
+            _ => None,
+        })
+        .unwrap_or(SourceSpan::empty(0))
 }
 
 /// The source spelling of a top-of-file declaration of `path`, e.g. `module sub.dep`.
@@ -300,7 +318,8 @@ pub(crate) fn collect_decl_refs<'a>(
 mod tests {
     use std::collections::HashSet;
 
-    use reify_core::{DiagnosticCode, ModulePath, Severity};
+    use reify_ast::ParsedModule;
+    use reify_core::{DiagnosticCode, ModulePath, Severity, SourceSpan};
 
     use super::{check_module_path_decl, collect_decl_refs};
     use crate::compile_builder::ctx::CompilationCtx;
@@ -340,10 +359,22 @@ structure def Taken { param b : Real = 2.0 }
         );
     }
 
+    const BODY: &str = "structure def S { param a : Real = 1.0 }\n";
+
+    fn parse_ok(src: &str, path: ModulePath) -> ParsedModule {
+        let parsed = reify_syntax::parse(src, path);
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse: {:?}",
+            parsed.errors
+        );
+        parsed
+    }
+
     #[test]
     fn absent_decl_returns_warning_with_expected_path() {
-        let expected = ModulePath::single("foo");
-        let diag = check_module_path_decl(None, &expected)
+        let parsed = parse_ok(BODY, ModulePath::single("foo"));
+        let diag = check_module_path_decl(&parsed)
             .expect("should return Some(diag) for absent declaration");
         assert_eq!(diag.severity, Severity::Warning);
         assert_eq!(diag.code, Some(DiagnosticCode::ModuleDeclMissing));
@@ -361,17 +392,18 @@ structure def Taken { param b : Real = 2.0 }
 
     #[test]
     fn matching_decl_returns_none() {
-        let path = ModulePath::single("foo");
-        let result = check_module_path_decl(Some(&path), &path);
+        let parsed = parse_ok(&format!("module foo\n{BODY}"), ModulePath::single("foo"));
+        let result = check_module_path_decl(&parsed);
         assert!(result.is_none(), "should return None when paths match");
     }
 
     #[test]
     fn mismatched_decl_returns_error_with_both_paths() {
-        let declared = ModulePath::from_dotted("a.b.c").unwrap();
-        let expected = ModulePath::from_dotted("sub.dep").unwrap();
-        let diag = check_module_path_decl(Some(&declared), &expected)
-            .expect("should return Some(diag) for mismatch");
+        let parsed = parse_ok(
+            &format!("module a.b.c\n{BODY}"),
+            ModulePath::from_dotted("sub.dep").unwrap(),
+        );
+        let diag = check_module_path_decl(&parsed).expect("should return Some(diag) for mismatch");
         assert_eq!(diag.severity, Severity::Error);
         assert_eq!(diag.code, Some(DiagnosticCode::ModulePathMismatch));
         assert!(
@@ -398,6 +430,34 @@ structure def Taken { param b : Real = 2.0 }
             diag.message.contains("derived from file location"),
             "the public check names the file location as the expected path's source, got: {}",
             diag.message
+        );
+    }
+
+    #[test]
+    fn mismatched_decl_labels_the_module_declaration() {
+        let src = format!("// leading comment\nmodule a.b.c\n{BODY}");
+        let parsed = parse_ok(&src, ModulePath::from_dotted("sub.dep").unwrap());
+        let diag = check_module_path_decl(&parsed).expect("should return Some(diag) for mismatch");
+        assert_eq!(diag.labels.len(), 1, "one label, got: {:?}", diag.labels);
+        let span = diag.labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            "module a.b.c",
+            "the label marks the `module` declaration, not the top of the file"
+        );
+    }
+
+    #[test]
+    fn absent_decl_labels_the_top_of_the_file() {
+        let src = format!("// leading comment\n{BODY}");
+        let parsed = parse_ok(&src, ModulePath::single("foo"));
+        let diag = check_module_path_decl(&parsed)
+            .expect("should return Some(diag) for absent declaration");
+        assert_eq!(diag.labels.len(), 1, "one label, got: {:?}", diag.labels);
+        assert_eq!(
+            diag.labels[0].span,
+            SourceSpan::empty(0),
+            "the label marks the top of the file, not the first declaration"
         );
     }
 }

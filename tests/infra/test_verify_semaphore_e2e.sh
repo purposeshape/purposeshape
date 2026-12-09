@@ -69,6 +69,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 [ -f "$SCRIPT_DIR/load_tolerance_lib.sh" ] || { echo "ERROR: load_tolerance_lib.sh not found at $SCRIPT_DIR/load_tolerance_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/load_tolerance_lib.sh"
@@ -1314,15 +1316,19 @@ fi
 # Sets:
 #   PLAN_TEST_FULL — full output of `verify.sh test --scope all --print-plan`
 #                    (includes # comment lines for ACQUIRE/RELEASE markers)
-#   PLAN_TEST_CMDS — commands-only view (grep -v '^#' of PLAN_TEST_FULL)
+#   PLAN_TEST_CMDS — commands-only view (plan_strip_comments of PLAN_TEST_FULL)
 #   PLAN_ALL_FULL  — full output of `verify.sh all --scope all --print-plan`
 #                    (used for index-based ordering assertions)
 # Uses the REAL verify.sh scripts, no env manipulation — print-plan is a pure
 # static plan builder, never executes cargo/npm/tree-sitter.
 capture_plans() {
-    PLAN_TEST_FULL="$(bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null)"
-    PLAN_TEST_CMDS="$(printf '%s\n' "$PLAN_TEST_FULL" | grep -v '^#')"
-    PLAN_ALL_FULL="$(bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan 2>/dev/null)"
+    capture_print_plan PLAN_TEST_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+    assert "PLAN_TEST_FULL: plan capture is complete" plan_capture_complete "$PLAN_TEST_FULL"
+    PLAN_TEST_CMDS="$(plan_strip_comments "$PLAN_TEST_FULL")"
+    capture_print_plan PLAN_ALL_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan 2>/dev/null || true
+    assert "PLAN_ALL_FULL: plan capture is complete" plan_capture_complete "$PLAN_ALL_FULL"
 }
 
 # ===========================================================================

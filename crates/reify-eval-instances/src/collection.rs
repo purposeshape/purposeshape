@@ -36,7 +36,7 @@ pub(crate) struct CollectionKind;
 impl Kind for CollectionKind {
     type Out = Elements;
     const ID: KindId = kind_ids::COLLECTION;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<Elements> {
         match elements(cx).await {
@@ -119,15 +119,15 @@ async fn positions(cx: &Cx) -> Result<u64, Produced<Elements>> {
         core_seam::failed(CollectionKind::ID, &InstanceFailure::Count(failure))
     };
     match answered {
-        Answered::Value(reify_ir::Value::Int(count)) => {
+        Answered::Value(reify_ir::Value::Int(count), _) => {
             u64::try_from(count).map_err(|_| failed(CountFailure::Negative))
         }
-        Answered::Value(reify_ir::Value::Undef) => Err(undetermined(Class::Other)),
+        Answered::Value(reify_ir::Value::Undef, _) => Err(undetermined(Class::Other)),
         Answered::Undefined(undefined) => Err(undetermined(undefined.class())),
         Answered::PresenceUndetermined(class) => Err(undetermined(class)),
         Answered::Absent => Err(failed(CountFailure::NotGiven)),
         Answered::Failed => Err(core_seam::blocked_by(at)),
-        Answered::Value(other) => {
+        Answered::Value(other, _) => {
             panic!("the count at {at:?} is typed Int, but it evaluated to {other:?}")
         }
         Answered::NotACell => panic!("the count at {at:?} is declared a cell, but it is none"),
@@ -146,7 +146,7 @@ mod tests {
     use crate::kind_ids;
     use crate::member_lists::{Listed, MemberValues};
     use crate::step_map;
-    use crate::test_support::{declared_steps, in_entry};
+    use crate::test_support::{declared_steps, in_entry, written_for};
     use crate::written_arguments::WrittenArguments;
     use crate::written_braces::WrittenBraces;
 
@@ -173,7 +173,7 @@ mod tests {
             .collect();
         WrittenEntry {
             key: PathKey::new(key),
-            arguments: WrittenArguments::new(in_entry("Asm"), arguments),
+            arguments: WrittenArguments::new(in_entry("Asm"), written_for("vents"), arguments),
             braces: Some(WrittenBraces {
                 writer: in_entry("Asm"),
                 table: MemberTable::default(),

@@ -88,8 +88,8 @@ struct KnownSkip {
 
 /// Every member this sweep is known not to build. Measured on this tree, not predicted.
 ///
-/// Six of 264, in every build. Every one is a pre-existing condition of the example
-/// itself — four are negative fixtures that are SUPPOSED to fail to compile — and not
+/// Seven, in every build. Every one is a pre-existing condition of the example
+/// itself — five are negative fixtures that are SUPPOSED to fail to compile — and not
 /// one is a units rejection, which is what makes tolerating them compatible with row
 /// 20's claim.
 const KNOWN_SKIPS: &[KnownSkip] = &[
@@ -126,6 +126,12 @@ const KNOWN_SKIPS: &[KnownSkip] = &[
         cause: SkipCause::UnrelatedCompileError,
         why: "a NEGATIVE fixture: its objective deliberately mixes Money with Mass \
               (E_OBJECTIVE_MIXED_DIMENSION)",
+    },
+    KnownSkip {
+        rel: "examples/dynamics/rotational_closure_mistakes.ri",
+        cause: SkipCause::UnrelatedCompileError,
+        why: "a NEGATIVE fixture: every typed param deliberately mis-declares its \
+              quantity (ParamDefaultTypeMismatch)",
     },
 ];
 

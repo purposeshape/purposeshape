@@ -84,7 +84,7 @@ pub(crate) fn conformance_accepts<'t>(
         Type::Vector { .. } => vector_verdict(param, arg),
         Type::Point { .. } => point_verdict(param, arg),
         Type::Matrix { .. } | Type::Tensor { .. } => matrix_tensor_verdict(param, arg),
-        Type::Field { .. } => field_verdict(arg),
+        Type::Field { domain, codomain } => field_verdict(domain, codomain, arg, enum_defs),
         // docs/prds/v0_6/direction-typing.md C7/D8: exact identity; D2 forbids any coercion.
         Type::Direction | Type::Axis | Type::Plane | Type::Frame(_) => datum_verdict(param, arg),
         // Spec §4.9 Known limitation (#8101): a Geometry field accepts any argument.
@@ -132,10 +132,12 @@ fn point_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
 fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     match (param, arg) {
         (_, Type::Matrix { .. } | Type::Tensor { .. } | Type::Vector { .. }) => {
-            quantity_verdict(param, arg)
+            if rank2_shapes_conflict(param, arg) {
+                ArgVerdict::Reject(ParamFamily::MatrixTensor)
+            } else {
+                quantity_verdict(param, arg)
+            }
         }
-        // Nested-list erasure: Unverifiable until #9570 (PRD esc-8739-2 amendment).
-        (_, Type::List(_)) if list_bottoms_out_numeric(arg) => ArgVerdict::Unverifiable,
         // Spec §4.9 `Tensor<0, N, Q>` row: a rank-0 tensor is one scalar, so a scalar arg is
         // compared as its quantity slot (type_compat Rules 2a/2b).
         (
@@ -148,12 +150,139 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     }
 }
 
-/// Field slots erase to `Field<Real, Real>`, so a field or lambda arg is Unverifiable until
-/// #9569 (PRD esc-8739-2 amendment); anything else is rejected (spec §4.9 Field row).
-fn field_verdict(arg: &Type) -> ArgVerdict<'static> {
+/// The rows and columns of a rank-2 shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rank2Shape {
+    rows: usize,
+    cols: usize,
+}
+
+/// A param's rank-2 shape: `Matrix<M, N>` is M×N and `Tensor<2, N>` is N×N.
+fn param_rank2_shape(param: &Type) -> Option<Rank2Shape> {
+    match *param {
+        Type::Matrix { m, n, .. } => Some(Rank2Shape { rows: m, cols: n }),
+        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape { rows: n, cols: n }),
+        _ => None,
+    }
+}
+
+/// What an arg's type guarantees about its rank-2 extent.
+#[derive(Debug, Clone, Copy)]
+enum ArgRank2Extent {
+    /// A `Matrix<M, N>` arg: M rows and N columns, in that order.
+    Ordered(Rank2Shape),
+    /// A rank-2 `Tensor`'s `n`: one of the value's two dimensions, orientation unknown
+    /// (math_signatures.rs, the `"matrix"` arm's D5 and the `"transpose"` arm).
+    OneDimension(usize),
+}
+
+/// An arg's rank-2 extent; `None` for a non-rank-2 arg and for a rank-2 `Tensor` with
+/// `n == 0`, the unknown-shape degrade.
+fn arg_rank2_extent(arg: &Type) -> Option<ArgRank2Extent> {
+    match *arg {
+        Type::Matrix { m, n, .. } => Some(ArgRank2Extent::Ordered(Rank2Shape { rows: m, cols: n })),
+        Type::Tensor { rank: 2, n: 0, .. } => None,
+        Type::Tensor { rank: 2, n, .. } => Some(ArgRank2Extent::OneDimension(n)),
+        _ => None,
+    }
+}
+
+/// Whether a rank-2 param/arg pair disagrees in an extent the arg's type guarantees.
+/// Any other pair (a vector, a rank-1 tensor) is not judged here.
+fn rank2_shapes_conflict(param: &Type, arg: &Type) -> bool {
+    let (Some(param), Some(arg)) = (param_rank2_shape(param), arg_rank2_extent(arg)) else {
+        return false;
+    };
     match arg {
-        Type::Field { .. } | Type::Function { .. } => ArgVerdict::Unverifiable,
-        _ => ArgVerdict::Reject(ParamFamily::Field),
+        ArgRank2Extent::Ordered(arg) => arg != param,
+        ArgRank2Extent::OneDimension(n) => n != param.rows && n != param.cols,
+    }
+}
+
+/// Spec §4.9 Field rows: a field or one-param lambda arg is legal when its domain is legal at
+/// the param's domain and its codomain at the param's codomain; an arg that is neither a
+/// field nor a lambda is illegal.
+fn field_verdict(
+    param_domain: &Type,
+    param_codomain: &Type,
+    arg: &Type,
+    enum_defs: &[EnumDef],
+) -> ArgVerdict<'static> {
+    let (arg_domain, arg_codomain) = match field_arg_slots(arg) {
+        FieldArgSlots::Slots { domain, codomain } => (domain, codomain),
+        FieldArgSlots::Unjudged => return ArgVerdict::Unverifiable,
+        FieldArgSlots::NotFieldShaped => return ArgVerdict::Reject(ParamFamily::Field),
+    };
+    if domain_may_be_unannotated_lambda_default(arg_domain) {
+        return ArgVerdict::Unverifiable;
+    }
+    match (
+        field_slot_verdict(param_domain, arg_domain, enum_defs),
+        field_slot_verdict(param_codomain, arg_codomain, enum_defs),
+    ) {
+        (rejected @ ArgVerdict::Reject(_), _) | (_, rejected @ ArgVerdict::Reject(_)) => rejected,
+        (ArgVerdict::Accept, ArgVerdict::Accept) => ArgVerdict::Accept,
+        _ => ArgVerdict::Unverifiable,
+    }
+}
+
+/// The domain and codomain a [`field_verdict`] compares, read off the arg.
+enum FieldArgSlots<'t> {
+    Slots {
+        domain: &'t Type,
+        codomain: &'t Type,
+    },
+    /// A lambda of other than one param: reify-expr unpacks a point arg across several
+    /// params, and no rule here relates those params to a Point domain (spec §4.9 Known
+    /// limitation, #11341).
+    Unjudged,
+    NotFieldShaped,
+}
+
+fn field_arg_slots(arg: &Type) -> FieldArgSlots<'_> {
+    match arg {
+        Type::Field { domain, codomain } => FieldArgSlots::Slots { domain, codomain },
+        Type::Function {
+            params,
+            return_type,
+        } => match params.as_slice() {
+            [param] => FieldArgSlots::Slots {
+                domain: param,
+                codomain: return_type,
+            },
+            _ => FieldArgSlots::Unjudged,
+        },
+        _ => FieldArgSlots::NotFieldShaped,
+    }
+}
+
+/// An unannotated lambda param is typed Real (crates/reify-compiler/src/expr.rs, Lambda arm),
+/// so a Real domain may be that default rather than a declared one (spec §4.9 Known
+/// limitation, #11326).
+fn domain_may_be_unannotated_lambda_default(arg_domain: &Type) -> bool {
+    *arg_domain == Type::dimensionless_scalar()
+}
+
+/// One Field slot pair, judged by this relation as a leaf pair. A wrapper pair needs the
+/// walker's recursion and a trait-object slot its conformance check, and the walker does not
+/// yet apply either to a Field's slots (spec §4.9 Known limitation, #11341), so neither is
+/// judged.
+fn field_slot_verdict(
+    param_slot: &Type,
+    arg_slot: &Type,
+    enum_defs: &[EnumDef],
+) -> ArgVerdict<'static> {
+    if is_wrapper_pair(param_slot, arg_slot) {
+        return ArgVerdict::Unverifiable;
+    }
+    match conformance_accepts(param_slot, arg_slot, enum_defs) {
+        ArgVerdict::Accept => ArgVerdict::Accept,
+        ArgVerdict::Reject(_) | ArgVerdict::QuantityConflict { .. } => {
+            ArgVerdict::Reject(ParamFamily::Field)
+        }
+        ArgVerdict::Unverifiable | ArgVerdict::RequiresTraitConformance(_) => {
+            ArgVerdict::Unverifiable
+        }
     }
 }
 
@@ -231,7 +360,7 @@ fn arg_type_is_unverifiable(arg_ty: &Type) -> bool {
 
 /// The scalar-family arg types: `Int`, any `Scalar` whatever its dimension, and a
 /// dimension-generic `ScalarParam`. The Matrix/Tensor arm admits them only at a rank-0
-/// Tensor, and `list_bottoms_out_numeric` accepts them as a nested list's bottom.
+/// Tensor.
 fn is_numeric_scalar_leaf(ty: &Type) -> bool {
     matches!(ty, Type::Int | Type::Scalar { .. } | Type::ScalarParam(_))
 }
@@ -260,17 +389,6 @@ fn quantity_slot(ty: &Type) -> Option<&Type> {
         | Type::Matrix { quantity, .. }
         | Type::Tensor { quantity, .. } => Some(quantity),
         _ => None,
-    }
-}
-
-/// Whether a `List` arg is plausibly a nested numeric matrix literal; unknown (`Error`,
-/// `TypeParam`) elements count as numeric.
-fn list_bottoms_out_numeric(ty: &Type) -> bool {
-    match ty {
-        Type::List(inner) => list_bottoms_out_numeric(inner),
-        Type::Vector { .. } | Type::Matrix { .. } | Type::Tensor { .. } => true,
-        Type::Error | Type::TypeParam(_) => true,
-        other => is_numeric_scalar_leaf(other),
     }
 }
 
@@ -642,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn matrix_and_tensor_judge_nominal_shapes_and_lists() {
+    fn matrix_and_tensor_judge_nominal_shapes_and_reject_lists() {
         let (length, mass, real) = (length(), mass(), real());
         let m33 = || Type::matrix(3, 3, length.clone());
         let reject = ArgVerdict::Reject(ParamFamily::MatrixTensor);
@@ -682,7 +800,25 @@ mod tests {
                 "numeric nested list",
                 m33(),
                 list(list(real.clone())),
-                ArgVerdict::Unverifiable,
+                reject,
+            ),
+            (
+                "nested list of the param's own quantity",
+                m33(),
+                list(list(length.clone())),
+                reject,
+            ),
+            (
+                "flat numeric list at a rank-1 tensor",
+                Type::tensor(1, 3, length.clone()),
+                list(length.clone()),
+                reject,
+            ),
+            (
+                "nested list with an error element: the shape is wrong whatever the elements",
+                m33(),
+                list(list(Type::Error)),
+                reject,
             ),
             ("string list", m33(), list(Type::String), reject),
             ("string arg", m33(), Type::String, reject),
@@ -691,6 +827,83 @@ mod tests {
                 m33(),
                 Type::point3(length.clone()),
                 reject,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn matrix_and_tensor_check_rows_and_cols_of_rank2_shapes() {
+        let (length, mass) = (length(), mass());
+        let m = |rows, cols| Type::matrix(rows, cols, length.clone());
+        let t2 = |n| Type::tensor(2, n, length.clone());
+        let reject = ArgVerdict::Reject(ParamFamily::MatrixTensor);
+        assert_rows(&[
+            ("3x3 matrix <- 2x2 matrix", m(3, 3), m(2, 2), reject),
+            ("3x3 matrix <- 3x2 matrix", m(3, 3), m(3, 2), reject),
+            (
+                "3x3 matrix <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
+                m(3, 3),
+                t2(2),
+                reject,
+            ),
+            (
+                "3x2 matrix <- rank-2 tensor whose one recorded dimension is 3: transpose keeps \
+                 n as the row count, so n may name either dimension",
+                m(3, 2),
+                t2(3),
+                ArgVerdict::Accept,
+            ),
+            (
+                "3x2 matrix <- rank-2 tensor whose one dimension, 4, is neither 3 nor 2",
+                m(3, 2),
+                t2(4),
+                reject,
+            ),
+            (
+                "3x3 tensor <- 2x3 matrix: rows 2 != 3",
+                t2(3),
+                m(2, 3),
+                reject,
+            ),
+            (
+                "3x3 tensor <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
+                t2(3),
+                t2(2),
+                reject,
+            ),
+            (
+                "arity is checked before quantity",
+                m(3, 3),
+                Type::tensor(2, 2, mass.clone()),
+                reject,
+            ),
+            (
+                "2x3 matrix <- matrix(…) of 3 cols: a matrix(…) value records only its column \
+                 count (math_signatures.rs D5)",
+                m(2, 3),
+                t2(3),
+                ArgVerdict::Accept,
+            ),
+            (
+                "3x3 matrix <- rank-2 tensor of unknown shape (n = 0)",
+                m(3, 3),
+                t2(0),
+                ArgVerdict::Accept,
+            ),
+            (
+                "3x3 tensor <- 3x3 matrix",
+                t2(3),
+                m(3, 3),
+                ArgVerdict::Accept,
+            ),
+            (
+                "same arity, other quantity",
+                m(3, 3),
+                Type::matrix(3, 3, mass.clone()),
+                ArgVerdict::QuantityConflict {
+                    param_q: &length,
+                    arg_q: &mass,
+                },
             ),
         ]);
     }
@@ -775,29 +988,109 @@ mod tests {
     }
 
     #[test]
-    fn field_does_not_judge_field_shaped_args_and_rejects_others() {
+    fn field_judges_domain_and_codomain_except_where_erased() {
         let f = || field(Type::point3(length()), real());
+        let lambda = |params: Vec<Type>| Type::Function {
+            params,
+            return_type: Box::new(real()),
+        };
+        let reject = ArgVerdict::Reject(ParamFamily::Field);
         assert_rows(&[
+            ("same field", f(), f(), ArgVerdict::Accept),
             (
-                "field arg",
+                "one-param lambda",
+                f(),
+                lambda(vec![Type::point3(length())]),
+                ArgVerdict::Accept,
+            ),
+            (
+                "Int codomain at a Real slot",
+                f(),
+                field(Type::point3(length()), Type::Int),
+                ArgVerdict::Accept,
+            ),
+            ("wrong domain", f(), field(length(), real()), reject),
+            (
+                "lambda with a wrong domain",
+                f(),
+                lambda(vec![length()]),
+                reject,
+            ),
+            (
+                "wrong codomain",
+                field(Type::point3(length()), Type::vec3(length())),
+                f(),
+                reject,
+            ),
+            (
+                "codomain quantity conflict",
+                field(Type::point3(length()), length()),
+                field(Type::point3(length()), mass()),
+                reject,
+            ),
+            (
+                "wrong domain arity",
+                f(),
+                field(Type::point2(length()), real()),
+                reject,
+            ),
+            (
+                "bare Point3 domain",
+                f(),
+                field(Type::StructureRef("Point3".to_string()), real()),
+                reject,
+            ),
+            ("string arg", f(), Type::String, reject),
+            (
+                "Real-domain field",
                 f(),
                 field(real(), real()),
                 ArgVerdict::Unverifiable,
             ),
             (
-                "lambda arg",
+                "untyped lambda",
                 f(),
-                Type::Function {
-                    params: vec![real()],
-                    return_type: Box::new(real()),
-                },
+                lambda(vec![real()]),
                 ArgVerdict::Unverifiable,
             ),
             (
-                "string arg",
+                "point-unpacking lambda",
                 f(),
-                Type::String,
-                ArgVerdict::Reject(ParamFamily::Field),
+                lambda(vec![real(), real(), real()]),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "zero-param lambda",
+                f(),
+                lambda(vec![]),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "error domain",
+                f(),
+                field(Type::Error, real()),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "generic domain",
+                f(),
+                field(Type::TypeParam("T".to_string()), real()),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "trait-object codomain slot",
+                field(
+                    Type::point3(length()),
+                    Type::TraitObject("Marker".to_string()),
+                ),
+                field(Type::point3(length()), Type::StructureRef("A".to_string())),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "wrapper codomain slots",
+                field(Type::point3(length()), list(length())),
+                field(Type::point3(length()), list(length())),
+                ArgVerdict::Unverifiable,
             ),
         ]);
     }

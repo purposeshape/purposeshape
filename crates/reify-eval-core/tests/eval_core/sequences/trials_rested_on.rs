@@ -193,6 +193,21 @@ pub fn edit_shapes(
     shapes
 }
 
+/// Whether a node of `earlier`, filed as what a solve's trials rested on in
+/// the snapshot edited from, reads that solve in the edited snapshot as
+/// `reads_the_solve` decides it. A member never read it in the snapshot
+/// edited from: a path that reads the solve under its trials depends.
+pub fn member_came_to_read_the_solve(
+    earlier: &RestedOn,
+    mut reads_the_solve: impl FnMut(&ModelPath) -> bool,
+) -> bool {
+    let mut nodes = earlier.members.keys().filter_map(|member| match member {
+        Member::Node(path) => Some(path),
+        Member::Input(_) => None,
+    });
+    earlier.filed && nodes.any(&mut reads_the_solve)
+}
+
 /// What a store lookup of a solve compares before its view: the solve's
 /// declaration and what it reads at "problem".
 #[derive(Debug, Clone, PartialEq)]

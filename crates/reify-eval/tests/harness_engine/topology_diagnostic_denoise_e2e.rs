@@ -60,7 +60,7 @@
 //!   trigger either diagnostic on demand, BY DESIGN —
 //!   `reify-kernel-occt/tests/harness_occt/boolean_op_history_integration.rs` asserts
 //!   `silent_drop_count == 0` for its real fixture, and
-//!   `SweepOpHistoryRecords`'s field docs (`crates/reify-ir/src/geometry.rs`)
+//!   `SweepOpHistoryRecords`'s field docs (`crates/reify-ir/src/geometry/naming.rs`)
 //!   state its counters are "always 0 for well-formed profiles" / "for
 //!   vanilla sweep operations this should be zero". Independently,
 //!   transform ops (translate/rotate/scale) do not forward topology

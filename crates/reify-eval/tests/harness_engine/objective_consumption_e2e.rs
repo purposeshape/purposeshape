@@ -6,9 +6,10 @@
 //! governs nothing. This half covers the case the compiler cannot see: an
 //! objective that IS well-posed — it reaches a real solver variable — but that
 //! the solver then silently discards, because the decomposition built no
-//! component for it to attach to. `docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`
-//! is the canonical probe: `param a = auto(free)` + `minimize (a-3)*(a-3)` and
-//! no constraints. Baseline before this rule: `a = undef (awaiting solve)` and
+//! component for it to attach to. The canonical probe is
+//! `tests/prd-gate/fixtures/dic_min_unconstrained.ri` (pg-drift:allow — prose only; nothing compiled reads it):
+//! `param a = auto(free)` + `minimize (a-3)*(a-3)` and no constraints.
+//! Baseline before this rule: `a = undef (awaiting solve)` and
 //! the objective is never mentioned — the declaration evaporates in silence,
 //! which is the INV-SF-3 failure the PRD exists to eradicate.
 //!
@@ -26,8 +27,8 @@
 //! no code of their own, so matching their prose is the only way to pin that the
 //! failure survives.
 //!
-//! The sources are byte-mirrors of the committed PRD fixtures so the tests track
-//! the same user-observable signal the PRD measured.
+//! The sources are comment-stripped mirrors of the committed PRD fixtures so
+//! the tests track the same user-observable signal the PRD measured.
 //!
 //! Written RED in step-9: nothing emits `ObjectiveUnconsumed` until step-10.
 //!
@@ -210,7 +211,7 @@ fn assert_merged_cluster_spanned(engine: &Engine, expected_members: &[&str]) {
 
 // ── (B7) the target: a well-posed objective the solver drops ────────────────
 
-/// Byte-mirror of `docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`.
+/// Comment-stripped mirror of `tests/prd-gate/fixtures/dic_min_unconstrained.ri`. (pg-drift:allow — comment-stripped mirror; no compiled target reads the file)
 ///
 /// `minimize (a-3)*(a-3)` genuinely reaches the auto `a`, so it passes the
 /// compile half. But with no constraints the decomposition builds zero

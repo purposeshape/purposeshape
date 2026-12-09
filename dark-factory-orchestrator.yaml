@@ -102,62 +102,6 @@ module_overrides:
   # Language spec (include_str! and keyword tests) and its spec-anchor-lint tombstones.
   docs/reify-language-spec.md: 1
   docs/reify-language-spec.tombstones: 1
-  # .ri fixtures: the tracked-.ri parse guard and include_str! tests. Drop these and the
-  # fixtures directory pin when #6431 moves them to tests/prd-gate/fixtures/.
-  docs/prds/v0_6/fixtures/adv_csg_boolean_substrate.ri: 1
-  docs/prds/v0_6/fixtures/adv_iso_it_precedent.ri: 1
-  docs/prds/v0_6/fixtures/adv_thread_solid_precollision.ri: 1
-  docs/prds/v0_6/fixtures/appearance_surface.ri: 1
-  docs/prds/v0_6/fixtures/determinacy_intrinsics.ri: 1
-  docs/prds/v0_6/fixtures/dic_inert_connect.ri: 1
-  docs/prds/v0_6/fixtures/dic_min_no_autos.ri: 1
-  docs/prds/v0_6/fixtures/dic_min_unconstrained.ri: 1
-  docs/prds/v0_6/fixtures/dic_min_unread.ri: 1
-  docs/prds/v0_6/fixtures/dic_relate_static_ok.ri: 1
-  docs/prds/v0_6/fixtures/dic_relate_static_violated.ri: 1
-  docs/prds/v0_6/fixtures/dic_string_auto.ri: 1
-  docs/prds/v0_6/fixtures/dimensioned_construction_strictness.ri: 1
-  docs/prds/v0_6/fixtures/discrete_balance_inline.ri: 1
-  docs/prds/v0_6/fixtures/discrete_balance_lets.ri: 1
-  docs/prds/v0_6/fixtures/discrete_balance_min.ri: 1
-  docs/prds/v0_6/fixtures/discrete_enum_auto.ri: 1
-  docs/prds/v0_6/fixtures/discrete_int_auto.ri: 1
-  docs/prds/v0_6/fixtures/discrete_let_cont.ri: 1
-  docs/prds/v0_6/fixtures/discrete_mixed.ri: 1
-  docs/prds/v0_6/fixtures/discrete_set_hint.ri: 1
-  docs/prds/v0_6/fixtures/fit_enum_user_module_wart.ri: 1
-  docs/prds/v0_6/fixtures/fit_if_then_else_let.ri: 1
-  docs/prds/v0_6/fixtures/fit_match_enum_let.ri: 1
-  docs/prds/v0_6/fixtures/helix_sweep_dep_5342.ri: 1
-  docs/prds/v0_6/fixtures/hole_cutter_member_gap.ri: 1
-  docs/prds/v0_6/fixtures/hole_same_struct_cutter.ri: 1
-  docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri: 1
-  docs/prds/v0_6/fixtures/member_chain_geom.ri: 1
-  docs/prds/v0_6/fixtures/member_chain_scalar.ri: 1
-  docs/prds/v0_6/fixtures/member_enum_ctor.ri: 1
-  docs/prds/v0_6/fixtures/member_fn_geometry.ri: 1
-  docs/prds/v0_6/fixtures/member_geom_alias.ri: 1
-  docs/prds/v0_6/fixtures/member_geom_let_instance.ri: 1
-  docs/prds/v0_6/fixtures/member_instance_geom_field.ri: 1
-  docs/prds/v0_6/fixtures/member_let_read.ri: 1
-  docs/prds/v0_6/fixtures/member_sub_geom_baseline.ri: 1
-  docs/prds/v0_6/fixtures/multi_pane_surface.ri: 1
-  docs/prds/v0_6/fixtures/placement_b3_operand_type.ri: 1
-  docs/prds/v0_6/fixtures/placement_b5_world_frame.ri: 1
-  docs/prds/v0_6/fixtures/placement_b8_min_clearance_structs.ri: 1
-  docs/prds/v0_6/fixtures/placement_b9_no_undeclared.ri: 1
-  docs/prds/v0_6/fixtures/placement_relations_surfaces.ri: 1
-  docs/prds/v0_6/fixtures/shadow_oblig_omitted.ri: 1
-  docs/prds/v0_6/fixtures/shadow_oblig_redeclared.ri: 1
-  docs/prds/v0_6/fixtures/shadow_oblig_required.ri: 1
-  docs/prds/v0_6/fixtures/shadow_payload_binder.ri: 1
-  docs/prds/v0_6/fixtures/silent_undef_generate_geometry.ri: 1
-  docs/prds/v0_6/fixtures/silent_undef_unbound_param.ri: 1
-  docs/prds/v0_6/fixtures/surface_finish_area_cost.ri: 1
-  docs/prds/v0_6/fixtures/surface_finish_functional.ri: 1
-  docs/prds/v0_6/fixtures/thread_form_some_geometry.ri: 1
-  docs/prds/v0_6/fixtures/thread_repr_pragma.ri: 1
-  docs/prds/v0_6/fixtures/thread_spec_ctor_derived_lets.ri: 1
   # Units-length PRD: the ledger test binds its section 6 table.
   docs/prds/v0_6/units-length-gate-completion.md: 1
   # Ctor-conformance survey: the committed_survey_* tests read it.
@@ -182,7 +126,6 @@ module_overrides:
   docs/prds/v0_6/e3-granularity/analysis: 1
   docs/prds/v0_6/e3-granularity/analysis/results: 1
   docs/prds/v0_6/e3-granularity/analysis/results/20261010T200000Z: 1
-  docs/prds/v0_6/fixtures: 1
 
 # TEMP (Leo 2026-06-18): bumped the per-task verify timeout 1800 (package default) -> 3600 for cold-cache
 # verify-timeout relief until the Phase 6 warm-lane CoW pool (#4665) is live. REVERT at #4665.
@@ -208,6 +151,15 @@ module_overrides:
 # argument recorded below sits under 7200s, and an operator who believed cold verifies
 # were capped at 5400 would be sizing against a wall that does not exist.
 #
+# SWEEP OFF, HEAVY SET MOVED (task 10837). The role=background main-tip sweep that
+# the paragraphs below describe is off for every project (`main_tip_sweep_enabled:
+# false`, further down this file), so this key bounds no heavy run today. The heavy
+# set runs in the offline deep lane instead (DF_VERIFY_ROLE=offline, in the debug and
+# release profiles since task 10837), under that role's own verify.sh walls and
+# dark-factory's git.offline_lane_run_timeout_secs, not under this key. Which wall
+# binds which role is normative in docs/prds/offline-deep-test-lane.md DA6. Those
+# paragraphs stay as the record of what bounds the sweep if it is switched back on.
+#
 # THIS KEY IS ALSO THE OUTER WALL FOR THE role=background MAIN-TIP SWEEP
 # (task 7552). `run_main_tip_sweep` calls `run_full_verification(..., role='background')`,
 # which is the NON-merge branch of `_resolve_verify_timeout`: `is_merge_verify`
@@ -222,7 +174,7 @@ module_overrides:
 # ceilings; there is no margin arithmetic here to defend. What it DOES decide is
 # a cross-file relationship worth recording at the key that creates it: because
 # the sweep runs `--profile both --scope all` and is outside verify.sh's
-# `task|merge` heavy-exclusion, it runs all 8 members of
+# `task|merge` heavy-exclusion, it runs every member of
 # REIFY_HEAVY_NEXTEST_FILTER. As of task 7552 the per-test heavy ceiling in
 # reify's .config/nextest.toml (2160s) is sized to be REACHABLE under verify.sh's
 # 60m debug wall on this path, so a hung heavy test is SIGTERM'd BY NAME there
@@ -258,8 +210,10 @@ verify_command_timeout_secs: 7200
 # CORRECTION (task 7552): this parenthesis used to read "so no non-merge path runs the
 # debug+release passes cold together". That is false — role=background is non-merge and
 # forces --profile both. The conclusion it supported is unaffected (the merge path is still
-# bounded by the key below, not the one above), but the background sweep DOES run both
-# passes under verify_command_timeout_secs; see that key's own comment.
+# bounded by the key below, not the one above), but the background sweep, when enabled,
+# runs both passes under verify_command_timeout_secs. It is off today
+# (`main_tip_sweep_enabled: false`), and since task 10837 the heavy set's debug and
+# release passes run in the offline deep lane instead; see that key's own comment.
 # dark-factory orchestrator/src/orchestrator/verify.py's
 # `_resolve_verify_timeout` resolves the cold merge-verify OUTER wall via a
 # cascade whose FIRST branch returns this key when set (the is_merge_verify
@@ -288,7 +242,8 @@ verify_command_timeout_secs: 7200
 # by 10800 minus the others — an earlier revision of this comment claimed a
 # 300s margin and was wrong on both the model and the arithmetic.
 #
-# What tests/infra/test_occt_flock_gate.sh T10 guards is accordingly NOT a
+# What the merge outer-wall check in tests/infra/test_verify_role_policy.py
+# (formerly test_occt_flock_gate.sh T10) guards is accordingly NOT a
 # worst case but a NECESSARY-CONDITION lower bound over a deliberately chosen
 # SUBSET: the two terminal nextest passes, debug(3600s) + release(5400s) =
 # 9000s <= 10800s. Rationale for that subset: those two passes run back-to-back
@@ -1025,14 +980,14 @@ psi_admission:            # PRD dark_factory plans/load-throttle-harmonisation-p
   # cpu_some_avg10 and own_cpu_some_avg10 deliberately absent: off (D1, D2)
 
 # ── Lever C (multi-host post-merge verify) — ENABLED 2026-06-10 ───────────────
-# leo-laptop is a second verify host. Parity-proven 5/5 (dark-factory
+# A second (laptop) verify host is in use. Parity-proven 5/5 (dark-factory
 # docs/verdict-parity-report.md, 2026-06-10); the operator enable path landed via
-# df task 1716 (merge 26894cceec). Schema RECONCILED to the landed
-# VerifyRunnerConfig + verify_drift_check_every_n_lands — the staged proposal's
-# `drift_check_every_n_lands` key would have been silently dropped (extra='ignore').
-# K = 1 + enabled runners = 2 (LocalRunner trust-anchor on the workstation +
-# leo-laptop). Fail-safe: an unreachable laptop falls back to local, never stalls.
-# Remote verify hosts come from the private roster file (dark-factory SETUP.md §12), not from this file.
+# df task 1716 (merge 26894cceec).
+# Since 2026-11-28 (dark_factory gate 11738) this file declares no `verify_runners`
+# block: the remote verify host comes from a private roster file outside the repo
+# (dark-factory SETUP.md §12), and only the policy keys below live here.
+# K = 1 + enabled runners = 2 (LocalRunner trust-anchor on the workstation + the
+# remote host). Fail-safe: an unreachable remote host falls back to local, never stalls.
 # verify_host_policy: prefer_remote — 2026-09-30 (task 7269; dark_factory 5097).
 # Take the laptop first when it is free, fall back to local otherwise (the queue never
 # stalls). Measured 2026-09-03: the laptop runs verifies ~2.5x faster (p50 17.4 vs 43.4

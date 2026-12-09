@@ -42,6 +42,8 @@ members = [
     "crates/reify-eval-core",
     "crates/reify-eval-instances",
     "crates/reify-eval-source",
+    "crates/reify-foreign-module",
+    "crates/reify-step-import",
     "crates/workspace-feature-union",
     "tree-sitter-reify",
     "gui/src-tauri",
@@ -90,6 +92,8 @@ reify-version = { path = "crates/reify-version" }
 reify-eval-core = { path = "crates/reify-eval-core" }
 reify-eval-instances = { path = "crates/reify-eval-instances" }
 reify-eval-source = { path = "crates/reify-eval-source" }
+reify-foreign-module = { path = "crates/reify-foreign-module" }
+reify-step-import = { path = "crates/reify-step-import" }
 workspace-feature-union = { path = "crates/workspace-feature-union" }
 reify-gui = { path = "gui/src-tauri" }
 
@@ -122,6 +126,11 @@ tauri = { version = "2", features = ["devtools"] }
 notify = "6"
 
 tempfile = "3"
+
+# Generated foreign modules (crates/reify-foreign-module): the header's
+# SHA-256 digests and the generated module's source-relative path.
+sha2 = "0.10"
+pathdiff = "0.2"
 
 trybuild = "=1.0.125"
 

@@ -8,11 +8,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use reify_ir::{
-    BRepKind, Component, GeometryHandle, GeometryQuery, Placement, ProductKind, ProductNode,
-    ProductRef, ProductTree, Value,
+    BRepKind, Component, GeometryHandle, GeometryHandleId, GeometryQuery, Placement, ProductKind,
+    ProductNode, ProductRef, ProductTree, QueryError, Value,
 };
 use reify_kernel_occt::{
-    OcctKernel, StepBodyError, StepDocument, StepReadError, xstep_cascade_unit_for_test,
+    OcctKernel, StepBodyError, StepDocument, StepReadError, occt_soname,
+    xstep_cascade_unit_for_test,
 };
 
 const LOCATION_TOL: f64 = 1e-9;
@@ -530,4 +531,58 @@ fn body_access_errors_are_typed() {
             "a failed import of {product} must store nothing"
         );
     }
+}
+
+#[test]
+fn casting_body_bounds_are_typed() {
+    let doc = read_fixture("step_assembly_small.step");
+    let mut kernel = OcctKernel::new();
+    let casting = import_body(&mut kernel, &doc, &pref("CornerCasting", 1), 0);
+
+    let [min, max] = kernel.bounds(casting.id).expect("typed bounds");
+    let typed = [min[0], min[1], min[2], max[0], max[1], max[2]];
+    assert_bbox(
+        typed,
+        [0.0, 0.0, 0.0, 0.178, 0.162, 0.118],
+        "CornerCasting body 0 typed bounds",
+    );
+    assert_bbox(
+        typed,
+        bbox(&kernel, &casting),
+        "typed bounds against the BoundingBox query",
+    );
+
+    let unknown = GeometryHandleId(u64::MAX - 7);
+    assert!(
+        matches!(kernel.bounds(unknown), Err(QueryError::InvalidHandle(id)) if id == unknown),
+        "an unknown handle is the store's InvalidHandle"
+    );
+}
+
+#[test]
+fn occt_soname_is_the_pinned_link_version() {
+    let soname = occt_soname().expect("an OCCT build exports the SONAME it links");
+    let mut parts = soname.split('.');
+    let numeric = |part: Option<&str>| {
+        part.is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    };
+    assert!(
+        numeric(parts.next()) && numeric(parts.next()),
+        "{soname:?} starts with <digits>.<digits>"
+    );
+    // The maps name the file behind the SONAME symlink (`libTKernel.so.7.8`
+    // → `libTKernel.so.7.8.1`), so the SONAME is a prefix of a mapped name.
+    let tkernel = format!("libTKernel.so.{soname}");
+    let behind_soname = format!("{tkernel}.");
+    let libraries = mapped_library_names();
+    assert!(
+        libraries
+            .iter()
+            .any(|name| *name == tkernel || name.starts_with(&behind_soname)),
+        "{tkernel} is mapped into this process; mapped TKernel files: {:?}",
+        libraries
+            .iter()
+            .filter(|name| name.starts_with("libTKernel"))
+            .collect::<Vec<_>>()
+    );
 }

@@ -53,27 +53,17 @@ fn main() {
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set by cargo");
     let manifest_path = Path::new(&manifest_dir);
 
-    // Declare has_openvdb as a known cfg so rustc doesn't warn about unknown cfgs.
-    println!("cargo::rustc-check-cfg=cfg(has_openvdb)");
-    // Enable has_openvdb if OpenVDB native libraries are available.
-    if reify_build_utils::find(reify_build_utils::NativeDep::OpenVdb).is_some() {
-        println!("cargo:rustc-cfg=has_openvdb");
-    }
-    // Emit RPATH so test binaries that transitively link libopenvdb resolve it at runtime.
-    reify_build_utils::emit_rpath_for_tests(reify_build_utils::NativeDep::OpenVdb);
-
-    // Task 4743 (VolumeMesh realization α): declare + conditionally set has_gmsh
-    // so reify-eval's own #[cfg(has_gmsh)] integration tests gate correctly.
-    // A cfg emitted by the gmsh crate's build.rs does NOT propagate to
-    // dependents — each crate that wants to gate on gmsh availability must
-    // detect it itself. This mirrors the has_openvdb block above (the gmsh
+    // A cfg emitted by a kernel crate's build.rs does NOT propagate to
+    // dependents, so this crate requires OpenVDB and gmsh itself to set
+    // `has_openvdb` and `has_gmsh` for its own code and tests (the gmsh
     // dev-dep is a DEAD-STRIP-disciplined dev-dep: only test binaries with an
     // explicit gmsh linker anchor link it, so its inventory::submit! does not
     // pollute OCCT-only registry assertions in other test binaries).
-    println!("cargo::rustc-check-cfg=cfg(has_gmsh)");
-    if reify_build_utils::find(reify_build_utils::NativeDep::Gmsh).is_some() {
-        println!("cargo:rustc-cfg=has_gmsh");
-    }
+    reify_build_utils::require(reify_build_utils::NativeDep::OpenVdb);
+    // Emit RPATH so test binaries that transitively link libopenvdb resolve it at runtime.
+    reify_build_utils::emit_rpath_for_tests(reify_build_utils::NativeDep::OpenVdb);
+
+    reify_build_utils::require(reify_build_utils::NativeDep::Gmsh);
     // Emit RPATH so test binaries that transitively link libgmsh resolve it at runtime.
     reify_build_utils::emit_rpath_for_tests(reify_build_utils::NativeDep::Gmsh);
 

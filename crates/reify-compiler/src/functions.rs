@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, FIELD_ENTITY_PREFIX, Type,
+    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, FIELD_ENTITY_PREFIX, Severity, Type,
     ValueCellId,
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFnBody, CompiledFunction};
@@ -14,7 +14,8 @@ use crate::scope::CompilationScope;
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
     TypeAliasRegistry, convert_type_params, resolve_enum_type_with_args,
-    resolve_type_expr_with_aliases_kinded, resolve_type_with_aliases,
+    resolve_type_expr_with_aliases, resolve_type_expr_with_aliases_kinded,
+    resolve_type_with_aliases,
 };
 use crate::types::{CompiledField, CompiledFieldSource, TopologyTemplate};
 
@@ -977,36 +978,72 @@ pub(crate) fn compile_assoc_function(
     Some(compiled)
 }
 
-/// Resolve a type name in field context. Builtins, aliases, declared structures
-/// (StructureRef) and declared traits (TraitObject) resolve normally; only a name
-/// none of those hold (e.g. bare `Point3`/`Vector3`) coerces to StructureRef with
-/// a warning.
+/// Resolve a named field domain/codomain type expression. Builtins, aliases,
+/// declared structures (StructureRef) and declared traits (TraitObject) resolve
+/// normally, and an applied name (`Point3<Length>`, `Tensor<2, 3, Pressure>`)
+/// resolves in full, type args included. A bare name none of those hold (e.g.
+/// bare `Point3`/`Vector3`) coerces to StructureRef with a warning. An applied
+/// name that does not resolve is an error and poisons to `Type::Error`.
 pub(crate) fn resolve_field_type_name(
-    name: &str,
-    span: reify_core::SourceSpan,
+    type_expr: &reify_ast::TypeExpr,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
+    let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind else {
+        push_unresolved_field_type_error(type_expr, diagnostics);
+        return Type::Error;
+    };
     let empty_params = HashSet::new();
-    resolve_type_with_aliases(
-        name,
+    if type_args.is_empty() {
+        return resolve_type_with_aliases(
+            name,
+            &empty_params,
+            alias_registry,
+            structure_names,
+            trait_names,
+        )
+        .unwrap_or_else(|| {
+            diagnostics.push(
+                Diagnostic::warning(format!(
+                    "unresolved field type '{}', treating as structure reference",
+                    name
+                ))
+                .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
+            );
+            Type::StructureRef(name.to_string())
+        });
+    }
+    let diagnostics_before = diagnostics.len();
+    resolve_type_expr_with_aliases(
+        type_expr,
         &empty_params,
         alias_registry,
+        diagnostics,
         structure_names,
         trait_names,
     )
     .unwrap_or_else(|| {
-        diagnostics.push(
-            Diagnostic::warning(format!(
-                "unresolved field type '{}', treating as structure reference",
-                name
-            ))
-            .with_label(DiagnosticLabel::new(span, "unknown type name")),
-        );
-        Type::StructureRef(name.to_string())
+        let already_reported = diagnostics[diagnostics_before..]
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+        if !already_reported {
+            push_unresolved_field_type_error(type_expr, diagnostics);
+        }
+        Type::Error
     })
+}
+
+fn push_unresolved_field_type_error(
+    type_expr: &reify_ast::TypeExpr,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    diagnostics.push(
+        Diagnostic::error(format!("unresolved field type: {type_expr}"))
+            .with_code(DiagnosticCode::UnresolvedType)
+            .with_label(DiagnosticLabel::new(type_expr.span, "unknown type")),
+    );
 }
 
 /// Check whether `body_ty` is compatible with the declared `codomain_ty` as an
@@ -1047,9 +1084,8 @@ pub(crate) fn compile_field(
     // the Function/arrow arms keep Type::dimensionless_scalar() — the arrow type
     // resolves fine, it is merely disallowed in this position (see those arms below).
     let domain_type = match &field_def.domain_type.kind {
-        reify_ast::TypeExprKind::Named { name, .. } => resolve_field_type_name(
-            name.as_str(),
-            field_def.domain_type.span,
+        reify_ast::TypeExprKind::Named { .. } => resolve_field_type_name(
+            &field_def.domain_type,
             alias_registry,
             structure_names,
             trait_names,
@@ -1129,9 +1165,8 @@ pub(crate) fn compile_field(
         }
     };
     let codomain_type = match &field_def.codomain_type.kind {
-        reify_ast::TypeExprKind::Named { name, .. } => resolve_field_type_name(
-            name.as_str(),
-            field_def.codomain_type.span,
+        reify_ast::TypeExprKind::Named { .. } => resolve_field_type_name(
+            &field_def.codomain_type,
             alias_registry,
             structure_names,
             trait_names,

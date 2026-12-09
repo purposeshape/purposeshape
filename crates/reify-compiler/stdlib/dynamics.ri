@@ -61,8 +61,11 @@ import std.kinematic
 //   com     : Point3<Length>        — centre of mass in the body frame.
 //   inertia : Matrix<3,3,MomentOfInertia> — 3×3 inertia tensor (body frame, about CoM).
 //                                    Each cell is a MomentOfInertia, kg·m²/rad²
-//                                    (#5825), written e.g. `1kg*m^2/rad^2`; a bare
-//                                    number is read as that SI magnitude. Must be
+//                                    (#5825). Write `diag([…])` or `matrix([[…]])`
+//                                    of MomentOfInertia entries, e.g.
+//                                    `diag([0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2])`;
+//                                    a bare nested list, or bare-number entries,
+//                                    are compile errors here. Must be
 //                                    PSD — validated at ctor time by the
 //                                    reify-eval PSD hook
 //                                    (dynamics_psd.rs); non-PSD inertia replaces

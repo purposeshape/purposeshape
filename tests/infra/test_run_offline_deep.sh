@@ -25,6 +25,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_in_plan (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -60,15 +62,18 @@ assert "scripts/run-offline-deep.sh contains 'set -euo pipefail'" \
 # plan (verify.sh test --print-plan run under DF_VERIFY_ROLE=offline).
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Test 2: --print-plan yields the OFFLINE plan (role=offline, profile=release) ---"
+echo "--- Test 2: --print-plan yields the OFFLINE plan (role=offline, profile=both) ---"
 
 # Capture rc via `|| PLAN_RC=$?` so a RED-phase missing wrapper (pre step-2,
 # `bash <missing-file>` exits 127) reports clean assertion FAILs below
-# instead of tripping this script's own set -e on the failing command
-# substitution. Stderr discarded so PLAN_FULL is pure stdout.
+# instead of tripping this script's own set -e on a failed capture.
+# Stderr discarded so PLAN_FULL is pure stdout.
 PLAN_RC=0
-PLAN_FULL="$(bash "$RUN_OFFLINE_DEEP" --print-plan 2>/dev/null)" || PLAN_RC=$?
-PLAN_CMDS="$(printf '%s\n' "$PLAN_FULL" | grep -v '^#')"
+PLAN_FULL=""
+capture_print_plan PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$RUN_OFFLINE_DEEP" --print-plan 2>/dev/null || PLAN_RC=$?
+assert "run-offline-deep.sh --print-plan: plan capture is complete" plan_capture_complete "$PLAN_FULL"
+PLAN_CMDS="$(plan_strip_comments "$PLAN_FULL")"
 
 assert "run-offline-deep.sh --print-plan exits 0" \
     test "$PLAN_RC" -eq 0
@@ -81,8 +86,8 @@ assert "--print-plan: header shows role=offline" \
     bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "role=offline"' \
     _ "$PLAN_FULL"
 
-assert "--print-plan: header shows profile=release" \
-    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=release"' \
+assert "--print-plan: header shows profile=both (the offline role runs debug and release, task 10837)" \
+    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=both"' \
     _ "$PLAN_FULL"
 
 assert "--print-plan: at least 1 cargo command line (sanity)" \
@@ -172,6 +177,14 @@ if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "--print-plan: plan contains --run-ignored all" \
         bash -c 'printf "%s\n" "$1" | grep -qF -- "--run-ignored all"' \
         _ "$PLAN_CMDS"
+
+    assert "--print-plan: plan has a debug heavy pass (a heavy -E line without --release)" \
+        bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -vqF -- " --release "' \
+        _ "$PLAN_CMDS" "$POSITIVE_PATTERN"
+
+    assert "--print-plan: the debug heavy pass runs no ignored tests (no --run-ignored on it)" \
+        bash -c '! printf "%s\n" "$1" | grep -F -- "$2" | grep -vF -- " --release " | grep -qF -- "--run-ignored"' \
+        _ "$PLAN_CMDS" "$POSITIVE_PATTERN"
 else
     echo ""
     echo "--- positive assertions SKIPPED (nextest not available on this host) ---"

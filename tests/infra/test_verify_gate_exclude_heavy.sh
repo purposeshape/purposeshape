@@ -265,9 +265,13 @@ _heavy_header_matches_commands() {
     [ -n "$header" ] || return 1
     value="${header##*HEAVY=}"
     commands="$(printf '%s\n' "$1" | grep -v '^#' || true)"
-    printf '%s\n' "$commands" | grep -qE -- "$TEST_PASS_PATTERN" || return 1
-    printf '%s\n' "$commands" | grep -qF -- "$NOT_PATTERN" && has_not=1
-    printf '%s\n' "$commands" | grep -qF -- "$POSITIVE_PATTERN" && has_pos=1
+    # Here-strings, not `printf | grep -q`: under pipefail a grep -q that
+    # matches early closes the pipe, and a printf still writing a long plan
+    # (the offline plan carries two heavy passes) dies of SIGPIPE, so the
+    # pipeline reports 141 on a line that IS present.
+    grep -qE -- "$TEST_PASS_PATTERN" <<<"$commands" || return 1
+    grep -qF -- "$NOT_PATTERN" <<<"$commands" && has_not=1
+    grep -qF -- "$POSITIVE_PATTERN" <<<"$commands" && has_pos=1
     case "$value" in
         excluded) [ "$has_not" -eq 1 ] && [ "$has_pos" -eq 0 ] ;;
         only)     [ "$has_not" -eq 0 ] && [ "$has_pos" -eq 1 ] ;;
@@ -283,8 +287,15 @@ _assert_heavy_header() {
         _ "$(_heavy_header "$plan")" "$want"
 }
 
+# _capture_full_plan <out_var> <label> <action> [env(1) args...] — capture
+# `verify.sh <action> --scope all --print-plan`, run under env(1) with the given
+# args, into <out_var> and assert the capture is complete.
 _capture_full_plan() {
-    bash "$REPO_ROOT/scripts/verify.sh" "$1" --scope all --print-plan || true
+    local _cfp_var="$1" _cfp_label="$2" _cfp_action="$3"
+    shift 3
+    capture_print_plan "$_cfp_var" "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        env "$@" bash "$REPO_ROOT/scripts/verify.sh" "$_cfp_action" --scope all --print-plan 2>/dev/null || true
+    assert "$_cfp_label: plan capture is complete" plan_capture_complete "${!_cfp_var}"
 }
 
 # Case labels and their plans, kept in step so the consistency pass (5)
@@ -292,7 +303,7 @@ _capture_full_plan() {
 HEAVY_CASE_LABELS=()
 HEAVY_CASE_PLANS=()
 
-_plan="$(DF_VERIFY_ROLE=background REIFY_GATE_EXCLUDE_HEAVY=1 _capture_full_plan test)"
+_capture_full_plan _plan "role=background, knob=1" test DF_VERIFY_ROLE=background REIFY_GATE_EXCLUDE_HEAVY=1
 _assert_heavy_header \
     "role=background, knob=1: header says HEAVY=included (env set, effect none — the knob is role-scoped)" \
     "$_plan" included
@@ -304,25 +315,23 @@ else
     _gate_knob_on_want=included; _gate_knob_on_why=" (the cargo-test fallback has no -E)"
 fi
 for _role in task merge; do
-    _plan="$(DF_VERIFY_ROLE="$_role" REIFY_GATE_EXCLUDE_HEAVY=1 _capture_full_plan test)"
+    _capture_full_plan _plan "role=$_role, knob=1" test DF_VERIFY_ROLE="$_role" REIFY_GATE_EXCLUDE_HEAVY=1
     _assert_heavy_header \
         "role=$_role, knob=1 (nextest=$NEXTEST_AVAILABLE): header says HEAVY=$_gate_knob_on_want$_gate_knob_on_why" \
         "$_plan" "$_gate_knob_on_want"
     HEAVY_CASE_LABELS+=("role=$_role, knob=1"); HEAVY_CASE_PLANS+=("$_plan")
 done
 
-_plan="$(env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=task \
-    bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true)"
+_capture_full_plan _plan "role=task, knob unset" test -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=task
 _assert_heavy_header "role=task, knob unset: header says HEAVY=included" "$_plan" included
 HEAVY_CASE_LABELS+=("role=task, knob unset"); HEAVY_CASE_PLANS+=("$_plan")
 
-_plan="$(DF_VERIFY_ROLE=task REIFY_GATE_EXCLUDE_HEAVY=0 _capture_full_plan test)"
+_capture_full_plan _plan "role=task, knob=0" test DF_VERIFY_ROLE=task REIFY_GATE_EXCLUDE_HEAVY=0
 _assert_heavy_header "role=task, knob=0: header says HEAVY=included" "$_plan" included
 HEAVY_CASE_LABELS+=("role=task, knob=0"); HEAVY_CASE_PLANS+=("$_plan")
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    _plan="$(env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
-        bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true)"
+    _capture_full_plan _plan "role=offline, knob unset" test -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline
     _assert_heavy_header "role=offline, knob unset: header says HEAVY=only" "$_plan" only
     HEAVY_CASE_LABELS+=("role=offline, knob unset"); HEAVY_CASE_PLANS+=("$_plan")
 else
@@ -334,7 +343,7 @@ for _i in "${!HEAVY_CASE_PLANS[@]}"; do
         _heavy_header_matches_commands "${HEAVY_CASE_PLANS[$_i]}"
 done
 
-_plan="$(DF_VERIFY_ROLE=task REIFY_GATE_EXCLUDE_HEAVY=1 _capture_full_plan lint)"
+_capture_full_plan _plan "role=task, knob=1, action=lint" lint DF_VERIFY_ROLE=task REIFY_GATE_EXCLUDE_HEAVY=1
 assert "role=task, knob=1, action=lint: plan has NO heavy partition header (no test passes to describe; scoping guard, green on arrival)" \
     bash -c '! printf "%s\n" "$1" | grep -q -- "^$2"' \
     _ "$_plan" "$HEAVY_HEADER_PREFIX"
@@ -350,8 +359,11 @@ git -C "$CLEAN_INDEX_FIX" init -q
 git -C "$CLEAN_INDEX_FIX" add scripts .config
 git -C "$CLEAN_INDEX_FIX" -c user.email=test@invalid.local -c user.name=test commit -q -m base
 
-_plan="$(DF_VERIFY_ROLE=task REIFY_GATE_EXCLUDE_HEAVY=1 \
-    bash "$CLEAN_INDEX_FIX/scripts/verify.sh" test --scope staged --print-plan || true)"
+capture_print_plan _plan "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_GATE_EXCLUDE_HEAVY=1 \
+    bash "$CLEAN_INDEX_FIX/scripts/verify.sh" test --scope staged --print-plan 2>/dev/null || true
+assert "role=task, knob=1, action=test, --scope staged, clean index: plan capture is complete" \
+    plan_capture_complete "$_plan"
 assert "role=task, knob=1, action=test, --scope staged, clean index: plan classifies RUN_RUST=0 (precondition — a test action with no test passes)" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "# scope decision — RUN_RUST=0 "' \
     _ "$_plan"

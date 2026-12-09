@@ -649,6 +649,28 @@ impl CompiledExpr {
         }
     }
 
+    /// Create an `if condition then then_branch else else_branch` expression.
+    pub fn conditional(
+        condition: CompiledExpr,
+        then_branch: CompiledExpr,
+        else_branch: CompiledExpr,
+        result_type: Type,
+    ) -> Self {
+        let content_hash = ContentHash::of(&[TAG_CONDITIONAL])
+            .combine(condition.content_hash)
+            .combine(then_branch.content_hash)
+            .combine(else_branch.content_hash);
+        CompiledExpr {
+            kind: CompiledExprKind::Conditional {
+                condition: Box::new(condition),
+                then_branch: Box::new(then_branch),
+                else_branch: Box::new(else_branch),
+            },
+            result_type,
+            content_hash,
+        }
+    }
+
     /// Call `f` on each DIRECT child expression in evaluation order, stopping
     /// at the first `Break`. A child is a sub-expression evaluated in this
     /// node's scope; `StructureInstanceCtor.lets` are template-local and are
@@ -947,19 +969,7 @@ impl CompiledExpr {
                 let new_cond = condition.map_value_refs(f);
                 let new_then = then_branch.map_value_refs(f);
                 let new_else = else_branch.map_value_refs(f);
-                let content_hash = ContentHash::of(&[TAG_CONDITIONAL])
-                    .combine(new_cond.content_hash)
-                    .combine(new_then.content_hash)
-                    .combine(new_else.content_hash);
-                CompiledExpr {
-                    kind: CompiledExprKind::Conditional {
-                        condition: Box::new(new_cond),
-                        then_branch: Box::new(new_then),
-                        else_branch: Box::new(new_else),
-                    },
-                    result_type,
-                    content_hash,
-                }
+                CompiledExpr::conditional(new_cond, new_then, new_else, result_type)
             }
             CompiledExprKind::Match { discriminant, arms } => {
                 let new_disc = discriminant.map_value_refs(f);
@@ -1913,27 +1923,6 @@ mod tests {
     use reify_core::hash::ContentHash;
     use reify_core::identity::ValueCellId;
 
-    fn make_conditional(
-        condition: CompiledExpr,
-        then_branch: CompiledExpr,
-        else_branch: CompiledExpr,
-        result_type: Type,
-    ) -> CompiledExpr {
-        let hash = ContentHash::of(&[TAG_CONDITIONAL])
-            .combine(condition.content_hash)
-            .combine(then_branch.content_hash)
-            .combine(else_branch.content_hash);
-        CompiledExpr {
-            kind: CompiledExprKind::Conditional {
-                condition: Box::new(condition),
-                then_branch: Box::new(then_branch),
-                else_branch: Box::new(else_branch),
-            },
-            result_type,
-            content_hash: hash,
-        }
-    }
-
     fn make_function_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> CompiledExpr {
         let hash = ContentHash::of(name.as_bytes());
         CompiledExpr {
@@ -1996,7 +1985,7 @@ mod tests {
         let cond = CompiledExpr::literal(Value::Bool(true), Type::Bool);
         let then_br = CompiledExpr::literal(Value::Int(1), Type::Int);
         let else_br = CompiledExpr::literal(Value::Int(2), Type::Int);
-        let expr = make_conditional(cond, then_br, else_br, Type::Int);
+        let expr = CompiledExpr::conditional(cond, then_br, else_br, Type::Int);
         let mut count = 0;
         expr.walk(&mut |_| count += 1);
         assert_eq!(count, 4);
@@ -2268,7 +2257,7 @@ mod tests {
             Type::length(),
         );
         let else_br = CompiledExpr::binop(BinOp::Gt, d, two_mm, Type::Bool);
-        let expr = make_conditional(condition, then_br, else_br, Type::Bool);
+        let expr = CompiledExpr::conditional(condition, then_br, else_br, Type::Bool);
         let mut refs = Vec::new();
         expr.walk(&mut |node| {
             if let CompiledExprKind::ValueRef(vid) = &node.kind {
@@ -2438,7 +2427,7 @@ mod tests {
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let cond_else = CompiledExpr::list_literal(vec![], Type::List(Box::new(Type::dimensionless_scalar())));
-        let mut tree = make_conditional(
+        let mut tree = CompiledExpr::conditional(
             CompiledExpr::literal(Value::Bool(true), Type::Bool),
             cond_then,
             cond_else,

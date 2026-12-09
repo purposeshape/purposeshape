@@ -10,6 +10,7 @@ use reify_ir::{
 };
 
 use crate::ffi;
+use crate::ffi_fault::FfiFault;
 use crate::history;
 use crate::op_args::{
     AXIS_MAG_SQ_MIN, extract_f64, extract_length_f64, validate_all_positive_finite,
@@ -51,11 +52,13 @@ pub(crate) fn execute_split(
     let materialized: Vec<cxx::UniquePtr<ffi::ffi::OcctShape>> = {
         let shape = store.get(target)?;
         let vec = ffi::ffi::split_shape(shape, ox, oy, oz, nx, ny, nz)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         let len = ffi::ffi::shape_vec_len(&vec);
         let mut buf = Vec::with_capacity(len);
         for i in 0..len {
             let sub = ffi::ffi::shape_vec_at(&vec, i)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             buf.push(sub);
         }
@@ -90,6 +93,7 @@ pub(crate) fn make_compound(
         }
         // All shapes pushed; the shared borrow of the store ends here.
         ffi::ffi::make_compound(&vec)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?
     };
     store
@@ -113,7 +117,9 @@ pub(crate) fn fuse_all(
             let shape = store.get(id)?;
             ffi::ffi::shape_vec_push(vec.pin_mut(), shape);
         }
-        ffi::ffi::fuse_all(&vec).map_err(|e| GeometryError::OperationFailed(e.to_string()))?
+        ffi::ffi::fuse_all(&vec)
+            .map_err(FfiFault::from)
+            .map_err(|e| GeometryError::OperationFailed(e.to_string()))?
     };
     // The single-element path is an identity passthrough of the sole
     // input shape (any kind), so it keeps that input's classification.
@@ -133,6 +139,7 @@ pub(crate) fn store_transformed(
     let shape = store.get(source)?;
     let props = ffi::ffi::Transform3Props::from(t);
     let new_shape = ffi::ffi::apply_transform_to_shape(shape, &props)
+        .map_err(FfiFault::from)
         .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
     store.insert(new_shape, ReprPolicy::Inherit(source))
 }
@@ -157,6 +164,7 @@ pub(crate) fn draft_faces(
     let plane_shape = store.get(plane)?;
     let result_shape =
         ffi::ffi::draft_faces_shape(shape, angle_rad, plane_shape, &face_indices)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
     store.insert(result_shape, ReprPolicy::Classify)
 }
@@ -182,6 +190,7 @@ pub(crate) fn shell_solid_faces(
     )?;
     let shape = store.get(target)?;
     let result_shape = ffi::ffi::shell_shape(shape, thickness, &face_indices)
+        .map_err(FfiFault::from)
         .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
     store.insert(result_shape, ReprPolicy::Classify)
 }
@@ -201,6 +210,7 @@ pub(crate) fn execute(
             let z = extract_length_f64(size_z, op, "size_z")?;
             validate_all_positive_finite(&[x, y, z], BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE)?;
             let built = ffi::ffi::make_box(x, y, z)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -210,6 +220,7 @@ pub(crate) fn execute(
             validate_positive_finite(r, "cylinder radius")?;
             validate_positive_finite(h, "cylinder height")?;
             let built = ffi::ffi::make_cylinder(r, h)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -217,6 +228,7 @@ pub(crate) fn execute(
             let r = extract_length_f64(radius, op, "radius")?;
             validate_all_positive_finite(&[r], SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE)?;
             let built = ffi::ffi::make_sphere(r)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -242,10 +254,13 @@ pub(crate) fn execute(
             // Reuses validated FFI primitives rather than adding a
             // bespoke C++ wrapper (mirrors ExtrudeSymmetric pattern).
             let outer_shape = ffi::ffi::make_cylinder(outer, h)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             let inner_shape = ffi::ffi::make_cylinder(inner, h)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             let built = ffi::ffi::boolean_cut(&outer_shape, &inner_shape)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -274,6 +289,7 @@ pub(crate) fn execute(
             }
             validate_positive_finite(h, "cone height")?;
             let built = ffi::ffi::make_cone(bottom_r, top_r, h)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -296,6 +312,7 @@ pub(crate) fn execute(
                 ));
             }
             let built = ffi::ffi::make_wedge(w, d, h, ltx)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -316,6 +333,7 @@ pub(crate) fn execute(
                 ));
             }
             let built = ffi::ffi::make_torus(major, minor)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -344,6 +362,7 @@ pub(crate) fn execute(
                 ));
             }
             let built = ffi::ffi::make_half_space(px, py, pz, nx, ny, nz)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -351,6 +370,7 @@ pub(crate) fn execute(
             let l = store.get(*left)?;
             let r = store.get(*right)?;
             let fused = ffi::ffi::boolean_fuse(l, r)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(fused, ReprPolicy::Classify)
         }
@@ -358,6 +378,7 @@ pub(crate) fn execute(
             let l = store.get(*left)?;
             let r = store.get(*right)?;
             let cut = ffi::ffi::boolean_cut(l, r)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(cut, ReprPolicy::Classify)
         }
@@ -365,6 +386,7 @@ pub(crate) fn execute(
             let l = store.get(*left)?;
             let r = store.get(*right)?;
             let common = ffi::ffi::boolean_common(l, r)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(common, ReprPolicy::Classify)
         }
@@ -422,6 +444,7 @@ pub(crate) fn execute(
                 )));
             }
             let built = ffi::ffi::translate_shape(shape, *dx, *dy, *dz)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
@@ -448,6 +471,7 @@ pub(crate) fn execute(
                 ));
             }
             let built = ffi::ffi::rotate_shape(shape, axis[0], axis[1], axis[2], *angle_rad)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
@@ -472,6 +496,7 @@ pub(crate) fn execute(
                 *count as u32,
                 sp,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -501,6 +526,7 @@ pub(crate) fn execute(
                 *count as u32,
                 total_angle,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -536,6 +562,7 @@ pub(crate) fn execute(
                 plane_normal[1],
                 plane_normal[2],
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
@@ -547,6 +574,7 @@ pub(crate) fn execute(
                 ffi::ffi::shape_vec_push(vec.pin_mut(), shape);
             }
             let built = ffi::ffi::loft_profiles(&vec)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -567,6 +595,7 @@ pub(crate) fn execute(
                 let shape = store.get(*target)?;
                 let plane_shape = store.get(*plane)?;
                 let built = ffi::ffi::draft_shape(shape, angle_rad, plane_shape)
+                    .map_err(FfiFault::from)
                     .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
                 ArmOutcome::New(built, ReprPolicy::Classify)
             } else {
@@ -579,6 +608,7 @@ pub(crate) fn execute(
             let shape = store.get(*target)?;
             let off = extract_length_f64(offset, op, "offset")?;
             let built = ffi::ffi::thicken_shape(shape, off)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -605,6 +635,7 @@ pub(crate) fn execute(
                     ),
                     (None, None) => ffi::ffi::make_offset_curve(shape, dist),
                 }
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?
             };
             ArmOutcome::New(result, ReprPolicy::Fixed(BRepKind::Wire))
@@ -613,6 +644,7 @@ pub(crate) fn execute(
             let shape = store.get(*target)?;
             let w = extract_length_f64(width, op, "width")?;
             let built = ffi::ffi::zone_slab_shape(shape, w)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -620,6 +652,7 @@ pub(crate) fn execute(
             let shape = store.get(*target)?;
             let d = extract_length_f64(distance, op, "distance")?;
             let built = ffi::ffi::offset_solid_shape(shape, d)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -627,6 +660,7 @@ pub(crate) fn execute(
             let shape = store.get(*target)?;
             let d = extract_length_f64(distance, op, "distance")?;
             let out = ffi::ffi::make_offset_surface(shape, d)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             // `BRepKind::Face` assumes a single-face input/result, true
             // for every current DSL surface producer. See
@@ -653,6 +687,7 @@ pub(crate) fn execute(
                 let face_indices: Vec<u32> =
                     faces_to_remove.iter().map(|&i| i as u32).collect();
                 let built = ffi::ffi::shell_shape(shape, th, &face_indices)
+                    .map_err(FfiFault::from)
                     .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
                 ArmOutcome::New(built, ReprPolicy::Classify)
             }
@@ -665,6 +700,7 @@ pub(crate) fn execute(
                 )));
             }
             let built = ffi::ffi::scale_shape(shape, *factor, 0.0, 0.0, 0.0)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
@@ -697,6 +733,7 @@ pub(crate) fn execute(
             let built = ffi::ffi::rotate_around_shape(
                 shape, point[0], point[1], point[2], axis[0], axis[1], axis[2], *angle_rad,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
@@ -763,6 +800,7 @@ pub(crate) fn execute(
                 translation[1],
                 translation[2],
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
@@ -782,6 +820,7 @@ pub(crate) fn execute(
             let built = ffi::ffi::gtransform_shape(
                 shape, *sx, 0.0, 0.0, 0.0, *sy, 0.0, 0.0, 0.0, *sz, 0.0, 0.0, 0.0,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
@@ -790,6 +829,7 @@ pub(crate) fn execute(
             validate_extrude_distance(dist, "extrude")?;
             let profile_shape = store.get(*profile)?;
             let built = ffi::ffi::make_prism(profile_shape, 0.0, 0.0, dist)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -811,6 +851,7 @@ pub(crate) fn execute(
                 axis_dir[2],
                 *angle_rad,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -819,6 +860,7 @@ pub(crate) fn execute(
             let path_shape = store.get(*path)?;
             validate_sweep_pose(profile_shape, path_shape)?;
             let shape = ffi::ffi::make_pipe(profile_shape, path_shape)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Classify)
         }
@@ -831,17 +873,21 @@ pub(crate) fn execute(
             // aligned to the start-tangent, then sweep. This supports paths
             // with ANY finite start-tangent (not just +Z).
             let t = ffi::ffi::wire_start_tangent(path_shape)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             // Copy the tangent components before the by-value validate guard
             // consumes `t` (Point3 is not Copy).
             let (tx, ty, tz) = (t.x, t.y, t.z);
             validate_pipe_start_tangent(t)?;
             let p = ffi::ffi::wire_start_point(path_shape)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             let circle_shape =
                 ffi::ffi::make_oriented_circle_face(r, p.x, p.y, p.z, tx, ty, tz)
+                    .map_err(FfiFault::from)
                     .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             let built = ffi::ffi::make_pipe(&circle_shape, path_shape)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -856,8 +902,10 @@ pub(crate) fn execute(
             // C++ wrapper.
             let profile_shape = store.get(*profile)?;
             let prism = ffi::ffi::make_prism(profile_shape, 0.0, 0.0, dist)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             let built = ffi::ffi::translate_shape(&prism, 0.0, 0.0, -dist / 2.0)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -879,6 +927,7 @@ pub(crate) fn execute(
             }
             let profile_shape = store.get(*profile)?;
             let built = ffi::ffi::make_prism_infinite(profile_shape, dx, dy, dz, *both)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -896,6 +945,7 @@ pub(crate) fn execute(
             let path_shape = store.get(*path)?;
             let guide_shape = store.get(*guide)?;
             let shape = ffi::ffi::make_pipe_shell(profile_shape, path_shape, guide_shape)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Classify)
         }
@@ -921,6 +971,7 @@ pub(crate) fn execute(
                 ffi::ffi::shape_vec_push(guide_vec.pin_mut(), shape);
             }
             let shape = ffi::ffi::loft_guided_profiles(&profile_vec, &guide_vec)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Classify)
         }
@@ -935,6 +986,7 @@ pub(crate) fn execute(
             crate::floor_constants::line_segment_rust_guard(x2 - x1, y2 - y1, z2 - z1)
                 .map_err(GeometryError::OperationFailed)?;
             let shape = ffi::ffi::make_line_wire(*x1, *y1, *z1, *x2, *y2, *z2)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Wire))
         }
@@ -963,6 +1015,7 @@ pub(crate) fn execute(
                 axis[1],
                 axis[2],
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Wire))
         }
@@ -975,6 +1028,7 @@ pub(crate) fn execute(
             validate_positive_finite(*pitch, "helix pitch")?;
             validate_positive_finite(*height, "helix height")?;
             let shape = ffi::ffi::make_helix_wire(*radius, *pitch, *height)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Wire))
         }
@@ -986,6 +1040,7 @@ pub(crate) fn execute(
             }
             let coords: Vec<f64> = points.iter().flat_map(|p| p.iter().copied()).collect();
             let shape = ffi::ffi::make_interp_curve(&coords, points.len())
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Wire))
         }
@@ -1000,6 +1055,7 @@ pub(crate) fn execute(
                 .flat_map(|p| p.iter().copied())
                 .collect();
             let shape = ffi::ffi::make_bezier_curve(&coords, control_points.len())
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Wire))
         }
@@ -1048,6 +1104,7 @@ pub(crate) fn execute(
                 knots,
                 *degree as i32,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Wire))
         }
@@ -1104,6 +1161,7 @@ pub(crate) fn execute(
                 *count2 as u32,
                 sp2,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -1134,6 +1192,7 @@ pub(crate) fn execute(
                 .collect();
             let num_transforms = transforms.len() as u32;
             let built = ffi::ffi::arbitrary_pattern(shape, &flat_transforms, num_transforms)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -1143,6 +1202,7 @@ pub(crate) fn execute(
             validate_positive_finite(w, "rectangle_profile width")?;
             validate_positive_finite(h, "rectangle_profile height")?;
             let shape = ffi::ffi::make_rectangle_face(w, h, 0.0)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
@@ -1150,6 +1210,7 @@ pub(crate) fn execute(
             let r = extract_length_f64(radius, op, "radius")?;
             validate_positive_finite(r, "circle_profile radius")?;
             let shape = ffi::ffi::make_circle_face(r, 0.0)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
@@ -1162,6 +1223,7 @@ pub(crate) fn execute(
             // Flatten Vec<[f64; 2]> → Vec<f64> for the FFI (mirrors the InterpCurve arm).
             let coords: Vec<f64> = points.iter().flat_map(|p| p.iter().copied()).collect();
             let shape = ffi::ffi::make_polygon_face(&coords, points.len(), 0.0)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
@@ -1171,6 +1233,7 @@ pub(crate) fn execute(
             validate_positive_finite(a, "ellipse_profile semi_major")?;
             validate_positive_finite(b, "ellipse_profile semi_minor")?;
             let shape = ffi::ffi::make_ellipse_face(a, b, 0.0)
+                .map_err(FfiFault::from)
                 .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
@@ -1279,6 +1342,7 @@ pub(crate) fn execute(
                 *u_degree as i32,
                 *v_degree as i32,
             )
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }

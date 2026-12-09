@@ -14,18 +14,32 @@
 //! so that an inherited declarer answering alike comes to declare a child
 //! or stops declaring one, drawn by `child_draws`, and probes, which log
 //! what each read through their views gave and whether it depended on that
-//! view's own substitution, a probe met inside another's trials included)
-//! in
+//! view's own substitution, a probe met inside another's trials included,
+//! and a probe over unknowns that read it, whose reads through its view
+//! reach a count and a guard on trial and a supposed place below an absent
+//! parent or of another type, drawn by `on_trial_draws`) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
-//! inherits what is kept there (contract 4.4), at the gate's fixed seeds,
+//! inherits what is kept there (contract 4.4), among them a request left
+//! unfinished on a snapshot that itself inherited, so that a later snapshot
+//! inherits from one whose demand is unanswered and whose own confirmation
+//! may be outstanding (leaf ξ₁), and requests whose demand is replaced,
+//! dropping a path they were told whose reads an edit then changes, which
+//! the first request on that edit demands again (leaf ξ₂), and limit
+//! settings lowered and raised again across an inheritance, so that a
+//! node a live request keeps comes to fail a setting and to pass it again
+//! (leaf ξ₃), at the gate's fixed seeds,
 //! pass check 1, check 2, check 3 (the debug mode re-derives every final
 //! answer told from its snapshot's index and agrees), the order check and
-//! the budget check, and together reach every shape the census names, so
+//! the budget check, and the edited-snapshot comparison, run on every
+//! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
+//! and together reach every shape the census names, so
 //! the run is not vacuous.
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
-//! gate (PRD 5.5).
+//! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how
+//! many sequences ran and how many host events they held, the counts the
+//! amendment log records of a wide run (PRD 12.2).
 
 use std::env::{self, VarError};
 use std::ops::RangeInclusive;
@@ -42,15 +56,15 @@ use super::shrink::shrink;
 /// Widens the run to seeds 1..=N outside the gate.
 const WIDEN: &str = "REIFY_EVAL_CORE_SEQUENCES";
 
-/// The seeds to run: the gate's, unless `WIDEN` names a number of seeds.
-fn seeds() -> RangeInclusive<u64> {
+/// The seeds `WIDEN` widens the run to, if it names a number of seeds.
+fn widened() -> Option<RangeInclusive<u64>> {
     match env::var(WIDEN) {
-        Err(VarError::NotPresent) => GATE_SEEDS,
+        Err(VarError::NotPresent) => None,
         Ok(text) => {
             let last = text
                 .parse()
                 .unwrap_or_else(|_| panic!("{WIDEN}={text:?} is not a number of seeds"));
-            1..=last
+            Some(1..=last)
         }
         Err(unreadable) => panic!("{WIDEN} cannot be read: {unreadable}"),
     }
@@ -69,9 +83,13 @@ fn regression(seed: u64, case: Case, mismatch: &Mismatch) -> String {
 
 #[test]
 fn random_sequences_with_edits_over_every_toy_kind_satisfy_g0() {
+    let widened = widened();
     let mut reach = Reach::default();
-    for seed in seeds() {
+    let (mut sequences, mut host_events) = (0_u64, 0);
+    for seed in widened.clone().unwrap_or(GATE_SEEDS) {
         let case = gate_case(seed);
+        sequences += 1;
+        host_events += case.events.len();
         match check(&case, &toy_core) {
             Ok(found) => reach.add(&found),
             Err(mismatch) => panic!(
@@ -79,6 +97,9 @@ fn random_sequences_with_edits_over_every_toy_kind_satisfy_g0() {
                 regression(seed, case, &mismatch)
             ),
         }
+    }
+    if let Some(seeds) = widened {
+        println!("G0 wide run: seeds {seeds:?}, {sequences} sequences, {host_events} host events");
     }
     assert_eq!(
         reach.missing(),

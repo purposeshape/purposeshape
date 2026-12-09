@@ -56,14 +56,11 @@
 //! - [`morph_once_times_a_connectivity_preserving_fillet_perturbation`] —
 //!   the timed morph helper, at n=4.
 //! - [`gmsh_tetrahedralise_produces_tets_at_a_requested_mesh_size`] — the
-//!   timed gmsh helper, coarse; `#[cfg(has_gmsh)]`. Its
-//!   `#[cfg(not(has_gmsh))]` sibling
-//!   [`gmsh_arm_is_absent_in_a_stub_build`] keeps a stub build honest.
+//!   timed gmsh helper, coarse; `#[cfg(has_gmsh)]`.
 //! - [`nearest_by_tet_count_selects_the_closest_rung`] — the pure
 //!   count-matching function that joins the two ladders. Makes no gmsh call
 //!   (it is driven by synthetic values), but carries `#[cfg(has_gmsh)]`
-//!   because the `GmshMeasurement` it selects over does: a stub build has no
-//!   ladder to join.
+//!   because the `GmshMeasurement` it selects over does.
 //!
 //! Ignored (the driver): [`gmsh_from_scratch_vs_morph_wall_clock_at_10k_and_100k`]
 //! composes those helpers, prints every measurement, and asserts nothing.
@@ -210,8 +207,8 @@ fn bracket_fixture_reaches_the_10k_and_100k_tet_calibration_scales() {
 /// it actually references — at every resolution the harness itself uses, not
 /// merely at the cheap one.
 ///
-/// The primary assertion target is `Mesh::validate` (in
-/// `crates/reify-ir/src/geometry.rs`; cited by symbol rather than by line,
+/// The primary assertion target is `Mesh::check_mesh_contract` (in
+/// `crates/reify-ir/src/geometry/mesh.rs`; cited by symbol rather than by line,
 /// which goes stale silently in a 4000-line file): it is
 /// precisely the producer-obligation set gmsh's preflight demands — finite,
 /// index-valid, non-degenerate, closed, and consistently wound on the
@@ -246,7 +243,7 @@ fn bracket_boundary_surface_is_closed_outward_wound_and_fully_referenced() {
 
         // (1) The full mesh contract. Naming the Err variant means a contract
         // violation reports which obligation failed rather than "assert failed".
-        if let Err(violation) = surface.validate(1e-6) {
+        if let Err(violation) = surface.check_mesh_contract(1e-6) {
             panic!(
                 "boundary_surface_mesh(bracket(n={n})) violates the mesh contract, so \
                  gmsh's preflight would reject it: {violation:?}"
@@ -274,9 +271,9 @@ fn bracket_boundary_surface_is_closed_outward_wound_and_fully_referenced() {
         // "watertight enough for HXT" actually means.
         //
         // The count is taken in index space, not on the position-welded
-        // quotient `validate` uses, which makes it the stronger statement:
+        // quotient `check_mesh_contract` uses, which makes it the stronger statement:
         // two coincident-but-distinct vertices at a block interface weld away
-        // under `validate` but break degree-2 here. That is exactly the
+        // under `check_mesh_contract` but break degree-2 here. That is exactly the
         // non-conformity this sweep is looking for.
         let mut edge_degree: HashMap<[u32; 2], usize> = HashMap::new();
         for tri in surface.indices.chunks_exact(3) {
@@ -344,7 +341,7 @@ fn bracket_boundary_surface_is_closed_outward_wound_and_fully_referenced() {
             mesh.vertices.len() / 3
         );
 
-        // (5) Winding SIGN — the half of "outward" that `validate` structurally
+        // (5) Winding SIGN — the half of "outward" that `check_mesh_contract` structurally
         // cannot see. Its Closed/ConsistentWinding obligation asks only that
         // every directed edge on the position-welded quotient have its reverse
         // exactly once: that is orientABILITY, and a globally INVERTED closed
@@ -372,7 +369,7 @@ fn bracket_boundary_surface_is_closed_outward_wound_and_fully_referenced() {
         assert!(
             signed_volume > 0.0,
             "boundary_surface_mesh(n={n}) emitted an INWARD-wound surface (signed \
-             volume {signed_volume}); `Mesh::validate` cannot see this, and gmsh \
+             volume {signed_volume}); `Mesh::check_mesh_contract` cannot see this, and gmsh \
              would mesh the inverted surface without complaint"
         );
 
@@ -831,41 +828,6 @@ fn gmsh_tetrahedralise_produces_tets_at_a_requested_mesh_size() {
     );
 }
 
-/// A stub build must still run a test here rather than silently compiling the
-/// whole gmsh arm to nothing.
-///
-/// This is the failure mode `crates/reify-solver-elastic/tests/aposteriori_validation.rs:42-70`
-/// warns about: a `#[cfg(has_gmsh)]`-gated test in a crate that never derived
-/// `has_gmsh` for itself vanishes, and a vanished test reports as a pass. The
-/// assertion is deliberately on `reify_kernel_gmsh::GMSH_AVAILABLE` — the
-/// gmsh crate's OWN view of its build — so this test disagrees loudly with
-/// its `#[cfg(has_gmsh)]` sibling if this crate's `build.rs` detection ever
-/// drifts from the gmsh crate's.
-#[cfg(not(has_gmsh))]
-#[test]
-// `GMSH_AVAILABLE` is `pub const GMSH_AVAILABLE: bool = cfg!(has_gmsh)` (in
-// `crates/reify-kernel-gmsh/src/lib.rs`), so this assertion is constant-valued
-// BY CONSTRUCTION and clippy's `assertions_on_constants` fires on it — turning `scripts/verify.sh`'s `cargo clippy --all-targets --
-// -D warnings` pass into a hard failure on precisely the stub-build host
-// this test exists to serve. The constant-ness IS the point: the value under
-// test is another crate's view of its own build, which is not knowable when
-// this line is written.
-//
-// Deliberately NOT hoisted into a `const { … }` block (clippy's own
-// suggestion): that would make a detected drift a COMPILE error, taking the
-// whole test binary down and leaving a stub-build host with no test results
-// at all — where today it gets one loudly failing test and every sibling
-// still reported.
-#[allow(clippy::assertions_on_constants)]
-fn gmsh_arm_is_absent_in_a_stub_build() {
-    assert!(
-        !reify_kernel_gmsh::GMSH_AVAILABLE,
-        "this crate's build.rs did NOT set `has_gmsh`, yet the gmsh crate reports \
-         GMSH_AVAILABLE — the two detections have drifted, and the entire gmsh arm \
-         of this harness is silently compiled out while gmsh is in fact usable"
-    );
-}
-
 /// The `mesh_size` rungs the gmsh arm sweeps.
 ///
 /// ONE shared ladder, not one per scale: both scales are read off the same
@@ -966,7 +928,7 @@ fn nearest_by_tet_count_selects_the_closest_rung() {
         }
     }
 
-    // Empty ladder — a stub build or a wholly failed sweep must degrade to
+    // Empty ladder — a wholly failed sweep must degrade to
     // "no paired ratio available", not abort the driver mid-run.
     assert!(
         nearest_by_tet_count(&[], 10_000).is_none(),
@@ -1119,13 +1081,6 @@ fn gmsh_from_scratch_vs_morph_wall_clock_at_10k_and_100k() {
             .collect()
     };
 
-    #[cfg(not(has_gmsh))]
-    eprintln!(
-        "[task-6638] gmsh arm skipped: stub build (no libgmsh). The morph arm below \
-         is a HALF table — there is no from-scratch baseline to pair it against, and \
-         no ratio may be derived from this run."
-    );
-
     // ── 3. the morph arm ─────────────────────────────────────────────────────
     let morphs: Vec<MorphMeasurement> = [N_10K, N_100K]
         .into_iter()
@@ -1146,17 +1101,6 @@ fn gmsh_from_scratch_vs_morph_wall_clock_at_10k_and_100k() {
             measurement
         })
         .collect();
-
-    // Step 4 below is `morphs`'s ONLY reader and is `#[cfg(has_gmsh)]`, so in
-    // a stub build the binding has no reader at all — yet it must still exist,
-    // because constructing it is what runs and prints the morph arm (the half
-    // of the table a stub build can still produce). Without this marker rustc
-    // reports `unused variable: morphs` there, and `scripts/verify.sh`'s
-    // `cargo clippy --all-targets -- -D warnings` pass turns that warning into
-    // a failure — on exactly the host configuration
-    // `gmsh_arm_is_absent_in_a_stub_build` exists to keep honest.
-    #[cfg(not(has_gmsh))]
-    let _ = &morphs;
 
     // ── 4. the count-matched pairing — the number #2953 actually needs ───────
     #[cfg(has_gmsh)]

@@ -40,7 +40,7 @@
 //! # Why this is its own binary
 //!
 //! Split out of `harness_compilation_surface` by #7709, when that unit crossed
-//! the advisory warn line of `tests/infra/test_harness_kloc_cap.sh`.
+//! the advisory warn line of rule (a) (`docs/contributor/harness-layout-contract.md`).
 //!
 //! # Retiring this unit
 //!
@@ -82,9 +82,9 @@
 //! Explicit `#[path]` is required: this root is an integration-test crate root, where a
 //! bare `mod <file>;` would resolve to a sibling `tests/<file>.rs`, not the
 //! `harness_ctor_conformance_survey/` subdir. Whole-unit size — this root plus every
-//! module below — is measured and capped by `tests/infra/test_harness_kloc_cap.sh`
-//! rule (a); re-measure with that guard's `harness_layout_unit_lines` rather than
-//! trusting a number pinned here.
+//! module below — is measured and capped by rule (a) of
+//! `docs/contributor/harness-layout-contract.md`; re-measure with the measure
+//! that doc names rather than trusting a number pinned here.
 //!
 //! Module order is the layering: each module imports only from modules listed above it.
 //! The entry point is the top layer, [`generator`], which writes the artifact.

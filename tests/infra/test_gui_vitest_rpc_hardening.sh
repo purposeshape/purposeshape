@@ -12,10 +12,15 @@
 #
 #   Section A — the role EXPORT contract, so task 4856's isVerifyLane fork cap
 #               actually reaches the vitest child on every path (genuine
-#               prevention for the uncapped-31-fork class).
+#               prevention for the uncapped-31-fork class). verify's half is
+#               tests/infra/test_verify_plan_structure.py TestStepEnvironment
+#               .test_the_vitest_runner_inherits_the_defaulted_role; A2 here
+#               pins the config side.
 #   Section B — scripts/gui-vitest-run.sh's bounded, signature-gated retry.
-#   Section C — the verify.sh / gui-test.sh wiring that makes that runner the
-#               single definition of how vitest is invoked.
+#   Section C — the gui-test.sh wiring that makes that runner the single
+#               definition of how vitest is invoked. verify's half is
+#               tests/infra/test_verify_plan_structure.py TestGuiVitestArm and
+#               TestGuiSpecAllowlistAgreement.
 #
 # Hermetic by construction: Sections B and C drive the runner with a STUB npm
 # on PATH, never the real 173-file suite — same stance as
@@ -32,37 +37,19 @@ source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/gui_test_fixture_lib.sh" ] || { echo "ERROR: gui_test_fixture_lib.sh not found at $SCRIPT_DIR/gui_test_fixture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/gui_test_fixture_lib.sh"
 
-VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
 VITEST_CONFIG="$REPO_ROOT/gui/vitest.config.ts"
 
 echo "=== gui vitest worker->host RPC hardening tests (task 7630) ==="
 
 # -- Section A: DF_VERIFY_ROLE reaches the vitest child -----------------------
 # gui/vitest.config.ts gates BOTH of task 4856's mitigations (maxForks = 4 and
-# teardownTimeout = 120 s) on process.env.DF_VERIFY_ROLE. verify.sh defaults
-# that variable for every run, but a plain shell assignment is not in the
-# environment of the npm/vitest child it later spawns, so on every path where
-# the caller does not pre-export the role (hooks/project-checks, and all manual
-# or agent-driven runs) the gate reads undefined and vitest silently reverts to
-# nCPU-1 forks -- the exact uncapped state 4856 set out to remove.
-echo ""
-echo "--- Section A: DF_VERIFY_ROLE defaulting assignment is exported ---"
-
-assert "verify.sh's DF_VERIFY_ROLE defaulting assignment carries 'export'" \
-    grep -qE '^export DF_VERIFY_ROLE="\$\{DF_VERIFY_ROLE:-task\}"' "$VERIFY_SH"
-
-# The semantics above, in executable form. A comment asserting "a bare
-# assignment is invisible to a child" can drift; these two fixtures cannot.
-assert "fixture: a BARE 'X=\${X:-task}' is NOT visible in a child's environment" \
-    bash -c "! bash -c 'unset X; X=\"\${X:-task}\"; env | grep -q \"^X=\"'"
-
-assert "fixture: an EXPORTED 'X=\${X:-task}' IS visible in a child's environment" \
-    bash -c "bash -c 'unset X; export X=\"\${X:-task}\"; env | grep -q \"^X=\"'"
-
-# Guard against a regression that adds a SECOND, unexported defaulting site:
-# two assignment sites would make the export conditional on evaluation order.
-assert "verify.sh has exactly one DF_VERIFY_ROLE defaulting assignment" \
-    bash -c "[ \"\$(grep -cE '^(export )?DF_VERIFY_ROLE=\"\\\$\{DF_VERIFY_ROLE:-task\}\"' '$VERIFY_SH')\" -eq 1 ]"
+# teardownTimeout = 120 s) on process.env.DF_VERIFY_ROLE. verify defaults that
+# variable for every run, and on every path where the caller does not pre-export
+# the role (hooks/project-checks, and all manual or agent-driven runs) the
+# default must still reach the npm/vitest child, or the gate reads undefined and
+# vitest silently reverts to nCPU-1 forks -- the exact uncapped state 4856 set
+# out to remove. A stubbed run observes that: tests/infra/test_verify_plan_structure.py
+# TestStepEnvironment.test_the_vitest_runner_inherits_the_defaulted_role.
 
 # -- Section A2: gui/vitest.config.ts cites a real source --------------------
 # The config's comment named "verify.sh:328" as where the role is set. Line 328
@@ -342,54 +329,27 @@ assert "B12: a failing run-scope retry is still bounded to two invocations" \
     bash -c "[ \"\$(npm_invocations)\" -eq 2 ]"
 
 # -- Section C: the wiring — one definition of how vitest is invoked ---------
-# CLAUDE.md requires scripts/gui-test.sh and verify.sh's gui block to stay
+# CLAUDE.md requires scripts/gui-test.sh and verify's gui block to stay
 # equivalent ("if the gui block's command shape changes materially, update this
 # script to match"). Routing both through the one runner turns that convention
 # into a structural property instead of a promise.
+#
+# verify's half is asked of its plan, in tests/infra/test_verify_plan_structure.py:
+# TestGuiVitestArm (both arms run the runner, never a bare `npm test`; valid
+# REIFY_GUI_RETRY_SPECS narrow it, rejected ones fall back loudly; the retry
+# marker counts the validated specs; the block keeps its 15-minute wall) and
+# TestGuiSpecAllowlistAgreement (verify's spec check and the runner's
+# is_safe_spec, a deliberate duplicate, accept the same tokens). The 15-minute
+# wall is kept on purpose even though a scope=run retry re-runs the WHOLE suite:
+# the overrun at the worst recorded dilation is ACCEPTED, `outcome=retrying
+# scope=run` is emitted before the retry starts, and REIFY_GUI_RPC_FLAKE_RETRY=0
+# remains the escape hatch. The measured basis lives in ONE place:
+# docs/notes/verify-pipeline-knobs.md, the "bound this does NOT change" bullet
+# under "GUI worker-RPC starvation marker & bounded retry".
 echo ""
-echo "--- Section C: verify.sh and gui-test.sh both route through the runner ---"
+echo "--- Section C: gui-test.sh routes through the runner ---"
 
 GUI_TEST_SH="$REPO_ROOT/scripts/gui-test.sh"
-
-assert "C1: verify.sh's gui_inner invokes scripts/gui-vitest-run.sh" \
-    bash -c "grep -qE '^[[:space:]]*gui_inner\+?=.*gui-vitest-run\.sh' '$VERIFY_SH'"
-
-assert "C1: verify.sh's gui_inner has NO bare 'npm test' leaf left" \
-    bash -c "! grep -qE '^[[:space:]]*gui_inner\+?=.*npm test' '$VERIFY_SH'"
-
-# Both arms must route through the runner: the validated REIFY_GUI_RETRY_SPECS
-# subset AND the loud full-suite fallback. Missing either would split the
-# command shape back in two.
-assert "C1: BOTH gui_inner arms (retry subset and full fallback) use the runner" \
-    bash -c "[ \"\$(grep -cE '^[[:space:]]*gui_inner\+=.*gui-vitest-run\.sh' '$VERIFY_SH')\" -eq 2 ]"
-
-# The δ honest marker counts the validated specs at the single narrowing site;
-# rewiring the leaf must not disturb that accounting.
-assert "C1: the _RETRY_GUI_SUBSET_APPLIED accounting survives the rewiring" \
-    grep -q '_RETRY_GUI_SUBSET_APPLIED=\${#_gui_retry_toks\[@\]}' "$VERIFY_SH"
-
-assert "C1: the REIFY_GUI_RETRY_SPECS allowlist and leading-dash guard survive" \
-    bash -c "grep -q 'A-Za-z0-9._' '$VERIFY_SH' && grep -q 'REIFY_GUI_RETRY_SPECS' '$VERIFY_SH'"
-
-# The runner's is_safe_spec and verify.sh's REIFY_GUI_RETRY_SPECS check are a
-# DELIBERATE duplicate (different inputs: one already-split token from JSON vs
-# one space-separated string), but they must not DRIFT. Extract both character
-# class literals and compare them, so widening either side alone reds here
-# instead of silently opening a hole on one path only.
-extract_char_class() {  # <file> <shell-var-name>
-    grep -oE "\\\$\{$2//\[[^]]*\]/\}" "$1" | head -1 | sed -E 's/^.*\[([^]]*)\].*$/\1/'
-}
-_VERIFY_CLASS="$(extract_char_class "$VERIFY_SH" _gui_retry_specs || true)"
-_RUNNER_CLASS="$(extract_char_class "$RUNNER" tok || true)"
-
-assert "C5: both spec-token character classes are still locatable" \
-    bash -c "[ -n '$_VERIFY_CLASS' ] && [ -n '$_RUNNER_CLASS' ]"
-
-# verify.sh validates the whole space-separated string, so its class carries the
-# one extra ' '. Strip it and the two must be identical.
-_V="$_VERIFY_CLASS" _R="$_RUNNER_CLASS" \
-assert "C5: verify.sh's spec allowlist is exactly the runner's plus a space" \
-    bash -c '[ "${_V/ /}" = "$_R" ]'
 
 # C2 judges the calls a stubbed run of gui-test.sh records (gui_test_fixture_lib.sh),
 # so the runner's name in prose or the progress echo cannot satisfy it; the
@@ -399,25 +359,6 @@ assert "C2: scripts/gui-test.sh invokes the SAME runner" \
 
 assert "C2: scripts/gui-test.sh has NO bare 'npm test' invocation left" \
     bash -c "! grep -E '^[[:space:]]*(npm test|.*[^-]npm test )' '$GUI_TEST_SH' | grep -qv '^[[:space:]]*#'"
-
-# (3) The block's wall-clock budget, kept at 15 minutes even though a retry is
-# no longer always a narrowed one: at scope=run it re-runs the WHOLE suite, so
-# the pair costs roughly TWICE the vitest phase rather than the few seconds a
-# two-suite retry cost. The typical pair still fits the 900 s; at the worst
-# RECORDED dilation it does not, and `timeout` kills the block.
-#
-# That overrun is ACCEPTED, not overlooked -- do not read this assertion as
-# proof the budget is safe. The outcome at that dilation is red either way, and
-# `outcome=retrying scope=run` is emitted BEFORE the retry starts, so such a
-# block still explains itself instead of ending in an unexplained SIGKILL.
-# Widening speculatively would only delay detection of a genuinely hung block,
-# and REIFY_GUI_RPC_FLAKE_RETRY=0 remains the escape hatch.
-#
-# The measured basis lives in ONE place, deliberately not restated here where it
-# would drift: docs/notes/verify-pipeline-knobs.md, the "bound this does NOT
-# change" bullet under "GUI worker-RPC starvation marker & bounded retry".
-assert "C3: the gui block keeps its 15-minute wrap_subshell budget" \
-    grep -q 'wrap_subshell gui 15' "$VERIFY_SH"
 
 # (4) An edit to the runner must route to the full --scope all gate, not the
 # merge worker's config fast-path.

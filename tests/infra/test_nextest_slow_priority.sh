@@ -47,21 +47,16 @@
 #      ceilings through gen-nextest-config.sh; J-neg is its non-vacuity self-check.
 #   K. TOTAL CLASSIFICATION — every slow-timeout override in the file classifies
 #      as exactly one of heavy (=> HEAVY_CEILING_SECONDS) or gate-resident (=> 1800s,
-#      an in-range positive LPT priority, REACHABLE under the gate wall by
-#      DA6's rule, and any test() clause resolving to real code), and the two
-#      classes PARTITION the file. A block matching neither RED-lights until a
-#      human classifies it; a deleted allowlisted block fails too. The gate-resident allowlist lives in THIS FILE, deliberately not
+#      an in-range positive LPT priority, and any test() clause resolving to real
+#      code), and the two classes PARTITION the file. A block matching neither
+#      RED-lights until a human classifies it; a deleted allowlisted block fails
+#      too. The gate-resident allowlist lives in THIS FILE, deliberately not
 #      in the config, so an override cannot be self-classified in the same edit
 #      that adds it.
-#   L. REACHABILITY — every role that actually runs heavy members either REACHES
-#      the ceiling (its binding wall strictly exceeds it, so nextest
-#      attributes-and-kills BY NAME before the outer wall fires exit 124 naming
-#      nothing) or is an explicitly enumerated residual, allowlisted here AND
-#      named in the config's ACCEPTED RESIDUAL paragraph. The heavy-running role
-#      set is DERIVED from scripts/verify.sh — accepted roles minus the roles the
-#      _GATE_HEAVY_EXCLUDE guard covers — so `background`, which runs the heavy
-#      set under the 60m debug wall, is classified rather than overlooked. Every
-#      operand comes from a file; none is restated as a literal.
+#   L (heavy reachability) and K's gate-resident reachability:
+#      tests/infra/test_verify_role_policy.py (task 9103), which reads every
+#      role's default profile, walls and heavy partition from
+#      `python3 -I -B scripts/verify.py --print-role-policy`.
 
 set -euo pipefail
 
@@ -482,9 +477,10 @@ assert "gen-nextest-config.sh: determinism slow-timeout terminate-after = 18 pre
 # on the merge gate, so its wall is 3600s and it is still checked here. The four
 # heavy blocks no longer run on any gate path, so their wall is the offline
 # lane's 13h release wall — 12x larger than 3600s — and their reachability is
-# checked against that wall in Assertion L instead, with both operands derived
-# from files. Keeping a `< 3600` check on a heavy block here would assert a
-# bound that no path actually imposes on it.
+# checked against the walls of the roles that run them in
+# tests/infra/test_verify_role_policy.py instead (task 9103). Keeping a `< 3600`
+# check on a heavy block here would assert a bound that no path actually imposes
+# on it.
 #
 # The original form of this assertion (`test $((120*15)) -gt $((120*10))`)
 # was pure arithmetic on literals that never read nextest.toml — it could
@@ -729,48 +725,15 @@ _priority_for_filter() {
 # the time the pass takes to reach the test, which is not a fraction of the wall
 # and is measured, not assumed.
 # NOT THE TOP OF THE WINDOW, deliberately. 2520s — the largest step the bound
-# allows — was landed first and left 1.3s of slack against L_START_OFFSET_BUDGET_
-# SECONDS below, which is a max over two WARM-target runs on one host and so
-# under-measures the build term a cold lane pays. Sitting one step lower keeps
+# allows — was landed first and left 1.3s of slack against the start-offset
+# budget (START_OFFSET_BUDGET_SECONDS in tests/infra/test_verify_role_policy.py),
+# which is a max over two WARM-target runs on one host and so under-measures the
+# build term a cold lane pays. Sitting one step lower keeps
 # ~33% margin over that budget while spending only false-kill margin that was
 # already ~4x. Derivation, the measurement it rests on and the alternatives
 # rejected for it are normative in docs/prds/offline-deep-test-lane.md DA6 — do
 # not restate them here.
 HEAVY_CEILING_SECONDS=2160
-
-# The START-OFFSET BUDGET: worst-case seconds from the `cargo nextest run`
-# invocation to a heavy test's PROCESS start (task 7552 amendment).
-#
-# TWO CONSUMERS: Assertion L's heavy-running roles, and Assertion K's
-# gate-resident tier (task 11244), which applies the same DA6 rule to the gate
-# wall. A gate-resident member must carry a positive LPT priority (K checks it),
-# so its offset is the build plus nextest's listing and a first-wave slot, which
-# DA6 infers, without measuring it, that this budget contains.
-#
-# WHY IT EXISTS. verify.sh's `timeout` clock starts at PASS start and wraps what
-# its own comment calls "one combined build+execution nextest pass per profile";
-# nextest's `terminate-after` clock starts at TEST-PROCESS start. The two do not
-# start together, so a ceiling merely SMALLER than the wall proves nothing — it
-# has to be smaller by more than the pass takes to reach the test. Assertion L
-# compared bare wall against bare ceiling until this constant existed, and was
-# green on a ceiling `background` could not actually reach.
-#
-# BASIS. The max over N=2 full debug `--workspace` runs of the LATEST-starting
-# heavy atom's offset (1078.7s and 315.5s, rounded up to the whole second), under
-# natural host contention. Two terms, both measured: the combined build the outer
-# `timeout` also wraps, and the un-prioritised heavy atoms' position in the test
-# queue — the LPT `priority` overrides cover only 4 of the 8, so the other three
-# start several hundred seconds after the first test. It is a max over two
-# observations on one host and a bound in no stronger sense.
-#
-# WHY IT IS A LITERAL, unlike every other operand here. The start offset is a
-# property of the BUILD, not of any config file, so there is nothing in the tree
-# to derive it from. It is compared only against a DIFFERENCE of two
-# file-derived numbers, never against itself, so no assertion below can pass by
-# comparing a literal to itself. Evidence:
-# docs/notes/heavy-test-per-test-duration-measurement.md. Derivation and the
-# constraints it feeds: docs/prds/offline-deep-test-lane.md DA6.
-L_START_OFFSET_BUDGET_SECONDS=1079
 
 # ---------------------------------------------------------------------------
 # Parse the heavy atoms out of the single source of truth. Split the
@@ -927,12 +890,14 @@ rm -rf "$_J_FIX"
 #   heavy          — its filter is one of the atoms parsed from
 #                    REIFY_HEAVY_NEXTEST_FILTER => ceiling must be HEAVY_CEILING_SECONDS.
 #   gate-resident  — its filter is in GATE_RESIDENT_FILTERS below => ceiling must
-#                    be GATE_RESIDENT_CEILING_SECONDS, REACHABLE under the gate
-#                    wall by DA6's rule (docs/prds/offline-deep-test-lane.md: the
-#                    wall must exceed the ceiling by more than
-#                    L_START_OFFSET_BUDGET_SECONDS, the same rule L applies), and
-#                    the block must carry a positive priority in nextest's range,
-#                    so it is scheduled ahead of the default-priority bulk.
+#                    be GATE_RESIDENT_CEILING_SECONDS, and the block must carry a
+#                    positive priority in nextest's range, so it is scheduled
+#                    ahead of the default-priority bulk.
+#
+# Reachability of both classes' ceilings under the walls of the roles that run
+# them (DA6's rule): tests/infra/test_verify_role_policy.py (task 9103), which
+# reads every role's default profile, walls and heavy partition from
+# `python3 -I -B scripts/verify.py --print-role-policy`.
 #
 # K is the one place the presence (A) and range (D2) of a gate-resident
 # member's priority are checked: A to I key on package+binary, which cannot
@@ -948,100 +913,15 @@ rm -rf "$_J_FIX"
 # class and RED-lights until a human deliberately classifies it.
 # ===========================================================================
 
-VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
-
-# ---------------------------------------------------------------------------
-# WALL EXTRACTORS (task 6485). Each reads ONE specific `_resolve_timeout_knob`
-# default out of scripts/verify.sh and converts it to seconds; each prints empty
-# when its anchor stops matching, which the non-emptiness assertions turn into a
-# loud failure rather than a silent comparison against zero.
-#
-# EVERY ONE IS WINDOWED to the construct it claims to read, never `head -n1` over
-# a file-wide grep. verify.sh mentions these knob names in prose comments as well
-# as in code, and the release knob now has TWO defaults (the base one and the
-# offline re-resolution). A first-match-anywhere grep would work today purely by
-# accident of ordering, and would silently substitute one role's wall for
-# another's the moment a second role gained its own default — reporting a role
-# REACHABLE against a wall it does not run under. Windowing is the same technique
-# _heavy_excluded_roles_for_file uses, for the same reason.
-# ---------------------------------------------------------------------------
-
-# _debug_wall_secs_for_file <verify.sh> — the DEBUG (--workspace) pass wall.
-# Anchored on the unconditional assignment at column 0, so neither the comment
-# quoting this grep nor the `_RELEASE` knob's own line can match.
-_debug_wall_secs_for_file() {
-    local file="$1" m
-    m="$(grep -oE '^_VERIFY_TEST_TIMEOUT="\$\(_resolve_timeout_knob REIFY_VERIFY_TEST_TIMEOUT [0-9]+m' "$file" \
-            | grep -oE '[0-9]+m$' | tr -d 'm')" || m=""
-    [ -n "$m" ] || return 0
-    printf '%s' $(( m * 60 ))
-}
-
-# _base_release_wall_secs_for_file <verify.sh> — the RELEASE pass wall that
-# applies to every role the offline re-resolution below does NOT cover.
-# Anchored on its own unconditional assignment at column 0.
-_base_release_wall_secs_for_file() {
-    local file="$1" m
-    m="$(grep -oE '^_VERIFY_TEST_TIMEOUT_RELEASE="\$\(_resolve_timeout_knob REIFY_VERIFY_TEST_TIMEOUT_RELEASE [0-9]+m' "$file" \
-            | grep -oE '[0-9]+m$' | tr -d 'm')" || m=""
-    [ -n "$m" ] || return 0
-    printf '%s' $(( m * 60 ))
-}
-
-# _offline_wall_secs_for_file <verify.sh> — the role-scoped RELEASE wall, read
-# from INSIDE the `if [ "${DF_VERIFY_ROLE:-task}" = "<role>" ]` … `fi` block that
-# re-resolves it, not from the first `Nh` anywhere in the file.
-_offline_wall_secs_for_file() {
-    local file="$1" h
-    h="$(_release_scope_block_for_file "$file" \
-            | grep -oE '_resolve_timeout_knob REIFY_VERIFY_TEST_TIMEOUT_RELEASE [0-9]+h' \
-            | grep -oE '[0-9]+h$' | tr -d 'h')" || h=""
-    [ -n "$h" ] || return 0
-    printf '%s' $(( h * 3600 ))
-}
-
-# _release_scope_block_for_file <verify.sh> — the body of the role-scoped
-# release re-resolution: the `if` line that tests DF_VERIFY_ROLE and immediately
-# assigns _VERIFY_TEST_TIMEOUT_RELEASE, through its closing `fi`. Both the wall
-# value and the role it is scoped to are read out of this one window, so the two
-# can never be taken from different constructs.
-_release_scope_block_for_file() {
-    awk '
-        /^if \[ "\$\{DF_VERIFY_ROLE:-[a-z]+\}" = "[a-z]+" \]; then$/ { buf = $0; n = 1; win = 1; next }
-        win && /^fi$/ { if (hit) print buf ORS $0; win = 0; hit = 0; buf = ""; next }
-        win {
-            buf = buf ORS $0
-            if ($0 ~ /_VERIFY_TEST_TIMEOUT_RELEASE=/) hit = 1
-        }
-    ' "$1"
-}
-
-# _release_scoped_roles_for_file <verify.sh> — the role(s) whose RELEASE wall the
-# block above re-scopes. Today: offline. Derived rather than named so that
-# re-pointing the scope at a different role moves the wall with it here too.
-_release_scoped_roles_for_file() {
-    _release_scope_block_for_file "$1" \
-        | grep -oE 'DF_VERIFY_ROLE:-[a-z]+\}" = "[a-z]+"' \
-        | grep -oE '= "[a-z]+"$' | tr -d '= "'
-}
-
 # The gate-resident tier: overrides that DO still run on the merge gate, so the
-# pass-level wall really binds them and their ceiling must be REACHABLE under it
-# by DA6's rule (docs/prds/offline-deep-test-lane.md), not merely smaller.
+# pass-level wall really binds them.
 GATE_RESIDENT_FILTERS=(
     'package(reify-eval) & binary(representation_within_assertion)'
     'package(reify-eval-core) & binary(eval_core) & test(/^sequences::reduce::tests::every_candidate_of_gate_shard_/)'
 )
+# Reachability of this tier under the walls of the roles that run it (DA6's rule)
+# is checked in tests/infra/test_verify_role_policy.py (task 9103).
 GATE_RESIDENT_CEILING_SECONDS=1800
-
-# DERIVED, not a literal. This is the merge role's binding DEBUG wall — the same
-# number Assertion L reads for the background role — and the gate-resident tier
-# exists precisely to be reachable under it. Hardcoding 3600 here would mean lowering
-# verify.sh's debug default (to 20m, say) silently left the gate-resident
-# 1800s ceiling unreachable on the BLOCKING gate with nothing going red: the
-# zero-attribution shape, reintroduced where it matters most. Assertion H's own
-# comment records this same defect being fixed once already.
-GATE_WALL_SECONDS="$(_debug_wall_secs_for_file "$VERIFY_SH")"
 
 # ---------------------------------------------------------------------------
 # _slow_timeout_filters_for_file <file> — the filter-value view of
@@ -1076,14 +956,6 @@ _binary_has_no_slow_override() {
 }
 
 _binary_slow_override_reject() { ! _binary_has_no_slow_override "$1" "$2"; }
-
-# _gate_resident_reachable <ceiling> — DA6's rule against the gate wall, in the
-# form _role_class uses for heavy members: the wall exceeds the ceiling by more
-# than the start-offset budget. Reads GATE_WALL_SECONDS dynamically, so
-# _with_gate_wall below can judge a file under a different wall.
-_gate_resident_reachable() {
-    [ "$(( ${GATE_WALL_SECONDS:-0} - ${1:-0} ))" -gt "$L_START_OFFSET_BUDGET_SECONDS" ]
-}
 
 # _gate_resident_priority_ok <priority> — present and in nextest's range (D2's
 # check), and positive, so the block is scheduled ahead of the default-priority
@@ -1151,7 +1023,7 @@ _test_clause_rejects() { ! _test_clause_resolves "$1"; }
 # ---------------------------------------------------------------------------
 # _classify_overrides_ok <file> — returns 0 iff EVERY slow-timeout override in
 # <file> classifies as heavy or gate-resident at its class's required ceiling
-# (a gate-resident one also reachable and carrying a positive priority), AND
+# (a gate-resident one also carrying a positive priority), AND
 # every GATE_RESIDENT_FILTERS entry is actually present (so deleting an
 # allowlisted block fails too, not just adding an unclassified one).
 # The boolean form exists so the non-vacuity self-check below can point the very
@@ -1167,7 +1039,6 @@ _classify_overrides_ok() {
             [ "${got:-}" = "$HEAVY_CEILING_SECONDS" ] || return 1
         elif _in_list "$f" ${GATE_RESIDENT_FILTERS+"${GATE_RESIDENT_FILTERS[@]}"}; then
             [ "${got:-}" = "$GATE_RESIDENT_CEILING_SECONDS" ] || return 1
-            _gate_resident_reachable "${got:-0}" || return 1
             _gate_resident_priority_ok "$(_priority_for_filter "$file" "$f")" || return 1
         else
             return 1
@@ -1182,24 +1053,8 @@ _classify_overrides_ok() {
 
 _classify_overrides_reject() { ! _classify_overrides_ok "$1"; }
 
-# _with_gate_wall <secs> <command> [args...] — runs any command with the gate
-# wall REPLACED for the duration of the call, by the same dynamic-scoping shadow
-# as _with_residuals below. Lets a fixture judge the real config under a tighter
-# wall without seeding a verify.sh copy.
-_with_gate_wall() {
-    local GATE_WALL_SECONDS="$1"
-    shift
-    "$@"
-}
-
 echo ""
 echo "--- Assertion K (task 6485): every slow-timeout override classifies as heavy or gate-resident ---"
-
-# The gate-resident bound's wall and ceiling must BOTH come from a file. This is
-# the wall; the ceiling is read from .config/nextest.toml per block below. The
-# third operand, the start-offset budget, is the measured exception L documents.
-assert "K: gate wall extracted from scripts/verify.sh (non-empty seconds, got '${GATE_WALL_SECONDS:-<none>}') — the gate-resident bound's wall and ceiling are file-derived numbers, not literals" \
-    test -n "${GATE_WALL_SECONDS:-}"
 
 _K_SEEN=()
 while IFS= read -r _f; do
@@ -1212,8 +1067,6 @@ while IFS= read -r _f; do
         _kpri="$(_priority_for_filter "$NEXTEST_TOML" "$_f")"
         assert "K: [${_f}] classified GATE-RESIDENT — ceiling is ${GATE_RESIDENT_CEILING_SECONDS}s (got '${_kgot:-<none>}')" \
             test "${_kgot:-}" = "$GATE_RESIDENT_CEILING_SECONDS"
-        assert "K: [${_f}] gate-resident ceiling (${_kgot:-?}s) is REACHABLE — the ${GATE_WALL_SECONDS}s gate wall exceeds it by more than the ${L_START_OFFSET_BUDGET_SECONDS}s start-offset budget (DA6's rule), so nextest kills a hung test BY NAME before the wall fires" \
-            _gate_resident_reachable "${_kgot:-0}"
         assert "K: [${_f}] gate-resident block carries a positive LPT priority in nextest's -100..100 range (got '${_kpri:-<none>}'), so it starts ahead of the default-priority bulk and its start offset stays inside the budget (DA6)" \
             _gate_resident_priority_ok "${_kpri:-}"
         assert "K: [${_f}] filter's test() clause, if any, resolves to real code: each module of its path is declared, and the file the path lands in defines a test (fn or macro arm) named with its final segment, so the block is not a silent no-op" \
@@ -1272,455 +1125,8 @@ assert "K-tier: both tier ceilings extracted from .config/nextest.toml (heavy mi
 assert "K-tier: the smallest HEAVY ceiling (${_MIN_HEAVY_CEIL:-?}s) strictly exceeds the largest GATE-RESIDENT ceiling (${_MAX_GR_CEIL:-?}s) — heavy must remain a strictly higher tier, not merely a differently-named one" \
     test "${_MIN_HEAVY_CEIL:-0}" -gt "${_MAX_GR_CEIL:-0}"
 
-# ===========================================================================
-# Assertion L (task 6485): REACHABILITY — every role that actually runs heavy
-# members either REACHES the heavy per-test ceiling or is an explicitly
-# enumerated, doc-agreed residual.
-#
-# THE INVARIANT, in one line: a hung heavy test must be SIGTERM'd BY NAME by
-# nextest's per-test ceiling before the pass-level `timeout` wall fires exit 124
-# attributing nothing (the task 4877/4878 shape) — which needs the binding wall
-# to exceed the ceiling BY MORE than the pass takes to reach the test, not
-# merely to exceed it — and on any role where that is NOT true, the role must be
-# named both in L_RESIDUAL_ROLES below and in .config/nextest.toml's ACCEPTED
-# RESIDUAL paragraph, so the gap is a recorded decision rather than an accident.
-#
-# THAT QUALIFIER IS THE WHOLE OF THE 7552 AMENDMENT, and it is not pedantry: the
-# first corrected form of this file asserted the bare `wall > ceiling` and went
-# green on a 3240s ceiling under `background`'s 3600s wall, leaving 360s of
-# headroom for a pass whose measured build-plus-queue term is 1078.7s. The wrong
-# rule was the ASSERTED rule, which is how the same claim survived simultaneous
-# review of the config, the PRD and this guard.
-#
-# WHY THE ROLE SET IS DERIVED, NOT ASSUMED. The first form of this assertion
-# covered the offline role alone and missed `background` entirely — a live
-# orchestrator-spawned role that runs all 8 heavy members 12x under the ceiling.
-# The heavy-running set is therefore computed from scripts/verify.sh (accepted
-# roles MINUS heavy-excluded roles), so a role added to either list lands in this
-# classification with no edit here.
-#
-# WHAT THIS COMMENT MUST NOT SAY: "no gate path runs heavy members". That claim
-# was false as written — the env var is set for every orchestrator-spawned role,
-# but verify.sh scopes its EFFECT to task|merge, so setting it says nothing about
-# background or offline. (Mechanism and the accepted residual:
-# docs/prds/offline-deep-test-lane.md DA6.)
-#
-# EVERY OPERAND IS DERIVED FROM A FILE, WITH ONE DELIBERATE EXCEPTION —
-# including the role => binding-wall mapping itself. The ceiling comes from
-# .config/nextest.toml; from scripts/verify.sh come both role sets, the two wall
-# defaults, which role the release wall is re-scoped for, AND which profile each
-# role forces (so a role running `both` is judged against the TIGHTER of its two
-# walls). Naming any of those instead of reading them re-opens the same hole: an
-# assertion whose operands are literals cannot fail whatever the files say, and
-# a mapping that is a CONSEQUENCE of verify.sh is a literal in disguise.
-#
-# THE EXCEPTION is L_START_OFFSET_BUDGET_SECONDS, which is measured and cannot
-# be otherwise: the seconds a pass takes to reach a heavy test are a property of
-# the BUILD and of nextest's scheduling, and no file in the tree states them. It
-# is kept honest by being compared only against a DIFFERENCE of two file-derived
-# numbers — so a drifting ceiling or a drifting wall still moves the comparison,
-# and no assertion here compares a literal to itself.
-#
-# WALLCLOCK-GUARD SAFETY: every comparison here is a lower bound (-gt/-ge, never
-# -le/-lt) and no description uses an elapsed/duration/within-Ns lexeme. These
-# comparisons are between CONFIG CONSTANTS, not between a measured run time and
-# a deadline, so tests/infra/test_no_new_wallclock_upper_bounds.sh does not fire.
-# L_START_OFFSET_BUDGET_SECONDS does carry a SECONDS suffix and IS measured, so
-# keep it on the lower-bound side of every comparison it appears in: written as
-# an upper bound it would be indistinguishable to that ratchet from the
-# wall-clock flake class it exists to keep out.
-# ===========================================================================
-
-# Roles whose binding wall does NOT reach the heavy ceiling and which are
-# accepted as such — deliberately, with the gap recorded in .config/nextest.toml.
-#
-# SELF-CLEANING BY CONSTRUCTION: every entry must STILL be a heavy-running role
-# (asserted below). When verify.sh's exclusion is extended to cover one, that
-# role leaves the heavy-running set, this entry goes stale and RED-lights —
-# forcing the allowlist entry and the config's residual note to be retired
-# together instead of one outliving the other.
-# EMPTY since task 7552, deliberately and not by omission: the heavy ceiling was
-# re-sized BELOW the tightest heavy-running wall, so `background` — the one entry
-# this array ever carried — became REACHABLE and its entry was retired together
-# with the config's residual note, exactly as the paragraph above prescribes.
-# A future role that cannot reach the ceiling still lands here.
-L_RESIDUAL_ROLES=()
-
-# (The wall extractors — _debug_wall_secs_for_file, _base_release_wall_secs_for_file,
-# _offline_wall_secs_for_file and the release-scope window they share — are
-# defined above Assertion K, which needs the debug wall for its gate-resident
-# bound.)
-
 # ---------------------------------------------------------------------------
-# _heavy_excluded_roles_for_file <verify.sh> — the roles the `-E "not (<heavy>)"`
-# fragment is scoped to, one per line, parsed from the _GATE_HEAVY_EXCLUDE
-# guard's `[ "$DF_VERIFY_ROLE" = "<role>" ]` operands. Today: task, merge.
-#
-# The parse is windowed to that guard (its `_GATE_HEAVY_EXCLUDE=""` initializer
-# through the closing `fi`) because the same role-equality idiom appears dozens
-# of times elsewhere in verify.sh — an unwindowed grep would report every role
-# the script mentions.
-# ---------------------------------------------------------------------------
-_heavy_excluded_roles_for_file() {
-    local file="$1"
-    awk '
-        /^_GATE_HEAVY_EXCLUDE=""$/ { win = 1; next }
-        win && /^fi$/ { win = 0 }
-        win {
-            s = $0
-            while (match(s, /DF_VERIFY_ROLE"[[:space:]]*=[[:space:]]*"[a-z_]+"/)) {
-                st = RSTART; ln = RLENGTH
-                seg = substr(s, st, ln)
-                if (match(seg, /"[a-z_]+"$/)) print substr(seg, RSTART + 1, RLENGTH - 2)
-                s = substr(s, st + ln)
-            }
-        }
-    ' "$file"
-}
-
-# ---------------------------------------------------------------------------
-# _all_roles_for_file <verify.sh> — the full accepted role set, one per line,
-# split out of the unknown-role error's `want a|b|c` spec. That message is the
-# single place verify.sh enumerates its roles, so a new role cannot be added
-# without passing through it. Anchored on the error text so a `want ...` phrase
-# in unrelated prose cannot be mistaken for the role list.
-# ---------------------------------------------------------------------------
-_all_roles_for_file() {
-    local file="$1" spec
-    spec="$(grep -F 'unknown DF_VERIFY_ROLE' "$file" \
-            | grep -oE 'want [a-z]+(\|[a-z]+)+' | head -n1)" || spec=""
-    [ -n "$spec" ] || return 0
-    printf '%s\n' "${spec#want }" | tr '|' '\n'
-}
-
-# ---------------------------------------------------------------------------
-# _heavy_running_roles_for_file <verify.sh> — accepted roles MINUS heavy-excluded
-# roles: exactly the roles on which a heavy test can actually run. Today:
-# offline, background.
-# ---------------------------------------------------------------------------
-_heavy_running_roles_for_file() {
-    local file="$1" role
-    local -a excluded=()
-    while IFS= read -r role; do
-        [ -n "$role" ] && excluded+=("$role")
-    done < <(_heavy_excluded_roles_for_file "$file")
-    while IFS= read -r role; do
-        [ -n "$role" ] || continue
-        _in_list "$role" ${excluded+"${excluded[@]}"} || printf '%s\n' "$role"
-    done < <(_all_roles_for_file "$file")
-}
-
-# ---------------------------------------------------------------------------
-# _role_profile_for_file <verify.sh> <role> — the profile <role> runs when no
-# explicit --profile is given: the value its branch of the role-based PROFILE
-# default assigns, or the script's base `PROFILE="..."` initializer for a role
-# no branch names.
-#
-# The parse is windowed to that `if [ "$PROFILE_EXPLICIT" -eq 0 ]` … `fi` block.
-# Within it, each if/elif condition names one or more roles and the assignment
-# that follows is theirs.
-# ---------------------------------------------------------------------------
-_role_profile_for_file() {
-    local file="$1" role="$2" got
-    got="$(awk -v want="$role" '
-        /^if \[ "\$PROFILE_EXPLICIT" -eq 0 \]/ { win = 1 }
-        win && /^fi$/ { win = 0 }
-        win && /^(if|elif) / {
-            hit = 0
-            s = $0
-            while (match(s, /DF_VERIFY_ROLE"[[:space:]]*=[[:space:]]*"[a-z_]+"/)) {
-                seg = substr(s, RSTART, RLENGTH)
-                if (match(seg, /"[a-z_]+"$/) && substr(seg, RSTART + 1, RLENGTH - 2) == want) hit = 1
-                s = substr(s, RSTART + RLENGTH)
-            }
-        }
-        win && hit && match($0, /^[[:space:]]*PROFILE="[a-z]+"$/) {
-            match($0, /"[a-z]+"$/)
-            print substr($0, RSTART + 1, RLENGTH - 2)
-            exit
-        }
-    ' "$file")"
-    if [ -n "$got" ]; then
-        printf '%s' "$got"
-        return 0
-    fi
-    grep -oE '^PROFILE="[a-z]+"$' "$file" | head -n1 | grep -oE '"[a-z]+"' | tr -d '"'
-}
-
-# ---------------------------------------------------------------------------
-# _role_wall_secs <verify.sh> <role> — the wall that BINDS heavy members on
-# <role>, in seconds; empty if any wall the role needs could not be extracted
-# (which makes the role unclassifiable below, i.e. RED, which is the point).
-#
-# DERIVED END TO END, deliberately. The first form of this helper named each
-# role's profile in a literal case statement — offline=>release, background=>debug
-# — which made L's "every operand comes from a file" claim false at its most
-# load-bearing joint. That mapping is a CONSEQUENCE of verify.sh's role-based
-# PROFILE defaults, one `||` away from changing: had offline's branch flipped to
-# PROFILE="both" (the same one-line shape merge and background already have), it
-# would run a debug pass under the 60m wall against a ceiling sized for the 13h
-# release wall — the exact
-# unreachable-ceiling shape L exists to prevent — while a hardcoded map went on
-# comparing against the 13h release wall and reported REACHABLE. A false green on
-# L's core invariant, covered by nothing else. Fixture (viii) pins it.
-#
-# A role running BOTH profiles is bound by the TIGHTER of the two walls, since
-# the heavy members run in each pass and the first wall to fire ends the run.
-# Conservative in the safe direction: a `both` role whose debug pass happened to
-# be narrow (no heavy members) would be judged against a wall stricter than the
-# one that really binds it, which can only over-report a gap, never hide one.
-# ---------------------------------------------------------------------------
-_role_wall_secs() {
-    local file="$1" role="$2" profile wall min=""
-    profile="$(_role_profile_for_file "$file" "$role")"
-    [ -n "$profile" ] || return 0
-    case "$profile" in
-        debug)   set -- debug ;;
-        release) set -- release ;;
-        both)    set -- debug release ;;
-        *)       return 0 ;;
-    esac
-    for wall in "$@"; do
-        case "$wall" in
-            debug) wall="$(_debug_wall_secs_for_file "$file")" ;;
-            release)
-                if _in_list "$role" $(_release_scoped_roles_for_file "$file"); then
-                    wall="$(_offline_wall_secs_for_file "$file")"
-                else
-                    wall="$(_base_release_wall_secs_for_file "$file")"
-                fi
-                ;;
-        esac
-        [ -n "$wall" ] || return 0
-        if [ -z "$min" ] || [ "$min" -gt "$wall" ]; then min="$wall"; fi
-    done
-    printf '%s' "$min"
-}
-
-# ---------------------------------------------------------------------------
-# _max_heavy_ceiling_for_file <file> — the largest per-test ceiling across the
-# heavy atoms, or empty if any atom has no block at all. Comparing a wall
-# against this maximum is equivalent to comparing it against every atom's
-# ceiling, and keeps the failure message to one number.
-# ---------------------------------------------------------------------------
-_max_heavy_ceiling_for_file() {
-    local file="$1" atom got max=""
-    for atom in ${HEAVY_ATOMS+"${HEAVY_ATOMS[@]}"}; do
-        got="$(_slow_ceiling_for_filter "$file" "$atom")"
-        [ -n "$got" ] || return 0
-        if [ -z "$max" ] || [ "$got" -gt "$max" ]; then max="$got"; fi
-    done
-    printf '%s' "$max"
-}
-
-# ---------------------------------------------------------------------------
-# _residual_role_documented <nextest.toml> <role> — true iff the ACCEPTED
-# RESIDUAL paragraph of the [profile.default] header comment carries an ENTRY
-# LINE for <role>: `#   <role> — <reason>`. The paragraph runs from its opener to
-# the end of that contiguous comment block, so a `#`-separated continuation still
-# counts.
-#
-# Requiring the prose AND the allowlist to agree is what stops a residual from
-# being allowlisted silently in this test file alone: the gap has to be readable
-# by someone opening the config with no knowledge that this guard exists.
-#
-# WHY AN ENTRY LINE AND NOT A WORD MATCH (task 7552 amendment; heuristic 12 —
-# structured data rather than a meaningful string). This checker used to match
-# the role name ANYWHERE in the paragraph, so the paragraph's own RETIRED-PATH
-# HISTORY satisfied it: the live config says "ACCEPTED RESIDUAL — NONE" and then
-# names `background` while explaining that its gap CLOSED, and a word match read
-# that sentence as a record that the gap is OPEN. The two-sided contract was
-# therefore already half-satisfied by a sentence asserting the opposite, and the
-# next role to become unreachable could have been allowlisted here and gone green
-# with nobody touching the config at all. An entry line is a declaration and a
-# sentence is not; prose about a closed path no longer votes.
-#
-# Both the opener anchor and the entry separator are SHARED constants, not
-# literals repeated in the seeding fixture below. Reworded punctuation after
-# `ACCEPTED RESIDUAL` once broke this match; had the fixture carried its own copy
-# it would have stopped seeding at the same moment the checker stopped checking,
-# and the pair would have gone quietly vacuous together instead of going red.
-# `--` is accepted alongside the em dash so an ASCII-typed entry still registers.
-# ---------------------------------------------------------------------------
-RESIDUAL_PAR_ANCHOR='^#[[:space:]]*ACCEPTED RESIDUAL'
-RESIDUAL_ENTRY_SEP='—'
-
-_residual_role_documented() {
-    local file="$1" role="$2"
-    awk -v role="$role" -v anchor="$RESIDUAL_PAR_ANCHOR" -v sep="$RESIDUAL_ENTRY_SEP" '
-        $0 ~ anchor { par = 1 }
-        par && !/^#/ { par = 0 }
-        par && $0 ~ ("^#[[:space:]]+" role "[[:space:]]+(" sep "|--)[[:space:]]") { found = 1 }
-        END { exit(found ? 0 : 1) }
-    ' "$file"
-}
-
-# ---------------------------------------------------------------------------
-# _role_class <nextest.toml> <verify.sh> <role> — prints REACHABLE or RESIDUAL,
-# or returns 1 for a role belonging to neither class. Written once and used by
-# both the per-role assertions and the boolean whole-file checker below, so the
-# fixtures exercise the very logic the assertions report.
-#
-# THE PREDICATE LIVES HERE AND NOWHERE ELSE (task 7552 amendment). It was
-# `wall > ceiling`, which compares two clocks that do not start together and was
-# therefore green on a ceiling no hung test could ever reach under the binding
-# wall. The corrected rule is `wall - ceiling > start-offset budget`, and the
-# RESIDUAL branch's mislabel guard is its EXACT complement — written as the
-# complement deliberately, since a residual is by definition a role the
-# REACHABLE branch rejected, and any gap between the two conditions would leave
-# a role the caller must classify but neither branch claims.
-# ---------------------------------------------------------------------------
-_role_class() {
-    local toml="$1" vsh="$2" role="$3" wall ceiling
-    ceiling="$(_max_heavy_ceiling_for_file "$toml")"
-    [ -n "$ceiling" ] || return 1
-    wall="$(_role_wall_secs "$vsh" "$role")"
-    [ -n "$wall" ] || return 1
-    if [ "$(( wall - ceiling ))" -gt "$L_START_OFFSET_BUDGET_SECONDS" ]; then
-        printf 'REACHABLE'
-        return 0
-    fi
-    if _in_list "$role" ${L_RESIDUAL_ROLES+"${L_RESIDUAL_ROLES[@]}"} \
-        && _residual_role_documented "$toml" "$role" \
-        && [ "$(( ceiling + L_START_OFFSET_BUDGET_SECONDS ))" -ge "$wall" ]; then
-        printf 'RESIDUAL'
-        return 0
-    fi
-    return 1
-}
-
-# ---------------------------------------------------------------------------
-# _role_classification_ok <nextest.toml> <verify.sh> — returns 0 iff EVERY
-# heavy-running role classifies, AND every L_RESIDUAL_ROLES entry is still a
-# heavy-running role (the self-cleaning direction). The boolean form exists so
-# the non-vacuity self-check can point the same logic at broken fixture copies.
-# ---------------------------------------------------------------------------
-_role_classification_ok() {
-    local toml="$1" vsh="$2" role
-    local -a running=()
-    while IFS= read -r role; do
-        [ -n "$role" ] && running+=("$role")
-    done < <(_heavy_running_roles_for_file "$vsh")
-    [ "${#running[@]}" -ge 1 ] || return 1
-    for role in "${running[@]}"; do
-        _role_class "$toml" "$vsh" "$role" >/dev/null || return 1
-    done
-    for role in ${L_RESIDUAL_ROLES+"${L_RESIDUAL_ROLES[@]}"}; do
-        _in_list "$role" ${running+"${running[@]}"} || return 1
-    done
-    return 0
-}
-
-_role_classification_reject() { ! _role_classification_ok "$1" "$2"; }
-
-# ---------------------------------------------------------------------------
-# _with_residuals "<role...>" <command> [args...] — runs any command
-# (_role_class, _role_classification_ok) with the residual allowlist REPLACED
-# for the duration of the call. bash's dynamic scoping makes the local shadow
-# the global that both functions read, so no parameter has to be threaded
-# through either.
-#
-# This exists because the live allowlist is EMPTY (task 7552) and a checker
-# whose residual branch is never entered is a checker whose residual branch is
-# untested. The synthetic-role fixtures below drive that branch without
-# re-introducing a live residual.
-# ---------------------------------------------------------------------------
-_with_residuals() {
-    local -a L_RESIDUAL_ROLES=()
-    read -r -a L_RESIDUAL_ROLES <<< "$1"
-    shift
-    "$@"
-}
-
-_role_classification_ok_with_residuals() { _with_residuals "$1" _role_classification_ok "$2" "$3"; }
-
-_role_classification_reject_with_residuals() { ! _role_classification_ok_with_residuals "$@"; }
-
-# _files_differ <a> <b> — non-vacuity of a seeded fixture: a sed/awk anchor that
-# stopped matching would otherwise produce a copy identical to the original and
-# a rejection test that silently tests nothing.
-_files_differ() { ! cmp -s "$1" "$2"; }
-# Negation wrapper: `assert` runs "$@" directly, so a leading `!` cannot be
-# passed as the command word.
-_residual_role_undocumented() { ! _residual_role_documented "$1" "$2"; }
-
-echo ""
-echo "--- Assertion L (task 6485): every heavy-running role reaches the ceiling or is an enumerated residual ---"
-
-_OFFLINE_WALL="$(_offline_wall_secs_for_file "$VERIFY_SH")"
-_DEBUG_WALL="$(_debug_wall_secs_for_file "$VERIFY_SH")"
-_CEILING="$(_max_heavy_ceiling_for_file "$NEXTEST_TOML")"
-
-assert "L: offline release wall extracted from scripts/verify.sh (non-empty seconds, got '${_OFFLINE_WALL:-<none>}')" \
-    test -n "${_OFFLINE_WALL:-}"
-
-assert "L: debug pass wall extracted from scripts/verify.sh (non-empty seconds, got '${_DEBUG_WALL:-<none>}')" \
-    test -n "${_DEBUG_WALL:-}"
-
-assert "L: heavy per-test ceiling extracted from .config/nextest.toml (non-empty seconds, got '${_CEILING:-<none>}')" \
-    test -n "${_CEILING:-}"
-
-# The offline per-atom reachability checks, retained: the whole-role
-# classification below compares against the largest heavy ceiling, so these keep
-# naming the individual atom whose block drifted.
-for _atom in ${HEAVY_ATOMS+"${HEAVY_ATOMS[@]}"}; do
-    _lgot="$(_slow_ceiling_for_filter "$NEXTEST_TOML" "$_atom")"
-    assert "L: heavy ceiling for [${_atom}] extracted from nextest.toml (non-empty seconds, got '${_lgot:-<none>}')" \
-        test -n "${_lgot:-}"
-    assert "L: offline release wall (${_OFFLINE_WALL:-?}s, from verify.sh) exceeds the heavy ceiling for [${_atom}] (${_lgot:-?}s, from nextest.toml) by more than the ${L_START_OFFSET_BUDGET_SECONDS}s start-offset budget, so nextest kills BY NAME before the wall fires" \
-        test "$(( ${_OFFLINE_WALL:-0} - ${_lgot:-0} ))" -gt "$L_START_OFFSET_BUDGET_SECONDS"
-done
-
-_HEAVY_ROLES=()
-while IFS= read -r _r; do
-    [ -n "$_r" ] && _HEAVY_ROLES+=("$_r")
-done < <(_heavy_running_roles_for_file "$VERIFY_SH")
-
-echo "    (heavy-excluded roles from verify.sh: $(_heavy_excluded_roles_for_file "$VERIFY_SH" | tr '\n' ' '))"
-echo "    (heavy-RUNNING roles from verify.sh: ${_HEAVY_ROLES[*]:-<none>})"
-echo "    (walls from verify.sh: debug=${_DEBUG_WALL:-?}s release=$(_base_release_wall_secs_for_file "$VERIFY_SH")s; release re-scoped for: $(_release_scoped_roles_for_file "$VERIFY_SH" | tr '\n' ' ')=> ${_OFFLINE_WALL:-?}s)"
-for _r in ${_HEAVY_ROLES+"${_HEAVY_ROLES[@]}"}; do
-    echo "    (role '${_r}': forces profile '$(_role_profile_for_file "$VERIFY_SH" "$_r")' => binding wall $(_role_wall_secs "$VERIFY_SH" "$_r")s)"
-done
-
-# Non-vacuity floor for the role derivation itself: an edit that excluded every
-# role would empty the set and make the whole classification loop below a no-op.
-assert "L: at least one role still runs heavy members (role derivation is non-vacuous)" \
-    test "${#_HEAVY_ROLES[@]}" -ge 1
-
-for _role in ${_HEAVY_ROLES+"${_HEAVY_ROLES[@]}"}; do
-    _rwall="$(_role_wall_secs "$VERIFY_SH" "$_role")"
-    _rclass="$(_role_class "$NEXTEST_TOML" "$VERIFY_SH" "$_role" || true)"
-    case "$_rclass" in
-        REACHABLE)
-            assert "L: role '${_role}' is REACHABLE — its binding wall (${_rwall:-?}s, from verify.sh) exceeds the heavy ceiling (${_CEILING:-?}s, from nextest.toml) by more than the ${L_START_OFFSET_BUDGET_SECONDS}s the pass takes to reach a heavy test, so a hung one is killed BY NAME" \
-                test "$(( ${_rwall:-0} - ${_CEILING:-0} ))" -gt "$L_START_OFFSET_BUDGET_SECONDS"
-            ;;
-        RESIDUAL)
-            assert "L: role '${_role}' is an ACCEPTED RESIDUAL — allowlisted in L_RESIDUAL_ROLES here AND named in .config/nextest.toml's ACCEPTED RESIDUAL paragraph, so the gap is recorded where a config reader will find it" \
-                _residual_role_documented "$NEXTEST_TOML" "$_role"
-            assert "L: role '${_role}' really is a residual and not a mislabel — the heavy ceiling (${_CEILING:-?}s) plus the ${L_START_OFFSET_BUDGET_SECONDS}s start-offset budget is at or above its binding wall (${_rwall:-?}s), so raising that wall past their sum must move it to REACHABLE" \
-                test "$(( ${_CEILING:-0} + L_START_OFFSET_BUDGET_SECONDS ))" -ge "${_rwall:-0}"
-            ;;
-        *)
-            assert "L: role '${_role}' runs heavy members (verify.sh accepts it and the _GATE_HEAVY_EXCLUDE guard does not cover it) but is NEITHER reachable (its binding wall '${_rwall:-<unmodelled>}' does not clear the ${_CEILING:-?}s ceiling by the ${L_START_OFFSET_BUDGET_SECONDS}s the pass takes to reach a heavy test) NOR an enumerated residual. Classify it: raise its wall past the ceiling plus that budget, lower the ceiling, add it to the exclusion guard, or add it to L_RESIDUAL_ROLES here AND to .config/nextest.toml's ACCEPTED RESIDUAL paragraph. Do not widen the guard." \
-                false
-            ;;
-    esac
-done
-
-# Self-cleaning direction: a stale allowlist entry is as much a defect as a
-# missing one, because it documents a gap that no longer exists.
-for _r in ${L_RESIDUAL_ROLES+"${L_RESIDUAL_ROLES[@]}"}; do
-    assert "L: residual allowlist entry '${_r}' is still a heavy-running role — once verify.sh's exclusion covers it, remove this entry and the config's residual note together" \
-        _in_list "$_r" ${_HEAVY_ROLES+"${_HEAVY_ROLES[@]}"}
-done
-
-assert "L: every heavy-running role classifies, and every allowlisted residual is still heavy-running" \
-    _role_classification_ok "$NEXTEST_TOML" "$VERIFY_SH"
-
-# ---------------------------------------------------------------------------
-# Assertion K/L NON-VACUITY SELF-CHECK. Both K and L are green on arrival, which
+# Assertion K NON-VACUITY SELF-CHECK. K is green on arrival, which
 # proves nothing on its own: a checker that accepts everything would look
 # identical. Each fixture below breaks exactly one thing and the corresponding
 # checker must REJECT it. Each fixture is also asserted to DIFFER from its
@@ -1728,7 +1134,12 @@ assert "L: every heavy-running role classifies, and every allowlisted residual i
 # quietly testing the unmodified file.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Assertion K/L non-vacuity: both checkers REJECT each seeded drift ---"
+echo "--- Assertion K non-vacuity: the checkers REJECT each seeded drift ---"
+
+# _files_differ <a> <b> — non-vacuity of a seeded fixture: a sed/awk anchor that
+# stopped matching would otherwise produce a copy identical to the original and
+# a rejection test that silently tests nothing.
+_files_differ() { ! cmp -s "$1" "$2"; }
 
 _KL_FIX="$(mktemp -d)"
 _GR_FIRST="${GATE_RESIDENT_FILTERS[0]}"
@@ -1776,193 +1187,6 @@ awk -v want="$_GR_FIRST" -v q="'" '
     }
     END { flush() }
 ' "$NEXTEST_TOML" > "$_KL_FIX/gr-deleted.toml"
-
-# ---------------------------------------------------------------------------
-# THE SYNTHETIC-RESIDUAL SCAFFOLD (task 7552), on which fixtures (iv), (v),
-# (vii) and (viii) are built.
-#
-# WHY IT HAD TO EXIST. Before this task `background` was a LIVE residual and the
-# heavy ceiling (43200s) exceeded every wall verify.sh defines, so those four
-# fixtures could produce a gap just by re-pointing a role at an existing wall.
-# At the re-sized ceiling the relation inverts: every wall in verify.sh strictly
-# EXCEEDS the ceiling, so no such re-pointing produces a gap and all four would
-# pass BY VACUITY — silently deleting the residual machinery's negative coverage
-# at the exact moment that machinery has no live user left to exercise it.
-#
-# WHAT IT IS. A verify.sh copy with three mutations, none of which is the thing
-# any fixture is testing:
-#   1. it accepts a synthetic role, which no real deployment ever sets;
-#   2. it drops `background` from the heavy-running set, so the synthetic role is
-#      the only role whose classification is under test (background has the
-#      tightest wall, so leaving it in would make it the gap in every fixture and
-#      every rejection would be attributable to the scaffold instead of the seed);
-#   3. it narrows the DEBUG wall below the ceiling, which is what makes a gap
-#      EXPRESSIBLE at all — the synthetic role inherits the base PROFILE, so this
-#      is the wall that binds it.
-# Paired with a nextest.toml copy naming the synthetic role in the ACCEPTED
-# RESIDUAL paragraph, and an allowlist supplied per-call rather than globally.
-#
-# The scaffold ALONE is asserted to classify cleanly (the control below), so
-# every rejection that follows is attributable to the ONE further mutation its
-# fixture adds.
-#
-# THE SCAFFOLD'S OWN VACUITY RISK (task 7791). Item 3 above — narrowing the
-# DEBUG wall below the ceiling — is exactly the construction task 7552 traded
-# the old role-repointing shape for, and _SYNTH_DEBUG_WALL_M is a LITERAL, not
-# derived from HEAVY_CEILING_SECONDS or L_START_OFFSET_BUDGET_SECONDS: either
-# one re-tuning can leave the narrowed wall clearing the ceiling by MORE than
-# the start-offset budget — the same shape task 7552 measured the old
-# role-repointing fixtures going vacuous under (HEAD=e49c9ee218, probe log
-# /tmp/t7552/probe.log). Were that to happen here, (v), (vi) — which reuses
-# this literal on the real verify.sh —, (vii) and (viii) would FAIL LOUDLY,
-# and (iv) would still reject through its self-cleaning direction regardless
-# of the gap. ONLY the scaffold control would pass silently: through
-# _role_class's REACHABLE branch instead of the RESIDUAL branch it exists to
-# cover. The detector is the branch pin placed directly after that control —
-# it asks _role_class itself, so the predicate is not restated here.
-# ---------------------------------------------------------------------------
-_SYNTH_ROLE=synthetic
-_SYNTH_DEBUG_WALL_M=30
-
-# _seed_exclude_role <src> <dst> <role> — extend verify.sh's _GATE_HEAVY_EXCLUDE
-# guard to also cover <role>. Windowed to that guard's own `_GATE_HEAVY_EXCLUDE=""`
-# .. `fi` block, exactly as _heavy_excluded_roles_for_file windows its parse: the
-# `[ "$DF_VERIFY_ROLE" = "<role>" ]; }` shape also occurs on the PROFILE-default
-# and scope-guard lines, which an unwindowed substitution would corrupt.
-_seed_exclude_role() {
-    sed '/^_GATE_HEAVY_EXCLUDE=""$/,/^fi$/ s/\(\[ "\$DF_VERIFY_ROLE" = "[a-z_]*" \]\); }/\1 || [ "$DF_VERIFY_ROLE" = "'"$3"'" ]; }/' \
-        "$1" > "$2"
-}
-
-# _seed_accept_role <src> <dst> <role> — add <role> to the `want a|b|c` spec in
-# verify.sh's unknown-role error, the one place the accepted role set is written.
-_seed_accept_role() {
-    sed '/unknown DF_VERIFY_ROLE/ s/(want \([a-z|]*\))/(want \1|'"$3"')/' "$1" > "$2"
-}
-
-# _seed_narrow_debug_wall <src> <dst> <minutes> — drop the DEBUG pass wall below
-# the heavy ceiling. Anchored at column 0 on the unconditional assignment, the
-# same anchor _debug_wall_secs_for_file reads, so the seed and the extractor
-# cannot drift apart. The trailing space after the knob name keeps this off the
-# `_RELEASE` knob's line.
-_seed_narrow_debug_wall() {
-    sed 's/^\(_VERIFY_TEST_TIMEOUT="\$(_resolve_timeout_knob REIFY_VERIFY_TEST_TIMEOUT \)[0-9]\+m/\1'"$3"'m/' \
-        "$1" > "$2"
-}
-
-# _seed_heavy_ceiling <src> <dst> <grain-count> — rewrite EVERY heavy atom's
-# override block to a different per-test ceiling, leaving the gate-resident
-# blocks and the [profile.default] ceiling untouched. Keyed on each block's
-# `filter =` value matching an entry of HEAVY_ATOMS — the same byte-identical
-# correspondence Assertion J checks — so this seed cannot drift from the atom
-# list the rest of the file derives. Both TOML quote characters are recognised,
-# for the same reason K-neg (x) exists.
-_seed_heavy_ceiling() {
-    local src="$1" dst="$2" n="$3"
-    printf '%s\n' ${HEAVY_ATOMS+"${HEAVY_ATOMS[@]}"} \
-    | awk -v n="$n" -v q="'" '
-        FNR == NR { want[$0] = 1; next }
-        /^\[\[/ { hit = 0 }
-        $0 ~ "^[[:space:]]*filter[[:space:]]*=" {
-            hit = 0
-            if (match($0, q "[^" q "]*" q) || match($0, "\"[^\"]*\"")) {
-                val = substr($0, RSTART + 1, RLENGTH - 2)
-                if (val in want) hit = 1
-            }
-        }
-        hit && /^[[:space:]]*slow-timeout[[:space:]]*=/ {
-            sub(/terminate-after[[:space:]]*=[[:space:]]*[0-9]+/, "terminate-after = " n)
-            hit = 0
-        }
-        { print }
-    ' - "$src" > "$dst"
-}
-
-# _seed_document_residual <src> <dst> <role> — give <role> an ENTRY LINE inside
-# the config's ACCEPTED RESIDUAL paragraph, immediately after the shared anchor
-# line so the insertion lands inside the contiguous comment block
-# _residual_role_documented scans. Both the anchor and the separator come from
-# that checker's own constants, so the seed cannot drift into a shape the checker
-# no longer recognises — the failure mode that would make every fixture below
-# pass vacuously rather than red.
-_seed_document_residual() {
-    awk -v anchor="$RESIDUAL_PAR_ANCHOR" -v sep="$RESIDUAL_ENTRY_SEP" -v role="$3" '
-        { print }
-        !done && $0 ~ anchor { print "#   " role " " sep " synthetic fixture role (tests/infra only)"; done = 1 }
-    ' "$1" > "$2"
-}
-
-# The scaffold itself: accept + exclude-background + narrow-debug-wall, then the
-# matching config copy that documents the synthetic residual.
-_seed_accept_role "$VERIFY_SH" "$_KL_FIX/verify-synth-a.sh" "$_SYNTH_ROLE"
-_seed_exclude_role "$_KL_FIX/verify-synth-a.sh" "$_KL_FIX/verify-synth-b.sh" background
-_seed_narrow_debug_wall "$_KL_FIX/verify-synth-b.sh" "$_KL_FIX/verify-synth.sh" "$_SYNTH_DEBUG_WALL_M"
-_seed_document_residual "$NEXTEST_TOML" "$_KL_FIX/synth.toml" "$_SYNTH_ROLE"
-
-# (iv) the scaffold's verify.sh with the SYNTHETIC role ALSO excluded: it stops
-#      running heavy members, so its allowlist entry is stale and must be retired
-#      with the config's residual note. This is the fixture that makes the guard
-#      self-cleaning rather than merely tolerant — the direction that forced THIS
-#      task to retire `background`'s entry and the config's note together.
-_seed_exclude_role "$_KL_FIX/verify-synth.sh" "$_KL_FIX/verify-synth-excluded.sh" "$_SYNTH_ROLE"
-
-# (v) is the scaffold's verify.sh paired with the REAL .config/nextest.toml,
-#     which does NOT name the synthetic role in its residual paragraph: the
-#     allowlist here and the prose there must agree, so a residual cannot be
-#     carried in the test alone. No extra seed file — the disagreement IS the
-#     pairing, and $_KL_FIX/synth.toml is its non-vacuity witness.
-
-# (vi) a verify.sh whose DEBUG wall drops below the heavy ceiling, against the
-#      real config and the real (empty) allowlist: `background` runs both
-#      profiles, so that wall becomes its binding one and it is then neither
-#      reachable nor allowlisted — an unrecorded gap. This is the live shape
-#      after task 7552: the ceiling is sized UNDER the debug wall, so the debug
-#      wall is the operand a future re-tune can invalidate it with. (Before this
-#      task the same fixture seeded the OFFLINE RELEASE wall down to 6h; at a
-#      re-sized ceiling no whole-hour release wall is small enough to express a
-#      gap, and the release walls are no longer what the ceiling is sized
-#      against.) This covers the wall-BELOW-ceiling direction only; (vi-b) below
-#      covers the wall-above-ceiling-but-inside-the-budget direction, and the
-#      two are different shapes rather than one with a different number — the
-#      superseded predicate rejected this one and accepted that one.
-_seed_narrow_debug_wall "$VERIFY_SH" "$_KL_FIX/verify-narrow-debug.sh" "$_SYNTH_DEBUG_WALL_M"
-
-# (vi-b) the shape the task 7552 amendment exists for, and the one fixture (vi)
-#        cannot express: a debug wall that EXCEEDS the heavy ceiling — so the
-#        superseded bare wall-over-ceiling rule called it REACHABLE and went
-#        green — but not by the start-offset budget, so the pass never reaches a
-#        heavy test before the wall fires and the by-name kill never happens.
-#        This is the false green itself, seeded. Derived from the ceiling rather
-#        than written as a literal so it stays at exactly that shape whatever
-#        the ceiling is re-tuned to: one whole minute above it.
-_SYNTH_TIGHT_WALL_M=$(( _CEILING / 60 + 1 ))
-_seed_narrow_debug_wall "$VERIFY_SH" "$_KL_FIX/verify-tight-debug.sh" "$_SYNTH_TIGHT_WALL_M"
-
-# (xi) THE OPPOSITE DIRECTION: a .config/nextest.toml whose heavy ceiling leaves
-#      headroom comfortably clear of the start-offset budget must still classify
-#      REACHABLE. Every other L fixture asserts a REJECTION, so without this one
-#      a budget that failed to parse — an empty string, a botched substitution —
-#      would make the corrected predicate reject every role and look exactly
-#      like rigour. Sized to leave twice the budget of headroom, derived from
-#      the same two numbers the predicate itself compares.
-_ROOMY_CEILING_N=$(( (_DEBUG_WALL - 2 * L_START_OFFSET_BUDGET_SECONDS) / 120 ))
-_seed_heavy_ceiling "$NEXTEST_TOML" "$_KL_FIX/roomy.toml" "$_ROOMY_CEILING_N"
-
-# (vii) the scaffold plus a further `experimental` role with no exclusion, no
-#       allowlist entry and no residual note: the newcomer shape, which must not
-#       be absorbed silently.
-_seed_accept_role "$_KL_FIX/verify-synth.sh" "$_KL_FIX/verify-synth-extra-role.sh" experimental
-
-# (viii) the scaffold plus an OFFLINE branch of the role-based PROFILE default
-#        that forces `both` instead of `release` — one `||` away from the shape
-#        merge and background already have. Offline then also runs a DEBUG pass,
-#        so the scaffold's narrowed debug wall becomes its binding one and the
-#        ceiling is out of reach, with the 13h release wall left intact to look
-#        reassuring. This is the fixture that makes _role_wall_secs' profile
-#        DERIVATION load-bearing: against the literal role=>wall map it replaced,
-#        this file classified offline REACHABLE and nothing went red.
-sed 's/^\([[:space:]]*\)PROFILE="release"$/\1PROFILE="both"/' \
-    "$_KL_FIX/verify-synth.sh" > "$_KL_FIX/verify-synth-offline-both.sh"
 
 # (ix) an unclassified override authored slow-timeout BEFORE filter. TOML imposes
 #      no key order, so this is a legal way to write the (i) fixture — and the
@@ -2069,13 +1293,6 @@ _GR_TEST_MOD="${_GR_TEST_PATH%::*}"
 _GR_TYPO_NAME="${_GR_TEST_SCOPED/"::${_GR_TEST_NAME}/"/"::x${_GR_TEST_NAME}/"}"
 _GR_MOVED_MOD="${_GR_TEST_SCOPED/"/^${_GR_TEST_MOD}::"/"/^${_GR_TEST_MOD}_moved::"}"
 
-# (xv) the REAL config judged under a gate wall of exactly the gate-resident
-#      ceiling plus the start-offset budget: above the ceiling, so the superseded
-#      bare wall-over-ceiling rule accepts it, but not by MORE than the budget,
-#      so DA6's rule must reject it. K's analogue of L's (vi-b). Derived from the
-#      two constants so it stays at exactly that boundary whatever either becomes.
-_XV_GATE_WALL=$(( GATE_RESIDENT_CEILING_SECONDS + L_START_OFFSET_BUDGET_SECONDS ))
-
 assert "K-neg (i): classifier REJECTS an EXTRA override belonging to neither class (a new override must be classified, not absorbed)" \
     _classify_overrides_reject "$_KL_FIX/extra.toml"
 
@@ -2084,87 +1301,6 @@ assert "K-neg (ii): classifier REJECTS a gate-resident block silently promoted t
 
 assert "K-neg (iii): classifier REJECTS a nextest.toml with an allowlisted gate-resident block deleted" \
     _classify_overrides_reject "$_KL_FIX/gr-deleted.toml"
-
-assert "L-neg scaffold is non-vacuous — the synthetic-role seeds really changed scripts/verify.sh" \
-    _files_differ "$VERIFY_SH" "$_KL_FIX/verify-synth.sh"
-
-assert "L-neg scaffold is non-vacuous — the residual-note seed really changed .config/nextest.toml" \
-    _files_differ "$NEXTEST_TOML" "$_KL_FIX/synth.toml"
-
-# The positive control for the whole scaffold. Without it every rejection below
-# could be an artifact of the three scaffold mutations rather than of the one
-# mutation its fixture adds. It is also the only assertion that exercises
-# _role_class's RESIDUAL branch, which has no live user since the allowlist
-# emptied — the branch pin directly below is what proves that branch is the
-# one actually taken, not just that the boolean checker returned true.
-assert "L-neg scaffold control: the scaffold ALONE classifies — the synthetic role is allowlisted AND documented AND genuinely below its wall (the RESIDUAL branch), and every other heavy-running role reaches the ceiling" \
-    _role_classification_ok_with_residuals "$_SYNTH_ROLE" "$_KL_FIX/synth.toml" "$_KL_FIX/verify-synth.sh"
-
-# The control above only asserts _role_classification_ok, which is TRUE
-# whichever branch of _role_class the synthetic role takes. If the gap ever
-# closes, the control stays green through REACHABLE instead of RESIDUAL. This
-# pin asks _role_class directly, where the branch predicate actually lives.
-_SYNTH_CLASS="$(_with_residuals "$_SYNTH_ROLE" _role_class "$_KL_FIX/synth.toml" "$_KL_FIX/verify-synth.sh" "$_SYNTH_ROLE" || true)"
-assert "L-neg scaffold control takes the RESIDUAL branch (task 7791): _role_class classifies the synthetic role RESIDUAL, not REACHABLE (got '${_SYNTH_CLASS:-<unclassified>}') — its ${_SYNTH_DEBUG_WALL_M}m seeded debug wall does not clear the ${_CEILING:-?}s heavy ceiling by the ${L_START_OFFSET_BUDGET_SECONDS}s start-offset budget. On FAIL the control above is passing through REACHABLE, _role_class's RESIDUAL branch is untested, and (v)/(vi)/(vii)/(viii) fail for the same root cause: re-seed _SYNTH_DEBUG_WALL_M lower" \
-    test "${_SYNTH_CLASS:-}" = RESIDUAL
-
-assert "L-neg (iv) fixture is non-vacuous — the synthetic-role exclusion seed really changed the scaffold's verify.sh" \
-    _files_differ "$_KL_FIX/verify-synth.sh" "$_KL_FIX/verify-synth-excluded.sh"
-
-assert "L-neg (iv): classifier REJECTS a verify.sh whose exclusion guard covers the allowlisted residual role while the allowlist still claims it runs heavy members (the self-cleaning direction: allowlist entry and config note must retire together)" \
-    _role_classification_reject_with_residuals "$_SYNTH_ROLE" "$_KL_FIX/synth.toml" "$_KL_FIX/verify-synth-excluded.sh"
-
-assert "L-neg (v): classifier REJECTS the real .config/nextest.toml — which does NOT name the synthetic role in its ACCEPTED RESIDUAL paragraph — against an allowlist that does (allowlist and prose must agree; a residual cannot be carried in the test alone)" \
-    _role_classification_reject_with_residuals "$_SYNTH_ROLE" "$NEXTEST_TOML" "$_KL_FIX/verify-synth.sh"
-
-# (v-b) the amendment to (v), and the one shape (v) cannot express because it
-#       uses a role the config has never heard of. A RETIRED path is still
-#       DISCUSSED in that paragraph by name: the live config says "ACCEPTED
-#       RESIDUAL — NONE" and then names `background` while explaining that its
-#       gap CLOSED. Under the superseded word match that sentence COUNTED, so
-#       half of the two-sided contract was already satisfied for `background` by
-#       prose asserting the opposite, and re-adding it to the allowlist alone
-#       would have gone green with the config untouched. The pair below is the
-#       discriminator: the same checker, the same paragraph, one file with an
-#       entry line and one with only prose.
-assert "L-neg (v-b): PROSE naming a role inside the ACCEPTED RESIDUAL paragraph does NOT document it — the real .config/nextest.toml names 'background' there while recording that its gap closed, and only a '#   <role> — <reason>' ENTRY LINE may stand in for a live residual" \
-    _residual_role_undocumented "$NEXTEST_TOML" background
-
-assert "L-neg (v-b) positive control: the SAME checker DOES accept an entry line — the seeded synthetic residual in the fixture config (so the rejection above is about the shape of the mention, not a checker that rejects everything)" \
-    _residual_role_documented "$_KL_FIX/synth.toml" "$_SYNTH_ROLE"
-
-assert "L-neg (vi) fixture is non-vacuous — the narrowed-debug-wall seed really changed scripts/verify.sh" \
-    _files_differ "$VERIFY_SH" "$_KL_FIX/verify-narrow-debug.sh"
-
-assert "L-neg (vi): classifier REJECTS a verify.sh whose DEBUG wall (${_SYNTH_DEBUG_WALL_M}m) no longer exceeds the ${HEAVY_CEILING_SECONDS}s heavy ceiling — the wall the ceiling is SIZED under, leaving the both-profile roles an unrecorded gap" \
-    _role_classification_reject "$NEXTEST_TOML" "$_KL_FIX/verify-narrow-debug.sh"
-
-assert "L-neg (vi-b) fixture is non-vacuous — the tight-debug-wall seed really changed scripts/verify.sh" \
-    _files_differ "$VERIFY_SH" "$_KL_FIX/verify-tight-debug.sh"
-
-assert "L-neg (vi-b): classifier REJECTS a verify.sh whose DEBUG wall (${_SYNTH_TIGHT_WALL_M}m) EXCEEDS the ${_CEILING:-?}s heavy ceiling but clears it by less than the ${L_START_OFFSET_BUDGET_SECONDS}s start-offset budget — the false green the superseded bare wall-over-ceiling rule produced, which is the whole reason that rule was replaced" \
-    _role_classification_reject "$NEXTEST_TOML" "$_KL_FIX/verify-tight-debug.sh"
-
-assert "L-neg (xi): the roomy-ceiling fixture is expressible at all — leaving twice the ${L_START_OFFSET_BUDGET_SECONDS}s budget of headroom under the ${_DEBUG_WALL:-?}s debug wall needs a positive 120s grain count (got ${_ROOMY_CEILING_N:-<none>})" \
-    test "${_ROOMY_CEILING_N:-0}" -ge 1
-
-assert "L-neg (xi) fixture is non-vacuous — the roomy-ceiling seed really changed .config/nextest.toml" \
-    _files_differ "$NEXTEST_TOML" "$_KL_FIX/roomy.toml"
-
-assert "L-neg (xi): the SAME role classifier ACCEPTS a nextest.toml whose heavy ceiling ($(( _ROOMY_CEILING_N * 120 ))s) leaves every heavy-running role headroom well clear of the budget — the corrected predicate DISCRIMINATES, it does not simply reject" \
-    _role_classification_ok "$_KL_FIX/roomy.toml" "$VERIFY_SH"
-
-assert "L-neg (vii) fixture is non-vacuous — the extra-role seed really changed the scaffold's verify.sh" \
-    _files_differ "$_KL_FIX/verify-synth.sh" "$_KL_FIX/verify-synth-extra-role.sh"
-
-assert "L-neg (vii): classifier REJECTS a verify.sh that accepts a new unexcluded role, so a newcomer cannot inherit another role's residual by silence" \
-    _role_classification_reject_with_residuals "$_SYNTH_ROLE" "$_KL_FIX/synth.toml" "$_KL_FIX/verify-synth-extra-role.sh"
-
-assert "L-neg (viii) fixture is non-vacuous — the offline-forces-both seed really changed the scaffold's verify.sh" \
-    _files_differ "$_KL_FIX/verify-synth.sh" "$_KL_FIX/verify-synth-offline-both.sh"
-
-assert "L-neg (viii): classifier REJECTS a verify.sh whose offline branch forces PROFILE=both — offline then runs a debug pass under the tighter wall, so its binding wall is DERIVED as that wall and the ceiling is unreachable, however long the release wall stays" \
-    _role_classification_reject_with_residuals "$_SYNTH_ROLE" "$_KL_FIX/synth.toml" "$_KL_FIX/verify-synth-offline-both.sh"
 
 assert "K-neg (ix) fixture is non-vacuous — the reordered-keys seed really changed .config/nextest.toml" \
     _files_differ "$NEXTEST_TOML" "$_KL_FIX/reordered.toml"
@@ -2218,17 +1354,11 @@ assert "K-neg (xvii): a typo'd test-name prefix does NOT resolve [${_GR_TYPO_NAM
 assert "K-neg (xvii): the tests moved to another module do NOT resolve [${_GR_MOVED_MOD}]" \
     _test_clause_rejects "$_GR_MOVED_MOD"
 
-assert "K-neg (xv): classifier REJECTS the real .config/nextest.toml under a ${_XV_GATE_WALL}s gate wall — above the ${GATE_RESIDENT_CEILING_SECONDS}s gate-resident ceiling, so the superseded bare wall-over-ceiling rule accepts it, but not by more than the ${L_START_OFFSET_BUDGET_SECONDS}s start-offset budget" \
-    _with_gate_wall "$_XV_GATE_WALL" _classify_overrides_reject "$NEXTEST_TOML"
-
-# Positive controls: the SAME checkers accept the real files, so the rejections
-# above are attributable to the seeded drift and not to checkers that reject
+# Positive control: the SAME checker accepts the real file, so the rejections
+# above are attributable to the seeded drift and not to a checker that rejects
 # everything.
 assert "K-neg control: the same classifier ACCEPTS the real .config/nextest.toml" \
     _classify_overrides_ok "$NEXTEST_TOML"
-
-assert "L-neg control: the same role classifier ACCEPTS the real nextest.toml + verify.sh pair" \
-    _role_classification_ok "$NEXTEST_TOML" "$VERIFY_SH"
 
 rm -rf "$_KL_FIX"
 

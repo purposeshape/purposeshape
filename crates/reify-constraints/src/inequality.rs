@@ -32,6 +32,13 @@ impl<'a> InequalityLeaf<'a> {
         })
     }
 
+    /// The order comparison that holds exactly where this leaf fails:
+    /// `lesser ≥ greater` for a strict leaf, `lesser > greater` otherwise.
+    pub(crate) fn negated(&self) -> (BinOp, &'a CompiledExpr, &'a CompiledExpr) {
+        let op = if self.strict { BinOp::Ge } else { BinOp::Gt };
+        (op, self.lesser, self.greater)
+    }
+
     /// `greater − lesser`: positive when the leaf holds with margin.
     pub(crate) fn slack(&self) -> CompiledExpr {
         CompiledExpr::binop(
@@ -59,7 +66,8 @@ impl<'a> InequalityLeaf<'a> {
 /// change teaches them another STRUCTURAL connective — splitting `Or`, the
 /// blind spot the abstention docs repeatedly name — it belongs here, once, and
 /// they all inherit it. Only the solver's cost, `constraint_violation`,
-/// composes `And` and `Or` by its own recursion and does not use this walk.
+/// composes the connectives (`And`, `Or`, `implies`) and `!` by its own
+/// polarity walk and does not use this walk.
 pub(crate) fn for_each_leaf_conjunct(expr: &CompiledExpr, f: &mut impl FnMut(&CompiledExpr)) {
     if let CompiledExprKind::BinOp {
         op: BinOp::And,
@@ -148,6 +156,40 @@ mod tests {
             assert!(std::ptr::eq(leaf.greater, greater), "{op:?}: greater side");
             assert!(std::ptr::eq(leaf.lesser, lesser), "{op:?}: lesser side");
             assert_eq!(leaf.strict, strict, "{op:?}: strictness");
+        }
+    }
+
+    /// The complement of a leaf, read over the leaf's own operands, holds at
+    /// exactly the values where the leaf fails: below, at and above the bound.
+    #[test]
+    fn the_negated_leaf_holds_exactly_where_the_leaf_fails() {
+        let empty = reify_ir::ValueMap::new();
+        let ctx = crate::trial::ctx_with(&empty, &[], None);
+        let value_of = |expr: &CompiledExpr| reify_expr::eval_expr(expr, &ctx);
+        for op in [BinOp::Ge, BinOp::Gt, BinOp::Le, BinOp::Lt] {
+            for a in [1.0, 2.0, 3.0] {
+                let expr = cmp(op, real_lit(a), real_lit(2.0));
+                let (left, right) = operands(&expr);
+                let leaf = InequalityLeaf::of(&expr).expect("an order comparison is a leaf");
+                let (neg_op, neg_left, neg_right) = leaf.negated();
+                assert!(std::ptr::eq(neg_left, leaf.lesser), "{op:?}: lesser first");
+                assert!(
+                    std::ptr::eq(neg_right, leaf.greater),
+                    "{op:?}: greater second"
+                );
+
+                let holds = reify_expr::eval_comparison(op, &value_of(left), &value_of(right));
+                let negated =
+                    reify_expr::eval_comparison(neg_op, &value_of(neg_left), &value_of(neg_right));
+                let Some(Value::Bool(holds)) = holds else {
+                    panic!("{op:?} at a = {a}: a numeric comparison decides, got {holds:?}");
+                };
+                assert_eq!(
+                    negated,
+                    Some(Value::Bool(!holds)),
+                    "{op:?} at a = {a}: `{neg_op:?}` is its complement"
+                );
+            }
         }
     }
 

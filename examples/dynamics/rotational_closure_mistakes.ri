@@ -1,0 +1,37 @@
+module rotational_closure_mistakes
+
+import std.si_units
+
+// rotational_closure_mistakes.ri — THIS FILE DELIBERATELY DOES NOT COMPILE.
+//
+// It is the commentary twin of rotational_closure.ri: the same initializers,
+// each declared as the quantity it is classically mistaken for. `reify check`
+// exits 1 with exactly four parameter-dimension errors, one per `_wrong` param
+// below, and nothing else. That exact set is gated by
+// crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs,
+// so this file cannot stay red for an unrelated reason while the identities in
+// rotational_closure.ri rot.
+structure def RotationalClosureMistakes {
+    param inertia : MomentOfInertia = 0.02kg*m^2/rad^2
+    param omega   : AngularVelocity = 300rad/s
+    param tau     : Torque          = 0.5N*m/rad
+    param spin_up : Time            = 2s
+    param f       : Frequency       = 50Hz
+
+    // Hz is not rad/s: a frequency counts cycles, an angular velocity sweeps
+    // radians. The crossing is 2π rad per cycle — correct form:
+    // `2 * pi * f * 1rad`.
+    param omega_wrong : AngularVelocity = f
+
+    // "N·m is N·m": ½·I·ω² is an Energy (J). Reify's Torque is N·m/rad, so the
+    // two never share a vector — correct form: `rot_ke : Energy`.
+    param rot_ke_wrong : Torque = 0.5 * inertia * omega * omega
+
+    // τ/I is the RATE of angular velocity — correct form:
+    // `alpha : AngularAcceleration`.
+    param alpha_wrong : AngularVelocity = tau / inertia
+
+    // dL/dt, with L = I·ω, is a torque, not an energy — correct form:
+    // `l_rate : Torque`.
+    param l_rate_wrong : Energy = (inertia * omega) / spin_up
+}

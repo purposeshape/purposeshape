@@ -70,13 +70,12 @@ fn tessellated_box_welded_winding_is_closed_orientable_manifold() {
     // produces a shell with mixed-orientation faces).
 
     // Closed-orientable-manifold winding invariant, checked on the
-    // position-welded quotient topology via `Mesh::validate`'s Closed +
+    // position-welded quotient topology via `Mesh::check_mesh_contract`'s Closed +
     // ConsistentWinding obligations (INV-GEO-1) — the same directed-edge
     // invariant this test used to check by hand.  `tol=0.0`: this asserts
     // real OCCT tessellation output, not a distance-tolerant approximation.
-    let _validated = mesh.validate(0.0).expect(
-        "real OCCT box tessellation must satisfy the mesh contract after internal welding",
-    );
+    mesh.check_mesh_contract(0.0)
+        .expect("real OCCT box tessellation must satisfy the mesh contract after internal welding");
 
     common::assert_outward_wound(&mesh, "10x20x30 mm box");
 }

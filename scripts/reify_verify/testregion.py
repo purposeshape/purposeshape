@@ -220,14 +220,23 @@ def _narrow(
 
 
 def _profile_pass(profile: Profile, inputs: RegionInputs, heavy: HeavyPartition) -> PassSpec:
-    """The debug pass takes the narrowed selector; the release pass the role's release selector."""
+    """The debug pass takes the narrowed selector; the release pass the role's release selector.
+
+    Each runs ignored tests when the role names its profile.
+    """
+    run_ignored = profile in inputs.role_policy.runs_ignored_in
     if profile is Profile.DEBUG:
-        return PassSpec(PassKind.PROFILE, profile, inputs.debug_selector, inputs.walls.debug, heavy=heavy)
+        return PassSpec(
+            PassKind.PROFILE, profile, inputs.debug_selector, inputs.walls.debug,
+            heavy=heavy, run_ignored=run_ignored,
+        )
     if inputs.role_policy.release_selector is ReleaseSelector.WORKSPACE:
         selector = Workspace()
     else:
         selector = Packages(inputs.release_declared)
-    return PassSpec(PassKind.PROFILE, profile, selector, inputs.walls.release, heavy=heavy)
+    return PassSpec(
+        PassKind.PROFILE, profile, selector, inputs.walls.release, heavy=heavy, run_ignored=run_ignored
+    )
 
 
 def _gui_feature_pass(walls: PassWalls) -> PassSpec:

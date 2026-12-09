@@ -41,6 +41,10 @@ pub mod fea_diagnostics;
 pub mod form_find;
 /// Task 9219: the LoadCase sweep shared by the multi-case trampolines.
 mod load_cases;
+/// Task 8690 (S15 ε): the one `ElasticResult` builder and its strict inverse.
+pub(crate) mod elastic_result;
+/// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
+pub(crate) mod modal_result;
 pub mod multi_case;
 pub mod shell_solve;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
@@ -221,7 +225,7 @@ pub(crate) fn sampled_rotation_field(sf: SampledField) -> Value {
 ///
 /// `rotation` carries no information beyond `curl`, so every path that wraps
 /// a curl slab derives it here — the live tet solve and
-/// `value_from_elastic_result`'s persistent-cache reconstruction — and it is
+/// `elastic_result_parts_from_persisted`'s persistent-cache reconstruction — and it is
 /// never written to the compute-contract `ElasticResult`. Persisting it would
 /// store a second copy of the curl data that could disagree with the first.
 /// As a consequence, cache entries written before the channel existed still
@@ -657,8 +661,8 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
     // The mechanism-modal trampoline (κ-modal-bridge, task #4271) lives in
     // `crate::modal_ops` alongside the free-vibration and transient trampolines:
     // it reuses `solve_eigen_dense` + `eigenvalue_to_frequency_hz` (the same
-    // generalized-eigensolve primitives) and the `placeholder_part` helper
-    // co-located there.
+    // generalized-eigensolve primitives), and builds its result through the
+    // `modal_result` builder the free-vibration trampoline shares.
     engine.register_compute_fn(
         "modal::mechanism_modal",
         crate::modal_ops::solve_mechanism_modal_trampoline as crate::ComputeFn,

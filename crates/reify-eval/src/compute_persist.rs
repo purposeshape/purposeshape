@@ -18,8 +18,14 @@
 //!   tests (step-6 adds the field/setter; default is `None`).
 //! - [`is_persistable_target`] — allowlist mirrors
 //!   `significance_filter::is_opted_in`.
+//! - a content key: the [`UNKEYED`] placeholder never names an entry.
 
 // ── Production code (task #3428 step-6 / step-8) ─────────────────────────────
+
+use crate::compute_targets::elastic_result::{build_elastic_result, elastic_result_from_value};
+use crate::compute_targets::elastic_static::{
+    elastic_result_parts_from_persisted, persisted_elastic_result,
+};
 
 /// The persistent-cache write/lookup allowlist.
 ///
@@ -40,13 +46,31 @@ pub(crate) fn is_persistable_target(target: &str) -> bool {
     PERSISTABLE_TARGETS.contains(&target)
 }
 
+/// The placeholder key callers pass when they hold no content key; it never
+/// names an entry.
+const UNKEYED: reify_core::ContentHash = reify_core::ContentHash(0);
+
+/// `true`, with a warning, when `cache_key` is [`UNKEYED`]. Every production
+/// dispatch site keys by content, so the warning flags a regression.
+fn refuses_unkeyed(hook: &str, target: &str, cache_key: reify_core::ContentHash) -> bool {
+    let unkeyed = cache_key == UNKEYED;
+    if unkeyed {
+        tracing::warn!(
+            target,
+            "{hook}: refused the unkeyed ContentHash(0) placeholder; nothing is read or written",
+        );
+    }
+    unkeyed
+}
+
 /// Look up a prior result from the on-disk cache and reconstruct the result
 /// [`reify_ir::Value`] together with the diagnostics and structured detail its
 /// original solve emitted, without re-running the trampoline.
 ///
 /// Returns `Some(entry)` on a hit (the caller should complete the dispatch and
 /// return immediately, skipping `invoke_compute_trampoline`) or `None` on a
-/// miss or any read error (caller falls through to the normal invoke path).
+/// miss, an [`UNKEYED`] key, or any read error (caller falls through to the
+/// normal invoke path).
 ///
 /// The diagnostics and structured detail come back through the same channels
 /// the trampoline's fresh ones use, so a warm serve is indistinguishable from a
@@ -78,6 +102,9 @@ pub(crate) fn persistent_lookup(
         "persistent_lookup called for non-persistable target {:?}",
         target,
     );
+    if refuses_unkeyed("persistent_lookup", target, cache_key) {
+        return None;
+    }
     let input_hash = format!("{cache_key}");
     match target {
         "solver::elastic_static" => {
@@ -89,7 +116,7 @@ pub(crate) fn persistent_lookup(
                 &input_hash,
             ) {
                 Ok(Some(entry)) => Some(entry.map_value(|er| {
-                    crate::compute_targets::elastic_static::value_from_elastic_result(&er)
+                    build_elastic_result(&elastic_result_parts_from_persisted(&er))
                 })),
                 Ok(None) => None,
                 Err(e) => {
@@ -171,6 +198,8 @@ pub(crate) fn persistent_lookup(
 /// [`crate::persistent_cache::WithDiagnostics`] envelope, then calls
 /// [`crate::persistent_cache::write_entry`] (atomic temp+rename).
 ///
+/// An [`UNKEYED`] key writes nothing.
+///
 /// `entry` carries the value plus the diagnostics and structured detail this
 /// dispatch's trampoline emitted. Both are stored so a later warm serve can
 /// replay them; without them the on-disk cache would make every `W_*` warning
@@ -203,16 +232,20 @@ pub(crate) fn persistent_write(
          is_persistable_target must be checked before calling",
         target,
     );
+    if refuses_unkeyed("persistent_write", target, cache_key) {
+        return;
+    }
     let input_hash = format!("{cache_key}");
     match target {
         "solver::elastic_static" => {
             let Some(er) =
-                crate::compute_targets::elastic_static::elastic_result_from_value(entry.value)
+                elastic_result_from_value(entry.value).map(|parts| persisted_elastic_result(&parts))
             else {
                 tracing::warn!(
                     %cache_key,
-                    "persistent_write: elastic_result_from_value returned None \
-                     for solver::elastic_static; skipping write",
+                    "persistent_write: elastic_result_from_value found no builder-shaped \
+                     ElasticResult for solver::elastic_static, so persisted_elastic_result \
+                     had nothing to persist; skipping write",
                 );
                 return;
             };
@@ -311,6 +344,8 @@ mod tests {
 
     use crate::Engine;
     use crate::cache::{CachedResult, NodeCache, NodeId};
+    use crate::compute_targets::elastic_result::build_elastic_result;
+    use crate::compute_targets::elastic_static::elastic_result_parts_from_persisted;
     use crate::deps::DependencyTrace;
     use crate::engine_compute::{ComputeOutcome, RealizationReadHandle};
     use crate::graph::CancellationHandle;
@@ -614,6 +649,207 @@ mod tests {
             entry.max_von_mises,
             max_vm,
             relative_err,
+        );
+    }
+
+    /// `max_von_mises` of a real `solver::elastic_static` dispatch of `inputs`
+    /// under `cache_key`, into its own fresh output cell `member` / node `index`.
+    fn dispatch_elastic_static_max_von_mises(
+        engine: &mut Engine,
+        member: &str,
+        index: u32,
+        inputs: &[Value],
+        cache_key: ContentHash,
+    ) -> f64 {
+        let cell = ValueCellId::new("T", member);
+        engine.cache_store_mut().put(
+            NodeId::Value(cell.clone()),
+            NodeCache::new(
+                CachedResult::Value(Value::Undef, DeterminacyState::Determined),
+                Freshness::Final,
+                DependencyTrace::default(),
+                VersionId(1),
+            ),
+        );
+        let (value, _, _) = engine
+            .run_compute_dispatch(
+                &ComputeNodeId::new("T", index),
+                std::slice::from_ref(&cell),
+                "solver::elastic_static",
+                inputs,
+                &[],
+                &Value::Undef,
+                &CancellationHandle::new(),
+                VersionId(2),
+                cache_key,
+            )
+            .expect("elastic_static dispatch must succeed");
+        match &value {
+            Value::StructureInstance(data) => match data.fields.get(&"max_von_mises".to_string()) {
+                Some(Value::Scalar { si_value, .. }) => *si_value,
+                other => panic!("max_von_mises must be a Scalar, got: {other:?}"),
+            },
+            other => panic!("result must be a StructureInstance, got: {other:?}"),
+        }
+    }
+
+    /// The `ContentHash(0)` placeholder never names a persistent entry: two
+    /// dispatches of different inputs under it are both solved fresh.
+    #[test]
+    fn the_zero_cache_key_is_never_persisted_or_served() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut engine = Engine::new(
+            crate::SolverPosture::SolverFree,
+            Box::new(MockConstraintChecker::new()),
+            None,
+        );
+        engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
+        crate::compute_targets::register_compute_fns(&mut engine);
+        let zero = ContentHash(0);
+
+        let inputs = cantilever_inputs();
+        let first = dispatch_elastic_static_max_von_mises(&mut engine, "zero_a", 0, &inputs, zero);
+        let bin_path = entry_bin_path(tmp.path(), ENGINE_VERSION_HASH, &format!("{zero}"));
+        assert!(
+            !bin_path.exists(),
+            "the zero key must not name a .bin: {bin_path:?}"
+        );
+
+        let mut doubled = cantilever_inputs();
+        doubled[4] = make_point_loads(2000.0);
+        let second =
+            dispatch_elastic_static_max_von_mises(&mut engine, "zero_b", 1, &doubled, zero);
+        assert_eq!(engine.persistent_hit_count(), 0);
+        assert_ne!(
+            first, second,
+            "a doubled load under the zero key must be solved, not served the first result"
+        );
+    }
+
+    /// An entry already on disk under the `ContentHash(0)` placeholder, as a
+    /// pre-#7052 binary's shared redispatch key left one, is never served.
+    #[test]
+    fn a_zero_key_entry_already_on_disk_is_never_served() {
+        use crate::persistent_cache::write_entry;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let zero = ContentHash(0);
+        let seeded_vm = 42.0_f64;
+        write_entry::<WithDiagnostics<ElasticResult>>(
+            tmp.path(),
+            ENGINE_VERSION_HASH,
+            &format!("{zero}"),
+            &WithDiagnostics {
+                diagnostics: Vec::new(),
+                structured_detail: Vec::new(),
+                value: minimal_elastic_result(seeded_vm),
+            },
+        )
+        .expect("test seed write_entry must succeed");
+
+        let mut engine = Engine::new(
+            crate::SolverPosture::SolverFree,
+            Box::new(MockConstraintChecker::new()),
+            None,
+        );
+        engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
+        crate::compute_targets::register_compute_fns(&mut engine);
+
+        let solved = dispatch_elastic_static_max_von_mises(
+            &mut engine,
+            "zero_seeded",
+            0,
+            &cantilever_inputs(),
+            zero,
+        );
+        assert_eq!(engine.persistent_hit_count(), 0);
+        assert_ne!(
+            solved, seeded_vm,
+            "the seeded zero-key entry must not be served"
+        );
+    }
+
+    /// `threads: some(0)` is refused by the decoder, so a cache warmed by the
+    /// valid default options must not answer it: it misses and is refused,
+    /// exactly as on a cold cache.
+    #[test]
+    fn a_refused_thread_count_misses_a_warm_entry_and_is_refused() {
+        use reify_test_support::stdlib_defaults::with_fields;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut engine = Engine::new(
+            crate::SolverPosture::SolverFree,
+            Box::new(MockConstraintChecker::new()),
+            None,
+        );
+        engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
+        crate::compute_targets::register_compute_fns(&mut engine);
+
+        let node = crate::graph::ComputeNodeData {
+            computation_id: ComputeNodeId::new("T", 0),
+            target: "solver::elastic_static".to_string(),
+            value_inputs: vec![],
+            realization_inputs: vec![],
+            options_hash: crate::NO_OPTIONS,
+            cache_key: ContentHash(0),
+            cached_result: None,
+            result_content_hash: None,
+            opaque_state: None,
+            running: None,
+            output_value_cells: vec![],
+        };
+        let graph = crate::graph::EvaluationGraph::default();
+        let key_of = |inputs: &[Value]| {
+            crate::compute_cache_key::persistent_cache_key(&node, &graph, inputs)
+        };
+
+        let valid = cantilever_inputs();
+        dispatch_elastic_static_max_von_mises(&mut engine, "warm", 0, &valid, key_of(&valid));
+
+        let mut refused = cantilever_inputs();
+        refused[6] = with_fields(
+            make_options_tet(),
+            &[("threads", Value::Option(Some(Box::new(Value::Int(0)))))],
+        );
+        let cell = ValueCellId::new("T", "refused");
+        engine.cache_store_mut().put(
+            NodeId::Value(cell.clone()),
+            NodeCache::new(
+                CachedResult::Value(Value::Undef, DeterminacyState::Determined),
+                Freshness::Final,
+                DependencyTrace::default(),
+                VersionId(1),
+            ),
+        );
+        let outcome = engine.run_compute_dispatch(
+            &ComputeNodeId::new("T", 1),
+            std::slice::from_ref(&cell),
+            "solver::elastic_static",
+            &refused,
+            &[],
+            &Value::Undef,
+            &CancellationHandle::new(),
+            VersionId(2),
+            key_of(&refused),
+        );
+        assert_eq!(
+            engine.persistent_hit_count(),
+            0,
+            "a refused thread count must not be served the warm default entry"
+        );
+        let refusal = match outcome {
+            Err(error) => format!("{error:?}"),
+            Ok((value, diagnostics, _)) => {
+                assert!(
+                    !matches!(value, Value::StructureInstance(_)),
+                    "a refused thread count must not produce a result: {value:?}"
+                );
+                format!("{diagnostics:?}")
+            }
+        };
+        assert!(
+            refusal.contains("threads"),
+            "the refusal must name the threads field: {refusal}"
         );
     }
 
@@ -1304,11 +1540,10 @@ mod tests {
             .with_candidates(["tet", "hex"])
     }
 
-    /// A `solver::elastic_static` result `Value` in the shape the bridge's
-    /// `elastic_result_from_value` reader expects.
+    /// A `solver::elastic_static` result `Value` as the builder writes it.
     fn elastic_static_cache_value() -> Value {
-        crate::compute_targets::elastic_static::value_from_elastic_result(&minimal_elastic_result(
-            42.0,
+        build_elastic_result(&elastic_result_parts_from_persisted(
+            &minimal_elastic_result(42.0),
         ))
     }
 
@@ -1795,9 +2030,9 @@ mod tests {
         // an empty list rather than a decode failure.
         let tmp = tempfile::TempDir::new().unwrap();
         let cache_key = ContentHash(0x7245_0003_7245_0003_7245_0003_7245_0003_u128);
-        let value = crate::compute_targets::elastic_static::value_from_elastic_result(
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(
             &minimal_elastic_result(7.0),
-        );
+        ));
 
         super::persistent_write(
             tmp.path(),
@@ -1853,9 +2088,9 @@ mod tests {
 
         let tmp = tempfile::TempDir::new().unwrap();
         let cache_key = ContentHash(0x7245_0004_7245_0004_7245_0004_7245_0004_u128);
-        let value = crate::compute_targets::elastic_static::value_from_elastic_result(
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(
             &minimal_elastic_result(13.0),
-        );
+        ));
 
         super::persistent_write(
             tmp.path(),

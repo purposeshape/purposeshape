@@ -1,7 +1,6 @@
 //! Tests for OpenVDB grid file I/O round-trip.
 //!
-//! All `cfg(has_openvdb)` tests exercise the real FFI; companion
-//! `cfg(not(has_openvdb))` skip-stubs keep the test count stable.
+//! All tests exercise the real FFI.
 
 /// Write an octahedron-approximated unit sphere as a VDB level set, read it
 /// back via `read_vdb_file`, and assert:
@@ -193,14 +192,6 @@ fn vdb_grid_round_trip_preserves_metadata_and_active_count() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub to keep test-count parity across build modes.
-#[cfg(not(has_openvdb))]
-#[test]
-fn vdb_grid_round_trip_skipped_without_cfg() {
-    println!("grid_io_tests: has_openvdb cfg not set — skipping round-trip test");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // Layout-detection test: ensures the densified buffer is X-outermost.
 //
@@ -340,14 +331,6 @@ fn vdb_round_trip_data_layout_is_axis0_x_outermost() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the layout test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn vdb_round_trip_data_layout_skipped_without_cfg() {
-    println!("grid_io_tests: has_openvdb cfg not set — skipping data-layout test");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // `&self` no-mutation invariant for `write_vdb_grid`.
 //
@@ -441,10 +424,3 @@ fn write_vdb_grid_does_not_mutate_registered_handle_grid_name() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the no-mutation test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn write_vdb_grid_does_not_mutate_skipped_without_cfg() {
-    println!("grid_io_tests: has_openvdb cfg not set — skipping no-mutation test");
-    assert!(true);
-}

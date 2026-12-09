@@ -108,7 +108,7 @@ PDSSENTINEL (`--pattern PDSSENTINEL`) is **part of the no-`--pattern` default al
 
 - **Severity:** Medium only, so it is exit-neutral: a PDSSENTINEL-only run exits 0 whatever it finds.
 - **Scope:** `crates/reify-compiler/src/{entity,functions,traits,expr}.rs` and `crates/reify-compiler/src/conformance/*.rs`, hardcoded in `crates/reify-audit/src/pdssentinel.rs`. A hit is a `dimensionless_scalar()` call within a bounded window after an `UnresolvedType` diagnostic push, with no `// ds-sentinel:allow <reason>` marker in that window.
-- **Finding shape:** `task_id` is the offending file's repo path, and the summary reads `ds-sentinel: line <n>: <text>`.
+- **Finding shape:** the subject is the offending file's repo path, the `kind` is `ds-sentinel`, and the line is `evidence[0].FileLine.line`. The rendered summary reads `ds-sentinel: line <n>: <text>`.
 - **Implementation:** tracked-file enumeration plus working-tree reads; no jcodemunch, no task statuses.
 - **Measured:** 0 findings on main `0bbb9075d3`, 2026-09-23.
 
@@ -122,7 +122,7 @@ These two patterns are **opt-in only** — they are NOT part of the default all-
 
 ### Structural opt-in patterns (PDIAG / PDOCCOVER / PDCHECK / PCITE / PLINECITE) — notes
 
-These five are **opt-in only**. The first three can emit High findings and the exit code is the High count, so a default-sweep member among them would turn every bare `/audit` run non-zero; PCITE is Medium-only but reads every tracked non-prose file and has a standing residual; PLINECITE is Medium-only but new line cites accrue weekly, so a default-sweep slot would turn every bare run into follow-up traffic. Each fires only when named via `--pattern`. As with PTODO, a finding's kind is its summary prefix (`pdiag-ratchet: …`, `undocumented-name: …`, `delivered-check-unsatisfiable-path: …`).
+These five are **opt-in only**. The first three can emit High findings and the exit code is the High count, so a default-sweep member among them would turn every bare `/audit` run non-zero; PCITE is Medium-only but reads every tracked non-prose file and has a standing residual; PLINECITE is Medium-only but new line cites accrue weekly, so a default-sweep slot would turn every bare run into follow-up traffic. Each fires only when named via `--pattern`. As with PTODO, a finding's `kind` field names its kind, which the rendered summary shows as its prefix (`pdiag-ratchet: …`, `undocumented-name: …`, `delivered-check-unsatisfiable-path: …`).
 
 - **No jcodemunch:** none of the five is jcodemunch-backed, so adding one to a jcodemunch-backed pattern set makes it *mixed*, and a jcodemunch-side problem then fail-softs instead of exiting 125 (`references/cli-invocation.md` §4.1).
 - **PDIAG** — the INV-SF-6 codes-mandatory ratchet over code-less `Diagnostic::error`/`Diagnostic::warning` sites, counted per file against `crates/reify-audit/pdiag-baseline.txt`. The High kinds are `pdiag-ratchet` (a file above its baseline count, or new to the baseline), `pdiag-baseline-unreadable` and `pdiag-census-empty`. `pdiag-baseline-stale` is Medium: a count fell below its row, or a row outlived its file's last site. Regenerate with `cargo run -p reify-audit --bin pdiag-baseline-gen`; site remedies are in `docs/notes/diagnostic-severity-policy.md`. The merge gate `tests/infra/test_reify_audit_pdiag.sh` enforces the ratchet independently of this skill. Measured on main `0bbb9075d3`, 2026-09-23: 2 findings, both Medium `pdiag-baseline-stale`, exit 0.
@@ -133,12 +133,12 @@ These five are **opt-in only**. The first three can emit High findings and the e
 
 ### PPRDSTATUS — notes
 
-PPRDSTATUS (`--pattern PPRDSTATUS`) detects PRD status-prose drift: a PRD's own prose asserting a status that the task graph has since contradicted. It is **opt-in only**: its High findings track a standing backlog of PRD prose, and the exit code is the High count. As with PTODO, a finding's kind is its summary prefix, and both kinds are High:
+PPRDSTATUS (`--pattern PPRDSTATUS`) detects PRD status-prose drift: a PRD's own prose asserting a status that the task graph has since contradicted. It is **opt-in only**: its High findings track a standing backlog of PRD prose, and the exit code is the High count. As with PTODO, a finding's `kind` field names its kind, which the rendered summary shows as its prefix, and both kinds are High:
 
 - `stale-status-header:` — every decomposition leaf whose `metadata.prd`, else `metadata.prd_path` (the key the current `/prd` decompose writes), names the PRD is terminal (`done` / `cancelled`), yet the PRD's Status header is live or absent. A leaf tagged with neither key is invisible to the lane, so its PRD's verdict rests on the tagged leaves only. The summary names the stamp to apply: SHIPPED, or WITHDRAWN when every leaf was cancelled.
 - `cite-status-contradiction:` — in a PRD whose header is not terminal, a canonical `#NNNN` cite is immediately followed by a status parenthetical (`` #4876 (`deferred`, high) ``) whose class (live, done or cancelled) contradicts the cited task. Dated parentheticals (an ISO date, `as of`, `at freeze`), unknown ids and live-vs-live differences are silent.
 
-- **Scope:** tracked `docs/prds/**.md`, minus `*.capability-manifest.md`. `task_id` is the PRD's repo path, so the lane ignores `--task`.
+- **Scope:** tracked `docs/prds/**.md`, minus `*.capability-manifest.md`. The subject is the PRD's repo path, so the lane ignores `--task`.
 - **Task source:** the task corpus the fused-memory live loader returns; it reads no task statuses. An unreachable fused-memory therefore exits 125 like every sweep. An empty corpus leaves nothing to check: `--pattern PPRDSTATUS` alone refuses it with exit 125 and no JSON array, while a mixed run prints `reify-audit: PPRDSTATUS skipped — the task corpus is empty; this is NOT a clean bill of health`, and its zero PPRDSTATUS findings mean "not checked" (`references/cli-invocation.md` §4.1).
 - **Vocabulary authority:** `.claude/skills/prd/project.md` → "PRD terminal status — closed vocabulary + decompose-close stamp". The detector consumes that list and does not define it. Under its case-insensitive first-token rule, six PRDs were already terminal when the detector landed (2026-09-30), and it is silent on all of them: `v0_6/data-carrying-enums.md`, `v0_6/generic-data-carrying-enums.md`, `v0_6/result-and-fallback.md`, `kernel-seam-contracts.md`, `v0_6/process-dfm-geometry-metrology.md`, and the Title-Case `auto-type-param-resolution.md`.
 - **Routing:** one batched escalation per run through `scripts/pprdstatus-escalate.py`, never per finding and never follow-up tasks (`references/severity-routing.md` §2).
@@ -146,12 +146,12 @@ PPRDSTATUS (`--pattern PPRDSTATUS`) detects PRD status-prose drift: a PRD's own 
 
 ### POLDCORE — notes
 
-POLDCORE (`--pattern POLDCORE`) checks the hold on the old evaluation core: work on the files listed in `docs/notes/old-evaluation-core-hold.toml` is held behind the holder task that list names, by a direct dependency edge on it, unless the task carries `metadata.old_core_release`. It is **opt-in only**: each High awaits a ruling, and the exit code is the High count. As with PTODO, a finding's kind is its summary prefix:
+POLDCORE (`--pattern POLDCORE`) checks the hold on the old evaluation core: work on the files listed in `docs/notes/old-evaluation-core-hold.toml` is held behind the holder task that list names, by a direct dependency edge on it, unless the task carries `metadata.old_core_release`. It is **opt-in only**: each High awaits a ruling, and the exit code is the High count. As with PTODO, a finding's `kind` field names its kind, which the rendered summary shows as its prefix:
 
-- `hold-missed:` (High) — an open task (not `done` / `cancelled`), not the holder, with no direct edge on the holder and no `old_core_release`, where at least one and at least half of its non-test `metadata.files` are held. `task_id` is the task; the summary names its title, its held files and the k-of-n ratio. A transitive edge is not a hold.
+- `hold-missed:` (High) — an open task (not `done` / `cancelled`), not the holder, with no direct edge on the holder and no `old_core_release`, where at least one and at least half of its non-test `metadata.files` are held. The subject is the task; the summary names its title, its held files and the k-of-n ratio. A transitive edge is not a hold.
 - `hold-missed-registration-only:` (Low, logged only) — the same, when every held file is a `registration_only` entry (lib.rs), which any task adding a reify-eval module lists.
-- `holder-state:` (High) — at most one per run, `task_id` the holder, naming every defect: the holder is absent from the corpus, not `pending`, has no `metadata.deferred_watch`, or has `metadata.trigger_met`. Each lets the hold release.
-- `hold-list-invalid:` (High) — the list is absent, unreadable, not valid TOML, or breaks an invariant. `task_id` is the list's path, and it is the run's only finding, so a broken list never reads as clean.
+- `holder-state:` (High) — at most one per run, its subject the holder, naming every defect: the holder is absent from the corpus, not `pending`, has no `metadata.deferred_watch`, or has `metadata.trigger_met`. Each lets the hold release.
+- `hold-list-invalid:` (High) — the list is absent, unreadable, not valid TOML, or breaks an invariant. The subject is the list's path, and it is the run's only finding, so a broken list never reads as clean.
 
 - **List:** `docs/notes/old-evaluation-core-hold.toml`, the held files' one home. The rule, and how to hold or release a task: `docs/notes/old-evaluation-core-hold.md`.
 - **Task source:** the task corpus the fused-memory live loader returns; it reads no task statuses. An empty corpus refuses a run of it alone with exit 125 and no JSON array; a mixed run prints `reify-audit: POLDCORE skipped — the task corpus is empty; …` instead (`references/cli-invocation.md` §4.1).
@@ -173,9 +173,9 @@ POLDCORE (`--pattern POLDCORE`) checks the hold on the old evaluation core: work
 3. One `## High` / `## Medium` / `## Low` section per severity (omit empty sections).
 4. Within each section, a markdown table:
    ```
-   | task_id | pattern | summary | action_taken |
-   |---------|---------|---------|--------------|
-   | 3242    | P5      | …       | escalated    |
+   | subject | pattern       | kind         | summary | action_taken |
+   |---------|---------------|--------------|---------|--------------|
+   | 3242    | P5PhantomDone | phantom-done | …       | escalated    |
    ```
 
 Slice-2 deeper rendering (per-finding evidence expansion, links to task URLs) is deferred per design §7 v1 callout.

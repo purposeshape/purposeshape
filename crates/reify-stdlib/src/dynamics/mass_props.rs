@@ -119,8 +119,10 @@ impl MassProperties {
             .map(|((mass, com), inertia)| Self { mass, com, inertia }))
     }
 
-    /// Read a 3×3 inertia — a `Value::Matrix`, or a `Value::List` of
-    /// `List`/`Vector` rows — of MOMENT_OF_INERTIA cells or bare numbers.
+    /// Read a 3×3 inertia — a `Value::Matrix`, a `Value::List` of
+    /// `List`/`Vector` rows, or the nested `Value::Tensor` that
+    /// `matrix([[…]])` / `diag([…])` build — of MOMENT_OF_INERTIA cells or
+    /// bare numbers.
     /// `Ok(None)` unless the value is exactly 3×3 with every cell resolved;
     /// `Err` on the first refused cell.
     pub fn read_inertia(v: &Value) -> Result<Option<[[f64; 3]; 3]>, ArgRejection> {
@@ -167,8 +169,10 @@ fn fields(v: &Value) -> Option<[&Value; 3]> {
     ])
 }
 
-/// The three rows of a 3×3 `Value::Matrix` (or nested `Value::List` of
-/// `List`/`Vector` rows), or `None` unless the value is exactly 3×3.
+/// The three rows of a 3×3 `Value::Matrix`, or of a nested `Value::List` /
+/// `Value::Tensor` of `List`/`Vector`/`Tensor` rows (the nested `Tensor` is
+/// what `matrix([[…]])` and `diag([…])` build), or `None` unless the value is
+/// exactly 3×3.
 fn matrix3_rows(v: &Value) -> Option<[&[Value]; 3]> {
     fn row(cells: &[Value]) -> Option<&[Value]> {
         (cells.len() == 3).then_some(cells)
@@ -177,10 +181,10 @@ fn matrix3_rows(v: &Value) -> Option<[&[Value]; 3]> {
         Value::Matrix(rows) if rows.len() == 3 => {
             Some([row(&rows[0])?, row(&rows[1])?, row(&rows[2])?])
         }
-        Value::List(outer) if outer.len() == 3 => {
+        Value::List(outer) | Value::Tensor(outer) if outer.len() == 3 => {
             fn nested(r: &Value) -> Option<&[Value]> {
                 match r {
-                    Value::List(cells) | Value::Vector(cells) => row(cells),
+                    Value::List(cells) | Value::Vector(cells) | Value::Tensor(cells) => row(cells),
                     _ => None,
                 }
             }
@@ -511,6 +515,48 @@ mod tests {
         assert!(
             read(&Value::Matrix(one_bool)).is_err(),
             "a Bool cell is refused"
+        );
+    }
+
+    /// The `.ri` spelling of an inertia is `diag([…])` / `matrix([[…]])`, which
+    /// evaluate to a nested `Value::Tensor` of `Value::Tensor` rows. Built
+    /// through the real builtins so the test pins that runtime shape.
+    #[test]
+    fn read_inertia_reads_the_tensor_that_matrix_and_diag_build() {
+        let list = |cells: Vec<Value>| Value::List(cells);
+        let matrix_of = |rows: &[&[f64]], cell: fn(f64) -> Value| {
+            let rows = rows
+                .iter()
+                .map(|row| list(row.iter().map(|&x| cell(x)).collect()))
+                .collect();
+            crate::eval_builtin("matrix", &[list(rows)])
+        };
+        let read = |v: &Value| MassProperties::read_inertia(v);
+
+        let diag = crate::eval_builtin("diag", &[list(vec![moi(1.0), moi(2.0), moi(3.0)])]);
+        assert_eq!(
+            read(&diag),
+            Ok(Some([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]])),
+            "diag([…]) of MOMENT_OF_INERTIA cells"
+        );
+
+        let asymmetric: Vec<&[f64]> = ASYMMETRIC_INERTIA.iter().map(|r| &r[..]).collect();
+        assert_eq!(
+            read(&matrix_of(&asymmetric, moi)),
+            Ok(Some(ASYMMETRIC_INERTIA)),
+            "a 3×3 matrix([[…]]) reads back cell for cell"
+        );
+
+        assert_eq!(
+            read(&matrix_of(&[&[1.0, 0.0], &[0.0, 1.0]], moi)),
+            Ok(None),
+            "a 2×2 matrix([[…]]) is shape-malformed"
+        );
+
+        let identity: [&[f64]; 3] = [&[1.0, 0.0, 0.0], &[0.0, 1.0, 0.0], &[0.0, 0.0, 1.0]];
+        assert!(
+            read(&matrix_of(&identity, Value::length)).is_err(),
+            "a 3×3 matrix([[…]]) of LENGTH cells is refused"
         );
     }
 

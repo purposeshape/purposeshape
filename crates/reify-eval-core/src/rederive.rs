@@ -45,7 +45,7 @@ pub(crate) fn rederive(
     paths: &mut PathTable,
 ) -> Verdict {
     let too_deep = matches!(entry.outcome, Outcome::Failure(Failure::TooDeep { .. }));
-    if entry.reads.is_empty() || entry.opened_view || too_deep {
+    if entry.reads.is_empty() || entry.opened_view() || too_deep {
         return Verdict::Unchecked;
     }
     let Some(declared) = declared(key, kinds, index, paths) else {

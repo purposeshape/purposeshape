@@ -191,7 +191,7 @@ pub(crate) fn is_selector_kind_mismatch_nomatch(
 /// qualify, or when no argument is a `Selector` (so ordinary calls are
 /// bit-for-bit unchanged).
 ///
-/// Mirrors [`try_default_padding`](crate::type_compat::try_default_padding): a
+/// Mirrors [`try_default_padding`](crate::overload_resolution::try_default_padding): a
 /// NoMatch-arm secondary resolver that lives alongside the primary exact-match
 /// path. Restricted to non-generic candidates
 /// because a generic `List<T>` parameter is already a resolution wildcard in
@@ -221,7 +221,7 @@ pub(crate) fn try_selector_coerced_overload<'a>(
                     .all(|((_, param_ty), arg_ty)| {
                         // Non-selector args keep EXACT equality, deliberately
                         // mirroring the primary `resolve_function_overload`
-                        // (type_compat.rs): it likewise matches concrete params by
+                        // (overload_resolution.rs): it likewise matches concrete params by
                         // `param_ty == arg_ty` and does NOT apply Int→Real (or any
                         // other) widening during overload selection — `f(Int)` and
                         // `f(Real)` are distinct overloads there. Reusing

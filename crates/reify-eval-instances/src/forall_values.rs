@@ -115,7 +115,7 @@ impl BlockValues {
 impl Kind for ForallValuesKind {
     type Out = BlockValues;
     const ID: KindId = kind_ids::FORALL_VALUES;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<BlockValues> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
@@ -162,6 +162,7 @@ impl Kind for ForallValuesKind {
             Ended::Unsupplied(unbuilt) => {
                 core_seam::failed(Self::ID, &InstanceFailure::NotBuilt(unbuilt))
             }
+            Ended::Failed(failure) => core_seam::failed(Self::ID, &failure),
         }
     }
 
@@ -180,7 +181,7 @@ impl Kind for ForallValuesKind {
             return None;
         };
         out.at(position)
-            .map(|value| declarations::value_constraint(&value))
+            .map(|value| declarations::value_constraint(&value, step))
     }
 
     fn steps(out: &BlockValues) -> impl Iterator<Item = Step> {
@@ -218,7 +219,7 @@ mod tests {
         );
         assert_eq!(
             ForallValuesKind::declares(&block, &at(2)),
-            Some(declarations::value_constraint(&int(5)))
+            Some(declarations::value_constraint(&int(5), &at(2)))
         );
         assert!(ForallValuesKind::declares(&block, &at(3)).is_none());
         assert_eq!(
@@ -279,8 +280,8 @@ mod tests {
     #[test]
     fn two_value_constraints_whose_values_differ_are_different_declarations() {
         assert_ne!(
-            declarations::value_constraint(&int(1)),
-            declarations::value_constraint(&int(2))
+            declarations::value_constraint(&int(1), &at(0)),
+            declarations::value_constraint(&int(2), &at(0))
         );
     }
 }

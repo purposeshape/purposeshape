@@ -2,13 +2,17 @@
 # Infrastructure test for task 4452.
 # Validates the CARGO_INCREMENTAL global-forbid config contract (outcome-independent):
 #   (a) GLOBAL-FORBID — CARGO_INCREMENTAL is NEVER enabled globally (PRD §11):
-#       scripts/verify.sh exports CARGO_INCREMENTAL=0 and never sets CARGO_INCREMENTAL=1;
 #       dark-factory-orchestrator.yaml verify_env sets CARGO_INCREMENTAL: "0";
 #       .cargo/config.toml has no global incremental=true in [build] or any
 #       [target.*] rustflags.
 #   (b) DELIVERABLE — docs/notes/cargo-incremental-persistent-lane-bench.md exists.
 #
 # The test is GREEN against the current config and the existing bench doc.
+#
+# Verify's own half of (a) — every role plans CARGO_INCREMENTAL=0 and every
+# cargo step runs under it, whatever the ambient — is
+# tests/infra/test_verify_plan_structure.py's TestPlanEnvironmentRecord and
+# TestStepEnvironment.test_steps_run_with_incremental_compilation_off.
 
 set -euo pipefail
 
@@ -28,7 +32,6 @@ python3 -c 'import tomllib' 2>/dev/null || {
 }
 
 CONFIG="$REPO_ROOT/.cargo/config.toml"
-VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
 ORCH_YAML="$REPO_ROOT/dark-factory-orchestrator.yaml"
 BENCH_DOC="$REPO_ROOT/docs/notes/cargo-incremental-persistent-lane-bench.md"
 
@@ -86,16 +89,6 @@ else:
     print(f'Unknown action: {action}', file=sys.stderr)
     sys.exit(2)
 PYEOF
-
-# -- Test 1 (a): GLOBAL-FORBID — scripts/verify.sh ---------------------------
-echo ""
-echo "--- Test 1 (a): scripts/verify.sh exports CARGO_INCREMENTAL=0 ---"
-
-assert "scripts/verify.sh contains 'export CARGO_INCREMENTAL=0'" \
-    grep -q 'export CARGO_INCREMENTAL=0' "$VERIFY_SH"
-
-assert "scripts/verify.sh does not set CARGO_INCREMENTAL=1 anywhere" \
-    bash -c "! grep -q 'CARGO_INCREMENTAL=1' \"$VERIFY_SH\""
 
 # -- Test 2 (a): GLOBAL-FORBID — dark-factory-orchestrator.yaml ----------------------------
 echo ""

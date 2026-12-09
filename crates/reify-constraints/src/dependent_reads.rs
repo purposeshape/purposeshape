@@ -76,16 +76,17 @@ impl DependentCellReads {
 ///
 /// # Why this exists (task #5720)
 ///
-/// [`crate::decompose_into_components`] unions the auto params an objective
-/// references SYNTACTICALLY. The canonical joint-drive shape (task #5189 β) is
-/// an objective that reads a bare DERIVED cell and no auto at all, so that
-/// union step sees an empty set and two autos coupled only through the derived
-/// cell land in SEPARATE components. `SolverRegistry`'s decomposition prelude
-/// expands the objective's refs through this map before decomposing, so
-/// decomposition follows `dependent_cells` and the coupled autos are solved
-/// jointly. It also uses the map as the per-component fold filter: a component
-/// folds a cell only when it OWNS every auto that cell transitively reads,
-/// which is what makes a cross-component `Undef` fold structurally impossible.
+/// [`crate::decompose::decompose_into_components`] unions the auto params
+/// among the objective refs it is given. The canonical joint-drive shape (task
+/// #5189 β) is an objective that reads a bare DERIVED cell and no auto at all,
+/// so its SYNTACTIC refs give that union step an empty set, and two autos
+/// coupled only through the derived cell would land in SEPARATE components.
+/// `SolverRegistry`'s decomposition prelude expands the objective's refs
+/// through this map before decomposing, so decomposition follows
+/// `dependent_cells` and the coupled autos are solved jointly. It also uses the
+/// map as the per-component fold filter: a component folds a cell only when it
+/// OWNS every auto that cell transitively reads, which is what makes a
+/// cross-component `Undef` fold structurally impossible.
 ///
 /// # Why a reachability DFS, not a single forward pass
 ///

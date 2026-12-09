@@ -9,9 +9,7 @@
 //! construction, so a voxel op implemented later cannot break this contract
 //! for an unrelated reason. `query()` refuses EVERY query: the implicit-solids
 //! capability manifest's 'openvdb-cannot-serve-queries' row relies on that.
-//!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern of `tests/dense_sdf_ingest_tests.rs`.
+//! The export catch-all is covered too, over a B-rep format (STEP).
 
 #[cfg(has_openvdb)]
 fn assert_names_variant_and_kernel(msg: &str, token: &str) {
@@ -82,11 +80,21 @@ fn query_rejects_every_query_naming_its_kind() {
     }
 }
 
-#[cfg(not(has_openvdb))]
+#[cfg(has_openvdb)]
 #[test]
-fn unsupported_variant_errors_skipped_without_cfg() {
-    println!(
-        "unsupported_variant_errors: has_openvdb cfg not set, skipping the real-kernel \
-         catch-all contract"
-    );
+fn export_rejects_format_openvdb_does_not_write_naming_it() {
+    use reify_ir::{ExportError, ExportFormat, GeometryHandleId, GeometryKernel};
+    use reify_kernel_openvdb::OpenVdbKernel;
+
+    let format = ExportFormat::Step;
+    let kernel = OpenVdbKernel::new();
+    let mut buf: Vec<u8> = Vec::new();
+    match kernel.export(GeometryHandleId(1), format, &mut buf) {
+        Err(ExportError::FormatError(msg)) => {
+            assert_names_variant_and_kernel(&msg, &format!("{format:?}"))
+        }
+        other => panic!("expected FormatError for {format:?}, got {other:?}"),
+    }
+    assert!(buf.is_empty(), "a rejected export must write nothing");
 }
+

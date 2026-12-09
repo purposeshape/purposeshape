@@ -932,8 +932,9 @@ fn gamma_strict_autos_coupled_bound_is_not_non_unique() {
 /// — reports well-determined.
 ///
 /// The non-γ path gives the OPPOSITE verdict for the analogous shape
-/// (`solver.rs`'s `flat_objective_over_inequality_bracket_reports_non_unique`,
-/// via `classify_uniqueness`'s tie arm). That divergence is accepted, not
+/// (`tests/solver_integration/uniqueness_verdicts.rs`'s
+/// `flat_objective_over_inequality_bracket_reports_non_unique`, via
+/// `classify_uniqueness`'s tie arm). That divergence is accepted, not
 /// overlooked — see `default_bounded_strict`'s "Known, ACCEPTED gap"
 /// section for the reasoning (the widening is monotone: γ reported
 /// `ConstraintNonUnique` for EVERY strict auto before #5711 amendment 2, so no

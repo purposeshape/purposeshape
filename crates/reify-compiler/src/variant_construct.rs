@@ -34,16 +34,15 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reify_core::overload::type_carries_type_param;
 use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, Value, VariantPayload};
 
 use crate::expr::make_poison_literal;
-use crate::type_compat::{
-    enum_payload_compatible, type_carries_type_param, type_compatible,
-    type_mentions_conflicted_param, unify,
-};
+use crate::type_compat::{enum_payload_compatible, type_compatible};
 use crate::type_resolution::substitute_type_params;
+use crate::type_unification::{type_mentions_conflicted_param, unify};
 
 /// Resolve, field-check, and build a brace-form variant construction
 /// `variant_name { compiled_fields }` into a [`CompiledExpr`].

@@ -5,7 +5,7 @@
 use crate::hash::{Encoder, Hash128};
 use crate::kind_id::KindId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Recipe {
     pub kind: KindId,
     pub version: u32,

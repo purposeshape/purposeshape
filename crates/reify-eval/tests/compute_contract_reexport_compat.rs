@@ -64,7 +64,8 @@ fn cancellation_handle_clone_shares_flag() {
 
 // ── step-3: compute-dispatch cluster ─────────────────────────────────────
 // ComputeFn, ComputeOutcome, DispatchError, RealizedContent,
-// RealizationReadHandle, StructuredComputeDetail.
+// RealizationReadHandle, StructuredComputeDetail, and its FEA payload
+// FeaDetail, RigidBodyMode and ElementId.
 
 fn _compute_fn_identity(_: reify_compute_contract::ComputeFn) {}
 fn _compute_outcome_identity(_: reify_compute_contract::ComputeOutcome) {}
@@ -72,6 +73,9 @@ fn _dispatch_error_identity(_: reify_compute_contract::DispatchError) {}
 fn _realized_content_identity(_: reify_compute_contract::RealizedContent) {}
 fn _realization_read_handle_identity(_: reify_compute_contract::RealizationReadHandle) {}
 fn _structured_compute_detail_identity(_: reify_compute_contract::StructuredComputeDetail) {}
+fn _fea_detail_identity(_: reify_compute_contract::FeaDetail) {}
+fn _rigid_body_mode_identity(_: reify_compute_contract::RigidBodyMode) {}
+fn _element_id_identity(_: reify_compute_contract::ElementId) {}
 
 /// A concrete trampoline written entirely in terms of `reify_eval::` re-export
 /// paths. Coercing it to `reify_compute_contract::ComputeFn` below only
@@ -123,12 +127,19 @@ fn dispatch_error_variants_reexport_is_identity_not_duplicate() {
 
 #[test]
 fn structured_compute_detail_fea_reexport_is_identity_not_duplicate() {
-    let detail = reify_eval::StructuredComputeDetail::Fea(
-        reify_solver_elastic::FeaDiagnosticDetail::Unconstrained {
-            rigid_body_modes: vec![reify_solver_elastic::DofDirection::TranslationX],
-        },
-    );
+    let detail = reify_eval::StructuredComputeDetail::Fea(reify_eval::FeaDetail::Unconstrained {
+        rigid_body_modes: vec![reify_eval::RigidBodyMode::TranslationX],
+    });
     _structured_compute_detail_identity(detail);
+}
+
+#[test]
+fn fea_detail_payload_reexports_are_identity_not_duplicate() {
+    _fea_detail_identity(reify_eval::FeaDetail::ProblemElements {
+        ids: vec![reify_eval::ElementId(3)],
+    });
+    _rigid_body_mode_identity(reify_eval::RigidBodyMode::RotationZ);
+    _element_id_identity(reify_eval::ElementId(3));
 }
 
 fn make_sdf() -> reify_ir::SampledField {

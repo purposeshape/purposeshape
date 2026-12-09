@@ -560,14 +560,14 @@ structure def StructInstanceTrampolineFixture {
 
 /// Scenario: non-PSD inertia tensor → `E_DynamicsInertiaNotPSD` + `Value::Undef`.
 ///
-/// `inertia: [[1,0,0],[0,1,0],[0,0,-1]]` has minimum eigenvalue −1.  The
+/// `inertia: diag([1, 1, -1] kg·m²/rad²)` has minimum eigenvalue −1.  The
 /// engine_eval PSD hook must:
 ///   (a) emit a `Diagnostic` with `code == Some(DiagnosticCode::DynamicsInertiaNotPSD)`, and
 ///   (b) replace the `mp` cell value with `Value::Undef`.
 ///
-/// `point3(0mm, 0mm, 0mm)` builds the CoM Point3<Length>. The nested-list
-/// literal `[[1,0,0],[0,1,0],[0,0,-1]]` is accepted by the structure ctor
-/// (structure ctors accept any value — no call-site type check).
+/// `point3(0mm, 0mm, 0mm)` builds the CoM Point3<Length>. `diag([…])` of
+/// MomentOfInertia entries conforms to the ctor's `Matrix<3, 3, MomentOfInertia>`
+/// field, so only the runtime PSD hook can refuse the negative eigenvalue.
 #[test]
 fn mass_properties_non_psd_inertia_emits_diagnostic_and_undef() {
     const SOURCE: &str = r#"
@@ -575,7 +575,7 @@ structure def NonPsdFixture {
     let mp = MassProperties(
         mass: 1kg,
         com: point3(0mm, 0mm, 0mm),
-        inertia: [[1,0,0],[0,1,0],[0,0,-1]]
+        inertia: diag([1kg*m^2/rad^2, 1kg*m^2/rad^2, -1kg*m^2/rad^2])
     )
 }
 "#;
@@ -665,7 +665,7 @@ structure def DirectionFixture {
 
 /// Scenario: PSD inertia tensor → `Value::StructureInstance` + no PSD diagnostic.
 ///
-/// `inertia: [[1,0,0],[0,1,0],[0,0,1]]` (identity) has all eigenvalues = 1.
+/// `inertia: diag([1, 1, 1] kg·m²/rad²)` (identity) has all eigenvalues = 1.
 /// The engine_eval PSD hook must leave the instance untouched and emit no
 /// `DynamicsInertiaNotPSD` diagnostic.
 #[test]
@@ -675,7 +675,7 @@ structure def PsdFixture {
     let mp = MassProperties(
         mass: 1kg,
         com: point3(0mm, 0mm, 0mm),
-        inertia: [[1,0,0],[0,1,0],[0,0,1]]
+        inertia: diag([1kg*m^2/rad^2, 1kg*m^2/rad^2, 1kg*m^2/rad^2])
     )
 }
 "#;

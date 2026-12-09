@@ -33,16 +33,14 @@
 #                              file alone, before any closure. Consumed by
 #                              the B13 corpus parity check in
 #                              tests/infra/test_affected_crates_lib.sh.
-#   reify_is_inert_path <path> true iff the module reports the path inert
-#                              (docs/**, *.md, *.yaml, *.yml); verify.sh's
-#                              decide_scope wrapper until #9056 deletes it.
 #
 # Unprefixed names are the declared interface. A leading underscore means
 # private to this file — do not add a consumer outside it without promoting
 # the helper here first.
 #
 # Sourced by:
-#   scripts/verify.sh           (Phase 2 narrowing)
+#   scripts/verify.py's BashCalls (scripts/reify_verify/narrowing.py's
+#                               AFFECTED_CRATES; build.py's load-time libs)
 #   tests/infra/test_affected_crates_lib.sh  (drift catcher)
 #
 # Requires scripts/reify_path_attribution.py and scripts/occt-scope-lib.sh next
@@ -60,7 +58,7 @@ _AFFECTED_CRATES_ATTRIBUTION="$_AFFECTED_CRATES_LIB_DIR/reify_path_attribution.p
 
 # The compile closure's entry point (_reify_compile_closure), which
 # _reverse_closure below calls. occt-scope-lib.sh's own source guard makes
-# this a no-op if verify.sh (or another caller) already sourced it first.
+# this a no-op if a caller already sourced it first.
 [ -f "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh" ] || { echo "affected-crates-lib.sh: ERROR — scripts/occt-scope-lib.sh not found next to affected-crates-lib.sh" >&2; return 1; }
 # shellcheck source=scripts/occt-scope-lib.sh
 source "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh" || return 1
@@ -68,9 +66,8 @@ source "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh" || return 1
 # _load_attribution_records <array-name> <path>... — fill <array-name> with
 # the module's `attribute` TSV record for each path, in argv order, from ONE
 # process. Returns non-zero if the CLI fails or the record count is not one
-# per path. stdin is always the piped path list, never the caller's: verify.sh
-# calls reify_is_inert_path inside a `while read` loop on its own stdin, which
-# an inheriting child would drain.
+# per path. stdin is always the piped path list, never the caller's, so a
+# caller reading its own stdin keeps it.
 _load_attribution_records() {
     local -n _lar_records="$1"
     shift
@@ -221,7 +218,8 @@ _reverse_closure() {
     #
     # This is what keeps affected_crates()' empty print SINGLE-SOURCED at the
     # `${#direct[@]} -eq 0` early return — the property its header claims and
-    # verify.sh's computed-empty arm relies on. Without it a crate-attributed
+    # the planner's computed-empty arm (scripts/reify_verify/narrowing.py::
+    # parse_closure) relies on. Without it a crate-attributed
     # path whose crate did not resolve would arrive at that consumer wearing the
     # from-diff licence and be read as "provably zero crates".
     local closure
@@ -293,7 +291,7 @@ direct_crates_per_path() {
 # any narrowing, so it is C5 too.
 #
 # A caller that must distinguish this from "affected_crates was never called"
-# carries that bit itself: see AFFECTED_CLOSURE_FROM_DIFF in scripts/verify.sh.
+# carries that bit itself: see from_diff in scripts/reify_verify/narrowing.py.
 affected_crates() {
     [ "$#" -gt 0 ] || return 0
 
@@ -345,7 +343,7 @@ affected_crates() {
     # DELIBERATE second enforcement of the header's one-empty-print-producer
     # invariant, unreachable while _reverse_closure keeps its own C5 rule (see
     # its header). Not dead code: it stops a regression there from reaching
-    # verify.sh as "provably zero crates".
+    # the planner as "provably zero crates".
     if [ -z "$closure" ] || [ "$closure" = "ALL" ]; then
         _emit_affected ALL
         return 0
@@ -357,29 +355,4 @@ affected_crates() {
     # manifest touches also contribute the crate-DAG gate".
     _emit_affected "$closure" "${unioned_crates[@]}"
     return 0
-}
-
-# reify_is_inert_path <path> — true iff scripts/reify_path_attribution.py
-# reports <path> inert: documentation or configuration (docs/**, *.md, *.yaml,
-# *.yml). Contract: §3 "Inert paths are ONE list" in
-# docs/prds/verify-scope-contract.md.
-#
-# A thin wrapper for scripts/verify.sh's decide_scope. On a module failure it
-# answers "not inert", the fail-wide direction for decide_scope.
-#
-# KNOWN COST: one module process per call. decide_scope calls this once for
-# each path that reaches its catch-all, so it pays one interpreter start per
-# path. That was measured at about 84 ms a call on an idle host and 104-155 ms
-# at load average 80, against about 0 for the bash `case` this replaced. One
-# `attribute` call over 2,000 paths takes about 0.1 s. #9056 batches
-# decide_scope's catch-all into a single call and deletes this wrapper.
-# Neither change happens here, because scripts/verify.sh is outside this
-# lib's remit.
-reify_is_inert_path() {
-    local -a records
-    local -A facts=()
-    local route
-    _load_attribution_records records "$1" || return 1
-    _routed_record "${records[0]}" route facts
-    [ "${facts[inert]}" = 1 ]
 }

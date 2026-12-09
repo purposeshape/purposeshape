@@ -2,7 +2,7 @@
 //! shared `tests/common/` helpers — the family split out of `harness_occt` by task #7466.
 //!
 //! Layout contract C1 (naming, the mandatory `#[path]`, kLOC cap, baseline ratchet): see
-//! `tests/infra/test_harness_kloc_cap.sh` C1 header and
+//! `docs/contributor/harness-layout-contract.md` C1 and
 //! `docs/prds/merge-gate-compile-cost.md` §3 W1 / §5 C1/C2 — kept there, not restated here.
 //! `harness_occt` measured 19700 lines (156 root + 18385 across 56 module files + 1159
 //! external) against CAP_LINES = 20000, i.e. 98% of the cap with 300 lines of headroom, and

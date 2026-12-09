@@ -1,0 +1,23 @@
+[package]
+name = "reify-step-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "OCCT-backed ForeignModuleProvider for STEP assemblies (step-assembly-import §5 C3, D11)"
+build = "build.rs"
+
+[dependencies]
+workspace-feature-union.workspace = true
+reify-foreign-module.workspace = true
+reify-kernel-occt.workspace = true
+reify-ir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+reify-core.workspace = true
+# Generated text must parse cleanly (reify_syntax::parse).
+reify-syntax.workspace = true
+
+[build-dependencies]
+reify-build-utils.workspace = true

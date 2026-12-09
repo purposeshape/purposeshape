@@ -103,7 +103,7 @@ tasks:
 
         own boundary row 5 test.'
   - name: grammar-fixture
-    binding: 'grammar-fixture:docs/prds/v0_6/fixtures/shadow_payload_binder.ri — tree-sitter
+    binding: 'grammar-fixture:tests/prd-gate/fixtures/shadow_payload_binder.ri — tree-sitter
 
       parse --quiet from tree-sitter-reify/, exit 0, 0 ERROR nodes (2026-08-20)'
     verdict: PASS

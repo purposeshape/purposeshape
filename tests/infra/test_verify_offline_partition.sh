@@ -5,13 +5,15 @@
 # Drives REAL scripts/verify.sh test --scope all --print-plan invocations
 # under three regimes and asserts on the ACTUAL emitted plan lines (never a
 # re-tabulated/unexecuted promise):
-#   (a) offline role        -> positive heavy filter + --run-ignored all,
-#                               release profile, idle-class nice/ionice.
+#   (a) offline role        -> positive heavy filter, debug and release
+#                               profiles (+ --run-ignored all on the release
+#                               pass, task 10837), idle-class nice/ionice.
 #   (b) gate roles, knob=1  -> negated heavy filter `-E "not (<heavy>)"`.
 #   (c) gate roles, knob!=1 -> unchanged (no -E heavy filter at all).
 #   (d) heavy (+) smoke partition -- no overlap, no orphan.
 #   (e) resolve-to-disk -- every atom parsed from the ACTUAL emitted offline
-#       -E expression maps to a real binary root (crates/<pkg>/tests/<bin>.rs,
+#       release pass's -E expression (which the debug pass's must equal byte
+#       for byte) maps to a real binary root (crates/<pkg>/tests/<bin>.rs,
 #       or <bin>/main.rs for a directory binary), and the parsed count is
 #       exactly 9 (task 6368 added the 7th, task 2930 the 8th, and the wider
 #       store-validity walk the 9th, all test-scoped atoms), PLUS every ` & test(/^<stem>::/)`
@@ -61,6 +63,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
+    echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_ambient (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -242,7 +247,7 @@ _lacks() { case "$1" in *"$2"*) return 1 ;; *) return 0 ;; esac; }
 _gate_has() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _has "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -252,7 +257,7 @@ _gate_has() {
 _gate_lacks() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _lacks "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -268,11 +273,44 @@ _OFFLINE_PLAN_CACHE=""
 _OFFLINE_PLAN_CACHED=0
 offline_plan() {
     if [ "$_OFFLINE_PLAN_CACHED" -eq 0 ]; then
-        _OFFLINE_PLAN_CACHE="$(env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
-            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)" || return 1
+        capture_print_plan _OFFLINE_PLAN_CACHE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+            env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
+            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || return 1
         _OFFLINE_PLAN_CACHED=1
     fi
     printf '%s' "$_OFFLINE_PLAN_CACHE"
+}
+
+# offline_plan_cmds — offline_plan's command lines; fails when offline_plan does.
+offline_plan_cmds() {
+    local raw
+    raw="$(offline_plan)" || return 1
+    plan_strip_comments "$raw"
+}
+
+# offline_heavy_expr <release|debug> — the -E expression (the text between its
+# quotes) of the offline plan's heavy nextest pass in that profile, the
+# release pass being the one carrying ` --release `; empty when the plan has
+# no such pass. Fails when offline_plan does. The offline lane runs both
+# passes (task 10837), so every parser below reads ONE pass's expression, the
+# release one, and _offline_debug_expr_matches_release holds the debug pass's
+# to it byte for byte.
+offline_heavy_expr() {
+    local cmds _line _expr=""
+    cmds="$(offline_plan_cmds)" || return 1
+    while IFS= read -r _line; do
+        _has "$_line" 'cargo nextest run ' || continue
+        _has "$_line" ' -E "(' || continue
+        if _has "$_line" ' --release '; then
+            [ "$1" = release ] || continue
+        else
+            [ "$1" = debug ] || continue
+        fi
+        _expr="${_line#* -E \"}"
+        _expr="${_expr%%\"*}"
+        break
+    done <<< "$cmds"
+    printf '%s' "$_expr"
 }
 
 # heavy_atoms — the 9 `package(X) & binary(Y)` atoms parsed directly out of
@@ -305,8 +343,8 @@ heavy_test_scope_clauses() {
 }
 
 # parse_atoms_from_plan [text] — the `package(X) & binary(Y)` atoms parsed
-# directly out of the ACTUAL emitted offline plan's command lines (default:
-# offline_plan's command lines), or an explicit override (used by the
+# directly out of the ACTUAL emitted offline plan (default: its release
+# pass's -E expression, offline_heavy_expr release), or an explicit override (used by the
 # non-vacuity self-check below), one per line. Reused from
 # test_heavy_filter_atoms.sh's Assertion E parser, but sourced from the
 # ACTUAL emitted -E expression rather than REIFY_HEAVY_NEXTEST_FILTER
@@ -317,7 +355,7 @@ heavy_test_scope_clauses() {
 parse_atoms_from_plan() {
     local cmds
     if [ "$#" -eq 0 ]; then
-        cmds="$(offline_plan | grep -v '^#')" || return 1
+        cmds="$(offline_heavy_expr release)" || return 1
     else
         cmds="$1"
     fi
@@ -409,12 +447,12 @@ _no_overlap_ok() {
 }
 
 # _no_orphan_ok [expr-text] — 0 iff every atom from heavy_atoms is present
-# in <expr-text> (default: the ACTUAL offline plan's command lines).
+# in <expr-text> (default: the ACTUAL offline plan's release -E expression).
 # Accepts an explicit override for the non-vacuity self-check (step-5/6).
 _no_orphan_ok() {
     local expr
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || return 1
+        expr="$(offline_heavy_expr release)" || return 1
     else
         expr="$1"
     fi
@@ -448,7 +486,7 @@ _no_orphan_ok() {
 # than also false-failing here.
 #
 # Takes an optional [expr-text] override (default: the ACTUAL offline plan's
-# command lines), matching _no_orphan_ok / _no_overlap_ok / _resolve_atoms_ok,
+# release -E expression), matching _no_orphan_ok / _no_overlap_ok / _resolve_atoms_ok,
 # so the non-vacuity self-check below can feed a synthetic clause-stripped
 # expression through the SAME check rather than a re-implementation of it.
 _test_scope_clauses_survive_ok() {
@@ -456,7 +494,7 @@ _test_scope_clauses_survive_ok() {
     clauses="$(heavy_test_scope_clauses)" || return 1
     [ -n "$clauses" ] || return 1
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || rc=$?
+        expr="$(offline_heavy_expr release)" || rc=$?
         if [ "$rc" -ne 0 ]; then
             _dump_plan_evidence "_test_scope_clauses_survive_ok (driver failed)" "$expr" "$rc"
             return 1
@@ -484,6 +522,21 @@ _atom_count_is_9() {
     n=0
     [ -n "$atoms" ] && n="$(printf '%s\n' "$atoms" | wc -l | tr -d '[:space:]')"
     [ "$n" -eq 9 ]
+}
+
+# _offline_debug_expr_matches_release — 0 iff the release pass's -E
+# expression is non-empty and the debug pass's is byte-identical to it, so
+# every check in this file on the release expression holds for the debug
+# pass too.
+_offline_debug_expr_matches_release() {
+    local release debug rc=0
+    release="$(offline_heavy_expr release)" || rc=$?
+    debug="$(offline_heavy_expr debug)" || rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$release" ] && [ "$debug" = "$release" ]; then
+        return 0
+    fi
+    _dump_plan_evidence "_offline_debug_expr_matches_release" "$(offline_plan)" "$rc"
+    return 1
 }
 
 # _resolve_atoms_ok [atom-list] — 0 iff <atom-list> (default:
@@ -557,7 +610,7 @@ assert_guard_rejects() {
     # parser in this file, ACCEPT this same input unchanged -- the atoms still
     # count 9, still resolve to disk, still show no orphan and no overlap.
     local stripped_expr
-    stripped_expr="$(offline_plan | grep -v '^#' | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
+    stripped_expr="$(offline_heavy_expr release | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
     [ -n "$stripped_expr" ] || return 1
     # Self-check the fixture itself: the strip must actually have removed
     # something, or (4) would prove nothing.
@@ -631,11 +684,14 @@ done
 echo ""
 echo "--- Assertion (a): offline plan shape ---"
 
+# Run in this shell, so the certified capture also fills offline_plan's cache.
+assert "offline plan: plan capture is complete" offline_plan
+
 assert "offline plan: header shows role=offline" \
     _offline_header_has "role=offline"
 
-assert "offline plan: header shows profile=release" \
-    _offline_header_has "profile=release"
+assert "offline plan: header shows profile=both (debug and release passes, task 10837)" \
+    _offline_header_has "profile=both"
 
 assert "offline plan: at least 1 cargo command line (sanity)" \
     _offline_has_cargo_line
@@ -688,7 +744,8 @@ assert "crates/reify-solver-elastic/tests/solver_gate_smoke.rs exists on disk (r
 
 # ---------------------------------------------------------------------------
 # Assertion (e): resolve-to-disk -- every atom parsed from the ACTUAL
-# emitted offline -E expression maps to a real test file, and the parsed
+# emitted offline release pass's -E expression maps to a real test file (the
+# debug pass's expression must equal it byte for byte), and the parsed
 # count is exactly 9 (task 6368 added the 7th atom, task 2930 the 8th, both
 # test-scoped on the same binary; the 9th, the wider store-validity walk, is
 # test-scoped on eval_core, a directory binary). Both are
@@ -704,6 +761,9 @@ echo "--- Assertion (e): resolve-to-disk -- ACTUAL emitted offline plan atoms --
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "offline plan atoms: exactly 9 parsed (no silent membership drift)" \
         _atom_count_is_9
+
+    assert "offline plan: the debug heavy pass's -E expression is byte-identical to the release pass's" \
+        _offline_debug_expr_matches_release
 
     assert "offline plan atoms: every parsed atom resolves to a real crates/<pkg>/tests/<bin>.rs or <bin>/main.rs file" \
         _resolve_atoms_ok

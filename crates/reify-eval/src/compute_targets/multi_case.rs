@@ -175,7 +175,7 @@ pub fn solve_multi_case_trampoline(
 mod tests {
     use super::*;
     use crate::StructuredComputeDetail;
-    use crate::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
+    use reify_compute_contract::{FeaDetail, RigidBodyMode};
     use reify_core::{ContentHash, DiagnosticCode, DimensionVector, RealizationNodeId, Severity};
     use reify_ir::{
         ElementOrderTag, FieldSourceKind, PersistentMap, StructureInstanceData, StructureTypeId,
@@ -617,8 +617,8 @@ mod tests {
     }
 
     fn unconstrained_detail() -> StructuredComputeDetail {
-        StructuredComputeDetail::Fea(FeaDiagnosticDetail::Unconstrained {
-            rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
+        StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
         })
     }
 
@@ -677,7 +677,7 @@ mod tests {
             matches!(
                 expected_detail.as_slice(),
                 [StructuredComputeDetail::Fea(
-                    FeaDiagnosticDetail::ProblemElements { .. }
+                    FeaDetail::ProblemElements { .. }
                 )]
             ),
             "non-vacuity: the inverted-tet case must carry ProblemElements, got {expected_detail:?}"

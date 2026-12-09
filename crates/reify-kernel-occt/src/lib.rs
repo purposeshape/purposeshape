@@ -13,25 +13,15 @@
 
 /// Whether OCCT libraries were found at build time.
 ///
-/// This constant is `true` when the build detected OCCT include/lib
-/// directories, and `false` otherwise (stub types are used instead).
-/// Downstream crates can check this to skip OCCT-dependent tests
-/// at runtime.
+/// Always `true` since kernel-interface β₁ (#8935): build.rs calls
+/// `reify_build_utils::require`, so a build without OCCT fails rather than
+/// compiling a stub (kernel-interface PRD R5). The constant stays until
+/// β₃ #8957 deletes it with the remaining `has_occt` gates.
 ///
-/// **This constant is never evidence that anything was tested.** When
-/// `cfg!(has_occt)` is false, this crate's `#[cfg(all(test, has_occt))]`
-/// modules and its `#![cfg(has_occt)]` integration binaries are not compiled
-/// at all — the suite reports zero tests REPORTED, not zero tests FAILED, and
-/// nothing downstream can tell the difference from a passing run. So a
-/// runtime check here cannot guard build-time OCCT presence; it can only ever
-/// be tautological (inside a `has_occt` module) or destructive (outside one,
-/// where it would break the sanctioned OCCT-free stub build whose contract
-/// suite lives in `stubs.rs`). Task 6343 deleted the const-assert that tried.
-///
-/// Build-time OCCT presence is gated instead by the OCCT arm of
+/// Build-time OCCT presence is checked first by the OCCT arm of
 /// `scripts/check-manifold-deps.sh`, which `scripts/verify.sh` emits as a plan
-/// entry on every `RUN_RUST=1` verify — before any compile, where it cannot be
-/// cfg'd away. That arm also pins the resolved SONAME and records it in the
+/// entry on every `RUN_RUST=1` verify — before any compile, as the fast first
+/// failure. That arm also pins the resolved SONAME and records it in the
 /// verify log. Its guard is `tests/infra/test_occt_deps_preflight.sh`.
 pub const OCCT_AVAILABLE: bool = cfg!(has_occt);
 
@@ -46,6 +36,10 @@ pub use register::OCCT_KERNEL_VERSION;
 mod ffi;
 #[cfg(all(test, has_occt))]
 mod ffi_contract_tests;
+#[cfg(all(test, has_occt))]
+mod step_transfer_status_ffi_tests;
+#[cfg(has_occt)]
+mod ffi_fault;
 #[cfg(has_occt)]
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
@@ -90,14 +84,10 @@ pub fn boolean_pass_count() -> u64 {
     ffi::ffi::boolean_pass_count()
 }
 
-/// Stub boolean-op-pass counter reset (OCCT not available) — no-op.
-#[cfg(not(has_occt))]
-pub fn reset_boolean_pass_count() {}
-
-/// Stub boolean-op-pass counter read (OCCT not available) — always 0.
-#[cfg(not(has_occt))]
-pub fn boolean_pass_count() -> u64 {
-    0
+/// The OCCT SONAME version this build links (`libTKernel.so.<version>`, e.g.
+/// `"7.8"`), as build.rs pinned it.
+pub fn occt_soname() -> Option<&'static str> {
+    option_env!("REIFY_OCCT_SONAME")
 }
 
 #[cfg(all(has_occt, feature = "test-fixtures"))]
@@ -168,11 +158,10 @@ pub mod register;
 pub mod tessellate_options;
 pub use tessellate_options::TessellateOptions;
 // Unconditional `WarmStartableRegistration` submission for NodeKind::Realization
-// — both has_occt and stub OcctKernel implement WarmStartable as the trait
-// no-op. See module docs.
+// — OcctKernel implements WarmStartable as the trait no-op. See module docs.
 mod warm_register;
-// `types` is always compiled so `Curvature` exists in both `has_occt` and
-// `!has_occt` builds without a `#[cfg]`-gated duplicate definition.
+// `types` holds the plain-Rust value types the public API returns in place
+// of cxx-bridge types.
 mod types;
 pub use types::Curvature;
 pub use types::Transform3;
@@ -193,9 +182,11 @@ mod fixtures;
 #[cfg(has_occt)]
 mod handle;
 #[cfg(has_occt)]
-pub use handle::{ChannelDied, OcctKernelHandle};
+pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
 #[cfg(has_occt)]
 mod shape_store;
+#[cfg(has_occt)]
+use ffi_fault::FfiFault;
 #[cfg(has_occt)]
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 #[cfg(has_occt)]
@@ -208,22 +199,12 @@ mod sweep_pose;
 mod projector_impl;
 #[cfg(all(has_occt, feature = "mesh-morph"))]
 pub use projector_impl::OcctProjector;
-// v0.2 persistent-naming-v2 BRepAlgoAPI history records (task 2590).
-// Always exported from the crate root so callers in either build mode
-// (`has_occt` and stub) can name the types; the stub variant of
-// `OcctKernelHandle::boolean_fuse_with_history` returns
-// `Err(OperationFailed("OCCT not available"))`.
 #[cfg(has_occt)]
 use floor_constants::{CPP_LINE_WIRE_MIN_LENGTH_SQ, RUST_LINE_WIRE_MIN_LENGTH_SQ};
 /// Compile-time invariant: the Rust primary floor must stay strictly below the C++ floor.
 /// Changing either constant in `src/floor_constants.rs` re-evaluates this at `cargo check`.
 #[cfg(has_occt)]
 const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
-
-#[cfg(not(has_occt))]
-mod stubs;
-#[cfg(not(has_occt))]
-pub use stubs::{OcctKernel, OcctKernelHandle, TopologyCacheBuildCounts};
 
 #[cfg(has_occt)]
 use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
@@ -237,7 +218,7 @@ use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning
 // `reify_types::{BooleanOpHistoryRecords, HistoryRecord, DeletedRecord}`.
 // Task 7b (#2831): LocalFeatureOpHistoryRecords lifted to reify-ir so that
 // reify-eval can consume fillet/chamfer history without a normal-dep on
-// reify-kernel-occt. Re-exported here so existing callers (stubs.rs,
+// reify-kernel-occt. Re-exported here so existing callers (
 // tests/common/mod.rs, local_feature_helper_contract.rs, per_edge_fillet.rs)
 // continue resolving `reify_kernel_occt::LocalFeatureOpHistoryRecords` unchanged.
 pub use reify_ir::{AttributeHistory, BooleanOpHistoryRecords, DeletedRecord, HistoryRecord, LocalFeatureOpHistoryRecords, LoftOpHistoryRecords, SweepOpHistoryRecords};
@@ -574,10 +555,9 @@ impl OcctKernel {
     /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
     ///
     /// The return type is `[f64; 3]` rather than the FFI-internal `Point3`
-    /// struct: `Point3` is a cxx-bridge type unavailable in stub builds
-    /// (`!has_occt`), so the public API uses a plain array for both paths.
-    /// Future point-returning `OcctKernel` methods should follow the same
-    /// convention.
+    /// struct: `Point3` is a cxx-bridge type internal to the FFI, so the
+    /// public API uses a plain array. Future point-returning `OcctKernel`
+    /// methods should follow the same convention.
     pub fn closest_point_on_shape(
         &self,
         handle: GeometryHandleId,
@@ -599,7 +579,7 @@ impl OcctKernel {
     /// Returns `Err(QueryError::InvalidHandle(handle))` if the handle is
     /// unknown; `Err(QueryError::QueryFailed(...))` if the shape is not a
     /// `TopoDS_Vertex` or the OCCT call fails. Return type is `[f64; 3]` for
-    /// the same stub-build reason as `closest_point_on_shape`.
+    /// the same reason as `closest_point_on_shape`.
     pub fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
         query::vertex_point(&self.store, handle)
     }
@@ -643,9 +623,9 @@ impl OcctKernel {
     /// check → `TopAbs_REVERSED` orientation flip → normalize.
     ///
     /// The return type is `[f64; 3]` rather than the FFI-internal `Point3`
-    /// struct: `Point3` is a cxx-bridge type unavailable in stub builds
-    /// (`!has_occt`), so the public API uses a plain array for both paths
-    /// (same convention as `closest_point_on_shape`).
+    /// struct: `Point3` is a cxx-bridge type internal to the FFI, so the
+    /// public API uses a plain array (same convention as
+    /// `closest_point_on_shape`).
     ///
     /// # Errors
     ///
@@ -674,9 +654,8 @@ impl OcctKernel {
     /// (centroid path) and `surface_normal_at` (caller-supplied (u,v) path).
     ///
     /// The return type is `[f64; 3]` (a plain Rust array) rather than the
-    /// FFI-internal `Point3`: `Point3` is unavailable in stub builds
-    /// (`!has_occt`), so the public API uses a plain array for both paths
-    /// (same convention as `surface_normal_at` and `closest_point_on_shape`).
+    /// FFI-internal `Point3`, so the public API uses a plain array (same
+    /// convention as `surface_normal_at` and `closest_point_on_shape`).
     ///
     /// # Errors
     ///
@@ -705,8 +684,7 @@ impl OcctKernel {
     /// curvature `K = κ₁·κ₂` is invariant.
     ///
     /// The return type is `Curvature` — a plain Rust struct with `f64` and
-    /// `[f64; 3]` fields defined in both `has_occt` and `!has_occt` builds so
-    /// callers compile under either mode.
+    /// `[f64; 3]` fields rather than a cxx-bridge type.
     ///
     /// # Errors
     ///
@@ -1283,6 +1261,11 @@ impl OcctKernel {
             })
     }
 
+    /// The axis-aligned bounding box of `id` in metres, `[min, max]`.
+    pub fn bounds(&self, id: GeometryHandleId) -> Result<[[f64; 3]; 2], QueryError> {
+        query::bounds(&self.store, id)
+    }
+
     /// Linear deflection used by the CLI `export(handle, Stl, writer)` arm.
     ///
     /// 0.1 mm: a reasonable general-purpose tessellation default for the
@@ -1306,6 +1289,7 @@ impl OcctKernel {
                 // process-global schema into this one. AP214 never falls back,
                 // so `ap242_fell_back` is unread here.
                 let result = ffi::ffi::export_step(shape, StepSchema::default().as_str())
+                    .map_err(FfiFault::from)
                     .map_err(|e| ExportError::FormatError(e.to_string()))?;
                 writer
                     .write_all(result.content.as_bytes())
@@ -1355,6 +1339,7 @@ impl OcctKernel {
         match format {
             ExportFormat::Step => {
                 let result = ffi::ffi::export_step(shape, options.step_schema.as_str())
+                    .map_err(FfiFault::from)
                     .map_err(|e| ExportError::FormatError(e.to_string()))?;
                 writer
                     .write_all(result.content.as_bytes())
@@ -1411,6 +1396,7 @@ impl OcctKernel {
     ) -> Result<reify_ir::TessellatedBody, GeometryError> {
         let shape = self.store.get(handle)?;
         let raw = ffi::ffi::tessellate_shape_with_topology(shape, tolerance)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         topological_weld::tessellated_body(raw)
     }
@@ -1467,8 +1453,9 @@ impl WarmStartable for OcctKernel {
 impl OcctKernel {
     /// Run the FULL production STEP export — same mutex, same
     /// `wrap_occt_call("export_step")` label, same INV-AD-4 plane-angle
-    /// refusal guard — with exactly one fault injected into the transferred
-    /// STEP model, returning the guard's audit counts alongside the file text.
+    /// refusal guard — with exactly one fault injected at the Transfer step or
+    /// into the transferred STEP model, returning the guard's audit counts
+    /// alongside the file text.
     ///
     /// This is the ONLY way to reach the guard's failure arms; why no real
     /// input can, and what each fault corrupts, are both on
@@ -1478,10 +1465,10 @@ impl OcctKernel {
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
     /// - `ExportError::FormatError` — the guard REFUSED the export (the
-    ///   interesting case), or the fault could not be injected into this
-    ///   fixture. Both surface with the production `"export_step: "`
-    ///   attribution, so a test asserting refusal text is asserting exactly
-    ///   what a user would see.
+    ///   interesting case), Transfer did not return `IFSelect_RetDone`, or the
+    ///   fault could not be injected into this fixture. All surface with the
+    ///   production `"export_step: "` attribution, so a test asserting
+    ///   refusal text is asserting exactly what a user would see.
     #[doc(hidden)]
     pub fn export_step_with_injected_fault_for_test(
         &self,
@@ -1514,10 +1501,12 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::FormatError` — the fault could not be injected into
-    ///   this fixture. That is a fixture defect rather than a finding about
-    ///   the model, so it still surfaces as an error here: a fixture with
-    ///   nothing to corrupt must not read as a guard hit.
+    /// - `ExportError::FormatError` — Transfer did not return
+    ///   `IFSelect_RetDone` (the disposition governs only the INV-AD-4
+    ///   finding), or the fault could not be injected into this fixture. The
+    ///   latter is a fixture defect rather than a finding about the model, so
+    ///   it still surfaces as an error here: a fixture with nothing to
+    ///   corrupt must not read as a guard hit.
     #[doc(hidden)]
     pub fn step_guard_probe_for_test(
         &self,

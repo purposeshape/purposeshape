@@ -72,7 +72,7 @@ enum Unmade {
 /// none where it is left out; `Err` where the value is not made.
 fn field(answered: Answered) -> Result<Option<Value>, Unmade> {
     match answered {
-        Answered::Value(field) => Ok(Some(field)),
+        Answered::Value(field, _) => Ok(Some(field)),
         Answered::Undefined(_) | Answered::PresenceUndetermined(_) => Ok(Some(Value::Undef)),
         Answered::Absent => Ok(None),
         Answered::Failed => Err(Unmade::Blocked),
@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn each_answer_of_a_parameter_gives_its_field_or_leaves_it_out() {
         assert_eq!(
-            field(Answered::Value(Value::Int(3))),
+            field(Answered::Value(Value::Int(3), None)),
             Ok(Some(Value::Int(3)))
         );
         assert_eq!(

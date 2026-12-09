@@ -1,7 +1,8 @@
 //! What an instance tells a solve, from source alone (PRD 5.6 item 5):
 //! its unknowns with the guards each is present under, the `auto`
 //! parameters its declarer gives under a guard, its constraints (those
-//! written in its braces included), its objectives, what its constraints
+//! written in its braces included) with what each gives, one verdict or a
+//! forall block's per element, its objectives, what its constraints
 //! can read from outside, and its children as data. Every step is the core
 //! step below the problem's own instance, so a problem holds no path
 //! (contract 5.4).
@@ -65,8 +66,8 @@ pub(crate) struct ProblemUnknown {
 pub(crate) enum UnknownAt {
     /// A named unknown, the member at this step.
     Member(Step),
-    /// An `auto` written as an argument, with no name of its own until its
-    /// node is built (#10655).
+    /// An `auto` written as an argument, the cell at `/auto[site]` of the
+    /// instance that wrote it.
     Argument(AutoSite),
 }
 
@@ -74,6 +75,19 @@ pub(crate) enum UnknownAt {
 pub(crate) struct ProblemConstraint {
     pub(crate) at: Step,
     pub(crate) guards: Vec<GuardAt>,
+    pub(crate) shape: ConstraintShape,
+}
+
+/// What a constraint gives: one verdict, or, for a forall block, one
+/// verdict per element of what it ranges over, each a constraint at that
+/// element's step below the block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ConstraintShape {
+    Verdict,
+    /// A forall block over a collection.
+    OverCollection,
+    /// A forall block over a range or a list of values.
+    OverValues,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -11,13 +11,15 @@
 //! - `persistent_hit_count() == 1` — the lookup-before-invoke path fired
 //! - `persistent_miss_count() == 0` — no fall-through to the trampoline
 //! - topology_attribute_table entries byte-identical to Engine A
+//! - the served `Value` equals Engine A's cold-dispatch `Value` field for field
 //!
-//! ## RED signal (before step-6)
+//! ## RED signal
 //!
 //! Without the `"shell-extract::extract"` write/lookup arms in compute_persist.rs,
 //! Engine A does not write a `.bin` (write arm missing → `_ => {}`) and Engine B
 //! does not hit (lookup arm missing → `_ => None`).  Assertions
-//! `has_bin_file`, `hit_count == 1`, `miss_count == 0` all fail.
+//! `has_bin_file`, `hit_count == 1`, `miss_count == 0` all fail.  A `Value`
+//! codec that drops a field of the result fails the final equality instead.
 
 use reify_core::{ComputeNodeId, ContentHash, ValueCellId, VersionId};
 use reify_eval::{CancellationHandle, register_shell_extract_compute_fns};
@@ -79,7 +81,8 @@ fn has_bin_file(dir: &std::path::Path) -> bool {
 
 /// Extract the length of `segmentation.regions` from a
 /// `Value::StructureInstance("ShellExtractionResult")`.  Returns `None` if `v`
-/// is not the expected shape.  Used to pin the lossy-invariant assertion (B4).
+/// is not the expected shape.  Used to keep the cold-vs-warm assertion (B4)
+/// non-vacuous.
 fn segmentation_regions_len(v: &Value) -> Option<usize> {
     let outer = match v {
         Value::StructureInstance(d) if d.type_name == "ShellExtractionResult" => d,
@@ -223,30 +226,18 @@ fn shell_extract_persistent_cache_cross_restart_round_trip() {
          entries_a={entries_a:?}, entries_b={entries_b:?}",
     );
 
-    // (B4) Self-verifying lossy-invariant pin: the cold Value carries populated
-    // segmentation.regions (produced by the actual shell-extract trampoline);
-    // the warm-hit Value has regions=[] because value_to_shell_extraction_result
-    // defaults this lossy field.  This is intentional — the #3428
-    // on-disk-mirrors-in-memory invariant is RELAXED for shell-extract (see
-    // engine_compute.rs comment at the persistent_write block).
-    //
-    // Both halves of the assertion must hold for it to be non-vacuous:
-    //   cold > 0  →  the slab fixture actually produced ≥1 region (pin is live)
-    //   warm == 0 →  the rehydration path dropped them (lossy default is active)
-    // If the slab fixture ever produces 0 regions the first assertion fails,
-    // signalling that the fixture needs updating before B4 can be meaningful.
+    // (B4) A warm hit serves exactly what the cold dispatch computed.  The cold
+    // Value must carry ≥1 segmentation region (the field a lossy codec drops),
+    // so the equality below is not vacuous.
     assert!(
         segmentation_regions_len(&value_a).is_some_and(|n| n > 0),
         "cold-dispatch Value must have segmentation.regions non-empty \
-         (slab fixture must produce ≥1 region so the warm==0 pin is non-vacuous); \
+         (the slab fixture must produce ≥1 region so cold == warm is non-vacuous); \
          got {:?}",
         segmentation_regions_len(&value_a),
     );
-    assert_eq!(
-        segmentation_regions_len(&value_b),
-        Some(0),
-        "warm-hit Value must have segmentation.regions=[] \
-         (value_to_shell_extraction_result lossy default — intentional, \
-         no downstream consumer reads regions from a shell-extract Value)",
+    assert!(
+        value_b == value_a,
+        "the warm-hit Value must equal the cold-dispatch Value field for field",
     );
 }

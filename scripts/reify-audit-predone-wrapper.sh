@@ -29,12 +29,18 @@
 #
 # SYSTEMD WIRING (live since 2026-08-30; see design §11.1.3)
 # ----------------------------------------------------------
-# /home/leo/.config/systemd/user/fused-memory.service line 54 carries:
-#   Environment=FUSED_MEMORY_PREDONE_HOOK_REIFY=/home/leo/src/reify/scripts/reify-audit-predone-wrapper.sh --task {id} --pre-done
-# Deploy/re-deploy that wiring with scripts/deploy-reify-audit-predone-hook.sh
-# (task 6939) -- idempotent; installs the binary, asserts freshness, rewrites the
-# unit with a backup, reloads + restarts, and re-probes end-to-end. Do NOT
-# hand-edit the unit. Verify with: bash scripts/smoke-predone-hook.sh
+# Once dark_factory task 13022 migrates the host, the drop-in
+# ~/.config/systemd/user/fused-memory.service.d/predone-hook-reify.conf carries
+# (until then the same assignment is a line in the unit itself):
+#   [Service]
+#   Environment="FUSED_MEMORY_PREDONE_HOOK_REIFY=/home/leo/src/reify/scripts/reify-audit-predone-wrapper.sh --task {id} --pre-done"
+# Contract: dark-factory OPERATIONS.md §"A project's pre-done hook (fused-memory
+# drop-in)".  Deploy/re-deploy that wiring with
+# scripts/deploy-reify-audit-predone-hook.sh (task 6939) -- idempotent; installs
+# the binary, asserts freshness, writes the drop-in with a backup (refusing, since
+# task 11342, while the unit still carries the line), reloads + restarts, and
+# re-probes end-to-end. Do NOT hand-edit the drop-in or the unit.
+# Verify with: bash scripts/smoke-predone-hook.sh
 #
 # USAGE
 # -----

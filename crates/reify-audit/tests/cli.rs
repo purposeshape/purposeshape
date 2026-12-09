@@ -2494,7 +2494,7 @@ mod cli {
             "phantom-tracking must stay Medium"
         );
 
-        // Each expected scenario: task_id = root-relative path, summary begins
+        // Each expected scenario: subject_key = root-relative path, summary begins
         // with the §8.3 kind token, evidence[0] is a FileLine ref at the same
         // path and the marker's line.
         let has = |path: &str, kind_prefix: &str, line: u64| -> bool {
@@ -2799,9 +2799,8 @@ mod cli {
         );
     }
 
-    /// The real binary's findings carry the typed wire fields, and the legacy
-    /// `task_id` mirrors `subject_key` (the one in-crate reader of `task_id`
-    /// left for its removal to delete).
+    /// The real binary's findings carry the typed wire fields, and no legacy
+    /// `task_id` key: the subject is `subject` and `subject_key` alone.
     #[test]
     fn ptodo_findings_carry_the_typed_wire_fields() {
         let repo = tempfile::tempdir().expect("create repo tempdir");
@@ -2836,7 +2835,7 @@ mod cli {
         assert_eq!(untracked["subject"], serde_json::json!({"path": "untracked.rs"}), "{untracked:#}");
         assert_eq!(untracked["subject_key"], "untracked.rs", "{untracked:#}");
         assert_eq!(untracked["detail"], "// TODO: wire this", "{untracked:#}");
-        assert_eq!(untracked["task_id"], untracked["subject_key"], "{untracked:#}");
+        assert!(untracked.get("task_id").is_none(), "{untracked:#}");
     }
 
     /// §8.3 orphaned end-to-end: `--pattern PTODO` over a repo with a cited
@@ -5190,10 +5189,11 @@ mod freshness_gate {
     /// stated once. Runs one jcodemunch-only `pattern` after a successful
     /// handshake against a responder that errors every `tools/call`, and
     /// asserts: admitted; a findings array holding exactly one Low,
-    /// empty-`task_id` `unexamined` finding whose summary names the failed
-    /// wire `tool` (the detector's one query is its whole sweep, so the
-    /// failure replaces the run's result); and `breadcrumb` on stderr, which
-    /// pins that `Err` arm's `eprintln!` against the real binary.
+    /// run-subject (empty `subject_key`) `unexamined` finding whose summary
+    /// names the failed wire `tool` (the detector's one query is its whole
+    /// sweep, so the failure replaces the run's result); and `breadcrumb` on
+    /// stderr, which pins that `Err` arm's `eprintln!` against the real
+    /// binary.
     ///
     /// The index is FRESH because every caller's run set is jcodemunch-only,
     /// so a stale or empty index would exit 125 before any `tools/call`.

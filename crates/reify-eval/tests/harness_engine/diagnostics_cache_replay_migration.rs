@@ -271,7 +271,7 @@ const VALID_MASS_PROPS_SRC: &str = r#"
 structure MpModel {
     param touched : Bool = false
     let flag = touched
-    let mp = MassProperties(mass: 1kg, com: point3(0mm, 0mm, 0mm), inertia: [[0.10, 0.0, 0.0], [0.0, 0.10, 0.0], [0.0, 0.0, 0.10]])
+    let mp = MassProperties(mass: 1kg, com: point3(0mm, 0mm, 0mm), inertia: diag([0.10kg*m^2/rad^2, 0.10kg*m^2/rad^2, 0.10kg*m^2/rad^2]))
 }
 "#;
 

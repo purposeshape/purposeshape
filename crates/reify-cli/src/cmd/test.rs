@@ -76,13 +76,14 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         );
     }
 
-    let overall = if failed > 0 { "FAIL" } else { "ok" };
+    let run_failed = results.iter().any(TestResult::fails_run);
+    let overall = if run_failed { "FAIL" } else { "ok" };
     println!(
         "test result: {}. {} passed; {} failed; {} indeterminate",
         overall, passed, failed, indeterminate
     );
 
-    if failed > 0 {
+    if run_failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

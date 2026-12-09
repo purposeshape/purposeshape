@@ -17,6 +17,7 @@ pub(crate) mod cell_commit;
 // the crate.
 pub(crate) mod detectors;
 pub mod compute_cache_key;
+mod compute_options_hash;
 pub mod compute_targets;
 /// The registration selector for
 /// [`Engine::register_production_compute_fns`][crate::Engine::register_production_compute_fns],
@@ -61,8 +62,8 @@ pub(crate) use engine_compute::OptimizedComputeDispatcher;
 // crate-root `reify_eval::{Type}` paths downstream crates depend on
 // (INV-2 / BT-3) keep resolving unchanged.
 pub use reify_compute_contract::{
-    ComputeFn, ComputeOutcome, DispatchError, RealizationReadHandle, RealizedContent,
-    StructuredComputeDetail,
+    ComputeFn, ComputeOutcome, DispatchError, ElementId, FeaDetail, RealizationReadHandle,
+    RealizedContent, RigidBodyMode, StructuredComputeDetail,
 };
 pub use graph::CancellationHandle;
 pub use graph::RealizationKernelProvenance;

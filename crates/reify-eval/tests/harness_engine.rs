@@ -21,8 +21,8 @@
 //!
 //! # What is NOT here
 //!
-//! `tests/infra/test_harness_kloc_cap.sh` rule (a) relieves a harness approaching its cap
-//! by splitting it, never by raising the cap. These left this unit that way:
+//! Rule (a) of `docs/contributor/harness-layout-contract.md` relieves a harness approaching
+//! its cap by splitting it, never by raising the cap. These left this unit that way:
 //!   - the `auto_*` cluster, for `harness_auto_resolution.rs` (#6760; that root's header
 //!     records the seam);
 //!   - the `m8_`/`m9_` milestone acceptance corpora, for
@@ -45,8 +45,8 @@
 //! Among them there are no `include_str!`/`include!` sites and no `#[global_allocator]`.
 //!
 //! Whole-unit size — this root plus every `harness_engine/*.rs` module below — is
-//! measured and capped by `tests/infra/test_harness_kloc_cap.sh` rule (a). Re-measure
-//! with that guard's `harness_layout_unit_lines` rather than trusting a number pinned
+//! measured and capped by rule (a) of `docs/contributor/harness-layout-contract.md`.
+//! Re-measure with the measure that doc names rather than trusting a number pinned
 //! here.
 //!
 //! Module order: the modules carrying no rationale comment are listed alphabetically by

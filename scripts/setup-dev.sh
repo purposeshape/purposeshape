@@ -98,6 +98,11 @@ if ! command -v pkg-config &>/dev/null; then
     APT_PACKAGES+=(pkg-config)
 fi
 
+# jq (the infra suite and its MCP helper scripts read JSON with it)
+if ! command -v jq &>/dev/null; then
+    APT_PACKAGES+=(jq)
+fi
+
 # clang (needed by bindgen for tree-sitter-cli build)
 if ! command -v clang &>/dev/null; then
     APT_PACKAGES+=(clang)
@@ -180,7 +185,8 @@ fi
 #     conda). If found, use it.
 #   - Otherwise, install micromamba (single static binary, ~13 MB) into
 #     /usr/local/bin.
-#   - Create the env at /opt/reify-deps from environment.yml.
+#   - Create the env at /opt/reify-deps from environment.linux-64.lock, the
+#     exact builds environment.yml once solved to (see that file's header).
 #   - Per-crate build.rs in reify-kernel-{gmsh,openvdb} embeds RPATH to
 #     /opt/reify-deps/lib so libgmsh + libopenvdb + their transitive deps
 #     (TBB, Imath, Blosc) resolve at runtime, scoped to just the crates that
@@ -222,9 +228,9 @@ if [ -f /opt/reify-deps/lib/libgmsh.so.4.15.2 ] \
     && [ -f /opt/reify-deps/lib/libopenvdb.so.13.0.0 ]; then
     ok "reify-deps env: gmsh 4.15.2 + openvdb 13.0.0"
 else
-    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0)..."
+    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0) from environment.linux-64.lock..."
     info "  This downloads ~150 MB on first install (~3-5 min)."
-    "$CONDA_BIN" create -y -p /opt/reify-deps -f environment.yml
+    "$CONDA_BIN" create -y -p /opt/reify-deps --file environment.linux-64.lock
     ok "reify-deps env created"
 fi
 
@@ -482,7 +488,10 @@ Environment=SCCACHE_CACHE_SIZE=${size}
 Environment=SCCACHE_IDLE_TIMEOUT=0
 Environment=SCCACHE_START_SERVER=1
 Environment=SCCACHE_NO_DAEMON=1
-ExecStartPre=-${sccache_bin} --stop-server
+# The pre-step must NOT inherit the two foreground-server variables above: sccache
+# refuses \`--stop-server\` while SCCACHE_START_SERVER=1 is set, and the \`-\` prefix
+# would hide that, leaving a stray default-cap server holding the port.
+ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER -u SCCACHE_NO_DAEMON ${sccache_bin} --stop-server
 ExecStart=${sccache_bin}
 Restart=always
 RestartSec=2

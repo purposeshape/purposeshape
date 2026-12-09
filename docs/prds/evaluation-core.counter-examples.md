@@ -23,6 +23,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** run took a payload per node and nothing said a body learns its declaration only through recorded reads, so a body could branch on its declaration's shape without a recorded read, and a lookup could return another node's result.
 - **What the contract requires:** [a, b, c] answers [a, b, c] and [a, b] answers [a, b] in either order; A and B each get their own value; no lookup returns a result filed for a node whose declaration differs.
 - **Note for the leaf:** leaf β has no store, so the last clause holds trivially there; from leaf δ, where results are found by lookup, the same test checks it.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf δ: The store
 
@@ -34,6 +35,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** run returned Result<Outcome, NotReady> and a body could map NotReady to a default and return Ok; nothing made the core discard such a run.
 - **What the contract requires:** The cell's result is r's real value + 1; Cx::read's signature has no not-ready return, so the faulty body does not compile.
 - **Note for the leaf:** the part that says a faulty body does not compile is a property of the signature of `read`, which has no value for 'not ready'. No program is compiled to show it.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `values_of_different_types_never_share_a_content`
 
@@ -42,6 +44,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate R where its ref resolves to Bool true → evaluate R at another path where the same ref resolves to Int 1
 - **What went wrong in the draft reviewed:** 5.2 defined content for a value and an opaque result only, and each kind hashed its own Out with no type tag.
 - **What the contract requires:** R computes from Int 1 and never finds the result filed from Bool true. The type tag is the core's: a kind supplies a content and the core does the combining (PRD decision D4), so the test passes with kinds whose `content` adds no tag.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `two_places_check_catches_resource_minted_id_in_result`
 
@@ -51,6 +54,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** 5.4 did not list kernel handle ids, and the two-places test ran each place with an empty store and fresh kernel, which mints the same ids both times.
 - **What the contract requires:** The two-places harness reports a mismatch for a toy shape kind that embeds a resource-minted counter in its result, and passes for one that names parts relative to its description.
 - **Note for the leaf:** where the sequence trims a shape, use a second, fresh core. Trimming arrives with leaf ρ.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `order_check_detects_result_mutated_through_exclusive_resource`
 
@@ -60,6 +64,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** The kernel preference and representation were not in the realize key, and nothing forbade a reader from writing onto a stored shape through the kernel.
 - **What the contract requires:** The order check reports that E's answer differs: 1 on core 1, 0 on the fresh core. The fault is F's (O6 forbids changing what it read); the core's part is that the order check exposes it (PRD section 13.2, point 18).
 - **Note for the leaf:** the debug mode's re-run would see the same changed kernel, so it is not the witness here.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf ε: Cycles
 
@@ -70,6 +75,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {root/a} → variant: evaluate demand {root/a}
 - **What went wrong in the draft reviewed:** How an unknown learns its owner was unspecified; if ownership was part of the scope's result, scope -> plan -> scope declarations was a cycle.
 - **What the contract requires:** root/a answers 3 with no cycle: root reads nothing by binding a child to a sibling place. Variant: root and root/plan answer 'cycle' with one description.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `two_cell_ring_answers_cycle_on_both_whatever_is_demanded_first`
 
@@ -78,6 +84,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {a} → fresh core: evaluate demand {b} → fresh core: evaluate demand {a, b}
 - **What went wrong in the draft reviewed:** Cycle detection looked only at running bodies, and a body waiting for a NotReady input had returned, so the ring was never detected.
 - **What the contract requires:** a and b answer 'cycle' with identical descriptions in all three orders; each body runs once; `run()` returns with no budget given, so the ring is found and not ended by a budget.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `conditional_mutual_reference_without_a_ring_of_running_bodies_is_not_a_cycle`
 
@@ -86,6 +93,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1 (f = true): evaluate demand {a, b} → fresh core: demand {b}, then {a} → S2 = S1.edit(f := false); evaluate {a, b} → S3 = S2.edit(f := true); evaluate {a, b}
 - **What went wrong in the draft reviewed:** 7.7 let may_read, which contains every possible read, report a cycle before anything ran, so a <-> b was reported as 'cycle' though the reads that close it are never taken together.
 - **What the contract requires:** f = true: a = 2, b = 2. f = false: a = 1, b = 1. Never 'cycle', in every order and across both edits.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf η: Limits and the paths budget
 
@@ -96,6 +104,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** core 1: evaluate demand {root/deep/leaf}, then {root/shallow/leaf} → core 2 (fresh store): shallow first, then deep → edit the depth-limit setting to 72; evaluate → edit it back to 64; evaluate
 - **What went wrong in the draft reviewed:** The depth failure was stored like any result, by recipe and contents; whichever of the two T(d = 6) instances came first decided the other's answer.
 - **What the contract requires:** In both orders: root/shallow/leaf = 1; the T at depth 65 answers one depth failure with one diagnostic; the leaf cells above it answer 'blocked by the failure at this ref'. Limit 72: everything under deep succeeds and root/deep/leaf = 1. Limit 64 again: the same failure as the first time.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `shared_exponential_tree_ends_by_paths_budget_not_node_budget`
 
@@ -105,6 +114,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** The per-request budget counted node evaluations, not path resolutions, so sharing kept it from firing while index entries grew without bound.
 - **What the contract requires:** The request ends with one budget error once paths resolved reaches the budget; each kind's body runs about depth + 1 times; nothing about the exhaustion is stored; a later request with a larger budget is not affected by the earlier one.
 - **Note for the leaf:** the summary reads its children one at a time. Read together, two identical siblings would both run until leaf ζ joins runs in flight.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf θ: Children declared by a running body
 
@@ -116,6 +126,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** The step named only the place in the expression, so all three declarations had one path in one run: either a later declaration overwrote an answered path or later calls read the first call's answer.
 - **What the contract requires:** Three children at three distinct paths; an edit to one load re-runs only that child. Missing: the core's answer when one run declares the same step twice with different declarations (a failure at that path would be the conservative rule).
 - **The text does not yet settle this** (partly). See the PRD's list of open points.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `one_inner_call_site_reached_from_two_outer_calls_gets_two_paths`
 
@@ -124,6 +135,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {r} → edit 120mm to 130mm → filter a list over which children are declared
 - **What went wrong in the draft reviewed:** The step listed place, map iteration and recursion level, not the call sites of enclosing functions; 7.5 claimed stability under any re-elaboration.
 - **What the contract requires:** Two children at two paths; editing one argument re-runs only that child; after filtering, children are at their new indices and the old paths answer absent.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `body_declared_child_is_shared_and_resolvable_without_rerunning_its_parent`
 
@@ -132,6 +144,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {root/c1/result} → evaluate demand {root/c2/result} (identical arguments) → demand the path of root/c2/result's shape child directly
 - **What went wrong in the draft reviewed:** The parent's chain recorded the read of the child but not its declaration, so an identical parent elsewhere had to run its body (G2 fails), the child could not be resolved by path from outside, and placeholder children could be declared.
 - **What the contract requires:** One body run of the shape child for the two identical scopes; zero runs of the second `call`'s body; the second shape child's path is answerable by a direct demand.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `unbounded_body_declared_recursion_stops_at_the_depth_limit_with_one_failure`
 
@@ -140,6 +153,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {root/v} for model (b) → evaluate the kind of model (a) at two places with the same setting
 - **What went wrong in the draft reviewed:** Deterministic limits covered path depth and children per result only; roots named by content kept depth at 1, and nested views and a body's own work had no deterministic bound.
 - **What the contract requires:** (b) Terminates: exactly one depth failure, with one diagnostic, at the first path past the limit; root/v is a failure blocked by it; nothing stored for the depth failure. (a) The kind of model (a) returns a stored 'out of work' failure, found again by content at the second place.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf ι: Views
 
@@ -150,6 +164,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** in a toy solver body: suppose([(x, 4), (thin/t, 3)]); read thin, thin/t and the constraint → suppose([(x, 6), (thin/t, 3)]); read the same
 - **What went wrong in the draft reviewed:** 4.2 answered a substitution before resolving the declaration, so a substituted path existed in a trial even when its parent was absent.
 - **What the contract requires:** x := 4: thin = absent, thin/t = absent (not 3), constraint evaluated on absent by its kind. x := 6: thin present, thin/t = 3.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `an_unassigned_unknown_inside_its_own_solve_never_reaches_the_solve`
 
@@ -158,6 +173,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** toy solver trial: suppose([(p, true), (q, unassigned)]); read constraint → faulty toy solver trial: suppose([(p, true)]) only; read constraint
 - **What went wrong in the draft reviewed:** The draft did not say what an owned, unsubstituted unknown reads as inside its own solve's view: a nested re-run of the same solve or a cycle.
 - **What the contract requires:** With q substituted: c answers 'blocked by' the unassigned q; no read reaches the solve; the read of c through the view reports that it depended on the substitution. Without (the faulty variant substitutes p only): c's read of q reaches the solve, and the solve fails with 'cycle', not a hang or a nested re-solve.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `solve_reached_again_under_its_own_view_is_a_cycle_and_terminates`
 
@@ -166,6 +182,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {root/solves/[u]} → a trial evaluates a node that reads root/solves/[u] itself
 - **What went wrong in the draft reviewed:** 7.7 spoke only of the same snapshot, so a solve reached again under its own view was not a cycle and opened a new view each time: non-termination.
 - **What the contract requires:** Terminates; root/solves/[u] and the reading node answer 'cycle'; nothing is stored; removing the self-read by an edit gives a solved value.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `read_outside_view_after_opening_it_fails_the_run`
 
@@ -175,6 +192,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** Two correctness obligations lived outside O1-O8 with no consequence for breaking them.
 - **What the contract requires:** The solve's run ends with a failure; that failure is its answer; no ordered read is filed after its set.
 - **Note for the leaf:** at leaf ι a view-opener's result is not stored, so the last clause holds trivially; from leaf κ, which stores view-openers, it can fail, and the test asserts it there.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `view_reports_which_answers_depended_on_substitution`
 
@@ -183,6 +201,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** a toy solver body opens the view {x := 3} → it reads y and z through the view; each read returns its outcome and whether it depended on the substitution
 - **What went wrong in the draft reviewed:** The draft claimed the core reports a trial that reads another solve's unknown, which needs either kind knowledge in the core or a transitive-read query that Cx lacked.
 - **What the contract requires:** y = 4, reported as depending on the substitution; z = 5, reported as not depending on it. A read through a view returns that fact with the outcome (contract 2.3 and 6; PRD section 13.2, point 11).
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf κ: What a view-opener's trials rested on
 
@@ -193,6 +212,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** (1) evaluate demand {root/a1/u, root/a2/u} on a cold store, both orders → (2) evaluate demand {t}; edit w := 60mm; evaluate demand {t}
 - **What went wrong in the draft reviewed:** The rests-on set held only reads that did not depend on a substitution; every constraint a solve reads through its view depends on it, so the inputs those constraints read were recorded nowhere.
 - **What the contract requires:** (1) root/a1/u = 5 mm, root/a2/u = 8 mm, both constraints satisfied, in one snapshot, in either order. (2) t = 4 mm, then 6 mm after the edit.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `rests_on_member_with_changed_content_invalidates_stored_solve`
 
@@ -201,6 +221,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate the solve with flag = false → edit the else-branch literal of m from 5mm to 15mm → evaluate the solve again
 - **What went wrong in the draft reviewed:** The set check's only failure condition was 'now depends on the marker'; unchanged contents were never required.
 - **What the contract requires:** After the edit the solve answers a failure (c violated for every x), as a fresh evaluation does.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `solve_rests_on_inputs_its_trial_nodes_read_after_edit_and_across_places`
 
@@ -210,6 +231,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** The set recorded only nodes; a node's source, a function body and a setting are snapshot inputs, so an edit to them left the stored solve applicable and the walk never reached it.
 - **What the contract requires:** Edit case: u = 5 mm, then 2.5 mm. Cross-place case: the two solves answer 5 mm and 2.5 mm in one snapshot, in either order. Missing: how a rests-on member that is a snapshot input is named so that a lookup at another place checks that place's own input (relative to the caller, as nodes are), not the recording run's key.
 - **The text does not yet settle this** (partly). See the PRD's list of open points.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `rests_on_check_evaluates_members_as_ordinary_answers_of_the_snapshot`
 
@@ -218,6 +240,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** solve stored with rests-on set {m} → edit so that m now reads an expensive node → lookup the solve
 - **What went wrong in the draft reviewed:** Undefined marker semantics.
 - **What the contract requires:** Members checked during a lookup get the same answers a fresh evaluation of the snapshot gives; nothing is computed on a stand-in value.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `rests_on_check_stops_at_first_changed_member_in_first_read_order`
 
@@ -226,6 +249,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S0: evaluate the solve → S1 = S0.edit(use := false, mesh changed) → evaluate the solve; count K's body runs
 - **What went wrong in the draft reviewed:** The set was unordered, so a check had to answer every member.
 - **What the contract requires:** S1: K's body runs 0 times; the solve runs again without the guarded constraint.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `rests_on_check_that_waits_on_a_running_reader_misses_instead_of_cycling`
 
@@ -234,6 +258,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S0: evaluate demand {x, c} → S1 = S0.edit(flag := true); evaluate demand {x, c}
 - **What went wrong in the draft reviewed:** 4.2's 'leads back' rule covered only following a stored chain; 7.7 counted waiting bodies as in progress; a wait cycle through a lookup either deadlocked or gave 'cycle' for the whole snapshot.
 - **What the contract requires:** S1: x = 4 mm, c = 4 mm; no 'cycle'; terminates.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `final_state_finds_trial_results_when_solver_substitutes_final_content`
 
@@ -243,6 +268,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** Claimed the final state finds what the last trial computed.
 - **What the contract requires:** When the toy solver substitutes exactly its final outcome at the final point: 0 body runs of the trial-path nodes in the final state. When it does not: they run once (documented, not a fault).
 - **Note for the leaf:** the toy `solved` answers exactly the outcome (value and determinacy) its solve's map holds for its unknown, so a substitution of that outcome has the content the `solved` node's result will have; the option that substitutes the value only gives an outcome of another content.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `change_and_change_back_refinds_a_view_opening_node`
 
@@ -251,6 +277,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** solve with rests-on member m = A → edit m := B → edit m := A → count solver body runs
 - **What went wrong in the draft reviewed:** 'A new run replaces the set', so the previous set was lost.
 - **What the contract requires:** Change and change back: 0 solver body runs on the way back, while the number of distinct sets under the prefix is within the store's alternative limit (a setting of the core, PRD section 13.2, point 20). K identical solvers at K places with K different values of m, K no more than that limit, evaluated one after another and then again in a snapshot made by an unrelated edit: no solver body runs the second time.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf λ: A view inside a view
 
@@ -261,6 +288,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {x, a.len} → fresh core: evaluate demand {a.len}, then {x}
 - **What went wrong in the draft reviewed:** The plan read guards and counts outside any view; the escape for structure controlled by a value on trial held only inside a view, so plan -> guard -> unknown -> solve -> plan was a cycle in the outer snapshot.
 - **What the contract requires:** No 'cycle'. a/len = 20, independent of x and of order. x = 6.5: the trials at 8, 7.5 and 7 have p present and a/len == 2 * x false; at 6.5 p is absent. At the solved x, p and its constraint answer absent. Same answers in both demand orders.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `mutually_dependent_solves_fail_as_one_cycle_whatever_the_demand_order`
 
@@ -269,6 +297,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** core 1: evaluate demand {a.u}, then {b.u} → core 2 (fresh store): evaluate demand {b.u}, then {a.u} → core 3 (fresh store): evaluate demand {a.u, b.u} together → edit b's argument to the constant 5mm; evaluate {a.u, b.u}
 - **What went wrong in the draft reviewed:** Each trial of a's solve ran b's solve nested inside it. Demanding a.u first gave (0, 10), b.u first gave (10, 0), and with no trial on the final point (0, 0) with both constraints VIOLATED. b's solve recorded different view reads inside a's view than in S, so one recipe and prefix had two 'next read' entries.
 - **What the contract requires:** Orders 1-3: a.u and b.u both answer failure 'cycle' with byte-identical descriptions; nothing stored for it; never (0,10), (10,0) or (0,0). After the edit: b.u = 5mm, a.u = 5mm (each minimises u under u + 5 >= 10), equal to a fresh evaluation.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `solves_coupled_through_arguments_are_a_plain_ring`
 
@@ -277,6 +306,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** cold store: evaluate demand {root/a/u}, then demand {root/b/u} → fresh core, cold store: evaluate demand {root/b/u}, then demand {root/a/u} → compare every answer between the two orders
 - **What went wrong in the draft reviewed:** Second draft: if the view-inside-a-view condition is checked when the view is opened, b opens its view inside a's trial, solves u_b = 10 - t, files that under its problem reads, and b in S finds it; if checked at every read, the failure is filed under reads that omit the outer substitution and is found outside the view, so a is 'blocked by b' in one order and the reverse in the other.
 - **What the contract requires:** In both orders, root/a/solves/[u], root/b/solves/[u], root/a/u, root/b/u, root/a/other, root/b/other all answer the failure 'cycle' with one identical description; no result is stored for any of them; the evaluation terminates; never a value pair.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `inner_solve_with_outer_dependent_inputs_follows_each_outer_trial_without_cycle`
 
@@ -286,6 +316,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** The exemption 'depending merely for existing does not count' needed a second kind of dependence the core does not record.
 - **What the contract requires:** Per section 6's last sentence and Example 11: under n := 3 the inner solve answers the angle satisfying its constraint at pitch 33.3 mm, under n := 4 at 25 mm; neither is an answer of the surrounding state; no 'cycle'. The property is now in contract section 6 (PRD section 13.2, point 31); what the core records to tell it from a genuine mutual dependence (the case of `mutually_dependent_solves_fail_as_one_cycle_whatever_the_demand_order`) is left to this leaf.
 - **The text does not yet settle this** (partly). PRD section 13.1, point 6.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `element_solve_independent_of_the_count_answers_under_every_count_trial`
 
@@ -295,6 +326,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** The rule failed every inner view-opener whose path or inputs depended on the outer unknown, so Example 4's stronger case failed once Vent had any auto, and (b) and (c) were forbidden without saying so.
 - **What the contract requires:** Per section 6's last sentence: under each count trial every vent's solve answers angle = 30deg and total_airflow is evaluated on n such vents; no 'cycle'. The property is now in contract section 6 (PRD section 13.2, point 31), and section 6 governs a nested solve that is not mutual: section 8's sentence that two solves never nest through the core is known to be wrong here (PRD section 13.2, the conflict in section 8). What the core records to tell this case from a mutual dependence is left to this leaf.
 - **The text does not yet settle this** (partly). PRD section 13.1, point 6.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf μ₁: What a new snapshot inherits
 
@@ -305,6 +337,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1: evaluate demand {tt}: tt = absent → S2 = S1.edit(use_plate := true); evaluate demand {tt} (with tt kept from S1, and again with it not kept) → in a toy solver body in S: suppose(n := 3); read probe through the view; ask whether probe depended on the substitution → outside the view, evaluate S demand {probe}
 - **What went wrong in the draft reviewed:** Only body reads were recorded; ancestor declaration reads and 'absent' answers were not indexed, so (1) tt was not reached when root/thin came into existence and stayed absent, and (2) probe under the view was judged independent of the substitution and leaked into the parent's index.
 - **What the contract requires:** (1) tt = 4mm, final, in both variants. (2) probe = absent under the view and reported as depending on the substitution; outside the view probe = 10mm.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `scope_gaining_a_member_compares_one_declaration_per_child_and_touches_nothing_below`
 
@@ -313,6 +346,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** root scope with N children gains one member; collection N -> N + 1; one part's parameter edited, at N = 100, 1000, 10000
 - **What went wrong in the draft reviewed:** G1 claimed no growth where the text required N comparisons; the argument sat inside the member body the parent reads.
 - **What the contract requires:** Gaining a member: index entries touched at most N plus a constant (one per child, whose declaration is compared), and 0 body runs under unchanged children; editing one argument: no growth with N.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `work_after_an_edit_stops_where_content_is_unchanged`
 
@@ -321,6 +355,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1: evaluate demand {p_0..p_(N-1)} for N = 100, 1,000, 10,000 → S2 = S1.edit(g := 30mm); evaluate; read core.counters() → S3: the root scope with N child cells, each bound to its own argument source input, all demanded; edit one cell's argument source; read core.counters()
 - **What went wrong in the draft reviewed:** Reach was the full transitive 'who read this' closure from the changed inputs, with no comparison of contents, so G1's lookup and index counters grew with N behind a cutoff; and the root scope read the literal it bound.
 - **What the contract requires:** S2: body runs = 1 (h); store lookups and index entries touched bounded by a constant independent of N. S3: the root scope's body does not run; body runs, lookups and entries touched bounded by the edited part's cone, independent of N.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf μ₂: Inheriting a node whose body declared children
 
@@ -331,6 +366,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1: flag = true; evaluate demand {ok, ok/X} → S2 = S1.edit(flag := false); evaluate the same demand
 - **What went wrong in the draft reviewed:** The walk stopped at ok because its content was unchanged, and ok/X's own reads (constant bindings) had not changed.
 - **What the contract requires:** S2: ok = true; ok/X answers absent.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `child_of_a_parent_answered_from_the_store_is_absent_when_not_declared`
 
@@ -340,6 +376,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** Not reviewed: the rule is the post-round-4 fix to F4.
 - **What the contract requires:** S2: ok = true; ok/X answers absent, as a fresh evaluation of S2 does. Missing: a rule that fires whenever the parent's answer changes which children it records, whether that answer came from a run or from the store.
 - **The text does not yet settle this** (undetermined). See the PRD's list of open points. Settled since: leaf μ₂ (#10565) built the rule, approved by Leo on 2026-12-02 (esc-10565-3); it is in contract 7.1, with a sentence in 4.4.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `branch_left_by_an_edit_is_not_evaluated_before_its_reader_is_rechecked`
 
@@ -349,6 +386,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** Every input of a body's last trace was brought up to date before the body ran, including reads after one whose content had changed, so the untaken branch's expensive node was evaluated (against G3).
 - **What the contract requires:** S2: the FEA child's body runs 0 times; r = 25 (load / 2); a later request on S2 that demands the FEA child's path gets 'absent': the entry passed over when r left that branch was removed from S2's index, so it is not served. Missing: a sentence that a kept node reached by the outward work is not re-checked until its readers' earlier reads are known unchanged (equivalently, that kept nodes are re-checked only through their readers, in read order).
 - **The text does not yet settle this** (partly). See the PRD's list of open points. Settled since: contract 7.1 says, as leaf μ₂ (#10565) proposed and Leo approved on 2026-12-02 (esc-10565-3), that a child whose declarer is deferred or passed over is not confirmed without a re-check through its declarer.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf ν: Inheriting a node that opened a view
 
@@ -356,9 +394,11 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 
 - **Kind of test:** counter assertion. **Contract:** 8, 11. **Found by:** round 1, solve (S4); round 1, whole design (W5 (solve keyed by scope alone re-solves).
 - **Model:** Scope S declares a planning node P, a test-local kind that reads the sources of S's constraint cells (snapshot inputs) and nothing computed, and whose result, not its body, declares one toy solver per group of unknowns that a constraint couples. Each group here is one unknown with its bound constraint cells; the unknown is a `solved` node reading its group's solve, and each toy solver tries 0, 1, ..., 10 in order. In the first model there are two groups: a, with 1 <= a <= 5, and c, with c >= 6 and c <= 5, which no value meets.
-- **Sequence:** evaluate demand {a, c} → N = 100, 1,000, 10,000 independent groups under S, all demanded; edit the source of one group's bound; read core.counters()
+- **Sequence:** evaluate demand {a, c} → N = 10, 100, 300 independent groups under S, all demanded; edit the source of one group's bound; read core.counters()
 - **What went wrong in the draft reviewed:** One solve node per scope bundled independent components, so one failing strict auto poisoned every auto in its scope, and any edit re-solved every component.
 - **What the contract requires:** a = 1; c answers 'blocked by' its solve's failure, and nothing else is affected by it. After editing one of N groups: solver body runs = 1, P's body runs = 1 (it read the edited source), other counters independent of N.
+- **Note for the leaf:** the sizes were first written as N = 100, 1,000, 10,000. Leaf ν asserts at 10, 100 and 300 (the test's `GROUPS`): every view a group's solve opens files P again, and filing it walks each step P's result declares, so a fresh evaluation of N groups takes time that grows as N², which no counter shows. Equal counters at three sizes still show that the edit's work does not grow with N. That cost, and the larger sizes, are left to follow-up ticket tkt_0RXVNHFADDBG7A2J4X387ESCNF.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `edit_that_routes_a_rested_on_member_through_the_unknown_is_a_miss_not_a_cycle`
 
@@ -366,8 +406,9 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Model:** Input flag. Toy solver owning x on a fixed grid of trial values; its problem is constraint cells c1 (x >= 1), c2 (x <= 8), c (m <= 10), whose sources are snapshot inputs. Cell m = if flag then 2*x else 5. The solver reads its problem, then for each t reads c1, c2, c through cx.suppose([(x, t)]) and returns the first t satisfying all. Demand x.
 - **Sequence:** S1 = snapshot(flag = false); evaluate demand {x}: the solve runs trials x := t and records rested-on set {src(c1), src(c2), c = OK} → S2 = S1.edit(flag := true) → evaluate S2 demand {x}; run in two variants: (A) S1's request on x is still live, so x, solve, c, m are inherited kept entries; (B) S1's request was dropped first, so x is answered through the store routine → compare every answer with a fresh evaluation of S2
 - **What went wrong in the draft reviewed:** View reads that did not depend on `with` were recorded as reads of the caller, and the 4.2 lookup replayed them in the outer snapshot, outside the view. In S2 replaying c reaches m -> x -> solve, the node being looked up, and 7.7 answered 'cycle' for {x, solve, m}; the body run fresh reads m through the view and has no cycle. G0 failed for deterministic kinds.
-- **What the contract requires:** Both variants: x = the toy solver's solution of {x >= 1, x <= 8, 2x <= 10} (in [1, 5]), final; m = 2x; c = OK; never 'cycle' and never a hang; identical to a fresh evaluation of S2. Missing for variant A: a sentence saying that when a read waits on an unconfirmed inherited entry whose confirmation leads back to the waiting reader, the entry is treated as the 4.2 lookup treats a chain that leads back (it does not apply and its body is run), or that re-checking a kept node is exactly the 4.2 chain walk with its rules.
-- **The text does not yet settle this** (partly). See the PRD's list of open points.
+- **What the contract requires:** Both variants: x = the toy solver's solution of {x >= 1, x <= 8, 2x <= 10} (in [1, 5]), final; m = 2x; c = OK; never 'cycle' and never a hang; identical to a fresh evaluation of S2. Missing for variant A: a sentence saying that when a read waits on an unconfirmed inherited entry whose confirmation leads back to the waiting reader, the entry is treated as the 4.2 lookup treats a chain that leads back (it does not apply and its body is run), or that re-checking a kept node is exactly the 4.2 chain walk with its rules. Settled since: leaf ν (#10566) built such a rule, approved by Leo on 2026-12-06 with corrections (esc-10566-3); it is in contract 4.4 and 7.7: a kept view-opener's re-check reads only what its views read outside them, after its own reads, and where one differs the node is answered again by the routine of 4.2; a chain of waits through such a re-check is not a cycle.
+- **The text does not yet settle this** (partly). See the PRD's list of open points. Settled since: leaf ν (#10566) built the rule, approved by Leo on 2026-12-06 with corrections (esc-10566-3); it is in contract 4.4, with a sentence in 7.7.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf ξ₁: Inheriting from a snapshot whose work was unfinished
 
@@ -378,6 +419,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** C = snapshot(w = 10); evaluate demand {area} on C; one `turn()`: area waits on k, whose section is held → P = C.edit(w := 12); evaluate demand {area} on P while C's request is still live and area is unanswered in C → release the barrier; run until idle → end C's request → variants: P's first request made after C's request has finished; C's request ended before P's first request
 - **What went wrong in the draft reviewed:** A child's index was its parent's outside a reach computed once, at creation; entries the parent gained later, including ones copied in from trials, were served in the child for paths the change reaches.
 - **What the contract requires:** P: area = 120; C: area = 100; in every variant. What P inherits is taken at its first request, and nothing C answers afterwards is served in P.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `entry_inherited_from_an_unfinished_walk_is_reconfirmed_before_it_is_served`
 
@@ -386,6 +428,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** (1) S0: evaluate {x, y} to completion, leaving the request live → S1 = S0.edit(a := 2, h := 2); hold the barrier; evaluate {x, y} on S1; one `turn()`: y is answered, and x waits on m, whose new section is held → S2 = S1.edit(b := 2); evaluate {x, y} on S2 while S1's request is still live → release the barrier; run until idle; end the earlier requests → (2) P: evaluate {r}, leaving the request live; S = P.edit(f := false, g := 5); evaluate {r}; a second request on S demands {n}
 - **What went wrong in the draft reviewed:** Nothing defined which inherited entries were current; an entry the parent's walk had not reached was inherited as current, and an entry skipped under the reader-first rule became 'kept' when a later request demanded it.
 - **What the contract requires:** (1) x = 20, y = 20 in S2. (2) r = 0; n = 10 on the second request; no read ever returns an unconfirmed entry.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf ξ₂: A changed demand
 
@@ -396,6 +439,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S0: evaluate demand {x, y} → on S0, demand becomes {x} → S1 = S0.edit(g := 5); evaluate demand {x} → evaluate demand {y} in S1 → S2 = S1.edit(an unrelated input); evaluate demand {y} in S2 → variant, a separate model: inputs g = 1 and f = true; cells y = g * 2 and x = if f then 0 else y. S0: evaluate demand {x, y}; on S0 the demand becomes {x}; S1 = S0.edit(g := 5); evaluate demand {x}; S2 = S1.edit(f := false); evaluate demand {x}: x reads y for the first time since the demand dropped it
 - **What went wrong in the draft reviewed:** 'Checked in S' was undefined for an entry copied from the parent; copies counted as checked served y = 4.
 - **What the contract requires:** y = 12 in S1 and in S2; in the variant, x = 10 in S2, the fresh value of y.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf ξ₃: A changed limit setting
 
@@ -406,6 +450,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {root/leaf} with depth limit 64 → edit the depth setting to 100; evaluate → edit it to 3; evaluate demand {root/leaf} → evaluate the `call`
 - **What went wrong in the draft reviewed:** The core checked limits but no read recorded the setting, so changing it reached no path; a body's children were not counted.
 - **What the contract requires:** limit 64: root/leaf answers 'blocked by' the depth failure at depth 65. Limit 100: root/leaf = 1. Limit 3: every path deeper than 3 that is read answers too deep, and root/leaf answers 'blocked by' that failure, not 1. The `call` gets a children-per-node failure at the first child over the limit.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ## Leaf ζ: Joining a run in flight
 
@@ -683,6 +728,7 @@ These have no critic report behind them. Each was found by the review of the PRD
 - **What goes wrong without a rule:** `ok` runs, declares the child and returns true. Its content is unchanged, so nothing downstream is looked at. Its earlier answer declared no child, so no child is re-checked. The child's path stays "absent".
 - **What the contract requires:** the child's path answers the child's result, as a fresh evaluation gives.
 - **The text does not yet settle this.** PRD section 13, point 9. Settled since: leaf μ₂ (#10565) built the rule, approved by Leo on 2026-12-02 (esc-10565-3); it is in contract 7.1, with a sentence in 4.4.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `repointing_a_passed_along_binding_reaches_the_child`
 
@@ -692,6 +738,7 @@ These have no critic report behind them. Each was found by the review of the PRD
 - **What goes wrong without a rule:** `D` is re-checked, read only its own source, and has unchanged content. `C`'s own declaration and `p1` are unchanged. `C` stays 5.
 - **What the contract requires:** `C` answers 7. Turning `x` into a path is a recorded read of `D`'s declaration, so `C` is re-checked when that declaration changes.
 - **The text does not yet settle this.** PRD section 13, point 30.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `stored_solve_is_not_found_when_a_rested_on_member_comes_to_depend_on_a_substituted_path`
 
@@ -701,6 +748,7 @@ These have no critic report behind them. Each was found by the review of the PRD
 - **What goes wrong without a rule:** outside the view `z = n + 1 = 5` and `c` is false, the same content as recorded, so the stored failure applies.
 - **What the contract requires:** the solve runs again and returns 1.
 - **The text does not yet settle this.** PRD section 13, point 8.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `inner_solve_follows_outer_trial_when_its_view_reads_another_part_of_the_outer_substitution`
 
@@ -709,6 +757,7 @@ These have no critic report behind them. Each was found by the review of the PRD
 - **Sequence:** demand the outer unknowns first, then the inner one, on a fresh core; then the other order on another fresh core.
 - **What the contract requires:** no cycle, and the same answers in both orders. Asked for at the top, the inner solve's read of `width` makes the outer solve finish first; under an outer trial the inner solve follows it.
 - **The text does not yet settle this.** PRD section 13, point 6.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
 
 ### `inner_solve_infeasible_under_all_but_one_outer_trial_is_found_by_the_outer_solve`
 
@@ -716,3 +765,4 @@ These have no critic report behind them. Each was found by the review of the PRD
 - **Model:** an inner scope with input `len` bound from outside, unknown `k`, and constraints `k == 2` and `len + k == 50`. An outer scope whose unknown is that `len`. The inner solve reads `len` before its view. The outer solve's trials read the inner unknown and treat a failed inner solve as a trial that does not hold.
 - **Sequence:** demand `len` then `k` on a fresh core; then `k` then `len` on another.
 - **What the contract requires:** `len = 48` and `k = 2` in both orders. The inner solve is infeasible under every outer trial but one; that is not a cycle and not a silent wrong answer.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.

@@ -6,13 +6,11 @@
 #![deny(clippy::iter_over_hash_type)]
 
 use crate::classifier::ConstraintClassifier;
-use crate::dependent_reads::{
-    DependentCellReads, collect_value_refs, dependent_cell_auto_reads, reach_of,
-};
+use crate::dependent_reads::{DependentCellReads, collect_value_refs, reach_of};
 use crate::domain::{DomainTable, ParamDomain};
 use crate::solver::ProblemParts;
 use reify_core::{ConstraintNodeId, ValueCellId};
-use reify_ir::{AutoParam, CompiledExpr, ConstraintDomain, ValueMap};
+use reify_ir::{AutoParam, CompiledExpr, ConstraintDomain};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
@@ -127,7 +125,7 @@ impl ExpandedObjectiveRefs {
 /// `DimensionalSolver`.
 ///
 /// `domain` derives the component's feasible domains on first call, over the
-/// component's own constraints (see [`decompose_into_components_with_reads`]);
+/// component's own constraints (see [`decompose_into_components`]);
 /// `None` means refuted, which reads as "not enumerable". Only the `Int` probe
 /// reads it.
 ///
@@ -260,7 +258,10 @@ fn component_domain(
         .fold(unanimous, widen_domain)
 }
 
-/// Decompose a constraint problem into independent connected components.
+/// Decompose `parts`' constraints into independent connected components, over
+/// `auto_reads`: the dependent-cell reads map
+/// [`crate::dependent_reads::dependent_cell_auto_reads`] builds for `parts`'
+/// auto params and dependent cells.
 ///
 /// Each component groups constraints that share auto parameters (directly
 /// or transitively). Constraints that reference no auto parameters are
@@ -274,35 +275,6 @@ fn component_domain(
 /// Connectivity FOLLOWS `dependent_cells`: a constraint reading only a `let`
 /// still couples the autos that `let` reads, so
 /// `let s = a + b; constraint s == 10.0` joins `a` and `b` into one component.
-///
-/// This is a thin wrapper: it builds the transitive map, expands the objective
-/// through it, and delegates. Callers that ALREADY hold the map (notably
-/// `SolverRegistry::solve_inner`) should call
-/// [`decompose_into_components_with_reads`] directly rather than pay for a
-/// second walk on the solve hot path.
-pub fn decompose_into_components(
-    auto_params: &[AutoParam],
-    constraints: &[(ConstraintNodeId, CompiledExpr)],
-    objective_refs: Option<&HashSet<ValueCellId>>,
-    dependent_cells: &[(ValueCellId, CompiledExpr)],
-) -> Vec<SubProblem> {
-    let auto_reads = dependent_cell_auto_reads(dependent_cells, auto_params);
-    let objective =
-        objective_refs.map(|refs| ExpandedObjectiveRefs::expand(refs.clone(), &auto_reads));
-    let no_values = ValueMap::new();
-    let parts = ProblemParts {
-        autos: auto_params,
-        constraints,
-        dependent_cells,
-        values: &no_values,
-        functions: &[],
-    };
-    decompose_into_components_with_reads(parts, objective.as_ref(), &auto_reads)
-}
-
-/// [`decompose_into_components`] over an ALREADY-BUILT dependent-cell reads
-/// map (see [`dependent_cell_auto_reads`]), for `parts`' auto params and
-/// constraints. The objective is `objective`, expanded.
 ///
 /// `parts`' values, functions and dependent cells feed only the routing
 /// probe's domain derivation, which runs per component, lazily, over the
@@ -326,7 +298,7 @@ pub fn decompose_into_components(
 /// FIRST-CONSTRAINT order, so the component holding the earliest-declared
 /// auto-reading constraint is index 0, and each component keeps its
 /// constraints in declaration order.
-pub(crate) fn decompose_into_components_with_reads(
+pub(crate) fn decompose_into_components(
     parts: ProblemParts<'_>,
     objective: Option<&ExpandedObjectiveRefs>,
     auto_reads: &DependentCellReads,
@@ -520,8 +492,9 @@ fn component_domains(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dependent_reads::dependent_cell_auto_reads;
     use reify_core::Type;
-    use reify_ir::{BinOp, Value};
+    use reify_ir::{BinOp, Value, ValueMap};
 
     #[test]
     fn union_find_basic() {
@@ -579,7 +552,30 @@ mod tests {
         )
     }
 
-    /// Owned forms of the three slices `decompose_into_components` takes:
+    /// [`decompose_into_components`] with no objective, no values and no
+    /// functions, over the reads map built for `params` and `cells`.
+    ///
+    /// It takes no objective on purpose: the objective's refs are derived in
+    /// one place, `SolverRegistry`'s decomposition prelude, and decomposition
+    /// tests with an objective go through the public `decompose_problem`.
+    fn decompose_without_objective(
+        params: &[AutoParam],
+        constraints: &[(ConstraintNodeId, CompiledExpr)],
+        cells: &[(ValueCellId, CompiledExpr)],
+    ) -> Vec<SubProblem> {
+        let reads = dependent_cell_auto_reads(cells, params);
+        let no_values = ValueMap::new();
+        let parts = ProblemParts {
+            autos: params,
+            constraints,
+            dependent_cells: cells,
+            values: &no_values,
+            functions: &[],
+        };
+        decompose_into_components(parts, None, &reads)
+    }
+
+    /// Owned forms of the three slices `decompose_without_objective` takes:
     /// auto params, `(id, expr)` constraints, `(id, expr)` dependent cells.
     type AlphaFixture = (
         Vec<AutoParam>,
@@ -616,7 +612,7 @@ mod tests {
     fn constraints_reading_only_lets_form_one_component_with_both_autos() {
         let (params, constraints, dependent_cells) = alpha_fixture();
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(
             components.len(),
@@ -643,42 +639,6 @@ mod tests {
         );
     }
 
-    /// The OBJECTIVE-side twin. Leaving objective-ref expansion direct-only
-    /// while constraint refs go transitive would be a G7 half-fix: the same
-    /// union-find would receive transitive edges from one source and one-hop
-    /// edges from the other. Here the objective reads ONLY `S.s`, and must
-    /// still pull `S.a` and `S.b` into one component.
-    #[test]
-    fn objective_refs_expand_transitively_through_dependent_cells() {
-        let (params, _c, dependent_cells) = alpha_fixture();
-        // Two constraints, each pinning ONE auto directly — without the
-        // objective they decompose into TWO independent components.
-        let constraints = vec![
-            (ConstraintNodeId::new("S", 0), eq_lit(alpha_vref("S", "a"), 6.0)),
-            (ConstraintNodeId::new("S", 1), eq_lit(alpha_vref("S", "b"), 4.0)),
-        ];
-        let obj_refs: HashSet<ValueCellId> = [ValueCellId::new("S", "s")].into_iter().collect();
-
-        let split = decompose_into_components(&params, &constraints, None, &dependent_cells);
-        assert_eq!(
-            split.len(),
-            2,
-            "fixture integrity: without the objective these two constraints \
-             are independent, or the assertion below would pass vacuously; \
-             got {split:?}",
-        );
-
-        let merged =
-            decompose_into_components(&params, &constraints, Some(&obj_refs), &dependent_cells);
-        assert_eq!(
-            merged.len(),
-            1,
-            "an objective reading only `S.s` transitively couples `S.a` and \
-             `S.b`, so the two components must MERGE into one — the same \
-             expansion the constraint side gets; got {merged:?}",
-        );
-    }
-
     /// D1/B2 IDENTITY — the SAME call with an EMPTY `dependent_cells` must
     /// reproduce today's partition exactly: no ref reaches an auto param, so
     /// both constraints are skipped and the result is empty.
@@ -686,7 +646,7 @@ mod tests {
     fn empty_dependent_cells_reproduces_the_direct_only_partition() {
         let (params, constraints, _dc) = alpha_fixture();
 
-        let components = decompose_into_components(&params, &constraints, None, &[]);
+        let components = decompose_without_objective(&params, &constraints, &[]);
 
         assert!(
             components.is_empty(),
@@ -709,7 +669,7 @@ mod tests {
             (ConstraintNodeId::new("S", 1), eq_lit(alpha_vref("S", "b"), 4.0)),
         ];
         assert_eq!(
-            decompose_into_components(&params, &independent, None, &[]).len(),
+            decompose_without_objective(&params, &independent, &[]).len(),
             2,
             "two constraints each reading ONE auto directly stay TWO \
              independent components",
@@ -719,7 +679,7 @@ mod tests {
             ConstraintNodeId::new("S", 0),
             eq_lit(add(alpha_vref("S", "a"), alpha_vref("S", "b")), 10.0),
         )];
-        let got = decompose_into_components(&params, &shared, None, &[]);
+        let got = decompose_without_objective(&params, &shared, &[]);
         assert_eq!(
             got.len(),
             1,
@@ -791,7 +751,7 @@ mod tests {
             gt_lit(alpha_vref("S", "a"), 5.0),
         )];
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(
             components.len(),
@@ -827,7 +787,7 @@ mod tests {
     fn the_all_numeric_alpha_fixture_stays_dimensional() {
         let (params, constraints, dependent_cells) = alpha_fixture();
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(components.len(), 1, "fixture integrity; got {components:?}");
         assert_eq!(
@@ -859,7 +819,7 @@ mod tests {
             CompiledExpr::unop(reify_ir::UnOp::Not, bool_cell_ref("S", "a"), Type::Bool),
         )];
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(components.len(), 1, "fixture integrity; got {components:?}");
         assert_eq!(
@@ -893,7 +853,7 @@ mod tests {
         )];
         let dependent_cells = vec![(ValueCellId::new("S", "ok"), predicate)];
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(
             components.len(),
@@ -1117,7 +1077,7 @@ mod tests {
             ),
         )];
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(
             components.len(),
@@ -1243,7 +1203,7 @@ mod tests {
             ),
         )];
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(
             components.len(),
@@ -1292,7 +1252,7 @@ mod tests {
             ),
         )];
 
-        let components = decompose_into_components(&params, &constraints, None, &dependent_cells);
+        let components = decompose_without_objective(&params, &constraints, &dependent_cells);
 
         assert_eq!(components.len(), 1, "fixture integrity; got {components:?}");
         assert_eq!(

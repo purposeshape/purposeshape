@@ -6,24 +6,27 @@ Per-finding action ladder. Apply this logic to each `Finding` in the parsed JSON
 
 ## §0 Pattern registry
 
-One row per `reify-audit --pattern` token, the CLI vocabulary defined in `reify_audit::pattern_flag::TOKENS`. The JSON carries `Finding.pattern`, a `reify_audit::Pattern` variant, and this table maps it back to its token. `crates/reify-audit/tests/skill_registration_parity.rs` requires every token in the Token column and every `Pattern` variant in the `Finding.pattern` value(s) column. Put a new variant in its own token's row; the test checks only that some row names it.
+One row per `reify-audit --pattern` token, the CLI vocabulary defined in `reify_audit::pattern_flag::TOKENS`, plus one row keyed by the dispatcher's own kind (below). The JSON carries `Finding.pattern`, a `reify_audit::Pattern` variant, and this table maps it back to its token. `crates/reify-audit/tests/skill_registration_parity.rs` requires every token in the Token column and every `Pattern` variant in the `Finding.pattern` value(s) column. Put a new variant in its own token's row; the test checks only that some row names it.
 
-| Token | `Finding.pattern` value(s) | Default sweep | `Finding.task_id` carries | Routing notes |
+Each finding also carries its `kind` (the kind's token) and its subject, in two fields. `Finding.subject` is a tagged value: `{"task": <id>}`, `{"path": <repo path>}`, or the bare `"run"`. `Finding.subject_key` is that subject as one string: the task id, the path, or `""` for `run`. Route on `kind`, `subject`, `subject_key` and the first `evidence` entry. Never parse `summary`: it is rendered text for humans. The `Finding.subject` column lists the subject tags each row's kinds take; a token row's kinds are its own detector's. Separately, the dispatcher records a tree-enumerating detector that examined nothing (a failed `git ls-files`) as one finding of kind `unexamined`, under that detector's own `Finding.pattern` (introduced by #8810). That kind is one axis across the detectors, so it has one row of its own, keyed by the kind where a token would be, rather than a subject in each detector's row; see the §2 tree-enumeration unexamined note. The same parity test checks every row's `Finding.subject` cell against its kinds' loci in `reify_audit::kind`, and requires exactly one row keyed by the dispatcher's kind.
+
+| Token | `Finding.pattern` value(s) | Default sweep | `Finding.subject` | Routing notes |
 |---|---|---|---|---|
-| `P1` | `P1ProducerOrphan`, `P1TaskUnexamined` | yes | task id; empty string for the run-level unexamined finding | §2 P1 template; §2 unexamined-task note |
-| `P2` | `P2ConsumerStub` | yes | task id | §2 P2 template |
-| `P5` | `P5PhantomDone`, `P5MetadataFilesGitignored`, `P5TestsAssertEmpty`, `P5LivePathStranded`, `P5LivePathUnexamined` | yes | task id; empty string for the run-level unexamined finding | §2 P5 note; §2 unexamined-task note |
-| `PTODO` | `PTodo` | yes | repo path for the structural and liveness lanes, which include every High kind; task id for the inverse lane (`task-cites-deleted-path` / `task-cites-renamed-path`) | §2 PTODO |
-| `PDSSENTINEL` | `PDsSentinel` | yes | repo path | §2 PDSSENTINEL |
-| `PDEAD` | `PDeadCode`, `PDeadCodeUnexamined` | no | the symbol's file path; empty string for the corpus-level unexamined finding | §2 P-* note; §2 corpus-level unexamined note |
-| `PUNTESTED` | `PUntested`, `PUntestedUnexamined` | no | the symbol's file path; empty string for the corpus-level unexamined finding | §2 P-* note; §2 corpus-level unexamined note |
-| `PDIAG` | `PDiag` | no | repo path: the swept file, or `crates/reify-audit/pdiag-baseline.txt` for baseline/census faults | §2 PDIAG |
-| `PDOCCOVER` | `PDocCover` | no | repo path: `crates/reify-compiler/src/units.rs`, `crates/reify-audit/pdoccover-baseline.txt`, or a `crates/reify-mcp/src/tools/chunks/*.md` | §2 PDOCCOVER (batched) |
-| `PDCHECK` | `PDeliveredCheckPath` | no | task id: the owning non-terminal task | §2 PDCHECK |
-| `PCITE` | `PManifestCite` | no | repo path: a `docs/prds/**/*.capability-manifest.md` | §2 PCITE |
-| `PPRDSTATUS` | `PPrdStatus` | no | repo path: the PRD (`docs/prds/**.md`) | §2 PPRDSTATUS (batched) |
-| `PLINECITE` | `PLineCite` | no | repo path: the citing file, or `crates/reify-audit/plinecite-baseline.txt` for ledger/scope findings | §2 PLINECITE (grouped per file) |
-| `POLDCORE` | `POldCoreHold` | no | task id for hold-missed, hold-missed-registration-only and holder-state (the holder); repo path `docs/notes/old-evaluation-core-hold.toml` for hold-list-invalid | §2 POLDCORE |
+| `P1` | `P1ProducerOrphan`, `P1TaskUnexamined` | yes | `task`; `run` for the run-level unexamined finding | §2 P1 template; §2 unexamined-task note |
+| `P2` | `P2ConsumerStub` | yes | `task` | §2 P2 template |
+| `P5` | `P5PhantomDone`, `P5MetadataFilesGitignored`, `P5TestsAssertEmpty`, `P5LivePathStranded`, `P5LivePathUnexamined` | yes | `task`; `run` for the run-level unexamined finding | §2 P5 note; §2 unexamined-task note |
+| `PTODO` | `PTodo` | yes | `path` for the structural, liveness and G-allow lanes, which include every High kind; `task` for the inverse lane (task-cites-deleted-path / task-cites-renamed-path) | §2 PTODO |
+| `PDSSENTINEL` | `PDsSentinel` | yes | `path` | §2 PDSSENTINEL |
+| `PDEAD` | `PDeadCode`, `PDeadCodeUnexamined` | no | `path` (the symbol's file); `run` for the corpus-level unexamined finding | §2 P-* note; §2 corpus-level unexamined note |
+| `PUNTESTED` | `PUntested`, `PUntestedUnexamined` | no | `path` (the symbol's file); `run` for the corpus-level unexamined finding | §2 P-* note; §2 corpus-level unexamined note |
+| `PDIAG` | `PDiag` | no | `path`: the swept file, or `crates/reify-audit/pdiag-baseline.txt` for baseline/census faults | §2 PDIAG |
+| `PDOCCOVER` | `PDocCover` | no | `path`: `crates/reify-compiler/src/units.rs`, `crates/reify-audit/pdoccover-baseline.txt`, or a `crates/reify-mcp/src/tools/chunks/*.md` | §2 PDOCCOVER (batched) |
+| `PDCHECK` | `PDeliveredCheckPath` | no | `task`: the owning non-terminal task | §2 PDCHECK |
+| `PCITE` | `PManifestCite` | no | `path`: a `docs/prds/**/*.capability-manifest.md` | §2 PCITE |
+| `PPRDSTATUS` | `PPrdStatus` | no | `path`: the PRD (`docs/prds/**.md`) | §2 PPRDSTATUS (batched) |
+| `PLINECITE` | `PLineCite` | no | `path`: the citing file, or `crates/reify-audit/plinecite-baseline.txt` for ledger/scope findings | §2 PLINECITE (grouped per file) |
+| `POLDCORE` | `POldCoreHold` | no | `task` for hold-missed, hold-missed-registration-only and holder-state (the holder); `path` (`docs/notes/old-evaluation-core-hold.toml`) for hold-list-invalid | §2 POLDCORE |
+| none: the dispatcher's kind `unexamined` | the tree-enumerating detector's own | with its detector | `run` | §2 tree-enumeration unexamined note |
 
 ---
 
@@ -31,7 +34,7 @@ One row per `reify-audit --pattern` token, the CLI vocabulary defined in `reify_
 
 | Severity | Action | Tool | Parameters |
 |----------|--------|------|------------|
-| **High** | Escalate (advisory, non-blocking) | `mcp__escalation__escalate_info` | `task_id=<subject>` (see below), `agent_role="audit"`, `category="risk_identified"`, `summary="[<finding.pattern>] <finding.task_id>: <finding.summary>"`, `detail=<json of finding.evidence>`, `terminal_state_is_the_bug=True` |
+| **High** | Escalate (advisory, non-blocking) | `mcp__escalation__escalate_info` | `task_id=<subject>` (see below), `agent_role="audit"`, `category="risk_identified"`, `summary="[<finding.pattern>] <finding.subject_key>: <finding.summary>"`, `detail=<json of finding.evidence>`, `terminal_state_is_the_bug=True` |
 | **Medium** | File deferred follow-up task (with dedupe), then re-stamp it as a human-owned hold | `mcp__fused-memory__submit_task`, then `mcp__fused-memory__commit_planning` | `planning_mode=True` (synchronous, curator-bypassing); the re-stamp call is under "Re-stamp as a human-owned hold" below; see §2 for title template and metadata |
 | **Low** | Log into per-run JSON only | _(none)_ | No side effects; `action_taken: "logged"`. **PDEAD and PUNTESTED findings are always Low** — they are never escalated, never auto-filed, and never promoted to Medium. **`P1TaskUnexamined`, `P5LivePathUnexamined`, `PDeadCodeUnexamined` and `PUntestedUnexamined` are always Low** too, and likewise never filed or escalated (§2 unexamined-task and corpus-level unexamined notes). **PTODO findings are severity-split by kind (task η, #4559):** a High kind escalates and every other kind files a task. The High kinds are listed once, in `references/modes.md` §4 PTODO notes. See §2 for PTODO title template and per-kind routing. |
 
@@ -44,15 +47,15 @@ mcp__escalation__escalate_info(
     task_id=subject,                       # see the subject rule below
     agent_role="audit",
     category="risk_identified",
-    summary=f"[{finding.pattern}] {finding.task_id}: {finding.summary}",
+    summary=f"[{finding.pattern}] {finding.subject_key}: {finding.summary}",
     detail=json.dumps(finding.evidence),   # JSON-serialized list of EvidenceRef tagged-enum objects (not bare strings)
     terminal_state_is_the_bug=True,
 )
 ```
 
-**Subject rule:** `subject = finding.task_id` when §0 says that finding carries a task id (P1, P2, P5, PDCHECK, and POLDCORE's `hold-missed` and `holder-state`); otherwise the fixed subject `"audit"`. Every High from PTODO, PDIAG, PDOCCOVER and PPRDSTATUS is path-keyed, and so is POLDCORE's `hold-list-invalid`, so each takes `"audit"`. The two parameters beyond the obvious ones are load-bearing:
+**Subject rule:** `subject = finding.subject_key` when `finding.subject` is a task (`{"task": <id>}`); otherwise the fixed subject `"audit"`. A path or the empty `run` key cannot mint an escalation id, so every path-subject High, and the tree-enumeration `unexamined` High, files under `"audit"`. The two parameters beyond the obvious ones are load-bearing:
 
-- **The subject, not the raw `task_id`:** the escalation server mints the escalation id from `task_id` (`make_id` names its counter files `esc-<task_id>.seq…`), and a repo path cannot mint one. Measured 2026-09-23 against a scratch queue: `make_id('crates/reify-compiler/src/units.rs')` raises `FileNotFoundError`, while `make_id('audit')` mints `esc-audit-1`.
+- **The subject, not the raw `subject_key`:** the escalation server mints the escalation id from its `task_id` argument (`make_id` names its counter files `esc-<task_id>.seq…`), and a repo path cannot mint one. Measured 2026-09-23 against a scratch queue: `make_id('crates/reify-compiler/src/units.rs')` raises `FileNotFoundError`, while `make_id('audit')` mints `esc-audit-1`.
 - **`terminal_state_is_the_bug=True`:** without it the server auto-resolves, on arrival, any filing whose task is done or cancelled — and every `P5PhantomDone` is about a done task.
 
 PDOCCOVER and PPRDSTATUS are the batched patterns: one escalation per run, not one per finding (§2).
@@ -75,7 +78,7 @@ mcp__fused-memory__submit_task(
     metadata={
         "audit_cluster": finding.pattern,        # e.g. "P1", "P2"
         "audit_origin": "<run-timestamp>",       # ISO timestamp of this run
-        "parent_task": finding.task_id,          # the offending task
+        "parent_task": finding.subject_key,      # the finding's subject
         "policy_ref": "feedback_task_chain_user_observable",
     },
     project_root="/home/leo/src/reify",
@@ -127,11 +130,11 @@ After either of the last two, the proposal stays as submitted; report its `task_
 | **PLINECITE** (hard line cite) — Medium `line-cite` | `De-number line cites in <path> (PLINECITE line-cite)` |
 | **POLDCORE** (old-core hold) | _(High only, plus a logged Low: no Medium template)_ |
 
-**P1/P2 templates:** Substitute `<symbol>` with the symbol name from `finding.evidence` (first reference that names the symbol, or fall back to `finding.summary` if not available). Substitute `<id>` with `finding.task_id`.
+**P1/P2 templates:** Substitute `<symbol>` with the symbol name from `finding.evidence` (first reference that names the symbol, or fall back to `finding.summary` if not available). Substitute `<id>` with `finding.subject_key`.
 
-**Unexamined-task note (`P1TaskUnexamined`, `P5LivePathUnexamined`):** the P1 template applies to `P1ProducerOrphan` only. Each of these findings comes in two forms. The per-task form (a task id in `task_id`) means its detector (P1, or P5's H2 live-path pass) did not fully examine that done task, for one of two reasons. (i) The task's `get_changed_symbols` query failed, so none of the task was examined; the summary names the range and the failure. (ii) `find_references` failed for one or more of the task's symbols. Those symbols were SKIPPED rather than read as having no caller: that reading was the false `P1ProducerOrphan` / `P5LivePathStranded` the skill would auto-file as `Wire <symbol> consumer`. The summary names each skipped symbol, the range and the first failure, and each skipped symbol has one `FileLine` evidence entry. The task's other symbols were examined, so a `P1ProducerOrphan` or `P5LivePathStranded` beside it is genuine and routes normally. Either way a task yields at most one per-task finding per detector. The run-level form (empty `task_id`) means the jcodemunch seam was unavailable from the start of the run — unreachable, handshake refused, or an unusable index — so the detector examined no task at all (the summary names the reason). H2 records it only when the run swept a task H2 would have examined (a cross-crate done task with a commit). Both are always Low and logged, never filed or escalated. The remedy is a re-run once the jcodemunch serve answers, not a `Wire <symbol> consumer` task: there is no symbol to wire. Their presence is what stops such a run from reading as a clean P1 or H2 sweep. `--no-jcodemunch` records neither form: skipping those passes is then declared, not discovered.
+**Unexamined-task note (`P1TaskUnexamined`, `P5LivePathUnexamined`):** the P1 template applies to `P1ProducerOrphan` only. Each of these findings comes in two forms. The per-task form (subject `{"task": <id>}`) means its detector (P1, or P5's H2 live-path pass) did not fully examine that done task, for one of two reasons. (i) The task's `get_changed_symbols` query failed, so none of the task was examined; the summary names the range and the failure. (ii) `find_references` failed for one or more of the task's symbols. Those symbols were SKIPPED rather than read as having no caller: that reading was the false `P1ProducerOrphan` / `P5LivePathStranded` the skill would auto-file as `Wire <symbol> consumer`. The summary names each skipped symbol, the range and the first failure, and each skipped symbol has one `FileLine` evidence entry. The task's other symbols were examined, so a `P1ProducerOrphan` or `P5LivePathStranded` beside it is genuine and routes normally. Either way a task yields at most one per-task finding per detector. The run-level form (subject `"run"`, empty `subject_key`) means the jcodemunch seam was unavailable from the start of the run — unreachable, handshake refused, or an unusable index — so the detector examined no task at all (the summary names the reason). H2 records it only when the run swept a task H2 would have examined (a cross-crate done task with a commit). Both are always Low and logged, never filed or escalated. The remedy is a re-run once the jcodemunch serve answers, not a `Wire <symbol> consumer` task: there is no symbol to wire. Their presence is what stops such a run from reading as a clean P1 or H2 sweep. `--no-jcodemunch` records neither form: skipping those passes is then declared, not discovered.
 
-**Corpus-level unexamined note (`PDeadCodeUnexamined`, `PUntestedUnexamined`):** each is one Low finding with an empty `task_id`. It means that detector's single jcodemunch query (`get_dead_code_v2` or `get_untested_symbols`) failed after a successful handshake; the summary names the tool and the failure. It replaces the detector's whole result for the run, so the run carries no `PDeadCode` / `PUntested` finding beside it. Log it, never file or escalate it; the remedy is a re-run once the serve answers. Unlike P1 and H2, these two record nothing when the seam is unavailable from the start of the run: they then report zero findings with no such record (`references/cli-invocation.md`'s construction-layer contract), so read their silence in such a run alongside its stderr seam breadcrumb.
+**Corpus-level unexamined note (`PDeadCodeUnexamined`, `PUntestedUnexamined`):** each is one Low finding with subject `"run"` (empty `subject_key`). It means that detector's single jcodemunch query (`get_dead_code_v2` or `get_untested_symbols`) failed after a successful handshake; the summary names the tool and the failure. It replaces the detector's whole result for the run, so the run carries no `PDeadCode` / `PUntested` finding beside it. Log it, never file or escalate it; the remedy is a re-run once the serve answers. Unlike P1 and H2, these two record nothing when the seam is unavailable from the start of the run: they then report zero findings with no such record (`references/cli-invocation.md`'s construction-layer contract), so read their silence in such a run alongside its stderr seam breadcrumb.
 
 **Expected volume:** a seam unavailable from the start of the run yields exactly one run-level finding per affected detector — one `P1TaskUnexamined` and one `P5LivePathUnexamined` at most — not one per task. Otherwise, one finding per task whose query failed. P1 queries every done task with a commit that survives its foundation and pending-consumer guards, and H2 every done cross-crate task with a commit, so a serve that stops answering mid-sweep yields one `P1TaskUnexamined` for each remaining P1 task plus one `P5LivePathUnexamined` for each remaining cross-crate task, each with its own stderr breadcrumb. A serve that hangs rather than refuses costs the client's HTTP timeout on every one of those queries. A serve that dies part-way through a task's symbols costs one HTTP timeout for each of that task's remaining `find_references` calls, because the task's other symbols are still examined, but the task still yields one finding. PDEAD and PUNTESTED yield at most one unexamined finding each per run. Read a run of them as ONE event, the serve going away, and re-run once; do not triage them per task.
 
@@ -141,7 +144,7 @@ After either of the last two, the proposal stays as submitted; report its `task_
 
 P5 findings never reach Medium in the periodic sweep context, so no Medium title template is needed for P5. (In the D-1 pre-done hook context P5 findings exit non-zero, but that context does not go through this skill's severity routing.)
 
-**PTODO title template:** Substitute `<kind>` with the violation taxonomy kind from `finding.summary` (e.g. `untracked`, `malformed-cite`, `orphaned`, `bare-ignore`, `unknown-id`, `phantom-tracking`, `task-cites-deleted-path`, `task-cites-renamed-path`). Substitute `<path>` with the primary file path from `finding.evidence`. Substitute `<id>` with `finding.task_id`. For `orphaned` violations include the dead task id in the title: `Track orphaned cite (#<dead> at <path> in task <id>)`.
+**PTODO title template:** Substitute `<kind>` with `finding.kind` (e.g. `untracked`, `malformed-cite`, `orphaned`, `bare-ignore`, `unknown-id`, `phantom-tracking`, `task-cites-deleted-path`, `task-cites-renamed-path`). Substitute `<path>` with the first `finding.evidence` entry's `path`. Substitute `<id>` with `finding.subject_key`. For `orphaned` violations include the dead task id in the title: `Track orphaned cite (#<dead> at <path> in task <id>)`.
 
 **PTODO taxonomy note (post-η, task #4559):** PTODO is deterministic (grep, plus task statuses read through the task API; no jcodemunch) and runs in the default sweep. Severity is split by kind. The High kinds are listed once, in `references/modes.md` §4 PTODO notes; every other kind is **Medium** → file deferred follow-up task per §1. Per-kind notes:
 - High kinds → escalate per the High row above. These emit a non-zero exit code (= High count). That exit code is **not** what gates the merge — the real-tree gate is the severity-blind fingerprint ratchet in `tests/infra/test_reify_audit_ptodo.sh`, which never observes the High count; see SKILL.md §PTODO ("What actually gates verify") and `docs/prds/reify-audit-ptodo-detector.md` §8.4. The structural High kinds fire everywhere; the status-lane ones fire only where task statuses are available.
@@ -150,7 +153,7 @@ P5 findings never reach Medium in the periodic sweep context, so no Medium title
 
 **PDEAD / PUNTESTED severity note:** These two advisory patterns pin `Severity::Low` in the detector implementation and are **never promoted** to Medium or High. Their `…Unexamined` variants are Low too (corpus-level unexamined note above). No Medium title template exists for them — they always route to the Low/logged path (`action_taken: "logged"`) with no follow-up task filed and no escalation triggered. This is intentional: jcodemunch's Rust accuracy is unproven, so these detectors are advisory/log-only pending validation.
 
-**PDSSENTINEL note:** Medium only, so it never escalates. The follow-up's remedy is to resolve the site per `docs/prds/dimensionless-scalar-sentinel-stampout.md`, or to mark a legitimate KEEP with `// ds-sentinel:allow <reason>`. Substitute `<n>` from the summary (`ds-sentinel: line <n>: …`). The dedupe symbol is the path, so every site in one file shares one follow-up.
+**PDSSENTINEL note:** Medium only, so it never escalates. The follow-up's remedy is to resolve the site per `docs/prds/dimensionless-scalar-sentinel-stampout.md`, or to mark a legitimate KEEP with `// ds-sentinel:allow <reason>`. Substitute `<n>` with `finding.evidence[0].FileLine.line`, never parsed out of the summary. The dedupe symbol is the path, so every site in one file shares one follow-up.
 
 **PDIAG note:** the High kinds (`pdiag-ratchet` / `pdiag-baseline-unreadable` / `pdiag-census-empty`) escalate per finding under subject `"audit"`. They are the same verdicts the merge gate `tests/infra/test_reify_audit_pdiag.sh` fails on, so a High on main means that gate was bypassed or skipped its ratchet scenario — or, for `pdiag-census-empty`, that the tracked tree holds no swept file. A failed or empty git enumeration is not `pdiag-census-empty`: it is the tree-enumeration unexamined finding below. Medium `pdiag-baseline-stale` files a follow-up whose fix is the regeneration command quoted in its summary.
 
@@ -158,19 +161,19 @@ P5 findings never reach Medium in the periodic sweep context, so no Medium title
 
 **PDOCCOVER note:** every PDOCCOVER category is High (the categories are listed in `references/modes.md` §4), and they are escalated **once per run**, not per finding:
 
-- `summary=f"[PDocCover] {N} High findings — {k} undocumented-name, {k} fabricated-name, …"`, counting each category present;
-- `detail=json.dumps([{"path": f.task_id, "summary": f.summary} for f in pdoccover_findings])`;
+- `summary=f"[PDocCover] {N} High findings — {k} undocumented-name, {k} fabricated-name, …"`, counting each category present by `f.kind`;
+- `detail=json.dumps([{"path": f.subject_key, "summary": f.summary} for f in pdoccover_findings])`;
 - `task_id="audit"`, with every other §1 parameter unchanged.
 
 Every PDOCCOVER finding then records `action_taken: "escalated"` with that one `escalation_id`. Why batched: the findings are one census settled against one ledger, `crates/reify-audit/pdoccover-baseline.txt`, which the merge gate `tests/infra/test_reify_audit_pdoccover.sh` enforces — so a High on main means that gate was bypassed or skipped its ratchet scenario, and a human makes one decision per run (fix the chunks, or regenerate the ledger), not one per name.
 
-**PDCHECK note:** the High kind (`delivered-check-unsatisfiable-path`) escalates per finding with `task_id=finding.task_id`, the owning live task. The Medium kind (`delivered-check-vacuous-absent-path`) files a follow-up. Take `<check_name>` from the finding's `DeliveredCheck` evidence, which is also its dedupe symbol (§3). Either repair is a `metadata.delivered_checks` edit a human makes; §4 forbids the skill mutating tasks. A run whose stderr carries the `reify-audit: PDCHECK: task statuses unavailable … NOT a clean bill of health` breadcrumb checked nothing, so its empty PDCHECK result is not evidence of health.
+**PDCHECK note:** the High kind (`delivered-check-unsatisfiable-path`) escalates per finding with `task_id=finding.subject_key`, the owning live task. The Medium kind (`delivered-check-vacuous-absent-path`) files a follow-up. Take `<check_name>` from the finding's `DeliveredCheck` evidence, which is also its dedupe symbol (§3). Either repair is a `metadata.delivered_checks` edit a human makes; §4 forbids the skill mutating tasks. A run whose stderr carries the `reify-audit: PDCHECK: task statuses unavailable … NOT a clean bill of health` breadcrumb checked nothing, so its empty PDCHECK result is not evidence of health.
 
 **PCITE note:** both kinds are Medium, so PCITE never escalates and never moves the exit code. `fabricated-cite` files a follow-up with the §2 template; take `<name>` and `<path>` from the finding's `FileLine` evidence (`symbol` and `path`; `line` locates the row), never from the summary. The fix is to correct the manifest row, or — when the symbol legitimately lives outside this repo (dark-factory, OCCT) — to add `<!-- pcite:allow — <reason> -->` on that line. `allow-missing-reason` files `Add pcite:allow reason (PCITE allow-missing-reason at <path>:<line>)`, with `<path>` and `<line>` from the same evidence (its `symbol` is null).
 
 **PLINECITE note:** every kind is Medium, so PLINECITE never escalates and never moves the exit code. Per kind:
 
-- `line-cite` — ONE follow-up per citing file: group the run's `line-cite` findings by `finding.task_id` and file the §2 template once per group (`<path>` = `finding.task_id`), listing each cite from its `FileLine` evidence's `symbol`. The fix is to cite the enclosing symbol, after checking that the symbol greps in the target; a deliberate dated cite gets `plinecite:allow — <reason>` on its line. Never re-number: a re-pointed number is reported as new debt.
+- `line-cite` — ONE follow-up per citing file: group the run's `line-cite` findings by `finding.subject_key` and file the §2 template once per group (`<path>` = `finding.subject_key`), listing each cite from its `FileLine` evidence's `symbol`. The fix is to cite the enclosing symbol, after checking that the symbol greps in the target; a deliberate dated cite gets `plinecite:allow — <reason>` on its line. Never re-number: a re-pointed number is reported as new debt.
 - `stale-baseline-entry` — ONE follow-up per run, titled `Regenerate PLINECITE ledger`, quoting the shrink-only command `cargo run -p reify-audit --bin plinecite-baseline-gen -- --project-root . --write` (never a stdout redirect into the ledger: the shell truncates it before the generator reads its rows).
 - `allow-missing-reason` — one follow-up per finding, `Add plinecite:allow reason (PLINECITE allow-missing-reason at <path>:<line>)`, with `<path>` and `<line>` from its `FileLine` evidence (its `symbol` is null).
 - `scope-empty` — the run checked nothing, so its result is not a clean bill of health. File no follow-up; re-run with `--project-root` at the git worktree.
@@ -192,12 +195,12 @@ Every PDOCCOVER finding then records `action_taken: "escalated"` with that one `
 
 **Key definition:** `(parent_task_id, audit_cluster, symbol_or_path)`
 
-- `parent_task_id` = `finding.task_id`
+- `parent_task_id` = `finding.subject_key`: the string the legacy `task_id` field held, so existing `data/audit-runs/index.json` keys stay valid
 - `audit_cluster` = `finding.pattern` (e.g. `"P1"`, `"P2"`, `"P5"`)
-- `symbol_or_path` = the primary symbol or file path from `finding.evidence` (first evidence string; use `finding.summary` as fallback)
+- `symbol_or_path` = read from the FIRST `finding.evidence` entry: a `FileLine`'s `symbol` when non-null, else its `path`; a `File`'s `path`. `finding.summary` is the fallback only for a finding with no file evidence, used whole as an opaque key and never parsed, so no existing index key changes
 - For PDCHECK, `symbol_or_path` is the `DeliveredCheck` evidence's `check_name` (always its first evidence entry), so two stale rows on one task stay distinct.
 - For PCITE, `symbol_or_path` comes from the `FileLine` evidence (always its only evidence entry): its `symbol` for `fabricated-cite`, and `<path>:<line>` for `allow-missing-reason`, whose `symbol` is null. Keying on the manifest path alone would collide two phantom cites in one manifest.
-- For PLINECITE `line-cite`, `symbol_or_path` is `finding.task_id`, the citing file, not the cite in its evidence: that matches the per-file grouping in §2, so one file's cites share one key.
+- For PLINECITE `line-cite`, `symbol_or_path` is `finding.subject_key`, the citing file, not the cite in its evidence: that matches the per-file grouping in §2, so one file's cites share one key.
 
 **The key is kind-agnostic:** `audit_cluster` is the PATTERN (`"PTODO"`), not the finding kind, so two PTODO findings on the same task+path collide on one key regardless of kind. No change is needed for the two inverse kinds — `task-cites-deleted-path` and `task-cites-renamed-path` are mutually exclusive by construction (a cited path either resolves to a rename target still tracked at HEAD, or it does not), so they can never both be emitted for the same task+path. Stated here so a future reader does not have to re-derive it.
 

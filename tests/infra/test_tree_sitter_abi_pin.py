@@ -14,12 +14,16 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 TS_DIR = REPO_ROOT / "tree-sitter-reify"
+# The scratch crate sits outside the workspace, so without this it would build
+# on the host's floating rustup default rather than the pinned toolchain.
+PINNED_RUST_CHANNEL = tomllib.loads((REPO_ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 
 PINNED_ABI = 14
 
@@ -242,7 +246,7 @@ class TreeSitterAbiPinTest(unittest.TestCase):
     def _cargo_build(self, crate: Path, target_dir: Path, env: dict) -> subprocess.CompletedProcess:
         if shutil.which("cargo") is None:
             self.skipTest("cargo not on PATH")
-        env = dict(env, CARGO_TARGET_DIR=str(target_dir))
+        env = dict(env, CARGO_TARGET_DIR=str(target_dir), RUSTUP_TOOLCHAIN=PINNED_RUST_CHANNEL)
         try:
             result = run(
                 ["cargo", "build", "--offline", "--manifest-path", str(crate / "Cargo.toml")],

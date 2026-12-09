@@ -37,6 +37,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_in_plan (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -84,8 +86,14 @@ assert "verify.sh test --print-plan --test-threads 4 (space form) exits 0" \
 echo ""
 echo "--- Test 2: --test-threads=N threads into the plan; default plan unchanged ---"
 
-PLAN_TT4="$(bash "$VERIFY" test --scope all --print-plan --test-threads=4 2>/dev/null)" || true
-PLAN_DEFAULT="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+PLAN_TT4=""
+capture_print_plan PLAN_TT4 "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan --test-threads=4 2>/dev/null || true
+assert "PLAN_TT4: plan capture is complete" plan_capture_complete "$PLAN_TT4"
+PLAN_DEFAULT=""
+capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
 
 # nextest availability probe — read back OUT of the PLAN_DEFAULT capture above
 # via the shared detector in tests/infra/nextest_absent_lib.sh (task 5644), not
@@ -146,7 +154,10 @@ echo ""
 echo "--- Test 3: E2E run-offline-deep.sh --test-threads=2 --print-plan (β3 repro) ---"
 
 E2E_RC=0
-PLAN_E2E="$(bash "$RUN_OFFLINE_DEEP" --test-threads=2 --print-plan 2>/dev/null)" || E2E_RC=$?
+PLAN_E2E=""
+capture_print_plan PLAN_E2E "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$RUN_OFFLINE_DEEP" --test-threads=2 --print-plan 2>/dev/null || E2E_RC=$?
+assert "PLAN_E2E: plan capture is complete" plan_capture_complete "$PLAN_E2E"
 
 assert "run-offline-deep.sh --test-threads=2 --print-plan exits 0" \
     test "$E2E_RC" -eq 0
@@ -227,8 +238,11 @@ assert "verify.sh -h stdout documents the --test-threads flag" \
 # "Hermetic" here is enforced, not merely claimed: `_gen` scrubs the two inherited
 # pool knobs with `env -u`, and 6e is the tripwire that reds if that scrub is ever
 # removed.  It has to be enforced, because this suite is run as a CHILD of
-# verify.sh — and verify.sh handles the knob (6d pins the shape: a per-invocation
-# prefix at each generation site, never a process-global export).
+# verify — and verify handles the knob.  How it does is pinned by
+# tests/infra/test_verify_plan_structure.py: TestStepEnvironment's
+# test_no_step_inherits_the_cli_test_threads_knob (the value reaches the
+# generator alone, never a step's env) and TestNextestConfigRefusal (a refusal
+# ends the run with the generator's status, before any pass).
 # ---------------------------------------------------------------------------
 GEN="$REPO_ROOT/scripts/gen-nextest-config.sh"
 
@@ -244,8 +258,10 @@ _TT=8
 # Omitting an assignment prefix does not unset anything, and this suite runs as a
 # child of verify.sh (verify-pipeline-infra-tests.txt:44), which an earlier draft
 # of the wiring exported REIFY_NEXTEST_CLI_TEST_THREADS process-globally into —
-# so an inherited value walked straight in.  That route is closed at source now (a
-# per-invocation prefix; 6d), but the scrub is what makes the exact-integer
+# so an inherited value walked straight in.  That route is closed at source now (the
+# generator alone sees the value; TestStepEnvironment
+# .test_no_step_inherits_the_cli_test_threads_knob in
+# tests/infra/test_verify_plan_structure.py), but the scrub is what makes the exact-integer
 # expectations true under any OTHER caller too, a developer's interactive shell
 # included.  REIFY_NEXTEST_TEST_THREADS is scrubbed for the same
 # reason and a quieter one: it REPLACES `tt` wholesale
@@ -342,63 +358,6 @@ _check_6c() {
     [ "$ok" -eq 1 ]
 }
 
-# 6d: EVERY generator invocation in verify.sh carries BOTH halves of the seam —
-# the per-invocation CLI knob and the _die_nextest_config handler — and the
-# handler is defined exactly once.
-#
-# WHY THE INVOCATIONS AND NOT THE KNOB'S DELIVERY MECHANISM.  An earlier form
-# here asserted a single `export REIFY_NEXTEST_CLI_TEST_THREADS=` line.  That
-# pinned the weakest part of the wiring and actively cemented the wrong design:
-# an export is process-global for the whole verify.sh run and inherited by every
-# child, the infra suites verify.sh itself executes among them (measured:
-# `REIFY_NEXTEST_CLI_TEST_THREADS=2 bash tests/infra/test_occt_gated_scope.sh`
-# goes from 61/0 to 59 passed / 2 FAILED, because Tests 17g/17j pin a pool of 1
-# and an inherited 2 then trips the exceeds branch).  The knob is now a
-# per-invocation prefix, which the old assert would have RED.
-#
-# Meanwhile the half that matters carried no coverage at all: dropping
-# `|| _die_nextest_config "$?"` from a call site silently restores the
-# unattributed `set -e` abort the handler exists to prevent.  Both halves live on
-# the invocation, so one assert over the invocations covers the whole seam.
-#
-# WHY THIS ONE IS A SOURCE-TEXT ASSERT, not a behavioural one.  The generator is
-# invoked only in EXECUTE mode — --print-plan deliberately never spawns it, which
-# is what keeps the plan a pure, hermetic oracle — and this whole suite IS a
-# --print-plan oracle.  There is therefore no behavioural reach from here to the
-# wiring, and the static assert is a considered choice rather than a shortcut.
-#
-# NOTE ON SHAPE: the file is read ONCE into an array and examined in the shell,
-# with no pipeline anywhere.  `... | grep -q` under `set -o pipefail` is a
-# load-dependent flake: `grep -q` exits at its first match and SIGPIPEs the
-# upstream producer, so the PIPELINE reports 141 even though the match succeeded
-# — and whether upstream had already finished writing depends on host load.  It
-# passed on an idle host and failed under a concurrent gate.  Reading the array
-# also gives the next line, which is where the `||` handler sits.
-#
-# `invocations >= 1` is the anti-vacuity guard: a rename that stopped matching
-# would otherwise make this assert pass by examining nothing.
-_check_6d() {
-    local -a src=()
-    mapfile -t src <"$VERIFY" || return 1
-    local i line defs=0 invocations=0
-    for ((i = 0; i < ${#src[@]}; i++)); do
-        line="${src[i]}"
-        [[ "$line" =~ ^[[:space:]]*# ]] && continue
-        [[ "$line" =~ ^[[:space:]]*_die_nextest_config\(\) ]] && defs=$((defs + 1))
-        [[ "$line" == *gen-nextest-config.sh* ]] || continue
-        # A non-comment mention of the generator is either the handler's own
-        # stderr diagnostic, which names it, or a real invocation — and in this
-        # script every invocation is a command substitution.  Any third shape is
-        # one this assert cannot reason about, so it reds rather than guesses.
-        [[ "$line" == *'>&2'* ]] && continue
-        [[ "$line" == *'$('* ]] || return 1
-        invocations=$((invocations + 1))
-        [[ "$line" =~ REIFY_NEXTEST_CLI_TEST_THREADS=\"?\$\{?TEST_THREADS ]] || return 1
-        [[ "$line" == *_die_nextest_config* || "${src[i + 1]-}" == *_die_nextest_config* ]] || return 1
-    done
-    [ "$defs" -eq 1 ] && [ "$invocations" -ge 1 ]
-}
-
 # 6e: THE ENV-LEAK TRIPWIRE — the executable proof of this block's HERMETIC
 # claim, which is otherwise an advertisement rather than a guarantee.
 #
@@ -411,8 +370,10 @@ _check_6d() {
 # the generator.  Measured against the omit-only form: rc=64 and the ERROR
 # diagnostic, i.e. 6a red for a reason that had nothing to do with what 6a tests.
 #
-# THAT ROUTE IS NOW CLOSED AT SOURCE — the knob is a per-invocation prefix at the
-# two generation sites (6d pins that), so no child of verify.sh inherits it.  The
+# THAT ROUTE IS NOW CLOSED AT SOURCE — the knob reaches the generator alone
+# (tests/infra/test_verify_plan_structure.py's TestStepEnvironment
+# .test_no_step_inherits_the_cli_test_threads_knob pins that), so no child of
+# verify inherits it.  The
 # scrub and this tripwire stay anyway, and are not belt-and-braces: `env -u` is
 # what makes 6b and 6c's exact-integer expectations true under ANY caller,
 # including a developer with either knob exported in their interactive shell, and
@@ -453,9 +414,6 @@ assert "6b: REIFY_NEXTEST_CLI_TEST_THREADS=4 (<= derived pool 8) -> exit 0, path
 
 assert "6c: REIFY_NEXTEST_CLI_TEST_THREADS=64 (> derived pool 8) -> exit EXACTLY 64 (the usage-error code verify.sh propagates), NO path on stdout, stderr names BOTH 64 and 8 (a CLI value may not RAISE the pool above the derivation)" \
     _check_6c
-
-assert "6d: every non-comment gen-nextest-config.sh invocation in verify.sh carries BOTH the per-invocation REIFY_NEXTEST_CLI_TEST_THREADS=\$TEST_THREADS prefix and the _die_nextest_config handler, and the handler is defined exactly once" \
-    _check_6d
 
 assert "6e: an INHERITED REIFY_NEXTEST_CLI_TEST_THREADS/REIFY_NEXTEST_TEST_THREADS must not reach the generator — the unset path stays rc 0, path on stdout, empty stderr even when both knobs are exported (this suite runs as a child of verify.sh, and an earlier draft of the wiring exported the first process-globally)" \
     _check_6e

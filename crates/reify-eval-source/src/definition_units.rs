@@ -9,14 +9,17 @@ use std::collections::HashMap;
 use reify_core::{DefinitionName, Diagnostic, ModuleName, Type};
 
 use crate::can_read;
+use crate::constructor_sites::ConstructorSites;
 use crate::definition_list::{Definition, LoweredDefinition};
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::reached_functions::ReachedFunctions;
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
 use crate::unit::{PendingUnit, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
+use crate::value_member_reads;
 
 /// The definitions `lowered`, each with its units finished and its uses
 /// recorded. The steps of a reference may reach a definition of `stdlib`, the
@@ -57,13 +60,14 @@ pub(crate) fn finish<'p, 'm>(
         modules,
     );
     let mut functions = FunctionContents::default();
+    let mut reached = ReachedFunctions::default();
     let units: Vec<Units> = pending
         .into_iter()
         .map(|units| {
             Units::new(
                 units
                     .into_iter()
-                    .map(|unit| finished(unit, &index, &mut functions, diagnostics))
+                    .map(|unit| finished(unit, &index, &mut functions, &mut reached, diagnostics))
                     .collect(),
             )
         })
@@ -88,11 +92,12 @@ fn finished<'m>(
     pending: PendingUnit,
     index: &Index<'_, '_, 'm>,
     functions: &mut FunctionContents<'m>,
+    reached: &mut ReachedFunctions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Unit {
     let PendingUnit {
         compiled,
-        constructs: _,
+        constructs,
         frame,
         reader,
         span,
@@ -109,20 +114,10 @@ fn finished<'m>(
         span,
         diagnostics,
     };
-    let references = reference_table::typed(
-        &compiled.references,
-        &compiled.expr,
-        &roots,
-        index,
-        &mut reports,
-    );
-    reference_table::missing_reads(
-        &compiled.missing_members,
-        &compiled.expr,
-        &roots,
-        index,
-        &mut reports,
-    );
+    let (references, standings) =
+        reference_table::typed(&compiled.references, &roots, index, &mut reports);
+    reference_table::missing_reads(&compiled.missing_members, &roots, index, &mut reports);
+    value_member_reads::private_lets(&compiled.expr, &standings, &roots, index, &mut reports);
     let text = index
         .modules
         .module(frame.text.as_ref())
@@ -132,17 +127,22 @@ fn finished<'m>(
                 frame.instance.name().as_str()
             )
         });
+    let walked = unit_content::content(
+        &compiled.expr,
+        &references,
+        &roots,
+        text,
+        index.modules,
+        functions,
+    );
+    let sites = ConstructorSites::new(&compiled.instance_requests, constructs);
     Unit {
-        content: unit_content::content(
-            &compiled.expr,
-            &references,
-            &roots,
-            text,
-            index.modules,
-            functions,
-        ),
+        content: walked.content,
         references,
-        tree: compiled.expr,
+        tree: sites.named_in(compiled.expr),
+        sites,
+        functions: reached.of_unit(&walked.reached),
+        unresolved_call: walked.unresolved_call,
     }
 }
 

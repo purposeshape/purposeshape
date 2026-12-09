@@ -11,9 +11,32 @@
 //! plugs into `resolve_auto_type_params_with_backtracking` from `reify-compiler`
 //! without issue, and that BFS-fallback paths work through the production
 //! checker (not only via `MockConstraintChecker`).
+//!
+//! # Topic modules
+//!
+//! The `DimensionalSolver` behaviour tests that once lived inline in
+//! `src/solver.rs` are topic modules under `solver_integration/`:
+//! `solves` (feasibility, objectives, bounds, the centrality default),
+//! `objective_validation` (undefined and unscorable objectives),
+//! `uniqueness_verdicts` (non-unique strict autos) and `compute_dispatch` (the
+//! FEA-binding dispatch hook). Each imports from the crates under test directly,
+//! never from this root. `fea_binding` is the fixture shared with
+//! `registry_tests`.
+
+#[path = "common/fea_binding.rs"]
+mod fea_binding;
+#[path = "solver_integration/compute_dispatch.rs"]
+mod compute_dispatch;
+#[path = "solver_integration/objective_validation.rs"]
+mod objective_validation;
+#[path = "solver_integration/solves.rs"]
+mod solves;
+#[path = "solver_integration/uniqueness_verdicts.rs"]
+mod uniqueness_verdicts;
 
 use std::collections::HashMap;
 
+use fea_binding::CountingDispatch;
 use reify_compiler::auto_type_param::{
     AutoTypeParam, SelectionResult, resolve_auto_type_params_with_backtracking,
 };
@@ -2012,40 +2035,6 @@ fn assert_not_refuted(result: &SolveResult, what: &str) {
     }
 }
 
-/// Counts `test::stress` dispatches: any count above zero means the solver
-/// evaluated the constraint set.
-struct CountingDispatch {
-    calls: std::sync::atomic::AtomicUsize,
-}
-
-impl CountingDispatch {
-    fn new() -> Self {
-        Self {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-impl reify_ir::ComputeDispatch for CountingDispatch {
-    fn dispatch(&self, target: &str, args: &[Value]) -> reify_ir::ComputeDispatchOutcome {
-        if target != "test::stress" {
-            return reify_ir::ComputeDispatchOutcome::Unregistered;
-        }
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let Some(t) = args.first().and_then(Value::as_f64) else {
-            return reify_ir::ComputeDispatchOutcome::Unregistered;
-        };
-        reify_ir::ComputeDispatchOutcome::Resolved(Value::Scalar {
-            si_value: 1.0 / t,
-            dimension: DimensionVector::DIMENSIONLESS,
-        })
-    }
-}
-
 /// `@optimized("test::stress") fn stress(t: Length) -> Real`, dispatch-backed.
 fn stress_function() -> CompiledFunction {
     let params = vec![("t".to_string(), Type::length())];
@@ -2108,7 +2097,7 @@ fn interval_refutation_runs_before_any_solver_evaluation() {
         ],
     );
     problem.functions = vec![stress_function()].into();
-    let dispatch = CountingDispatch::new();
+    let dispatch = CountingDispatch::new(1.0);
     match DimensionalSolver.solve_with_dispatch(&problem, Some(&dispatch)) {
         SolveResult::Infeasible { diagnostics } => assert_refuted(&diagnostics, cnid("Rod", 2)),
         other => panic!("the contradictory pair is refutable; got {other:?}"),
@@ -2142,7 +2131,7 @@ fn interval_refutation_covers_the_ranked_multistart_path() {
         ObjectiveSense::Minimize,
         binop(BinOp::Add, value_ref("Frame", "a"), value_ref("Frame", "b")),
     ));
-    let dispatch = CountingDispatch::new();
+    let dispatch = CountingDispatch::new(1.0);
     match DimensionalSolver.solve_ranked_with_dispatch(&problem, Some(&dispatch)) {
         reify_ir::RankedSolveResult::Infeasible { diagnostics } => {
             assert_refuted(&diagnostics, cnid("Frame", 3))

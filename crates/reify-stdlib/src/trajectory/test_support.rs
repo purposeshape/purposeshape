@@ -83,7 +83,7 @@ pub(super) fn pp_profile(waypoints: Vec<Value>, boundary: Value, kind: Value) ->
 }
 
 /// A per-node `Vector3` `Value::Vector([Real, Real, Real])` — the modal
-/// `Mode.shape` element shape, per `modal_ops::mode_shape_value`.
+/// `Mode.shape` element shape, per `compute_targets::modal_result::build_mode`.
 fn vec3(c: [f64; 3]) -> Value {
     Value::Vector(c.iter().map(|&x| Value::Real(x)).collect())
 }

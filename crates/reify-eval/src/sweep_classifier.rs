@@ -2357,9 +2357,9 @@ mod tests {
     // DegenerateBoundary guard. That claim was documented but never exercised
     // through the producer, so nothing pinned that the producer leaves a
     // degenerate ring alone on its way to the mesher. Both cases short-circuit
-    // in `validate_boundary`, before any Gmsh call, so they are deterministic
-    // in libgmsh and stub builds alike — and both must be DegenerateBoundary,
-    // NOT EmptyBoundary (the producer DID resolve and sample a profile).
+    // in `validate_boundary`, before any Gmsh call — and both must be
+    // DegenerateBoundary, NOT EmptyBoundary (the producer DID resolve and
+    // sample a profile).
 
     #[test]
     fn build_swept_2d_mesh_zero_width_rectangle_is_degenerate_boundary() {
@@ -2419,15 +2419,14 @@ mod tests {
     // short-circuits to Err(ProfileUnresolvable(reason)) before any Gmsh call —
     // deliberately NOT EmptyBoundary, which would misreport "no boundary could
     // be produced" as "a boundary was produced and its outer ring was empty".
-    // A valid boundary validates and is forwarded (Ok in a libgmsh build,
-    // Err(GmshUnavailable) in a stub build). Mesh2dError has no PartialEq →
-    // assert via matches!(&result, …).
+    // A valid boundary validates, is forwarded and meshes to Ok. Mesh2dError
+    // has no PartialEq → assert via matches!(&result, …).
 
     #[test]
     fn build_swept_2d_mesh_unresolvable_profile_is_profile_unresolvable() {
         // Profile handle 99 is absent from `handles` → producer
-        // Err(UnresolvableHandle) → Err(ProfileUnresolvable), deterministic in
-        // libgmsh and stub builds alike.
+        // Err(UnresolvableHandle) → Err(ProfileUnresolvable), before any Gmsh
+        // call.
         let (ops, handles, _) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(0.04),
             height: Value::length(0.02),
@@ -2476,27 +2475,19 @@ mod tests {
     #[test]
     fn build_swept_2d_mesh_valid_rectangle_forwards_past_validation() {
         // A valid RectangleProfile extrude: the producer builds a
-        // non-degenerate boundary that validates and is forwarded to
-        // mesh_swept_profile_2d. The outcome is Ok in a libgmsh build and
-        // Err(GmshUnavailable) in a stub build — but NEVER
-        // ProfileUnresolvable (the producer DID resolve and sample a profile)
-        // and never EmptyBoundary/DegenerateBoundary. Asserted gmsh-agnostically
-        // so it is deterministic in both build configs.
+        // non-degenerate boundary that validates, is forwarded to
+        // mesh_swept_profile_2d, and meshes — so the outcome is Ok, never
+        // ProfileUnresolvable (the producer DID resolve and sample a profile),
+        // EmptyBoundary/DegenerateBoundary, or GmshFailed.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(0.04),
             height: Value::length(0.02),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
-            !matches!(
-                &result,
-                Err(reify_solver_elastic::Mesh2dError::EmptyBoundary)
-                    | Err(reify_solver_elastic::Mesh2dError::DegenerateBoundary)
-                    | Err(reify_solver_elastic::Mesh2dError::ProfileUnresolvable(_))
-            ),
-            "a valid rectangle extrude must validate and forward to mesh_swept_profile_2d \
-             (Ok in libgmsh, Err(GmshUnavailable) in stub) — never \
-             ProfileUnresolvable/EmptyBoundary/DegenerateBoundary; got {result:?}"
+            result.is_ok(),
+            "a valid rectangle extrude must validate, forward to mesh_swept_profile_2d \
+             and mesh; got {result:?}"
         );
     }
 
@@ -2589,7 +2580,7 @@ mod tests {
         // End-to-end shape of the rejection: the sampler's NonFiniteExtent is
         // reported as Err(ProfileUnresolvable) — matching the existing
         // "unresolvable profile" rejection — and short-circuits before any Gmsh
-        // call, so this is deterministic in libgmsh and stub builds alike.
+        // call.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(f64::NAN),
             height: Value::length(0.02),

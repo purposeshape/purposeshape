@@ -108,7 +108,7 @@ fn collect_constraint_refs(expr: &CompiledExpr) -> HashSet<ValueCellId> {
 /// `domain` is taken lazily and only the `Type::Int` arm forces it; `None`
 /// means the constraints are refuted, which no enumeration survives.
 ///
-/// `decompose_into_components_with_reads` therefore caches the verdict PER AUTO
+/// `decompose_into_components` therefore caches the verdict PER AUTO
 /// PARAM INDEX in its component-assembly loop, over that component's
 /// constraints, so a decomposition performs at most one probe per auto param
 /// rather than one per (constraint × dependent-cell read × auto behind it). It

@@ -29,9 +29,9 @@
 //! reuses the inline-`&str` harness at
 //! `crates/reify-eval/tests/solver_optimality_unproven.rs:79-131` verbatim rather than
 //! adding a checked-in `.ri` file under the prd-gate fixtures directory, which would
-//! pull in a `_RUST_COUPLED_RI_FIXTURES` pinning obligation in
-//! `scripts/verify.sh:1050-1081` (and the PG-DRIFT scenario in
-//! `tests/infra/test_verify_scope.sh`) for no triage gain.
+//! couple it to the Rust gate (the planner derives coupling from every tracked
+//! `*.rs` naming a fixture, `scripts/reify_verify/scope.py::derive_fixture_coupling`)
+//! for no triage gain.
 //!
 //! It asserts two things:
 //!

@@ -4410,6 +4410,10 @@ pub(crate) fn compile_entity(
         Some(obj_set)
     };
 
+    debug_assert!(
+        parents_precede_nested(&guarded_groups),
+        "guarded_groups of `{entity_name}` must list every group before the groups nested in it"
+    );
     let template = TopologyTemplate {
         name: entity_name.to_string(),
         doc: structure.doc.clone(),

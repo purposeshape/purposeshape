@@ -16,10 +16,12 @@ use reify_test_support::builders::{and, binop, ge, gt, literal, value_ref, value
 use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::{
     CompiledModuleBuilder, MockConstraintSolver, SequencedMockConstraintSolver,
-    TopologyTemplateBuilder, mm, parse_and_compile, wave2_flip_fixture,
+    TopologyTemplateBuilder, eval_source, make_engine, mm, parse_and_compile, wave2_flip_fixture,
 };
 
-use reify_compiler::{CompiledConstraint, ValueCellDecl, ValueCellKind, Visibility};
+use reify_compiler::{
+    CompiledConstraint, CompiledGuardedGroup, ValueCellDecl, ValueCellKind, Visibility,
+};
 
 use guarded_groups::ten_bool_guarded_groups;
 
@@ -4188,4 +4190,260 @@ fn cold_eval_cone_cache_coherence_with_solver_records_at_snapshot_version() {
         derived_cache.basis_version,
         thickness_cache.basis_version,
     );
+}
+
+// ── Task #7997: nested where/else guard composition ─────────────────────────
+//
+// Spec (docs/reify-language-spec.md, `where`): an else member desugars to
+// `where !condition`, guards nest conjunctively, a nested guard is read only
+// where the outer one holds, and an undefined guard is not false. So a group
+// nested in an inactive branch selects neither of its own branches.
+
+/// A member of an inactive branch: absent from `values`, or `Undef`.
+#[track_caller]
+fn assert_inactive(values: &ValueMap, id: &ValueCellId) {
+    let seen = values.get(id);
+    assert!(
+        matches!(seen, None | Some(Value::Undef)),
+        "{id} must be inactive (absent or Undef); got {seen:?}"
+    );
+}
+
+/// A LENGTH scalar equal to `mm` millimetres.
+#[track_caller]
+fn assert_length_mm(values: &ValueMap, id: &ValueCellId, mm: f64) {
+    match values.get(id) {
+        Some(Value::Scalar {
+            si_value,
+            dimension,
+        }) if *dimension == DimensionVector::LENGTH => assert!(
+            (si_value - mm * 1e-3).abs() < 1e-12,
+            "{id} must be {mm} mm; got {si_value} m"
+        ),
+        other => panic!("{id} must be a LENGTH of {mm} mm; got {other:?}"),
+    }
+}
+
+fn nested_then_else_source(on: &str, c: bool) -> String {
+    format!(
+        "structure def S {{
+    param on : Bool = {on}
+    param c : Bool = {c}
+    where on {{
+        where c {{
+            let gg : Length = 7mm
+        }} else {{
+            let ge : Length = 9mm
+        }}
+    }}
+}}"
+    )
+}
+
+fn s(member: &str) -> ValueCellId {
+    ValueCellId::new("S", member)
+}
+
+#[test]
+fn nested_else_inactive_when_outer_guard_false() {
+    for c in [false, true] {
+        let values = eval_source(&nested_then_else_source("false", c)).values;
+        assert_inactive(&values, &s("gg"));
+        assert_inactive(&values, &s("ge"));
+    }
+}
+
+#[test]
+fn nested_branches_follow_inner_guard_when_outer_guard_true() {
+    let values = eval_source(&nested_then_else_source("true", false)).values;
+    assert_length_mm(&values, &s("ge"), 9.0);
+    assert_inactive(&values, &s("gg"));
+
+    let values = eval_source(&nested_then_else_source("true", true)).values;
+    assert_length_mm(&values, &s("gg"), 7.0);
+    assert_inactive(&values, &s("ge"));
+}
+
+#[test]
+fn group_nested_in_else_branch_follows_else_polarity() {
+    let source = |on: bool, d: bool| {
+        format!(
+            "structure def S {{
+    param on : Bool = {on}
+    param d : Bool = {d}
+    where on {{
+        let t : Length = 1mm
+    }} else {{
+        where d {{
+            let z : Length = 5mm
+        }}
+    }}
+}}"
+        )
+    };
+    assert_inactive(&eval_source(&source(true, true)).values, &s("z"));
+    assert_length_mm(&eval_source(&source(false, true)).values, &s("z"), 5.0);
+    assert_inactive(&eval_source(&source(false, false)).values, &s("z"));
+}
+
+#[test]
+fn one_name_in_both_nested_branches_follows_composed_guard() {
+    let source = |on: bool, c: bool| {
+        format!(
+            "structure def S {{
+    param on : Bool = {on}
+    param c : Bool = {c}
+    where on {{
+        where c {{
+            let k : Length = 1mm
+        }} else {{
+            let k : Length = 2mm
+        }}
+    }}
+}}"
+        )
+    };
+    for c in [false, true] {
+        assert_inactive(&eval_source(&source(false, c)).values, &s("k"));
+    }
+    assert_length_mm(&eval_source(&source(true, true)).values, &s("k"), 1.0);
+    assert_length_mm(&eval_source(&source(true, false)).values, &s("k"), 2.0);
+}
+
+#[test]
+fn three_level_nesting_composes_transitively() {
+    let source = |a: bool, b: bool, c: bool| {
+        format!(
+            "structure def S {{
+    param a : Bool = {a}
+    param b : Bool = {b}
+    param c : Bool = {c}
+    where a {{
+        where b {{
+            where c {{
+                let x : Length = 1mm
+            }} else {{
+                let y : Length = 2mm
+            }}
+        }}
+    }}
+}}"
+        )
+    };
+    assert_inactive(&eval_source(&source(false, true, false)).values, &s("y"));
+    assert_length_mm(
+        &eval_source(&source(true, true, false)).values,
+        &s("y"),
+        2.0,
+    );
+    assert_inactive(&eval_source(&source(true, false, false)).values, &s("y"));
+}
+
+#[test]
+fn nested_else_inactive_when_outer_guard_undefined() {
+    let values = eval_source(&nested_then_else_source("undef", false)).values;
+    assert_inactive(&values, &s("ge"));
+    assert_inactive(&values, &s("gg"));
+}
+
+#[test]
+fn nested_else_constraint_inactive_when_outer_guard_false() {
+    let source = |on: bool| {
+        format!(
+            "structure def S {{
+    param w : Length = 1mm
+    param on : Bool = {on}
+    param c : Bool = false
+    where on {{
+        where c {{
+            let gg : Length = 7mm
+        }} else {{
+            constraint w > 100mm
+        }}
+    }}
+}}"
+        )
+    };
+    let else_constraint_present = |on: bool| {
+        let module = parse_and_compile(&source(on));
+        let groups_with_else_constraint: Vec<&CompiledGuardedGroup> = module
+            .templates
+            .iter()
+            .flat_map(|t| t.guarded_groups.iter())
+            .filter(|g| !g.else_constraints.is_empty())
+            .collect();
+        assert_eq!(
+            groups_with_else_constraint.len(),
+            1,
+            "exactly one guarded group carries the else constraint"
+        );
+        let constraint_id = groups_with_else_constraint[0].else_constraints[0]
+            .id
+            .clone();
+        make_engine()
+            .check(&module)
+            .constraint_results
+            .iter()
+            .any(|cr| cr.id == constraint_id)
+    };
+    assert!(
+        !else_constraint_present(false),
+        "with on=false the nested else constraint must not be checked"
+    );
+    assert!(
+        else_constraint_present(true),
+        "with on=true, c=false the nested else constraint must be checked"
+    );
+}
+
+#[test]
+fn edit_param_outer_guard_flip_deactivates_and_reactivates_nested_else() {
+    let module = parse_and_compile(&nested_then_else_source("true", false));
+    let mut engine = make_engine();
+    assert_length_mm(&engine.eval(&module).values, &s("ge"), 9.0);
+
+    let off = engine
+        .edit_param(s("on"), Value::Bool(false))
+        .expect("edit_param(on, false) must succeed");
+    assert_inactive(&off.values, &s("ge"));
+
+    let on = engine
+        .edit_param(s("on"), Value::Bool(true))
+        .expect("edit_param(on, true) must succeed");
+    assert_length_mm(&on.values, &s("ge"), 9.0);
+}
+
+fn else_if_chain_source(a: bool, b: bool) -> String {
+    format!(
+        "structure def S {{
+    param a : Bool = {a}
+    param b : Bool = {b}
+    where a {{
+        let k : Length = 1mm
+    }} else {{
+        where b {{
+            let k : Length = 2mm
+        }} else {{
+            let k : Length = 3mm
+        }}
+    }}
+}}"
+    )
+}
+
+#[test]
+fn else_if_chain_takes_nested_arm_when_outer_guard_false() {
+    for (b, mm) in [(true, 2.0), (false, 3.0)] {
+        let values = eval_source(&else_if_chain_source(false, b)).values;
+        assert_length_mm(&values, &s("k"), mm);
+    }
+}
+
+#[test]
+#[ignore = "blocked on #11428 — cross-group one-name overwrite in the old engine"]
+fn else_if_chain_takes_first_arm_when_outer_guard_true() {
+    for b in [true, false] {
+        let values = eval_source(&else_if_chain_source(true, b)).values;
+        assert_length_mm(&values, &s("k"), 1.0);
+    }
 }

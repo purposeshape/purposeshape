@@ -135,6 +135,15 @@ const SKIP_SET: &[(&str, &str)] = &[
          (NOT skipped) and both are exercised end-to-end by \
          crates/reify-eval/tests/harness_fea_solver_e2e/multi_aspect_objective_example_e2e.rs.",
     ),
+    (
+        "dynamics/rotational_closure_mistakes.ri",
+        "angle-dimension-completion δ (#6182) non-vacuity twin of \
+         dynamics/rotational_closure.ri: every typed pin in it is a deliberate \
+         ParamDefaultTypeMismatch Error, so the zero-Error gate cannot pass. Its exact \
+         rejection set is gated by \
+         crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs. \
+         The clean sibling rotational_closure.ri is NOT skipped.",
+    ),
 ];
 
 /// Bulk smoke: walk `examples/*.ri`, parse each file and compile it strictly

@@ -15,7 +15,7 @@ use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::index::{Declared, Index, NodeKey, Place, StateId};
 use crate::job::Product;
-use crate::key::Chain;
+use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
 use crate::produced::Produced;
@@ -119,6 +119,11 @@ impl Task {
         self.dependence
     }
 
+    /// Where its chain would be filed if it ended now (`Chain::filed_at`).
+    pub fn filed_at(&self) -> Key {
+        self.chain.filed_at()
+    }
+
     /// The state of the view its run opened as `ordinal`, if a read has
     /// opened it.
     pub fn view(&self, ordinal: u32) -> Option<StateId> {
@@ -179,13 +184,16 @@ impl Task {
     /// children it declared; its answer depends from then on on each
     /// substitution any answer did. A read through a view it opened is replied to with what
     /// depended on that view's substitution, which its own answer does not
-    /// depend on: its run is in the state that opened the view. What such
-    /// a read rested on, `recorder::replied` notes in its recording before
-    /// the reply. `own` is the index of its own state.
+    /// depend on: its run is in the state that opened the view. Its chain
+    /// records that read with what it is told: each content and whether it
+    /// depended. What such a read rested on, `recorder::replied` notes in
+    /// its recording before the reply. `own` is the index of its own state.
     pub fn answer_read(&mut self, mut answers: Answers, own: &Index) {
         if let Some(substitution) = answers.through_view() {
+            let depended: Vec<_> = answers.depended().collect();
             let (wanted, contents) = (answers.wanted(), answers.contents());
-            self.chain.read_through_view(substitution, wanted, contents);
+            self.chain
+                .read_through_view(substitution, wanted, contents, &depended);
             self.mailbox.reply(Reply::Viewed(answers.into_viewed()));
             return;
         }
