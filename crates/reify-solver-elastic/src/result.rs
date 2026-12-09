@@ -342,16 +342,16 @@ pub fn element_gradient_p1(phys_nodes: &[[f64; 3]; 4], u_e: &[f64; 12]) -> [[f64
 /// `M = [v_1 − v_0 | v_2 − v_0 | v_3 − v_0]` is the 3×3 Jacobian of the
 /// reference→physical affine map.
 ///
-/// The `.abs()` choice mirrors `crate::assembly::tet`'s `det.abs()`
-/// usage (see `assembly/tet.rs:244`): a left-handed (mirror-flipped)
-/// node ordering yields `det J < 0` but the same physical volume, so
-/// taking `|det J|` keeps `V > 0` for any valid (non-degenerate) tet.
+/// The `.abs()` choice mirrors the `det.abs() * q.weight` volume factor
+/// of `element_stiffness_generic_with_d_global`: a left-handed
+/// (mirror-flipped) node ordering yields `det J < 0` but the same physical
+/// volume, so taking `|det J|` keeps `V > 0` for any valid tet.
 ///
 /// # Preconditions
 ///
 /// The tet must be non-degenerate. A degenerate (zero-volume) tet
-/// returns exactly `0.0`; diagnosing that condition is PRD task #21's
-/// job.
+/// returns exactly `0.0`; [`crate::diagnostics::find_degenerate_tet`] is
+/// the check that rejects one.
 pub fn tet_volume_p1(phys_nodes: &[[f64; 3]; 4]) -> f64 {
     tet_signed_volume_p1(phys_nodes).abs()
 }
@@ -404,7 +404,7 @@ pub struct StressElement<'a> {
 ///
 /// where the sum runs over every element whose connectivity includes
 /// `n`. Nodes incident to no element yield the zero tensor (the only
-/// reasonable default; flagging this as an error is PRD task #21's job).
+/// reasonable default; this function does not report orphan nodes).
 ///
 /// # Algorithm choice
 ///
@@ -442,8 +442,7 @@ pub fn recover_nodal_stress_p1(
             // Bounds guard (debug-only): turn a generic Rust slice OOB
             // into a domain-specific panic message. Release builds rely
             // on the `accum[node]` indexing below to enforce the same
-            // invariant; PRD task #21 (diagnostics) will own the
-            // production-ready validation path.
+            // invariant.
             debug_assert!(
                 node < n_nodes,
                 "connectivity index {node} >= n_nodes {n_nodes} in recover_nodal_stress_p1",
