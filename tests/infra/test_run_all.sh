@@ -2071,6 +2071,69 @@ MOCKBODY
     else
         assert "T23d: a single occurrence (< N) emits NO chronic WARNING (non-vacuity lock) (got: $t23d_out)" false
     fi
+
+    # -- 23e (task 11421): with REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 and no
+    # explicit ledger path, a run on a linked _merge-verify worktree of a main
+    # checkout at /home/verify/src/reify (a remote verify host's layout) appends
+    # to <that main checkout>/data/verify-logs/flaky-ledger.jsonl, never to the
+    # lane. The empty REIFY_RUN_ALL_FLAKY_LEDGER overrides this suite's export.
+    TMPDIR_T23E="$(mktemp -d)"
+    _TMPDIRS+=("$TMPDIR_T23E")
+    T23E_MAIN="$TMPDIR_T23E/home/verify/src/reify"
+    mkdir -p "$T23E_MAIN"
+    git -C "$T23E_MAIN" init -q
+    git -C "$T23E_MAIN" config user.email "test@test.com"
+    git -C "$T23E_MAIN" config user.name "Test"
+    git -C "$T23E_MAIN" config commit.gpgsign false
+    git -C "$T23E_MAIN" config core.hooksPath /dev/null
+
+    MANIFEST_T23E="$TMPDIR_T23E/classification-flaky.manifest"
+    printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23E"
+
+    cat > "$T23E_MAIN/test_flaky_pool.sh" <<'MOCKBODY'
+#!/usr/bin/env bash
+set -euo pipefail
+counter_file="$FLAKY_COUNTER_FILE"
+count=$(( $(cat "$counter_file" 2>/dev/null || echo 0) + 1 ))
+echo "$count" > "$counter_file"
+echo "test_flaky_pool.sh invocation $count"
+if [ "$count" -eq 1 ]; then
+    exit 1
+else
+    exit 0
+fi
+MOCKBODY
+    chmod +x "$T23E_MAIN/test_flaky_pool.sh"
+    git -C "$T23E_MAIN" add -A
+    git -C "$T23E_MAIN" commit -q -m "base"
+    T23E_LANE="$T23E_MAIN/.worktrees/_merge-verify"
+    git -C "$T23E_MAIN" worktree add -q --detach "$T23E_LANE"
+    LEDGER_T23E="$(cd "$T23E_MAIN" && pwd -P)/data/verify-logs/flaky-ledger.jsonl"
+
+    t23e_rc=0
+    t23e_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T23E" \
+        REIFY_RUN_ALL_POOL_LOCK="$TMPDIR_T23E/pool-flaky.lock" \
+        REIFY_RUN_ALL_POOL_PSI_DISABLE=1 \
+        FLAKY_COUNTER_FILE="$TMPDIR_T23E/flaky-counter" \
+        REIFY_RUN_ALL_FLAKY_LEDGER= \
+        REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 \
+        REIFY_MAIN_CHECKOUT= \
+        HOME="$TMPDIR_T23E/home/verify" \
+        bash "$RUN_ALL" "$T23E_LANE" 2>&1)" || t23e_rc=$?
+
+    assert "T23e: run_all.sh exits 0 when a pool member passes on serial retry" \
+        test "$t23e_rc" -eq 0
+    assert "T23e: the flaky ledger is in the main checkout's data/verify-logs/" \
+        test -f "$LEDGER_T23E"
+    t23e_lines=""
+    [ -f "$LEDGER_T23E" ] && t23e_lines="$(wc -l < "$LEDGER_T23E" | tr -d ' ')"
+    assert "T23e: the main checkout's ledger holds exactly 1 line (got: $t23e_lines)" \
+        test "$t23e_lines" = "1"
+    t23e_test="$(jq -r '.test' "$LEDGER_T23E" 2>/dev/null || true)"
+    assert "T23e: the ledger line names test_flaky_pool.sh (got: $t23e_test)" \
+        test "$t23e_test" = "test_flaky_pool.sh"
+    assert "T23e: no flaky ledger is written in the linked lane" \
+        test ! -e "$T23E_LANE/data/verify-logs/flaky-ledger.jsonl"
 else
     # jq is missing:
     # run_all.sh's own ledger writer/chronic-scan is itself jq-gated and
@@ -2078,7 +2141,7 @@ else
     # would false-fail rather than exercise a real defect. Genuinely SKIP
     # (no PASS/FAIL impact), mirroring the jq-guard idiom used for F10 in
     # test_relocate_worktrees_to_warm_lane.sh.
-    echo "  SKIP: T23a/T23b/T23c/T23d (FLAKY ledger persistence) - jq not on PATH; run_all.sh's ledger writer fails open without jq"
+    echo "  SKIP: T23a/T23b/T23c/T23d/T23e (FLAKY ledger persistence) - jq not on PATH; run_all.sh's ledger writer fails open without jq"
 fi
 
 # -- Test 24: pool slot_acquire wait emits a live clock-stop reason marker (task #5147) --

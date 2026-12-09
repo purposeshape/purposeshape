@@ -70,7 +70,9 @@ mk_member() {
 # the content-skip engine keyed active (ROLE default `merge`). Captures
 # combined stdout+stderr into the global RUN_OUT and the exit code into
 # RUN_RC. Extra `KEY=VALUE` env-prefix tokens may be passed via the global
-# RUN_SKIP_ENV array (e.g. backstop-threshold overrides).
+# RUN_SKIP_ENV array (e.g. backstop-threshold overrides). STATE alone names the
+# state path: an ambient REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT (verify_env ships
+# it, task 11421) is cleared unless RUN_SKIP_ENV sets it again.
 run_skip() {
     local state="$1" closures="$2" dir="$3" role="${4:-merge}"
     RUN_RC=0
@@ -84,6 +86,7 @@ run_skip() {
             REIFY_RUN_ALL_CONTENT_SKIP=1 \
             REIFY_RUN_ALL_SKIP_STATE="$state" \
             RUN_ALL_SKIP_CLOSURES_MANIFEST="$closures" \
+            REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT= \
             "${RUN_SKIP_ENV[@]+${RUN_SKIP_ENV[@]}}" \
             bash "$RUN_ALL" "$dir" 2>&1
     )" || RUN_RC=$?
@@ -718,5 +721,85 @@ assert "S9: REIFY_RUN_ALL_SKIP_STATE value is the durable main-checkout path (/h
             *) exit 1 ;;
         esac
     ' _ "$S9_VERIFY_ENV_KV"
+
+# ===========================================================================
+# Section 10 (task 11421): the skip state lives in the verify host's OWN main
+#   checkout. With REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 and no explicit
+#   state path, a run on a linked _merge-verify worktree of a main checkout at
+#   /home/verify/src/reify (a remote verify host's layout) keeps its state in
+#   <that main checkout>/data/verify-logs/, so the second run finds it and the
+#   third skips. With the knob off and no explicit path the engine stays inert.
+#   The empty FLAKY_LEDGER / MAIN_CHECKOUT assignments defeat ambient values an
+#   outer verify may ship.
+# ===========================================================================
+
+# make_main_and_lane_fixture VARPREFIX — a main checkout at
+# <tmp>/home/verify/src/reify holding a mapped test_alpha.sh, and a linked
+# worktree of it at <main>/.worktrees/_merge-verify. Sets <VARPREFIX>_DIR /
+# _MAIN / _MAIN_REAL / _LANE / _LANE_HEAD / _CLOSURES.
+make_main_and_lane_fixture() {
+    local _pfx="$1" _dir _main _lane
+    _dir="$(mktemp -d)"; _TMPDIRS+=("$_dir")
+    _main="$_dir/home/verify/src/reify"
+    mkdir -p "$_main"
+    git_init_fixture "$_main"
+    mk_member "$_main" test_alpha.sh 0
+    printf 'stable\n' > "$_main/alpha_dep.txt"
+    git -C "$_main" add -A
+    git -C "$_main" commit -q -m "base"
+    _lane="$_main/.worktrees/_merge-verify"
+    git -C "$_main" worktree add -q --detach "$_lane"
+    printf 'test_alpha.sh alpha_dep.txt\n' > "$_dir/_meta_closures.manifest"
+    printf -v "${_pfx}_DIR" '%s' "$_dir"
+    printf -v "${_pfx}_MAIN" '%s' "$_main"
+    printf -v "${_pfx}_MAIN_REAL" '%s' "$(cd "$_main" && pwd -P)"
+    printf -v "${_pfx}_LANE" '%s' "$_lane"
+    printf -v "${_pfx}_LANE_HEAD" '%s' "$(git -C "$_lane" rev-parse HEAD)"
+    printf -v "${_pfx}_CLOSURES" '%s' "$_dir/_meta_closures.manifest"
+}
+
+echo ""
+echo "--- Section 10 (task 11421): knob on, state in the linked lane's MAIN checkout ---"
+
+make_main_and_lane_fixture S10
+S10_STATE_AT_MAIN="$S10_MAIN_REAL/data/verify-logs/run-all-skip-state.json"
+RUN_SKIP_ENV=(REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 REIFY_RUN_ALL_FLAKY_LEDGER= \
+    REIFY_MAIN_CHECKOUT= HOME="$S10_DIR/home/verify")
+
+run_skip "" "$S10_CLOSURES" "$S10_LANE"
+assert "S10 run 1: run_all.sh exits 0" test "$RUN_RC" -eq 0
+assert "S10 run 1: the knob alone activates the engine (absent-state WARNING)" \
+    out_has "$RUN_OUT" "absent or unparseable"
+assert "S10 run 1: the WARNING names the main checkout's state path" \
+    out_has "$RUN_OUT" "'$S10_STATE_AT_MAIN'"
+assert "S10 run 1: the state is written in the main checkout" \
+    test -f "$S10_STATE_AT_MAIN"
+assert "S10 run 1: no state is written in the linked lane" \
+    test ! -e "$S10_LANE/data/verify-logs/run-all-skip-state.json"
+
+run_skip "" "$S10_CLOSURES" "$S10_LANE"
+assert "S10 run 2: the state written by run 1 is found (no WARNING)" \
+    out_lacks "$RUN_OUT" "absent or unparseable"
+assert "S10 run 2: the mapped member runs with no baseline yet" \
+    out_has "$RUN_OUT" "RUN (no-baseline): test_alpha.sh"
+
+run_skip "" "$S10_CLOSURES" "$S10_LANE"
+assert "S10 run 3: the green recorded by run 2 skips the unchanged member" \
+    out_has "$RUN_OUT" "SKIP (content-clean): test_alpha.sh green=$S10_LANE_HEAD"
+
+echo ""
+echo "--- Section 10 (task 11421): knob off, no explicit state path ⇒ inert ---"
+
+make_main_and_lane_fixture S10OFF
+RUN_SKIP_ENV=(REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT= REIFY_RUN_ALL_FLAKY_LEDGER= \
+    REIFY_MAIN_CHECKOUT= HOME="$S10OFF_DIR/home/verify")
+
+run_skip "" "$S10OFF_CLOSURES" "$S10OFF_LANE"
+assert "S10 off: no WARNING" out_lacks "$RUN_OUT" "absent or unparseable"
+assert "S10 off: no RUN decision line" out_lacks "$RUN_OUT" "RUN ("
+assert "S10 off: no SKIP decision line" out_lacks "$RUN_OUT" "SKIP ("
+assert "S10 off: no state is written in the main checkout" \
+    test ! -e "$S10OFF_MAIN_REAL/data/verify-logs/run-all-skip-state.json"
+RUN_SKIP_ENV=()
 
 test_summary
