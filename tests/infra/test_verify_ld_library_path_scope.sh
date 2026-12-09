@@ -441,11 +441,13 @@ mkdir -p "$SHIM_DIR/bin" "$SHIM_DIR/real"
 
 # One wrapper body for all seven, dispatching on $0's basename — a symlinked
 # script's $0 is the path as INVOKED, never resolved. It lives outside
-# $SHIM_DIR/bin so PATH lookup cannot reach it directly.
+# $SHIM_DIR/bin so PATH lookup cannot reach it directly. Each record is
+# "<tool><TAB><inherited LD_LIBRARY_PATH><TAB><argv>", argv newlines flattened
+# so one fork stays one record.
 cat > "$SHIM_DIR/wrapper" <<EOF
 #!/usr/bin/env bash
 _t="\${0##*/}"
-printf '%s\t%s\n' "\$_t" "\${LD_LIBRARY_PATH-<UNSET>}" >> '$SHIM_LOG'
+printf '%s\t%s\t%s\n' "\$_t" "\${LD_LIBRARY_PATH-<UNSET>}" "\${*//\$'\n'/ }" >> '$SHIM_LOG'
 exec '$SHIM_DIR/real'/"\$_t" "\$@"
 EOF
 chmod +x "$SHIM_DIR/wrapper"
@@ -468,17 +470,22 @@ PATH="$SHIM_DIR/bin:$PATH" env -u REIFY_INFRA_SUITE_ACTIVE LD_LIBRARY_PATH="$LD_
     bash "$REPO_ROOT/scripts/verify.sh" test --scope branch --print-plan >"$_SHIM_PLAN" 2>/dev/null || _SHIM_RC=$?
 
 # Fork-free tally (a redirect, not a pipe — esc-4574-42 house style), with a
-# bounded sample of offenders kept for the failure message.
+# bounded sample of offenders kept for the failure message and one flag per
+# planner seam the probe must observe.
 _SHIM_TOTAL=0
-_SHIM_GIT=0
-_SHIM_GREP=0
 _SHIM_HOSTILE=0
 _SHIM_SAMPLE=""
-while IFS=$'\t' read -r _tool _val; do
+_SEAM_SCOPE_DIFF=0
+_SEAM_OCCT_SET=0
+_SEAM_FIXTURE_COUPLING=0
+_SEAM_RELEASE_SET=0
+while IFS=$'\t' read -r _tool _val _argv; do
     _SHIM_TOTAL=$((_SHIM_TOTAL + 1))
-    case "$_tool" in
-        git)  _SHIM_GIT=$((_SHIM_GIT + 1)) ;;
-        grep) _SHIM_GREP=$((_SHIM_GREP + 1)) ;;
+    case "$_tool:$_argv" in
+        git:*" diff "*)                      _SEAM_SCOPE_DIFF=1 ;;&
+        git:*" grep "*)                      _SEAM_FIXTURE_COUPLING=1 ;;&
+        grep:*occt-touching-crates.txt*)     _SEAM_OCCT_SET=1 ;;&
+        grep:*release-sensitive-crates.txt*) _SEAM_RELEASE_SET=1 ;;&
     esac
     [ "$_val" = "$LD_AMBIENT_SENTINEL" ] && continue
     _SHIM_HOSTILE=$((_SHIM_HOSTILE + 1))
@@ -490,21 +497,22 @@ done < "$SHIM_LOG"
 
 # Non-vacuity FIRST: a broken shim or a scope degradation must fail HERE rather
 # than pass an empty enumeration. A printed plan proves the probe got through
-# plan construction, and the lib seams' 'grep' records (the declared release
-# list's read) prove the shim saw that phase's forks, even if --scope branch
-# degraded to all.
+# plan construction; one flag per planner seam proves the shim saw that phase's
+# forks, so a seam that stops forking fails by name.
 _SHIM_COMMANDS=0
 while IFS= read -r _line; do
     case "$_line" in "# --- commands"*) _SHIM_COMMANDS=1 ;; esac
 done < "$_SHIM_PLAN"
-assert "non-vacuity: the PATH shim recorded verify.sh subprocesses at all (>=15; got $_SHIM_TOTAL)" \
-    test "$_SHIM_TOTAL" -ge 15
-assert "non-vacuity: the shim intercepted the scope-decision 'git' calls (>=3; got $_SHIM_GIT)" \
-    test "$_SHIM_GIT" -ge 3
 assert "non-vacuity: the probe printed a plan — exit 0 and a commands section (rc $_SHIM_RC)" \
     test "$_SHIM_RC" -eq 0 -a "$_SHIM_COMMANDS" -eq 1
-assert "non-vacuity: the shim saw the plan-construction lib seams' 'grep' calls (>=1; got $_SHIM_GREP)" \
-    test "$_SHIM_GREP" -ge 1
+assert "non-vacuity: the shim saw the scope decision's 'git diff' (scripts/reify_verify/scope.py)" \
+    test "$_SEAM_SCOPE_DIFF" -eq 1
+assert "non-vacuity: the shim saw the OCCT declared-set read of occt-touching-crates.txt (scripts/occt-scope-lib.sh::occt_declared_set)" \
+    test "$_SEAM_OCCT_SET" -eq 1
+assert "non-vacuity: the shim saw the fixture-coupling 'git grep' (scripts/reify_verify/scope.py::_rust_coupled)" \
+    test "$_SEAM_FIXTURE_COUPLING" -eq 1
+assert "non-vacuity: the shim saw the release declared-set read of release-sensitive-crates.txt" \
+    test "$_SEAM_RELEASE_SET" -eq 1
 
 # THE INVARIANT. Equality against the pinned sentinel, not absence of
 # $DEPS_OCCT_LIB: the absent-substring form is trivially true on an OCCT-less
