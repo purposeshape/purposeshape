@@ -221,10 +221,10 @@ Guard: `tests/infra/test_verify_scope.sh` (GV-1, GV-3, GV-9)
 
 ### The narrowing header appends closure= and from_diff=
 
-The plan header's narrowing line is `# narrowing — NARROW_ACTIVE=… affected=… closure=… from_diff=…`. New fields are appended, never inserted: `tests/infra/test_verify_scope.sh` matches the leading substrings `NARROW_ACTIVE=1 affected=…` and `NARROW_ACTIVE=0 affected=ALL`, and `tests/infra/plan_capture_lib.sh`'s `plan_narrow_active` matches `NARROW_ACTIVE=([0-9]+)`. All of them survive an append and none survives a reordering. It is a `#` comment line, so the plan's non-comment line count cannot see it. `from_diff=` makes the closure three-valued to a reader: `closure=` alone is empty both when a diff proved zero crates and when no closure was computed, and only the first licenses narrowing. Without it, an assertion of "no gui-feature pass" could be satisfied by an implementation that stopped computing the closure.
+The plan header's narrowing line is `# narrowing — NARROW_ACTIVE=… affected=… closure=… from_diff=…`. New fields are appended, never inserted: `tests/infra/test_verify_scope.sh` matches the leading substrings `NARROW_ACTIVE=1 affected=…` and `NARROW_ACTIVE=0 affected=ALL`, and `tests/infra/plan_capture_lib.sh`'s `plan_narrow_active` matches `NARROW_ACTIVE=([0-9]+)`. All of them survive an append and none survives a reordering. The affected and closure lists are comma-joined, so the header is one physical line however many crates the closure holds (PRD §2.4 defect 7, fixed by ρ #9115). That one line is a `#` comment line, so the plan's non-comment line count cannot see it. `from_diff=` makes the closure three-valued to a reader: `closure=` alone is empty both when a diff proved zero crates and when no closure was computed, and only the first licenses narrowing. Without it, an assertion of "no gui-feature pass" could be satisfied by an implementation that stopped computing the closure.
 
 Symbol: `scripts/reify_verify/render.py::_header`
-Guard: `tests/infra/test_verify_scope.sh`, `tests/infra/test_plan_capture_lib.sh`
+Guard: `tests/infra/test_verify_scope.sh`, `tests/infra/test_plan_capture_lib.sh`, `tests/infra/test_verify_plan_cases.py`, `tests/infra/test_verify_narrowing_selection.py`
 
 ## Test region
 
