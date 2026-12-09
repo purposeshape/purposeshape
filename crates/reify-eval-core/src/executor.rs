@@ -49,7 +49,7 @@ use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
 use crate::requests::{Request, Requests};
-use crate::rerun::{First, Reruns, Sections};
+use crate::rerun::{First, Reruns, Sections, Told};
 use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
@@ -1898,8 +1898,11 @@ impl Executor {
                 resources: &mut self.resources,
             };
             self.counters.count_determinism_rerun();
-            self.reruns
-                .rerun(first, transcript, kind, sections, &mut self.events);
+            let told = Told {
+                events: &mut self.events,
+                counters: &mut self.counters,
+            };
+            self.reruns.rerun(first, transcript, kind, sections, told);
         }
         let kind = finished.declaration.kind();
         let filed = finish::filed(
@@ -2014,9 +2017,11 @@ impl Executor {
             in_flight: &mut self.in_flight,
             resources: &mut self.resources,
         };
-        let delivered = self
-            .reruns
-            .deliver(delivery, &self.kinds, sections, &mut self.events);
+        let told = Told {
+            events: &mut self.events,
+            counters: &mut self.counters,
+        };
+        let delivered = self.reruns.deliver(delivery, &self.kinds, sections, told);
         let Some(delivery) = delivered else {
             return;
         };

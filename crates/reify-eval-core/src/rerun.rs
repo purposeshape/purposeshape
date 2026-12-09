@@ -13,6 +13,7 @@ use std::task::{Context, Poll, Waker};
 
 use crate::cancel::Cancel;
 use crate::content::Content;
+use crate::counters::Counters;
 use crate::cx::Cx;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::event::{ClaimFailure, Event};
@@ -120,6 +121,14 @@ pub(crate) struct Sections<'a> {
     pub resources: &'a mut Resources,
 }
 
+/// Where a re-run's end is told: how its first run's claim proved false,
+/// among the events, and a re-run that could compare its requests alone,
+/// among the counters.
+pub(crate) struct Told<'a> {
+    pub events: &'a mut Vec<Event>,
+    pub counters: &'a mut Counters,
+}
+
 /// Which runs record a transcript, and the re-runs waiting on a section.
 pub(crate) struct Reruns {
     /// One in how many bodies started is sampled; unset, none.
@@ -151,29 +160,28 @@ impl Reruns {
     /// Runs the body of `kind` again for the run `first`, which ended
     /// claiming its result deterministic after the exchanges of
     /// `transcript`, until it ends or waits on a section it starts among
-    /// `sections`; tells in `events` how its claim proved false, if it did
-    /// by then.
+    /// `sections`; tells in `told` how it ended, if it did by then.
     pub fn rerun(
         &mut self,
         first: First<'_>,
         transcript: Transcript,
         kind: &dyn ErasedKind,
         sections: Sections<'_>,
-        events: &mut Vec<Event>,
+        told: Told<'_>,
     ) {
         let rerun = Rerun::start(first, transcript, kind);
-        self.go_on(rerun, kind, sections, events);
+        self.go_on(rerun, kind, sections, told);
     }
 
     /// Gives a finished section to the re-run waiting on it, which goes on
-    /// as `rerun` says; a section that failed ends it. Returns the delivery
-    /// if no re-run waits on it.
+    /// as `rerun` says, telling in `told` how it ended; a section that
+    /// failed ends it. Returns the delivery if no re-run waits on it.
     pub fn deliver(
         &mut self,
         delivery: Delivery,
         kinds: &Kinds,
         sections: Sections<'_>,
-        events: &mut Vec<Event>,
+        told: Told<'_>,
     ) -> Option<Delivery> {
         let Some(rerun) = self.waiting.remove(&delivery.serial) else {
             return Some(delivery);
@@ -182,9 +190,9 @@ impl Reruns {
             Ok(product) => {
                 rerun.mailbox.reply(Reply::Product(product));
                 let kind = kinds.get(rerun.kind).expect("a re-run is of a kind it ran");
-                self.go_on(rerun, kind, sections, events);
+                self.go_on(rerun, kind, sections, told);
             }
-            Err(failure) => rerun.end(Some(ClaimFailure::EndedOutside(failure)), events),
+            Err(failure) => rerun.end(Judged::failed(ClaimFailure::EndedOutside(failure)), told),
         }
         None
     }
@@ -201,10 +209,10 @@ impl Reruns {
         mut rerun: Rerun,
         kind: &dyn ErasedKind,
         sections: Sections<'_>,
-        events: &mut Vec<Event>,
+        told: Told<'_>,
     ) {
         let ask = match rerun.replay(kind) {
-            Replayed::Ended(failure) => return rerun.end(failure, events),
+            Replayed::Ended(judged) => return rerun.end(judged, told),
             Replayed::Section(ask) => ask,
         };
         let Sections {
@@ -215,15 +223,34 @@ impl Reruns {
             Ok(serial) => {
                 self.waiting.insert(serial, rerun);
             }
-            Err(failure) => rerun.end(Some(ClaimFailure::EndedOutside(failure)), events),
+            Err(failure) => rerun.end(Judged::failed(ClaimFailure::EndedOutside(failure)), told),
+        }
+    }
+}
+
+/// What a re-run's end showed of its first run's claim.
+struct Judged {
+    /// How the claim proved false, if it did.
+    failure: Option<ClaimFailure>,
+    /// Whether it ended claiming determinism with a value its kind does
+    /// not hash by value, having made every request its first run made: of
+    /// such a re-run only the requests were compared.
+    requests_alone: bool,
+}
+
+impl Judged {
+    fn failed(failure: ClaimFailure) -> Self {
+        Self {
+            failure: Some(failure),
+            requests_alone: false,
         }
     }
 }
 
 /// Where a re-run's replay stopped.
 enum Replayed {
-    /// It ended, with how its first run's claim proved false, if it did.
-    Ended(Option<ClaimFailure>),
+    /// It ended, with what that showed of its first run's claim.
+    Ended(Judged),
     /// At a section as its first run asked, which it runs again.
     Section(SectionAsk),
 }
@@ -278,14 +305,14 @@ impl Rerun {
                     Posted::Ask(ask) => ask,
                     Posted::TwoRequestsAtOnce => return self.other_request(),
                     Posted::Nothing => {
-                        let failure = OutsideFailure::WaitedOutsideCore;
-                        return Replayed::Ended(Some(ClaimFailure::EndedOutside(failure)));
+                        let failure = ClaimFailure::EndedOutside(OutsideFailure::WaitedOutsideCore);
+                        return Replayed::Ended(Judged::failed(failure));
                     }
                 },
                 Err(payload) => {
                     let message = panic_message(&*payload);
                     let failure = OutsideFailure::BodyPanicked { message };
-                    return Replayed::Ended(Some(ClaimFailure::EndedOutside(failure)));
+                    return Replayed::Ended(Judged::failed(ClaimFailure::EndedOutside(failure)));
                 }
             };
             let plain_read_in_view = matches!(ask, Ask::Read(_)) && self.mailbox.has_opened_view();
@@ -312,31 +339,42 @@ impl Rerun {
 
     /// The re-run's request, the next it makes, is not its first run's.
     fn other_request(&self) -> Replayed {
-        Replayed::Ended(Some(ClaimFailure::OtherRequest { at: self.made }))
+        Replayed::Ended(Judged::failed(ClaimFailure::OtherRequest { at: self.made }))
     }
 
-    /// How the re-run's end shows its first run's claim false, if it does.
-    fn ended(&mut self, produced: Produced<Erased>, kind: &dyn ErasedKind) -> Option<ClaimFailure> {
+    /// What the re-run's end shows of its first run's claim.
+    fn ended(&mut self, produced: Produced<Erased>, kind: &dyn ErasedKind) -> Judged {
         match produced.claimed() {
-            Err(failure) => Some(ClaimFailure::EndedOutside(failure)),
+            Err(failure) => Judged::failed(ClaimFailure::EndedOutside(failure)),
             Ok(_) if !self.exchanges.as_slice().is_empty() => {
-                Some(ClaimFailure::EndedEarly { at: self.made })
+                Judged::failed(ClaimFailure::EndedEarly { at: self.made })
             }
-            Ok((_, Claim::NotDeterministic)) => Some(ClaimFailure::OtherClaim),
+            Ok((_, Claim::NotDeterministic)) => Judged::failed(ClaimFailure::OtherClaim),
             Ok((outcome, Claim::Deterministic)) => {
                 let rerun = Content::of_deterministic(&outcome, kind, self.key);
-                (rerun != self.content).then_some(ClaimFailure::OtherContent)
+                let requests_alone = matches!(
+                    &outcome,
+                    Outcome::Value(value) if kind.content(&**value).is_none()
+                );
+                Judged {
+                    failure: (rerun != self.content).then_some(ClaimFailure::OtherContent),
+                    requests_alone,
+                }
             }
         }
     }
 
-    /// Discards the re-run and tells in `events` how its first run's claim
-    /// proved false, if it did.
-    fn end(self, failure: Option<ClaimFailure>, events: &mut Vec<Event>) {
+    /// Discards the re-run and tells in `told` what its end showed: how
+    /// its first run's claim proved false, if it did, and whether it
+    /// compared its requests alone.
+    fn end(self, judged: Judged, told: Told<'_>) {
         let (snapshot, path, kind) = (self.node.state.snapshot, self.path.clone(), self.kind);
         self.discard();
-        if let Some(failure) = failure {
-            events.push(Event::ClaimFailed {
+        if judged.requests_alone {
+            told.counters.count_rerun_not_compared_by_bits();
+        }
+        if let Some(failure) = judged.failure {
+            told.events.push(Event::ClaimFailed {
                 snapshot,
                 path,
                 kind,

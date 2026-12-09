@@ -66,13 +66,14 @@ impl Builder {
     /// sooner, makes another claim, returns another content or ends with a
     /// failure outside the inputs is told as `Event::ClaimFailed`. Of a
     /// value its kind does not hash by value, only the requests are
-    /// compared: the core sees no bits of it. A section the re-run asks for
+    /// compared: the core sees no bits of it, and counts such a re-run in
+    /// `Counters::reruns_not_compared_by_bits`. A section the re-run asks for
     /// as its first run did is run again on the resource's thread, as any
     /// section is: `Core::turn` counts it as running, `run` and `drain` wait
     /// for it, one that panics kills its resource, and its progress is told
     /// to nobody. A re-run tells nothing and files nothing, and moves no
-    /// counter but `Counters::determinism_reruns`. Unset, nothing is
-    /// re-run.
+    /// counter but `Counters::determinism_reruns` and
+    /// `Counters::reruns_not_compared_by_bits`. Unset, nothing is re-run.
     pub fn rerun_claims(mut self, one_in: NonZeroU64) -> Self {
         self.debug_mode = true;
         self.rerun_claims = Some(one_in);
