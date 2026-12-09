@@ -397,6 +397,39 @@ fn shell_dropped_support_warnings(
         })
 }
 
+/// Coordinate targets (`PointSupport`) on the shell path are owned by #8262.
+const POINT_TARGET_SHELL_OWNER: u32 = 8262;
+
+/// The final solve route once point supports are accounted for (task 7189).
+/// The MITC3 shell path realizes only a root-edge clamp, so a Shell
+/// classification carrying PointSupports is routed to tets under the
+/// shell-failure policy: `On` adds a `FeaPointTargetRequiresTet` Error, which
+/// fails at the pre-solve refusal, and `Auto` falls back with a
+/// `FeaPointTargetShellFallback` Warning (`Off` never classifies Shell).
+fn route_with_point_supports(
+    route: ShellRoute,
+    shell_force: ShellForce,
+    has_point_supports: bool,
+) -> (ShellRoute, Option<Diagnostic>) {
+    if route != ShellRoute::Shell || !has_point_supports {
+        return (route, None);
+    }
+    let why = "PointSupport requires the tet/solid path: the MITC3 shell path realizes \
+               only a root-edge clamp";
+    let diagnostic = match resolve_extraction_failure(shell_force) {
+        FailurePolicy::HardError => Diagnostic::error(format!(
+            "{why}; use ElasticOptions(shell_force: ShellForce.Off) / @solid. Coordinate \
+             targets on the shell path are owned by #{POINT_TARGET_SHELL_OWNER}."
+        ))
+        .with_code(DiagnosticCode::FeaPointTargetRequiresTet),
+        FailurePolicy::TetFallbackWithWarning => {
+            Diagnostic::warning(format!("{why}; falling back to the tet/solid path"))
+                .with_code(DiagnosticCode::FeaPointTargetShellFallback)
+        }
+    };
+    (ShellRoute::Tet, Some(diagnostic))
+}
+
 /// Trampoline for `solver::elastic_static`.
 ///
 /// Accepts the seven `value_inputs` corresponding to:
@@ -667,7 +700,7 @@ pub fn solve_elastic_static_trampoline(
     // geometry are out of scope (loads/supports/BCs stay placeholders per task
     // scope), and classify_shell would otherwise read the placeholder dims. On
     // the dims path this is byte-identical to the pre-4870 `classify_shell` call.
-    let shell_route = match shell_params {
+    let classified_route = match shell_params {
         Some(ShellRouteParams {
             shell_force,
             shell_threshold,
@@ -687,6 +720,19 @@ pub fn solve_elastic_static_trampoline(
     // R3b-1/#4802: parallel structured-detail accumulator threaded into both
     // ComputeOutcome::Completed returns (shell and tet paths).
     let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
+
+    // Task 7189: the shell path cannot honour PointSupports, so they route the
+    // body to tets (see `route_with_point_supports`) before any shell-route
+    // advisory or policy block below reads the route.
+    let shell_route = match shell_params {
+        Some(ShellRouteParams { shell_force, .. }) => {
+            let (route, diagnostic) =
+                route_with_point_supports(classified_route, shell_force, !points.is_empty());
+            route_diagnostics.extend(diagnostic);
+            route
+        }
+        None => classified_route,
+    };
 
     // ── (task 2929) FEA pre-solve diagnostics ─────────────────────────────────
     //
