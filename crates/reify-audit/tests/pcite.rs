@@ -36,7 +36,6 @@ fn repo_root() -> PathBuf {
 }
 
 struct Harness {
-    conn: Connection,
     git: MockGitOps,
     jc: MockJCodemunchOps,
     tracked: TrackedFiles,
@@ -45,7 +44,6 @@ struct Harness {
 impl Harness {
     fn new(tracked: &[&str]) -> Self {
         Self {
-            conn: Connection::open_in_memory().expect("in-memory sqlite"),
             git: MockGitOps::new(),
             jc: MockJCodemunchOps::new(),
             tracked: TrackedFiles::new(tracked.iter().map(|p| p.to_string()).collect())
@@ -55,7 +53,7 @@ impl Harness {
 
     fn check(&self, root: &Path) -> Vec<Finding> {
         reify_audit::pcite::check(
-            &AuditContext::new(root.to_path_buf(), &self.conn, &self.git, &self.jc),
+            &AuditContext::new(root.to_path_buf(), &self.git, &self.jc),
             &self.tracked,
         )
     }
@@ -493,12 +491,11 @@ fn real_manifest_cite_floor_guard() {
 fn real_repo_pcite_smoke() {
     let root = repo_root();
     let git = RealGitOps::new(root.clone());
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
     let tracked = git
         .ls_files()
         .unwrap_or_else(|e| panic!("{e} — not a git work-tree; fail rather than pass vacuously"));
-    let ctx = AuditContext::new(root, &conn, &git, &jc);
+    let ctx = AuditContext::new(root, &git, &jc);
     let findings = reify_audit::pcite::check(&ctx, &tracked);
     let keys: Vec<(&str, &str, &str)> = findings
         .iter()

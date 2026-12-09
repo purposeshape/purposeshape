@@ -12,7 +12,6 @@
 use reify_audit::plinecite_baseline::{BASELINE_PATH, CiteRow, render_baseline};
 use reify_audit::{AuditContext, Finding, GitOps, MockJCodemunchOps, RealGitOps};
 use reify_test_support::test_package;
-use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -71,9 +70,8 @@ fn check_real(root: &Path) -> Vec<Finding> {
     let tracked = git
         .ls_files()
         .unwrap_or_else(|e| panic!("the fixture must be a tree git can list: {e}"));
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
     reify_audit::plinecite::check(&ctx, &tracked)
 }
 

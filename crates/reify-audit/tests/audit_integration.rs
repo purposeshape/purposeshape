@@ -34,14 +34,13 @@ mod common;
 
 mod audit_integration {
 
-use crate::common::schema::{seed_db, insert_task_completed_event};
+use crate::common::schema::{runs_db, seed_db, insert_task_completed_event};
 use crate::common::fixtures::legacy_meta;
 use reify_audit::{
     AuditContext, ChangedSymbol, DeclSuppression, DoneProvenance, EvidenceRef, MockGitOps,
     MockJCodemunchOps, Pattern, Severity, TaskMetadata, p1_producer_orphan, p2_consumer_stub,
     p5_phantom_done,
 };
-use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -298,7 +297,8 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -337,8 +337,6 @@ mod tests {
     /// in the single consolidated finding (per-file aggregation).
     #[test]
     fn p2_consumer_stub_c39_manifold_hook_shape_flags_both_markers() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-        // P2 issues zero SQL; in-memory connection satisfies AuditContext.conn.
         let hook_path = "crates/reify-kernel-manifold/src/attr_hook.rs";
 
         let mut git = MockGitOps::new();
@@ -382,7 +380,7 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new(); // P2 ignores jcodemunch
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -433,8 +431,6 @@ mod tests {
         // 15 days past done-flip: strictly beyond the 14-day grace window.
         let done_at = NOW - 15 * DAY;
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-        // P1 issues zero SQL; in-memory connection satisfies AuditContext.conn.
         let git = MockGitOps::new(); // P1 doesn't touch git
 
         let mut jc = MockJCodemunchOps::new();
@@ -480,7 +476,7 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -568,7 +564,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new(); // P5 ignores jcodemunch
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);

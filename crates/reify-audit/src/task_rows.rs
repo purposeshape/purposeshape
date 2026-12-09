@@ -1,15 +1,19 @@
-//! Shared scaffolding for the status lanes: the detector lanes that ask what
-//! state a task is in.
+//! The run's handles on task facts and the one rule for when a detector row
+//! is degraded by them: the status source for task statuses, and [`RunsDb`]
+//! for the orchestrator's runs.db event log.
 //!
 //! PTODO's liveness, inverse (ζ) and G-allow lanes and [`crate::pdcheck`] all
 //! read task statuses, which reach them through ONE handle per run: a
 //! [`StatusSource`], fetched once from the task API before any detector runs
 //! and either [`StatusSource::Open`] with the whole census or
 //! [`StatusSource::Unavailable`] with the cause. A lane never opens a status
-//! source of its own. Whether a status-reading detector's run is degraded, and
-//! WHY, is decided by one rule, [`tasks_db_degraded`], from the row's
-//! declaration, the handle and the detector's own [`DbUse`] report. Only its
-//! [`Degradation::SourceUnavailable`] reason means "task statuses unavailable".
+//! source of its own. P5 reads task-completion events the same way, through
+//! the run's one [`RunsDb`], opened read-only and schema-probed before any
+//! detector runs. Whether a reading detector's run is degraded, and WHY, is
+//! decided by one rule, [`degraded`], from the row's declaration, the handle
+//! and the detector's own [`DbUse`] report; [`tasks_db_degraded`] and
+//! [`runs_db_degraded`] are its two entry points. Only a status source's
+//! [`Degradation::SourceUnavailable`] means "task statuses unavailable".
 //!
 //! The inverse lane and PDCHECK also share everything except the question they
 //! ask of a task's metadata: which tasks to consider, what "this path still
@@ -20,12 +24,13 @@
 //! construction.
 //!
 //! This module imports neither `model` nor `fused_memory_client`: the run
-//! context holds a [`StatusSource`], and the live opener
+//! context holds a [`StatusSource`], and the live status opener
 //! (`fused_memory_client::open_status_source`) sits one layer up and returns
-//! this lower type.
+//! this lower type. [`RunsDb`] needs only rusqlite.
 
 use crate::{GitCommit, GitOps};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// §8.4 terminal statuses: a cite resolving to one of these is "dead" and
 /// orphans its marker. Every other present status (pending / in-progress /
@@ -106,42 +111,148 @@ impl StatusSource {
     }
 }
 
-/// A detector's own report of whether its run read task statuses.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Where runs.db lives when the run names no other path, relative to the
+/// project root.
+pub const DEFAULT_RUNS_DB: &str = "data/orchestrator/runs.db";
+
+/// The run's one handle on runs.db, opened read-only before any detector runs.
+///
+/// Its state is private, so an open handle has always passed the probe: the
+/// file opened without being created and its `events` table answered a read.
+#[derive(Debug)]
+pub struct RunsDb {
+    path: PathBuf,
+    state: Result<rusqlite::Connection, String>,
+}
+
+impl RunsDb {
+    /// Open `override_path` as given, or `<project_root>/`[`DEFAULT_RUNS_DB`],
+    /// read-only. A missing file is unavailable, never created.
+    pub fn open(project_root: &Path, override_path: Option<&Path>) -> RunsDb {
+        let path = match override_path {
+            Some(path) => path.to_path_buf(),
+            None => project_root.join(DEFAULT_RUNS_DB),
+        };
+        let state = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())
+        .and_then(probed);
+        RunsDb::with_state(path, state)
+    }
+
+    /// A handle over an already-open connection, probed as [`RunsDb::open`]
+    /// probes a file; `path` names it in the cause.
+    // G-allow: test-facing constructor; integration tests hand it a seeded in-memory runs.db, production opens through RunsDb::open
+    pub fn from_connection(path: impl Into<PathBuf>, conn: rusqlite::Connection) -> RunsDb {
+        RunsDb::with_state(path.into(), probed(conn))
+    }
+
+    /// The handle of a run that opened no runs.db.
+    pub fn not_opened() -> RunsDb {
+        RunsDb {
+            path: PathBuf::new(),
+            state: Err("no runs.db was opened for this run".to_string()),
+        }
+    }
+
+    fn with_state(path: PathBuf, state: Result<rusqlite::Connection, String>) -> RunsDb {
+        let state = state.map_err(|e| format!("'{}': {e}", path.display()));
+        RunsDb { path, state }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Why the handle is unusable, naming its path, when it is.
+    pub fn unavailable_cause(&self) -> Option<&str> {
+        self.state.as_ref().err().map(String::as_str)
+    }
+
+    pub(crate) fn conn(&self) -> Option<&rusqlite::Connection> {
+        self.state.as_ref().ok()
+    }
+}
+
+/// Executes, not merely prepares, a read of the `events` table: that forces
+/// the read lock, so an unreadable WAL surfaces here rather than mid-run.
+fn probed(conn: rusqlite::Connection) -> Result<rusqlite::Connection, String> {
+    match conn.query_row("SELECT 1 FROM events LIMIT 1", [], |_| Ok(())) {
+        Ok(()) | Err(rusqlite::Error::QueryReturnedNoRows) => Ok(conn),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A detector's own report of how its run used a run-level handle (the
+/// status source or runs.db).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum DbUse {
+    /// The detector's lanes did not run against the open handle.
     #[default]
     NotRead,
+    /// The detector's lanes ran against the open handle.
     Read,
+    /// A query against the open handle failed mid-run; `cause` says why.
+    Failed { cause: String },
 }
 
-/// Why a status-reading detector row is not backed by the run's census.
+/// Why a reading detector row is not backed by the run's handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Degradation<'s> {
-    /// The run had no census; `cause` is the source's own.
+    /// The run had no usable handle; `cause` is the handle's own.
     SourceUnavailable { cause: &'s str },
-    /// The census was open, but the detector reports its status lanes did not
-    /// read it, e.g. the dispatcher could not enumerate the tree and recorded
-    /// the detector unexamined.
+    /// The handle was open, but the detector reports its lanes did not read
+    /// it, e.g. the dispatcher could not enumerate the tree and recorded the
+    /// detector unexamined.
     LanesNotRun,
+    /// The handle was open, but a query against it failed; `cause` is the
+    /// query's.
+    QueryFailed { cause: &'s str },
 }
 
-/// The single degradation rule, naming WHY a row is not status-backed: a row
-/// that declares it reads task statuses is [`Degradation::SourceUnavailable`]
-/// when the run had no census, and otherwise [`Degradation::LanesNotRun`] when
-/// the detector reports it did not read the census. A row that reads no
-/// statuses, or read an open census, is `None`.
-pub fn tasks_db_degraded(
-    reads_tasks_db: bool,
-    source: &StatusSource,
-    used: DbUse,
-) -> Option<Degradation<'_>> {
-    if !reads_tasks_db {
+/// The single degradation rule, naming WHY a row is not backed by a run-level
+/// handle: a row that declares it reads the handle is
+/// [`Degradation::SourceUnavailable`] when the handle is unusable, whatever
+/// the detector reports; otherwise [`Degradation::LanesNotRun`] when the
+/// detector did not read it and [`Degradation::QueryFailed`] when a query
+/// against it failed. A row that reads no handle, or read an open one, is
+/// `None`.
+pub fn degraded<'s>(
+    reads: bool,
+    unavailable_cause: Option<&'s str>,
+    used: &'s DbUse,
+) -> Option<Degradation<'s>> {
+    if !reads {
         return None;
     }
-    if let Some(cause) = source.unavailable_cause() {
+    if let Some(cause) = unavailable_cause {
         return Some(Degradation::SourceUnavailable { cause });
     }
-    (used != DbUse::Read).then_some(Degradation::LanesNotRun)
+    match used {
+        DbUse::Read => None,
+        DbUse::NotRead => Some(Degradation::LanesNotRun),
+        DbUse::Failed { cause } => Some(Degradation::QueryFailed { cause }),
+    }
+}
+
+/// [`degraded`] for a row reading task statuses.
+pub fn tasks_db_degraded<'s>(
+    reads_tasks_db: bool,
+    source: &'s StatusSource,
+    used: &'s DbUse,
+) -> Option<Degradation<'s>> {
+    degraded(reads_tasks_db, source.unavailable_cause(), used)
+}
+
+/// [`degraded`] for a row reading runs.db.
+pub fn runs_db_degraded<'s>(
+    reads_runs_db: bool,
+    runs_db: &'s RunsDb,
+    used: &'s DbUse,
+) -> Option<Degradation<'s>> {
+    degraded(reads_runs_db, runs_db.unavailable_cause(), used)
 }
 
 /// Membership test shared by both lanes: `true` when `path` (trailing-slash-
@@ -239,16 +350,28 @@ mod tests {
         }
     }
 
+    fn every_use() -> [DbUse; 3] {
+        [
+            DbUse::Read,
+            DbUse::NotRead,
+            DbUse::Failed {
+                cause: "q".to_string(),
+            },
+        ]
+    }
+
     /// The degradation rule's whole truth table: a row reading no statuses is
     /// never degraded; a missing census is `SourceUnavailable` carrying the
-    /// source's own cause whatever the detector reports; an open census the
-    /// detector did not read is `LanesNotRun`; an open census it read is clean.
+    /// source's own cause whatever the detector reports, so an unusable handle
+    /// outranks a query report; an open census the detector did not read is
+    /// `LanesNotRun`, one a query against failed is `QueryFailed` carrying the
+    /// query's cause, and one it read is clean.
     #[test]
     fn the_degradation_rule_names_why_a_row_is_not_status_backed() {
         for source in [open(), unavailable()] {
-            for used in [DbUse::Read, DbUse::NotRead] {
+            for used in every_use() {
                 assert_eq!(
-                    tasks_db_degraded(false, &source, used),
+                    tasks_db_degraded(false, &source, &used),
                     None,
                     "a row reading no statuses: {source:?}, {used:?}"
                 );
@@ -256,19 +379,186 @@ mod tests {
         }
 
         let source = unavailable();
-        for used in [DbUse::Read, DbUse::NotRead] {
+        for used in every_use() {
             assert_eq!(
-                tasks_db_degraded(true, &source, used),
+                tasks_db_degraded(true, &source, &used),
                 Some(Degradation::SourceUnavailable { cause: "c" }),
                 "a reading row with no census: {used:?}"
             );
         }
 
         let source = open();
-        assert_eq!(tasks_db_degraded(true, &source, DbUse::Read), None);
+        assert_eq!(tasks_db_degraded(true, &source, &DbUse::Read), None);
         assert_eq!(
-            tasks_db_degraded(true, &source, DbUse::NotRead),
+            tasks_db_degraded(true, &source, &DbUse::NotRead),
             Some(Degradation::LanesNotRun)
         );
+        assert_eq!(
+            tasks_db_degraded(
+                true,
+                &source,
+                &DbUse::Failed {
+                    cause: "q".to_string()
+                }
+            ),
+            Some(Degradation::QueryFailed { cause: "q" })
+        );
+    }
+
+    /// runs.db rows are judged by the same rule over the runs.db handle.
+    #[test]
+    fn the_runs_db_rule_is_the_same_rule() {
+        let not_opened = RunsDb::not_opened();
+        for used in every_use() {
+            assert_eq!(
+                runs_db_degraded(true, &not_opened, &used),
+                Some(Degradation::SourceUnavailable {
+                    cause: not_opened.unavailable_cause().unwrap()
+                }),
+                "a reading row with no runs.db: {used:?}"
+            );
+            assert_eq!(runs_db_degraded(false, &not_opened, &used), None);
+        }
+
+        let open = RunsDb::from_connection(":memory:", seeded_in_memory());
+        assert_eq!(open.unavailable_cause(), None);
+        for used in every_use() {
+            assert_eq!(runs_db_degraded(false, &open, &used), None);
+        }
+        assert_eq!(runs_db_degraded(true, &open, &DbUse::Read), None);
+        assert_eq!(
+            runs_db_degraded(true, &open, &DbUse::NotRead),
+            Some(Degradation::LanesNotRun)
+        );
+        assert_eq!(
+            runs_db_degraded(
+                true,
+                &open,
+                &DbUse::Failed {
+                    cause: "q".to_string()
+                }
+            ),
+            Some(Degradation::QueryFailed { cause: "q" })
+        );
+    }
+
+    fn seed_events_table(path: &Path) {
+        let conn = rusqlite::Connection::open(path).expect("create seeded runs.db");
+        conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT)")
+            .expect("create events table");
+    }
+
+    fn seeded_in_memory() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT)")
+            .expect("create events table");
+        conn
+    }
+
+    fn assert_unavailable_naming(runs_db: &RunsDb, path: &Path) {
+        let cause = runs_db
+            .unavailable_cause()
+            .unwrap_or_else(|| panic!("{} must be unavailable", path.display()));
+        assert!(
+            cause.contains(&path.display().to_string()),
+            "the cause must name {}: {cause}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn opening_a_missing_runs_db_creates_no_file() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+
+        let explicit = root.join("runs.db");
+        let runs_db = RunsDb::open(root, Some(&explicit));
+        assert_unavailable_naming(&runs_db, &explicit);
+        assert!(
+            !explicit.exists(),
+            "a read-only open must not create the file"
+        );
+
+        let default = root.join("data/orchestrator/runs.db");
+        std::fs::create_dir_all(default.parent().unwrap()).expect("mkdir");
+        let runs_db = RunsDb::open(root, None);
+        assert_unavailable_naming(&runs_db, &default);
+        assert!(
+            !default.exists(),
+            "a read-only open must not create the file"
+        );
+    }
+
+    #[test]
+    fn the_default_runs_db_is_under_the_project_root() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        let default = root.join("data/orchestrator/runs.db");
+        assert_eq!(RunsDb::open(root, None).path(), default);
+
+        std::fs::create_dir_all(default.parent().unwrap()).expect("mkdir");
+        seed_events_table(&default);
+        let runs_db = RunsDb::open(root, None);
+        assert_eq!(runs_db.unavailable_cause(), None);
+        assert_eq!(runs_db.path(), default);
+    }
+
+    #[test]
+    fn a_file_that_opens_but_is_not_a_runs_db_is_unavailable() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+
+        let empty = root.join("empty.db");
+        std::fs::write(&empty, b"").expect("write empty file");
+        let text = root.join("text.db");
+        std::fs::write(&text, b"this is not a sqlite database\n").expect("write text");
+        let other = root.join("other.db");
+        rusqlite::Connection::open(&other)
+            .expect("create other db")
+            .execute_batch("CREATE TABLE other (x)")
+            .expect("create other table");
+
+        for path in [&empty, &text, &other] {
+            assert_unavailable_naming(&RunsDb::open(root, Some(path)), path);
+        }
+    }
+
+    #[test]
+    fn an_open_runs_db_is_read_only() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = root.path().join("runs.db");
+        seed_events_table(&path);
+
+        let runs_db = RunsDb::open(root.path(), Some(&path));
+        let conn = runs_db.conn().expect("a seeded runs.db opens");
+        assert!(
+            conn.execute(
+                "INSERT INTO events (task_id, event_type) VALUES ('1', 'task_completed')",
+                [],
+            )
+            .is_err(),
+            "a write through the runs.db handle must fail"
+        );
+    }
+
+    #[test]
+    fn from_connection_probes_like_open() {
+        let seeded = RunsDb::from_connection(":memory:", seeded_in_memory());
+        assert_eq!(seeded.unavailable_cause(), None);
+        assert!(seeded.conn().is_some());
+
+        let bare = RunsDb::from_connection(
+            ":memory:",
+            rusqlite::Connection::open_in_memory().expect("in-memory db"),
+        );
+        assert!(bare.unavailable_cause().is_some());
+        assert!(bare.conn().is_none());
+    }
+
+    #[test]
+    fn not_opened_is_unavailable() {
+        let runs_db = RunsDb::not_opened();
+        assert!(runs_db.unavailable_cause().is_some());
+        assert!(runs_db.conn().is_none());
     }
 }

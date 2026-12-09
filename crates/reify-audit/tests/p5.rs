@@ -17,8 +17,9 @@ mod common;
 
 mod p5 {
 
-use crate::common::schema::{seed_db, insert_event, insert_task_completed_event};
+use crate::common::schema::{runs_db, seed_db, insert_event, insert_task_completed_event};
 use reify_audit::kind::{Kind, PdiagKind, PtodoKind, UnexaminedScope};
+use reify_audit::task_rows::{DbUse, Degradation, RunsDb, runs_db_degraded};
 use reify_audit::{
     AuditContext, ChangedSymbol, DeclSuppression, DoneProvenance, EvidenceRef, Finding, GitCommit,
     GitMethod, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TaskMetadata,
@@ -76,7 +77,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -405,7 +407,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -488,7 +491,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -586,7 +590,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -678,7 +683,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -750,7 +756,8 @@ mod tests {
         let task_metadata = HashMap::from([("6001".to_string(), meta)]);
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -856,85 +863,6 @@ mod tests {
         );
     }
 
-    /// Coverage gap pin — verifies the Err arm of `has_task_completed_event`
-    /// survives future refactors. No production-code change required; this
-    /// branch was added in amend e5e8932cb6 but never had a direct test.
-    ///
-    /// Trigger: open a bare `Connection::open_in_memory()` WITHOUT seeding the
-    /// schema. `stmt.prepare("SELECT 1 FROM events ...")` returns
-    /// `Err(SqliteFailure(... "no such table: events" ...))`, which exercises
-    /// the Err arm → Medium "runs.db unreadable" finding with EvidenceRef::RunsDb.
-    #[test]
-    fn runs_db_unreadable_emits_medium_breadcrumb() {
-        // Bare connection — no schema seeded, so `events` table does not exist.
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-
-        let git = MockGitOps::new();
-        let mut task_metadata = HashMap::new();
-        task_metadata.insert(
-            "8000".to_string(),
-            TaskMetadata {
-                task_id: "8000".to_string(),
-                status: "done".to_string(),
-                files: vec!["crates/x/foo.rs".to_string()],
-                done_provenance: Some(DoneProvenance {
-                    kind: Some("merged".to_string()),
-                    commit: Some("abc123".to_string()),
-                    note: None,
-                }),
-                title: "Wire foo into bar".to_string(),
-                prd: None,
-                consumer_ref: None,
-                audit_foundation: None,
-                done_at: None,
-                dependencies: vec![],
-                has_old_core_release: false,
-                has_deferred_watch: false,
-                trigger_met: false,
-                do_not_complete: false,
-                delivered_checks: vec![],
-            },
-        );
-
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
-            .with_tasks(task_metadata);
-
-        let findings = p5_phantom_done::check(&ctx);
-        assert_eq!(
-            findings.len(),
-            1,
-            "expected exactly one finding (runs.db unreadable); got {:?}",
-            findings
-        );
-        let f = &findings[0];
-        assert_eq!(f.pattern(), Pattern::P5PhantomDone);
-        assert_eq!(
-            f.severity(),
-            Severity::Medium,
-            "unreadable runs.db must emit Medium; got {:?}",
-            f.severity()
-        );
-        assert_eq!(f.subject_key(), "8000");
-        assert!(
-            f.summary().to_lowercase().contains("runs.db unreadable"),
-            "summary should mention 'runs.db unreadable'; got {:?}",
-            f.summary()
-        );
-        // Evidence must be RunsDb citing the events table and task_id.
-        let runsdb_ev = f.evidence().iter().find_map(|e| match e {
-            EvidenceRef::RunsDb { table, key } => Some((table, key)),
-            _ => None,
-        });
-        let (table, key) = runsdb_ev.expect("EvidenceRef::RunsDb must be present");
-        assert_eq!(table, "events");
-        assert!(
-            key.contains("8000"),
-            "RunsDb key should contain task_id '8000'; got {:?}",
-            key
-        );
-    }
-
     /// Degenerate Cargo.lock-only case: when `metadata.files` contains ONLY
     /// `Cargo.lock` (no other entries to corroborate), the `is_cargo_lock_only`
     /// guard's precondition is violated — there are no "other entries" that
@@ -981,7 +909,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1085,7 +1014,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // Sanity: full check returns the single phantom finding.
@@ -1131,12 +1061,16 @@ mod tests {
     /// gap: no existing test exercises a context built with `.targeting(..)`.
     #[test]
     fn check_pre_done_equivalent_to_scoped_check() {
-        let conn = seed_db();
-        // Phantom-done task 5000 — same shape as check_pre_done_filters_to_single_task.
-        insert_task_completed_event(&conn, "5000");
-        // Phantom-done task 5001 — deliberately a second phantom so the target filter
-        // is load-bearing (without it scoped_findings would contain both 5000 and 5001).
-        insert_task_completed_event(&conn, "5001");
+        // One seeded runs.db per context, each holding the same events.
+        let seeded = || {
+            let conn = seed_db();
+            // Phantom-done task 5000 — same shape as check_pre_done_filters_to_single_task.
+            insert_task_completed_event(&conn, "5000");
+            // Phantom-done task 5001 — deliberately a second phantom so the target filter
+            // is load-bearing (without it scoped_findings would contain both 5000 and 5001).
+            insert_task_completed_event(&conn, "5001");
+            runs_db(conn)
+        };
 
         let mut git = MockGitOps::new();
         // Task 5000: claimed commit's diff doesn't cover the metadata file.
@@ -1209,11 +1143,13 @@ mod tests {
         let jc = MockJCodemunchOps::new();
 
         // ctx_a: no target filter — passed to check_pre_done with explicit task_id.
-        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(seeded())
             .with_tasks(task_metadata.clone());
 
         // ctx_b: scoped to task 5000 — passed to check (the periodic-sweep entry point).
-        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(seeded())
             .with_tasks(task_metadata)
             .targeting("5000");
 
@@ -1302,7 +1238,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345G");
@@ -1358,7 +1295,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GALL");
@@ -1443,7 +1381,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1510,7 +1449,8 @@ mod tests {
                 },
             );
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+                .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
             p5_phantom_done::check(&ctx)
         };
@@ -1649,7 +1589,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1757,7 +1698,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // (a) must PASS the gate.
@@ -1894,7 +1836,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345DIR");
@@ -1950,7 +1893,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345INFRA");
@@ -2019,7 +1963,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345LSERR");
@@ -2093,7 +2038,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345LGERR");
@@ -2173,7 +2119,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIERR");
@@ -2237,7 +2184,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GINONE");
@@ -2303,7 +2251,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIMIX");
@@ -2368,7 +2317,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345PRIME");
@@ -2414,7 +2364,8 @@ mod tests {
                 pre_done_meta("6345SDIFF", "review", &["crates/reify-x/src/gone.rs"]),
             );
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+                .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
             p5_phantom_done::check_pre_done(&ctx, "6345SDIFF")
         };
@@ -2483,7 +2434,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345CAP");
@@ -2547,7 +2499,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6200");
@@ -2614,7 +2567,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2703,7 +2657,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2821,7 +2776,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2902,7 +2858,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2997,7 +2954,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         p5_phantom_done::check(&ctx)
@@ -3137,7 +3095,8 @@ mod tests {
             },
         );
         let jc = InertJc;
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         for (caller, findings) in [
@@ -3229,7 +3188,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3341,7 +3301,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3429,7 +3390,8 @@ mod tests {
         // No callers returned → stranded.
         // (set_find_references not called → defaults to empty vec)
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3545,7 +3507,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3632,7 +3595,8 @@ mod tests {
             }],
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3712,7 +3676,8 @@ mod tests {
         );
         // No callers set → empty.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3793,7 +3758,8 @@ mod tests {
         );
         // No callers.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3890,7 +3856,8 @@ mod tests {
         );
         // No callers for either — nothing is rescued by find_references.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3923,7 +3890,6 @@ mod tests {
     /// id, no path.
     #[test]
     fn h2_run_level_unexamined_finding_is_about_no_task_and_no_path() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
         let mut task_metadata = HashMap::new();
@@ -3954,7 +3920,7 @@ mod tests {
                 delivered_checks: vec![],
             },
         );
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let f = p5_phantom_done::live_path_run_unexamined(&ctx, "E_JC_INDEX_STALE")
@@ -4025,7 +3991,8 @@ mod tests {
             "read body: timed out reading response",
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4141,7 +4108,8 @@ mod tests {
         );
         jc.set_find_references("crates/reify-compiler/src/compile.rs", "beta", vec![]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4421,7 +4389,8 @@ mod tests {
             }],
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // REGR1: must produce at least one new-pattern finding.
@@ -4578,7 +4547,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4669,7 +4639,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4760,7 +4731,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4857,10 +4829,11 @@ mod tests {
     }
 
     /// The sweep's P5PhantomDone findings over the one task `meta`.
-    fn sweep_phantom_done(conn: &Connection, git: &MockGitOps, meta: TaskMetadata) -> Vec<Finding> {
+    fn sweep_phantom_done(runs_db: RunsDb, git: &MockGitOps, meta: TaskMetadata) -> Vec<Finding> {
         let jc = MockJCodemunchOps::new();
         let tasks = HashMap::from([(meta.task_id.clone(), meta)]);
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), conn, git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_runs_db(runs_db)
             .with_tasks(tasks);
         p5_phantom_done::check(&ctx)
             .into_iter()
@@ -4897,7 +4870,7 @@ mod tests {
         git.set_log_grep("main", "7000", vec![]);
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7000", "merged", "reaped_7000", &["crates/x/a.rs"]),
         );
@@ -4915,7 +4888,7 @@ mod tests {
         git.set_log_grep_error("main", "7001", "fatal: unable to read pack");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7001", "merged", "reaped_7001", &["crates/x/a.rs"]),
         );
@@ -4932,7 +4905,7 @@ mod tests {
         git.set_path_tracked_on_error("main", "crates/x/a.rs", "fatal: unable to read tree");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7002", "merged", "reaped_7002", &["crates/x/a.rs"]),
         );
@@ -4949,7 +4922,7 @@ mod tests {
         git.set_log_grep_error("main", "7003", "fatal: unable to read pack");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7003", "merged", "stale_7003", &["crates/x/a.rs"]),
         );
@@ -4976,7 +4949,7 @@ mod tests {
         git.set_path_tracked_on_error("main", "crates/x/b.rs", "fatal: unable to read tree");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7004", "merged", "stale_7004", &["crates/x/a.rs", "crates/x/b.rs"]),
         );
@@ -4999,7 +4972,7 @@ mod tests {
         git.set_path_tracked_on("main", "crates/x/a.rs", true);
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7005", "merged", "stale_7005", &["crates/x/a.rs"]),
         );
@@ -5011,6 +4984,163 @@ mod tests {
             "the answered rescue's own verdict, unprefixed; got {:?}",
             f.detail()
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // An unanswerable runs.db is one run-level degradation, never per task
+    // -----------------------------------------------------------------------
+
+    /// A done `merged` task claiming `commit`, whose diff against main covers
+    /// its one file, so only a runs.db verdict could flag it.
+    fn landed_merged(git: &mut MockGitOps, task_id: &str) -> TaskMetadata {
+        let commit = format!("landed_{task_id}");
+        let file = format!("crates/x/{task_id}.rs");
+        git.set_diff_changed_paths("main", &commit, vec![file.clone()]);
+        swept_meta(task_id, "merged", &commit, &[&file])
+    }
+
+    fn corpus(metas: Vec<TaskMetadata>) -> HashMap<String, TaskMetadata> {
+        metas
+            .into_iter()
+            .map(|meta| (meta.task_id.clone(), meta))
+            .collect()
+    }
+
+    /// A runs.db that passes the handle's table probe but whose `events`
+    /// table lacks the columns P5's queries read, so every query fails.
+    fn runs_db_failing_every_query() -> RunsDb {
+        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        conn.execute_batch("CREATE TABLE events (id INTEGER);")
+            .expect("create drifted events table");
+        let runs_db = RunsDb::from_connection(":memory:", conn);
+        assert_eq!(runs_db.unavailable_cause(), None, "the table probe passes");
+        runs_db
+    }
+
+    fn assert_no_runs_db_finding(findings: &[Finding]) {
+        for f in findings {
+            assert_ne!(f.severity(), Severity::Medium, "no per-task Medium; got {f:?}");
+            assert!(
+                !f.detail().contains("runs.db unreadable"),
+                "no per-task runs.db finding; got {f:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unavailable_runs_db_yields_no_per_task_finding_and_one_degradation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let absent = tmp.path().join("absent.db");
+        let mut git = MockGitOps::new();
+        let landed_a = landed_merged(&mut git, "8100");
+        let landed_b = landed_merged(&mut git, "8101");
+        git.set_diff_changed_paths("main", "stale_8102", vec![]);
+        git.set_log_grep("main", "8102", vec![]);
+        git.set_path_tracked_on("main", "crates/x/8102.rs", false);
+        let unlanded = swept_meta("8102", "merged", "stale_8102", &["crates/x/8102.rs"]);
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(RunsDb::open(tmp.path(), Some(&absent)))
+            .with_tasks(corpus(vec![landed_a, landed_b, unlanded]));
+        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+
+        assert_eq!(findings.len(), 1, "only the unlanded task; got {findings:?}");
+        assert_eq!(findings[0].subject_key(), "8102");
+        assert_eq!(findings[0].severity(), Severity::High);
+        assert_eq!(
+            findings[0].detail(),
+            DIFF_MISMATCH,
+            "the git-diff leg still runs without runs.db"
+        );
+        assert_no_runs_db_finding(&findings);
+        assert!(
+            matches!(
+                runs_db_degraded(true, ctx.runs_db(), &used),
+                Some(Degradation::SourceUnavailable { .. })
+            ),
+            "{used:?}"
+        );
+        assert!(!absent.exists(), "the handle must not create runs.db");
+    }
+
+    #[test]
+    fn a_runs_db_query_that_fails_mid_run_yields_no_per_task_finding_and_one_degradation() {
+        let mut git = MockGitOps::new();
+        let landed_a = landed_merged(&mut git, "8200");
+        let landed_b = landed_merged(&mut git, "8201");
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![landed_a, landed_b]));
+        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+
+        assert!(findings.is_empty(), "{findings:?}");
+        match &used {
+            DbUse::Failed { cause } => assert!(!cause.is_empty(), "the cause is named"),
+            other => panic!("a failed query must report Failed; got {other:?}"),
+        }
+        assert!(
+            matches!(
+                runs_db_degraded(true, ctx.runs_db(), &used),
+                Some(Degradation::QueryFailed { .. })
+            ),
+            "{used:?}"
+        );
+    }
+
+    #[test]
+    fn pre_done_with_an_unanswerable_runs_db_yields_no_runs_db_finding() {
+        let mut git = MockGitOps::new();
+        let landed = landed_merged(&mut git, "8300");
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![landed]));
+        let (findings, used) = p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, "8300");
+
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(matches!(used, DbUse::Failed { .. }), "{used:?}");
+    }
+
+    /// The pre-done runs.db use of `meta` against a runs.db failing every
+    /// query, so `DbUse::Read` proves no query ran.
+    fn pre_done_runs_db_use(git: &MockGitOps, meta: TaskMetadata) -> DbUse {
+        let task_id = meta.task_id.clone();
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![meta]));
+        p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, &task_id).1
+    }
+
+    #[test]
+    fn pre_done_without_provenance_never_queries_runs_db() {
+        let mut git = MockGitOps::new();
+        git.set_path_tracked_on("main", "crates/x/8400.rs", true);
+
+        let used = pre_done_runs_db_use(
+            &git,
+            pre_done_meta("8400", "in-progress", &["crates/x/8400.rs"]),
+        );
+
+        assert_eq!(used, DbUse::Read, "a provenance-less hook call asks runs.db nothing");
+    }
+
+    #[test]
+    fn pre_done_with_non_merged_provenance_never_queries_runs_db() {
+        let mut git = MockGitOps::new();
+        let mut meta = landed_merged(&mut git, "8401");
+        meta.done_provenance
+            .as_mut()
+            .expect("landed_merged writes provenance")
+            .kind = Some("found_on_main".to_string());
+
+        let used = pre_done_runs_db_use(&git, meta);
+
+        assert_eq!(used, DbUse::Read, "only merged provenance is corroborated against runs.db");
     }
 }
 

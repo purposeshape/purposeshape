@@ -111,11 +111,8 @@ fn main() -> ExitCode {
         Ok(tracked) => tracked,
         Err(refused) => return refused,
     };
-    // `conn`/`task_metadata` are inert placeholders the PDIAG lane never reads.
-    let conn = rusqlite::Connection::open_in_memory()
-        .expect("in-memory sqlite connection for AuditContext placeholder");
     let jc = NoopJCodemunchOps;
-    let ctx = AuditContext::new(root, &conn, &git, &jc);
+    let ctx = AuditContext::new(root, &git, &jc);
 
     // `census_summary` is `live_counts` plus the swept-file count: the counts
     // already omit zero-count files and yield ascending path order, which is
