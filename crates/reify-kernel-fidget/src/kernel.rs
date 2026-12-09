@@ -496,7 +496,9 @@ impl GeometryKernel for FidgetKernel {
     /// problem isn't the handle, it's the unsupported op) and wasteful
     /// (the lookup adds cost for no diagnostic value). When the
     /// SDF→Mesh meshing follow-up lands and queries become available,
-    /// the handle-validity check moves to the front of this method.
+    /// the handle-validity check moves to the front of this method, and
+    /// `tests/kernel_contract.rs` moves from `fixture = none` to a fixture
+    /// whose handle the probe query answers on.
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         Err(unsupported_query(query, KernelId::Fidget))
     }
