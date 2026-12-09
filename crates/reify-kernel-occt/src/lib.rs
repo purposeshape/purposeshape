@@ -36,6 +36,8 @@ mod ffi;
 mod ffi_contract_tests;
 #[cfg(test)]
 mod step_transfer_status_ffi_tests;
+#[cfg(test)]
+mod export_step_empty_input_ffi_tests;
 mod ffi_fault;
 pub use ffi::ffi::TopologyCacheBuildCounts;
 

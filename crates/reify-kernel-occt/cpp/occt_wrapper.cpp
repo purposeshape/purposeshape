@@ -529,7 +529,7 @@ static bool shape_has_no_topology(const TopoDS_Shape& s) {
 ///     before the process-global STEP mutex is taken.
 /// The blast radius is bounded and measured, and does not depend on the
 /// format: the build pipeline COMPOUNDS every product body before exporting
-/// (`engine_build.rs` Phase-B, :4996-5010), and a compound holding any real
+/// (`engine_build.rs`, `export_product_bodies`), and a compound holding any real
 /// solid has topology, so this guard cannot fire on an empty body sitting
 /// alongside real ones. Only "the whole product collapsed" reaches it —
 /// pinned by `harness_occt::empty_shape_consumer_guard_integration::

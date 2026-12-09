@@ -36,6 +36,7 @@ use reify_ir::{
     GeometryQuery, KernelFault, Value,
 };
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::stl_bytes::binary_stl_aabb;
 
 /// Build an axis-aligned cube of side `side`, centred on the origin
 /// (`make_box` centres its output — cpp/occt_wrapper.cpp).
@@ -534,8 +535,11 @@ fn execute_loft_of_real_profiles_still_succeeds() {
 // not apply and these get their own sibling assertion rather than one helper
 // straddling two error enums.
 
-/// Every format `OcctKernel` can be asked to export, other than STEP (which
-/// has its own named tests below, beside its own C++ guard).
+/// Every format `OcctKernel` can be asked to export, other than STEP, which has
+/// its own named tests below. Through `OcctKernel` all of them are refused by
+/// the one format-independent guard, so none of these tests reaches
+/// `export_step`'s own C++ check; that is pinned in-crate, through the bridge,
+/// by `export_step_empty_input_ffi_tests.rs`.
 const NON_STEP_FORMATS: [ExportFormat; 3] =
     [ExportFormat::Stl, ExportFormat::Obj, ExportFormat::ThreeMF];
 
@@ -563,16 +567,6 @@ fn assert_export_rejected_as_empty<T>(result: Result<T, ExportError>, buf: &[u8]
         ),
         Err(other) => panic!("{what}: expected Kernel(ContractViolation), got {other:?}"),
     }
-}
-
-/// The triangle count a binary STL declares in its header: a little-endian
-/// `u32` at bytes 80..84, after the 80-byte comment block.
-fn stl_triangle_count(buf: &[u8]) -> u32 {
-    let count: [u8; 4] = buf
-        .get(80..84)
-        .and_then(|b| b.try_into().ok())
-        .unwrap_or_else(|| panic!("binary STL too short for a header: {} bytes", buf.len()));
-    u32::from_le_bytes(count)
 }
 
 /// The number of `<triangle ` elements in a 3MF package. `write_3mf` stores
@@ -713,7 +707,7 @@ fn stl_and_3mf_export_of_a_real_box_still_succeeds() {
         .export(solid, ExportFormat::Stl, &mut stl)
         .expect("STL export of a real solid must succeed");
     assert_eq!(
-        stl_triangle_count(&stl),
+        binary_stl_aabb(&stl).triangles,
         12,
         "a box's STL must carry 2 triangles per face"
     );
@@ -749,7 +743,7 @@ fn stl_export_of_a_compound_holding_an_empty_member_still_succeeds() {
         .export(compound.id, ExportFormat::Stl, &mut buf)
         .expect("STL export of a compound that holds real solids must succeed");
     assert_eq!(
-        stl_triangle_count(&buf),
+        binary_stl_aabb(&buf).triangles,
         24,
         "both boxes must survive the STL export; the empty member contributes none"
     );
