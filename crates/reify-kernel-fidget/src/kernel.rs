@@ -233,12 +233,10 @@ impl FidgetKernel {
         y: f32,
         z: f32,
     ) -> Result<f32, QueryError> {
-        let tree = self.trees.get(&handle).ok_or_else(|| {
-            QueryError::QueryFailed(format!(
-                "Fidget SDF kernel: invalid handle {} (no Tree registered)",
-                handle.0
-            ))
-        })?;
+        let tree = self
+            .trees
+            .get(&handle)
+            .ok_or(QueryError::InvalidHandle(handle))?;
 
         let shape = fidget::jit::JitShape::from(tree.clone());
         let mut eval = fidget::jit::JitShape::new_point_eval();
@@ -486,29 +484,25 @@ impl GeometryKernel for FidgetKernel {
         }
     }
 
-    /// Note on handle validation: this method does NOT check whether the
-    /// handle on the query refers to a registered Tree before returning the
-    /// unsupported-query rejection. That's a small inconsistency with
-    /// `execute(Boolean { ... })` — which surfaces `InvalidReference` for
-    /// unknown handles — but it's deliberate: every Sdf query is uniformly
-    /// unsupported (queries require meshing first), so reporting the
-    /// handle-validity status would be both misleading (the operator's
-    /// problem isn't the handle, it's the unsupported op) and wasteful
-    /// (the lookup adds cost for no diagnostic value). When the
-    /// SDF→Mesh meshing follow-up lands and queries become available,
-    /// the handle-validity check moves to the front of this method, and
-    /// `tests/kernel_contract.rs` moves from `fixture = none` to a fixture
-    /// whose handle the probe query answers on.
+    /// A dangling primary handle is `InvalidHandle` (PRD L6); every query on a
+    /// live Sdf handle is unsupported, since queries need meshing first.
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+        let handle = query.primary_handle();
+        if !self.trees.contains_key(&handle) {
+            return Err(QueryError::InvalidHandle(handle));
+        }
         Err(unsupported_query(query, KernelId::Fidget))
     }
 
     fn export(
         &self,
-        _handle: GeometryHandleId,
+        handle: GeometryHandleId,
         format: ExportFormat,
         _writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
+        if !self.trees.contains_key(&handle) {
+            return Err(ExportError::InvalidHandle(handle));
+        }
         Err(unsupported_export_format(format, KernelId::Fidget))
     }
 
