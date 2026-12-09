@@ -1055,6 +1055,26 @@ mod tests {
         );
     }
 
+    /// [`REQUIRE_ORPHAN_AUDIT_VAR`] names the variable verify exports. The name
+    /// has a home on each side of the Rust/Python boundary, and the Python-side
+    /// tests only watch theirs, so this pins a Rust-side rename — the same
+    /// duplication-pinning pattern as
+    /// `exclude_crates_const_matches_audit_script_declaration`.
+    #[test]
+    fn require_orphan_audit_var_is_the_name_verify_exports() {
+        let (_script, repo_root) = resolve_script_and_root();
+        let environment_py = repo_root.join("scripts/reify_verify/environment.py");
+        let source = std::fs::read_to_string(&environment_py)
+            .unwrap_or_else(|e| panic!("read {environment_py:?}: {e}"));
+        let literal = format!("\"{REQUIRE_ORPHAN_AUDIT_VAR}\"");
+        assert!(
+            source.contains(&literal),
+            "{environment_py:?} does not contain {literal}: verify no longer exports the \
+             variable run_orphan_audit reads. A rename on either side silently disarms the \
+             gate's require-flag, so rename both together."
+        );
+    }
+
     /// Ties [`EXCLUDE_CRATES`] to the gate that keeps its premise true: every
     /// excluded crate must be named by a `scripts/crate-strata.json` crate rule
     /// that forbids it from EVERY stratum, and no `exceptions[]` row may excuse
