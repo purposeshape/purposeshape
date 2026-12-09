@@ -483,7 +483,7 @@ echo ""
 echo "--- plan_narrowing_axis_match / plan_offaxis_match / plan_narrowing_axis_count ---"
 
 _AXIS_SAMPLE_PLAN="# verify.sh plan — action=all profile=both scope=branch include_infra=1 nextest=1 role=task
-# narrowing — NARROW_ACTIVE=1 affected=reify-doc reify-ir closure=reify-doc reify-ir
+# narrowing — NARROW_ACTIVE=1 affected=reify-doc,reify-ir closure=reify-doc,reify-ir
 # --- commands (executed in order; '&&' semantics — stop on first failure) ---
 export LD_LIBRARY_PATH=\"\${REIFY_AMBIENT_LD_LIBRARY_PATH-}\"; ./scripts/check-manifold-deps.sh
 timeout --kill-after=60 45m nice -n 15 ionice -c 2 -n 7 cargo clippy -p reify-doc -p reify-ir --all-targets -- -D warnings
@@ -750,17 +750,13 @@ _defined_without() { declare -F "$1" >/dev/null && refute _body_has "$1" "$2"; }
 # A realistic dump in today's field order, with a lookalike on every line that
 # is not the header being read: the preamble, the retry marker printed BEFORE
 # the header (nextest_debug=), a NOTE carrying role=, and a command line that
-# repeats RUN_RUST=, HEAVY= and nextest= with other values. The narrowing header
-# spans three physical lines: its affected/closure lists are newline-separated
-# today (PRD §2.4 defect 7).
+# repeats RUN_RUST=, HEAVY= and nextest= with other values.
 _HDR_DUMP="warning: apply_env — REIFY_TEST_SEMAPHORE_WAIT unset, using the default
 @@REIFY_RETRY_SCOPE=failed_only@@ nextest_debug=0 nextest_release=0 run_all=0 gui=0
 # verify.sh plan — action=all profile=both scope=branch include_infra=1 nextest=1 role=merge
 # NOTE: include_infra=1 under role=task gets the selective per-artifact infra subset only
 # scope decision — RUN_RUST=1 RUN_GUI=0 RUN_OCCT_GATE=1 RUN_GUI_VITEST=0
-# narrowing — NARROW_ACTIVE=1 affected=reify-doc
-reify-ir closure=reify-doc
-reify-ir from_diff=1
+# narrowing — NARROW_ACTIVE=1 affected=reify-doc,reify-ir closure=reify-doc,reify-ir from_diff=1
 # heavy partition — HEAVY=excluded
 # --- environment (process-level; inherited by every command below) ---
 # CARGO_INCREMENTAL=0
@@ -787,15 +783,26 @@ assert "plan_header_field (b3): scope RUN_GUI_VITEST -> 0" \
 assert "plan_header_field (c): heavy HEAVY -> excluded (not the command line's HEAVY=only)" \
     _field_is "$_HDR_DUMP" heavy HEAVY excluded
 
-# (d) narrowing header, including its continuation lines.
+# (d) narrowing header: one line, its crate lists comma-joined.
 assert "plan_header_field (d1): narrowing NARROW_ACTIVE -> 1" \
     _field_is "$_HDR_DUMP" narrowing NARROW_ACTIVE 1
-assert "plan_header_field (d2): narrowing from_diff -> 1 (the field on the last continuation line)" \
+assert "plan_header_field (d2): narrowing from_diff -> 1" \
     _field_is "$_HDR_DUMP" narrowing from_diff 1
-assert "plan_header_field (d3): narrowing affected -> the whole crate list, single-space joined" \
-    _field_is "$_HDR_DUMP" narrowing affected "reify-doc reify-ir"
-assert "plan_header_field (d4): narrowing closure -> the whole crate list, single-space joined" \
-    _field_is "$_HDR_DUMP" narrowing closure "reify-doc reify-ir"
+assert "plan_header_field (d3): narrowing affected -> the comma-joined crate list, one token" \
+    _field_is "$_HDR_DUMP" narrowing affected "reify-doc,reify-ir"
+assert "plan_header_field (d4): narrowing closure -> the comma-joined crate list, one token" \
+    _field_is "$_HDR_DUMP" narrowing closure "reify-doc,reify-ir"
+
+_HDR_BARE_NEXT_LINE="# narrowing — NARROW_ACTIVE=1 affected=reify-doc
+reify-ir from_diff=1
+# --- commands (executed in order; '&&' semantics — stop on first failure) ---
+cargo clippy -p reify-doc --all-targets"
+assert "plan_header_field (d5): a bare line right after the header is not part of it" \
+    _field_absent "$_HDR_BARE_NEXT_LINE" narrowing from_diff
+
+_HDR_SPACED_LIST="# narrowing — NARROW_ACTIVE=1 affected=reify-doc reify-ir closure="
+assert "plan_header_field (d6): a field's value is one token" \
+    _field_is "$_HDR_SPACED_LIST" narrowing affected reify-doc
 
 # (e) PRESENT BUT EMPTY is not ABSENT: verify.sh prints `closure=` with nothing
 # after it when no closure was computed, and a caller asserting on "" must not
@@ -924,14 +931,13 @@ _step_is() {
     [ "$_rc" -eq 0 ] && [ "$_got" = "$4" ]
 }
 
-# Above the commands marker sit a preamble line and a defect-7 narrowing
-# continuation line, neither a step though both are non-comment lines. Inside the
-# block, a comment line and an empty line must not advance the index.
+# Above the commands marker sit a preamble line and the retry marker the printer
+# puts before the header, neither a step though both are non-comment lines. Inside
+# the block, a comment line and an empty line must not advance the index.
 _STEP_DUMP="warning: cargo nextest availability probe retried once
+@@REIFY_RETRY_SCOPE=failed_only@@ nextest_debug=0 nextest_release=0 run_all=0 gui=0
 # verify.sh plan — action=all profile=debug scope=branch include_infra=0 nextest=1 role=task
-# narrowing — NARROW_ACTIVE=1 affected=reify-doc
-reify-ir closure=reify-doc
-reify-ir from_diff=1
+# narrowing — NARROW_ACTIVE=1 affected=reify-doc,reify-ir closure=reify-doc,reify-ir from_diff=1
 # --- commands (executed in order; '&&' semantics — stop on first failure) ---
 ./scripts/tree-sitter-generate.sh
 ./scripts/tree-sitter-freshness.sh ensure
@@ -953,8 +959,8 @@ assert "plan_step_index (e): an absent ERE -> -1" \
     _step_is "$_STEP_DUMP" 'cargo build --release' '' -1
 
 # (f) Lines above the commands marker are never steps.
-assert "plan_step_index (f1): a narrowing continuation line is not a step -> -1" \
-    _step_is "$_STEP_DUMP" '^reify-ir closure=' '' -1
+assert "plan_step_index (f1): the retry marker is not a step -> -1" \
+    _step_is "$_STEP_DUMP" '^@@REIFY_RETRY_SCOPE=' '' -1
 assert "plan_step_index (f2): the preamble's 'cargo nextest' is not a step -> step 3" \
     _step_is "$_STEP_DUMP" 'cargo nextest' '' 3
 
@@ -995,8 +1001,8 @@ assert "plan_step_index (j4): ERE 'cargo (' from past the last step -> still rc 
     _refused_naming plan_step_index "'cargo ('" -- plan_step_index "$_STEP_DUMP" 'cargo (' 5
 
 # (k) REAL-PRINTER CONTROL on Section 9's certified `verify.sh lint` capture.
-# That plan has no retry marker and no narrowing continuation line, so every
-# non-comment line is a step and plan_count_noncomment_lines counts the steps.
+# That plan has no retry marker, so every non-comment line is a step and
+# plan_count_noncomment_lines counts the steps.
 _REAL_STEPS="$(plan_count_noncomment_lines "$_REAL_DUMP")"
 assert "plan_step_index (k1): the real plan's first step -> 0" \
     _step_is "$_REAL_DUMP" '' '' 0
