@@ -75,9 +75,10 @@ use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 
 use super::make::{Made, Make};
 use super::open::Open;
-use super::reader::{Answers, Reader};
+use super::reader::{Answers, Autos, Reader};
 use super::state_tests::{StateTests, constrained, presence, rewritten};
 use super::unbuilt::census;
+use crate::auto_sites::AutosAt;
 use crate::cause::{Class, Undefined};
 use crate::core_seam::Answered;
 use crate::failure::{InstanceFailure, Unbuilt};
@@ -86,6 +87,7 @@ pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
     tree: CompiledExpr,
     tests: StateTests,
+    autos: Autos,
     answers: HashMap<ValueCellId, Value>,
     /// Each reference answered undefined, with its class.
     classes: HashMap<ValueCellId, Class>,
@@ -150,12 +152,15 @@ pub(crate) struct UnitEnd {
 }
 
 impl<'u> Rounds<'u> {
-    pub(crate) fn new(unit: &'u Unit) -> Self {
+    /// The rounds of `unit`, the constructor `auto`s it writes named at
+    /// `autos_at`, where it writes any; with none, each reads as unbuilt.
+    pub(crate) fn new(unit: &'u Unit, autos_at: Option<&AutosAt>) -> Self {
         let (tree, tests) = rewritten(&unit.tree);
         Self {
             unit,
             tree,
             tests,
+            autos: autos_at.map_or_else(Autos::default, |at| Autos::of(unit, at)),
             answers: HashMap::new(),
             classes: HashMap::new(),
             made: Made::default(),
@@ -190,7 +195,7 @@ impl<'u> Rounds<'u> {
             opened: &self.opened,
             classes: &self.classes,
         };
-        let reader = Reader::new(&self.unit.references, &self.tests, answers);
+        let reader = Reader::new(&self.unit.references, &self.tests, &self.autos, answers);
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
         if asked.made_in_set_iteration {
@@ -418,7 +423,7 @@ mod tests {
     /// Steps `unit` to its end, answering each need with `answer`, and
     /// gives the end and every need in order.
     fn driven(unit: &Unit, answer: impl FnMut(&Ref) -> Answered) -> (Next, Vec<Vec<Ref>>) {
-        driven_from(Rounds::new(unit), answer)
+        driven_from(Rounds::new(unit, None), answer)
     }
 
     fn driven_from(
@@ -549,7 +554,7 @@ mod tests {
             "fn helper(i : Int) -> Length { i * 1mm }\n\
              structure def A { let f = |i : Int| helper(i)  let ps = generate(2, f) }\n",
         );
-        let lambda = match Rounds::new(member_unit(&definitions, "A", "f")).next() {
+        let lambda = match Rounds::new(member_unit(&definitions, "A", "f"), None).next() {
             Next::Finished(result) => result.value,
             other => panic!("`f` has no reads and finishes at once, not {other:?}"),
         };
@@ -786,7 +791,7 @@ mod tests {
              structure def A { param w : Length = 2mm  \
              let d = [Plate(t: 1mm), Plate(t: w)] }\n",
         );
-        let mut rounds = Rounds::new(member_unit(&definitions, "A", "d"));
+        let mut rounds = Rounds::new(member_unit(&definitions, "A", "d"), None);
         let Next::Need(need) = rounds.next() else {
             panic!("the first round needs a read and a make");
         };
@@ -823,7 +828,7 @@ mod tests {
     #[test]
     fn a_unit_with_no_reads_finishes_at_once() {
         let definitions = compiled("structure def A { let k = 2mm * 3 }\n");
-        let mut rounds = Rounds::new(member_unit(&definitions, "A", "k"));
+        let mut rounds = Rounds::new(member_unit(&definitions, "A", "k"), None);
         match rounds.next() {
             Next::Finished(result) => {
                 assert_eq!(result.value, length(6.0));
@@ -990,7 +995,7 @@ mod tests {
     /// Steps `unit` to its end, answering each read with `answer` and each
     /// make with `made`, and gives the class its end keeps beside its value.
     fn made_with_of(unit: &Unit, answer: impl Fn(&Ref) -> Answered, made: &Value) -> Option<Class> {
-        let mut rounds = Rounds::new(unit);
+        let mut rounds = Rounds::new(unit, None);
         for _ in 0..10 {
             match rounds.next() {
                 Next::Need(need) => {
@@ -1047,7 +1052,7 @@ mod tests {
     /// Steps `unit` to its end, answering each make with `made` and each
     /// open with `opened`, and gives the end and the step of each open.
     fn opened_with(unit: &Unit, made: &Value, opened: &Answered) -> (Next, Vec<Ref>) {
-        let mut rounds = Rounds::new(unit);
+        let mut rounds = Rounds::new(unit, None);
         let mut opens = Vec::new();
         for _ in 0..10 {
             match rounds.next() {

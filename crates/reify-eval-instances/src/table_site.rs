@@ -47,7 +47,10 @@ impl TableSite<'_> {
     pub(crate) fn cell(&self, unit: UnitId) -> CellSource {
         let unit = self.unit(unit);
         match self {
-            TableSite::Definition(_) => CellSource::Own { unit },
+            TableSite::Definition(_) => CellSource::Own {
+                unit,
+                autos_at: None,
+            },
             TableSite::Braces { .. } => CellSource::Braces { unit },
         }
     }

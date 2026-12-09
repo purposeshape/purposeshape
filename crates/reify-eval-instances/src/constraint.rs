@@ -30,7 +30,7 @@ impl Kind for ConstraintKind {
             Ok(unit) => unit,
             Err(answered) => return answered,
         };
-        match drive::run(cx, &unit).await {
+        match drive::run(cx, &unit, None).await {
             Ended::Finished(end) => {
                 core_seam::value(Verdict::of(&end.value, end.undefined, end.read))
             }

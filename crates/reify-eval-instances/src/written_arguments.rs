@@ -4,9 +4,10 @@
 //! collection's entry. The instance of the sub holds them as a constant, so
 //! its cells follow its arguments. An argument written `auto` is an unknown
 //! of the writer, named by the site that member and the parameter make
-//! ([`WrittenArguments::unknown_site`]). Arguments with no `auto` keep no
-//! member, so the instances of equal subs stay equal in content (contract
-//! 5.3).
+//! ([`WrittenArguments::unknown_site`]), as is an `auto` one writes as a
+//! constructor call's argument ([`WrittenArguments::autos_at`]). Arguments
+//! with no `auto` keep no member, so the instances of equal subs stay equal
+//! in content (contract 5.3).
 
 use std::hash::{Hash, Hasher};
 
@@ -82,7 +83,7 @@ impl WrittenArguments {
             writer,
             written_for: arguments
                 .iter()
-                .any(|argument| argument.unknown)
+                .any(|argument| argument.unknown || !argument.constructor_autos.is_empty())
                 .then_some(written_for),
             arguments,
         }
@@ -99,6 +100,27 @@ impl WrittenArguments {
             .as_ref()
             .expect("arguments with one written `auto` keep the member written for")
             .unknown_site(parameter)
+    }
+
+    /// Where the constructor `auto`s the last argument written for
+    /// `parameter` writes are named, where it writes any.
+    ///
+    /// # Panics
+    ///
+    /// If it writes one, and so these arguments keep no member written for.
+    pub(crate) fn autos_at(&self, parameter: &PathName) -> Option<AutosAt> {
+        let last = self
+            .arguments
+            .iter()
+            .rfind(|argument| argument.parameter == *parameter)?;
+        if last.constructor_autos.is_empty() {
+            return None;
+        }
+        let written_for = self
+            .written_for
+            .as_ref()
+            .expect("arguments writing a constructor `auto` keep the member written for");
+        Some(written_for.autos_at(parameter))
     }
 
     pub(crate) fn writer(&self) -> &DefinitionName {

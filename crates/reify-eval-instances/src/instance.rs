@@ -113,6 +113,7 @@ use reify_eval_source::{
 };
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::auto_sites::AutosAt;
 use crate::constraint_form::ConstraintForm;
 use crate::content::content_of;
 use crate::core_seam;
@@ -1136,7 +1137,10 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
         Some(WrittenArgument::Unit { written_in, unit }) => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(match written_in {
-                ArgumentScope::Call => CellSource::Call { unit },
+                ArgumentScope::Call => CellSource::Call {
+                    unit,
+                    autos_at: arguments.autos_at(name),
+                },
                 ArgumentScope::Braces => CellSource::Braces { unit },
             })
         }
@@ -1164,7 +1168,15 @@ fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument
 /// value, the failure naming what has no unit.
 fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
     match member.unit {
-        Some(unit) => Evaluation::Cell(site.cell(unit)),
+        Some(unit) => Evaluation::Cell(match (&member.name, site) {
+            (Some(name), TableSite::Definition(_)) if !member.constructor_autos.is_empty() => {
+                CellSource::Own {
+                    unit: site.unit(unit),
+                    autos_at: Some(AutosAt::of_member(name)),
+                }
+            }
+            _ => site.cell(unit),
+        }),
         None if member.unknown => Evaluation::Unknown,
         None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
         None => Evaluation::Cell(CellSource::Nothing),
@@ -1453,6 +1465,7 @@ mod tests {
             Some(declarations::cell(
                 &CellSource::Own {
                     unit: unit_key::of(&in_entry("Asm"), count_unit),
+                    autos_at: None,
                 },
                 &UnitPlace {
                     at_root: true,
