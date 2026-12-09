@@ -853,8 +853,11 @@ assert_output_purity "B7"
 #     wrapper emits, the fused manifest write, the tree pin, the child subset
 #     plan, the shared JUnit reader and the whole output contract.
 #
-# (2) CALL 1 EXECUTES THE WRAPPER'S OWN EMITTED TEST-REGION COMMAND rather than
-#     letting the wrapper run its full plan. Running the whole offline plan from
+# (2) CALL 1 EXECUTES THE WRAPPER'S OWN EMITTED RELEASE TEST-REGION COMMAND
+#     rather than letting the wrapper run its full plan. The offline plan runs a
+#     debug heavy pass too (task 10837); that one records to the debug manifest,
+#     which this section points at a scratch path and never writes, so the
+#     confirm re-checks the release recording alone. Running the whole offline plan from
 #     inside an infra test would acquire the HOST-GLOBAL test-run semaphore that
 #     the outer verify run already holds — a self-deadlock, not merely a slow
 #     test — and would additionally run npm ci, the gui vitest suite, the PSI
@@ -873,6 +876,8 @@ E2E="$WORK/e2e"
 mkdir -p "$E2E/junit"
 E2E_MANIFEST="$E2E/manifest-release.txt"
 E2E_SIDECAR="$E2E/sidecar-release.json"
+E2E_MANIFEST_DEBUG="$E2E/manifest-debug.txt"
+E2E_SIDECAR_DEBUG="$E2E/sidecar-debug.json"
 E2E_JUNIT="$E2E/junit/reify-confirm.xml"
 E2E_LOG="$E2E/confirm.log"
 E2E_ARGV="$E2E/nextest-argv.log"
@@ -923,18 +928,20 @@ XML_EOF
 
 # lane_recording_run <stub-rc> <junit-fixture> -> sets E2E_REC_RC.
 # Takes the plan from the WRAPPER (so the role export and the --test-threads=1
-# threading are the wrapper's, not this test's) and executes its test-region
-# nextest command. See bound (2) above for why the region is lifted.
+# threading are the wrapper's, not this test's) and executes its release
+# test-region nextest command. See bound (2) above for why the region is lifted.
 lane_recording_run() {
     local _stub_rc="$1" _fixture="$2"
     local _plan _cmd
     capture_print_plan _plan "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
         env REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE="$E2E_MANIFEST" \
         REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE="$E2E_SIDECAR" \
+        REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG="$E2E_MANIFEST_DEBUG" \
+        REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG="$E2E_SIDECAR_DEBUG" \
         REIFY_VERIFY_CONFIRM_JUNIT="$E2E_JUNIT" \
         bash "$RUN_OFFLINE_DEEP" --test-threads=1 --print-plan 2>/dev/null || true
     assert "lane_recording_run: plan capture is complete" plan_capture_complete "$_plan"
-    _cmd="$(printf '%s\n' "$_plan" | grep -E '(^| )cargo nextest run ' | grep -v '^if test ' | head -n1 || true)"
+    _cmd="$(printf '%s\n' "$_plan" | grep -E '(^| )cargo nextest run ' | grep -v '^if test ' | grep -F -- ' --release ' | sed -n 1p || true)"
     _cmd="$(printf '%s\n' "$_cmd" | sed "s#--config-file [^ ;]*#--config-file $WORK/nextest-stub.toml#")"
     if [ -z "$_cmd" ]; then
         E2E_REC_RC=127
@@ -969,6 +976,8 @@ lane_confirm_run() {
         REIFY_TEST_STUB_RC="$_stub_rc" \
         REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE="$E2E_MANIFEST" \
         REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE="$E2E_SIDECAR" \
+        REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG="$E2E_MANIFEST_DEBUG" \
+        REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG="$E2E_SIDECAR_DEBUG" \
         REIFY_VERIFY_CONFIRM_JUNIT="$E2E_JUNIT" \
         REIFY_VERIFY_CONFIRM_LOG="$E2E_LOG" \
         timeout 300 bash "$RUN_OFFLINE_DEEP" --test-threads=1 --confirm-failed 2>&1
@@ -976,7 +985,7 @@ lane_confirm_run() {
 }
 
 # --- the red is planted: record it, then confirm it ---
-rm -f "$E2E_MANIFEST" "$E2E_SIDECAR"
+rm -f "$E2E_MANIFEST" "$E2E_SIDECAR" "$E2E_MANIFEST_DEBUG" "$E2E_SIDECAR_DEBUG"
 lane_recording_run 100 "$E2E/red.xml"
 
 assert "H1 (ε): the lane's RECORDING call wrote a manifest naming exactly the planted red" \
@@ -1017,7 +1026,7 @@ assert_output_purity "ε-confirmed"
 # the only assertions here that can see the two interactions the confirm path
 # has to get right: the filterset FOLD and the PROFILE AXIS.
 
-assert "H11 (ε): the confirm ran EXACTLY ONE nextest pass — the offline role resolves to release alone, so a 'both' default would show two" \
+assert "H11 (ε): the confirm ran EXACTLY ONE nextest pass — only the release manifest records ids, and a profile that recorded none runs no subset pass" \
     bash -c '[ "$(grep -c . "$1")" -eq 1 ]' \
     _ "$E2E_ARGV"
 

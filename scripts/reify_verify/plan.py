@@ -27,7 +27,13 @@ from types import MappingProxyType
 from reify_verify.diagnostics import ERROR
 from reify_verify.invocation import Action, Scope
 from reify_verify.narrowing import Narrowing
-from reify_verify.policy import HeavyPartition, Profile, ProfileSelection, Role
+from reify_verify.policy import (
+    HeavyPartition,
+    Profile,
+    ProfileSelection,
+    Role,
+    refuse_unscoped_run_ignored,
+)
 from reify_verify.scope import ScopeDecision
 
 
@@ -275,22 +281,27 @@ class InfraLeafLoop:
 
 @dataclass(frozen=True)
 class NextestFlags:
-    """A nextest pass's flags: its one filter expression, --no-fail-fast and --test-threads.
+    """A nextest pass's flags: its one filter expression, --run-ignored, --no-fail-fast and --test-threads.
 
     Without retry ids the heavy filter, when the partition applies one, is
     double-quoted; with them it joins the ids' expression inside
-    RETRY_ID_QUOTE, so it refuses both quotes there.
+    RETRY_ID_QUOTE, so it refuses both quotes there. Only a heavy-only pass
+    runs ignored tests.
     """
 
     RETRY_ID_QUOTE: ClassVar[str] = SINGLE_QUOTE
 
     heavy: HeavyPartition
     heavy_filter: str
+    run_ignored: bool
     no_fail_fast: bool
     test_threads: int | None
     retry_ids: tuple[str, ...]
 
     def __post_init__(self):
+        refuse_unscoped_run_ignored(
+            "NextestFlags", self.heavy is HeavyPartition.ONLY, self.run_ignored
+        )
         _refuse_quote("NextestFlags", "heavy_filter", self.heavy_filter, DOUBLE_QUOTE)
         if self.retry_ids and self.heavy is not HeavyPartition.INCLUDED:
             _refuse_quote("NextestFlags", "heavy_filter", self.heavy_filter, self.RETRY_ID_QUOTE)
@@ -450,6 +461,7 @@ class Step:
     gate_path: str | None
     guard_file: str | None
     annotation: tuple[str, ...] = ()
+    defers_failure: bool = False
 
     def __post_init__(self):
         allowed = KIND_COMMANDS[self.kind]
@@ -458,6 +470,11 @@ class Step:
             raise ValueError(
                 f"Step: a {self.kind.value} step cannot hold a "
                 f"{type(self.command).__name__} command (allowed: {names})"
+            )
+        if self.defers_failure and self.kind is not StepKind.CARGO:
+            raise ValueError(
+                f"Step: only a {StepKind.CARGO.value} step defers its failure "
+                f"(kind={self.kind.value})"
             )
 
 

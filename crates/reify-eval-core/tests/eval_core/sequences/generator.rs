@@ -53,7 +53,12 @@
 //! of dependence flag (`probe_draws`); demands and edits, the inheriting
 //! triple's included, may reach it. It draws from a stream of its own and
 //! names its inputs apart, so with it on the other features draw as they
-//! do with it off. With demand changes on, every other event is followed
+//! do with it off. With on-trial on, every case also declares, under a root
+//! of its own, a probe whose unknowns read it and whose reads through one
+//! view reach what the edited-snapshot comparison speaks for
+//! (`on_trial_draws`); demands and edits may reach it, and it too draws
+//! from a stream of its own and names its inputs apart. With demand changes
+//! on, every other event is followed
 //! by the demand chain (`demand_chain`), drawn after it, so that a request
 //! has a path it was told dropped from its demand, an edit changes what
 //! that path read, and the first request on the edit demands it again
@@ -80,6 +85,7 @@ use super::design::{
 use super::inherited_shapes::{inputs_read, readers};
 use super::limit_chain;
 use super::nested_draws::NestedDraws;
+use super::on_trial_draws::OnTrialDraws;
 use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
 use super::rng::XorShift64Star;
@@ -157,6 +163,9 @@ pub struct Features {
     pub unfinished: bool,
     /// The probe root, whose probe's reads reach each kind of flag.
     pub probe: bool,
+    /// The on-trial root, whose probe's reads through one view reach what
+    /// an edited snapshot speaks for.
+    pub on_trial: bool,
     /// The demand chain after every other event: a request's demand
     /// replaced, dropping a path an edit then changes the reads of.
     pub demand_changes: bool,
@@ -186,6 +195,7 @@ impl Features {
             inherit: false,
             unfinished: false,
             probe: false,
+            on_trial: false,
             demand_changes: false,
             limit_changes: false,
         }
@@ -207,6 +217,7 @@ impl Features {
             inherit: true,
             unfinished: true,
             probe: true,
+            on_trial: true,
             demand_changes: true,
             limit_changes: true,
             ..Self::structure()
@@ -244,6 +255,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
                 nested: features.nested,
             },
         ),
+        on_trial: OnTrialDraws::new(seed),
     };
     let inputs = generator.design();
     let events = generator.events(&inputs, events);
@@ -358,6 +370,8 @@ struct Generator {
     /// The nondeterministic shapes feature's draws, from a stream of their
     /// own.
     modes: XorShift64Star,
+    /// The on-trial feature's draws, from a stream of their own.
+    on_trial: OnTrialDraws,
 }
 
 impl Generator {
@@ -402,6 +416,9 @@ impl Generator {
         }
         if self.features.probe {
             self.probe.root(&mut needed);
+        }
+        if self.features.on_trial {
+            self.on_trial.root(&mut needed);
         }
         self.paths.push(path("nowhere", []));
         if self.features.limits {
@@ -996,6 +1013,7 @@ impl Generator {
         kept.extend(self.solve.demand());
         kept.extend(self.nested.demand());
         kept.extend(self.probe.demand());
+        kept.extend(self.on_trial.demand());
         kept.extend(self.solve.instance_demand());
         kept.extend(self.child.demand());
         let mut changes = self.read_changes(&snapshots[on], &mut reference, &edited_through);
@@ -1004,6 +1022,7 @@ impl Generator {
         changes.extend(self.nested.edit(&snapshots[on]));
         changes.extend(self.child.flip(&snapshots[on]));
         changes.extend(self.probe.edit(&snapshots[on]));
+        changes.extend(self.on_trial.edit());
         let mut paths = kept.clone();
         if self.rng.chance(1, 2) {
             paths.extend(self.demand());
@@ -1182,13 +1201,14 @@ impl Generator {
         Some(((*self.rng.choose(&own)).clone(), None))
     }
 
-    /// Whether the solve, the nested, the toggled child or the probe
-    /// feature made the input `name`.
+    /// Whether the solve, the nested, the toggled child, the probe or the
+    /// on-trial feature made the input `name`.
     fn feature_owns(&self, name: &str) -> bool {
         self.solve.owns(name)
             || self.nested.owns(name)
             || ChildDraws::owns(name)
             || self.probe.owns(name)
+            || self.on_trial.owns(name)
     }
 
     /// One or two changes to int or flag inputs of `current` that the
@@ -1273,6 +1293,7 @@ impl Generator {
         paths.extend(self.solve.demand());
         paths.extend(self.nested.demand());
         paths.extend(self.probe.demand());
+        paths.extend(self.on_trial.demand());
         paths
     }
 
@@ -1295,6 +1316,7 @@ impl Generator {
         changes.extend(self.nested.edit(current));
         changes.extend(self.child.edit(current));
         changes.extend(self.probe.edit(current));
+        changes.extend(self.on_trial.edit());
         HostEvent::Edit { from, changes }
     }
 

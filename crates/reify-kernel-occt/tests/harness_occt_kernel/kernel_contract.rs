@@ -17,8 +17,7 @@ use reify_kernel_occt::OcctKernelHandle;
 // generated test spawns its own handle (and OCCT worker thread) for
 // isolation; the resulting startup cost is an accepted tradeoff, not
 // a correctness concern.
-reify_test_support::assert_kernel_contract!(
-    real;
+reify_test_support::assert_kernel_contract!(real;
     OcctKernelHandle::spawn,
     valid_op = GeometryOp::Box {
         size_x: Value::Real(10.0),

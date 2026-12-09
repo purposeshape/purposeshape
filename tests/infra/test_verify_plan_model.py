@@ -31,6 +31,7 @@ thin wrapper tests/infra/test_verify_plan_model.sh.
 """
 
 import dataclasses
+import json
 import shlex
 import shutil
 import subprocess
@@ -64,7 +65,7 @@ from reify_verify import (  # noqa: E402
     testregion,
 )
 from reify_verify.bashcall import BashCallError, SourcedFile  # noqa: E402
-from reify_verify.invocation import Action  # noqa: E402
+from reify_verify.invocation import Action, Scope  # noqa: E402
 from reify_verify.nextest import (  # noqa: E402
     ConfigOrigin,
     ConfirmPaths,
@@ -89,14 +90,17 @@ from reify_verify.plan import (  # noqa: E402
     NodeProject,
     Packages,
     Phase,
+    Plan,
+    PlanHeader,
     Refused,
     Script,
+    SemaphoreRelease,
     SlotFdClosed,
     Step,
     StepKind,
     Workspace,
 )
-from reify_verify.policy import HeavyPartition, Profile, Role  # noqa: E402
+from reify_verify.policy import HeavyPartition, Profile, ProfileSelection, Role  # noqa: E402
 
 LINT_ALL_INFRA = ["lint", "--scope", "all", "--include-infra", "--print-plan"]
 GUI_CRATE = Packages((narrowing.GUI_CRATE,))
@@ -618,8 +622,8 @@ class TestQuotedRegionRecords(unittest.TestCase):
 
     def flags(self, **overrides):
         fields = dict(
-            heavy=HeavyPartition.EXCLUDED, heavy_filter="package(a)", no_fail_fast=False,
-            test_threads=None, retry_ids=(),
+            heavy=HeavyPartition.EXCLUDED, heavy_filter="package(a)", run_ignored=False,
+            no_fail_fast=False, test_threads=None, retry_ids=(),
         )
         fields.update(overrides)
         return NextestFlags(**fields)
@@ -661,7 +665,7 @@ class TestQuotedRegionRecords(unittest.TestCase):
 def nextest_run(**overrides) -> NextestRun:
     fields = dict(
         selector=Workspace(), release=False, features=(), wall="60m", prio="",
-        flags=NextestFlags(HeavyPartition.INCLUDED, "H", False, None, ()), config_file="c.toml",
+        flags=NextestFlags(HeavyPartition.INCLUDED, "H", False, False, None, ()), config_file="c.toml",
     )
     fields.update(overrides)
     return NextestRun(**fields)
@@ -746,6 +750,7 @@ class TestPassInvariants(unittest.TestCase):
         for label, extra in (
             ("heavy excluded", {"heavy": HeavyPartition.EXCLUDED}),
             ("retry ids", {"retry_ids": ("a::b",)}),
+            ("ignored tests", {"run_ignored": True}),
         ):
             with self.subTest(label):
                 with self.assertRaises(ValueError) as raised:
@@ -808,6 +813,59 @@ class TestPassInvariants(unittest.TestCase):
                 self.assertEqual(len(gui), int(policy.ROLE_TABLE[role].gui_feature_test_pass))
                 for step in gui:
                     self.assertNotIn(CONFIRM_RECORDER, render.render_step(step))
+
+
+class TestDeferredFailure(unittest.TestCase):
+    """Only a CARGO step defers its failure, and a test pass does exactly when its runner runs --no-fail-fast;
+    the text plan notes that exception to stop-on-first-failure above each deferring step, and its JSON
+    step record carries the fact."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
+
+    def plan(self, steps) -> Plan:
+        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, True, Role.OFFLINE)
+        return Plan(
+            retry_marker=None, header=header, selective_infra_note=False, scope=self.inputs.decision,
+            narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,
+        )
+
+    def test_only_a_cargo_step_defers_its_failure(self):
+        for kind, command in ((StepKind.TOOL, Script("scripts/x.sh")), (StepKind.SENTINEL, SemaphoreRelease())):
+            with self.subTest(kind=kind.value):
+                with self.assertRaises(ValueError) as raised:
+                    Step(kind, Phase.OTHER, command, None, None, defers_failure=True)
+                message = str(raised.exception)
+                self.assertIn("Step", message)
+                self.assertIn(kind.value, message)
+
+    def test_a_pass_defers_exactly_when_its_runner_runs_no_fail_fast(self):
+        spec = PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m")
+        self.assertTrue(nextest.emit_pass(spec, recording_runner()).defers_failure)
+        fail_fast = recording_runner(confirm=None, no_fail_fast=False)
+        self.assertFalse(nextest.emit_pass(spec, fail_fast).defers_failure)
+
+    def test_the_plan_notes_each_deferring_step(self):
+        deferring = nextest.emit_pass(
+            PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()
+        )
+        plain = nextest.emit_pass(
+            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"),
+            recording_runner(confirm=None, no_fail_fast=False),
+        )
+        plan = self.plan((deferring, plain))
+        lines = render.render_text(plan)
+        self.assertEqual(lines.count(render.DEFERRED_FAILURE_NOTE), 1)
+        self.assertEqual(lines[lines.index(render.render_step(deferring)) - 1], render.DEFERRED_FAILURE_NOTE)
+        self.assertNotEqual(lines[lines.index(render.render_step(plain)) - 1], render.DEFERRED_FAILURE_NOTE)
+        steps = [
+            record for record in map(json.loads, render.render_json(plan)) if record["record"] == "step"
+        ]
+        self.assertEqual([step["defers_failure"] for step in steps], [True, False])
+        self.assertEqual(
+            [step["render"] for step in steps], [render.render_step(deferring), render.render_step(plain)]
+        )
 
 
 class TestRunnerArm(unittest.TestCase):
@@ -889,6 +947,63 @@ class TestRolePolicyInvariants(unittest.TestCase):
         gui = [text for phase, text in rendered if phase is Phase.GUI_FEATURE_NEXTEST]
         self.assertEqual(len(gui), 1, "premise: the region runs the gui-feature pass")
         self.assertNotIn(CONFIRM_RECORDER, gui[0])
+
+
+class TestRunIgnoredIsAPassFact(unittest.TestCase):
+    """`--run-ignored all` is a pass's own fact, not a consequence of the heavy partition: only a
+    heavy-only pass may carry it, and the role names the profiles whose pass does."""
+
+    def flags(self, **overrides):
+        fields = dict(
+            heavy=HeavyPartition.ONLY, heavy_filter="H", run_ignored=False, no_fail_fast=True,
+            test_threads=None, retry_ids=(),
+        )
+        fields.update(overrides)
+        return NextestFlags(**fields)
+
+    def assert_unscoped_refused(self, build_record, owner):
+        with self.assertRaises(ValueError) as raised:
+            build_record()
+        message = str(raised.exception)
+        for part in (owner, "heavy-only", "heavy_only=False", "run_ignored=True"):
+            self.assertIn(part, message)
+
+    def test_a_heavy_only_pass_runs_ignored_tests_only_when_it_says_so(self):
+        without = render.render_command(nextest_run(flags=self.flags()))
+        self.assertIn(' -E "(H)" --no-fail-fast', without)
+        self.assertNotIn("--run-ignored", without)
+        with_ignored = render.render_command(nextest_run(flags=self.flags(run_ignored=True)))
+        self.assertIn(' -E "(H)" --run-ignored all --no-fail-fast', with_ignored)
+
+    def test_a_retry_subset_of_a_pass_running_ignored_tests_still_runs_them(self):
+        text = render.render_command(
+            nextest_run(flags=self.flags(run_ignored=True, retry_ids=("a::b", "c::d")))
+        )
+        self.assertIn(" --run-ignored all", text)
+        self.assertIn(" -E '((H)) & (test(=a::b) | test(=c::d))'", text)
+
+    def test_flags_outside_a_heavy_only_pass_refuse_ignored_tests(self):
+        for heavy in (HeavyPartition.EXCLUDED, HeavyPartition.INCLUDED):
+            with self.subTest(heavy=heavy.value):
+                self.assert_unscoped_refused(
+                    lambda: self.flags(heavy=heavy, run_ignored=True), "NextestFlags"
+                )
+
+    def test_a_role_outside_the_heavy_only_partition_runs_no_ignored_tests(self):
+        background = policy.ROLE_TABLE[Role.BACKGROUND]
+        self.assertIsNot(background.heavy, policy.HeavyFilter.ONLY, "premise: background is not heavy-only")
+        self.assert_unscoped_refused(
+            lambda: dataclasses.replace(background, runs_ignored_in=(Profile.RELEASE,)), "RolePolicy"
+        )
+
+    def test_the_offline_role_runs_ignored_tests_in_its_release_pass_only(self):
+        for profiles in ((Profile.DEBUG, Profile.RELEASE), (Profile.RELEASE,)):
+            with self.subTest(profiles=[profile.value for profile in profiles]):
+                region = testregion.resolve(region_inputs(Role.OFFLINE, profiles=profiles))
+                self.assertIsInstance(region, testregion.TestRegion)
+                run_ignored = {spec.profile: spec.run_ignored for spec in region.passes}
+                expected = {Profile.DEBUG: False, Profile.RELEASE: True}
+                self.assertEqual(run_ignored, {profile: expected[profile] for profile in profiles})
 
 
 class TestUnknownRoleText(unittest.TestCase):

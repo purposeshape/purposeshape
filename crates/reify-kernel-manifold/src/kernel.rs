@@ -705,10 +705,6 @@ impl GeometryKernel for ManifoldKernel {
         }
     }
 
-    /// Override [`GeometryKernel::export_with_options`] for the 3MF arm:
-    /// threads `options.color` and `include_*` flags into [`write_3mf`] and
-    /// maps [`ThreeMfWarning::NoMaterials`] → [`ExportWarning::ThreeMfNoMaterials`].
-    /// All other formats delegate to [`export`](Self::export).
     fn export_with_options(
         &self,
         handle: GeometryHandleId,
@@ -716,31 +712,7 @@ impl GeometryKernel for ManifoldKernel {
         options: &ExportOptions,
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
-        match format {
-            ExportFormat::ThreeMF => {
-                // Manifold tessellate ignores tolerance (exact meshes); pass 0.0.
-                let mesh = self
-                    .tessellate(handle, 0.0)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                let warnings = write_3mf(
-                    &mesh,
-                    ThreeMfOptions {
-                        color: options.color,
-                        include_materials: options.include_materials,
-                        include_colors: options.include_colors,
-                    },
-                    writer,
-                )
-                .map_err(|e| ExportError::IoError(e.to_string()))?;
-                Ok(warnings
-                    .into_iter()
-                    .map(|w| match w {
-                        ThreeMfWarning::NoMaterials => ExportWarning::ThreeMfNoMaterials,
-                    })
-                    .collect())
-            }
-            _ => self.export(handle, format, writer).map(|()| Vec::new()),
-        }
+        <Self as reify_ir::OptionedExport>::export_with_options(self, handle, format, options, writer)
     }
 
     /// Materialise the stored [`Manifold`] as a `reify_types::Mesh`.
@@ -829,6 +801,60 @@ impl GeometryKernel for ManifoldKernel {
             normals: None,
         })
     }
+
+    fn extract_faces(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
+    }
+
+    fn extract_edges(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
+    }
+
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
+    }
+
+    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
+    }
+
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
+    }
+
+    fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+        Some(self)
+    }
+
+    fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
+        Some(self)
+    }
+
+    fn optioned_export(&self) -> Option<&dyn reify_ir::OptionedExport> {
+        Some(self)
+    }
+
+    /// Override the trait default to advertise that ManifoldKernel implements
+    /// [`KernelAttributeHook`]. Per PRD line 70, ManifoldKernel is the first
+    /// concrete impl: returning `Some(self)` here is what makes the engine-
+    /// side dispatcher (`reify-eval::propagate_via_kernel_attribute_hook`)
+    /// route attribute propagation to [`Self::propagate_attributes`] rather
+    /// than `KernelAttributeOutcome::FellThrough`.
+    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
+        Some(self)
+    }
+}
+
+impl reify_ir::TopologyExtraction for ManifoldKernel {
     /// Extract the mesh faces of the stored Manifold as coalesced planar-face
     /// sub-handles (task-4262 steps 2 + 4).
     ///
@@ -957,9 +983,17 @@ impl GeometryKernel for ManifoldKernel {
         Ok(edges)
     }
 
-    // extract_vertices, execute_with_history, and query_many use the trait
-    // defaults — they error in the standard "not supported" fashion.
+    fn extract_vertices(
+        &mut self,
+        _handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::QueryFailed(
+            "ManifoldKernel does not extract vertices".into(),
+        ))
+    }
+}
 
+impl reify_ir::MeshIngest for ManifoldKernel {
     /// Ingest an externally-supplied [`Mesh`] into the kernel, converting it
     /// to a `Manifold` and storing it under a fresh handle.
     ///
@@ -1010,14 +1044,48 @@ impl GeometryKernel for ManifoldKernel {
         Ok(self.store(manifold))
     }
 
-    /// Override the trait default to advertise that ManifoldKernel implements
-    /// [`KernelAttributeHook`]. Per PRD line 70, ManifoldKernel is the first
-    /// concrete impl: returning `Some(self)` here is what makes the engine-
-    /// side dispatcher (`reify-eval::propagate_via_kernel_attribute_hook`)
-    /// route attribute propagation to [`Self::propagate_attributes`] rather
-    /// than `KernelAttributeOutcome::FellThrough`.
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        Some(self)
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
+    }
+}
+
+impl reify_ir::OptionedExport for ManifoldKernel {
+    /// The 3MF arm threads `options.color` and `include_*` flags into
+    /// [`write_3mf`] and maps [`ThreeMfWarning::NoMaterials`] →
+    /// [`ExportWarning::ThreeMfNoMaterials`]. All other formats delegate to
+    /// [`export`](GeometryKernel::export) and report no warnings.
+    fn export_with_options(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        options: &ExportOptions,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<Vec<ExportWarning>, ExportError> {
+        match format {
+            ExportFormat::ThreeMF => {
+                // Manifold tessellate ignores tolerance (exact meshes); pass 0.0.
+                let mesh = self
+                    .tessellate(handle, 0.0)
+                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
+                let warnings = write_3mf(
+                    &mesh,
+                    ThreeMfOptions {
+                        color: options.color,
+                        include_materials: options.include_materials,
+                        include_colors: options.include_colors,
+                    },
+                    writer,
+                )
+                .map_err(|e| ExportError::IoError(e.to_string()))?;
+                Ok(warnings
+                    .into_iter()
+                    .map(|w| match w {
+                        ThreeMfWarning::NoMaterials => ExportWarning::ThreeMfNoMaterials,
+                    })
+                    .collect())
+            }
+            _ => self.export(handle, format, writer).map(|()| Vec::new()),
+        }
     }
 }
 
@@ -1212,21 +1280,6 @@ impl KernelAttributeHook for ManifoldKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Pins the keepable structural property that the macro
-    /// `reify_test_support::assert_stub_kernel_errors!` was previously
-    /// generating: `ManifoldKernel` is `Send + Sync` and round-trips through a
-    /// `Box<dyn GeometryKernel>` upcast. The macro's other generated tests
-    /// (which pinned "every method returns Err with substring 'Manifold'") are
-    /// intentionally NOT preserved here — they directly contradict the
-    /// post-FFI contract where Union/Difference/Intersection succeed on valid
-    /// handles.
-    #[test]
-    fn manifold_kernel_implements_geometry_kernel_trait() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<ManifoldKernel>();
-        let _boxed: Box<dyn reify_ir::GeometryKernel> = Box::new(ManifoldKernel::new());
-    }
 
     // The `unit_cube_mesh` helper used by the boolean-op tests below
     // lives in [`crate::test_fixtures`] so the same fixture is shared by
@@ -2967,5 +3020,42 @@ mod tests {
         // `Rebuild` exist for parity with the occt/gmsh state-inventory leaves.
         let _taxonomy =
             [StateDisposition::Persist, StateDisposition::Clear, StateDisposition::Rebuild];
+    }
+
+    #[test]
+    fn manifold_serves_exactly_the_capabilities_it_overrides() {
+        use reify_ir::KernelCapability;
+        use reify_test_support::kernel_capabilities::{
+            assert_served_capabilities_match_source, served_capabilities,
+        };
+
+        let mut k = ManifoldKernel::new();
+        assert_served_capabilities_match_source(&mut k, include_str!("kernel.rs"), "ManifoldKernel");
+        assert_eq!(
+            served_capabilities(&mut k),
+            std::collections::BTreeSet::from([
+                KernelCapability::TopologyExtraction,
+                KernelCapability::MeshIngest,
+                KernelCapability::OptionedExport,
+                KernelCapability::KernelAttributeHook,
+            ]),
+        );
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn extract_vertices_names_manifold_and_is_query_failed() {
+        let mut kernel = ManifoldKernel::new();
+        let cube = kernel
+            .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+            .expect("unit_cube_mesh fixture must be a valid manifold")
+            .id;
+        match kernel.extract_vertices(cube) {
+            Err(QueryError::QueryFailed(msg)) => assert!(
+                msg.contains("Manifold") && msg.contains("vertices"),
+                "the refusal must name Manifold and vertices: {msg}",
+            ),
+            other => panic!("expected Err(QueryFailed) naming Manifold, got {other:?}"),
+        }
     }
 }

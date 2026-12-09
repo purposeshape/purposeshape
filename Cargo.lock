@@ -4654,7 +4654,6 @@ dependencies = [
  "reify-core",
  "reify-ir",
  "reify-test-support",
- "syn 2.0.117",
  "workspace-feature-union",
 ]
 
@@ -4983,6 +4982,8 @@ dependencies = [
  "reify-ir",
  "reify-syntax",
  "serde_json",
+ "strum 0.26.3",
+ "syn 2.0.117",
  "tempfile",
  "tracing",
  "workspace-feature-union",

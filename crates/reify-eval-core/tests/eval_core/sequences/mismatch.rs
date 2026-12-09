@@ -6,6 +6,7 @@ use std::fmt;
 use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Rederived, RequestError, Step};
 
 use super::design::ModelPath;
+use super::edited_trials::Contradiction;
 use super::expected::Invalid;
 use super::seen::Seen;
 
@@ -148,6 +149,15 @@ pub enum Mismatch {
         kind: KindId,
         failure: ClaimFailure,
     },
+    /// A read a probe's trial made through its one view differs from what a
+    /// fresh core with no view answers at its place on the trial's edited
+    /// snapshot, or, flagged not depended, on the unedited snapshot
+    /// (catalogue C14).
+    EditedSnapshot {
+        event: usize,
+        snapshot: usize,
+        contradiction: Box<Contradiction>,
+    },
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -168,6 +178,7 @@ pub enum MismatchKind {
     Invalid,
     Disagreed,
     ClaimFailed,
+    EditedSnapshot,
 }
 
 impl Mismatch {
@@ -187,6 +198,7 @@ impl Mismatch {
             Mismatch::Invalid { .. } => MismatchKind::Invalid,
             Mismatch::Disagreed { .. } => MismatchKind::Disagreed,
             Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
+            Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
         }
     }
 }
@@ -331,6 +343,14 @@ impl fmt::Display for Mismatch {
                 f,
                 "after event {event}, at {path:?} on snapshot {snapshot}: the debug mode re-ran \
                  a body of {kind:?} that claimed its result deterministic and found {failure:?}"
+            ),
+            Mismatch::EditedSnapshot {
+                event,
+                snapshot,
+                contradiction,
+            } => write!(
+                f,
+                "after event {event}, on snapshot {snapshot}: {contradiction}"
             ),
         }
     }

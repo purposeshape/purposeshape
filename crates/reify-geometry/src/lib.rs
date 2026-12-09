@@ -1,5 +1,5 @@
 use reify_core::hash::ContentHash;
-use reify_ir::{AttributeHistory, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, QueryError, SampledField, TessError, TessellatedBody, Value, VolumeMesh, VoxelResolution};
+use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization};
 
 /// A single-kernel holder that wraps an optional geometry kernel.
 ///
@@ -62,9 +62,9 @@ impl SingleKernelHolder {
     }
 }
 
-// INVARIANT: every `GeometryKernel` method is forwarded to the inner kernel, and
-// each `None` arm returns exactly what the trait default returns for this
-// holder. A missing forward is silent: the trait default answers in place of
+// INVARIANT: every `GeometryKernel` method, capability accessors included, is
+// forwarded to the inner kernel, and each `None` arm returns exactly what the
+// trait default returns for this holder. A missing forward is silent: the trait default answers in place of
 // the inner kernel, or reroutes to a different method of it (as
 // `register_mesh_handle`'s default does through `ingest_mesh`). Guarded by
 // `tests/forwards_every_kernel_method.rs`, which enumerates the trait's methods
@@ -323,10 +323,7 @@ impl GeometryKernel for SingleKernelHolder {
     }
 
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        match self.kernel.as_ref() {
-            Some(k) => k.attribute_hook(),
-            None => None,
-        }
+        self.kernel.as_deref()?.attribute_hook()
     }
 
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
@@ -365,9 +362,7 @@ impl GeometryKernel for SingleKernelHolder {
                 face_anchors,
                 match_tolerance,
             ),
-            None => Err(GeometryError::OperationFailed(Self::type_named_message(
-                "does not produce attributed volume meshes",
-            ))),
+            None => Err(reify_ir::unsupported_attributed_volume_meshing::<Self>()),
         }
     }
 
@@ -421,6 +416,54 @@ impl GeometryKernel for SingleKernelHolder {
             Some(k) => k.surface_options_content_hash(iso_level, adaptive),
             None => ContentHash(0),
         }
+    }
+
+    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
+        self.kernel.as_deref_mut()?.topology_extraction()
+    }
+
+    fn multi_body(&mut self) -> Option<&mut dyn MultiBody> {
+        self.kernel.as_deref_mut()?.multi_body()
+    }
+
+    fn op_history(&mut self) -> Option<&mut dyn OpHistory> {
+        self.kernel.as_deref_mut()?.op_history()
+    }
+
+    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
+        self.kernel.as_deref_mut()?.mesh_ingest()
+    }
+
+    fn voxelization(&mut self) -> Option<&mut dyn Voxelization> {
+        self.kernel.as_deref_mut()?.voxelization()
+    }
+
+    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease> {
+        self.kernel.as_deref_mut()?.shape_release()
+    }
+
+    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing> {
+        self.kernel.as_deref()?.voxel_surfacing()
+    }
+
+    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing> {
+        self.kernel.as_deref()?.volume_meshing()
+    }
+
+    fn brep_probe(&self) -> Option<&dyn BRepProbe> {
+        self.kernel.as_deref()?.brep_probe()
+    }
+
+    fn batch_query(&self) -> Option<&dyn BatchQuery> {
+        self.kernel.as_deref()?.batch_query()
+    }
+
+    fn optioned_export(&self) -> Option<&dyn OptionedExport> {
+        self.kernel.as_deref()?.optioned_export()
+    }
+
+    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
+        self.kernel.as_deref()?.topology_tessellation()
     }
 }
 

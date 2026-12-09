@@ -6,7 +6,7 @@
 #   Cycle B — CARGO_PRIO prefix-wrapping contract         (step-3 / step-4)
 #   Cycle C — PROFILE default by DF_VERIFY_ROLE            (task-4078 step-1 / step-2)
 #             merge+no-profile=>both; explicit --profile wins; task/unset=>debug
-#   Cycle D — offline role recognition + idle-class CARGO_PRIO + profile=release
+#   Cycle D — offline role recognition + idle-class CARGO_PRIO + profile=both
 #             (task 4913/A2 step-1 / step-2)
 #   Cycle E — offline positive heavy filter + --run-ignored all + jobserver detach
 #             (task 4913/A2 step-3 / step-4)
@@ -273,7 +273,7 @@ assert "C3b: unset-role+no-profile: header shows profile=debug (unset defaults t
     _ "$C3B_FULL"
 
 # ---------------------------------------------------------------------------
-# Cycle D: offline role — recognition, idle-class CARGO_PRIO, profile=release
+# Cycle D: offline role — recognition, idle-class CARGO_PRIO, profile=both
 # (task 4913 / A2, step-1 / step-2)
 # ---------------------------------------------------------------------------
 echo ""
@@ -306,17 +306,17 @@ assert "offline/test/all: only cargo lines carry the nice/ionice prefix (non-car
     bash -c '! printf "%s\n" "$1" | grep -F "nice -n 19 ionice -c3 " | grep -vq "cargo"' \
     _ "$OFFLINE_CMDS"
 
-# (d) profile default: offline + no explicit --profile => release (single profile, not both)
-assert "offline+no-profile: header shows profile=release" \
-    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=release"' \
+# (d) profile default: offline + no explicit --profile => both (a debug and a release pass, task 10837)
+assert "offline+no-profile: header shows profile=both" \
+    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=both"' \
     _ "$OFFLINE_FULL"
 
 assert "offline+no-profile: a release test pass is present" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run).*--release"' \
     _ "$OFFLINE_CMDS"
 
-assert "offline+no-profile: no non-release (debug) --workspace pass present" \
-    bash -c '! printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+assert "offline+no-profile: a non-release (debug) --workspace pass is present" \
+    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
     _ "$OFFLINE_CMDS"
 
 # ---------------------------------------------------------------------------
@@ -378,7 +378,7 @@ NEGATIVE_PATTERN='-E "not ('
 #
 # What makes that acceptable is NOT the guard — it is that an empty OFFLINE_FULL
 # still fails loudly elsewhere, unconditionally: the Cycle D assert
-# "offline+no-profile: header shows profile=release" greps OFFLINE_FULL outside
+# "offline+no-profile: header shows profile=both" greps OFFLINE_FULL outside
 # any NEXTEST_AVAILABLE branch, so it cannot be skipped by a wrong availability
 # answer. A false "not available" on a nextest-present host is caught by the
 # else arm below ("offline, nextest unavailable: plan has NO ..."), which then

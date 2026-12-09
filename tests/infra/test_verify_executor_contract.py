@@ -56,6 +56,7 @@ from executor_harness import (  # noqa: E402
     kill_pids,
     last_line,
     launch,
+    nextest_reports_red_in,
     nextest_reports_two_failures,
     open_fifo,
     plan_steps,
@@ -89,6 +90,8 @@ PROBE_MEMBER = "tests/infra/test_verify_zz_probe.sh"
 LINT_ALL = ("lint", "--scope", "all")
 LANE_JOIN = 'wait "$_VERIFY_NODE_BG_PID"'
 CONFIRM_DEBUG = ("test", "--profile", "debug", "--confirm-failed")
+CONFIRM_RELEASE = ("test", "--profile", "release", "--confirm-failed")
+DEBUG_ID_SUFFIX = " (debug profile)"
 OFFLINE = {"DF_VERIFY_ROLE": "offline"}
 OTHER_TREE = "1" * 40
 GENERATED_CONFIG = "<scratch>/tmp/reify-nextest-occt.<tmp>"
@@ -102,7 +105,7 @@ STEP_ENV_NAMES = "REIFY_VERIFY_RUN_ID"
 RUN_ID = re.compile(r"^[0-9]+-[0-9]+-[0-9]+$")
 JOURNAL_GLOB = "reify-verify-journal.*"
 MAIN_CHECKOUT = "main-checkout"
-TIMEOUT_WARNING = "verify.sh: WARNING: invalid REIFY_VERIFY_TEST_TIMEOUT=soon; using default 60m"
+TIMEOUT_WARNING = "verify.sh: WARNING: invalid REIFY_VERIFY_TEST_TIMEOUT=soon; using default 13h"
 
 
 def tearDownModule():
@@ -1072,6 +1075,10 @@ class TestConfirmPurity(unittest.TestCase):
 
     MERGED = {
         "confirmed": stubbed("two of three recorded ids still fail", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state()),
+        "confirmed in release": stubbed(
+            "two of three recorded release ids still fail", *CONFIRM_RELEASE, **OFFLINE,
+            setup=confirm_state(profile="release"),
+        ),
         "no manifest": stubbed("nothing recorded", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state(manifest=None)),
         "generator refuses": stubbed(
             "--test-threads above the derived pool",
@@ -1100,9 +1107,15 @@ class TestConfirmPurity(unittest.TestCase):
     def log(self, name) -> str:
         return self.runs[name][1]
 
-    def test_only_the_still_failing_ids_are_printed(self):
+    def test_only_the_still_failing_ids_are_printed_each_debug_id_naming_its_profile(self):
         returncode, output = self.merged("confirmed")
-        self.assertEqual((returncode, output), (100, "".join(f"{name}\n" for name in sorted(STILL_FAILING))), self.log("confirmed"))
+        expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((returncode, output), (100, expected), self.log("confirmed"))
+
+    def test_a_release_id_is_printed_bare(self):
+        returncode, output = self.merged("confirmed in release")
+        expected = "".join(f"{name}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((returncode, output), (100, expected), self.log("confirmed in release"))
 
     def test_the_log_holds_the_steps_output_and_no_echo(self):
         lines = self.log("confirmed").splitlines()
@@ -1182,6 +1195,118 @@ class TestConfirmRecording(unittest.TestCase):
         side, seen = self.bad_timeout
         self.assertNotIn(TIMEOUT_WARNING, side.outcome.stderr.splitlines())
         self.assertIn(TIMEOUT_WARNING, seen.log)
+
+
+def _red_debug_pass(inputs: Path):
+    """The debug pass reds and the release pass passes; slot events and the attempt sidecar land in `inputs`."""
+    return {**nextest_reports_red_in("debug")(inputs), **_slot_events(inputs), **_attempt_sidecar(inputs)}
+
+
+@dataclass(frozen=True)
+class DeferredSeen:
+    """What a run whose debug pass reds left, read before its scratch dir is deleted; a manifest
+    the run never wrote is None."""
+
+    stub_log: str
+    debug_manifest: tuple[str, ...] | None
+    release_manifest: tuple[str, ...] | None
+    acquired: tuple[int, ...]
+    released: tuple[int, ...]
+    runs: tuple[dict, ...]
+
+    @property
+    def nextest_runs(self) -> tuple[str, ...]:
+        return tuple(line for line in self.stub_log.splitlines() if line.startswith("cargo nextest run "))
+
+    def phases_begun(self) -> list[str]:
+        """The phase of each step the run's one ledger record says began, in plan order."""
+        (run,) = self.runs
+        return [step["phase"] for step in run["steps"] if step["began_at"] is not None]
+
+
+def _written(path: Path) -> tuple[str, ...] | None:
+    return _lines(path) if path.exists() else None
+
+
+def _deferred_seen(side) -> DeferredSeen:
+    events = side.inputs / SLOT_EVENTS
+    return DeferredSeen(
+        stub_log=_read(side.root / "stub.log"),
+        debug_manifest=_written(side.confirm_manifest("debug")),
+        release_manifest=_written(side.confirm_manifest("release")),
+        acquired=tuple(event_rows(events, "ACQUIRE")),
+        released=tuple(event_rows(events, "RELEASE")),
+        runs=tuple(json.loads(line) for line in _lines(side.run_ledger)),
+    )
+
+
+class TestDeferredRedPass(unittest.TestCase):
+    """A role that does not fail fast runs every test pass, then fails with the first red before the next step
+    that does not defer starts; a fail-fast role stops at the red pass. Either way the run's cleanup lets the
+    slot go (PRD D10, task 10837)."""
+
+    BOTH = ("test", "--scope", "all", "--profile", "both")
+    OFFLINE_RUN = stubbed("an offline run whose debug pass reds", *BOTH, **OFFLINE, setup=_red_debug_pass)
+    MERGE_RUN = stubbed("a merge run whose debug pass reds", *BOTH, DF_VERIFY_ROLE="merge", setup=_red_debug_pass)
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        plant_release_artifacts(clone)
+        apply_overlay([cls.OFFLINE_RUN, cls.MERGE_RUN])
+        cls.merge_phases = [step["phase"] for step in plan_steps(json_plan(cls.MERGE_RUN))]
+        cls.offline, cls.merge = run_many_py([cls.OFFLINE_RUN, cls.MERGE_RUN], _deferred_seen)
+
+    def failed_lines(self, outcome) -> list[str]:
+        return [line for line in outcome.stderr.splitlines() if line.startswith("verify.sh: FAILED ")]
+
+    def test_the_run_exits_with_the_red_pass_status(self):
+        outcome = self.offline[0].outcome
+        self.assertEqual(outcome.returncode, 100, outcome.stderr)
+        self.assertNotIn("verify.sh: all checks passed", outcome.stderr)
+
+    def test_both_passes_run_debug_first(self):
+        seen = self.offline[1]
+        self.assertEqual(len(seen.nextest_runs), 2, seen.stub_log)
+        self.assertNotIn(" --release ", seen.nextest_runs[0])
+        self.assertIn(" --release ", seen.nextest_runs[1])
+
+    def test_one_failed_line_names_the_debug_pass(self):
+        outcome = self.offline[0].outcome
+        echoes = [
+            line.removeprefix("verify.sh: + ")
+            for line in outcome.stderr.splitlines()
+            if line.startswith("verify.sh: + ") and "cargo nextest run " in line
+        ]
+        self.assertNotIn(" --release ", echoes[0], "premise: the first pass echoed is the debug pass")
+        self.assertEqual(self.failed_lines(outcome), [f"verify.sh: FAILED (exit 100): {echoes[0]}"], outcome.stderr)
+
+    def test_both_passes_record_on_the_same_run(self):
+        seen = self.offline[1]
+        self.assertEqual(sorted(seen.debug_manifest or ()), sorted(STILL_FAILING))
+        self.assertEqual(seen.release_manifest, ())
+
+    def test_the_run_ends_before_the_slot_release_step_starts(self):
+        begun = self.offline[1].phases_begun()
+        self.assertEqual(begun[-2:], ["debug_nextest", "release_nextest"], self.offline[1].runs)
+
+    def test_the_run_cleanup_lets_the_slot_go(self):
+        seen = self.offline[1]
+        self.assertEqual(len(seen.acquired), 1, seen)
+        self.assertEqual(seen.released, seen.acquired)
+
+    def test_no_step_after_the_region_runs(self):
+        self.assertNotIn(LAST_STEP_TOOL, self.offline[1].stub_log)
+
+    def test_a_fail_fast_role_stops_at_the_red_pass(self):
+        self.assertIn("release_nextest", self.merge_phases, "premise: the merge plan runs a release pass")
+        side, seen = self.merge
+        self.assertEqual(side.outcome.returncode, 100, side.outcome.stderr)
+        self.assertEqual(len(seen.nextest_runs), 1, seen.stub_log)
+        self.assertNotIn(" --release ", seen.nextest_runs[0])
+        self.assertEqual(len(self.failed_lines(side.outcome)), 1, side.outcome.stderr)
+        self.assertEqual(seen.released, seen.acquired)
 
 
 if __name__ == "__main__":

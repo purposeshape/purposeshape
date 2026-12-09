@@ -85,7 +85,7 @@ def role_label(role) -> str:
 
 
 # The profile each role plans when no --profile is given.
-ROLE_DEFAULT_PROFILE = {None: "debug", "merge": "both", "offline": "release", "background": "both"}
+ROLE_DEFAULT_PROFILE = {None: "debug", "merge": "both", "offline": "both", "background": "both"}
 WALL = re.compile(r"^timeout --kill-after=60 (\S+) ")
 
 
