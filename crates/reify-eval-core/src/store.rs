@@ -30,8 +30,10 @@ impl StoredResult {
         self.kind
     }
 
-    /// Whether the body that produced the result claimed it deterministic
-    /// (contract 5.6). A result with no claim is not.
+    /// Whether the result is claimed deterministic (contract 5.6): its
+    /// body's claim, except that a view-opener whose trials took a result
+    /// that is not deterministic is not deterministic, whatever its body
+    /// claims. A result with no claim is not.
     pub fn deterministic(&self) -> bool {
         self.claim == Claim::Deterministic
     }

@@ -237,6 +237,11 @@ shapes! {
     /// answered it handed the shapes the session's run made (contract 11,
     /// G0; PRD 5.5 check 2).
     SeededNondeterministicShapeRead,
+    /// A path check 2 compared where the session core's selection held a
+    /// solve's result not claimed deterministic: a view-opener whose trials
+    /// took a result not claimed deterministic, which the fresh core was
+    /// handed (contract 5.6; Leo's ruling of esc-10571-3).
+    SeededNondeterministicSolve,
     /// A read through a probe's view of a declared node that did not depend
     /// on the view's own substitution.
     ViewReadDidNotDepend,

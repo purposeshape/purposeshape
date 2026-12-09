@@ -469,12 +469,13 @@ impl Session {
         make_core: &MakeCore,
         world: &toy::World,
     ) -> Result<(), Mismatch> {
-        let mut seeded_shapes = 0_u64;
+        let (mut seeded_shapes, mut seeded_solves) = (0_u64, 0_u64);
         let (core, order) = match check {
             FreshCheck::Selection => {
                 let selected = self.core.selected_store(|result| {
                     let kept = !result.deterministic();
                     seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
+                    seeded_solves += u64::from(kept && result.kind() == toy::Solve::ID);
                     kept
                 });
                 (make_core(selected, world), Order::Session)
@@ -484,17 +485,22 @@ impl Session {
         let snapshots: Vec<_> = self.models.iter().map(to_core).collect();
         let compared = fresh_check(core, order, &snapshots, &self.first, Seen::of_answer)
             .map_err(|mismatch| self.fresh_mismatch(check, mismatch))?;
+        let compared = u64::try_from(compared).expect("a count fits u64");
         match check {
             FreshCheck::Order => {
-                let compared = u64::try_from(compared).expect("a count fits u64");
                 self.reach.reached_times(Shape::OrderComparison, compared);
             }
-            FreshCheck::Selection if seeded_shapes > 0 => {
-                let downstream = self.downstream_of_nondeterministic_shapes();
-                self.reach
-                    .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
+            FreshCheck::Selection => {
+                if seeded_shapes > 0 {
+                    let downstream = self.downstream_of_nondeterministic_shapes();
+                    self.reach
+                        .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
+                }
+                if seeded_solves > 0 {
+                    self.reach
+                        .reached_times(Shape::SeededNondeterministicSolve, compared);
+                }
             }
-            FreshCheck::Selection => {}
         }
         Ok(())
     }

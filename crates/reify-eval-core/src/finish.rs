@@ -33,7 +33,7 @@ pub(crate) struct Place<'a> {
 
 /// Files `outcome`, which the body `finished` left produced at `place`
 /// with `claim`, in `store` at the end of the chain its reads took it
-/// through, the claim recorded beside it, and returns
+/// through, and returns
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
 /// on, what it read and, where the record of what its trials rested on was
@@ -46,7 +46,10 @@ pub(crate) struct Place<'a> {
 /// filed. The answer is the result the store keeps where the run is
 /// filed, which is the first filed at its key: at most one result per key
 /// is live (contract 5.6), and a later run's own result is dropped, with
-/// what it holds. Where that run claimed its result deterministic and the
+/// what it holds. The result's claim, recorded beside it and on the
+/// answer, is the body's, but a view-opener whose trials took a result not
+/// claimed deterministic is not deterministic, whatever its body claims
+/// (contract 5.6). Where the result is claimed deterministic and the
 /// dropped result differs from the one kept, the claim is shown false
 /// (`held_differs`). A result
 /// that depended on a substitution is filed like any other (contract 6):
@@ -74,6 +77,11 @@ pub(crate) fn filed(
     let kind = kinds
         .get(declaration.kind())
         .expect("a body runs only for a kind the core was built with");
+    let claim = if recording.trials_took_nondeterministic() {
+        Claim::NotDeterministic
+    } else {
+        claim
+    };
     let key = chain.key().hash();
     let unique = nonces.unique(claim);
     let content = Content::of_produced(&outcome, kind, key, unique);
@@ -103,9 +111,9 @@ pub(crate) fn filed(
         .as_ref()
         .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
         .map(|_| ClaimFailure::OtherContentThanHeld);
-    let (outcome, content) = match kept {
-        Some(kept) => (kept.outcome, kept.content),
-        None => (outcome, content),
+    let (outcome, content, claim) = match kept {
+        Some(kept) => (kept.outcome, kept.content, kept.claim),
+        None => (outcome, content, claim),
     };
     let entry = Entry {
         declaration: Some(declaration),
@@ -113,6 +121,7 @@ pub(crate) fn filed(
         reads: reads.into(),
         views,
         run_declarers,
+        claim: Some(claim),
         ..Entry::settled(outcome, content, dependence)
     };
     Filed {

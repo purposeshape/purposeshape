@@ -144,7 +144,9 @@ impl Core {
     /// `keep` sees every stored result once, with its kind and whether it
     /// was claimed deterministic (PRD 5.2): a host can hand a new core the
     /// results that were not, so that the new core evaluates as this one
-    /// did given those results. A result that holds a thing inside a
+    /// did given those results. A view-opener whose trials took a result
+    /// that is not deterministic is not deterministic, whatever its body
+    /// claims, so it is among them. A result that holds a thing inside a
     /// resource stays good only where a resource can reach that thing, as
     /// with `into_store`: a host that hands such a result to another core
     /// gives that core such a resource, or leaves the result out. The core

@@ -243,7 +243,12 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         paths: Vec::new(),
         kernel_paths: Vec::new(),
         named: 0,
-        solve: SolveDraws::new(seed, features.cycles, features.call),
+        solve: SolveDraws::new(
+            seed,
+            features.cycles,
+            features.call,
+            features.kernel && features.nondeterministic_shapes,
+        ),
         nested: NestedDraws::new(seed, features.cycles),
         child: ChildDraws::new(seed),
         modes: XorShift64Star::new(seed ^ MODE_STREAM),

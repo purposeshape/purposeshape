@@ -11,6 +11,7 @@ use crate::input::InputKey;
 use crate::kinds::Kinds;
 use crate::outcome::Outcome;
 use crate::path_table::{PathId, PathTable};
+use crate::produced::Claim;
 use crate::recipe::Recipe;
 use crate::record::Answers;
 use crate::rested_on::{Read, Recording};
@@ -168,16 +169,23 @@ pub(crate) fn walked(recording: &mut Recording<NodeKey>, through: &[PathId], ind
 }
 
 /// Notes that the node at `key`, under a view a body opened, took its
-/// answer, of `content`, from its path in the state the view was opened
-/// in, the opener's own: read outside the opener's views.
+/// answer `entry` from its path in the state the view was opened in, the
+/// opener's own: read outside the opener's views. Returns the answer the
+/// node files, which brings no claim of its result into the opener's
+/// record (`answered`): what the views read outside them is not what its
+/// trials took.
 pub(crate) fn deferred(
     key: NodeKey,
-    content: Content,
+    entry: Entry,
     indexes: &Indexes,
     records: &mut impl Records,
-) {
+) -> Entry {
     if let Some(recording) = of(key.state, indexes, records) {
-        recording.took_from_own_state(key.path, content);
+        recording.took_from_own_state(key.path, entry.content);
+    }
+    Entry {
+        claim: None,
+        ..entry
     }
 }
 
@@ -260,7 +268,10 @@ pub(crate) fn declared_by_independent_run(
 
 /// Notes the final answer `entry` at `key`, with the recipe of the kind
 /// of `kinds` its declaration names, if it has one: the kind whose body or
-/// lookup produced it.
+/// lookup produced it. An answer not claimed deterministic that the
+/// trials took, computed or found under them, makes the opener's result
+/// not deterministic either (contract 5.6); one above the opener, as in
+/// its own state, is read outside its views and does not.
 pub(crate) fn answered(
     key: NodeKey,
     entry: &Entry,
@@ -287,6 +298,9 @@ pub(crate) fn answered(
                 .as_deref()
                 .and_then(|declaration| kinds.recipe_of(declaration));
             recording.answered(key, depended, paths.depth(key.path), about_paths, recipe);
+            if entry.claim == Some(Claim::NotDeterministic) {
+                recording.took_nondeterministic();
+            }
         }
     }
 }

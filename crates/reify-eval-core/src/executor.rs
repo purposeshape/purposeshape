@@ -599,7 +599,7 @@ impl Executor {
                 .expect("an answer is filed before it is followed")
                 .clone();
             let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
-            recorder::deferred(follower, entry.content, &self.indexes, openers);
+            let entry = recorder::deferred(follower, entry, &self.indexes, openers);
             queue.push_back(Work::Answered(follower, entry));
         }
         for reader in answered.resume {
@@ -1515,7 +1515,7 @@ impl Executor {
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
             let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
-            recorder::deferred(key, entry.content, &self.indexes, openers);
+            let entry = recorder::deferred(key, entry, &self.indexes, openers);
             return self.work(Work::Answered(key, entry));
         }
         let there = NodeKey {
@@ -1601,8 +1601,8 @@ impl Executor {
                     return self.step_check(key, None);
                 }
                 Some(Stored::Result(result)) => {
-                    let (outcome, content) = (result.outcome.clone(), result.content);
-                    return self.found(key, outcome, content);
+                    let result = result.clone();
+                    return self.found(key, result);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
                     Some(wanted) => wanted,
@@ -1646,16 +1646,16 @@ impl Executor {
     }
 
     /// Answers the node of the lookup at `key` with the result it found,
-    /// `outcome` of `content`, with the node's own declaration; no body
-    /// runs. The view it checked a record in closes.
-    fn found(&mut self, key: NodeKey, outcome: Outcome<Erased>, content: Content) {
+    /// `result`, with the node's own declaration; no body runs. The view
+    /// it checked a record in closes.
+    fn found(&mut self, key: NodeKey, result: StoredResult) {
         let lookup = self
             .remove_lookup(key)
             .expect("a lookup that finds is held");
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        let entry = lookup.found(outcome, content, key.path, &mut self.paths);
+        let entry = lookup.found(result, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
     }
 
@@ -1699,8 +1699,8 @@ impl Executor {
                     let Some(Stored::Result(result)) = self.store.probe(after) else {
                         return self.miss(key);
                     };
-                    let (outcome, content) = (result.outcome.clone(), result.content);
-                    return self.found(key, outcome, content);
+                    let result = result.clone();
+                    return self.found(key, result);
                 }
                 CheckStep::Open(record) => {
                     if !self.open_check(key, &record) {
