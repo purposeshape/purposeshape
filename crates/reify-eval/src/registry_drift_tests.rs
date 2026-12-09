@@ -809,7 +809,11 @@ fn names_on_one_side_only(side: &str, a: &[NamedList], b: &[NamedList]) -> Vec<S
         lists.iter().flat_map(|(_, names)| to_set(names)).collect()
     };
     let labels = |lists: &[NamedList]| -> String {
-        lists.iter().map(|(label, _)| *label).collect::<Vec<_>>().join(", ")
+        lists
+            .iter()
+            .map(|(label, _)| *label)
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let b_labels = labels(b);
     union(a)
@@ -820,7 +824,10 @@ fn names_on_one_side_only(side: &str, a: &[NamedList], b: &[NamedList]) -> Vec<S
                 .copied()
                 .filter(|(_, names)| names.contains(&name.as_str()))
                 .collect();
-            format!("{side}: {name:?} (in {}) is in none of [{b_labels}]", labels(&holders))
+            format!(
+                "{side}: {name:?} (in {}) is in none of [{b_labels}]",
+                labels(&holders)
+            )
         })
         .collect()
 }

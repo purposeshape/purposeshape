@@ -665,7 +665,7 @@ pub(crate) fn affine_map_constructor_result_type(name: &str) -> Option<reify_cor
 /// asks a pure name question.
 ///
 /// Case-sensitive: Reify function names are snake_case.
-pub(crate) const DATUM_CONSTRUCTOR_NAMES: &[&str] = &[
+pub const DATUM_CONSTRUCTOR_NAMES: &[&str] = &[
     "midplane",
     "plane_through",
     "axis_through",
