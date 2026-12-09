@@ -642,6 +642,17 @@ impl Type {
         }
     }
 
+    /// Renders this type for a diagnostic: a top-level dimensioned scalar is named by its
+    /// canonical dimension (`Scalar[Energy]`); every other type keeps its `Display` form.
+    pub fn diagnostic_label(&self) -> String {
+        match self {
+            Type::Scalar { dimension } if !dimension.is_dimensionless() => {
+                format!("Scalar[{}]", dimension.diagnostic_dimension_label())
+            }
+            _ => self.to_string(),
+        }
+    }
+
     /// Shorthand for a 2D vector with a given quantity type.
     pub fn vec2(quantity: Type) -> Self {
         Type::Vector {
