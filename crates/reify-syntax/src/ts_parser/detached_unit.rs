@@ -45,6 +45,11 @@ pub(super) fn remedy_hint(
     ))
 }
 
+/// Whether `fault` is a detached unit suffix, the shape [`remedy_hint`] words a remedy for.
+pub(super) fn is_detached_unit_suffix(fault: Node<'_>, source: &str) -> bool {
+    detached_unit_suffix(fault, source).is_some()
+}
+
 /// A unit word separated from its number by spaces or tabs.
 struct DetachedUnit<'t> {
     /// The `number_literal` the unit belongs to.

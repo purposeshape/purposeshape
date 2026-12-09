@@ -313,7 +313,11 @@ impl<'a> Lowering<'a> {
         context: &str,
     ) {
         let mut faults = faults_strictly_inside(node, skipped);
-        if faults.is_empty() {
+        if detached_unit::is_detached_unit_suffix(node, self.source) {
+            // A detached unit is its own first fault, so the report sits on the unit word and
+            // carries its remedy (#7190, docs/prds/unit-expressions.md §3.1).
+            faults.insert(0, node);
+        } else if faults.is_empty() {
             // An `ERROR` leaf with nothing broken below it is its own single fault.
             faults.push(node);
         }
