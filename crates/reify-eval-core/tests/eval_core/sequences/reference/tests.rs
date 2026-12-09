@@ -4,6 +4,7 @@ use reify_eval_core::{Declaration, Failure, Kind, Ref};
 
 use super::super::case::{HostEvent, Then};
 use super::super::design::*;
+use super::super::under_r::probed;
 use super::*;
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;
@@ -1802,5 +1803,138 @@ fn a_probe_logs_a_node_that_answered_a_wrong_type_failure_naming_the_log_as_that
         logged(vec![trial.clone(), trial]),
         "wrong answered the failure of reading p's log as an i64, and nothing it read \
          depended on n"
+    );
+}
+
+/// Root scope r: n, a cell over "n0" = 1; f, a cell over "f0" = 0; the
+/// guard g on f over "g.m", whose member x is a cell over the constant 9;
+/// over_n, a cell over n; and the probe p over n, f and g/x, trying
+/// (2, true, 5) and (3, false, 6), which reads over_n, the input "i0" and
+/// g/x.
+fn probe_over_a_guard_r() -> Inputs {
+    let g_x = || declarer([step("g"), step("x")]);
+    let held = members([
+        (step("n"), cell([input("n0")])),
+        (step("f"), cell([input("f0")])),
+        (step("g"), guard(sibling("f"), "g.m")),
+        (step("over_n"), cell([sibling("n")])),
+        (
+            step("p"),
+            probe(
+                input("problem"),
+                [sibling("n"), sibling("f"), g_x()],
+                [sibling("over_n"), input("i0"), g_x()],
+            ),
+        ),
+    ]);
+    let candidates = [
+        vec![Part::Int(2), Part::Flag(true), Part::Int(5)],
+        vec![Part::Int(3), Part::Flag(false), Part::Int(6)],
+    ];
+    let mut design = solve_r(
+        held,
+        problem(candidates, 3),
+        &[("n0", 1), ("f0", 0), ("i0", 7)],
+    );
+    let x = members([(step("x"), cell([constant(int(9))]))]);
+    design.insert(named("g.m"), x);
+    design
+}
+
+/// What `trial` supposes, in the order `Trial::supposing` gives it.
+fn supposing(trial: &Trial) -> Vec<(ModelPath, Expect)> {
+    let supposing = trial.supposing();
+    supposing
+        .map(|(place, outcome)| (place.clone(), outcome.clone()))
+        .collect()
+}
+
+/// `supposed` in place order.
+fn in_place_order(mut supposed: Vec<(ModelPath, Expect)>) -> Vec<(ModelPath, Expect)> {
+    supposed.sort_by(|a, b| a.0.cmp(&b.0));
+    supposed
+}
+
+#[test]
+fn a_trial_supposing_gives_each_place_its_own_view_supposes_with_the_outcome_in_place_order() {
+    let p = at("r", &["p"]);
+    let reference = probed(&probe_over_a_guard_r(), &p);
+    let trials = reference.trials(&p);
+    assert_eq!(trials.len(), 2);
+    let expected = |n: i64, f: bool, x: i64| {
+        in_place_order(vec![
+            (at("r", &["n"]), Expect::Value(Out::Int(n))),
+            (at("r", &["f"]), Expect::Value(Out::Bool(f))),
+            (at("r", &["g", "x"]), Expect::Value(Out::Int(x))),
+        ])
+    };
+    assert_eq!(supposing(&trials[0]), expected(2, true, 5));
+    assert_eq!(supposing(&trials[1]), expected(3, false, 6));
+}
+
+#[test]
+fn a_trial_inside_a_trial_supposes_only_the_places_of_its_own_view() {
+    let log = at("r", &["log"]);
+    let reference = probed(&probes_inside_a_probe_r(), &log);
+    let q = path("r", [step("elems"), index(0), step("q")]);
+    let k = path("r", [step("elems"), index(0), step("k")]);
+    for outer in reference.trials(&log) {
+        let inner = outer.reference().trials(&q);
+        assert_eq!(inner.len(), 2, "q follows the outer trial");
+        assert_eq!(
+            supposing(&inner[0]),
+            vec![(k.clone(), Expect::Value(Out::Int(10)))],
+            "not the outer trial's n"
+        );
+        assert_eq!(
+            supposing(&inner[1]),
+            vec![(k.clone(), Expect::Value(Out::Int(20)))]
+        );
+    }
+}
+
+#[test]
+fn a_trial_read_places_name_each_constraint_s_place_and_none_for_a_settled_read() {
+    let p = at("r", &["p"]);
+    let reference = probed(&probe_over_a_guard_r(), &p);
+    for trial in reference.trials(&p) {
+        assert_eq!(
+            trial.read_places(),
+            [Some(at("r", &["over_n"])), None, Some(at("r", &["g", "x"]))],
+            "the input \"i0\" is a settled read"
+        );
+        let named: Vec<&ModelPath> = trial.read_places().iter().flatten().collect();
+        assert_eq!(named, trial.demand().iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_trial_reference_gives_the_declaration_it_memoised_for_a_node_and_none_elsewhere() {
+    let p = at("r", &["p"]);
+    let reference = probed(&probe_over_a_guard_r(), &p);
+    let trials = reference.trials(&p);
+    let (g, x) = (at("r", &["g"]), at("r", &["g", "x"]));
+    let guard_on_f = guard(sibling("f"), "g.m");
+    for trial in trials {
+        assert_eq!(
+            trial.reference().declared(&g),
+            Some(&guard_on_f),
+            "a read reached below the guard"
+        );
+        assert_eq!(
+            trial.reference().declared(&at("r", &["never"])),
+            None,
+            "a path never resolved"
+        );
+    }
+    assert_eq!(
+        trials[0].reference().declared(&x),
+        Some(&cell([constant(int(9))])),
+        "f is supposed true: the guard declares x"
+    );
+    assert_eq!(
+        trials[1].reference().declared(&x),
+        None,
+        "f is supposed false: g/x is settled absent, without a node"
     );
 }
