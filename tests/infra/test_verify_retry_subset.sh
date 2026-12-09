@@ -31,25 +31,14 @@
 # Hermetic: drives ONLY `verify.sh … --print-plan` (verify.sh builds the plan
 # and exits 0 — no cargo build, no tests executed). The subset-vs-fallback
 # decision is made at build time, so --print-plan is a faithful oracle of
-# whether the `-E` subset applied. Command-shape assertions that depend on
-# nextest being installed are guarded on a NEXTEST_AVAILABLE probe of the plan
-# header's `nextest=` token (sibling idiom, test_verify_test_threads.sh).
-# Host-independent invariants — the byte-identical default and Test 2's
-# tree-drift loud line — are asserted unconditionally; Test 3/4's 'no subset'
-# / 'subset too large' loud lines only exist on the nextest path (NEXTEST-
-# guarded) — a nextest-less host short-circuits to the single 'retry refused:
-# no nextest' line instead (verify.sh, gated on _RETRY_SUBSET_ELIGIBLE),
-# asserted in the else arms. Temp sidecar / filter files are pointed at via
-# the REIFY_VERIFY_ATTEMPT_SIDECAR /
+# whether the `-E` subset applied. Temp sidecar / filter files are pointed at
+# via the REIFY_VERIFY_ATTEMPT_SIDECAR /
 # REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE* envs for full hermeticity.
-#
-# Pinned mechanically by S9 in tests/infra/test_verify_nextest_absent_suites.sh
-# (floor 16).
 #
 # Mirrors:
 #   - tests/infra/test_verify_test_threads.sh (task 5264) — the direct
 #     structural precedent (env→nextest fragment in emit_nextest_pass,
-#     --print-plan oracle + NEXTEST availability probe).
+#     --print-plan oracle).
 
 set -euo pipefail
 
@@ -60,12 +49,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
-
-# For nextest_available_ambient (the plan-header availability probe below).
-# Sourcing the lib installs no trap and builds no environment — only
-# nextest_absent_init does that, and this suite deliberately never calls it.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || { echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
 
 VERIFY="$REPO_ROOT/scripts/verify.sh"
 
@@ -86,63 +69,13 @@ ID1="reify_core::foo::test_alpha"
 ID2="reify_core::bar::test_beta"
 printf '%s\n%s\n' "$ID1" "$ID2" > "$FILTER"
 
-# --- nextest availability probe ----------------------------------------------
+# --- the byte-identical default plan ------------------------------------------
 #
-# The probe itself is nextest_available_ambient, from
-# tests/infra/nextest_absent_lib.sh (task 5602) — the same plan-header parse
-# three other suites had each open-coded.
-#
-# Note what does NOT happen here: this suite does not build a nextest-absent
-# simulation and must not. It deliberately tests against the host's REAL nextest
-# state, so forcing absence would silently drop every assert the
-# NEXTEST_AVAILABLE guards below protect. Consolidation here means sharing the
-# DETECTOR, not adopting the harness. (The task description lists this file as a
-# fourth hand-rolled simulation harness; it never was one — corrected in
-# esc-5602-4.)
-#
-# ONE capture serves both readers. PLAN_DEFAULT is captured here because Test
-# 1's byte-identical-default assert reads it, and the availability answer is
-# then read back OUT of it via nextest_available_in_plan rather than by running
-# --print-plan a second time.
-#
-# That second run would not have been free, which is the reason for the shared
-# capture: verify.sh cannot emit the `nextest=` header without genuinely
-# probing (`if cargo nextest --version >/dev/null 2>&1`), and its own comment
-# records that the worst case — cargo-nextest present but every probe failing —
-# forks cargo up to 4x and sleeps up to 2*REIFY_NEXTEST_PROBE_RETRY_SLEEP
-# before hard-failing. Reading the captured plan is what is actually free.
+# Read by Test 1's byte-identical-default assert.
 PLAN_DEFAULT=""
 capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
-NEXTEST_AVAILABLE=0
-if nextest_available_in_plan "$PLAN_DEFAULT"; then
-    NEXTEST_AVAILABLE=1
-fi
-echo "(nextest available on this host: $NEXTEST_AVAILABLE)"
-
-# Shared fallback-refusal helper for the 5 host-guarded 'retry refused' STDERR
-# asserts below (_assert_no_subset_loud's else arm + both Test 4 ceiling else
-# arms). Byte-identical across every case: probed empirically, all five emit
-# exactly `verify.sh: retry refused: no nextest — cargo-test fallback has no -E
-# filterset support (full verify)` and nothing else, because every fixture
-# here uses the matching deadbeef sidecar (tree-OID eligibility=1). Matches
-# the bare-substring style of the sibling 'retry refused: no subset' asserts;
-# the four refusal reasons have distinct suffixes so there is no cross-
-# matching risk.
-_err_has_no_nextest_refusal() {
-    printf '%s\n' "$1" | grep -qF -- "retry refused: no nextest"
-}
-
-# Compound variant for Test 4(b)'s else arm below — the "vacuity twin": on the
-# fallback host the plain negative ("no 'subset too large' line") passes for
-# the wrong reason, because the too-large path never ran at all. Anding in the
-# positive fallback-line conjunct makes the assert genuinely host-appropriate:
-# it goes red if verify.sh's own loud line were ever suppressed.
-_err_no_nextest_refusal_and_not_too_large() {
-    _err_has_no_nextest_refusal "$1" \
-        && ! printf '%s\n' "$1" | grep -qF -- "retry refused: subset too large"
-}
 
 # ---------------------------------------------------------------------------
 # Test 1: SUBSET APPLICATION + TREE-OID ELIGIBILITY GATE + DEFAULT-INVARIANT.
@@ -177,23 +110,21 @@ capture_print_plan PLAN_MISMATCH "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     bash "$VERIFY" test --scope all --print-plan 2>"$MISMATCH_ERR" || true
 assert "PLAN_MISMATCH: plan capture is complete" plan_capture_complete "$PLAN_MISMATCH"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "match: debug nextest line carries exact-match filterset test(=$ID1)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_MATCH" "$ID1"
+assert "match: debug nextest line carries exact-match filterset test(=$ID1)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_MATCH" "$ID1"
 
-    assert "match: debug nextest line carries exact-match filterset test(=$ID2)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_MATCH" "$ID2"
+assert "match: debug nextest line carries exact-match filterset test(=$ID2)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_MATCH" "$ID2"
 
-    assert "match: bare-substring form test($ID1) (no '='') is ABSENT (exact-match soundness, PRD §6.3)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test($2)"' \
-        _ "$PLAN_MATCH" "$ID1"
+assert "match: bare-substring form test($ID1) (no '='') is ABSENT (exact-match soundness, PRD §6.3)" \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test($2)"' \
+    _ "$PLAN_MATCH" "$ID1"
 
-    assert "mismatch (tree drift): debug nextest line has NO test(= retry fragment (eligibility gate blocks)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(="' \
-        _ "$PLAN_MISMATCH"
-fi
+assert "mismatch (tree drift): debug nextest line has NO test(= retry fragment (eligibility gate blocks)" \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(="' \
+    _ "$PLAN_MISMATCH"
 
 assert "default: NO test(= retry fragment on any cargo line (byte-identical default)" \
     bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo " | grep -qF -- "test(="' \
@@ -204,8 +135,7 @@ assert "default: NO test(= retry fragment on any cargo line (byte-identical defa
 # subset is refused because the sidecar tree_oid does not match (or the sidecar
 # is absent), verify.sh must say so LOUDLY — never silently narrow-or-widen
 # (PRD §4.3 / INV-4 storm escape). The diagnostic is a build-time `echo >&2`,
-# so it appears in --print-plan STDERR and is host-independent (asserted
-# UNCONDITIONALLY — not NEXTEST-guarded). The STDERR is read back from the
+# so it appears in --print-plan STDERR. The STDERR is read back from the
 # file a certified capture wrote it to.
 # RED after impl-subset-apply: the eligibility gate already blocks the subset
 # on a mismatch/absent sidecar, but emits no loud line.
@@ -243,11 +173,7 @@ assert "absent sidecar under scope=failed_only: STDERR carries 'retry refused: t
 # sidecar (so the tree-OID gate is satisfied), a filter file that is absent /
 # empty / unset must ALSO refuse the subset loudly (distinct 'retry refused: no
 # subset' substring) and run FULL — never a silent whole-suite run masquerading
-# as a subset. Both the fragment-absence check and the 'no subset' loud line
-# only apply on the nextest path (NEXTEST-guarded); on a nextest-less host
-# verify.sh short-circuits to the single 'retry refused: no nextest' line
-# instead (verify.sh, gated on _RETRY_SUBSET_ELIGIBLE), which the else arm of
-# _assert_no_subset_loud asserts.
+# as a subset.
 # RED after impl-tree-drift-loud: an absent/empty/unset filter already yields no
 # fragment, but no loud line.
 # ---------------------------------------------------------------------------
@@ -258,17 +184,12 @@ echo "--- Test 3: absent/empty/unset filter file emits a LOUD 'retry refused: no
 # no fragment on the debug nextest line AND a loud 'no subset' STDERR line.
 _assert_no_subset_loud() {
     local _label="$1" _plan="$2" _err="$3"
-    if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-        assert "no-subset ($_label): debug nextest line has NO test(= fragment (full pass)" \
-            bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(="' \
-            _ "$_plan"
-        assert "no-subset ($_label): STDERR carries 'retry refused: no subset'" \
-            bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: no subset"' \
-            _ "$_err"
-    else
-        assert "no-subset ($_label), nextest unavailable: STDERR carries the fallback refusal 'retry refused: no nextest'" \
-            _err_has_no_nextest_refusal "$_err"
-    fi
+    assert "no-subset ($_label): debug nextest line has NO test(= fragment (full pass)" \
+        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(="' \
+        _ "$_plan"
+    assert "no-subset ($_label): STDERR carries 'retry refused: no subset'" \
+        bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: no subset"' \
+        _ "$_err"
 }
 
 _ERR="$_TMP/err.txt"
@@ -333,17 +254,12 @@ capture_print_plan PLAN_BIG "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
 assert "PLAN_BIG: plan capture is complete" plan_capture_complete "$PLAN_BIG"
 ERR_BIG="$(cat "$_ERR")"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "ceiling (4 IDs > 3): debug nextest line has NO test(= fragment (full pass)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(="' \
-        _ "$PLAN_BIG"
-    assert "ceiling (4 IDs > 3): STDERR carries 'retry refused: subset too large'" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: subset too large"' \
-        _ "$ERR_BIG"
-else
-    assert "ceiling (4 IDs > 3), nextest unavailable: STDERR carries the fallback refusal 'retry refused: no nextest'" \
-        _err_has_no_nextest_refusal "$ERR_BIG"
-fi
+assert "ceiling (4 IDs > 3): debug nextest line has NO test(= fragment (full pass)" \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(="' \
+    _ "$PLAN_BIG"
+assert "ceiling (4 IDs > 3): STDERR carries 'retry refused: subset too large'" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: subset too large"' \
+    _ "$ERR_BIG"
 
 # (b) 2 IDs with ceiling=3 ⇒ 2 <= 3 ⇒ subset applies, no 'too large' line.
 PLAN_SMALL=""
@@ -356,20 +272,15 @@ capture_print_plan PLAN_SMALL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
 assert "PLAN_SMALL: plan capture is complete" plan_capture_complete "$PLAN_SMALL"
 ERR_SMALL="$(cat "$_ERR")"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "ceiling (2 IDs <= 3): debug nextest line carries the subset test(=$ID1)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_SMALL" "$ID1"
-    assert "ceiling (2 IDs <= 3): debug nextest line carries the subset test(=$ID2)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_SMALL" "$ID2"
-    assert "ceiling (2 IDs <= 3): STDERR has NO 'retry refused: subset too large' line" \
-        bash -c '! printf "%s\n" "$1" | grep -qF -- "retry refused: subset too large"' \
-        _ "$ERR_SMALL"
-else
-    assert "ceiling (2 IDs <= 3), nextest unavailable: STDERR carries 'retry refused: no nextest' AND still has NO 'subset too large' line" \
-        _err_no_nextest_refusal_and_not_too_large "$ERR_SMALL"
-fi
+assert "ceiling (2 IDs <= 3): debug nextest line carries the subset test(=$ID1)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_SMALL" "$ID1"
+assert "ceiling (2 IDs <= 3): debug nextest line carries the subset test(=$ID2)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_SMALL" "$ID2"
+assert "ceiling (2 IDs <= 3): STDERR has NO 'retry refused: subset too large' line" \
+    bash -c '! printf "%s\n" "$1" | grep -qF -- "retry refused: subset too large"' \
+    _ "$ERR_SMALL"
 
 # ---------------------------------------------------------------------------
 # Test 5: PER-PROFILE filter precedence (_DEBUG / _RELEASE) with base fallback.
@@ -377,8 +288,7 @@ fi
 # must apply the debug-specific IDs to the debug pass and the release-specific
 # IDs to the release pass — with the base var as the fallback when a per-profile
 # var is unset. The debug pass is the `cargo nextest run` line WITHOUT the
-# ` --release` token; the release pass is the one WITH it. NEXTEST-guarded
-# (command shape).
+# ` --release` token; the release pass is the one WITH it.
 # RED after impl-ceiling: only the base var is honored, so the _DEBUG/_RELEASE
 # files are ignored (debug line lacks test(=alpha::a)).
 # ---------------------------------------------------------------------------
@@ -400,20 +310,18 @@ capture_print_plan PLAN_PP "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     bash "$VERIFY" test --profile both --scope all --print-plan 2>/dev/null || true
 assert "PLAN_PP: plan capture is complete" plan_capture_complete "$PLAN_PP"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "per-profile: DEBUG nextest line (no --release) carries test(=$DBGID)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_PP" "$DBGID"
-    assert "per-profile: DEBUG nextest line does NOT carry the release id test(=$RELID)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_PP" "$RELID"
-    assert "per-profile: RELEASE nextest line (--release) carries test(=$RELID)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_PP" "$RELID"
-    assert "per-profile: RELEASE nextest line does NOT carry the debug id test(=$DBGID)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_PP" "$DBGID"
-fi
+assert "per-profile: DEBUG nextest line (no --release) carries test(=$DBGID)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_PP" "$DBGID"
+assert "per-profile: DEBUG nextest line does NOT carry the release id test(=$RELID)" \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_PP" "$RELID"
+assert "per-profile: RELEASE nextest line (--release) carries test(=$RELID)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_PP" "$RELID"
+assert "per-profile: RELEASE nextest line does NOT carry the debug id test(=$DBGID)" \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_PP" "$DBGID"
 
 # (b) base var only (no per-profile): BOTH passes use the base file's IDs.
 PLAN_BASE_BOTH=""
@@ -426,14 +334,12 @@ capture_print_plan PLAN_BASE_BOTH "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     bash "$VERIFY" test --profile both --scope all --print-plan 2>/dev/null || true
 assert "PLAN_BASE_BOTH: plan capture is complete" plan_capture_complete "$PLAN_BASE_BOTH"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "base fallback: DEBUG nextest line carries base test(=$ID1)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_BASE_BOTH" "$ID1"
-    assert "base fallback: RELEASE nextest line carries base test(=$ID1)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
-        _ "$PLAN_BASE_BOTH" "$ID1"
-fi
+assert "base fallback: DEBUG nextest line carries base test(=$ID1)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_BASE_BOTH" "$ID1"
+assert "base fallback: RELEASE nextest line carries base test(=$ID1)" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -- " --release" | grep -qF -- "test(=$2)"' \
+    _ "$PLAN_BASE_BOTH" "$ID1"
 
 # ---------------------------------------------------------------------------
 # Test 6: attempt-0 sidecar STAMP — plan SHAPE (mirroring test_reify_bin_freshness
@@ -484,8 +390,7 @@ assert "merge attempt-0: sidecar stamp line writes PRD §4.1 keys {tree_oid, pro
 # run_all.sh and the first nextest line, so pinning against nextest alone would
 # still pass if the stamp were relocated below them — silently losing
 # psi-gate/compile-gate survival (which Test 6b cannot catch either: it replays
-# only the nextest pole). Unconditional: add_test_passes emits the psi-gate line
-# regardless of nextest availability, so a missing index is a real FAIL.
+# only the nextest pole). A missing index is a real FAIL.
 assert "merge attempt-0: sidecar stamp index < psi-gate index (stamp precedes the EARLIEST test-phase pole)" \
     bash -c '
         STAMP_IDX=$(printf "%s\n" "$1" | grep -nF "reify-verify-attempt.json" | head -1 | cut -d: -f1)
@@ -493,14 +398,12 @@ assert "merge attempt-0: sidecar stamp index < psi-gate index (stamp precedes th
         [ -n "$STAMP_IDX" ] && [ -n "$PSI_IDX" ] && [ "$STAMP_IDX" -lt "$PSI_IDX" ]
     ' _ "$MERGE_PLAN"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "merge attempt-0: sidecar stamp index < first cargo nextest run index (stamp BEFORE the first pass, survives a red test pole)" \
-        bash -c '
-            STAMP_IDX=$(printf "%s\n" "$1" | grep -nF "reify-verify-attempt.json" | head -1 | cut -d: -f1)
-            FIRST_NEXTEST_IDX=$(printf "%s\n" "$1" | grep -nE "(^| )cargo nextest run " | head -1 | cut -d: -f1)
-            [ -n "$STAMP_IDX" ] && [ -n "$FIRST_NEXTEST_IDX" ] && [ "$STAMP_IDX" -lt "$FIRST_NEXTEST_IDX" ]
-        ' _ "$MERGE_PLAN"
-fi
+assert "merge attempt-0: sidecar stamp index < first cargo nextest run index (stamp BEFORE the first pass, survives a red test pole)" \
+    bash -c '
+        STAMP_IDX=$(printf "%s\n" "$1" | grep -nF "reify-verify-attempt.json" | head -1 | cut -d: -f1)
+        FIRST_NEXTEST_IDX=$(printf "%s\n" "$1" | grep -nE "(^| )cargo nextest run " | head -1 | cut -d: -f1)
+        [ -n "$STAMP_IDX" ] && [ -n "$FIRST_NEXTEST_IDX" ] && [ "$STAMP_IDX" -lt "$FIRST_NEXTEST_IDX" ]
+    ' _ "$MERGE_PLAN"
 
 # Companion: the stamp must still land AFTER the pre-build poles (lint/compile
 # wave, gui block, run_all.sh) — it only moved above the FIRST nextest pass,
@@ -536,10 +439,9 @@ assert "merge attempt-0: sidecar stamp index > run_all.sh index (still after the
 #  - GIT_DIR points at this worktree's real gitdir so the replayed `git rev-parse
 #    HEAD:` returns the REAL tree OID (not the `|| echo unknown` sentinel) from a
 #    sandbox CWD that has no .git of its own.
-#  - the stamp fixture asserts UNCONDITIONALLY (it is emitted regardless of
-#    nextest availability); only the replay is NEXTEST_AVAILABLE-gated, since a
-#    nextest-less host legitimately emits `cargo test` — that branch echoes an
-#    explicit skip note rather than asserting nothing.
+#  - RED_PLAN is its own capture (the sidecar overridden), not Test 6's
+#    MERGE_PLAN, so it asserts its stamp line and its first `cargo nextest run`
+#    line UNCONDITIONALLY: a missing line is a planner regression and FAILs.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Test 6b: a RED attempt-0 (simulated failing test pole) still leaves a usable tree-OID pin ---"
@@ -576,12 +478,12 @@ RED_STAMP_IDX="$(printf '%s\n' "$RED_PLAN" | grep -nF "tree_oid" | head -1 | cut
 RED_STAMP_LINE="$(printf '%s\n' "$RED_PLAN" | grep -F "tree_oid" | head -1)" || true
 RED_NEXTEST_IDX="$(printf '%s\n' "$RED_PLAN" | grep -nE "(^| )cargo nextest run " | head -1 | cut -d: -f1)" || true
 
-# The stamp-line fixture is unconditional: it is emitted independently of
-# nextest availability, so its absence is a real FAIL, not a silent skip
-# (contrast the nextest-gated block below, which legitimately skips on a
-# nextest-less host).
+# Both fixture lines are unconditional: an absent one is a real FAIL, not a
+# silent skip.
 assert "red-attempt-0 fixture: RED_PLAN carries a stamp line" \
     bash -c '[ -n "$1" ]' _ "$RED_STAMP_IDX"
+assert "red-attempt-0 fixture: RED_PLAN carries a cargo nextest run line" \
+    bash -c '[ -n "$1" ]' _ "$RED_NEXTEST_IDX"
 
 # Enforce the head -1 precondition: exactly ONE plan line mentions tree_oid, so
 # the extraction above cannot silently pick a different line than the stamp.
@@ -589,7 +491,9 @@ assert "red-attempt-0 fixture: exactly one tree_oid line in RED_PLAN (head -1 is
     bash -c '[ "$(printf "%s\n" "$1" | grep -cF "tree_oid")" -eq 1 ]' \
     _ "$RED_PLAN"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ] && [ -n "$RED_NEXTEST_IDX" ]; then
+# The replay orders itself by the nextest line's index, so it runs only when the
+# fixture assert above passed; when it failed, the suite is already red.
+if [ -n "$RED_NEXTEST_IDX" ]; then
     # Order the replay sequence from the plan's OWN indices — never hardcode
     # which comes first, since that is exactly the property under test.
     if [ "$RED_STAMP_IDX" -lt "$RED_NEXTEST_IDX" ]; then
@@ -642,8 +546,6 @@ if [ "$NEXTEST_AVAILABLE" -eq 1 ] && [ -n "$RED_NEXTEST_IDX" ]; then
     assert "red-attempt-0: retry against the red-written pin applies the subset (debug nextest line carries test(=$ID1))" \
         bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | grep -qF -- "test(=$2)"' \
         _ "$LOOP_PLAN" "$ID1"
-else
-    echo "(skipped Test 6b: nextest unavailable)"
 fi
 
 # (b) A retry (scope=failed_only) merge run must NOT re-stamp (DF re-runs a full
@@ -722,29 +624,27 @@ capture_print_plan PLAN_FOLD "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
 assert "PLAN_FOLD: plan capture is complete" plan_capture_complete "$PLAN_FOLD"
 NLINE_FOLD="$(printf '%s\n' "$PLAN_FOLD" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)" || true
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    # (a) ANTI-UNION CRUX: exactly ONE ` -E ` on the folded line, never two.
-    assert "fold: merge+heavy+retry debug nextest line has EXACTLY ONE ' -E ' (no 2nd -E union)" \
-        bash -c '[ "$(printf "%s\n" "$1" | grep -oF -- " -E " | wc -l)" -eq 1 ]' \
-        _ "$NLINE_FOLD"
+# (a) ANTI-UNION CRUX: exactly ONE ` -E ` on the folded line, never two.
+assert "fold: merge+heavy+retry debug nextest line has EXACTLY ONE ' -E ' (no 2nd -E union)" \
+    bash -c '[ "$(printf "%s\n" "$1" | grep -oF -- " -E " | wc -l)" -eq 1 ]' \
+    _ "$NLINE_FOLD"
 
-    # (b) the single -E term intersects BOTH groups (gate `not (heavy)` & subset).
-    assert "fold: single -E term carries the heavy negation 'not (' AND the real heavy atom ($HEAVY_ATOM)" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "not (" && printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$NLINE_FOLD" "$HEAVY_ATOM"
-    assert "fold: single -E term carries BOTH exact retry ids test(=$ID1) and test(=$ID2)" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "test(=$2)" && printf "%s\n" "$1" | grep -qF -- "test(=$3)"' \
-        _ "$NLINE_FOLD" "$ID1" "$ID2"
-    assert "fold: gate and retry are INTERSECTED (a '& (test(=' join is present, not a union)" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "& (test(="' \
-        _ "$NLINE_FOLD"
+# (b) the single -E term intersects BOTH groups (gate `not (heavy)` & subset).
+assert "fold: single -E term carries the heavy negation 'not (' AND the real heavy atom ($HEAVY_ATOM)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "not (" && printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$NLINE_FOLD" "$HEAVY_ATOM"
+assert "fold: single -E term carries BOTH exact retry ids test(=$ID1) and test(=$ID2)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "test(=$2)" && printf "%s\n" "$1" | grep -qF -- "test(=$3)"' \
+    _ "$NLINE_FOLD" "$ID1" "$ID2"
+assert "fold: gate and retry are INTERSECTED (a '& (test(=' join is present, not a union)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "& (test(="' \
+    _ "$NLINE_FOLD"
 
-    # (c) OLD broken shape absent: the heavy negation must NOT survive as its own
-    #     double-quoted `-E "not (` fragment (that WAS the union-bug second -E).
-    assert "fold: OLD standalone double-quote fragment ($NOT_DQ) is ABSENT (heavy negation folded in)" \
-        bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$NLINE_FOLD" "$NOT_DQ"
-fi
+# (c) OLD broken shape absent: the heavy negation must NOT survive as its own
+#     double-quoted `-E "not (` fragment (that WAS the union-bug second -E).
+assert "fold: OLD standalone double-quote fragment ($NOT_DQ) is ABSENT (heavy negation folded in)" \
+    bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$NLINE_FOLD" "$NOT_DQ"
 
 # (d) REGRESSION / byte-identical: merge+heavy with retry INACTIVE (no
 # REIFY_VERIFY_RETRY_SCOPE) must be untouched — the standalone double-quoted
@@ -757,14 +657,12 @@ capture_print_plan PLAN_INACTIVE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
 assert "PLAN_INACTIVE: plan capture is complete" plan_capture_complete "$PLAN_INACTIVE"
 NLINE_INACTIVE="$(printf '%s\n' "$PLAN_INACTIVE" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)" || true
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "regression: merge+heavy, retry INACTIVE — line keeps standalone $NOT_DQ fragment" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$NLINE_INACTIVE" "$NOT_DQ"
-    assert "regression: merge+heavy, retry INACTIVE — line has EXACTLY ONE ' -E ' (untouched)" \
-        bash -c '[ "$(printf "%s\n" "$1" | grep -oF -- " -E " | wc -l)" -eq 1 ]' \
-        _ "$NLINE_INACTIVE"
-fi
+assert "regression: merge+heavy, retry INACTIVE — line keeps standalone $NOT_DQ fragment" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$NLINE_INACTIVE" "$NOT_DQ"
+assert "regression: merge+heavy, retry INACTIVE — line has EXACTLY ONE ' -E ' (untouched)" \
+    bash -c '[ "$(printf "%s\n" "$1" | grep -oF -- " -E " | wc -l)" -eq 1 ]' \
+    _ "$NLINE_INACTIVE"
 
 # Secondary robustness: offline role + eligible retry folds the POSITIVE heavy
 # select `(heavy)` with the subset while PRESERVING the non-filterset
@@ -782,16 +680,14 @@ capture_print_plan PLAN_OFFLINE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
 assert "PLAN_OFFLINE: plan capture is complete" plan_capture_complete "$PLAN_OFFLINE"
 NLINE_OFFLINE="$(printf '%s\n' "$PLAN_OFFLINE" | grep -E "(^| )cargo nextest run " | grep -F -- " --release " | sed -n 1p)" || true
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "offline fold: nextest line has EXACTLY ONE ' -E ' (positive heavy select folded with subset)" \
-        bash -c '[ "$(printf "%s\n" "$1" | grep -oF -- " -E " | wc -l)" -eq 1 ]' \
-        _ "$NLINE_OFFLINE"
-    assert "offline fold: gate & retry intersected ('& (test(=' present)" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "& (test(="' \
-        _ "$NLINE_OFFLINE"
-    assert "offline fold: non-filterset flag --run-ignored all PRESERVED" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "--run-ignored all"' \
-        _ "$NLINE_OFFLINE"
-fi
+assert "offline fold: nextest line has EXACTLY ONE ' -E ' (positive heavy select folded with subset)" \
+    bash -c '[ "$(printf "%s\n" "$1" | grep -oF -- " -E " | wc -l)" -eq 1 ]' \
+    _ "$NLINE_OFFLINE"
+assert "offline fold: gate & retry intersected ('& (test(=' present)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "& (test(="' \
+    _ "$NLINE_OFFLINE"
+assert "offline fold: non-filterset flag --run-ignored all PRESERVED" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "--run-ignored all"' \
+    _ "$NLINE_OFFLINE"
 
 test_summary

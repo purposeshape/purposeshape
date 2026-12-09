@@ -22,6 +22,9 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
+use crate::arg_check::check_arg_count_exact_form;
+use crate::operator_typing::is_gradual_operand;
+
 /// The complete set of math-linalg **construction** builtin names recognised
 /// by the compiler. Single source of truth — imported into the `units.rs` test
 /// module to pin disjointness from the geometry / dynamics families.
@@ -220,6 +223,81 @@ fn emit_trig_dimension_mismatch(
             .with_code(DiagnosticCode::ArgTypeMismatch)
             .with_label(DiagnosticLabel::new(call_span, label)),
     );
+}
+
+/// Rejects a `min`/`max` call that matches none of eval's three forms, which
+/// would otherwise type-check and silently evaluate to `Value::Undef`.
+///
+/// Eval reduces `min(field)` and `min(field, bbox)`; every other call falls
+/// through to the stdlib's scalar `min(a, b)`, which yields `Value::Undef` for
+/// any other arity or a non-numeric operand. So a 1-argument call must be a
+/// `Field`, a 2-argument call is either a `Field` and a `BoundingBox` or two
+/// numeric scalars, and any other arity is an arg-count error. There is
+/// deliberately NO collection-reduction form: a tie rule independent of
+/// iteration order is a language-design question (Q-I11), not a type fix.
+///
+/// Unresolved or poisoned operands defer via `operator_typing::is_gradual_operand`,
+/// including a gradual first argument beside a `BoundingBox`, which may yet be
+/// a Field reduction. Every other concrete type, nominal structure types
+/// included, is rejected with one `ArgTypeMismatch` Error per offending
+/// argument. Like the sibling checks, this only pushes diagnostics.
+pub(crate) fn check_min_max_arg_types(
+    name: &str,
+    compiled_args: &[CompiledExpr],
+    call_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if !matches!(name, "min" | "max") {
+        return;
+    }
+    let mut reject = |position: usize, expected: &str, actual: &Type| {
+        diagnostics.push(min_max_arg_mismatch(
+            name, position, expected, actual, call_span,
+        ));
+    };
+    let types: Vec<&Type> = compiled_args.iter().map(|a| &a.result_type).collect();
+    match types.as_slice() {
+        [field] => {
+            if !(matches!(field, Type::Field { .. }) || is_gradual_operand(field)) {
+                reject(1, "a Field", field);
+            }
+        }
+        [Type::Field { .. }, bounds] => {
+            if !(matches!(bounds, Type::BoundingBox) || is_gradual_operand(bounds)) {
+                reject(2, "a BoundingBox", bounds);
+            }
+        }
+        [first, Type::BoundingBox] if is_gradual_operand(first) => {}
+        [_, _] => {
+            for (index, operand) in types.iter().enumerate() {
+                if !is_min_max_scalar_operand(operand) {
+                    reject(index + 1, "a scalar", operand);
+                }
+            }
+        }
+        _ => {
+            check_arg_count_exact_form(name, types.len(), 2, "a, b", call_span, diagnostics);
+        }
+    }
+}
+
+fn min_max_arg_mismatch(
+    name: &str,
+    position: usize,
+    expected: &str,
+    actual: &Type,
+    call_span: SourceSpan,
+) -> Diagnostic {
+    let msg = format!("{name}: argument {position} expects {expected}, got {actual}");
+    let label = format!("expected {expected}, got {actual}");
+    Diagnostic::error(msg)
+        .with_code(DiagnosticCode::ArgTypeMismatch)
+        .with_label(DiagnosticLabel::new(call_span, label))
+}
+
+/// Can `ty` be a `min`/`max` scalar operand — or is it too unresolved to say?
+fn is_min_max_scalar_operand(ty: &Type) -> bool {
+    matches!(ty, Type::Int | Type::Scalar { .. }) || is_gradual_operand(ty)
 }
 
 /// A math builtin whose result dimension has an exponent outside `Rational`.
@@ -2631,6 +2709,188 @@ mod tests {
     fn non_forward_trig_names_are_not_checked() {
         assert_no_trig_diagnostic("exp", &[length_elem(0.005)], "exp(Length)");
         assert_no_trig_diagnostic("atan", &[length_elem(0.005)], "atan(Length)");
+    }
+
+    // ── min/max argument-kind check (task 11324) ─────────────────────────────
+
+    fn typed_arg(ty: Type) -> CompiledExpr {
+        CompiledExpr::literal(Value::Undef, ty)
+    }
+
+    fn min_max_diagnostics(name: &str, args: &[CompiledExpr]) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        check_min_max_arg_types(name, args, trig_call_span(), &mut diagnostics);
+        diagnostics
+    }
+
+    /// Assert one `ArgTypeMismatch` Error per entry of `expected`, the i-th
+    /// message containing `expected[i]`, so the test pins WHICH argument was
+    /// flagged and not only how many.
+    fn assert_min_max_rejected(name: &str, args: &[CompiledExpr], expected: &[&str]) {
+        let diagnostics = min_max_diagnostics(name, args);
+        assert_eq!(diagnostics.len(), expected.len(), "{name}: {diagnostics:?}");
+        for (d, fragment) in diagnostics.iter().zip(expected) {
+            assert_eq!(d.code, Some(reify_core::DiagnosticCode::ArgTypeMismatch));
+            assert_eq!(d.severity, reify_core::Severity::Error);
+            assert!(d.message.starts_with(&format!("{name}: ")), "{d:?}");
+            assert!(d.message.contains(fragment), "want {fragment:?}: {d:?}");
+        }
+    }
+
+    fn field_arg() -> CompiledExpr {
+        typed_arg(Type::Field {
+            domain: Box::new(Type::point3(Type::length())),
+            codomain: Box::new(Type::length()),
+        })
+    }
+
+    fn gradual_types() -> [Type; 4] {
+        [
+            Type::Error,
+            Type::TypeParam("T".to_string()),
+            Type::ScalarParam("Q".to_string()),
+            Type::Projection {
+                base: Box::new(Type::TypeParam("P".into())),
+                member: "MotionValue".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn min_of_a_set_is_rejected() {
+        let set = typed_arg(Type::Set(Box::new(Type::length())));
+        assert_min_max_rejected("min", &[set], &["argument 1 expects a Field, got Set<"]);
+    }
+
+    #[test]
+    fn max_of_a_list_is_rejected() {
+        let list = typed_arg(Type::List(Box::new(Type::length())));
+        assert_min_max_rejected("max", &[list], &["argument 1 expects a Field, got List<"]);
+    }
+
+    #[test]
+    fn min_of_a_set_and_a_scalar_is_rejected_on_the_set_only() {
+        let set = typed_arg(Type::Set(Box::new(Type::length())));
+        assert_min_max_rejected(
+            "min",
+            &[set, length_elem(0.001)],
+            &["argument 1 expects a scalar, got Set<"],
+        );
+    }
+
+    #[test]
+    fn min_max_reject_a_non_scalar_second_argument() {
+        let list = typed_arg(Type::List(Box::new(Type::length())));
+        assert_min_max_rejected(
+            "max",
+            &[length_elem(0.001), list],
+            &["argument 2 expects a scalar, got List<"],
+        );
+    }
+
+    #[test]
+    fn min_max_flag_every_offending_argument_in_order() {
+        let set = || typed_arg(Type::Set(Box::new(Type::length())));
+        assert_min_max_rejected(
+            "max",
+            &[set(), set()],
+            &["argument 1 expects a scalar", "argument 2 expects a scalar"],
+        );
+    }
+
+    /// The stdlib's scalar `min`/`max` is binary, so a lone scalar has no form.
+    #[test]
+    fn min_max_reject_a_lone_scalar() {
+        assert_min_max_rejected(
+            "max",
+            &[length_elem(0.001)],
+            &["argument 1 expects a Field, got Scalar["],
+        );
+    }
+
+    /// Eval's bounded reduction takes only a `BoundingBox` beside the Field.
+    #[test]
+    fn min_max_reject_a_field_beside_a_non_bounding_box() {
+        assert_min_max_rejected(
+            "min",
+            &[field_arg(), length_elem(0.001)],
+            &["argument 2 expects a BoundingBox, got Scalar["],
+        );
+    }
+
+    #[test]
+    fn min_max_reject_a_wrong_arity_as_an_arg_count_error() {
+        let three = [length_elem(0.001), length_elem(0.002), length_elem(0.003)];
+        for (name, args, got) in [("max", &three[..], 3), ("min", &[][..], 0)] {
+            let diagnostics = min_max_diagnostics(name, args);
+            assert_eq!(diagnostics.len(), 1, "{name}: {diagnostics:?}");
+            assert_eq!(diagnostics[0].severity, reify_core::Severity::Error);
+            assert_eq!(
+                diagnostics[0].message,
+                format!("{name}() expects 2 arguments: {name}(a, b), got {got}")
+            );
+        }
+    }
+
+    #[test]
+    fn min_max_accept_scalar_and_field_forms() {
+        assert!(min_max_diagnostics("min", &[length_elem(0.01), length_elem(0.02)]).is_empty());
+        assert!(min_max_diagnostics("max", &[typed_arg(Type::Int), real_elem(7.0)]).is_empty());
+        assert!(min_max_diagnostics("max", &[field_arg()]).is_empty());
+        assert!(min_max_diagnostics("min", &[field_arg()]).is_empty());
+        assert!(
+            min_max_diagnostics("max", &[field_arg(), typed_arg(Type::BoundingBox)]).is_empty(),
+            "max(field, bbox) is a reduction form"
+        );
+    }
+
+    #[test]
+    fn min_max_skip_unresolved_argument_types() {
+        for ty in gradual_types() {
+            assert!(min_max_diagnostics("min", &[typed_arg(ty.clone())]).is_empty());
+            assert!(
+                min_max_diagnostics("max", &[length_elem(0.001), typed_arg(ty.clone())]).is_empty()
+            );
+            assert!(min_max_diagnostics("max", &[field_arg(), typed_arg(ty)]).is_empty());
+        }
+    }
+
+    /// A gradual first argument may yet be a Field, so a `BoundingBox` beside
+    /// it is not flagged as a non-scalar (anti-cascade for `Type::Error`).
+    #[test]
+    fn min_max_defer_a_gradual_first_argument_beside_a_bounding_box() {
+        for ty in gradual_types() {
+            let args = [typed_arg(ty), typed_arg(Type::BoundingBox)];
+            assert!(min_max_diagnostics("max", &args).is_empty(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn min_max_reject_concrete_nominal_types() {
+        for ty in [
+            Type::StructureRef("Bolt".into()),
+            Type::TraitObject("Material".into()),
+            Type::Union(vec![
+                Type::StructureRef("A".into()),
+                Type::StructureRef("B".into()),
+            ]),
+            Type::Applied {
+                name: "C".into(),
+                args: vec![],
+            },
+        ] {
+            assert_min_max_rejected(
+                "min",
+                &[typed_arg(ty), length_elem(0.001)],
+                &["argument 1 expects a scalar"],
+            );
+        }
+    }
+
+    #[test]
+    fn min_max_check_ignores_other_names() {
+        let set = typed_arg(Type::Set(Box::new(Type::length())));
+        assert!(min_max_diagnostics("count", &[set]).is_empty());
     }
 
     // ── Result-dimension overflow (task 9796) ────────────────────────────────

@@ -367,7 +367,7 @@ fn draft_angle_on_box() {
                 other => panic!("expected Value::Real, got {:?}", other),
             }
         }
-        Err(GeometryError::OperationFailed(_)) => {
+        Err(GeometryError::KernelFailure { .. }) => {
             // Acceptable: Draft is finicky with some shapes
         }
         Err(other) => panic!("unexpected error: {:?}", other),
@@ -520,11 +520,11 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             // Same failure from both forms is itself the D2 signal, but it
             // measures nothing about the geometry — try the other face.
             (
-                Err(GeometryError::OperationFailed(_)),
-                Err(GeometryError::OperationFailed(_)),
+                Err(GeometryError::KernelFailure { .. }),
+                Err(GeometryError::KernelFailure { .. }),
             ) => {}
             // Both forms failed the SAME way, but not with the tolerated
-            // `OperationFailed`. The dimension tag is EXONERATED here — it
+            // `KernelFailure`. The dimension tag is EXONERATED here — it
             // changed nothing — so blaming D2 would be a misdiagnosis of
             // what is really a broken fixture. Named separately for exactly
             // that reason (the `compared > 0` guard below exists to stop the
@@ -604,9 +604,12 @@ fn execute_draft_curated_faces_honored() {
     // At least one draft must succeed.
     let (curated_h, other_h) = match (result_f0, result_fn) {
         (Ok(h0), Ok(hn)) => (h0, Some(hn)),
-        (Ok(h0), Err(GeometryError::OperationFailed(_))) => (h0, None),
-        (Err(GeometryError::OperationFailed(_)), Ok(hn)) => (hn, None),
-        (Err(GeometryError::OperationFailed(a)), Err(GeometryError::OperationFailed(b))) => {
+        (Ok(h0), Err(GeometryError::KernelFailure { .. })) => (h0, None),
+        (Err(GeometryError::KernelFailure { .. }), Ok(hn)) => (hn, None),
+        (
+            Err(a @ GeometryError::KernelFailure { .. }),
+            Err(b @ GeometryError::KernelFailure { .. }),
+        ) => {
             panic!("both curated single-face drafts failed: {a:?} / {b:?}");
         }
         (Err(a), _) | (_, Err(a)) => panic!("unexpected error: {:?}", a),
@@ -658,7 +661,7 @@ fn execute_draft_empty_faces_is_all_faces_back_compat() {
                 "all-faces draft volume ({vol}) must differ from undrafted box ({undrafted_vol})"
             );
         }
-        Err(GeometryError::OperationFailed(_)) => {
+        Err(GeometryError::KernelFailure { .. }) => {
             // Acceptable: draft_shape is finicky with some shapes
         }
         Err(other) => panic!("unexpected error: {:?}", other),
@@ -758,14 +761,14 @@ fn draft_uses_plane_shape_not_hardcoded_z() {
         plane: sphere_h.id,
     });
 
-    // After the fix, we expect an OperationFailed error whose message
-    // mentions "planar" — the code should detect that the sphere's
-    // face is not planar and throw an explicit error.
+    // After the fix, we expect a KernelFailure whose detail mentions
+    // "planar" — the code should detect that the sphere's face is not
+    // planar and throw an explicit error.
     match result {
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::KernelFailure { detail, .. }) => {
             assert!(
-                msg.contains("planar"),
-                "expected error about non-planar face, got: {msg}"
+                detail.contains("planar"),
+                "expected error about non-planar face, got: {detail}"
             );
         }
         Ok(_) => {
@@ -776,7 +779,7 @@ fn draft_uses_plane_shape_not_hardcoded_z() {
         }
         Err(other) => {
             panic!(
-                "expected OperationFailed with 'planar' message, got: {:?}",
+                "expected KernelFailure with a 'planar' detail, got: {:?}",
                 other
             );
         }

@@ -248,9 +248,10 @@ fn boolean_work_on_another_thread_stays_out_of_this_threads_window() {
     //
     // The `join()` before this thread touches OCCT again is a sequential
     // handoff for readability, NOT the thing that makes concurrent OCCT access
-    // safe: task #5277 folded ~50 OCCT integration files into this one
-    // `harness_occt` binary, so libtest is already running other OCCT tests on
-    // other threads while this one runs.  The join only avoids adding one
+    // safe: task #5277 folded ~50 OCCT integration files into one harness
+    // binary, and this test still shares its binary with other OCCT tests, so
+    // libtest is already running other OCCT tests on other threads while this
+    // one runs.  The join only avoids adding one
     // *further* concurrent OCCT user, and keeps the assertion window trivial to
     // reason about.  It costs the test nothing — the defect under test is a
     // foreign increment landing inside this thread's open window, and

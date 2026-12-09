@@ -42,13 +42,6 @@ impl GuardAt {
     pub(crate) fn own(step: Step) -> Self {
         Self { steps: vec![step] }
     }
-
-    /// The guard cell at `step` of the child at `child`.
-    pub(crate) fn of_child(child: &[Step], step: Step) -> Self {
-        Self {
-            steps: child.iter().cloned().chain([step]).collect(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

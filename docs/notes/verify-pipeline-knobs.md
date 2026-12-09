@@ -6,6 +6,8 @@ Moved from `CLAUDE.md` 2026-07-02 (radical trim). This note is the **operational
 - `docs/prds/cpu-load-admission-control.md` — agent-spawn CPU axis (§5 design, §9 deploy/seam table, §10 out-of-scope)
 - `docs/prds/test-run-concurrency-semaphore.md` — historical; §4/§6/§7 superseded
 
+Design rationale — why the planner does what it does, one section per rule with a symbol pointer into `scripts/reify_verify/`: `docs/notes/verify-pipeline-design.md`.
+
 Prefer stable function names (`compile_gate`, `psi_gate`, `test_semaphore_acquire`, `@@SEMAPHORE_ACQUIRE@@`/`@@SEMAPHORE_RELEASE@@`) over line numbers for durable code links.
 
 ## The three verify-pipeline admission controls

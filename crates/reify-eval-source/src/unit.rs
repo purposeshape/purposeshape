@@ -13,6 +13,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
+use crate::constructor_auto::ConstructorAuto;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
 use crate::guard::{BracesGuards, Guard};
@@ -57,6 +58,28 @@ impl Unit {
     /// (design 15.1).
     pub fn may_make_instances(&self) -> bool {
         instance_making::may_make_instances(&self.tree)
+    }
+
+    /// Each `auto` the tree writes as a constructor call's argument, with the
+    /// reference it compiled to, in site order; a call with no static chain,
+    /// in a lambda body or a quantifier's predicate, contributes none.
+    pub fn constructor_autos(&self) -> Vec<(ValueCellId, ConstructorAuto)> {
+        let mut autos = Vec::new();
+        for site in self.sites.iter() {
+            let Some(chain) = &site.chain else {
+                continue;
+            };
+            for argument in &site.arguments {
+                if let Some(unknown) = &argument.unknown {
+                    let auto = ConstructorAuto {
+                        chain: chain.clone(),
+                        argument: identifier(&argument.parameter),
+                    };
+                    autos.push((unknown.clone(), auto));
+                }
+            }
+        }
+        autos
     }
 
     /// Whether the tree reads its reference `id` other than as the subject
@@ -144,6 +167,10 @@ pub struct Argument {
     /// Whether the argument is written `auto`: an unknown of the instance
     /// whose text wrote it.
     pub unknown: bool,
+    /// The `auto`s its unit writes as constructor calls' arguments, where
+    /// rule F anchors them at the argument: a sub's argument written in the
+    /// call's parentheses ([`crate::auto_anchors`]). Empty for every other.
+    pub constructor_autos: Vec<ConstructorAuto>,
 }
 
 /// Which scope an argument's names resolve in.
@@ -516,6 +543,7 @@ pub(crate) fn instance_arguments<'t>(
             guard,
             unit,
             unknown,
+            constructor_autos: Vec::new(),
         });
     }
     arguments
@@ -550,6 +578,7 @@ pub(crate) fn call_arguments<'t>(
             guard: None,
             unit,
             unknown,
+            constructor_autos: Vec::new(),
         });
     }
     arguments

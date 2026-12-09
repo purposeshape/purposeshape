@@ -326,17 +326,17 @@ fn assert_refused_as_opposed<T: std::fmt::Debug>(
     outcome: Result<T, GeometryError>,
 ) {
     match outcome {
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::ContractViolation { detail }) => {
             for needle in ["semi-infinite", "(0, 0, 1)", "(0, 0, -1)"] {
                 assert!(
-                    msg.contains(needle),
-                    "{entry_point}: refusal must mention {needle:?}, got: {msg}"
+                    detail.contains(needle),
+                    "{entry_point}: refusal must mention {needle:?}, got: {detail}"
                 );
             }
         }
         other => panic!(
             "{entry_point} must refuse opposed semi-infinite operands with \
-             OperationFailed, got {other:?}"
+             ContractViolation, got {other:?}"
         ),
     }
 }

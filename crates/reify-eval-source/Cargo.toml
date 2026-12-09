@@ -8,6 +8,7 @@ description = "The second output of the new evaluation core: a program's definit
 [dependencies]
 workspace-feature-union.workspace = true
 reify-compiler.workspace = true
+reify-expr.workspace = true
 reify-ast.workspace = true
 reify-syntax.workspace = true
 reify-core.workspace = true

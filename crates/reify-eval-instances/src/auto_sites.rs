@@ -1,0 +1,83 @@
+//! The one construction of an unknown's site from where it is written
+//! (rule F; PRD 5.6 item 5): an anchor, the owner's member or keyed entry;
+//! then, for a unit written as an argument, that argument; then, for an
+//! `auto` written as a constructor call's argument inside the unit, the
+//! call's chain and the argument it fills. So a sub's `auto` argument is at
+//! `/auto[sub.parameter]`, a `let`'s constructor `auto` at
+//! `/auto[let#chain.argument]`, and one in a sub's call-form argument at
+//! `/auto[sub.parameter#chain.argument]`.
+
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
+use reify_eval_source::{ConstructorAuto, Member};
+
+/// Where the unknowns one unit writes are named.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AutosAt {
+    anchor: AutoAnchor,
+    /// The argument the unit is written as, where it is one.
+    argument: Option<PathName>,
+}
+
+impl AutosAt {
+    /// Those of `member`'s own unit, where it writes any: reify-eval-source
+    /// records a member's constructor `auto`s only where rule F anchors its
+    /// own unit, so this derives the prefix and does not decide the anchor.
+    pub(crate) fn of_own_unit(member: &Member) -> Option<Self> {
+        let name = member.name.as_ref()?;
+        (!member.constructor_autos.is_empty()).then(|| Self::of_member(name))
+    }
+
+    /// Those of the member `name`'s own expression.
+    pub(crate) fn of_member(name: &PathName) -> Self {
+        Self {
+            anchor: AutoAnchor::Member {
+                name: name.clone(),
+                key: None,
+            },
+            argument: None,
+        }
+    }
+
+    /// Those of the argument for `parameter` written for the member
+    /// `member`, with its key for a keyed collection's entry.
+    pub(crate) fn of_argument(
+        member: &PathName,
+        key: Option<&PathKey>,
+        parameter: &PathName,
+    ) -> Self {
+        Self {
+            anchor: AutoAnchor::Member {
+                name: member.clone(),
+                key: key.cloned(),
+            },
+            argument: Some(parameter.clone()),
+        }
+    }
+
+    /// The site of an `auto` written as the whole argument; `None` for a
+    /// member's own expression, which is no argument.
+    pub(crate) fn whole_argument(&self) -> Option<AutoSite> {
+        self.argument.as_ref().map(|_| self.ending_in(Vec::new()))
+    }
+
+    /// The site of `auto`, written as a constructor call's argument in the
+    /// unit.
+    pub(crate) fn site(&self, auto: &ConstructorAuto) -> AutoSite {
+        self.ending_in(vec![
+            AutoSiteSegment::Chain(auto.chain.clone()),
+            AutoSiteSegment::Argument(auto.argument.clone()),
+        ])
+    }
+
+    fn ending_in(&self, last: Vec<AutoSiteSegment>) -> AutoSite {
+        let segments: Vec<AutoSiteSegment> = self
+            .argument
+            .iter()
+            .cloned()
+            .map(AutoSiteSegment::Argument)
+            .chain(last)
+            .collect();
+        AutoSite::new(self.anchor.clone(), segments)
+            .expect("an argument, or a chain then the argument it fills, is a whole site")
+    }
+}

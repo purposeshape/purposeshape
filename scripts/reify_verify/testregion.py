@@ -101,7 +101,6 @@ class RegionInputs:
     prio: str
     test_threads: int | None
     heavy_filter: str
-    nextest: bool
     executing: bool
     raw_env: Mapping[str, str]
     planning_env: Mapping[str, str]
@@ -146,7 +145,7 @@ def resolve(inputs: RegionInputs) -> TestRegion | Refused:
     if isinstance(stamp, Refused):
         return stamp
     confirm = None
-    if role_policy.records_confirm_manifest and inputs.nextest:
+    if role_policy.records_confirm_manifest:
         confirm = ConfirmRecording.resolve(inputs.raw_env, inputs.profiles)
         if isinstance(confirm, Refused):
             return confirm
@@ -169,14 +168,13 @@ def resolve(inputs: RegionInputs) -> TestRegion | Refused:
     runner = TestRunner(
         prio=inputs.prio,
         test_threads=inputs.test_threads,
-        nextest=inputs.nextest,
         config=None,
         heavy_filter=inputs.heavy_filter,
         no_fail_fast=not role_policy.fail_fast,
         confirm=confirm,
     )
     config_lines = ()
-    if inputs.nextest and (any(isinstance(spec, PassSpec) for spec in passes) or gui_feature):
+    if any(isinstance(spec, PassSpec) for spec in passes) or gui_feature:
         config = nextest_config_path(
             inputs.executing, inputs.raw_env, inputs.planning_env, inputs.test_threads, inputs.repo_root
         )
@@ -188,7 +186,7 @@ def resolve(inputs: RegionInputs) -> TestRegion | Refused:
         passes=passes,
         gui_feature=gui_feature,
         runner=runner,
-        heavy_header=heavy if inputs.nextest else HeavyPartition.INCLUDED,
+        heavy_header=heavy,
         retry_applied=applied,
         diagnostics=(*drift, *config_lines, *subset_lines),
     )
@@ -200,15 +198,12 @@ def _narrow(
     """An eligible retry's profile passes, each narrowed to its subset where it can be.
 
     Returns the passes, the subset sizes applied and the lines resolving the
-    subsets prints, in pass order. The cargo-test fallback cannot filter, so
-    each of its passes refuses; a skipped pass resolves nothing.
+    subsets prints, in pass order; a skipped pass resolves nothing.
     """
     max_subset = str(knobs.resolve(knobs.RETRY_MAX_SUBSET, inputs.raw_env).value)
     narrowed, applied, lines = [], {}, []
     for spec in passes:
-        if isinstance(spec, PassSpec) and not inputs.nextest:
-            lines.append(retry.NO_NEXTEST_REFUSAL)
-        elif isinstance(spec, PassSpec):
+        if isinstance(spec, PassSpec):
             ids, printed = retry.subset(spec.profile, inputs.planning_env, max_subset, inputs.repo_root)
             lines.extend(printed)
             if ids:

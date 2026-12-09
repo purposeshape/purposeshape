@@ -126,7 +126,7 @@ impl Kind for ForallValuesKind {
             Ok(unit) => unit,
             Err(answered) => return answered,
         };
-        match drive::run(cx, &unit).await {
+        match drive::run(cx, &unit, None).await {
             Ended::Finished(end) => {
                 match end.value {
                     Value::Range {

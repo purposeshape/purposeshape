@@ -274,7 +274,7 @@ ScopeDecision(run_rust, run_gui, run_occt_gate, run_gui_vitest, gui_path_signal,
 ### D7 — Machine-readable plan: `--print-plan=json`
 
 `--print-plan` (text) is unchanged. `--print-plan=json` prints JSON lines with `"v": 1`:
-- `header` (action, profile, profiles, scope, include_infra, nextest, role);
+- `header` (action, profile, profiles, scope, include_infra, role);
 - `scope` (the D5 record);
 - `narrowing` (narrow_active, affected[], closure[], from_diff);
 - `heavy_partition`;
@@ -410,7 +410,7 @@ New lines must never start with `FAILED `, end in ` FAILED`, begin `error: could
   - **Targeted scenarios.**
     - The `test_verify_scope.sh` changed-path fixtures. This is S22's B14.
     - `REIFY_GATE_EXCLUDE_HEAVY=1`, `REIFY_RELEASE_DELTA_SKIP=1` with an override, a `failed_only` retry with filter files, `REIFY_GUI_RETRY_SPECS` valid and invalid, `--test-threads`, `--narrow` and `REIFY_AFFECTED_CRATES_OVERRIDE`.
-    - nextest absent (PATH farm) and nextest present-but-failing.
+    - nextest absent (refused, naming cargo-nextest; #11182) and nextest present-but-failing.
   - It is a Python unittest member. Its expected divergences are exactly D8's listed divergences that its corpus reaches and §12's one plan divergence, each asserted positively; any other difference reds.
 - **Executor parity (B2).** Both implementations run on stub `cargo`/`npm` PATH farms, covering pass and fail at every step kind, holder contention, gate subcommands, TERM mid-step, `--confirm-failed` with stub JUnit, and the background ledger.
   - Compared: the projected stderr/stdout lines (pids and timestamps normalised) and the exit code.
@@ -429,7 +429,7 @@ New lines must never start with `FAILED `, end in ` FAILED`, begin `error: could
   - *Amended 2026-10-16 (plans/gap-fill-deliberation-reify-20261016.md §D-K8-5):* this hand-row clause stays in force through the port window and **ends at leaf τ**. τ replaces `scripts/verify-pipeline-infra-tests.txt` with a `# guards:` header in each `tests/infra` member, which `reify_verify.selection` reads at plan time.
 - **Moved bash blocks stay bash** (S19 R-3 precedent, D7 there).
 - **The 16 source-reading files.** Their source greps are replaced by Python structured-query tests over `--print-plan=json`, `--print-role-policy`, `--print-knobs` and executor behaviour. They are never replaced by imports of package internals (stance: tests drive public seams).
-- **Hard-coded pass counts.** `test_verify_nextest_absent_suites.sh` hard-codes minimum pass counts for eight sibling suites (fold-verifier V9): compile_gate, semaphore_wiring, offline_partition, semaphore_e2e, verify_scope, failfast_order, occt_gated_scope and retry_subset. A leaf that changes the assertion count of one of them updates its count in the same diff.
+- **Hard-coded pass counts.** `test_verify_nextest_absent_suites.sh` and its sibling-suite pass floors were removed by #11182, so no leaf re-pins sibling counts.
 - **Census row** (G7, design-invariants census, row format owned by S24):
   - Surface: "verify knob registry and role/profile policy fields".
   - Gate: `test_verify_policy.py` — every field appears in `--print-role-policy`, and every knob is documented in `docs/notes/verify-pipeline-knobs.md`. Consumption itself is convention-only.
@@ -589,11 +589,10 @@ Every leaf touches verify-pipeline files, so each pays the full gate per landing
     - `test_gui_vitest_rpc_hardening.sh`, `test_verify_admission_knob_parity.sh` (→ `--print-knobs`);
     - `test_verify_release_delta_skip.sh` (function extraction → a JSON `release_delta` field).
     (`test_verify_gui_feature_check.sh`'s hand-rolled preflight goes to ι; `test_verify_pipeline_guard.sh` to κ; `test_occt_flock_gate.sh` T10 to η1; `test_verify_scope.sh` B-KLOC to ζ.)
-  - Updates `test_verify_nextest_absent_suites.sh` counts in the same diff.
   - Signal: each listed file's source-reading construct is gone and has a named case in `test_verify_plan_structure.py`; mutating the corresponding planner behaviour (e.g. making one `TOOL` step unscrubbed) reds that case.
   - Depends on γ2, ε.
 - **θ #9105 — Typed plan field readers in plan_capture_lib** · medium · key `fk-d47473e4d8d8`; subsumes #7647.
-  - Scope: `plan_header_field <dump> <line-kind> <NAME>` (order-independent key=value token reader for the `# verify.sh plan`, `# scope decision`, `# narrowing` and `# heavy partition` lines — one parser at the boundary) and `plan_step_index <dump> <ERE>` for ordering claims. Adopted in `test_nextest_absent_lib.sh` and `test_tree_sitter_pipeline.sh` (`ts_offset_of` → step indices). The six stale line cites become symbol cites.
+  - Scope: `plan_header_field <dump> <line-kind> <NAME>` (order-independent key=value token reader for the `# verify.sh plan`, `# scope decision`, `# narrowing` and `# heavy partition` lines — one parser at the boundary) and `plan_step_index <dump> <ERE>` for ordering claims. Adopted in `test_tree_sitter_pipeline.sh` (`ts_offset_of` → step indices). The six stale line cites become symbol cites.
   - Ratchet row `ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | <post-θ count> | θ`. The ERE uses a real bracket class: the escaped form matches nothing (fold-verifier V5). The count is 92 at authoring; ξ lowers it to 0.
   - Signal: inserting a new field at the front of the scope header in a fixture dump leaves every θ-adopted assertion green.
   - No S18 dependency: the readers parse today's header text (critic K21).
@@ -642,7 +641,7 @@ Every leaf touches verify-pipeline files, so each pays the full gate per landing
   - *Amended 2026-10-16 (plans/gap-fill-deliberation-reify-20261016.md §D-K8-10 (2), G1 sentence-sized form):* ζ's commit message records how each long comment block of `scripts/verify.sh` is classified: enforced-by-type (deleted), persistent rationale, or reviewer history (dropped). Moving the persistent rationale to `docs/notes/verify-pipeline-design.md` is leaf χ, after ζ.
 - **ξ #9113 — `test_verify_scope.sh` h14 partition (6)** · medium · no own key; subsumes #8486.
   - Scope: the record's six partitions over a `verify_scope_fixture_lib.sh` that also holds the PG-DRIFT/PG-DRIFT-GUI derivations GV-6 reads. #8486's heuristic-13 obstacle is fixed: the `plan_for*` helpers take the fixture as a parameter instead of reading scenario globals. The 89 ordered scope greps → `plan_header_field`; ratchet `ordered-scope-grep` → 0.
-  - Signal: no file over 1,500 lines; same assertion total (the `test_verify_nextest_absent_suites.sh` S-row updated).
+  - Signal: no file over 1,500 lines; same assertion total.
   - Depends on ζ, θ, ι, #8476.
 - **ο #9114 — `test_verify_semaphore_e2e.sh` h14 partition (4)** · medium · no own key.
   - Scope: the record's four partitions, named `test_verify_semaphore_e2e_<group>.sh` with the lib `verify_semaphore_e2e_lib.sh`, so λ's `*semaphore_e2e*` ratchet path keeps covering them. The tree-sitter group collapses into λ's `--check` call instead of moving. D_ROSTER/G_MEMBERS no longer apply after #8694.

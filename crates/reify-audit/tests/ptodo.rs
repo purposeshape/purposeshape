@@ -15,7 +15,10 @@ mod common;
 
 mod ptodo {
 
+use crate::common::task_store::{self, parked_task, task_with_files};
 use reify_audit::kind::{Kind, PtodoKind};
+use reify_audit::ptodo::ScanStats;
+use reify_audit::task_rows::{DbUse, StatusSource};
 use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, Subject, TrackedFiles,
@@ -202,9 +205,8 @@ mod tests {
         }
     }
 
-    /// End-to-end `check` with the task DB PRESENT at the default path: a
-    /// canonically-cited file (`#4444`, seeded `done`) and an untracked file
-    /// coexist — the liveness lane emits an `orphaned` finding for the cited
+    /// End-to-end `check` with an open status source: a canonically-cited file
+    /// (`#4444`, `done` in the statuses) and an untracked file coexist — the liveness lane emits an `orphaned` finding for the cited
     /// file (carrying `#4444` + `done`) while the structural lane emits the
     /// `untracked` finding for the other. (RED until step-10 wires the lane.)
     #[test]
@@ -215,18 +217,13 @@ mod tests {
         write_file(root, "cited.rs", "// TODO(#4444): x\n");
         write_file(root, "untracked.rs", "// TODO: wire\n");
 
-        // Seed the DB at the DEFAULT resolved path (no env override needed).
-        crate::common::schema::seed_tasks_db_at(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 4444, "done")],
-        );
-
         let git = MockGitOps::new();
         let tracked = listing(vec!["cited.rs".to_string(), "untracked.rs".to_string()]);
 
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_status_source(task_store::open(&[("4444", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -257,8 +254,8 @@ mod tests {
         assert!(orphaned.summary().contains("done"), "summary: {}", orphaned.summary());
     }
 
-    /// End-to-end `check()` with a parked anchor in the DB: a file citing #42
-    /// (deferred + do_not_complete:true) must yield a `parked-on-anchor` Medium
+    /// End-to-end `check()` with a parked anchor: a file citing #42 (deferred
+    /// in the statuses, do_not_complete:true in the corpus) must yield a `parked-on-anchor` Medium
     /// finding; an untracked file must still yield the structural `untracked` High
     /// finding.
     #[test]
@@ -269,18 +266,14 @@ mod tests {
         write_file(root, "parked.rs", "// TODO(#42): perf, see anchor\n");
         write_file(root, "untracked.rs", "// TODO: wire\n");
 
-        // Seed the DB with the do_not_complete anchor at the default path.
-        crate::common::schema::seed_tasks_db_at_with_metadata(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 42, "deferred", r#"{"do_not_complete":true}"#)],
-        );
-
         let git = MockGitOps::new();
         let tracked = listing(vec!["parked.rs".to_string(), "untracked.rs".to_string()]);
 
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_tasks(task_store::corpus([parked_task("42", "deferred")]))
+            .with_status_source(task_store::open(&[("42", "deferred")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -356,8 +349,8 @@ mod tests {
     }
 
     /// §8.3 γ cite-first: `#[ignore = "blocked on #4444"]` routes through β
-    /// (cite wins over blocker-prose). With #4444 seeded `done` → `orphaned:`
-    /// finding. With #4444 seeded `pending` → no finding (one live cite tracks).
+    /// (cite wins over blocker-prose). With #4444 `done` → `orphaned:` finding.
+    /// With #4444 `pending` → no finding (one live cite tracks).
     #[test]
     fn check_ignore_reason_with_cite_runs_liveness_lane() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -365,18 +358,14 @@ mod tests {
 
         write_file(root, "ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
 
-        // Seed #4444 as 'done' (terminal) at the default path.
-        crate::common::schema::seed_tasks_db_at(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 4444, "done")],
-        );
-
         let git = MockGitOps::new();
         let tracked = listing(vec!["ignore_cite.rs".to_string()]);
 
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        // #4444 is 'done' (terminal).
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_status_source(task_store::open(&[("4444", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -393,17 +382,14 @@ mod tests {
         assert!(f.summary().contains("#4444"), "summary must carry id: {}", f.summary());
         assert!(f.summary().contains("done"), "summary must carry status: {}", f.summary());
 
-        // Now seed #4444 as 'pending' (live) and re-run → no finding.
+        // Now with #4444 'pending' (live), re-run → no finding.
         let dir2 = tempfile::tempdir().expect("tempdir");
         let root2 = dir2.path();
         write_file(root2, "ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
-        crate::common::schema::seed_tasks_db_at(
-            &root2.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 4444, "pending")],
-        );
         let git2 = MockGitOps::new();
         let tracked2 = listing(vec!["ignore_cite.rs".to_string()]);
-        let ctx2 = AuditContext::new(root2.to_path_buf(), &conn, &git2, &jc);
+        let ctx2 = AuditContext::new(root2.to_path_buf(), &conn, &git2, &jc)
+            .with_status_source(task_store::open(&[("4444", "pending")]));
         let findings2 = reify_audit::ptodo::check(&ctx2, &tracked2);
         assert!(
             findings2.is_empty(),
@@ -416,7 +402,7 @@ mod tests {
     /// `crates/reify-eval/src/engine_build.rs:12891`.
     ///
     /// A cited deferral rationale on an `#[allow(dead_code)]` attribute routes
-    /// through the UNCHANGED β liveness lane: with the cite seeded `done` it is
+    /// through the UNCHANGED β liveness lane: with the cite `done` it is
     /// a High `orphaned:` finding. An uncited deferral rationale is High
     /// `untracked:` (SCOPE-1). A benign rationale — the dominant class among
     /// the 68 measured candidates — yields nothing.
@@ -441,12 +427,6 @@ mod tests {
             "#[allow(dead_code)] // used by some, but not all, test binaries\nfn h() {}\n",
         );
 
-        // #4744 is `done` (terminal) → the cited line resolves to `orphaned`.
-        crate::common::schema::seed_tasks_db_at(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 4744, "done")],
-        );
-
         let git = MockGitOps::new();
         let tracked = listing(vec![
             "cited.rs".to_string(),
@@ -456,7 +436,9 @@ mod tests {
 
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        // #4744 is `done` (terminal) → the cited line resolves to `orphaned`.
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_status_source(task_store::open(&[("4744", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -502,9 +484,9 @@ mod tests {
 
     /// Sweep the committed `tests/fixtures/ptodo/<name>` fixture through
     /// `check()` from a temp root, where its path is NOT allowlisted, so it is
-    /// genuinely swept. `seed` rows populate the default-path task DB; `None`
-    /// leaves it absent, so the liveness lane degrades.
-    fn check_committed_fixture(name: &str, seed: Option<&[(&str, i64, &str)]>) -> Vec<Finding> {
+    /// genuinely swept. `statuses` rows are the run's open status source;
+    /// `None` opens none, so the status lanes degrade.
+    fn check_committed_fixture(name: &str, statuses: Option<&[(&str, &str)]>) -> Vec<Finding> {
         let fixture = reify_test_support::test_package::manifest_dir()
             .join("tests/fixtures/ptodo")
             .join(name);
@@ -514,12 +496,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         write_file(root, name, &content);
-        if let Some(rows) = seed {
-            crate::common::schema::seed_tasks_db_at(&root.join(".taskmaster/tasks/tasks.db"), rows);
-        }
 
         let (git, conn, jc, tracked) = mock_ops(&[name]);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let mut ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        if let Some(rows) = statuses {
+            ctx = ctx.with_status_source(task_store::open(rows));
+        }
 
         reify_audit::ptodo::check(&ctx, &tracked)
     }
@@ -555,8 +537,8 @@ mod tests {
     /// ("blocked on VolumeMesh realization (task #2947)", cite `cancelled`).
     ///
     /// An ordinary comment that both defers work and names the task routes
-    /// through the UNCHANGED β liveness lane: seeded terminal, it is a High
-    /// `orphaned:` finding. Seeded non-terminal, it is silent. A benign
+    /// through the UNCHANGED β liveness lane: terminal, it is a High
+    /// `orphaned:` finding. Non-terminal, it is silent. A benign
     /// explanatory comment — the dominant class in any real corpus — is silent
     /// regardless. δ-B emits no structural kind, so unlike δ-A there is no
     /// `untracked:` case to assert: an uncited deferral comment simply is not a
@@ -582,12 +564,6 @@ mod tests {
             "/// Maps each wedge outcome onto its diagnostic code (task #2947).\nfn h() {}\n",
         );
 
-        // #2947 terminal (cancelled) → orphaned; #5235 non-terminal → silent.
-        crate::common::schema::seed_tasks_db_at(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 2947, "cancelled"), ("master", 5235, "pending")],
-        );
-
         let git = MockGitOps::new();
         let tracked = listing(vec![
             "cited.rs".to_string(),
@@ -597,7 +573,9 @@ mod tests {
 
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        // #2947 terminal (cancelled) → orphaned; #5235 non-terminal → silent.
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_status_source(task_store::open(&[("2947", "cancelled"), ("5235", "pending")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -664,7 +642,7 @@ mod tests {
     /// true and go red if δ-B ever over-fires.
     #[test]
     fn committed_delta_b_fixture_contributes_zero_findings() {
-        // Seed every id the fixture cites TERMINAL wherever a terminal status is
+        // Give every id the fixture cites a TERMINAL status wherever one is
         // safe. `done`/`cancelled` is the worst case for this lane — it is what
         // turns a `Cited` entry into a High `orphaned` finding — so the
         // fixture's silence is proof the GUARDS held, not an artefact of a
@@ -690,14 +668,14 @@ mod tests {
         let findings = check_committed_fixture(
             "scenario20_delta_b_cited_deferral.rs",
             Some(&[
-                ("master", 2326, "done"),
-                ("master", 2330, "done"),
-                ("master", 2335, "done"),
-                ("master", 4739, "done"),
-                ("master", 7777, "done"),
-                ("master", 4092, "done"),
-                ("master", 3429, "cancelled"),
-                ("master", 5235, "pending"),
+                ("2326", "done"),
+                ("2330", "done"),
+                ("2335", "done"),
+                ("4739", "done"),
+                ("7777", "done"),
+                ("4092", "done"),
+                ("3429", "cancelled"),
+                ("5235", "pending"),
             ]),
         );
         assert!(
@@ -725,7 +703,7 @@ mod tests {
     fn committed_prose_promise_fixture_orphans_each_owner_line() {
         let findings = check_committed_fixture(
             PROMISE_FIXTURE,
-            Some(&[("master", 4578, "done"), ("master", 7097, "pending")]),
+            Some(&[("4578", "done"), ("7097", "pending")]),
         );
 
         for f in &findings {
@@ -751,12 +729,12 @@ mod tests {
     fn committed_prose_promise_fixture_is_silent_when_owner_live() {
         let findings = check_committed_fixture(
             PROMISE_FIXTURE,
-            Some(&[("master", 4578, "pending"), ("master", 7097, "pending")]),
+            Some(&[("4578", "pending"), ("7097", "pending")]),
         );
         assert!(findings.is_empty(), "a live owner keeps every promise silent; got {findings:?}");
     }
 
-    /// PRD §19: with no task DB, δ-C contributes nothing — it adds no entry to
+    /// PRD §19: with no status source, δ-C contributes nothing — it adds no entry to
     /// the DB-absent structural ratchet.
     #[test]
     fn committed_prose_promise_fixture_is_silent_when_db_absent() {
@@ -766,7 +744,7 @@ mod tests {
 
     /// FP guard at the fixture level for δ-C: the committed
     /// `scenario22_prose_promise_negatives.rs` is entirely NEGATIVE, one block
-    /// per measured false-positive class. Every cited id is seeded TERMINAL,
+    /// per measured false-positive class. Every cited id is TERMINAL,
     /// the worst case, so silence proves the grammar held. #7778 is the
     /// discriminating G-allow cite: that lane exempts it as provenance, so
     /// δ-C's `g_allow_marker_body` guard is the only thing keeping it silent.
@@ -775,15 +753,15 @@ mod tests {
         let findings = check_committed_fixture(
             "scenario22_prose_promise_negatives.rs",
             Some(&[
-                ("master", 10, "done"),
-                ("master", 3441, "done"),
-                ("master", 4168, "done"),
-                ("master", 4578, "done"),
-                ("master", 5907, "cancelled"),
-                ("master", 5951, "done"),
-                ("master", 6082, "done"),
-                ("master", 6890, "done"),
-                ("master", 7778, "done"),
+                ("10", "done"),
+                ("3441", "done"),
+                ("4168", "done"),
+                ("4578", "done"),
+                ("5907", "cancelled"),
+                ("5951", "done"),
+                ("6082", "done"),
+                ("6890", "done"),
+                ("7778", "done"),
             ]),
         );
         assert!(
@@ -803,14 +781,11 @@ mod tests {
         for path in slash.iter().chain(&hash) {
             write_file(root, path, "// growth is owned by #4578\n");
         }
-        crate::common::schema::seed_tasks_db_at(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 4578, "cancelled")],
-        );
 
         let paths: Vec<&str> = slash.iter().chain(&hash).copied().collect();
         let (git, conn, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_status_source(task_store::open(&[("4578", "cancelled")]));
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
         let mut flagged: Vec<&str> = findings
@@ -854,12 +829,12 @@ mod tests {
     }
 
     /// PRD §19(d): a phantom-tracking phrase discharged by a canonical cite is
-    /// liveness-checked like any other tracked marker. Seeded terminal, the
+    /// liveness-checked like any other tracked marker. Terminal, the
     /// discharged claim is a High `orphaned` finding beside the uncited claim's
     /// structural `phantom-tracking` one.
     #[test]
     fn committed_phantom_fixture_discharged_cite_is_orphaned_when_terminal() {
-        let findings = check_committed_fixture(PHANTOM_FIXTURE, Some(&[("master", 5555, "done")]));
+        let findings = check_committed_fixture(PHANTOM_FIXTURE, Some(&[("5555", "done")]));
 
         assert_single_uncited_phantom_finding(&findings);
         let orphaned = findings
@@ -888,13 +863,13 @@ mod tests {
     /// finding is the uncited claim's structural one.
     #[test]
     fn committed_phantom_fixture_discharged_cite_is_silent_when_live() {
-        let findings = check_committed_fixture(PHANTOM_FIXTURE, Some(&[("master", 5555, "pending")]));
+        let findings = check_committed_fixture(PHANTOM_FIXTURE, Some(&[("5555", "pending")]));
 
         assert_single_uncited_phantom_finding(&findings);
         assert_eq!(findings.len(), 1, "phantom-tracking only; got {findings:?}");
     }
 
-    /// With no task DB the liveness lane degrades, so a discharged claim
+    /// With no status source the liveness lane degrades, so a discharged claim
     /// reports nothing — the property that keeps the DB-absent §6.6 baseline
     /// unchanged by the discharged population.
     #[test]
@@ -914,8 +889,8 @@ mod tests {
         assert_eq!(findings.len(), 1, "phantom-tracking only; got {findings:?}");
     }
 
-    /// ζ inverse lane: end-to-end `check()` integration. Seeds an on-disk DB
-    /// with a non-terminal (pending) task whose metadata.files lists:
+    /// ζ inverse lane: end-to-end `check()` integration. The corpus holds a
+    /// task, pending in the statuses, whose metadata.files lists:
     ///   - a DELETED path (mock: absent from tracked, git has history)
     ///   - an EXISTING directory (mock: dir-prefix of a tracked file → FP guard)
     ///   - a TO-BE-CREATED path (mock: absent from tracked, git has no history)
@@ -925,9 +900,6 @@ mod tests {
     /// directory or to-be-created path. Also asserts that structural findings
     /// from a co-seeded untracked.rs still coexist.
     ///
-    /// This is the RED counterpart: `check()` does NOT yet call `resolve_inverse`,
-    /// so zero inverse findings are returned even though the DB is populated.
-    /// The RED assertion (finding count == 1 for the deleted path) will FAIL.
     #[test]
     fn check_runs_inverse_lane_for_deleted_metadata_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -935,13 +907,6 @@ mod tests {
 
         // Structural offender that must coexist with the inverse finding.
         write_file(root, "untracked.rs", "// TODO: wire this\n");
-
-        // Seed the on-disk tasks DB with a pending task whose metadata.files
-        // names a deleted path, an existing directory, and a new (never) path.
-        crate::common::schema::seed_tasks_db_at_with_metadata(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 99, "pending", r#"{"files":["crates/deleted/mod.rs","crates/existing","crates/new_module.rs"]}"#)],
-        );
 
         // tracked set: contains a file under "crates/existing" (dir prefix FP
         // guard), but NOT "crates/deleted/mod.rs" (deleted) or "crates/new_module.rs".
@@ -963,7 +928,15 @@ mod tests {
 
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        // A pending task whose metadata.files names a deleted path, an existing
+        // directory, and a new (never) path.
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_tasks(task_store::corpus([task_with_files(
+                "99",
+                "pending",
+                &["crates/deleted/mod.rs", "crates/existing", "crates/new_module.rs"],
+            )]))
+            .with_status_source(task_store::open(&[("99", "pending")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -1014,21 +987,19 @@ mod tests {
         );
     }
 
-    /// ζ degrade-together: with NO tasks.db at the default path, the inverse
-    /// lane (like the liveness lane) must produce NO `task-cites-deleted-path`
-    /// finding — both lanes degrade under the single existing DB-absent breadcrumb.
-    #[test]
-    fn check_inverse_degrades_when_tasks_db_absent() {
+    /// Sweep a tree on which every status lane has a finding to make — an
+    /// orphaned cite (β), a G-allow owner cite to a terminal task, and a corpus
+    /// task citing a deleted path (ζ) — beside one untracked marker (α).
+    /// `source` is the run's status source; `None` leaves the context's
+    /// default, which is no source at all.
+    fn sweep_status_lane_tree(source: Option<StatusSource>) -> (Vec<Finding>, ScanStats) {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
+        write_file(root, "cited.rs", "// TODO(#4444): x\n");
+        write_file(root, "owner.rs", "// G-allow: task #1234 const-slice registry\n");
+        write_file(root, "untracked.rs", "// TODO: wire\n");
 
-        write_file(root, "untracked.rs", "// TODO: wire this\n");
-        // NB: no tasks.db seeded → DB absent → both liveness + inverse degrade.
-
-        let mut git = MockGitOps::new();
-        let tracked = listing(vec!["untracked.rs".to_string()]);
-        // Even if git knows about a deleted path, the inverse lane must not fire
-        // when the DB is absent (the task row can't be read, so no finding).
+        let (mut git, conn, jc, tracked) = mock_ops(&["cited.rs", "owner.rs", "untracked.rs"]);
         git.set_last_commit_for_path(
             "crates/deleted/mod.rs",
             reify_audit::GitCommit {
@@ -1036,73 +1007,82 @@ mod tests {
                 subject: "delete crates/deleted/mod.rs".to_string(),
             },
         );
+        let mut ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc).with_tasks(
+            task_store::corpus([task_with_files("99", "pending", &["crates/deleted/mod.rs"])]),
+        );
+        if let Some(source) = source {
+            ctx = ctx.with_status_source(source);
+        }
+        reify_audit::ptodo::check_with_stats(&ctx, &tracked)
+    }
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    /// The `(subject, kind)` of each finding, in emitted order.
+    fn subjects_and_kinds(findings: &[Finding]) -> Vec<(&str, Kind)> {
+        findings.iter().map(|f| (f.subject_key(), f.kind())).collect()
+    }
 
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+    /// With an open status source all three status lanes run beside the
+    /// structural one, and the scan evidence records that the statuses were
+    /// read.
+    #[test]
+    fn check_with_stats_reads_an_open_status_source() {
+        let (findings, stats) = sweep_status_lane_tree(Some(task_store::open(&[
+            ("4444", "done"),
+            ("1234", "done"),
+            ("99", "pending"),
+        ])));
 
-        assert!(
-            !findings.iter().any(|f| f.summary().starts_with("task-cites-deleted-path:")),
-            "no inverse finding may be emitted when tasks.db is absent; findings={findings:?}"
+        assert_eq!(stats.tasks_db, DbUse::Read, "{stats:?}");
+        assert_eq!(
+            subjects_and_kinds(&findings),
+            vec![
+                ("cited.rs", Kind::PTodo(PtodoKind::Orphaned)),
+                ("owner.rs", Kind::PTodo(PtodoKind::GAllowOrphaned)),
+                ("untracked.rs", Kind::PTodo(PtodoKind::Untracked)),
+                ("99", Kind::PTodo(PtodoKind::TaskCitesDeletedPath)),
+            ],
+            "every status lane must report beside the structural one; got {findings:?}"
         );
     }
 
-    /// §6.7 degradation (in-process): the SAME tree as the liveness test but
-    /// with NO task DB at the default path. `check` must skip the liveness lane
-    /// silently — only the structural `untracked` finding is returned, with no
-    /// `orphaned`/`unknown-id` finding for the cited file, and no panic.
+    /// §6.7 degradation: a run that opened no status source skips the
+    /// liveness, inverse and G-allow lanes together — the corpus alone drives
+    /// none of them — while the structural lane still reports, and the scan
+    /// evidence records that no statuses were read.
     #[test]
-    fn check_degrades_when_tasks_db_absent() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+    fn check_with_stats_without_a_status_source_skips_every_status_lane() {
+        let (findings, stats) = sweep_status_lane_tree(None);
 
-        write_file(root, "cited.rs", "// TODO(#4444): x\n");
-        write_file(root, "untracked.rs", "// TODO: wire\n");
-        // NB: no `.taskmaster/tasks/tasks.db` is seeded → the default path is
-        // absent, so the read-only open fails and the liveness lane degrades.
-
-        let git = MockGitOps::new();
-        let tracked = listing(vec!["cited.rs".to_string(), "untracked.rs".to_string()]);
-
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
-
-        // The structural lane still flags the untracked marker.
-        assert!(
-            findings.iter().any(|f| {
-                f.subject_key() == "untracked.rs"
-                    && f.summary().starts_with("untracked:")
-            }),
-            "untracked structural finding must survive DB-absent degradation; findings={findings:?}"
+        assert_eq!(stats.tasks_db, DbUse::NotRead, "{stats:?}");
+        assert_eq!(
+            subjects_and_kinds(&findings),
+            vec![("untracked.rs", Kind::PTodo(PtodoKind::Untracked))],
+            "only the structural finding may survive; got {findings:?}"
         );
+    }
 
-        // The liveness lane is skipped entirely: no orphaned/unknown-id/parked-on-anchor
-        // finding, and in particular none referencing the cited file.
-        for f in &findings {
-            assert!(
-                !f.summary().starts_with("orphaned:")
-                    && !f.summary().starts_with("unknown-id:")
-                    && !f.summary().starts_with("parked-on-anchor:"),
-                "no liveness finding may be emitted when the DB is absent; got {:?}",
-                f.summary()
-            );
-        }
-        assert!(
-            !findings.iter().any(|f| f.subject_key() == "cited.rs"),
-            "cited file must yield no finding when the DB is absent; findings={findings:?}"
+    /// An explicitly unavailable status source degrades exactly like an
+    /// unopened one.
+    #[test]
+    fn check_with_stats_with_an_unavailable_status_source_skips_every_status_lane() {
+        let (findings, stats) = sweep_status_lane_tree(Some(StatusSource::Unavailable {
+            cause: "fused-memory unreachable".to_string(),
+        }));
+
+        assert_eq!(stats.tasks_db, DbUse::NotRead, "{stats:?}");
+        assert_eq!(
+            subjects_and_kinds(&findings),
+            vec![("untracked.rs", Kind::PTodo(PtodoKind::Untracked))],
+            "only the structural finding may survive; got {findings:?}"
         );
     }
 
     /// Liveness-lane integration: the 6 SWEPT perf-marker files (real content
     /// copied into a tempdir) must produce ZERO orphaned #4590 findings after the
     /// retarget to the live anchor #4592. A synthetic `// TODO(#4590)` positive
-    /// control asserts the fixture DB + orphaned classification are live
-    /// (prevents a vacuously-green result if seeding fails or markers graduate).
+    /// control asserts the fixture statuses + orphaned classification are live
+    /// (prevents a vacuously-green result if the statuses are lost or markers
+    /// graduate).
     ///
     /// RED (step-1): real files still cite the terminal task #4590 → orphaned
     ///   findings fire → assertion (a) fails.
@@ -1163,18 +1143,14 @@ mod tests {
             tracked_paths.len()
         );
 
-        // Seed fixture DB: 4590=done (terminal), 4592=in-progress (live).
-        crate::common::schema::seed_tasks_db_at(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            &[("master", 4590, "done"), ("master", 4592, "in-progress")],
-        );
-
         let git = MockGitOps::new();
         let tracked = listing(tracked_paths);
 
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        // Fixture statuses: 4590=done (terminal), 4592=in-progress (live).
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_status_source(task_store::open(&[("4590", "done"), ("4592", "in-progress")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -1197,7 +1173,7 @@ mod tests {
         }
 
         // (b) The synthetic control file MUST produce an orphaned #4590 finding
-        //     (proves fixture DB is live and orphaned classification fires).
+        //     (proves the fixture statuses are live and orphaned classification fires).
         //     Match "#4590 " (trailing space) to pin the exact id token, not a prefix.
         let control_orphaned = findings.iter().any(|f| {
             f.summary().starts_with("orphaned:")
@@ -1403,14 +1379,15 @@ mod tests {
 /// `check`'s ordering and fingerprints, read from the findings' fields.
 mod field_reads {
     use super::*;
-    use reify_audit::GitCommit;
+    use reify_audit::{GitCommit, TaskMetadata};
     use std::collections::BTreeSet;
 
-    /// Runs `check` over `files` (all tracked) with the task DB seeded from
-    /// `rows`, plus any extra tracked paths and git answers `configure` adds.
+    /// Runs `check` over `files` (all tracked) with `statuses` open and
+    /// `tasks` as the corpus, plus the git answers `configure` adds.
     fn check_tree(
         files: &[(&str, &str)],
-        rows: &[(&str, i64, &str, &str)],
+        statuses: &[(&str, &str)],
+        tasks: Vec<TaskMetadata>,
         configure: impl FnOnce(&mut MockGitOps),
     ) -> Vec<Finding> {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1418,16 +1395,14 @@ mod field_reads {
         for (path, content) in files {
             write_file(root, path, content);
         }
-        crate::common::schema::seed_tasks_db_at_with_metadata(
-            &root.join(".taskmaster/tasks/tasks.db"),
-            rows,
-        );
         let mut git = MockGitOps::new();
         let tracked = listing(files.iter().map(|(path, _)| path.to_string()).collect());
         configure(&mut git);
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+            .with_tasks(task_store::corpus(tasks))
+            .with_status_source(task_store::open(statuses));
         reify_audit::ptodo::check(&ctx, &tracked)
     }
 
@@ -1447,11 +1422,16 @@ mod field_reads {
                 ("crates/new/old.rs", "fn moved() {}\n"),
             ],
             &[
-                ("master", 4444, "done", "{}"),
-                ("master", 42, "deferred", r#"{"do_not_complete":true}"#),
-                ("master", 1234, "done", "{}"),
-                ("master", 50, "pending", r#"{"files":["crates/deleted.rs"]}"#),
-                ("master", 51, "pending", r#"{"files":["crates/old.rs"]}"#),
+                ("4444", "done"),
+                ("42", "deferred"),
+                ("1234", "done"),
+                ("50", "pending"),
+                ("51", "pending"),
+            ],
+            vec![
+                parked_task("42", "deferred"),
+                task_with_files("50", "pending", &["crates/deleted.rs"]),
+                task_with_files("51", "pending", &["crates/old.rs"]),
             ],
             |git| {
                 git.set_last_commit_for_path(
@@ -1519,7 +1499,8 @@ mod field_reads {
         .join("\n");
         let findings = check_tree(
             &[("ordered.rs", &source)],
-            &[("master", 1234, "done", "{}"), ("master", 5678, "done", "{}")],
+            &[("1234", "done"), ("5678", "done")],
+            vec![],
             |_| {},
         );
 
@@ -1542,26 +1523,26 @@ mod field_reads {
 }
 
 // -----------------------------------------------------------------------
-// §8.2/§8.3 liveness lane — resolve_liveness against a seeded tasks table
+// §8.2/§8.3 liveness lane — resolve_liveness against a status census + corpus
 // -----------------------------------------------------------------------
 //
 // These tests drive `ptodo::resolve_liveness` directly against an in-memory
-// `tasks` table (common::schema::seed_tasks_db), with NO filesystem and NO
-// real task DB. They pin the §8.2 multi-cite rule and the §8.3 orphaned /
-// unknown-id taxonomy (both Medium).
+// status census and task corpus (common::task_store), with NO filesystem.
+// They pin the §8.2 multi-cite rule and the §8.3 orphaned / unknown-id /
+// parked-on-anchor taxonomy.
 
 // -----------------------------------------------------------------------
-// ζ inverse lane — resolve_inverse against a seeded tasks table + MockGitOps
+// ζ inverse lane — resolve_inverse against a status census + corpus + MockGitOps
 // -----------------------------------------------------------------------
 //
 // These tests drive `ptodo::resolve_inverse` directly against an in-memory
-// `tasks` table (common::schema::seed_tasks_db + insert_task_with_metadata),
-// plus a `MockGitOps` with `set_last_commit_for_path` canned answers. No
-// filesystem, no real task DB, no on-disk repo. Pins PRD §9 scenarios 11/12
-// and the directory-prefix FP guard.
+// status census and a corpus whose tasks carry `files`
+// (common::task_store), plus a `MockGitOps` with `set_last_commit_for_path`
+// canned answers. No filesystem, no on-disk repo. Pins PRD §9 scenarios
+// 11/12 and the directory-prefix FP guard.
 
 mod inverse {
-    use crate::common::schema::{insert_task, insert_task_with_metadata, seed_tasks_db};
+    use crate::common::task_store::{corpus, statuses, task, task_with_files};
     use reify_audit::kind::{Kind, PtodoKind};
     use reify_audit::{EvidenceRef, GitCommit, MockGitOps, Pattern, Severity, Subject};
     use std::collections::HashSet;
@@ -1578,14 +1559,8 @@ mod inverse {
     // deleted path → exactly one task-cites-deleted-path finding.
     #[test]
     fn deleted_path_emits_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            42,
-            "pending",
-            r#"{"files":["crates/deleted.rs"]}"#,
-        );
+        let statuses = statuses(&[("42", "pending")]);
+        let corpus = corpus([task_with_files("42", "pending", &["crates/deleted.rs"])]);
 
         let mut git = MockGitOps::new();
         git.set_last_commit_for_path(
@@ -1595,8 +1570,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1649,14 +1623,8 @@ mod inverse {
     // without re-running any git archaeology.
     #[test]
     fn renamed_path_emits_renamed_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            50,
-            "pending",
-            r#"{"files":["crates/old.rs"]}"#,
-        );
+        let statuses = statuses(&[("50", "pending")]);
+        let corpus = corpus([task_with_files("50", "pending", &["crates/old.rs"])]);
 
         let mut git = MockGitOps::new();
         git.set_last_commit_for_path(
@@ -1668,8 +1636,7 @@ mod inverse {
         // The NEW path is tracked at HEAD; the cited (old) one is not.
         let tracked = tracked(&["crates/new/old.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1757,14 +1724,8 @@ mod inverse {
     // target being present at HEAD.
     #[test]
     fn renamed_target_absent_from_tracked_stays_deleted() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            51,
-            "pending",
-            r#"{"files":["crates/old.rs"]}"#,
-        );
+        let statuses = statuses(&[("51", "pending")]);
+        let corpus = corpus([task_with_files("51", "pending", &["crates/old.rs"])]);
 
         let mut git = MockGitOps::new();
         git.set_last_commit_for_path(
@@ -1776,8 +1737,7 @@ mod inverse {
         // NEITHER path is tracked at HEAD.
         let tracked = tracked(&["crates/unrelated.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1802,14 +1762,8 @@ mod inverse {
     // the class fix.
     #[test]
     fn genuine_delete_still_emits_deleted_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            52,
-            "pending",
-            r#"{"files":["crates/gone.rs"]}"#,
-        );
+        let statuses = statuses(&[("52", "pending")]);
+        let corpus = corpus([task_with_files("52", "pending", &["crates/gone.rs"])]);
 
         let mut git = MockGitOps::new();
         git.set_last_commit_for_path("crates/gone.rs", mock_commit("beef01", "rm crates/gone.rs"));
@@ -1819,8 +1773,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1859,21 +1812,11 @@ mod inverse {
     // deterministic (task_id, path) order.
     #[test]
     fn two_tasks_citing_same_renamed_path_both_report() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            53,
-            "pending",
-            r#"{"files":["crates/old.rs"]}"#,
-        );
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            54,
-            "in-progress",
-            r#"{"files":["crates/old.rs"]}"#,
-        );
+        let statuses = statuses(&[("53", "pending"), ("54", "in-progress")]);
+        let corpus = corpus([
+            task_with_files("53", "pending", &["crates/old.rs"]),
+            task_with_files("54", "in-progress", &["crates/old.rs"]),
+        ]);
 
         let mut git = MockGitOps::new();
         git.set_last_commit_for_path("crates/old.rs", mock_commit("abc123", "absorb old.rs"));
@@ -1881,8 +1824,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/new/old.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1912,21 +1854,14 @@ mod inverse {
     // (mock returns None) → no finding (presumed to-be-created).
     #[test]
     fn never_existed_path_no_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            43,
-            "in-progress",
-            r#"{"files":["crates/new.rs"]}"#,
-        );
+        let statuses = statuses(&[("43", "in-progress")]);
+        let corpus = corpus([task_with_files("43", "in-progress", &["crates/new.rs"])]);
 
         // MockGitOps with no entry for "crates/new.rs" → returns None
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/existing.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1937,14 +1872,8 @@ mod inverse {
     // Path present as an exact match in the tracked set → no finding.
     #[test]
     fn exact_tracked_file_no_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            44,
-            "deferred",
-            r#"{"files":["crates/alive.rs"]}"#,
-        );
+        let statuses = statuses(&[("44", "deferred")]);
+        let corpus = corpus([task_with_files("44", "deferred", &["crates/alive.rs"])]);
 
         let mut git = MockGitOps::new();
         // Even if git has history, the path is present → should not flag.
@@ -1952,8 +1881,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1966,23 +1894,13 @@ mod inverse {
     // while tracked contains "crates/reify-audit/tests/foo.rs".
     #[test]
     fn dir_prefix_of_tracked_file_no_finding() {
-        let conn = seed_tasks_db();
-        // Without trailing slash
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            45,
-            "pending",
-            r#"{"files":["crates/x/tests"]}"#,
-        );
-        // Also insert a row citing a trailing-slash form
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            46,
-            "pending",
-            r#"{"files":["crates/x/tests/"]}"#,
-        );
+        let statuses = statuses(&[("45", "pending"), ("46", "pending")]);
+        let corpus = corpus([
+            // Without trailing slash
+            task_with_files("45", "pending", &["crates/x/tests"]),
+            // Also a task citing a trailing-slash form
+            task_with_files("46", "pending", &["crates/x/tests/"]),
+        ]);
 
         let mut git = MockGitOps::new();
         // Even with history mocked, dir prefixes must not flag.
@@ -1992,8 +1910,7 @@ mod inverse {
         // tracked contains a file UNDER the cited directory.
         let tracked = tracked(&["crates/x/tests/a.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -2004,21 +1921,11 @@ mod inverse {
     // Terminal task (done or cancelled) citing a deleted path → no finding.
     #[test]
     fn terminal_task_no_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            47,
-            "done",
-            r#"{"files":["crates/old.rs"]}"#,
-        );
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            48,
-            "cancelled",
-            r#"{"files":["crates/old2.rs"]}"#,
-        );
+        let statuses = statuses(&[("47", "done"), ("48", "cancelled")]);
+        let corpus = corpus([
+            task_with_files("47", "done", &["crates/old.rs"]),
+            task_with_files("48", "cancelled", &["crates/old2.rs"]),
+        ]);
 
         let mut git = MockGitOps::new();
         git.set_last_commit_for_path("crates/old.rs", mock_commit("sha3", "rm old"));
@@ -2026,8 +1933,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/something_else.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -2035,28 +1941,49 @@ mod inverse {
         );
     }
 
-    // NULL metadata (no metadata column set) → gracefully produces no findings.
+    // A live task that cites no files → gracefully produces no findings.
     #[test]
-    fn null_metadata_no_finding() {
-        let conn = seed_tasks_db();
-        // insert_task inserts (tag, id, status) with metadata defaulting to NULL
-        insert_task(&conn, "master", 49, "pending");
+    fn task_without_files_no_finding() {
+        let statuses = statuses(&[("49", "pending")]);
+        let corpus = corpus([task("49", "pending")]);
 
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/anything.rs"]);
 
-        let findings =
-            reify_audit::ptodo::resolve_inverse(&conn, &git, &tracked).expect("resolve_inverse");
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
-            "NULL metadata must produce no findings; got {findings:?}"
+            "a task citing no files must produce no findings; got {findings:?}"
+        );
+    }
+
+    // A corpus task the status census does not hold is skipped, even when it
+    // cites a deleted path: only the census says which tasks are live.
+    #[test]
+    fn task_absent_from_statuses_no_finding() {
+        let statuses = statuses(&[("41", "pending")]);
+        let corpus = corpus([task_with_files("42", "pending", &["crates/deleted.rs"])]);
+
+        let mut git = MockGitOps::new();
+        git.set_last_commit_for_path(
+            "crates/deleted.rs",
+            mock_commit("abc123", "delete crates/deleted.rs"),
+        );
+
+        let tracked = tracked(&["crates/alive.rs"]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert!(
+            findings.is_empty(),
+            "a corpus task missing from the statuses must produce no finding; got {findings:?}"
         );
     }
 }
 
 mod liveness {
-    use crate::common::schema::{insert_task, insert_task_with_metadata, seed_tasks_db};
+    use crate::common::task_store::{corpus, parked_task, statuses, task};
     use reify_audit::kind::{Kind, PtodoKind};
     use reify_audit::{EvidenceRef, Pattern, Severity, Subject};
 
@@ -2068,11 +1995,11 @@ mod liveness {
 
     #[test]
     fn orphaned_done_carries_id_and_status() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 4444, "done");
+        let statuses = statuses(&[("4444", "done")]);
+        let corpus = corpus([]);
 
         let cited = vec![marker("a.rs", 2, &[4444], "// TODO(#4444): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "one orphaned finding; got {findings:?}");
         let f = &findings[0];
@@ -2093,11 +2020,11 @@ mod liveness {
 
     #[test]
     fn orphaned_cancelled_is_terminal() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 10, "cancelled");
+        let statuses = statuses(&[("10", "cancelled")]);
+        let corpus = corpus([]);
 
         let cited = vec![marker("b.rs", 1, &[10], "// TODO(#10): y")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High); // task η: orphaned → High
@@ -2108,25 +2035,25 @@ mod liveness {
 
     #[test]
     fn live_statuses_emit_no_finding() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 1, "pending");
-        insert_task(&conn, "master", 2, "in-progress");
+        let statuses = statuses(&[("1", "pending"), ("2", "in-progress")]);
+        let corpus = corpus([]);
 
         let cited = vec![
             marker("p.rs", 1, &[1], "// TODO(#1): a"),
             marker("p.rs", 2, &[2], "// TODO(#2): b"),
         ];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(findings.is_empty(), "live cites must not orphan; got {findings:?}");
     }
 
     #[test]
     fn absent_id_is_unknown_id() {
-        let conn = seed_tasks_db();
-        // id 999 is never seeded.
+        // id 999 is in neither the statuses nor the corpus.
+        let statuses = statuses(&[]);
+        let corpus = corpus([]);
         let cited = vec![marker("c.rs", 5, &[999], "// TODO(#999): z")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::Medium); // task η: unknown-id stays Medium (DB-sync race must not hard-fail)
@@ -2140,41 +2067,37 @@ mod liveness {
 
     #[test]
     fn one_live_cite_suffices_for_multi_cite_marker() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 4444, "done");
-        insert_task(&conn, "master", 5555, "pending");
+        let statuses = statuses(&[("4444", "done"), ("5555", "pending")]);
+        let corpus = corpus([]);
 
         // A single marker citing one terminal (done) AND one live (pending) id
         // → tracked → NO finding (§8.2 "one live cite suffices").
         let cited = vec![marker("m.rs", 3, &[4444, 5555], "// TODO(#4444, #5555): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(findings.is_empty(), "one live cite suffices; got {findings:?}");
     }
 
-    /// §6.7 master-only resolution (normative — PRD line 181 "rows filtered to
-    /// `tag='master'`"): a cite whose id exists ONLY under a non-master tag is
-    /// invisible to the liveness query and classifies as `unknown-id`, exactly as
-    /// a wholly-absent id would — NOT tracked, NOT orphaned. Pins the documented
-    /// master-only assumption so introducing a multi-tag task DB is a conscious,
-    /// test-breaking decision rather than a silent classification change.
+    /// The status census is the only status authority: an id it does not hold
+    /// classifies as `unknown-id` (Medium), exactly as a wholly-absent id
+    /// would — NOT tracked, NOT orphaned — even when the corpus holds the task
+    /// as live.
     #[test]
-    fn non_master_tag_resolves_as_unknown_id() {
-        let conn = seed_tasks_db();
-        // id 7 exists and is live, but only under a non-master tag → the
-        // `tag='master'` query never sees it.
-        insert_task(&conn, "feature-x", 7, "pending");
+    fn id_absent_from_statuses_is_unknown_id_even_if_in_corpus() {
+        let statuses = statuses(&[("8", "pending")]);
+        let corpus = corpus([task("7", "pending")]);
 
         let cited = vec![marker("t.rs", 1, &[7], "// TODO(#7): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
+        assert_eq!(findings[0].kind(), Kind::PTodo(PtodoKind::UnknownId));
+        assert_eq!(findings[0].severity(), Severity::Medium);
         assert!(
-            findings[0].summary().starts_with("unknown-id:"),
-            "non-master-tag id must classify as unknown-id: {}",
+            findings[0].summary().contains("#7"),
+            "{}",
             findings[0].summary()
         );
-        assert!(findings[0].summary().contains("#7"), "{}", findings[0].summary());
     }
 
     // -------------------------------------------------------------------
@@ -2185,11 +2108,11 @@ mod liveness {
     /// must emit exactly one Medium `parked-on-anchor` finding.
     #[test]
     fn parked_on_anchor_cite_emits_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(&conn, "master", 42, "deferred", r#"{"do_not_complete":true}"#);
+        let statuses = statuses(&[("42", "deferred")]);
+        let corpus = corpus([parked_task("42", "deferred")]);
 
         let cited = vec![marker("perf.rs", 5, &[42], "// TODO(#42): perf, see anchor")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "expected one parked-on-anchor finding; got {findings:?}");
         let f = &findings[0];
@@ -2215,16 +2138,16 @@ mod liveness {
     // Scenario 15a: deferred without do_not_complete — no finding (FP guard)
     // -------------------------------------------------------------------
 
-    /// A deferred task with NULL metadata must NOT produce a parked-on-anchor
-    /// finding — genuine paused/human-owned deferred tasks must stay live.
+    /// A deferred task the corpus does not hold (so no do_not_complete flag)
+    /// must NOT produce a parked-on-anchor finding — genuine paused/human-owned
+    /// deferred tasks must stay live.
     #[test]
     fn deferred_without_do_not_complete_no_finding() {
-        let conn = seed_tasks_db();
-        // insert_task inserts with NULL metadata — deferred without the flag.
-        insert_task(&conn, "master", 42, "deferred");
+        let statuses = statuses(&[("42", "deferred")]);
+        let corpus = corpus([]);
 
         let cited = vec![marker("p.rs", 1, &[42], "// TODO(#42): something")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2233,24 +2156,19 @@ mod liveness {
     }
 
     // -------------------------------------------------------------------
-    // Scenario 15b: do_not_dispatch-only — no finding (FP guard)
+    // Scenario 15b: a corpus task not flagged do_not_complete — no finding (FP guard)
     // -------------------------------------------------------------------
 
-    /// A task with `do_not_dispatch:true` but WITHOUT `do_not_complete` must
-    /// NOT produce a parked-on-anchor finding.
+    /// A deferred task the corpus holds WITHOUT `do_not_complete` (a
+    /// human-owned `do_not_dispatch` task, say) must NOT produce a
+    /// parked-on-anchor finding.
     #[test]
-    fn deferred_do_not_dispatch_only_no_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            42,
-            "deferred",
-            r#"{"do_not_dispatch":true}"#,
-        );
+    fn deferred_corpus_task_without_do_not_complete_no_finding() {
+        let statuses = statuses(&[("42", "deferred")]);
+        let corpus = corpus([task("42", "deferred")]);
 
         let cited = vec![marker("q.rs", 2, &[42], "// TODO(#42): human-owned")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2267,12 +2185,11 @@ mod liveness {
     /// cite suffices".
     #[test]
     fn parked_anchor_with_one_live_cite_no_finding() {
-        let conn = seed_tasks_db();
-        insert_task_with_metadata(&conn, "master", 42, "deferred", r#"{"do_not_complete":true}"#);
-        insert_task(&conn, "master", 43, "pending");
+        let statuses = statuses(&[("42", "deferred"), ("43", "pending")]);
+        let corpus = corpus([parked_task("42", "deferred")]);
 
         let cited = vec![marker("m.rs", 3, &[42, 43], "// TODO(#42, #43): perf anchor + live")];
-        let findings = reify_audit::ptodo::resolve_liveness(&conn, &cited).expect("resolve");
+        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2286,14 +2203,14 @@ mod liveness {
 // -----------------------------------------------------------------------
 //
 // These tests drive `ptodo::resolve_g_allow_owner_liveness` directly against
-// an in-memory seeded `tasks` table. They pin:
+// an in-memory status census. They pin:
 // - g-allow-orphaned (High) for terminal owner cites
 // - no finding for genuinely-live owner cites
 // - g-allow-unknown-id (Medium) for absent ids
 // - EVERY terminal owner flagged (no one-live-suffices semantics)
 
 mod g_allow_liveness {
-    use crate::common::schema::{insert_task, seed_tasks_db};
+    use crate::common::task_store::statuses;
     use reify_audit::kind::{Kind, PtodoKind};
     use reify_audit::{EvidenceRef, Pattern, Severity, Subject};
 
@@ -2304,12 +2221,10 @@ mod g_allow_liveness {
     /// A terminal (done) owner cite → one g-allow-orphaned High finding.
     #[test]
     fn terminal_done_owner_emits_g_allow_orphaned_high() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 3429, "cancelled");
+        let statuses = statuses(&[("3429", "cancelled")]);
 
         let cited = vec![marker("src/x.rs", 10, &[3429], "// G-allow: marker text")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&conn, &cited)
-            .expect("resolve");
+        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "one g-allow-orphaned; got {findings:?}");
         let f = &findings[0];
@@ -2330,12 +2245,10 @@ mod g_allow_liveness {
     /// A second terminal variant (done status) → High g-allow-orphaned.
     #[test]
     fn terminal_done_owner_also_emits_g_allow_orphaned() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 4444, "done");
+        let statuses = statuses(&[("4444", "done")]);
 
         let cited = vec![marker("src/y.rs", 5, &[4444], "// G-allow: done task cite")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&conn, &cited)
-            .expect("resolve");
+        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High);
@@ -2347,12 +2260,10 @@ mod g_allow_liveness {
     /// A non-terminal (pending) owner cite → zero findings.
     #[test]
     fn live_owner_emits_no_finding() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 4743, "pending");
+        let statuses = statuses(&[("4743", "pending")]);
 
         let cited = vec![marker("src/p.rs", 1, &[4743], "// G-allow: live owner")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&conn, &cited)
-            .expect("resolve");
+        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert!(findings.is_empty(), "live owner must yield no finding; got {findings:?}");
     }
@@ -2360,12 +2271,11 @@ mod g_allow_liveness {
     /// An absent owner id → g-allow-unknown-id Medium (fail-soft, DB-sync race).
     #[test]
     fn absent_id_emits_g_allow_unknown_id_medium() {
-        let conn = seed_tasks_db();
-        // 99999 is never seeded
+        // 99999 is absent from the statuses
+        let statuses = statuses(&[]);
 
         let cited = vec![marker("src/c.rs", 5, &[99999], "// G-allow: absent id")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&conn, &cited)
-            .expect("resolve");
+        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::Medium);
@@ -2382,13 +2292,10 @@ mod g_allow_liveness {
     /// EVERY terminal cite — unlike resolve_liveness "one-live-suffices".
     #[test]
     fn every_terminal_owner_flagged_not_one_live_suffices() {
-        let conn = seed_tasks_db();
-        insert_task(&conn, "master", 4743, "pending");
-        insert_task(&conn, "master", 4444, "done");
+        let statuses = statuses(&[("4743", "pending"), ("4444", "done")]);
 
         let cited = vec![marker("src/m.rs", 3, &[4743, 4444], "// G-allow: mixed owner marker")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&conn, &cited)
-            .expect("resolve");
+        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         // Exactly one finding: for the done owner #4444. The pending #4743 is live.
         assert_eq!(findings.len(), 1, "expected exactly one g-allow-orphaned for #4444; got {findings:?}");

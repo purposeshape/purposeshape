@@ -6,6 +6,12 @@
 //! ([`super::state_tests`]) reads what its test makes of the reads it needs,
 //! its subject's and the `constrained` node of its subject's holder, and is
 //! not here yet, with each of those missing, before; one round records both.
+//! An `auto` written as a constructor call's argument that rule F anchors
+//! reads the unknown's cell at its site below the instance the unit's names
+//! are read through ([`Autos`]); any other reads as no kind builds it. The
+//! call written with such an `auto` is made at the chain its site names, or
+//! the static numbering has drifted from the walk's, and the make panics
+//! rather than read another call's unknown.
 //! A node read's core ref is the subject's holder, then
 //! `/constrained[name]`. A read no kind builds yet is not here yet, and the
 //! first one asked is recorded.
@@ -31,16 +37,21 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use reify_core::{PathStep, ValueCellId};
+use reify_core::{PathName, PathStep, ValueCellId};
 use reify_eval_core::Ref;
-use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
-use reify_expr::{CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader, UncalledFunction};
+use reify_eval_source::{
+    ConstructorAuto, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Unit,
+};
+use reify_expr::{
+    ArgumentOrigin, CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+};
 use reify_ir::Value;
 
 use super::make::{Made, Make};
 use super::open::Open;
 use super::state_tests::{StandIn, StateTests};
 use super::unbuilt::names_a_member_of_an_instance;
+use crate::auto_sites::AutosAt;
 use crate::cause::Class;
 use crate::declarations::{ELEMENT, INSTANCE, WRITER};
 use crate::failure::Unbuilt;
@@ -49,8 +60,81 @@ use crate::step_map;
 pub(super) struct Reader<'r> {
     references: &'r ReferenceTable,
     tests: &'r StateTests,
+    autos: &'r Autos,
     answers: Answers<'r>,
     asked: RefCell<Asked>,
+}
+
+/// The `auto`s a unit writes as constructor calls' arguments that rule F
+/// anchors, by the reference each compiled to: where each is named, and
+/// the core ref of its unknown's cell.
+#[derive(Default)]
+pub(super) struct Autos(HashMap<ValueCellId, AnchoredAuto>);
+
+struct AnchoredAuto {
+    auto: ConstructorAuto,
+    at: Ref,
+}
+
+impl Autos {
+    /// Those `unit` writes, named at `autos_at`, below the instance its
+    /// names are read through.
+    pub(super) fn of(unit: &Unit, autos_at: &AutosAt) -> Self {
+        Self(
+            unit.constructor_autos()
+                .into_iter()
+                .map(|(reference, auto)| {
+                    let at = Ref::binding(INSTANCE).step(step_map::auto(&autos_at.site(&auto)));
+                    (reference, AnchoredAuto { auto, at })
+                })
+                .collect(),
+        )
+    }
+
+    /// Asserts that the call written with each anchored `auto` is made at
+    /// the chain its site names. The call made there is given that `auto`,
+    /// read alone, for the argument the site names; a call given it so
+    /// anywhere else is one around it, whose argument holds that call, and
+    /// is numbered before it in pre-order.
+    ///
+    /// # Panics
+    ///
+    /// Where either fails: the static chain reify-expr's `call_chains` gave
+    /// has drifted from the chain the walk makes at, and the unknown read
+    /// would be another call's.
+    fn assert_made_at_their_sites(&self, request: &MakeRequest) {
+        let MadeAt::Chain(at) = request.at else {
+            return;
+        };
+        for (read, anchored) in &self.0 {
+            let named = anchored.auto.chain.indices();
+            let given = given_alone(request, &anchored.auto.argument, read);
+            let drifted = if at.as_slice() == named {
+                !given
+            } else {
+                given && at.as_slice() > named
+            };
+            assert!(
+                !drifted,
+                "the call written with the `auto` read as {read:?} is not made at the chain \
+                 its site names, {named:?} for `{}`: `{}` is made at {at:?}, {}",
+                anchored.auto.argument.as_str(),
+                request.definition,
+                if given { "given it" } else { "not given it" },
+            );
+        }
+    }
+}
+
+/// Whether `request` is given the read of `read` alone for `parameter`.
+fn given_alone(request: &MakeRequest, parameter: &PathName, read: &ValueCellId) -> bool {
+    request.arguments.iter().any(|argument| {
+        argument.parameter == parameter.as_str()
+            && matches!(
+                &argument.origin,
+                ArgumentOrigin::Computed { reads, .. } if reads.as_slice() == std::slice::from_ref(read)
+            )
+    })
 }
 
 /// What a round's reader reads from the rounds so far.
@@ -112,11 +196,13 @@ impl<'r> Reader<'r> {
     pub(super) fn new(
         references: &'r ReferenceTable,
         tests: &'r StateTests,
+        autos: &'r Autos,
         answers: Answers<'r>,
     ) -> Self {
         Self {
             references,
             tests,
+            autos,
             answers,
             asked: RefCell::default(),
         }
@@ -178,13 +264,18 @@ impl PendingReader for Reader<'_> {
         if let Some(stand_in) = stand_in {
             return self.state_test(stand_in, reference);
         }
-        match self.answer(id, || core_ref(reference)) {
+        let at = || match self.autos.0.get(id) {
+            Some(anchored) => Ok(anchored.at.clone()),
+            None => core_ref(reference),
+        };
+        match self.answer(id, at) {
             Some(value) => CellRead::Here(value.clone()),
             None => CellRead::NotHereYet,
         }
     }
 
     fn make(&self, request: &MakeRequest) -> CellRead {
+        self.autos.assert_made_at_their_sites(request);
         let mut asked = self.asked.borrow_mut();
         let Some(chain) = asked.chain(request.at, Asking::Make) else {
             return CellRead::NotHereYet;

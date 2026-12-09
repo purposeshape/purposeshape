@@ -21,7 +21,7 @@
 //! single edit here rather than dual edits with drift risk.
 //!
 //! Block (g) mirrors the silent_drop_count invariant from
-//! `harness_occt/boolean_op_history_integration.rs` (parity, not extraction).
+//! `harness_occt_boolean/boolean_op_history_integration.rs` (parity, not extraction).
 //! That one sits on the OTHER side of the #7466 seam — it consumes nothing from
 //! this file, which is why it stayed behind — so the two are kept in parity by
 //! hand, and neither can drift into a compile error that flags it.

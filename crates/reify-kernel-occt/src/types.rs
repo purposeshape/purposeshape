@@ -12,7 +12,7 @@
 ///
 /// **Invariant**: the quaternion `(qw, qx, qy, qz)` must be a unit quaternion
 /// (`|q|² ∈ [1-1e-6, 1+1e-6]`). The C++ `build_trsf` helper validates this and
-/// returns `QueryError::QueryFailed` if the norm deviates — passing a non-unit
+/// throws (surfacing as a `QueryError::Kernel` fault) if the norm deviates — passing a non-unit
 /// quaternion (e.g. from accumulated float drift in a kinematic chain) silently
 /// produces a non-rigid `gp_Trsf`, so callers must normalise before constructing
 /// a `Transform3`.

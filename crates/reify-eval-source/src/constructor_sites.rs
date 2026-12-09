@@ -7,7 +7,7 @@
 //! an instance at all is rule B's test, `Unit::may_make_instances`.
 
 use reify_compiler::InstanceRequest;
-use reify_core::{DefinitionName, InstancePath, ValueCellId};
+use reify_core::{CallChain, DefinitionName, InstancePath, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 
 /// The constructor calls of one unit's tree, in pre-order.
@@ -22,6 +22,11 @@ pub struct ConstructorSite {
     pub place: Vec<usize>,
     /// The definition the call makes an instance of.
     pub definition: DefinitionName,
+    /// The chain the walk makes the call's instance at, as reify-expr's one
+    /// numbering rule names it (`reify_expr::call_chains`). `None` for a call
+    /// in a lambda body or a quantifier's predicate, whose chain source does
+    /// not fix.
+    pub chain: Option<CallChain>,
     /// The call's arguments, in the definition's parameter order.
     pub arguments: Vec<SiteArgument>,
 }
@@ -35,21 +40,33 @@ pub struct SiteArgument {
 }
 
 impl ConstructorSites {
-    /// The sites of the calls `requests` asks, each making an instance of
-    /// the definition at its position in `constructs`.
-    pub(crate) fn new(requests: &[InstanceRequest], constructs: Vec<DefinitionName>) -> Self {
+    /// The sites of the calls `requests` asks of `tree`, each making an
+    /// instance of the definition at its position in `constructs`.
+    pub(crate) fn new(
+        tree: &CompiledExpr,
+        requests: &[InstanceRequest],
+        constructs: Vec<DefinitionName>,
+    ) -> Self {
         assert_eq!(
             requests.len(),
             constructs.len(),
             "a unit binds each constructor call it requests"
         );
+        let chains = reify_expr::call_chains(
+            tree,
+            requests.iter().map(|request| request.place.as_slice()),
+        );
         Self(
             requests
                 .iter()
                 .zip(constructs)
-                .map(|(request, definition)| ConstructorSite {
+                .zip(chains)
+                .map(|((request, definition), chain)| ConstructorSite {
                     place: request.place.clone(),
                     definition,
+                    chain: chain.map(|chain| {
+                        CallChain::new(chain).expect("a call's chain ends in its own number")
+                    }),
                     arguments: request
                         .arguments
                         .iter()
@@ -63,7 +80,6 @@ impl ConstructorSites {
         )
     }
 
-    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &ConstructorSite> {
         self.0.iter()
     }

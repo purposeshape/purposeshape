@@ -12,18 +12,20 @@
 //!   - ZERO `g-allow-orphaned` for the DONE-annotated cite (broadened grammar
 //!     exemption, rule (a) `(…DONE…)` form);
 //!   - ZERO findings for the pending cite (non-terminal acceptance); and
-//!   - exactly 1 `g-allow-unknown-id` finding at `Severity::Medium` (DB-absent
-//!     race is fail-soft; the remap removal must not promote unknown-id to High).
+//!   - exactly 1 `g-allow-unknown-id` finding at `Severity::Medium` (a cite
+//!     the status census does not hold is a fail-soft sync race; the remap
+//!     removal must not promote unknown-id to High).
 //! - **Test B** (live, on-demand `#[ignore]`): runs the PTODO scan over the
-//!   real repo against the real `tasks.db` and asserts ZERO
-//!   `g-allow-orphaned`. It fails loud when the DB cannot be read or the scan
-//!   read no files, since either would make that zero vacuous. Liveness never
+//!   real repo against the live task statuses (one `get_statuses` through the
+//!   task API) and asserts ZERO `g-allow-orphaned`. It fails loud when the
+//!   statuses are unavailable or empty, or the scan read no files, since any
+//!   of those would make that zero vacuous. Liveness never
 //!   reds a commit gate (PRD §19(c)); the cadenced dark-factory 5796 sweep owns
 //!   live drift, and Test A is the always-on assertion.
 
 mod common;
 
-use common::schema::seed_tasks_db_at;
+use common::task_store;
 use reify_audit::{AuditContext, MockGitOps, MockJCodemunchOps, Severity, TrackedFiles};
 use rusqlite::Connection;
 use std::path::Path;
@@ -37,7 +39,7 @@ fn write_file(root: &Path, path: &str, content: &str) {
     std::fs::write(&full, content).expect("write_file");
 }
 
-/// Test A: hermetic end-to-end check() with a seeded tasks.db.
+/// Test A: hermetic end-to-end check() with an open status source.
 ///
 /// Five `.rs` fixtures are written to a tempdir (NOT under crates/reify-audit/,
 /// so not allowlisted):
@@ -58,7 +60,7 @@ fn write_file(root: &Path, path: &str, content: &str) {
 ///   task seeded pending → NON-TERMINAL ACCEPTANCE: ZERO findings for #4321
 ///
 /// - `unknown.rs`     — `// G-allow: task #9999 unknown owner`
-///   #9999 NOT in the seeded DB → DB-sync race path
+///   #9999 NOT in the status census → sync-race path
 ///   → one g-allow-unknown-id (Severity::Medium — fail-soft, never bumps High)
 ///   Verifies the remap removal did NOT accidentally promote unknown-id to High.
 ///
@@ -70,21 +72,6 @@ fn write_file(root: &Path, path: &str, content: &str) {
 ///   - exactly 1 g-allow-unknown-id finding, Severity::Medium
 #[test]
 fn g_allow_repo_wide_hard_gate_hermetic() {
-    // Guard: if REIFY_PTODO_TASKS_DB is set to a non-empty path, check() will
-    // read that DB instead of the one we seed at root/.taskmaster/tasks/tasks.db,
-    // which would cause the liveness assertions to fail spuriously.
-    // The env var is documented as subprocess-only (see ptodo.rs tasks_db_path).
-    if std::env::var_os("REIFY_PTODO_TASKS_DB")
-        .map(|v| !v.is_empty())
-        .unwrap_or(false)
-    {
-        eprintln!(
-            "g_allow_repo_wide_hard_gate_hermetic: skipping — \
-             REIFY_PTODO_TASKS_DB is set; test requires default DB resolution"
-        );
-        return;
-    }
-
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
@@ -112,7 +99,7 @@ fn g_allow_repo_wide_hard_gate_hermetic() {
         "live.rs",
         "// G-allow: task #4321 live owner\n",
     );
-    // Fixture 5: plain owner cite, task ABSENT from DB — DB-sync race (unknown-id).
+    // Fixture 5: plain owner cite, task ABSENT from the census — sync race (unknown-id).
     // Verifies the remap removal did NOT promote g-allow-unknown-id to High;
     // it must remain Severity::Medium (fail-soft).
     write_file(
@@ -121,17 +108,13 @@ fn g_allow_repo_wide_hard_gate_hermetic() {
         "// G-allow: task #9999 unknown owner\n",
     );
 
-    // Seed the DB at the default resolved path (no env override needed).
-    // #9999 is intentionally NOT seeded — triggers the unknown-id path.
-    seed_tasks_db_at(
-        &root.join(".taskmaster/tasks/tasks.db"),
-        &[
-            ("master", 3870, "done"),
-            ("master", 1234, "done"),
-            ("master", 5678, "done"),
-            ("master", 4321, "pending"),
-        ],
-    );
+    // #9999 is intentionally NOT in the census — triggers the unknown-id path.
+    let statuses = task_store::open(&[
+        ("3870", "done"),
+        ("1234", "done"),
+        ("5678", "done"),
+        ("4321", "pending"),
+    ]);
 
     let git = MockGitOps::new();
     let tracked = TrackedFiles::new(vec![
@@ -145,7 +128,7 @@ fn g_allow_repo_wide_hard_gate_hermetic() {
 
     let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc).with_status_source(statuses);
 
     let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -221,27 +204,37 @@ fn g_allow_repo_wide_hard_gate_hermetic() {
 
 /// Test B: live drift check, on demand.
 ///
-/// Runs the PTODO scan over the real repo against the real `tasks.db` (via
-/// `tasks_db_path()`) and asserts ZERO `g-allow-orphaned`. Run it with
-/// `--ignored` in the main checkout, or with `REIFY_PTODO_TASKS_DB` pointing
-/// at the main checkout's DB.
+/// Runs the PTODO scan over the real repo against the live task statuses,
+/// read through the task API at `fused_memory_client::default_url()`, and
+/// asserts ZERO `g-allow-orphaned`. Run it with `--ignored` on a host whose
+/// fused-memory serves this project.
 ///
 /// It is `#[ignore]`d because liveness never reds a commit gate (PRD §19(c)):
 /// a cite orphans when its task closes, with no change to the tree, so a
 /// commit-path liveness gate reds whoever commits next. The cadenced
 /// dark-factory 5796 sweep owns live drift. Because the test only runs when
-/// asked for, an unreadable DB or a scan that read no files fails loud rather
-/// than skipping: either run reports zero orphans vacuously. The count is
+/// asked for, unavailable or empty statuses, or a scan that read no files,
+/// fail loud rather than skipping: any of them reports zero orphans vacuously. The count is
 /// printed to stderr.
 #[test]
 #[ignore = "on-demand liveness check; owned by the DF 5796 cadenced sweep — run with --ignored in the main checkout"]
 fn g_allow_repo_wide_hard_gate_live() {
+    use reify_audit::fused_memory_client::{default_url, open_status_source};
+    use reify_audit::task_rows::DbUse;
     use reify_audit::{AuditContext, GitOps, MockJCodemunchOps, RealGitOps};
     use rusqlite::Connection;
 
     let ws_root = reify_test_support::workspace_root::workspace_root().to_path_buf();
 
-    let db_path = reify_audit::ptodo::tasks_db_path(&ws_root);
+    let url = default_url();
+    let source = open_status_source(&url, &ws_root);
+    let census_size = source.statuses().map_or(0, |s| s.len());
+    assert!(
+        census_size > 0,
+        "no task statuses from fused-memory at '{url}' ({}), so a zero-orphan \
+         result would be vacuous",
+        source.unavailable_cause().unwrap_or("an empty census")
+    );
 
     let git = RealGitOps::new(ws_root.clone());
     let tracked = git.ls_files().unwrap_or_else(|e| {
@@ -253,7 +246,7 @@ fn g_allow_repo_wide_hard_gate_live() {
     });
     let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(ws_root.clone(), &conn, &git, &jc);
+    let ctx = AuditContext::new(ws_root.clone(), &conn, &git, &jc).with_status_source(source);
 
     let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
 
@@ -267,11 +260,9 @@ fn g_allow_repo_wide_hard_gate_live() {
     );
     assert_eq!(
         stats.tasks_db,
-        reify_audit::ptodo::TasksDbMode::Present,
-        "the task DB at {} could not be read, so the G-allow lane degraded and a \
-         zero-orphan result would be vacuous. Run in the main checkout, or set \
-         REIFY_PTODO_TASKS_DB=/home/leo/src/reify/.taskmaster/tasks/tasks.db",
-        db_path.display()
+        DbUse::Read,
+        "PTODO did not read the {census_size} task statuses, so the G-allow lane \
+         degraded and a zero-orphan result would be vacuous"
     );
 
     let orphaned: Vec<_> = findings

@@ -168,7 +168,7 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
     let objective = problem.objective.as_ref().map(|obj: &ObjectiveSet| {
         let mut refs = std::collections::HashSet::new();
         for term in &obj.terms {
-            crate::dependent_reads::collect_value_refs(&term.expr, &mut refs);
+            crate::dependent_reads::value_ref_ids_through_lambdas(&term.expr, &mut refs);
         }
         ExpandedObjectiveRefs::expand(refs, &dependent_auto_reads)
     });

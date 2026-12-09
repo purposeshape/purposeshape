@@ -421,10 +421,10 @@ fn loft_rejects_a_solid_profile_naming_its_shape_type() {
         })
         .expect_err("loft with a solid section must error");
     match err {
-        GeometryError::OperationFailed(msg) => assert!(
-            msg.contains("unsupported profile shape type 'Solid'"),
-            "error must name the unsupported 'Solid' section type, got: {msg}"
+        GeometryError::ContractViolation { detail } => assert!(
+            detail.contains("unsupported profile shape type 'Solid'"),
+            "error must name the unsupported 'Solid' section type, got: {detail}"
         ),
-        other => panic!("expected GeometryError::OperationFailed, got {other:?}"),
+        other => panic!("expected GeometryError::ContractViolation, got {other:?}"),
     }
 }

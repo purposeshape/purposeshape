@@ -1,33 +1,31 @@
 //! Pure boundary-condition resolution helpers (task 4092 — FEA face-selector
 //! boundary conditions).
 //!
-//! Three helpers bridge a typed predicate topology [`SelectorValue`] and the
+//! Two helpers bridge the face handles a typed predicate topology
+//! [`SelectorValue`](reify_ir::value::SelectorValue) resolves to and the
 //! realized tet [`reify_ir::VolumeMesh`]'s per-node
 //! [`reify_ir::BoundaryAssociation`]:
 //!
-//! * [`resolve_selector_faces`] — BUILD-time (live kernel): a thin reuse-wrapper
-//!   over [`crate::topology_selectors::resolve`] that turns a predicate selector
-//!   into the matching `Vec<GeometryHandleId>` face handles on the realized body.
 //! * [`build_face_anchors`] — BUILD-time (live kernel): assembles the
 //!   `(face_handle, centroid)` anchor list the realization edge feeds to
 //!   `GeometryKernel::mesh_surface_to_volume_attributed`.
 //! * [`boundary_node_set`] — PURE (kernel-less): maps resolved face handles to
 //!   the sorted node-index set attributed `OnFace(handle)` on the realized mesh.
 //!
-//! The kernel-bearing halves run where a live [`GeometryKernel`] is available
-//! (`geometry_ops.rs` / the realization edge); the kernel-less
-//! [`boundary_node_set`] runs in the compute trampoline (which receives only
-//! value + realization inputs, no kernel). This split is why the trampoline
-//! consumes already-resolved face handles + the realized boundary rather than a
-//! [`SelectorValue`].
+//! The selector→face-handle half is [`crate::topology_selectors::resolve`],
+//! which turns a predicate selector into the matching `Vec<GeometryHandleId>`
+//! face handles on the realized body. It and [`build_face_anchors`] run where a
+//! live [`GeometryKernel`] is available (`geometry_ops.rs` / the realization
+//! edge); the kernel-less [`boundary_node_set`] runs in the compute trampoline
+//! (which receives only value + realization inputs, no kernel). This split is
+//! why the trampoline consumes already-resolved face handles + the realized
+//! boundary rather than a [`SelectorValue`](reify_ir::value::SelectorValue).
 
 use std::collections::HashSet;
 
 use reify_core::Diagnostic;
-use reify_ir::value::SelectorValue;
 use reify_ir::{
     BoundaryAssociation, GeometryHandleId, GeometryKernel, GeometryQuery, NodeAttachment,
-    QueryError,
 };
 
 /// Map a set of resolved face handles to the sorted, deduplicated node-index set
@@ -43,8 +41,9 @@ use reify_ir::{
 ///
 /// This is the half of the resolution that runs inside the kernel-less compute
 /// trampoline: it consumes already-resolved face handles (from
-/// [`resolve_selector_faces`], run at build time) plus the realized boundary
-/// (from `RealizationReadHandle::boundary()`), and needs no live kernel.
+/// [`crate::topology_selectors::resolve`], run at build time) plus the
+/// realized boundary (from `RealizationReadHandle::boundary()`), and needs no
+/// live kernel.
 pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandleId]) -> Vec<u32> {
     let face_set: HashSet<GeometryHandleId> = faces.iter().copied().collect();
     let mut out: Vec<u32> = boundary
@@ -57,24 +56,6 @@ pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandle
     out.sort_unstable();
     out.dedup();
     out
-}
-
-/// Resolve a typed predicate topology [`SelectorValue`] to the concrete list of
-/// face [`GeometryHandleId`]s on the realized body (task 4092 — BUILD-time, live
-/// kernel).
-///
-/// A thin reuse-wrapper over [`crate::topology_selectors::resolve`] (task 4118):
-/// no new selector logic. Predicate selectors (`faces_by_normal`, etc.) resolve
-/// to their matched handles; `Named` leaves resolve to empty and out-of-scope
-/// per 4118 (persistent-naming-v2). Runs where a live [`GeometryKernel`] is
-/// available (`geometry_ops.rs` / the realization edge), NOT in the kernel-less
-/// trampoline — which is why the trampoline consumes already-resolved handles.
-pub fn resolve_selector_faces(
-    selector: &SelectorValue,
-    kernel: &mut dyn GeometryKernel,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    crate::topology_selectors::resolve(selector, kernel, diagnostics)
 }
 
 /// Assemble the `(face_handle, centroid)` anchor list for the attributed
@@ -238,29 +219,7 @@ mod tests {
         assert!(super::boundary_node_set(&b, &[]).is_empty());
     }
 
-    // ── (b) resolve_selector_faces ───────────────────────────────────────────
-
-    #[test]
-    fn resolve_selector_faces_returns_predicate_matched_faces() {
-        let body = h(100);
-        let mut responses = HashMap::new();
-        // Both faces normal ≈ +Z → both within tol of dir [0,0,1].
-        responses.insert(h(1), xyz(0.0, 0.0, 1.0));
-        responses.insert(h(2), xyz(0.0, 0.0, 1.0));
-        let mut kernel = FakeKernel {
-            faces: vec![h(1), h(2)],
-            responses,
-            ..Default::default()
-        };
-
-        let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
-        let mut diags: Vec<Diagnostic> = Vec::new();
-        let faces = super::resolve_selector_faces(&selector, &mut kernel, &mut diags)
-            .expect("resolve must succeed");
-        assert_eq!(faces, vec![h(1), h(2)]);
-    }
-
-    // ── (c) compose (b) → (a) ────────────────────────────────────────────────
+    // ── (b) compose selector resolution → boundary_node_set ──────────────────
 
     #[test]
     fn resolve_then_node_set_yields_nonempty_set() {
@@ -276,7 +235,7 @@ mod tests {
 
         let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let faces = super::resolve_selector_faces(&selector, &mut kernel, &mut diags).unwrap();
+        let faces = crate::topology_selectors::resolve(&selector, &mut kernel, &mut diags).unwrap();
 
         // A realized boundary attributing node 4 to h1 and node 8 to h2.
         let mut boundary = BoundaryAssociation::default();

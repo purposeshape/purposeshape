@@ -129,9 +129,6 @@ class Phase(Enum):
     GUI_FEATURE_NEXTEST = "gui_feature_nextest"
     RELEASE_NEXTEST = "release_nextest"
     DEBUG_NEXTEST = "debug_nextest"
-    GUI_FEATURE_CARGO_TEST = "gui_feature_cargo_test"
-    RELEASE_CARGO_TEST = "release_cargo_test"
-    DEBUG_CARGO_TEST = "debug_cargo_test"
     CLIPPY = "clippy"
     GUI_FEATURE_CHECK = "gui_feature_check"
     CARGO_CHECK = "cargo_check"
@@ -322,18 +319,6 @@ class NextestRun:
     config_file: str
 
 
-@dataclass(frozen=True)
-class CargoTestRun:
-    """Without nextest: `timeout <wall> <prio>cargo test <selector>[ --release][ --features f] -- --test-threads=N`."""
-
-    selector: Selector
-    release: bool
-    features: tuple[str, ...]
-    wall: str
-    prio: str
-    test_threads: int
-
-
 CONFIRM_RECORDER = "scripts/confirm-failed-manifest.sh"
 
 
@@ -357,7 +342,7 @@ class ConfirmRecorded:
             _refuse_quote("ConfirmRecorded", field, getattr(self, field), self.PATH_QUOTE)
 
 
-TestPass = NextestRun | CargoTestRun | ConfirmRecorded
+TestPass = NextestRun | ConfirmRecorded
 
 
 def _is_guarded_test_pass(command) -> bool:
@@ -433,7 +418,6 @@ Command = (
     | ArtifactAssertion
     | InfraLeafLoop
     | NextestRun
-    | CargoTestRun
     | ConfirmRecorded
     | SlotFdClosed
     | Marker
@@ -484,7 +468,6 @@ class PlanHeader:
     profile_selection: ProfileSelection
     scope: Scope
     include_infra: bool
-    nextest: bool
     role: Role
 
     @property
