@@ -1421,7 +1421,7 @@ mod tests {
         assert!(!args.pre_done);
         assert!(matches!(args.run_set, RunSet::DefaultSweep));
         assert!(matches!(args.task_source, TaskSource::Live { .. }));
-        assert_eq!(args.runs_db, "data/orchestrator/runs.db");
+        assert_eq!(args.runs_db, None, "no --runs-db: the default under --project-root");
         assert_eq!(args.project_root, ".");
         // New jcodemunch flags: no_jcodemunch has a deterministic default;
         // jcodemunch_url and jcodemunch_index_dir are env-dependent
@@ -1564,7 +1564,7 @@ mod tests {
                 statuses_file: None,
             }
         );
-        assert_eq!(args.runs_db, "/tmp/runs.db");
+        assert_eq!(args.runs_db, Some("/tmp/runs.db".to_string()));
         assert_eq!(args.project_root, "/tmp/repo");
         assert_eq!(args.jcodemunch_url, "http://127.0.0.1:9/mcp");
         // The --jcodemunch-repo OVERRIDE is retained; only the hardcoded
@@ -2904,6 +2904,35 @@ mod tests {
                     detector.reads_tasks_db(),
                     output.tasks_db == DbUse::Read,
                     "{}: `reads_tasks_db` must match whether its check reads the statuses",
+                    detector.token
+                );
+            }
+        }
+
+        /// `Detector::reads_runs_db` decides which rows [`runs_db_degraded`]
+        /// judges, while a row's check reports whether it read runs.db. This
+        /// pins them to agree on every row under an open runs.db.
+        #[test]
+        fn every_row_reports_runs_db_iff_it_declares_reading_it() {
+            let seeded = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+            seeded
+                .execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT);")
+                .expect("create events table");
+            let mut git = MockGitOps::new();
+            git.set_ls_files(vec!["a.rs".to_string()]);
+            let jc = MockJCodemunchOps::new();
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc)
+                .with_runs_db(RunsDb::from_connection(":memory:", seeded))
+                .with_tasks(HashMap::from([("7001".to_string(), done_task("7001"))]))
+                .at_time(NOW);
+
+            assert!(DETECTORS.iter().any(Detector::reads_runs_db));
+            for detector in DETECTORS {
+                let output = run_detector(detector, &ctx, &Enumeration::new());
+                assert_eq!(
+                    detector.reads_runs_db(),
+                    output.runs_db == DbUse::Read,
+                    "{}: `reads_runs_db` must match whether its check reads runs.db",
                     detector.token
                 );
             }
