@@ -216,22 +216,24 @@ fn given_solves(declaration: Declaration, solve: Binding) -> Declaration {
 }
 
 /// The solve of its declarer's unknowns: of the kind `kind` the `solves`
-/// row gives, bound its declarer as its instance and, where `given`, the
-/// declarer's own declarer's solve passed on; unsupplied, naming the solve,
+/// row gives, bound its declarer as its instance; where `given`, the
+/// declarer's own declarer's solve passed on; and where `in_braces`, the
+/// declarer was written with braces, whose constraints read names of the
+/// writer, the declarer's writer passed on. Unsupplied, naming the solve,
 /// where the row is empty.
-pub(crate) fn solves(kind: Option<KindId>, given: bool) -> Declaration {
+pub(crate) fn solves(kind: Option<KindId>, given: bool, in_braces: bool) -> Declaration {
     let Some(kind) = kind else {
         return unsupplied(&InstanceFailure::NotBuilt(Unbuilt::Solve));
     };
-    let declaration = Declaration::new(kind).bind(INSTANCE, Binding::Declarer(Vec::new()));
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    let mut declaration = Declaration::new(kind).bind(INSTANCE, Binding::Declarer(Vec::new()));
     if given {
-        declaration.bind(
-            DECLARER_SOLVES,
-            Binding::Passed(Ref::binding(DECLARER_SOLVES)),
-        )
-    } else {
-        declaration
+        declaration = declaration.bind(DECLARER_SOLVES, passed(DECLARER_SOLVES));
     }
+    if in_braces {
+        declaration = declaration.bind(WRITER, passed(WRITER));
+    }
+    declaration
 }
 
 /// An unknown, declared at `place` by its instance: the decision at its

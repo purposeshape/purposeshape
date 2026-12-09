@@ -154,12 +154,14 @@ pub(crate) struct PresentInstance {
 }
 
 /// The instance's solve: the kind its row of the table of member kinds
-/// gives, none where that row is empty, and whether the instance's declarer
-/// gave it that declarer's own solve.
+/// gives, none where that row is empty, whether the instance's declarer
+/// gave it that declarer's own solve, and whether its declarer wrote it
+/// braces, whose constraints read names of their writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Solve {
     kind: Option<KindId>,
     given: bool,
+    in_braces: bool,
 }
 
 /// What one table declares: its members, its constraints, the `k`th at
@@ -285,7 +287,12 @@ impl Kind for InstanceKind {
             return Some(declarations::problem());
         }
         if *step == step_map::solves() {
-            return Some(declarations::solves(out.solve.kind, out.solve.given));
+            let Solve {
+                kind,
+                given,
+                in_braces,
+            } = out.solve;
+            return Some(declarations::solves(kind, given, in_braces));
         }
         if let Some(query) = STRUCTURAL_QUERIES
             .into_iter()
@@ -611,6 +618,7 @@ impl Written<'_> {
             solve: Solve {
                 kind: member_kinds.solves(),
                 given: self.given_solves,
+                in_braces: self.braces.is_some(),
             },
             own,
             braces,
