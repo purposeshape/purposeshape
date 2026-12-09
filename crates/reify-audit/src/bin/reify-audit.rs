@@ -70,7 +70,7 @@ use std::process::ExitCode;
 use reify_audit::{
     AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
     fused_memory_client::{self, FusedMemoryClient},
-    task_rows::{DbUse, Degradation, StatusSource, tasks_db_degraded},
+    task_rows::{DbUse, Degradation, RunsDb, StatusSource, tasks_db_degraded},
     jcodemunch_client::RealJCodemunchOps,
     jcodemunch_index,
     jcodemunch_seam::{Seam, SeamUnavailable},
@@ -1285,7 +1285,8 @@ fn main() -> ExitCode {
         eprintln!("{}", seam_unavailable_breadcrumb(reason, &args.run_set));
     }
 
-    let ctx = AuditContext::new(PathBuf::from(&args.project_root), &conn, &git, seam.ops())
+    let ctx = AuditContext::new(PathBuf::from(&args.project_root), &git, seam.ops())
+        .with_runs_db(RunsDb::from_connection(&args.runs_db, conn))
         .with_tasks(task_metadata)
         .with_status_source(status_source);
     let ctx = match args.task_id.as_deref() {
@@ -2786,11 +2787,10 @@ mod tests {
 
         #[test]
         fn a_failed_enumeration_records_each_tree_row_unexamined_and_runs_the_rest() {
-            let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
             let mut git = MockGitOps::new();
             git.fail(GitMethod::LsFiles);
             let jc = orphan_producer("7001");
-            let ctx = AuditContext::new(PathBuf::from(ROOT), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc)
                 .with_tasks(HashMap::from([("7001".to_string(), done_task("7001"))]))
                 .at_time(NOW);
 
@@ -2822,10 +2822,9 @@ mod tests {
 
         #[test]
         fn an_empty_enumeration_names_its_cause() {
-            let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
             let git = MockGitOps::new();
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from(ROOT), &conn, &git, &jc);
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
 
             let findings = run("PCITE", &ctx);
 
@@ -2842,11 +2841,10 @@ mod tests {
 
         #[test]
         fn the_empty_corpus_skip_precedes_the_enumeration_rule() {
-            let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
             let mut git = MockGitOps::new();
             git.fail(GitMethod::LsFiles);
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from(ROOT), &conn, &git, &jc);
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
 
             let findings = run("PCITE,PPRDSTATUS", &ctx);
 
@@ -2856,11 +2854,10 @@ mod tests {
 
         #[test]
         fn a_run_set_without_a_tree_row_never_enumerates() {
-            let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
             let mut git = MockGitOps::new();
             git.fail(GitMethod::LsFiles);
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from(ROOT), &conn, &git, &jc);
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
 
             let findings = run("P1,P5", &ctx);
 
@@ -2870,11 +2867,10 @@ mod tests {
 
         #[test]
         fn tree_rows_share_one_enumeration() {
-            let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
             let mut git = MockGitOps::new();
             git.set_ls_files(vec!["a.rs".to_string()]);
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from(ROOT), &conn, &git, &jc);
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
 
             let findings = run("PTODO,PCITE,PDSSENTINEL", &ctx);
 
@@ -2891,11 +2887,10 @@ mod tests {
         /// this pins them to agree on every row under an open source.
         #[test]
         fn every_row_reports_tasks_db_iff_it_declares_reading_it() {
-            let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
             let mut git = MockGitOps::new();
             git.set_ls_files(vec!["a.rs".to_string()]);
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from(ROOT), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc)
                 .with_tasks(HashMap::from([("7001".to_string(), done_task("7001"))]))
                 .with_status_source(StatusSource::Open(
                     [("7001".to_string(), "done".to_string())].into_iter().collect(),

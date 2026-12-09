@@ -17,8 +17,9 @@ mod common;
 
 mod p5 {
 
-use crate::common::schema::{seed_db, insert_event, insert_task_completed_event};
+use crate::common::schema::{runs_db, seed_db, insert_event, insert_task_completed_event};
 use reify_audit::kind::{Kind, PdiagKind, PtodoKind, UnexaminedScope};
+use reify_audit::task_rows::RunsDb;
 use reify_audit::{
     AuditContext, ChangedSymbol, DeclSuppression, DoneProvenance, EvidenceRef, Finding, GitCommit,
     GitMethod, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TaskMetadata,
@@ -76,7 +77,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -405,7 +407,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -488,7 +491,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -586,7 +590,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -678,7 +683,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -750,7 +756,8 @@ mod tests {
         let task_metadata = HashMap::from([("6001".to_string(), meta)]);
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -897,7 +904,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -981,7 +989,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1085,7 +1094,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // Sanity: full check returns the single phantom finding.
@@ -1131,12 +1141,16 @@ mod tests {
     /// gap: no existing test exercises a context built with `.targeting(..)`.
     #[test]
     fn check_pre_done_equivalent_to_scoped_check() {
-        let conn = seed_db();
-        // Phantom-done task 5000 — same shape as check_pre_done_filters_to_single_task.
-        insert_task_completed_event(&conn, "5000");
-        // Phantom-done task 5001 — deliberately a second phantom so the target filter
-        // is load-bearing (without it scoped_findings would contain both 5000 and 5001).
-        insert_task_completed_event(&conn, "5001");
+        // One seeded runs.db per context, each holding the same events.
+        let seeded = || {
+            let conn = seed_db();
+            // Phantom-done task 5000 — same shape as check_pre_done_filters_to_single_task.
+            insert_task_completed_event(&conn, "5000");
+            // Phantom-done task 5001 — deliberately a second phantom so the target filter
+            // is load-bearing (without it scoped_findings would contain both 5000 and 5001).
+            insert_task_completed_event(&conn, "5001");
+            runs_db(conn)
+        };
 
         let mut git = MockGitOps::new();
         // Task 5000: claimed commit's diff doesn't cover the metadata file.
@@ -1209,11 +1223,13 @@ mod tests {
         let jc = MockJCodemunchOps::new();
 
         // ctx_a: no target filter — passed to check_pre_done with explicit task_id.
-        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(seeded())
             .with_tasks(task_metadata.clone());
 
         // ctx_b: scoped to task 5000 — passed to check (the periodic-sweep entry point).
-        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(seeded())
             .with_tasks(task_metadata)
             .targeting("5000");
 
@@ -1302,7 +1318,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345G");
@@ -1358,7 +1375,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GALL");
@@ -1443,7 +1461,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1510,7 +1529,8 @@ mod tests {
                 },
             );
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+                .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
             p5_phantom_done::check(&ctx)
         };
@@ -1649,7 +1669,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1757,7 +1778,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // (a) must PASS the gate.
@@ -1894,7 +1916,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345DIR");
@@ -1950,7 +1973,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345INFRA");
@@ -2019,7 +2043,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345LSERR");
@@ -2093,7 +2118,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345LGERR");
@@ -2173,7 +2199,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIERR");
@@ -2237,7 +2264,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GINONE");
@@ -2303,7 +2331,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIMIX");
@@ -2368,7 +2397,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345PRIME");
@@ -2414,7 +2444,8 @@ mod tests {
                 pre_done_meta("6345SDIFF", "review", &["crates/reify-x/src/gone.rs"]),
             );
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+                .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
             p5_phantom_done::check_pre_done(&ctx, "6345SDIFF")
         };
@@ -2483,7 +2514,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345CAP");
@@ -2547,7 +2579,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6200");
@@ -2614,7 +2647,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2703,7 +2737,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2821,7 +2856,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2902,7 +2938,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2997,7 +3034,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         p5_phantom_done::check(&ctx)
@@ -3137,7 +3175,8 @@ mod tests {
             },
         );
         let jc = InertJc;
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         for (caller, findings) in [
@@ -3229,7 +3268,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3341,7 +3381,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3429,7 +3470,8 @@ mod tests {
         // No callers returned → stranded.
         // (set_find_references not called → defaults to empty vec)
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3545,7 +3587,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3632,7 +3675,8 @@ mod tests {
             }],
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3712,7 +3756,8 @@ mod tests {
         );
         // No callers set → empty.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3793,7 +3838,8 @@ mod tests {
         );
         // No callers.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3890,7 +3936,8 @@ mod tests {
         );
         // No callers for either — nothing is rescued by find_references.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3923,7 +3970,6 @@ mod tests {
     /// id, no path.
     #[test]
     fn h2_run_level_unexamined_finding_is_about_no_task_and_no_path() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
         let mut task_metadata = HashMap::new();
@@ -3954,7 +4000,7 @@ mod tests {
                 delivered_checks: vec![],
             },
         );
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let f = p5_phantom_done::live_path_run_unexamined(&ctx, "E_JC_INDEX_STALE")
@@ -4025,7 +4071,8 @@ mod tests {
             "read body: timed out reading response",
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4141,7 +4188,8 @@ mod tests {
         );
         jc.set_find_references("crates/reify-compiler/src/compile.rs", "beta", vec![]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4421,7 +4469,8 @@ mod tests {
             }],
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // REGR1: must produce at least one new-pattern finding.
@@ -4578,7 +4627,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4669,7 +4719,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4760,7 +4811,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4857,10 +4909,11 @@ mod tests {
     }
 
     /// The sweep's P5PhantomDone findings over the one task `meta`.
-    fn sweep_phantom_done(conn: &Connection, git: &MockGitOps, meta: TaskMetadata) -> Vec<Finding> {
+    fn sweep_phantom_done(runs_db: RunsDb, git: &MockGitOps, meta: TaskMetadata) -> Vec<Finding> {
         let jc = MockJCodemunchOps::new();
         let tasks = HashMap::from([(meta.task_id.clone(), meta)]);
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), conn, git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_runs_db(runs_db)
             .with_tasks(tasks);
         p5_phantom_done::check(&ctx)
             .into_iter()
@@ -4897,7 +4950,7 @@ mod tests {
         git.set_log_grep("main", "7000", vec![]);
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7000", "merged", "reaped_7000", &["crates/x/a.rs"]),
         );
@@ -4915,7 +4968,7 @@ mod tests {
         git.set_log_grep_error("main", "7001", "fatal: unable to read pack");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7001", "merged", "reaped_7001", &["crates/x/a.rs"]),
         );
@@ -4932,7 +4985,7 @@ mod tests {
         git.set_path_tracked_on_error("main", "crates/x/a.rs", "fatal: unable to read tree");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7002", "merged", "reaped_7002", &["crates/x/a.rs"]),
         );
@@ -4949,7 +5002,7 @@ mod tests {
         git.set_log_grep_error("main", "7003", "fatal: unable to read pack");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7003", "merged", "stale_7003", &["crates/x/a.rs"]),
         );
@@ -4976,7 +5029,7 @@ mod tests {
         git.set_path_tracked_on_error("main", "crates/x/b.rs", "fatal: unable to read tree");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7004", "merged", "stale_7004", &["crates/x/a.rs", "crates/x/b.rs"]),
         );
@@ -4999,7 +5052,7 @@ mod tests {
         git.set_path_tracked_on("main", "crates/x/a.rs", true);
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7005", "merged", "stale_7005", &["crates/x/a.rs"]),
         );

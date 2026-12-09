@@ -3,7 +3,7 @@
 use crate::git_ops::GitOps;
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
-use crate::task_rows::StatusSource;
+use crate::task_rows::{RunsDb, StatusSource};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -485,16 +485,17 @@ pub struct DoneProvenance {
 
 /// Read-only execution context threaded into each detector's `check(...)`.
 ///
-/// Borrowed from caller (D-1 hook path or periodic `/audit` sweep) so the
-/// crate never owns a connection or spawns processes itself. Built only
-/// through [`AuditContext::new`] and its builders.
+/// Its process seams are borrowed from the caller (D-1 hook path or periodic
+/// `/audit` sweep) so the crate never spawns processes itself; the run-level
+/// handles on task facts are opened once by the caller and handed over. Built
+/// only through [`AuditContext::new`] and its builders.
 pub struct AuditContext<'a> {
     project_root: PathBuf,
-    conn: &'a rusqlite::Connection,
     git: &'a dyn GitOps,
     jcodemunch: &'a dyn JCodemunchOps,
     task_metadata: HashMap<String, TaskMetadata>,
     status_source: StatusSource,
+    runs_db: RunsDb,
     target_task_id: Option<String>,
     now: i64,
 }
@@ -504,19 +505,18 @@ impl<'a> AuditContext<'a> {
     /// clock read from the system clock now.
     pub fn new(
         project_root: impl Into<PathBuf>,
-        conn: &'a rusqlite::Connection,
         git: &'a dyn GitOps,
         jcodemunch: &'a dyn JCodemunchOps,
     ) -> Self {
         AuditContext {
             project_root: project_root.into(),
-            conn,
             git,
             jcodemunch,
             task_metadata: HashMap::new(),
             status_source: StatusSource::Unavailable {
                 cause: "no status source was opened for this run".to_string(),
             },
+            runs_db: RunsDb::not_opened(),
             target_task_id: None,
             now: system_clock_epoch_seconds(),
         }
@@ -534,6 +534,12 @@ impl<'a> AuditContext<'a> {
         self
     }
 
+    /// The run's one handle on runs.db, which P5 reads.
+    pub fn with_runs_db(mut self, runs_db: RunsDb) -> Self {
+        self.runs_db = runs_db;
+        self
+    }
+
     /// Restricts the sweep entry points to the single task `task_id`.
     pub fn targeting(mut self, task_id: impl Into<String>) -> Self {
         self.target_task_id = Some(task_id.into());
@@ -548,10 +554,6 @@ impl<'a> AuditContext<'a> {
 
     pub fn project_root(&self) -> &Path {
         &self.project_root
-    }
-
-    pub fn conn(&self) -> &'a rusqlite::Connection {
-        self.conn
     }
 
     pub fn git(&self) -> &'a dyn GitOps {
@@ -575,6 +577,12 @@ impl<'a> AuditContext<'a> {
     /// `Unavailable` unless a caller supplied a source.
     pub fn status_source(&self) -> &StatusSource {
         &self.status_source
+    }
+
+    /// The run's runs.db: opened once before any detector runs, and
+    /// unavailable unless a caller supplied a handle.
+    pub fn runs_db(&self) -> &RunsDb {
+        &self.runs_db
     }
 
     /// When `Some`, the periodic-sweep [`p5_phantom_done::check`](crate::p5_phantom_done::check) entry point
@@ -636,17 +644,15 @@ mod tests {
         use super::AuditContext;
         use crate::git_ops::MockGitOps;
         use crate::jcodemunch_ops::MockJCodemunchOps;
-        use rusqlite::Connection;
 
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(root.path().join("crates/x/src")).expect("mkdir src");
         std::fs::write(root.path().join("crates/x/src/a.rs"), "fn a() {}\n").expect("write");
         std::fs::create_dir_all(root.path().join("crates/x/tests")).expect("mkdir tests");
 
-        let conn = Connection::open_in_memory().expect("in-memory db");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.path().to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.path().to_path_buf(), &git, &jc);
 
         assert_eq!(
             ctx.read_relative("crates/x/src/a.rs").as_deref(),
@@ -685,15 +691,13 @@ mod tests {
         use super::AuditContext;
         use crate::git_ops::MockGitOps;
         use crate::jcodemunch_ops::MockJCodemunchOps;
-        use rusqlite::Connection;
         use std::path::Path;
 
-        let conn = Connection::open_in_memory().expect("in-memory db");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
 
         let before = epoch_seconds_now();
-        let ctx = AuditContext::new("/tmp/fake-project", &conn, &git, &jc);
+        let ctx = AuditContext::new("/tmp/fake-project", &git, &jc);
         let after = epoch_seconds_now();
 
         assert_eq!(ctx.project_root(), Path::new("/tmp/fake-project"));
@@ -714,10 +718,8 @@ mod tests {
         use super::{AuditContext, TaskMetadata};
         use crate::git_ops::MockGitOps;
         use crate::jcodemunch_ops::MockJCodemunchOps;
-        use rusqlite::Connection;
         use std::collections::HashMap;
 
-        let conn = Connection::open_in_memory().expect("in-memory db");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
         let task = TaskMetadata {
@@ -738,7 +740,7 @@ mod tests {
             delivered_checks: vec![],
         };
 
-        let ctx = AuditContext::new("/tmp/fake-project", &conn, &git, &jc)
+        let ctx = AuditContext::new("/tmp/fake-project", &git, &jc)
             .with_tasks(HashMap::from([("7".to_string(), task)]))
             .targeting("7")
             .at_time(1_700_000_000);

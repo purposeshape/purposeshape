@@ -12,7 +12,6 @@ mod p2_suppression {
         AuditContext, DoneProvenance, EvidenceRef, Finding, MockGitOps, MockJCodemunchOps,
         TaskMetadata, p2_consumer_stub,
     };
-    use rusqlite::Connection;
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -46,9 +45,8 @@ mod p2_suppression {
     }
 
     fn run_p2(git: &MockGitOps, task_metadata: HashMap<String, TaskMetadata>) -> Vec<Finding> {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
             .with_tasks(task_metadata);
         p2_consumer_stub::check(&ctx)
     }

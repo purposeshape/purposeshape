@@ -23,7 +23,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, Subject, TrackedFiles,
 };
-use rusqlite::Connection;
 use std::path::Path;
 
 /// The tracked-file listing a test hands the detector.
@@ -56,9 +55,8 @@ mod tests {
         git.fail(GitMethod::LsFiles);
         let tracked = listing(vec!["untracked.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -114,9 +112,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(all_paths);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -220,9 +217,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["cited.rs".to_string(), "untracked.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4444", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -269,9 +265,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["parked.rs".to_string(), "untracked.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_tasks(task_store::corpus([parked_task("42", "deferred")]))
             .with_status_source(task_store::open(&[("42", "deferred")]));
 
@@ -321,9 +316,8 @@ mod tests {
             "ignore_op.rs".to_string(),
         ]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -361,10 +355,9 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["ignore_cite.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // #4444 is 'done' (terminal).
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4444", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -388,7 +381,7 @@ mod tests {
         write_file(root2, "ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
         let git2 = MockGitOps::new();
         let tracked2 = listing(vec!["ignore_cite.rs".to_string()]);
-        let ctx2 = AuditContext::new(root2.to_path_buf(), &conn, &git2, &jc)
+        let ctx2 = AuditContext::new(root2.to_path_buf(), &git2, &jc)
             .with_status_source(task_store::open(&[("4444", "pending")]));
         let findings2 = reify_audit::ptodo::check(&ctx2, &tracked2);
         assert!(
@@ -434,10 +427,9 @@ mod tests {
             "benign.rs".to_string(),
         ]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // #4744 is `done` (terminal) → the cited line resolves to `orphaned`.
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4744", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -497,8 +489,8 @@ mod tests {
         let root = dir.path();
         write_file(root, name, &content);
 
-        let (git, conn, jc, tracked) = mock_ops(&[name]);
-        let mut ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&[name]);
+        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
         if let Some(rows) = statuses {
             ctx = ctx.with_status_source(task_store::open(rows));
         }
@@ -571,10 +563,9 @@ mod tests {
             "benign.rs".to_string(),
         ]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // #2947 terminal (cancelled) → orphaned; #5235 non-terminal → silent.
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("2947", "cancelled"), ("5235", "pending")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -783,8 +774,8 @@ mod tests {
         }
 
         let paths: Vec<&str> = slash.iter().chain(&hash).copied().collect();
-        let (git, conn, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let (git, jc, tracked) = mock_ops(&paths);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4578", "cancelled")]));
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -926,11 +917,10 @@ mod tests {
         );
         // "crates/new_module.rs" is NOT set in the mock → returns None → no finding.
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // A pending task whose metadata.files names a deleted path, an existing
         // directory, and a new (never) path.
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_tasks(task_store::corpus([task_with_files(
                 "99",
                 "pending",
@@ -999,7 +989,7 @@ mod tests {
         write_file(root, "owner.rs", "// G-allow: task #1234 const-slice registry\n");
         write_file(root, "untracked.rs", "// TODO: wire\n");
 
-        let (mut git, conn, jc, tracked) = mock_ops(&["cited.rs", "owner.rs", "untracked.rs"]);
+        let (mut git, jc, tracked) = mock_ops(&["cited.rs", "owner.rs", "untracked.rs"]);
         git.set_last_commit_for_path(
             "crates/deleted/mod.rs",
             reify_audit::GitCommit {
@@ -1007,7 +997,7 @@ mod tests {
                 subject: "delete crates/deleted/mod.rs".to_string(),
             },
         );
-        let mut ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc).with_tasks(
+        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc).with_tasks(
             task_store::corpus([task_with_files("99", "pending", &["crates/deleted/mod.rs"])]),
         );
         if let Some(source) = source {
@@ -1146,10 +1136,9 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(tracked_paths);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // Fixture statuses: 4590=done (terminal), 4592=in-progress (live).
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4590", "done"), ("4592", "in-progress")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -1200,9 +1189,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["bare.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -1238,10 +1226,9 @@ mod tests {
     /// `paths` as the tracked-file listing handed to the detector. Returns
     /// owned `(git, conn, jc, tracked)`; the caller assembles the
     /// `AuditContext` so the borrows stay local to it.
-    fn mock_ops(paths: &[&str]) -> (MockGitOps, Connection, MockJCodemunchOps, TrackedFiles) {
+    fn mock_ops(paths: &[&str]) -> (MockGitOps, MockJCodemunchOps, TrackedFiles) {
         let tracked = listing(paths.iter().map(|s| s.to_string()).collect());
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        (MockGitOps::new(), conn, MockJCodemunchOps::new(), tracked)
+        (MockGitOps::new(), MockJCodemunchOps::new(), tracked)
     }
 
     /// Stage the mixed fixture shared by the counting-contract and delegation
@@ -1286,8 +1273,8 @@ mod tests {
         let root = dir.path();
         let paths = write_mixed_fixture(root);
 
-        let (git, conn, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&paths);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let (_findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
 
@@ -1317,8 +1304,8 @@ mod tests {
         write_file(root, "clean_a.rs", "fn a() -> u32 { 1 }\n");
         write_file(root, "clean_b.rs", "pub fn b() {}\n");
 
-        let (git, conn, jc, tracked) = mock_ops(&["clean_a.rs", "clean_b.rs"]);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&["clean_a.rs", "clean_b.rs"]);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
 
@@ -1356,8 +1343,8 @@ mod tests {
         let root = dir.path();
         let paths = write_mixed_fixture(root);
 
-        let (git, conn, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&paths);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let (with_stats, _stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
         let plain = reify_audit::ptodo::check(&ctx, &tracked);
@@ -1398,9 +1385,8 @@ mod field_reads {
         let mut git = MockGitOps::new();
         let tracked = listing(files.iter().map(|(path, _)| path.to_string()).collect());
         configure(&mut git);
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_tasks(task_store::corpus(tasks))
             .with_status_source(task_store::open(statuses));
         reify_audit::ptodo::check(&ctx, &tracked)

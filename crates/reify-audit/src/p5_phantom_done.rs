@@ -367,7 +367,7 @@ impl SweepPrefetch {
 
     /// [`has_task_completed_event`], answered from the prefetch when it holds
     /// runs.db's completed set.
-    fn task_completed(&self, ctx: &AuditContext, task_id: &str) -> Result<bool, rusqlite::Error> {
+    fn task_completed(&self, ctx: &AuditContext, task_id: &str) -> Result<bool, String> {
         match &self.completed_tasks {
             Some(completed) => Ok(completed.contains(task_id)),
             None => has_task_completed_event(ctx, task_id),
@@ -1723,23 +1723,33 @@ fn note_git_failure(degraded: &mut Option<String>, e: &GitError) {
 /// is a different operator-actionable signal (Medium "runs.db unreadable")
 /// — earlier versions collapsed both into `false` and risked mass-flagging
 /// every merged task on a malformed runs.db.
-fn has_task_completed_event(
-    ctx: &AuditContext,
-    task_id: &str,
-) -> Result<bool, rusqlite::Error> {
-    let mut stmt = ctx.conn().prepare(PRODUCTION_QUERY)?;
-    match stmt.query_row::<i64, _, _>(rusqlite::params![task_id], |row| row.get(0)) {
+fn has_task_completed_event(ctx: &AuditContext, task_id: &str) -> Result<bool, String> {
+    let conn = runs_db_conn(ctx)?;
+    let answer = conn.prepare(PRODUCTION_QUERY).and_then(|mut stmt| {
+        stmt.query_row::<i64, _, _>(rusqlite::params![task_id], |row| row.get(0))
+    });
+    match answer {
         Ok(_) => Ok(true),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
-        Err(e) => Err(e),
+        Err(e) => Err(e.to_string()),
     }
 }
 
 /// Every task id with a `task_completed` event, by
 /// [`PRODUCTION_COMPLETED_TASKS_QUERY`].
-fn completed_task_ids(ctx: &AuditContext) -> Result<HashSet<String>, rusqlite::Error> {
-    let mut stmt = ctx.conn().prepare(PRODUCTION_COMPLETED_TASKS_QUERY)?;
-    stmt.query_map([], |row| row.get(0))?.collect()
+fn completed_task_ids(ctx: &AuditContext) -> Result<HashSet<String>, String> {
+    let conn = runs_db_conn(ctx)?;
+    conn.prepare(PRODUCTION_COMPLETED_TASKS_QUERY)
+        .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
+        .map_err(|e| e.to_string())
+}
+
+/// The run's open runs.db connection, or the handle's unavailable cause.
+fn runs_db_conn<'c>(ctx: &'c AuditContext) -> Result<&'c rusqlite::Connection, String> {
+    let runs_db = ctx.runs_db();
+    runs_db
+        .conn()
+        .ok_or_else(|| runs_db.unavailable_cause().unwrap_or_default().to_string())
 }
 
 /// Returns the subset of `files` not present in `covered`.
@@ -2200,7 +2210,6 @@ mod tests {
     /// observable contract.
     #[test]
     fn h2_vacuous_path_returns_no_findings() {
-        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
         let git = MockGitOps::new();
         // Default MockJCodemunchOps: get_changed_symbols returns vec![] for
         // any (since_sha, until_sha) pair not explicitly seeded — mirrors
@@ -2233,7 +2242,7 @@ mod tests {
             delivered_checks: vec![],
         };
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = check_live_path_stranded(&ctx, &meta);
         assert!(
@@ -2276,13 +2285,11 @@ mod tests {
     /// silent under a live seam or when no audited task is one H2 queries.
     #[test]
     fn h2_inert_skip_breadcrumb_counts_the_tasks_h2_would_have_queried() {
-        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
         let git = MockGitOps::new();
         let inert_jc = crate::NoopJCodemunchOps;
         let live_jc = MockJCodemunchOps::new();
-        let context_over = |jcodemunch| {
-            AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, jcodemunch)
-        };
+        let context_over =
+            |jcodemunch| AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, jcodemunch);
         let inert = context_over(&inert_jc);
         let live = context_over(&live_jc);
         let cross = cross_crate_meta("1");
@@ -2363,7 +2370,8 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(crate::task_rows::RunsDb::from_connection(":memory:", conn))
             .with_tasks(task_metadata);
 
         let findings = check_pre_done(&ctx, "9001");

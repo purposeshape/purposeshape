@@ -15,7 +15,6 @@ use reify_audit::{
     AuditContext, ChangedSymbol, DeclSuppression, Finding, MockGitOps, MockJCodemunchOps, Pattern,
     TaskMetadata, p1_producer_orphan,
 };
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -66,7 +65,6 @@ fn wire_consumer() -> Value {
 /// P1 over `tasks`, where the producer's commit introduced one public symbol
 /// that nothing calls.
 fn p1_findings(tasks: Vec<TaskMetadata>) -> Vec<Finding> {
-    let conn = Connection::open_in_memory().expect("open in-memory sqlite");
     let git = MockGitOps::new();
     let mut jc = MockJCodemunchOps::new();
     jc.set_changed_symbols(
@@ -80,7 +78,7 @@ fn p1_findings(tasks: Vec<TaskMetadata>) -> Vec<Finding> {
         }],
     );
     jc.set_find_references(ORPHAN_FILE, ORPHAN_NAME, vec![]);
-    let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+    let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
         .with_tasks(tasks.into_iter().map(|t| (t.task_id.clone(), t)).collect())
         .at_time(NOW);
     p1_producer_orphan::check(&ctx)
