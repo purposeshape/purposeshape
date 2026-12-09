@@ -137,8 +137,8 @@ pub enum KernelFault {
         /// What was violated, as user text.
         detail: String,
     },
-    /// A kernel operation failed natively. `From<FfiFault>` and the kernel
-    /// actor produce this once #9306 lands.
+    /// A kernel operation failed natively. The OCCT kernel's `From<FfiFault>`
+    /// and its kernel actor produce this.
     KernelFailure {
         /// The kernel-side operation name (e.g. the OCCT FFI symbol), decoded
         /// at runtime. Kept for debugging only: Display never shows it, and
