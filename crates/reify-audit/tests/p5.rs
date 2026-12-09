@@ -19,7 +19,7 @@ mod p5 {
 
 use crate::common::schema::{runs_db, seed_db, insert_event, insert_task_completed_event};
 use reify_audit::kind::{Kind, PdiagKind, PtodoKind, UnexaminedScope};
-use reify_audit::task_rows::RunsDb;
+use reify_audit::task_rows::{DbUse, Degradation, RunsDb, runs_db_degraded};
 use reify_audit::{
     AuditContext, ChangedSymbol, DeclSuppression, DoneProvenance, EvidenceRef, Finding, GitCommit,
     GitMethod, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TaskMetadata,
@@ -860,86 +860,6 @@ mod tests {
         assert_eq!(
             completed,
             ["a", "b"].map(str::to_string).into_iter().collect(),
-        );
-    }
-
-    /// Coverage gap pin — verifies the Err arm of `has_task_completed_event`
-    /// survives future refactors. No production-code change required; this
-    /// branch was added in amend e5e8932cb6 but never had a direct test.
-    ///
-    /// Trigger: open a bare `Connection::open_in_memory()` WITHOUT seeding the
-    /// schema. `stmt.prepare("SELECT 1 FROM events ...")` returns
-    /// `Err(SqliteFailure(... "no such table: events" ...))`, which exercises
-    /// the Err arm → Medium "runs.db unreadable" finding with EvidenceRef::RunsDb.
-    #[test]
-    fn runs_db_unreadable_emits_medium_breadcrumb() {
-        // Bare connection — no schema seeded, so `events` table does not exist.
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-
-        let git = MockGitOps::new();
-        let mut task_metadata = HashMap::new();
-        task_metadata.insert(
-            "8000".to_string(),
-            TaskMetadata {
-                task_id: "8000".to_string(),
-                status: "done".to_string(),
-                files: vec!["crates/x/foo.rs".to_string()],
-                done_provenance: Some(DoneProvenance {
-                    kind: Some("merged".to_string()),
-                    commit: Some("abc123".to_string()),
-                    note: None,
-                }),
-                title: "Wire foo into bar".to_string(),
-                prd: None,
-                consumer_ref: None,
-                audit_foundation: None,
-                done_at: None,
-                dependencies: vec![],
-                has_old_core_release: false,
-                has_deferred_watch: false,
-                trigger_met: false,
-                do_not_complete: false,
-                delivered_checks: vec![],
-            },
-        );
-
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
-            .with_runs_db(runs_db(conn))
-            .with_tasks(task_metadata);
-
-        let findings = p5_phantom_done::check(&ctx);
-        assert_eq!(
-            findings.len(),
-            1,
-            "expected exactly one finding (runs.db unreadable); got {:?}",
-            findings
-        );
-        let f = &findings[0];
-        assert_eq!(f.pattern(), Pattern::P5PhantomDone);
-        assert_eq!(
-            f.severity(),
-            Severity::Medium,
-            "unreadable runs.db must emit Medium; got {:?}",
-            f.severity()
-        );
-        assert_eq!(f.subject_key(), "8000");
-        assert!(
-            f.summary().to_lowercase().contains("runs.db unreadable"),
-            "summary should mention 'runs.db unreadable'; got {:?}",
-            f.summary()
-        );
-        // Evidence must be RunsDb citing the events table and task_id.
-        let runsdb_ev = f.evidence().iter().find_map(|e| match e {
-            EvidenceRef::RunsDb { table, key } => Some((table, key)),
-            _ => None,
-        });
-        let (table, key) = runsdb_ev.expect("EvidenceRef::RunsDb must be present");
-        assert_eq!(table, "events");
-        assert!(
-            key.contains("8000"),
-            "RunsDb key should contain task_id '8000'; got {:?}",
-            key
         );
     }
 
@@ -5064,6 +4984,125 @@ mod tests {
             "the answered rescue's own verdict, unprefixed; got {:?}",
             f.detail()
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // An unanswerable runs.db is one run-level degradation, never per task
+    // -----------------------------------------------------------------------
+
+    /// A done `merged` task claiming `commit`, whose diff against main covers
+    /// its one file, so only a runs.db verdict could flag it.
+    fn landed_merged(git: &mut MockGitOps, task_id: &str) -> TaskMetadata {
+        let commit = format!("landed_{task_id}");
+        let file = format!("crates/x/{task_id}.rs");
+        git.set_diff_changed_paths("main", &commit, vec![file.clone()]);
+        swept_meta(task_id, "merged", &commit, &[&file])
+    }
+
+    fn corpus(metas: Vec<TaskMetadata>) -> HashMap<String, TaskMetadata> {
+        metas
+            .into_iter()
+            .map(|meta| (meta.task_id.clone(), meta))
+            .collect()
+    }
+
+    /// A runs.db that passes the handle's table probe but whose `events`
+    /// table lacks the columns P5's queries read, so every query fails.
+    fn runs_db_failing_every_query() -> RunsDb {
+        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        conn.execute_batch("CREATE TABLE events (id INTEGER);")
+            .expect("create drifted events table");
+        let runs_db = RunsDb::from_connection(":memory:", conn);
+        assert_eq!(runs_db.unavailable_cause(), None, "the table probe passes");
+        runs_db
+    }
+
+    fn assert_no_runs_db_finding(findings: &[Finding]) {
+        for f in findings {
+            assert_ne!(f.severity(), Severity::Medium, "no per-task Medium; got {f:?}");
+            assert!(
+                !f.detail().contains("runs.db unreadable"),
+                "no per-task runs.db finding; got {f:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unavailable_runs_db_yields_no_per_task_finding_and_one_degradation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let absent = tmp.path().join("absent.db");
+        let mut git = MockGitOps::new();
+        let landed_a = landed_merged(&mut git, "8100");
+        let landed_b = landed_merged(&mut git, "8101");
+        git.set_diff_changed_paths("main", "stale_8102", vec![]);
+        git.set_log_grep("main", "8102", vec![]);
+        git.set_path_tracked_on("main", "crates/x/8102.rs", false);
+        let unlanded = swept_meta("8102", "merged", "stale_8102", &["crates/x/8102.rs"]);
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(RunsDb::open(tmp.path(), Some(&absent)))
+            .with_tasks(corpus(vec![landed_a, landed_b, unlanded]));
+        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+
+        assert_eq!(findings.len(), 1, "only the unlanded task; got {findings:?}");
+        assert_eq!(findings[0].subject_key(), "8102");
+        assert_eq!(findings[0].severity(), Severity::High);
+        assert_eq!(
+            findings[0].detail(),
+            DIFF_MISMATCH,
+            "the git-diff leg still runs without runs.db"
+        );
+        assert_no_runs_db_finding(&findings);
+        assert!(
+            matches!(
+                runs_db_degraded(true, ctx.runs_db(), &used),
+                Some(Degradation::SourceUnavailable { .. })
+            ),
+            "{used:?}"
+        );
+        assert!(!absent.exists(), "the handle must not create runs.db");
+    }
+
+    #[test]
+    fn a_runs_db_query_that_fails_mid_run_yields_no_per_task_finding_and_one_degradation() {
+        let mut git = MockGitOps::new();
+        let landed_a = landed_merged(&mut git, "8200");
+        let landed_b = landed_merged(&mut git, "8201");
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![landed_a, landed_b]));
+        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+
+        assert!(findings.is_empty(), "{findings:?}");
+        match &used {
+            DbUse::Failed { cause } => assert!(!cause.is_empty(), "the cause is named"),
+            other => panic!("a failed query must report Failed; got {other:?}"),
+        }
+        assert!(
+            matches!(
+                runs_db_degraded(true, ctx.runs_db(), &used),
+                Some(Degradation::QueryFailed { .. })
+            ),
+            "{used:?}"
+        );
+    }
+
+    #[test]
+    fn pre_done_with_an_unanswerable_runs_db_yields_no_runs_db_finding() {
+        let mut git = MockGitOps::new();
+        let landed = landed_merged(&mut git, "8300");
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![landed]));
+        let (findings, used) = p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, "8300");
+
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(matches!(used, DbUse::Failed { .. }), "{used:?}");
     }
 }
 
