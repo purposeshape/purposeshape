@@ -12,25 +12,19 @@
 //!
 //! All dimensions are in SI metres (kernel boundary convention).
 //!
-//! ## `#![cfg(has_occt)]` gate
+//! ## OCCT presence
 //!
-//! `has_occt` is emitted by `build.rs` through
-//! `reify_build_utils::require(NativeDep::Occt)`, which fails the build when
-//! OCCT is absent, so these tests always compile and run — this is the same
-//! gate used by every other integration-test file in this crate (e.g.
-//! `apply_transform_integration.rs`, `sweep_guided_integration.rs`,
-//! `conformance_integration.rs`).
+//! `build.rs` calls `reify_build_utils::require(NativeDep::Occt)`, which fails
+//! the build when OCCT is absent, so these tests always compile and run.
 //!
 //! The verify pipeline routes `reify-kernel-occt` through the OCCT-gated test
 //! runner (listed in `scripts/occt-touching-crates.txt`) with the serialisation
-//! lock, so `has_occt` IS set and the full BRepAlgoAPI_Splitter path IS
-//! exercised on every verify run.
+//! lock, so the full BRepAlgoAPI_Splitter path IS exercised on every verify
+//! run.
 //!
 //! The non-OCCT-specific routing (default `execute_split` returning `Err`,
 //! mock kernel call paths) is covered by the eval-side unit tests in
 //! `crates/reify-eval/src/geometry_ops.rs` (`#[cfg(test)]` block).
-
-#![cfg(has_occt)]
 
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;

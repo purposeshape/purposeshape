@@ -4,8 +4,6 @@
 //! an index that exceeds the actual face count of the target shape, rather than
 //! silently discarding the bad index and producing a "successful" result.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
 

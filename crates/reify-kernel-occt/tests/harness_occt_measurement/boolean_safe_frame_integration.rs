@@ -10,8 +10,6 @@
 //! Operands whose semi-infinite edges run both ways along one axis have no such
 //! correction, so every boolean entry point refuses them rather than compute one.
 
-#![cfg(has_occt)]
-
 use std::f64::consts::PI;
 
 use crate::common::{self, BBox};

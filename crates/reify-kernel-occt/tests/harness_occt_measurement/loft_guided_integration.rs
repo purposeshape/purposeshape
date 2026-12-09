@@ -32,8 +32,6 @@
 //!   one whose regression is a SIGSEGV that would take the whole harness
 //!   binary down, not a bad message.
 
-#![cfg(has_occt)]
-
 use crate::common;
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};

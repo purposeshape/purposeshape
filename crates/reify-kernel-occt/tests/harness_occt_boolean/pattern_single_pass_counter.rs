@@ -19,11 +19,6 @@
 //! tests sequentially, where windows cannot interleave at all), and under
 //! nextest's process-per-test alike.  No mutex is needed and no
 //! `--test-threads=1` requirement applies.
-//!
-//! `#![cfg(has_occt)]` gates the file to hosts with OCCT (the standard verify
-//! environment always sets it).
-
-#![cfg(has_occt)]
 
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::{boolean_pass_count, reset_boolean_pass_count, OcctKernel};

@@ -7,8 +7,6 @@
 //! `transform_baked` uses the existing `OcctKernel::execute(GeometryOp::Translate|Rotate)`
 //! ops.
 
-#![cfg(has_occt)]
-
 use std::f64::consts::PI;
 
 use reify_kernel_occt::{OcctKernel, Transform3};

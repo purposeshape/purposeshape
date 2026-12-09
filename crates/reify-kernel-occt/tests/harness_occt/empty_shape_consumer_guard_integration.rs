@@ -30,8 +30,6 @@
 //! empty". Their expected volumes are exact closed forms for axis-aligned
 //! boxes, not tuned thresholds.
 
-#![cfg(has_occt)]
-
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryOp,
     GeometryQuery, KernelFault, Value,

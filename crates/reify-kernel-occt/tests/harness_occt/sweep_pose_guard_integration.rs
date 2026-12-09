@@ -16,10 +16,8 @@
 //! - a wire-profile sweep is stamped Shell, the local-feature gate refuses to
 //!   fillet it, and a correctly-posed face sweep is still a filletable Solid.
 
-#![cfg(has_occt)]
-
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
+use reify_kernel_occt::OcctKernel;
 
 /// The phrase that identifies the degenerate-pose refusal, as opposed to any
 /// other sweep failure.
@@ -80,10 +78,6 @@ fn perpendicular_to(n: [f64; 3]) -> [f64; 3] {
 /// for it, so a history-tracked sweep bypassed the guard entirely.
 #[test]
 fn sweep_with_history_refuses_a_profile_posed_in_the_spine_plane() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_rect_profile(&mut kernel);
     let spine_id = pose_test_spine(&mut kernel, 0.200, 0.0);
@@ -110,10 +104,6 @@ fn sweep_with_history_refuses_a_profile_posed_in_the_spine_plane() {
 /// it open.
 #[test]
 fn execute_refuses_a_profile_posed_in_the_spine_plane() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile = pose_test_rect_profile(&mut kernel);
     let path = pose_test_spine(&mut kernel, 0.200, 0.0);
@@ -142,10 +132,6 @@ fn execute_refuses_a_profile_posed_in_the_spine_plane() {
 /// measured against.
 #[test]
 fn sweep_with_history_fails_open_for_a_wire_profile() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_spine(&mut kernel, 0.020, 0.0);
     let spine_id = pose_test_spine(&mut kernel, 0.0, 0.200);
@@ -175,10 +161,6 @@ fn sweep_with_history_fails_open_for_a_wire_profile() {
 /// was built for, and every other test here would stay green.
 #[test]
 fn an_in_plane_circle_profile_is_still_refused() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = kernel
         .execute(&GeometryOp::CircleProfile {
@@ -221,10 +203,6 @@ fn an_in_plane_circle_profile_is_still_refused() {
 /// and not this guard's contract.
 #[test]
 fn a_non_planar_face_profile_is_not_judged_on_pose() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let cylinder = kernel
         .execute(&GeometryOp::Cylinder {
@@ -269,10 +247,6 @@ fn a_non_planar_face_profile_is_not_judged_on_pose() {
 /// naming payload: same volume, and one cap face at each end as before.
 #[test]
 fn sweep_with_history_preserves_caps_for_a_correctly_posed_profile() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_rect_profile(&mut kernel);
     let spine_id = pose_test_spine(&mut kernel, 0.0, 0.200);
@@ -317,10 +291,6 @@ fn sweep_with_history_preserves_caps_for_a_correctly_posed_profile() {
 /// while the wording stays editable.
 #[test]
 fn degenerate_pose_error_carries_every_fact_the_author_needs() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_rect_profile(&mut kernel);
     let spine_id = pose_test_spine(&mut kernel, 0.200, 0.0);
@@ -363,10 +333,6 @@ fn degenerate_pose_error_carries_every_fact_the_author_needs() {
 /// A wire-profile sweep through `execute` must be stamped for what it is.
 #[test]
 fn sweep_of_a_wire_profile_is_stamped_shell() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_spine(&mut kernel, 0.020, 0.0);
     let path_id = pose_test_spine(&mut kernel, 0.0, 0.200);
@@ -396,10 +362,6 @@ fn sweep_of_a_wire_profile_is_stamped_shell() {
 /// disagree in the first place.
 #[test]
 fn sweep_with_history_of_a_wire_profile_is_stamped_shell() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_spine(&mut kernel, 0.020, 0.0);
     let path_id = pose_test_spine(&mut kernel, 0.0, 0.200);
@@ -434,10 +396,6 @@ fn sweep_with_history_of_a_wire_profile_is_stamped_shell() {
 /// same gate (#7742); `repr_policy_table.rs` pins it there.
 #[test]
 fn filleting_a_shell_swept_result_is_rejected_by_the_local_feature_gate() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_spine(&mut kernel, 0.020, 0.0);
     let path_id = pose_test_spine(&mut kernel, 0.0, 0.200);
@@ -482,10 +440,6 @@ fn filleting_a_shell_swept_result_is_rejected_by_the_local_feature_gate() {
 /// refusing everything would leave both halves of the pair green.
 #[test]
 fn a_correctly_posed_sweep_is_still_a_solid_and_still_fillets() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping: OCCT not available");
-        return;
-    }
     let mut kernel = OcctKernel::new();
     let profile_id = pose_test_rect_profile(&mut kernel);
     let path_id = pose_test_spine(&mut kernel, 0.0, 0.200);

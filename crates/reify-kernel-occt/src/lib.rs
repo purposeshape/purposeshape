@@ -13,17 +13,16 @@
 
 /// Whether OCCT libraries were found at build time.
 ///
-/// Always `true` since kernel-interface β₁ (#8935): build.rs calls
-/// `reify_build_utils::require`, so a build without OCCT fails rather than
-/// compiling a stub (kernel-interface PRD R5). The constant stays until
-/// β₃ #8957 deletes it with the remaining `has_occt` gates.
+/// Always `true`: build.rs calls `reify_build_utils::require`, so a build
+/// without OCCT fails rather than compiling a stub (kernel-interface PRD R5).
+/// Kept for its readers in other crates until β₃ #8957 deletes it.
 ///
 /// Build-time OCCT presence is checked first by the OCCT arm of
 /// `scripts/check-manifold-deps.sh`, which `scripts/verify.sh` emits as a plan
 /// entry on every `RUN_RUST=1` verify — before any compile, as the fast first
 /// failure. That arm also pins the resolved SONAME and records it in the
 /// verify log. Its guard is `tests/infra/test_occt_deps_preflight.sh`.
-pub const OCCT_AVAILABLE: bool = cfg!(has_occt);
+pub const OCCT_AVAILABLE: bool = true;
 
 // Re-export register::OCCT_KERNEL_VERSION at the crate root so downstream
 // crates (e.g. kernel_version_enforcement integration tests) can reference
@@ -31,16 +30,13 @@ pub const OCCT_AVAILABLE: bool = cfg!(has_occt);
 // Placed next to OCCT_AVAILABLE for discoverability.
 pub use register::OCCT_KERNEL_VERSION;
 
-#[cfg(has_occt)]
 #[allow(dead_code)]
 mod ffi;
-#[cfg(all(test, has_occt))]
+#[cfg(test)]
 mod ffi_contract_tests;
-#[cfg(all(test, has_occt))]
+#[cfg(test)]
 mod step_transfer_status_ffi_tests;
-#[cfg(has_occt)]
 mod ffi_fault;
-#[cfg(has_occt)]
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
@@ -69,7 +65,6 @@ pub use ffi::ffi::TopologyCacheBuildCounts;
 /// thread (see `src/handle.rs`), lands in that worker's count and is NOT
 /// observable from the caller — use [`OcctKernel`] directly when reading the
 /// counter.
-#[cfg(has_occt)]
 pub fn reset_boolean_pass_count() {
     ffi::ffi::reset_boolean_pass_count();
 }
@@ -79,7 +74,6 @@ pub fn reset_boolean_pass_count() {
 /// See [`reset_boolean_pass_count`] for the increment contract and for the
 /// per-thread scope (in particular, why [`OcctKernelHandle`]-driven work is not
 /// visible here).
-#[cfg(has_occt)]
 pub fn boolean_pass_count() -> u64 {
     ffi::ffi::boolean_pass_count()
 }
@@ -90,37 +84,31 @@ pub fn occt_soname() -> Option<&'static str> {
     option_env!("REIFY_OCCT_SONAME")
 }
 
-#[cfg(all(has_occt, feature = "test-fixtures"))]
+#[cfg(feature = "test-fixtures")]
 mod boolean_parallelism;
-#[cfg(all(has_occt, feature = "test-fixtures"))]
+#[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
 pub use boolean_parallelism::{
     BooleanParallelism, boolean_parallelism, parallel_bop_build_count, with_boolean_parallelism,
 };
-#[cfg(has_occt)]
 mod step_document;
-#[cfg(has_occt)]
 mod topological_weld;
-#[cfg(all(has_occt, feature = "test-fixtures"))]
+#[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
 pub use step_document::xstep_cascade_unit_for_test;
-#[cfg(has_occt)]
 pub use step_document::{StepBodyError, StepDocument, StepReadError};
 // Re-export the result type so callers using the test-fixture wrapper below
 // can name it without reaching into the private bridge module.
-#[cfg(has_occt)]
 pub use ffi::ffi::RevolveSynthesisPostSortResult;
 
 // Same re-export rationale for the #6344 STEP plane-angle guard seam: the
 // `export_step_with_injected_fault_for_test` wrapper below returns the probe
 // result and takes the fault by value, so integration tests must be able to
 // name both.
-#[cfg(has_occt)]
 pub use ffi::ffi::{StepGuardFault, StepGuardProbeResult};
 
 /// Re-exported so callers can name [`OcctKernel::volume_measurement`]'s return
 /// type without reaching into the private bridge module.
-#[cfg(has_occt)]
 pub use ffi::ffi::VolumeMeasurement;
 
 /// Fixture for integration tests: runs only the post-sort/dedup helper on
@@ -147,7 +135,7 @@ pub use ffi::ffi::VolumeMeasurement;
 ///
 /// Integration tests reach this function via the self-dev-dep entry in
 /// `Cargo.toml` (`features = ["test-fixtures"]`).
-#[cfg(all(has_occt, feature = "test-fixtures"))]
+#[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
 pub fn revolve_synthesis_post_sort_for_test(input: &[u32]) -> RevolveSynthesisPostSortResult {
     ffi::ffi::revolve_synthesis_post_sort_for_test(input)
@@ -164,48 +152,32 @@ mod warm_register;
 mod types;
 pub use types::Curvature;
 pub use types::Transform3;
-#[cfg(has_occt)]
 mod history;
-#[cfg(has_occt)]
 mod history_decode;
-#[cfg(has_occt)]
 mod op_args;
-#[cfg(has_occt)]
 mod queries;
-#[cfg(has_occt)]
 mod query;
-#[cfg(has_occt)]
 mod execute;
-#[cfg(all(has_occt, feature = "test-fixtures"))]
+#[cfg(feature = "test-fixtures")]
 mod fixtures;
-#[cfg(has_occt)]
 mod handle;
-#[cfg(has_occt)]
 pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
-#[cfg(has_occt)]
 mod shape_store;
-#[cfg(has_occt)]
 use ffi_fault::FfiFault;
-#[cfg(has_occt)]
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
-#[cfg(has_occt)]
 mod sweep_pose;
 // `reify_mesh_morph::Projector` impl over `OcctKernel`. Gated on
 // `feature = "mesh-morph"` so adapters keep the dep-direction-inverted
-// layering (see `Cargo.toml`); also `has_occt` because the impl requires the
-// real FFI to be useful.
-#[cfg(all(has_occt, feature = "mesh-morph"))]
+// layering (see `Cargo.toml`).
+#[cfg(feature = "mesh-morph")]
 mod projector_impl;
-#[cfg(all(has_occt, feature = "mesh-morph"))]
+#[cfg(feature = "mesh-morph")]
 pub use projector_impl::OcctProjector;
-#[cfg(has_occt)]
 use floor_constants::{CPP_LINE_WIRE_MIN_LENGTH_SQ, RUST_LINE_WIRE_MIN_LENGTH_SQ};
 /// Compile-time invariant: the Rust primary floor must stay strictly below the C++ floor.
 /// Changing either constant in `src/floor_constants.rs` re-evaluates this at `cargo check`.
-#[cfg(has_occt)]
 const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
 
-#[cfg(has_occt)]
 use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
 
 // --- BRepAlgoAPI history records (v0.2 persistent-naming-v2, task 2590) ---
@@ -222,7 +194,6 @@ use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning
 // continue resolving `reify_kernel_occt::LocalFeatureOpHistoryRecords` unchanged.
 pub use reify_ir::{AttributeHistory, BooleanOpHistoryRecords, DeletedRecord, HistoryRecord, LocalFeatureOpHistoryRecords, LoftOpHistoryRecords, SweepOpHistoryRecords};
 
-#[cfg(has_occt)]
 /// OpenCASCADE geometry kernel (raw, `!Send + !Sync`).
 ///
 /// Contains `cxx::UniquePtr<OcctShape>` handles which are `!Send`, so the
@@ -236,7 +207,6 @@ pub struct OcctKernel {
 // Use OcctKernelHandle for cross-thread usage — it communicates with a dedicated
 // OS thread that owns the kernel.
 
-#[cfg(has_occt)]
 impl OcctKernel {
     pub fn new() -> Self {
         Self {
@@ -1183,14 +1153,12 @@ impl OcctKernel {
     }
 }
 
-#[cfg(has_occt)]
 impl Default for OcctKernel {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(has_occt)]
 impl OcctKernel {
     pub fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         execute::execute(&mut self.store, op)
@@ -1413,7 +1381,6 @@ impl OcctKernel {
 
 /// Stateless across warm starts: there is no state to capture or restore.
 /// `OcctKernelHandle` mirrors this answer without a kernel-thread round-trip.
-#[cfg(has_occt)]
 impl WarmStartable for OcctKernel {
     fn warm_state(&self) -> Option<OpaqueState> {
         None
@@ -1437,7 +1404,7 @@ impl WarmStartable for OcctKernel {
 ///
 /// Naming: the `_for_test` suffix is retained for self-documentation; the
 /// real isolation comes from the cfg gate above.
-#[cfg(all(has_occt, feature = "test-fixtures"))]
+#[cfg(feature = "test-fixtures")]
 impl OcctKernel {
     /// Run the FULL production STEP export — same mutex, same
     /// `wrap_occt_call("export_step")` label, same INV-AD-4 plane-angle
@@ -1777,7 +1744,7 @@ impl OcctKernel {
 /// Tests that need only the public API plus the `*_for_test` constructors live in
 /// `tests/harness_occt_kernel/`, and tests that drive only the cxx bridge live in
 /// `ffi_contract_tests.rs`. What stays here must observe a private `OcctKernel` invariant.
-#[cfg(all(test, has_occt))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use reify_ir::KernelFault;
