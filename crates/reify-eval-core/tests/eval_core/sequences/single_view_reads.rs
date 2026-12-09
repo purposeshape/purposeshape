@@ -212,13 +212,13 @@ fn below_absent(trial: &Trial, place: &ModelPath) -> bool {
 fn of_other_type(trial: &Trial, place: &ModelPath, supposed: &Expect) -> bool {
     let kind = trial.answer(place).and_then(|answered| answered.node);
     match (kind, supposed) {
-        (Some(kind), Expect::Value(value)) => value.type_name() != answers(kind),
+        (Some(kind), Expect::Value(value)) => value.type_name() != out_type_name(kind),
         _ => false,
     }
 }
 
-/// The name of the type a node of `kind` answers.
-fn answers(kind: ToyKind) -> &'static str {
+/// The name of the type a node of `kind` answers: its `Kind::Out`.
+fn out_type_name(kind: ToyKind) -> &'static str {
     fn out<K: Kind>() -> &'static str {
         type_name::<K::Out>()
     }
