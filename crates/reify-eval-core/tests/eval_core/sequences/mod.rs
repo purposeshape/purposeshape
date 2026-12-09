@@ -38,4 +38,5 @@ mod shrink;
 mod single_view_reads;
 mod solve_draws;
 mod trials_rested_on;
+mod under_r;
 mod unfinished_shapes;

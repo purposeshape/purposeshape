@@ -4,6 +4,7 @@ use reify_eval_core::{Declaration, Failure, Kind, Ref};
 
 use super::super::case::{HostEvent, Then};
 use super::super::design::*;
+use super::super::under_r::probed;
 use super::*;
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;
@@ -1840,13 +1841,6 @@ fn probe_over_a_guard_r() -> Inputs {
     design
 }
 
-/// The reference of `design` once it has answered the probe at `probe`.
-fn probed(design: Inputs, probe: &ModelPath) -> Reference {
-    let mut reference = Reference::new(design);
-    reference.answer(probe).expect("the design is valid");
-    reference
-}
-
 /// What `trial` supposes, in the order `Trial::supposing` gives it.
 fn supposing(trial: &Trial) -> Vec<(ModelPath, Expect)> {
     let supposing = trial.supposing();
@@ -1864,7 +1858,7 @@ fn in_place_order(mut supposed: Vec<(ModelPath, Expect)>) -> Vec<(ModelPath, Exp
 #[test]
 fn a_trial_supposing_gives_each_place_its_own_view_supposes_with_the_outcome_in_place_order() {
     let p = at("r", &["p"]);
-    let reference = probed(probe_over_a_guard_r(), &p);
+    let reference = probed(&probe_over_a_guard_r(), &p);
     let trials = reference.trials(&p);
     assert_eq!(trials.len(), 2);
     let expected = |n: i64, f: bool, x: i64| {
@@ -1881,7 +1875,7 @@ fn a_trial_supposing_gives_each_place_its_own_view_supposes_with_the_outcome_in_
 #[test]
 fn a_trial_inside_a_trial_supposes_only_the_places_of_its_own_view() {
     let log = at("r", &["log"]);
-    let reference = probed(probes_inside_a_probe_r(), &log);
+    let reference = probed(&probes_inside_a_probe_r(), &log);
     let q = path("r", [step("elems"), index(0), step("q")]);
     let k = path("r", [step("elems"), index(0), step("k")]);
     for outer in reference.trials(&log) {
@@ -1902,7 +1896,7 @@ fn a_trial_inside_a_trial_supposes_only_the_places_of_its_own_view() {
 #[test]
 fn a_trial_read_places_name_each_constraint_s_place_and_none_for_a_settled_read() {
     let p = at("r", &["p"]);
-    let reference = probed(probe_over_a_guard_r(), &p);
+    let reference = probed(&probe_over_a_guard_r(), &p);
     for trial in reference.trials(&p) {
         assert_eq!(
             trial.read_places(),
@@ -1917,7 +1911,7 @@ fn a_trial_read_places_name_each_constraint_s_place_and_none_for_a_settled_read(
 #[test]
 fn a_trial_reference_gives_the_declaration_it_memoised_for_a_node_and_none_elsewhere() {
     let p = at("r", &["p"]);
-    let reference = probed(probe_over_a_guard_r(), &p);
+    let reference = probed(&probe_over_a_guard_r(), &p);
     let trials = reference.trials(&p);
     let (g, x) = (at("r", &["g"]), at("r", &["g", "x"]));
     let guard_on_f = guard(sibling("f"), "g.m");

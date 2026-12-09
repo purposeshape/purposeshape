@@ -6,21 +6,11 @@ use reify_eval_core::{Core, Cx, Failure, Kind, KindId, Outcome, Produced, Store}
 
 use super::super::design::*;
 use super::super::reach::Shape;
-use super::super::reference::Reference;
 use super::super::session::{core_with_probe, toy_core};
+use super::super::under_r::{at, probed, read};
 use super::{Against, compare};
 use crate::probe::{Log, Probe, Saw, Sight};
 use crate::toy;
-
-/// The path `steps` down from r, each step named.
-fn at(steps: &[&str]) -> ModelPath {
-    path("r", steps.iter().map(|name| step(name)))
-}
-
-/// A binding to the place `steps` down from the declarer, each named.
-fn read(steps: &[&str]) -> Bind {
-    declarer(steps.iter().map(|name| step(name)))
-}
 
 /// One candidate of the probe r/p: n, f and g/x.
 fn candidate(n: Part, f: bool, x: i64) -> Vec<Part> {
@@ -80,17 +70,10 @@ fn logged(mut core: Core, design: &Inputs) -> Log {
     toy::value_of::<Log>(answer)
 }
 
-/// The reference of `design` once it has answered the probe r/p.
-fn probed(design: &Inputs) -> Reference {
-    let mut reference = Reference::new(design.clone());
-    reference.answer(&at(&["p"])).expect("the design is valid");
-    reference
-}
-
 /// What the comparison finds of the log an honest core gives on `design`.
 fn compared_honestly(design: &Inputs) -> BTreeSet<Shape> {
     let log = logged(toy_core(Store::default()), design);
-    match compare(design, &probed(design), &at(&["p"]), &log) {
+    match compare(design, &probed(design, &at(&["p"])), &at(&["p"]), &log) {
         Ok(shapes) => shapes,
         Err(contradiction) => panic!("the honest core contradicts: {contradiction}"),
     }
@@ -231,7 +214,7 @@ fn a_probe_reporting_each_trial_under_another_candidate_contradicts_the_edited_s
         core_with_probe::<FaultyProbe<TrialsReversed>>(Store::default()),
         &design,
     );
-    let contradiction = compare(&design, &probed(&design), &at(&["p"]), &log)
+    let contradiction = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log)
         .expect_err("over_n is 11 under n = 1 and 13 under n = 3");
     assert_eq!(contradiction.against, Against::Edited, "{contradiction}");
     assert_eq!(contradiction.place, at(&["over_n"]), "{contradiction}");
@@ -244,7 +227,7 @@ fn a_probe_flagging_every_read_not_depended_contradicts_the_unedited_snapshot() 
         core_with_probe::<FaultyProbe<NeverDepended>>(Store::default()),
         &design,
     );
-    let contradiction = compare(&design, &probed(&design), &at(&["p"]), &log)
+    let contradiction = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log)
         .expect_err("over_n depended on n, which in the snapshot reads the probe");
     assert_eq!(contradiction.against, Against::Unedited, "{contradiction}");
     assert_eq!(contradiction.place, at(&["over_n"]), "{contradiction}");
@@ -267,5 +250,5 @@ fn a_log_missing_a_trial_the_reference_ran_is_refused() {
         core_with_probe::<FaultyProbe<LastTrialDropped>>(Store::default()),
         &design,
     );
-    let _ = compare(&design, &probed(&design), &at(&["p"]), &log);
+    let _ = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log);
 }

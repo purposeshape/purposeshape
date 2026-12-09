@@ -244,35 +244,13 @@ mod tests {
 
     use super::super::design::*;
     use super::super::edited_snapshot::EditedSnapshot;
-    use super::super::reference::Reference;
+    use super::super::under_r::{at, probed, r, read};
     use super::{Compared, Shape, compared};
-
-    /// The root scope r over "r.m" holding `held`, beside `others`.
-    fn r<'a>(
-        held: impl IntoIterator<Item = (&'a str, Decl)>,
-        others: impl IntoIterator<Item = (Key, Val)>,
-    ) -> Inputs {
-        let held = members(held.into_iter().map(|(name, decl)| (step(name), decl)));
-        let mut all = inputs([(root("r"), declaration(scope("r.m"))), (named("r.m"), held)]);
-        all.extend(others);
-        all
-    }
-
-    /// The path `steps` down from r, each step named.
-    fn at(steps: &[&str]) -> ModelPath {
-        path("r", steps.iter().map(|name| step(name)))
-    }
-
-    /// A binding to the place `steps` down from the declarer, each named.
-    fn read(steps: &[&str]) -> Bind {
-        declarer(steps.iter().map(|name| step(name)))
-    }
 
     /// What is compared in each trial of the probe r/p of `design`.
     fn compared_per_trial(design: &Inputs) -> Vec<Compared> {
         let p = at(&["p"]);
-        let mut reference = Reference::new(design.clone());
-        reference.answer(&p).expect("the design is valid");
+        let reference = probed(design, &p);
         let trials = reference.trials(&p);
         assert!(!trials.is_empty(), "the probe ran trials");
         let compare = |trial| {

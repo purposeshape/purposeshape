@@ -144,29 +144,9 @@ mod tests {
 
     use super::super::design::*;
     use super::super::reference::{Reference, Trial};
+    use super::super::under_r::{at, probed, r, read};
     use super::{EditedSnapshot, fresh_core};
     use crate::toy;
-
-    /// The root scope r over "r.m" holding `held`, beside `others`.
-    fn r<'a>(
-        held: impl IntoIterator<Item = (&'a str, Decl)>,
-        others: impl IntoIterator<Item = (Key, Val)>,
-    ) -> Inputs {
-        let held = members(held.into_iter().map(|(name, decl)| (step(name), decl)));
-        let mut all = inputs([(root("r"), declaration(scope("r.m"))), (named("r.m"), held)]);
-        all.extend(others);
-        all
-    }
-
-    /// The path `steps` down from r, each step named.
-    fn at(steps: &[&str]) -> ModelPath {
-        path("r", steps.iter().map(|name| step(name)))
-    }
-
-    /// A binding to the place `steps` down from the declarer, each named.
-    fn read(steps: &[&str]) -> Bind {
-        declarer(steps.iter().map(|name| step(name)))
-    }
 
     /// The probe of the problem at "problem" over `unknowns`, reading
     /// `constraints`.
@@ -176,13 +156,6 @@ mod tests {
             unknowns.iter().map(|steps| read(steps)),
             constraints.iter().map(|steps| read(steps)),
         )
-    }
-
-    /// The reference of `design` once it has answered the probe r/p.
-    fn probed(design: &Inputs) -> Reference {
-        let mut reference = Reference::new(design.clone());
-        reference.answer(&at(&["p"])).expect("the design is valid");
-        reference
     }
 
     /// The trials of the probe r/p.
@@ -224,7 +197,7 @@ mod tests {
                 (named("problem"), problem([vec![Part::Int(2)]], 1)),
             ],
         );
-        let reference = probed(&design);
+        let reference = probed(&design, &at(&["p"]));
         let edited = EditedSnapshot::of(&design, &trials(&reference)[0])
             .expect("n is a member of the scope r");
         let [n, over_n] = answers(&edited, &[at(&["n"]), at(&["over_n"])])
@@ -260,7 +233,7 @@ mod tests {
     #[test]
     fn two_supposed_places_in_two_members_inputs_are_both_edited() {
         let design = guard_on_f();
-        let reference = probed(&design);
+        let reference = probed(&design, &at(&["p"]));
         let edits = trials(&reference)
             .iter()
             .map(|trial| EditedSnapshot::of(&design, trial).expect("f and g/x are members"));
@@ -303,7 +276,7 @@ mod tests {
                 ),
             ],
         );
-        let reference = probed(&design);
+        let reference = probed(&design, &at(&["p"]));
         let edited = EditedSnapshot::of(&design, &trials(&reference)[0])
             .expect("a place no read reached needs no edit");
         assert_eq!(*edited.replaced(), replaced([("r.m", &["n"])]));
@@ -335,7 +308,7 @@ mod tests {
                 (named("problem"), problem([vec![Part::Int(5)]], 1)),
             ],
         );
-        let reference = probed(&design);
+        let reference = probed(&design, &at(&["p"]));
         assert!(
             EditedSnapshot::of(&design, &trials(&reference)[0]).is_none(),
             "an element's declaration is the collection's, shared by every element"
@@ -362,7 +335,7 @@ mod tests {
                 ),
             ],
         );
-        let reference = probed(&design);
+        let reference = probed(&design, &at(&["p"]));
         assert!(
             EditedSnapshot::of(&design, &trials(&reference)[0]).is_none(),
             "elems/[0]/k and elems/[1]/k share the declaration at \"elem.m\" k, which one \
@@ -383,7 +356,7 @@ mod tests {
                 (named("problem"), problem([vec![Part::Int(5)]], 2)),
             ],
         );
-        let reference = probed(&design);
+        let reference = probed(&design, &at(&["p"]));
         let edited = EditedSnapshot::of(&design, &trials(&reference)[0])
             .expect("nothing is declared at r/none");
         assert!(edited.replaced().is_empty(), "{:?}", edited.replaced());
