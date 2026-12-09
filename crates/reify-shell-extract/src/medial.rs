@@ -34,6 +34,7 @@
 
 use reify_ir::value::SampledField;
 
+use crate::grid::{normalize3, sample_at_index};
 use crate::grid_validation::{GridValidationError, validate_regular3d};
 use crate::walk_direction::medial_walk_direction;
 
@@ -649,7 +650,7 @@ pub fn compute_medial_mask(
 
     // Pre-compute the per-voxel gradient once before the main loop.
     // Avoids repeating the finite-difference stencil inside the hot
-    // path; the lookup is O(1) via i*ny*nz + j*nz + k.
+    // path; the lookup is O(1), laid out as `SampledField::flat_index_3d`.
     let gradient_grid = precompute_gradient_grid(sdf, band_width);
 
     // Parallel outer (i-axis) loop.
@@ -721,7 +722,7 @@ pub fn compute_medial_mask(
                                 "gradient cache indexed for out-of-band voxel: \
                                  |phi|={phi} > band_width={band_width}"
                             );
-                            let grad = gradient_grid_ref[i * ny * nz + j * nz + k];
+                            let grad = gradient_grid_ref[sdf.flat_index_3d([i, j, k])];
                             // `phi` is handed on rather than re-read, so the
                             // ridge fallback's interior test is made on the very
                             // value the band filter and debug_assert above gate.
@@ -837,12 +838,6 @@ pub fn compute_medial_mask(
     })
 }
 
-/// Floor on `‖∇φ‖` below which the voxel's gradient is treated as
-/// degenerate and the voxel is skipped. Catches the central-difference
-/// zero at exact-medial points (where the SDF gradient is genuinely
-/// undefined) and at flat-interior voxels far from the surface.
-pub(crate) const GRADIENT_EPSILON: f64 = 1e-6;
-
 /// Floor on `|φ|` for treating an SDF sample as bit-exact zero in the
 /// zero-crossing walk. Used both to short-circuit the walk when a
 /// stepped sample lands exactly on the surface (a real possibility
@@ -873,16 +868,6 @@ fn validate_flat_data_length(
         });
     }
     Ok(())
-}
-
-/// Look up `φ` at integer voxel indices `[i, j, k]`. Assumes
-/// row-major axis-0-outermost layout (matches
-/// [`SampledField::data`]).
-pub(crate) fn sample_at_index(sdf: &SampledField, idx: [usize; 3]) -> f64 {
-    let [i, j, k] = idx;
-    let nj = sdf.axis_grids[1].len();
-    let nk = sdf.axis_grids[2].len();
-    sdf.data[i * nj * nk + j * nk + k]
 }
 
 /// Convert integer voxel indices to world coordinates via
@@ -1020,8 +1005,8 @@ pub(crate) fn gradient_at_index(sdf: &SampledField, idx: [usize; 3]) -> [f64; 3]
 /// Pass `f64::INFINITY` to disable the gate and compute every slot
 /// (useful for testing the strict-equality contract on all voxels).
 ///
-/// **Index formula.** The formula `i*nj*nk + j*nk + k` is identical to
-/// [`sample_at_index`]'s layout so cache reads in the main loop are
+/// **Index formula.** The cache is laid out as the field's own data,
+/// [`SampledField::flat_index_3d`], so cache reads in the main loop are
 /// cache-line-friendly for the innermost (k) sweep.
 ///
 /// Memory cost at 256³ is ~384 MB (16 M voxels × 24 B); flagged for
@@ -1066,11 +1051,13 @@ pub(crate) fn precompute_gradient_grid(sdf: &SampledField, band_width: f64) -> V
             .zip(grid.chunks_mut(chunk_size * ny * nz))
         {
             handles.push(s.spawn(move || {
-                for (idx, &i) in chunk.iter().enumerate() {
+                let chunk_base = sdf.flat_index_3d([chunk[0], 0, 0]);
+                for &i in chunk {
                     for j in 0..ny {
                         for k in 0..nz {
                             if sample_at_index(sdf, [i, j, k]).abs() <= band_width {
-                                dst[idx * ny * nz + j * nz + k] = gradient_at_index(sdf, [i, j, k]);
+                                dst[sdf.flat_index_3d([i, j, k]) - chunk_base] =
+                                    gradient_at_index(sdf, [i, j, k]);
                             }
                             // else: out-of-band; slot stays at the [0.0; 3]
                             // sentinel from the initial vec! allocation.
@@ -1257,15 +1244,6 @@ pub(crate) fn surface_patches_distinct(
 ) -> bool {
     let dot = g_plus[0] * g_minus[0] + g_plus[1] * g_minus[1] + g_plus[2] * g_minus[2];
     dot < threshold
-}
-
-pub(crate) fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if n < GRADIENT_EPSILON {
-        None
-    } else {
-        Some([v[0] / n, v[1] / n, v[2] / n])
-    }
 }
 
 #[cfg(test)]
@@ -2137,7 +2115,7 @@ mod tests {
             for j in 0..ny {
                 for k in 0..nz {
                     let expected = gradient_at_index(&sdf, [i, j, k]);
-                    let got = grid[i * ny * nz + j * nz + k];
+                    let got = grid[sdf.flat_index_3d([i, j, k])];
                     assert_eq!(
                         got, expected,
                         "gradient mismatch at ({i},{j},{k}): \
@@ -2194,7 +2172,7 @@ mod tests {
             for j in 0..ny {
                 for k in 0..nz {
                     let phi = sample_at_index(&sdf, [i, j, k]);
-                    let slot = grid[i * ny * nz + j * nz + k];
+                    let slot = grid[sdf.flat_index_3d([i, j, k])];
                     if phi.abs() <= band_width {
                         in_band_count += 1;
                         let expected = gradient_at_index(&sdf, [i, j, k]);

@@ -17,8 +17,9 @@ use std::collections::HashSet;
 
 use reify_ir::value::SampledField;
 
+use crate::grid::sample_at_index;
 use crate::grid_validation::{GridValidationError, validate_regular3d};
-use crate::medial::{MedialMask, sample_at_index};
+use crate::medial::MedialMask;
 
 /// Triangle mesh representing the mid-surface of a thin solid.
 ///
