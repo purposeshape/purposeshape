@@ -897,22 +897,26 @@ fn structure_member_root_exprs(module: &ParsedModule) -> Vec<&Expr> {
         .collect()
 }
 
-/// Helper: locate the first `EnumAccess` expression in a parsed module's
-/// structure declarations.  Returns the matched `(type_name, variant)`
-/// pair, or `None` if no `EnumAccess` is present.
-///
-/// Scans the member root expressions in declaration order (see
-/// `structure_member_root_exprs`), so the `EnumAccess` that appears first in
-/// the source wins, whether it is a `Param` default or a `Let` value.
-fn find_first_enum_access(module: &ParsedModule) -> Option<(String, String)> {
+/// Helper: the `(type_name, variant)` pair of every structure member root
+/// expression in `module` that is an `EnumAccess`, in declaration order (see
+/// `structure_member_root_exprs`).
+fn structure_member_enum_accesses(module: &ParsedModule) -> Vec<(String, String)> {
     structure_member_root_exprs(module)
         .into_iter()
-        .find_map(|expr| match &expr.kind {
+        .filter_map(|expr| match &expr.kind {
             ExprKind::EnumAccess { type_name, variant } => {
                 Some((type_name.clone(), variant.clone()))
             }
             _ => None,
         })
+        .collect()
+}
+
+/// Helper: the first of `structure_member_enum_accesses`, so the
+/// `EnumAccess` that appears first in the source wins, whether it is a
+/// `Param` default or a `Let` value; `None` if no `EnumAccess` is present.
+fn find_first_enum_access(module: &ParsedModule) -> Option<(String, String)> {
+    structure_member_enum_accesses(module).into_iter().next()
 }
 
 /// (a) When `parse_with_prelude_enums` is given an enum name that is NOT
@@ -1054,16 +1058,7 @@ fn parse_with_prelude_enums_borrows_static_names_across_calls() {
         module2.errors
     );
 
-    // Collect all EnumAccess root-expr values from S2.
-    let accesses: Vec<(String, String)> = structure_member_root_exprs(&module2)
-        .into_iter()
-        .filter_map(|expr| match &expr.kind {
-            ExprKind::EnumAccess { type_name, variant } => {
-                Some((type_name.clone(), variant.clone()))
-            }
-            _ => None,
-        })
-        .collect();
+    let accesses = structure_member_enum_accesses(&module2);
     assert!(
         accesses.contains(&("PreludeEnumB".to_string(), "Z".to_string())),
         "expected PreludeEnumB.Z → EnumAccess; got: {:?}",
