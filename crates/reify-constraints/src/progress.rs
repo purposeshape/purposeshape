@@ -93,7 +93,7 @@ pub(crate) struct ProgressObserver {
 impl<I: State<Float = f64>> Observe<I> for ProgressObserver {
     fn observe_iter(&mut self, state: &I, _kv: &KV) -> Result<(), Error> {
         let iter = self.meter.count_iteration();
-        if iter % ITERATIONS_PER_REPORT == 0 {
+        if iter.is_multiple_of(ITERATIONS_PER_REPORT) {
             self.meter.sink.on_progress(&SolveProgress {
                 solver_kind: SolverKind::NelderMead,
                 iter,
