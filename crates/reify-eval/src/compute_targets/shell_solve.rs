@@ -284,8 +284,12 @@ pub(crate) fn build_mid_stress_field(mid: Vec<f64>) -> Value {
 /// square `16 × 16` in-plane grid with **isotropic spacing** and the medial
 /// plane exactly 3 voxels deep (`NZ = 7`, `z ∈ {−3,…,3}·sp`). Anisotropic
 /// spacing (z far finer than x/y, as a thin body's true aspect ratio would
-/// force) collapses the mask to empty and produced the empty
-/// `ShellGuiMeshData.vertices` that failed the θ accessor test. The test
+/// force) was observed to collapse the mask to empty, producing the empty
+/// `ShellGuiMeshData.vertices` that failed the θ accessor test — but that was
+/// measured while this builder still flattened its data z-outermost, transposed
+/// against every reader, and has not been re-measured on the axis-0-outermost
+/// layout. Isotropy is kept as the proven configuration, not on the strength
+/// of that observation. The test
 /// `build_slab_sdf_extracts_its_mid_plane_at_thickness_h` pins the extracted
 /// plane: within one voxel of `z = 0`, at thickness `height` to within one voxel.
 ///
@@ -723,8 +727,8 @@ mod tests {
                     sf.axis_grids.iter().all(|g| !g.is_empty()),
                     "every axis grid must be non-empty (shell-extract contract)"
                 );
-                // Fully-isotropic spacing — the regime that keeps the medial mask
-                // non-empty (anisotropic z-fine spacing collapses it to empty).
+                // Fully-isotropic spacing — the proven configuration that
+                // `build_slab_sdf`'s doc describes.
                 assert!(
                     sf.spacing.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-18),
                     "slab spacing must be isotropic, got {:?}",
