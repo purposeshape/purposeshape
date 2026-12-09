@@ -335,7 +335,7 @@ const ERROR_EXIT: u8 = 125;
 /// [`ERROR_EXIT`], which PRD §6.7 forbids for absent statuses. Its consumer is
 /// dark-factory 5796's cadenced sweep, which must tell an unreachable task
 /// store from a clean run without parsing stderr.
-const TASKS_DB_ABSENT_EXIT: u8 = 255;
+const STATUSES_UNAVAILABLE_EXIT: u8 = 255;
 
 /// Count High-severity findings and clamp to u8.
 ///
@@ -413,9 +413,9 @@ struct Args {
     /// task/runs-db/git machinery below.
     print_repo_id: bool,
     /// `--require-tasks-db`: opt-in. When set, task statuses unavailable to a
-    /// status-reading detector are a refusal ([`TASKS_DB_ABSENT_EXIT`]) rather
-    /// than the §6.7 fail-soft. Valid only for a run set that reads them
-    /// ([`run_set_reads_tasks_db`]).
+    /// status-reading detector are a refusal ([`STATUSES_UNAVAILABLE_EXIT`])
+    /// rather than the §6.7 fail-soft. Valid only for a run set that reads
+    /// them ([`run_set_reads_tasks_db`]).
     require_tasks_db: bool,
 }
 
@@ -1203,7 +1203,7 @@ fn main() -> ExitCode {
         && let Some(cause) = status_source.unavailable_cause()
     {
         eprintln!("reify-audit: {}", tasks_db_refusal(cause));
-        return ExitCode::from(TASKS_DB_ABSENT_EXIT);
+        return ExitCode::from(STATUSES_UNAVAILABLE_EXIT);
     }
 
     // Load tasks: JSON-file fixture (tests) OR live fused-memory MCP (prod).
@@ -1297,7 +1297,7 @@ fn main() -> ExitCode {
             Ok(findings) => findings,
             Err(refusal) => {
                 eprintln!("reify-audit: {refusal}");
-                return ExitCode::from(TASKS_DB_ABSENT_EXIT);
+                return ExitCode::from(STATUSES_UNAVAILABLE_EXIT);
             }
         }
     };
