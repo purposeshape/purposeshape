@@ -528,6 +528,11 @@ impl Family {
         scope.child(step(kind.opener_name()))
     }
 
+    /// How the opener names `place`: as the scope it sits in names it.
+    pub fn opener_names(&self, place: &ModelPath) -> Bind {
+        self.template.opener_in.names(place)
+    }
+
     /// The places the slots on trial are, in order.
     pub fn unknowns(&self, on_trial: &OnTrial) -> Vec<ModelPath> {
         on_trial.iter().map(|at| self.slots[*at].place()).collect()

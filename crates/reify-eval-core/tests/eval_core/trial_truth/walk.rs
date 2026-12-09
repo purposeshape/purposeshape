@@ -13,7 +13,7 @@ use std::fmt;
 
 use reify_eval_core::{Core, Erased, Outcome};
 
-use crate::sequences::design::{Inputs, ModelPath, Part};
+use crate::sequences::design::{Bind, Inputs, ModelPath, Part};
 
 use super::judge::{judge, lined_up, not_lined_up, traced};
 use super::mismatch::{Check, Failures, Fault, Mismatch, Shown};
@@ -356,7 +356,10 @@ impl Walk<'_> {
                 .iter()
                 .map(|candidate| family.supposes_another_type(self.kind, case.on_trial, candidate))
                 .collect();
-            self.reached.log(log, &truth, &another_type);
+            let first_read = case.reads().first().map(|read| family.opener_names(read));
+            let first_read_passed = matches!(first_read, Some(Bind::Passed(_)));
+            self.reached
+                .log(log, &truth, &another_type, first_read_passed);
         }
         let real = played.told.real_design(&ask.on, &self.family.reads);
         if let (KindOfFamily::Probe, Some(real)) = (self.kind, &real) {
