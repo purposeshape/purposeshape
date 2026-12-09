@@ -73,11 +73,30 @@ fn recording_sink() -> (Arc<dyn SolveProgressSink>, Arc<Mutex<Vec<SolveProgress>
     (sink, events)
 }
 
+/// The same bounds with no objective: a short solve that ends `Solved`.
+fn bounded_feasibility(n_params: usize) -> ResolutionProblem {
+    ResolutionProblem {
+        objective: None,
+        ..bounded_sum_maximisation(n_params, true)
+    }
+}
+
 fn sorted_rendering(values: &HashMap<ValueCellId, Value>) -> BTreeMap<ValueCellId, String> {
     values
         .iter()
         .map(|(id, value)| (id.clone(), format!("{value:?}")))
         .collect()
+}
+
+/// A rendering of a whole outcome that is equal exactly when the outcomes are.
+fn outcome_rendering(result: &SolveResult) -> String {
+    match result {
+        SolveResult::Solved { values, unique } => {
+            format!("Solved unique={unique} {:?}", sorted_rendering(values))
+        }
+        SolveResult::Infeasible { diagnostics } => format!("Infeasible {diagnostics:?}"),
+        SolveResult::NoProgress { reason } => format!("NoProgress {reason}"),
+    }
 }
 
 fn assert_one_event_per_interval(events: &[SolveProgress]) {
@@ -118,33 +137,19 @@ fn solve_with_progress_reports_once_per_interval_with_a_non_increasing_best_cost
 
 #[test]
 fn a_reporting_solve_returns_what_a_silent_solve_returns() {
-    let problem = bounded_sum_maximisation(20, true);
-    let (sink, _events) = recording_sink();
+    // The long fixture ends Infeasible at the iteration limit; the short one
+    // ends Solved, so the resolved values are compared too.
+    let long = bounded_sum_maximisation(20, true);
+    let short = bounded_feasibility(3);
+    assert!(matches!(
+        DimensionalSolver.solve(&short),
+        SolveResult::Solved { .. }
+    ));
 
-    let silent = DimensionalSolver.solve(&problem);
-    let reporting = DimensionalSolver.solve_with_progress(&problem, None, sink);
-
-    match (silent, reporting) {
-        (
-            SolveResult::Solved {
-                values: silent_values,
-                unique: silent_unique,
-            },
-            SolveResult::Solved {
-                values: reporting_values,
-                unique: reporting_unique,
-            },
-        ) => {
-            assert_eq!(silent_unique, reporting_unique);
-            assert_eq!(
-                sorted_rendering(&silent_values),
-                sorted_rendering(&reporting_values)
-            );
-        }
-        (SolveResult::Infeasible { .. }, SolveResult::Infeasible { .. })
-        | (SolveResult::NoProgress { .. }, SolveResult::NoProgress { .. }) => {}
-        (silent, reporting) => {
-            panic!("outcomes differ: silent {silent:?}, reporting {reporting:?}")
-        }
+    for problem in [long, short] {
+        let (sink, _events) = recording_sink();
+        let silent = DimensionalSolver.solve(&problem);
+        let reporting = DimensionalSolver.solve_with_progress(&problem, None, sink);
+        assert_eq!(outcome_rendering(&silent), outcome_rendering(&reporting));
     }
 }
