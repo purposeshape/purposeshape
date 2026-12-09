@@ -99,9 +99,9 @@ impl Autos {
     ///
     /// # Panics
     ///
-    /// Where either fails: the static chain reify-expr's `call_site_number`
-    /// gave has drifted from the chain the walk makes at, and the unknown
-    /// read would be another call's.
+    /// Where either fails: the static chain reify-expr's `call_chain` gave
+    /// has drifted from the chain the walk makes at, and the unknown read
+    /// would be another call's.
     fn assert_made_at_their_sites(&self, request: &MakeRequest) {
         let MadeAt::Chain(at) = request.at else {
             return;

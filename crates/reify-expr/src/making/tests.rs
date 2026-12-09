@@ -584,23 +584,28 @@ fn constructors_by_place(tree: &CompiledExpr) -> Vec<(Vec<usize>, &CompiledExpr,
     found
 }
 
+/// One constructor of a tree, seen from outside the walk.
+struct StaticChain {
+    place: Vec<usize>,
+    in_lambda: bool,
+    chain: Option<Vec<u64>>,
+}
+
 /// The static chain of each constructor of `member`'s tree, by place, and
 /// every chain one real walk of that tree asks `reader` to make at.
 fn static_and_walked_chains(
     compiled: &Compiled,
     member: &str,
     reader: &StubReader,
-) -> (
-    Vec<(Vec<usize>, bool, Option<Vec<u64>>)>,
-    BTreeSet<Vec<u64>>,
-) {
+) -> (Vec<StaticChain>, BTreeSet<Vec<u64>>) {
     let tree = compiled.cell(member);
     pending_eval(compiled, member, reader);
     let statics = constructors_by_place(tree)
         .into_iter()
-        .map(|(place, _, in_lambda)| {
-            let chain = call_chain(tree, &place);
-            (place, in_lambda, chain)
+        .map(|(place, _, in_lambda)| StaticChain {
+            chain: call_chain(tree, &place),
+            place,
+            in_lambda,
         })
         .collect();
     (statics, reader.chains().into_iter().collect())
@@ -611,7 +616,12 @@ fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
     let compiled = compiled();
     let reader = StubReader::new().with("x", mm(1.0));
     let (statics, walked) = static_and_walked_chains(&compiled, "numbered", &reader);
-    for (place, in_lambda, chain) in &statics {
+    for StaticChain {
+        place,
+        in_lambda,
+        chain,
+    } in &statics
+    {
         if *in_lambda {
             assert_eq!(
                 *chain, None,
@@ -629,14 +639,14 @@ fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
     assert_eq!(
         statics
             .iter()
-            .filter(|(_, in_lambda, _)| *in_lambda)
+            .filter(|constructor| constructor.in_lambda)
             .count(),
         1,
         "one constructor is in `generate`'s lambda"
     );
     let static_chains: BTreeSet<Vec<u64>> = statics
         .iter()
-        .filter_map(|(_, _, chain)| chain.clone())
+        .filter_map(|constructor| constructor.chain.clone())
         .collect();
     let walked_at_no_site: BTreeSet<Vec<u64>> = walked
         .iter()
@@ -662,7 +672,7 @@ fn a_call_in_a_quantifiers_predicate_has_no_static_chain() {
     let (statics, walked) = static_and_walked_chains(&compiled, "over_list", &reader);
     assert_eq!(statics.len(), 1, "one `Plate`, in the predicate");
     assert_eq!(
-        statics[0].2, None,
+        statics[0].chain, None,
         "a call in a quantifier's predicate is made at the element's index"
     );
     assert_eq!(

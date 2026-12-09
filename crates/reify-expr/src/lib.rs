@@ -44,7 +44,7 @@ pub use branch_signature::{
     BranchChoice, BranchEntry, BranchRecord, CALLEE_MARKER, DEPENDENT_MARKER,
     RESERVED_PATH_SEGMENTS, KinkKind, KinkSite, ReductionKind, first_divergence,
 };
-pub use call_sites::{MadeAt, call_site_number};
+pub use call_sites::{MadeAt, call_chain};
 pub use dual::{DualValue, Tangent};
 pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};

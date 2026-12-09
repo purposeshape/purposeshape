@@ -61,8 +61,8 @@ impl Unit {
     }
 
     /// Each `auto` the tree writes as a constructor call's argument, with the
-    /// reference it compiled to, in site order; a call in a lambda body has
-    /// no chain, and its `auto` is none of these.
+    /// reference it compiled to, in site order; a call with no static chain,
+    /// in a lambda body or a quantifier's predicate, contributes none.
     pub fn constructor_autos(&self) -> Vec<(ValueCellId, ConstructorAuto)> {
         let mut autos = Vec::new();
         for site in self.sites.iter() {

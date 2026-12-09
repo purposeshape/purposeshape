@@ -10,9 +10,10 @@
 //! a call with a chain. Every other stays unlisted: one in a guard's
 //! condition, a constraint, an objective, a count, a forall range, a
 //! nameless member, a braces table, an argument written in braces or for a
-//! keyed entry, an applied constraint definition's argument, or a call in a
-//! lambda body. Both the record on the member table and
-//! [`crate::TableReads::unlisted`] read this rule.
+//! keyed entry, an applied constraint definition's argument, or a call with
+//! no static chain (in a lambda body or a quantifier's predicate). Both the
+//! record on the member table and [`crate::TableReads::unlisted`] read this
+//! rule.
 
 use std::collections::HashSet;
 

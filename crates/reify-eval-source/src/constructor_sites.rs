@@ -23,8 +23,9 @@ pub struct ConstructorSite {
     /// The definition the call makes an instance of.
     pub definition: DefinitionName,
     /// The chain the walk makes the call's instance at, as reify-expr's one
-    /// numbering rule names it: the call's site number in the tree. `None`
-    /// for a call in a lambda body, which is numbered when it is applied.
+    /// numbering rule names it (`reify_expr::call_chain`). `None` for a call
+    /// in a lambda body or a quantifier's predicate, whose chain source does
+    /// not fix.
     pub chain: Option<CallChain>,
     /// The call's arguments, in the definition's parameter order.
     pub arguments: Vec<SiteArgument>,
@@ -58,8 +59,9 @@ impl ConstructorSites {
                 .map(|(request, definition)| ConstructorSite {
                     place: request.place.clone(),
                     definition,
-                    chain: reify_expr::call_site_number(tree, &request.place)
-                        .map(|number| CallChain::new(vec![number]).expect("a chain of one index")),
+                    chain: reify_expr::call_chain(tree, &request.place).map(|chain| {
+                        CallChain::new(chain).expect("a call's chain ends in its own number")
+                    }),
                     arguments: request
                         .arguments
                         .iter()

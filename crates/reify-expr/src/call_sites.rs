@@ -30,6 +30,10 @@
 //! read's is that, then the read's own number. A constructor or a member
 //! read reached through an iteration over a set, or through a link with no
 //! number, has no chain ([`MadeAt`]), and so makes or opens nothing.
+//! A constructor's, a user function's and a built-in's arguments are
+//! evaluated outside their sites, so of a tree's own nodes only a
+//! quantifier's predicate is inside a site, and a call there is made at an
+//! element's index: [`call_chain`] answers the chain source fixes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -90,25 +94,47 @@ impl TreeNumbers {
     }
 }
 
-/// The number of the site at `place` in `tree`, the child indices from the
-/// root in [`CompiledExpr::for_each_child`] order: the one numbering rule
-/// seen from outside the walk. `None` where no node or no site stands
-/// there, or where the node is inside a lambda body, which is numbered when
-/// it is applied.
-pub fn call_site_number(tree: &CompiledExpr, place: &[usize]) -> Option<u64> {
+/// The chain the walk makes the call at `place` in `tree` at, in every
+/// evaluation of `tree`: the call's site number alone, for a call inside no
+/// site. `place` is the child indices from the root in
+/// [`CompiledExpr::for_each_child`] order. `None` where no node or no site
+/// stands there, where the node is inside a lambda body, which is numbered
+/// when it is applied, or inside a quantifier's predicate, which is made at
+/// each element's index.
+pub fn call_chain(tree: &CompiledExpr, place: &[usize]) -> Option<Vec<u64>> {
     let mut node = tree;
     for &index in place {
-        let mut position = 0;
-        let mut found = None;
-        node.for_each_child(&mut |child| {
-            if position == index {
-                found = Some(child);
-            }
-            position += 1;
-        });
-        node = found?;
+        let child = nth_child(node, index)?;
+        if is_quantifier_predicate(node, child) {
+            return None;
+        }
+        node = child;
     }
-    TreeNumbers::of_tree(tree).site(node)
+    TreeNumbers::of_tree(tree)
+        .site(node)
+        .map(|number| vec![number])
+}
+
+/// The child of `node` at `index` in [`CompiledExpr::for_each_child`] order.
+fn nth_child(node: &CompiledExpr, index: usize) -> Option<&CompiledExpr> {
+    let mut position = 0;
+    let mut found = None;
+    node.for_each_child(&mut |child| {
+        if position == index {
+            found = Some(child);
+        }
+        position += 1;
+    });
+    found
+}
+
+/// Whether `child` is the predicate of the quantifier `node`, which the walk
+/// evaluates inside the quantifier's site, once per element.
+fn is_quantifier_predicate(node: &CompiledExpr, child: &CompiledExpr) -> bool {
+    matches!(
+        &node.kind,
+        CompiledExprKind::Quantifier { predicate, .. } if std::ptr::eq(child, &**predicate)
+    )
 }
 
 /// Where a constructor call makes its instance, or a member read opens a
