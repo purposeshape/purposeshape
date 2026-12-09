@@ -10,6 +10,7 @@
 //! **Scope**: PRD kinematic-constraints §6.2 + §9.2, task 3841.
 
 use crate::ffi::ffi::{OcctShape, Transform3Props};
+use crate::ffi_fault::FfiFault;
 use crate::Transform3;
 use reify_ir::QueryError;
 
@@ -42,8 +43,10 @@ pub(crate) fn distance_with_transform(
     b: &OcctShape,
     t: &Transform3,
 ) -> Result<f64, QueryError> {
-    crate::ffi::ffi::distance_with_transform(a, b, &Transform3Props::from(t))
-        .map_err(|e| QueryError::QueryFailed(e.to_string()))
+    Ok(
+        crate::ffi::ffi::distance_with_transform(a, b, &Transform3Props::from(t))
+            .map_err(FfiFault::from)?,
+    )
 }
 
 /// Probe whether `a` and `b` interfere after pre-composing `t_rel` into the
@@ -57,6 +60,8 @@ pub(crate) fn interferes_with_transform(
     b: &OcctShape,
     t: &Transform3,
 ) -> Result<bool, QueryError> {
-    crate::ffi::ffi::interferes_with_transform(a, b, &Transform3Props::from(t))
-        .map_err(|e| QueryError::QueryFailed(e.to_string()))
+    Ok(
+        crate::ffi::ffi::interferes_with_transform(a, b, &Transform3Props::from(t))
+            .map_err(FfiFault::from)?,
+    )
 }

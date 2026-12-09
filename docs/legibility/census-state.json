@@ -1,7 +1,7 @@
 {
-  "last_census_as_of_sha": "2eebd70872c1dce4c957f7ffcc5fb544f21fd1f4",
-  "last_census_at": "2026-11-12",
-  "last_census_report": "plans/confusion-census-2026-11-12.md",
-  "last_census_run_id": "census-reify-20261112",
-  "session_watermark": "2026-11-12T00:00:00+00:00"
+  "last_census_as_of_sha": "959ed158f83c7ff5624955b353e3ee16d34f0f47",
+  "last_census_at": "2026-12-06",
+  "last_census_report": "plans/confusion-census-2026-12-06.md",
+  "last_census_run_id": "census-reify-20261206",
+  "session_watermark": "2026-12-06T00:00:00+00:00"
 }

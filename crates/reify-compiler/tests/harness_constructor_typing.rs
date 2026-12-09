@@ -41,6 +41,8 @@ mod math_construction_signatures_tests;
 mod math_signatures;
 #[path = "harness_constructor_typing/math_transcendental_signatures.rs"]
 mod math_transcendental_signatures;
+#[path = "harness_constructor_typing/min_max_arg_signatures.rs"]
+mod min_max_arg_signatures;
 #[path = "harness_constructor_typing/orientation_constructor_typing_tests.rs"]
 mod orientation_constructor_typing_tests;
 #[path = "harness_constructor_typing/parse_length_signatures.rs"]

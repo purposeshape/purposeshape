@@ -19,7 +19,7 @@ use reify_ir::{ElementOrderTag, GeometryKernel};
 use reify_kernel_gmsh::GmshKernel;
 
 /// Full seam cycle for every real (non-sphere — see `common::fixtures`'s doc
-/// comment) fixture: produce (OCCT tessellate) → validate(0.0) Ok → consume
+/// comment) fixture: produce (OCCT tessellate) → check_mesh_contract(0.0) Ok → consume
 /// (`GeometryKernel::mesh_surface_to_volume`, P1) → re-validate
 /// (`common::assert_valid_volume_mesh`).
 #[test]
@@ -27,7 +27,7 @@ fn occt_fixtures_mesh_to_volume_and_revalidate_through_gmsh() {
     for (name, build) in common::fixtures() {
         let mesh = build();
 
-        mesh.validate(0.0).unwrap_or_else(|e| {
+        mesh.check_mesh_contract(0.0).unwrap_or_else(|e| {
             panic!("[{name}] real OCCT-tessellated mesh must satisfy the mesh contract: {e:?}")
         });
 

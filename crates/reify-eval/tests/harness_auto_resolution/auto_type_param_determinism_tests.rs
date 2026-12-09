@@ -79,7 +79,7 @@ const MIN_EXERCISED_RI_FILES: usize = 200;
 enum SkipKind {
     /// The file emits Error-severity diagnostics, so
     /// `check_source_with_stdlib` would PANIC in the corpus walk (see its
-    /// `# Panics` docs in `crates/reify-test-support/src/helpers.rs`).
+    /// `# Panics` docs in `crates/reify-test-support/src/eval_helpers.rs`).
     /// Verified automatically by
     /// `compile_correctness_skips_still_fail_to_compile`.
     CompileError,
@@ -100,7 +100,7 @@ enum SkipKind {
 /// "reserved for files that do not yet compile"), while this set mixes
 /// `SkipKind::CompileError` entries (needed because
 /// `check_source_with_stdlib` panics on a parse or compile error — see its
-/// `# Panics` docs in `crates/reify-test-support/src/helpers.rs`) with
+/// `# Panics` docs in `crates/reify-test-support/src/eval_helpers.rs`) with
 /// `SkipKind::PerfBudget` entries that compile clean but exceed
 /// `PER_FILE_BUDGET` and are deliberately not mirrored into
 /// `examples_smoke.rs::SKIP_SET`. No fixed relation (equal, superset, or
@@ -223,6 +223,17 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
          both are exercised end-to-end by \
          crates/reify-eval/tests/harness_fea_solver_e2e/multi_aspect_objective_example_e2e.rs. \
          Mirrored from examples_smoke.rs::SKIP_SET (task δ #5020).",
+    ),
+    (
+        "dynamics/rotational_closure_mistakes.ri",
+        SkipKind::CompileError,
+        "angle-dimension-completion δ (#6182) non-vacuity twin of \
+         dynamics/rotational_closure.ri: every typed pin in it is a deliberate \
+         ParamDefaultTypeMismatch Error — check_source_with_stdlib panics on compile \
+         errors. Its exact rejection set is gated by \
+         crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs. \
+         The clean sibling rotational_closure.ri is NOT skipped. \
+         Mirrored from examples_smoke.rs::SKIP_SET (task #6182 δ).",
     ),
 ];
 
@@ -693,7 +704,7 @@ fn per_file_gate_violation_contract() {
 /// the premise that justifies skipping it in
 /// `v0_1_example_corpus_compile_and_check_time_is_bounded`, whose
 /// `check_source_with_stdlib` call PANICS on a compile error (see its
-/// `# Panics` docs in `crates/reify-test-support/src/helpers.rs`). If a fix
+/// `# Panics` docs in `crates/reify-test-support/src/eval_helpers.rs`). If a fix
 /// lands elsewhere and the file starts compiling clean, this guard catches
 /// the resulting stale skip mechanically instead of letting it silently
 /// narrow the corpus walk's coverage forever.

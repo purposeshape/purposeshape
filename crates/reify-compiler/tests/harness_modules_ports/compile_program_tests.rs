@@ -92,7 +92,7 @@ fn single_file_reference(stem: &str, source: &str) -> CompiledModule {
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );
-    if let Some(diag) = check_module_path_decl(parsed.declared_module_path.as_ref(), &parsed.path) {
+    if let Some(diag) = check_module_path_decl(&parsed) {
         compiled.diagnostics.push(diag);
     }
     compiled

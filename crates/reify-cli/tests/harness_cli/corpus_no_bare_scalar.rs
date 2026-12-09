@@ -192,9 +192,12 @@ fn spec_conformance_placement_probe_is_a_live_violator() {
 ///
 /// Named leaf by leaf, never by walking `tests/prd-gate/fixtures/`. verify.sh's
 /// no-heavy-checks carve-out for that directory rests on "nothing globs it"
-/// (`tests/infra/test_verify_scope.sh`, PG-DRIFT-DIR), and both leaves are in
-/// verify.sh's `_RUST_COUPLED_RI_FIXTURES`. Every other fixture spelling a bare
-/// magnitude is a compile-time ctor-conformance Error since γ2.
+/// (`tests/infra/test_verify_scope.sh`, PG-DRIFT-DIR), and naming both leaves
+/// here couples them to the Rust gate: the planner derives that coupling from
+/// this file's references
+/// (`scripts/reify_verify/scope.py::derive_fixture_coupling`). Every other
+/// fixture spelling a bare magnitude is a compile-time ctor-conformance Error
+/// since γ2.
 const PRD_GATE_LOAD_FIXTURES: [&str; 2] = [
     "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
     "tests/prd-gate/fixtures/dcr_solver_load_dropped_dimensioned.ri",
@@ -210,13 +213,14 @@ const FEA_LOAD_MAGNITUDE_FIELDS: [(&str, &str); 4] = [
     ("BodyForce", "force_density"),
 ];
 
-/// The deliberate bare spellings, one site per `(file, field)`, owned by #8008.
+/// The deliberate bare spellings, one site per `(file, field)`.
 ///
 /// They are before-images of the silent-unit defect, wrong on purpose, and the
-/// same three sites are deferred to #8008 in reify-compiler's
-/// `CTOR_CONFORMANCE_CORPUS_RESIDUAL`. A reify-cli test cannot import that
-/// const, so the facts are restated here and the guard reds when one of them
-/// stops naming exactly one live site.
+/// same three sites are PERMANENT intended rejections in reify-compiler's
+/// `CTOR_CONFORMANCE_REJECTION_FIXTURES` (reclassified by #8008), each backed
+/// by a `check` probe in tests/prd-gate/struct-ctor-conformance-probe-set.json.
+/// A reify-cli test cannot import that const, so the facts are restated here
+/// and the guard reds when one of them stops naming exactly one live site.
 const DELIBERATE_BARE_LOAD_MAGNITUDES: [(&str, &str); 3] = [
     (
         "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
@@ -478,7 +482,9 @@ fn corpus_has_no_bare_fea_load_magnitude() {
     assert!(
         stale.is_empty(),
         "each DELIBERATE_BARE_LOAD_MAGNITUDES entry must name exactly one live bare \
-         site; retire the entry with its site (owner #8008):\n{}",
+         site; any other count means the fixture's deliberate before-image was \
+         edited: restore it, or retire the entry together with its \
+         CTOR_CONFORMANCE_REJECTION_FIXTURES row and its probe:\n{}",
         stale.join("\n")
     );
 

@@ -4,7 +4,7 @@ use reify_core::{DimensionVector, Type};
 use reify_core::field_calculus::{DifferentialOp as FieldDiffOp, differential_codomain};
 use reify_ir::{FieldSourceKind, Value};
 
-use super::{EvalContext, apply_lambda};
+use super::{EvalContext, apply_lambda, refuse_input};
 
 /// Wrap a raw `f64` result as the appropriate `Value` variant for a scalar-valued operator.
 ///
@@ -42,17 +42,13 @@ fn wrap_scalar_result(value: f64, codomain_type: &Type) -> Value {
 /// Validate that a value is a differentiable field and extract its types.
 ///
 /// Performs the 3-part validation shared by all type-level differential operators:
-/// 1. `field_val` must be `Value::Field { .. }` (otherwise logs a debug message and returns None)
+/// 1. `field_val` must be `Value::Field { .. }`
 /// 2. `source` must be `Analytical` or `Composed` (Gradient/Divergence/Curl/Laplacian fields
 ///    store the original field in the lambda slot, not a callable Lambda)
 /// 3. `lambda` slot must be `Value::Lambda { .. }` (callable)
 ///
 /// Returns `Some((domain_type, codomain_type))` if all checks pass, `None` otherwise.
-/// The `op` string is used only in the debug `eprintln!` message to identify the operator.
-fn validate_differentiable_field<'a>(
-    field_val: &'a Value,
-    op: &str,
-) -> Option<(&'a Type, &'a Type)> {
+fn validate_differentiable_field(field_val: &Value) -> Option<(&Type, &Type)> {
     let (domain_type, codomain_type, source, lambda) = match field_val {
         Value::Field {
             domain_type,
@@ -60,14 +56,7 @@ fn validate_differentiable_field<'a>(
             source,
             lambda,
         } => (domain_type, codomain_type, source, lambda),
-        _ => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] {op}: argument is not a Field: {:?}",
-                field_val
-            );
-            return None;
-        }
+        _ => return None,
     };
 
     // Only Analytical and Composed fields support differential operators.
@@ -78,18 +67,11 @@ fn validate_differentiable_field<'a>(
         source,
         FieldSourceKind::Analytical | FieldSourceKind::Composed
     ) {
-        #[cfg(debug_assertions)]
-        eprintln!("[reify-expr] {op}: unsupported source kind {:?}", source);
         return None;
     }
 
     // Lambda slot must be callable.
     if !matches!(lambda.as_ref(), Value::Lambda { .. }) {
-        #[cfg(debug_assertions)]
-        eprintln!(
-            "[reify-expr] {op}: lambda slot is not callable: {:?}",
-            lambda
-        );
         return None;
     }
 
@@ -131,7 +113,7 @@ pub(crate) fn compute_gradient(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "gradient") {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
@@ -199,22 +181,14 @@ pub(crate) fn compute_divergence(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "divergence")
-    {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
 
     let result_codomain = match differential_codomain(FieldDiffOp::Divergence, domain_type, codomain_type) {
         Some(c) => c,
-        None => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] divergence: unsupported domain {:?} or codomain {:?}",
-                domain_type, codomain_type
-            );
-            return Value::Undef;
-        }
+        None => return Value::Undef,
     };
 
     // Result: scalar field with dimensionally-correct codomain.
@@ -267,21 +241,14 @@ pub(crate) fn compute_curl(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "curl") {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
 
     let result_codomain = match differential_codomain(FieldDiffOp::Curl, domain_type, codomain_type) {
         Some(c) => c,
-        None => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] curl: unsupported domain {:?} or codomain {:?}",
-                domain_type, codomain_type
-            );
-            return Value::Undef;
-        }
+        None => return Value::Undef,
     };
 
     // Result: vector field with dimensionally-correct codomain.
@@ -332,21 +299,14 @@ pub(crate) fn compute_laplacian(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "laplacian") {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
 
     let result_codomain = match differential_codomain(FieldDiffOp::Laplacian, domain_type, codomain_type) {
         Some(c) => c,
-        None => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] laplacian: unsupported domain {:?} or codomain {:?}",
-                domain_type, codomain_type
-            );
-            return Value::Undef;
-        }
+        None => return Value::Undef,
     };
 
     // Result: scalar field with dimensionally-correct codomain.
@@ -452,19 +412,20 @@ fn make_domain_arg(val: f64, domain_dim: Option<DimensionVector>) -> Value {
     }
 }
 
-/// Detect whether a lambda uses the single-Point calling convention.
+/// Classify the calling convention `lambda` takes for an `n`-coordinate point.
 ///
-/// Returns `true` when `lambda` is a `Lambda` with exactly 1 parameter *and* `n > 1`,
-/// meaning the caller should wrap perturbed coordinates in a `Value::Point` instead of
-/// passing `n` individual scalar arguments.
-///
-/// Returns `false` for non-Lambda values or when `n <= 1` (single-coordinate domain).
+/// - `Some(true)`: single-Point — exactly 1 parameter *and* `n > 1`, so the caller
+///   wraps perturbed coordinates in a `Value::Point`.
+/// - `Some(false)`: decomposed — `n` parameters, one scalar per coordinate.
+/// - `None`: neither — a non-Lambda, or a Lambda of any other arity, which
+///   `apply_lambda` would refuse at every perturbed evaluation.
 ///
 /// See [`reify_types::Value::Field`] for the authoritative calling-convention contract this helper enforces.
-fn detect_single_point_param(lambda: &Value, n: usize) -> bool {
+fn point_calling_convention(lambda: &Value, n: usize) -> Option<bool> {
     match lambda {
-        Value::Lambda { params, .. } => params.len() == 1 && n > 1,
-        _ => false,
+        Value::Lambda { params, .. } if params.len() == 1 && n > 1 => Some(true),
+        Value::Lambda { params, .. } if params.len() == n => Some(false),
+        _ => None,
     }
 }
 
@@ -628,22 +589,9 @@ pub(crate) fn compute_numerical_gradient_at_point(
     // Detect calling convention: single-Point param vs decomposed params.
     // If lambda has 1 param and n > 1, wrap perturbed coords in a Value::Point.
     // If lambda has n params, pass individual scalar values (current behavior).
-    let single_point_param = detect_single_point_param(lambda, n);
-
-    // Warn in debug builds when arity doesn't match and calling convention is
-    // decomposed. An arity mismatch silently produces Undef via apply_lambda;
-    // the warning surfaces the root cause during development.
-    #[cfg(debug_assertions)]
-    if let Value::Lambda { params, .. } = lambda
-        && !single_point_param
-        && params.len() != n
-    {
-        eprintln!(
-            "[reify-expr] gradient: lambda has {} params but point has {} coords",
-            params.len(),
-            n
-        );
-    }
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     // DESIGN DECISION: trust-the-declaration
     // result_dim is derived from the declared codomain_type, not from the runtime return
@@ -904,19 +852,9 @@ pub(crate) fn compute_numerical_divergence_at_point(
 
     let domain_dim = extract_explicit_domain_dim(domain_type);
 
-    let single_point_param = detect_single_point_param(lambda, n);
-
-    #[cfg(debug_assertions)]
-    if let Value::Lambda { params, .. } = lambda
-        && !single_point_param
-        && params.len() != n
-    {
-        eprintln!(
-            "[reify-expr] divergence: lambda has {} params but point has {} coords",
-            params.len(),
-            n
-        );
-    }
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
 
@@ -1043,9 +981,11 @@ pub(crate) fn compute_numerical_curl_at_point(
         _ => codomain_type,
     };
 
-    // n is constant 3 here, so the n > 1 condition in detect_single_point_param is
-    // always satisfied; the result depends solely on params.len() == 1.
-    let single_point_param = detect_single_point_param(lambda, n);
+    // n is constant 3 here, so the n > 1 condition in point_calling_convention is
+    // always satisfied; the convention depends solely on params.len().
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
 
@@ -1197,19 +1137,9 @@ pub(crate) fn compute_numerical_laplacian_at_point(
 
     let domain_dim = extract_explicit_domain_dim(domain_type);
 
-    let single_point_param = detect_single_point_param(lambda, n);
-
-    #[cfg(debug_assertions)]
-    if let Value::Lambda { params, .. } = lambda
-        && !single_point_param
-        && params.len() != n
-    {
-        eprintln!(
-            "[reify-expr] laplacian: lambda has {} params but point has {} coords",
-            params.len(),
-            n
-        );
-    }
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
 
@@ -1596,7 +1526,7 @@ mod tests {
     fn validate_differentiable_field_analytical_with_lambda_returns_some() {
         let lambda = make_scalar_lambda("x");
         let field = make_analytical_field(lambda);
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_some());
         let (domain, codomain) = result.unwrap();
         assert_eq!(domain, &Type::dimensionless_scalar());
@@ -1612,13 +1542,13 @@ mod tests {
             source: FieldSourceKind::Composed,
             lambda: Arc::new(lambda),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_some());
     }
 
     #[test]
     fn validate_differentiable_field_non_field_returns_none() {
-        let result = validate_differentiable_field(&Value::Real(1.0), "test");
+        let result = validate_differentiable_field(&Value::Real(1.0));
         assert!(result.is_none());
     }
 
@@ -1630,7 +1560,7 @@ mod tests {
             source: FieldSourceKind::Sampled,
             lambda: Arc::new(Value::Undef),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 
@@ -1645,7 +1575,7 @@ mod tests {
             source: FieldSourceKind::Gradient,
             lambda: Arc::new(original_field),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 
@@ -1658,7 +1588,7 @@ mod tests {
             source: FieldSourceKind::Imported,
             lambda: Arc::new(lambda),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 
@@ -1670,7 +1600,7 @@ mod tests {
             source: FieldSourceKind::Analytical,
             lambda: Arc::new(Value::Undef),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 
@@ -1734,45 +1664,53 @@ mod tests {
         );
     }
 
-    // --- detect_single_point_param unit tests ---
+    // --- point_calling_convention unit tests ---
 
-    /// Lambda with 1 param and n=3 → wraps in Point, returns true.
-    #[test]
-    fn detect_single_point_param_one_param_n_gt_1_returns_true() {
-        let lambda = make_scalar_lambda("x"); // 1-param lambda
-        assert!(detect_single_point_param(&lambda, 3));
-    }
-
-    /// Lambda with 3 params and n=3 → decomposed path, returns false.
-    #[test]
-    fn detect_single_point_param_three_params_n_3_returns_false() {
-        let a_id = ValueCellId::new("$lambda0.S", "a");
-        let b_id = ValueCellId::new("$lambda0.S", "b");
-        let c_id = ValueCellId::new("$lambda0.S", "c");
-        let body = CompiledExpr::value_ref(a_id.clone(), Type::dimensionless_scalar());
-        let lambda = Value::Lambda {
-            params: vec![
-                ("a".to_string(), a_id),
-                ("b".to_string(), b_id),
-                ("c".to_string(), c_id),
-            ],
+    fn make_lambda_with_params(names: &[&str]) -> Value {
+        let params: Vec<(String, ValueCellId)> = names
+            .iter()
+            .map(|&n| (n.to_string(), ValueCellId::new("$lambda0.S", n)))
+            .collect();
+        let body = CompiledExpr::value_ref(params[0].1.clone(), Type::dimensionless_scalar());
+        Value::Lambda {
+            params,
             body: Box::new(body),
             captures: ValueMap::new(),
-        };
-        assert!(!detect_single_point_param(&lambda, 3));
+        }
     }
 
-    /// Lambda with 1 param and n=1 → not "single point" (n not > 1), returns false.
+    /// Lambda with 1 param and n=3 → single-Point convention.
     #[test]
-    fn detect_single_point_param_one_param_n_1_returns_false() {
+    fn point_calling_convention_one_param_n_gt_1_is_single_point() {
         let lambda = make_scalar_lambda("x"); // 1-param lambda
-        assert!(!detect_single_point_param(&lambda, 1));
+        assert_eq!(point_calling_convention(&lambda, 3), Some(true));
     }
 
-    /// Non-Lambda value → always false.
+    /// Lambda with 3 params and n=3 → decomposed convention.
     #[test]
-    fn detect_single_point_param_non_lambda_returns_false() {
-        assert!(!detect_single_point_param(&Value::Real(1.0), 3));
+    fn point_calling_convention_three_params_n_3_is_decomposed() {
+        let lambda = make_lambda_with_params(&["a", "b", "c"]);
+        assert_eq!(point_calling_convention(&lambda, 3), Some(false));
+    }
+
+    /// Lambda with 1 param and n=1 → decomposed (n not > 1), one scalar argument.
+    #[test]
+    fn point_calling_convention_one_param_n_1_is_decomposed() {
+        let lambda = make_scalar_lambda("x"); // 1-param lambda
+        assert_eq!(point_calling_convention(&lambda, 1), Some(false));
+    }
+
+    /// Lambda with 2 params and n=3 → fits neither convention.
+    #[test]
+    fn point_calling_convention_two_params_n_3_fits_neither() {
+        let lambda = make_lambda_with_params(&["a", "b"]);
+        assert_eq!(point_calling_convention(&lambda, 3), None);
+    }
+
+    /// Non-Lambda value → fits neither convention.
+    #[test]
+    fn point_calling_convention_non_lambda_fits_neither() {
+        assert_eq!(point_calling_convention(&Value::Real(1.0), 3), None);
     }
 
     // --- extract_coords unit tests (wide: Real, Int, Scalar, Point, Vector) ---

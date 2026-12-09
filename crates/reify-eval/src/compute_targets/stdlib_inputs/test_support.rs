@@ -7,7 +7,7 @@ use reify_ir::Value;
 use reify_test_support::selector_fixtures::named_leaf_selector;
 
 use crate::ComputeOutcome;
-use crate::compute_targets::{scalar, structure};
+use crate::compute_targets::{length, point3_length, scalar, structure};
 
 /// A registry-free material instance of a CONCRETE conformer type, never
 /// `ElasticMaterial` itself, so a path that names the trait proves the
@@ -54,6 +54,15 @@ pub(crate) fn fixed_support(target: Value) -> Value {
 /// A `PinnedSupport` carrying every field the support decoder reads.
 pub(crate) fn pinned_support(target: Value) -> Value {
     structure("PinnedSupport", vec![("target", target)])
+}
+
+/// A `PointSupport` at `at` (SI metres) with `radius` (SI metres), carrying
+/// every field the support decoder reads.
+pub(crate) fn point_support(at: [f64; 3], radius: f64) -> Value {
+    structure(
+        "PointSupport",
+        vec![("at", point3_length(at)), ("radius", length(radius))],
+    )
 }
 
 /// The unit −Z `Direction`, every load fixture's default.

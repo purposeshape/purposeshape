@@ -22,15 +22,19 @@
 //! navigation.
 //!
 //! Layers — every import points downward:
-//! - `walk` — the AST traversal skeleton every reference walker shares (leaf).
+//! - `walk` — the entity member body every single-entity (value-member)
+//!   reference walk starts from (leaf).
 //! - `local` — value-member reference resolution within one entity body; on `walk`.
 //! - `rename` — single-file rename and occurrence highlight; on `local`.
-//! - `decl_uses` — every use site of a declaration name in one document; on `walk`.
+//! - `decl_uses` — every use site of a declaration name in one document; on
+//!   reify-ast's child enumeration.
 //! - `cross_file` — declaration-name references and rename across the import
 //!   graph; on `local`, `rename` and `decl_uses`.
 
 mod cross_file;
 mod decl_uses;
+#[cfg(test)]
+mod derived_fixture;
 mod local;
 mod rename;
 #[cfg(test)]

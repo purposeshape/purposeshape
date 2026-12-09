@@ -10,7 +10,7 @@
 //! - Same face handle passed twice → angle ≈ 0 (degenerate-coplanar case,
 //!   exercises the dot-clamp path because `n·n` may equal 1.0 + tiny FP error).
 //! - Unknown handle → `QueryError::InvalidHandle`.
-//! - Non-face solid handle → `QueryError::QueryFailed` with "not a face".
+//! - Non-face solid handle → `QueryError::Kernel(KernelFailure)` with "not a face".
 
 #![cfg(has_occt)]
 
@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::f64::consts::PI;
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -214,9 +214,10 @@ fn unknown_face_b_handle_returns_invalid_handle() {
 // ---------------------------------------------------------------------------
 
 /// Passing the box's solid handle directly (not an extracted face) for `face_a`
-/// yields `QueryError::QueryFailed` with a message containing "not a face".
+/// yields a `KernelFailure` of the `surface_angle` op whose detail contains
+/// "not a face".
 #[test]
-fn non_face_shape_for_face_a_returns_query_failed() {
+fn non_face_shape_for_face_a_is_a_kernel_failure() {
     let (mut kernel, box_id) = box_kernel();
     let faces = kernel
         .extract_faces(box_id)
@@ -224,23 +225,25 @@ fn non_face_shape_for_face_a_returns_query_failed() {
     let valid_face = faces[0];
 
     match kernel.surface_angle(box_id, valid_face) {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::KernelFailure { op, detail })) => {
+            assert_eq!(op, "surface_angle");
             assert!(
-                msg.contains("not a face"),
-                "expected error message to contain 'not a face', got: {msg}"
+                detail.contains("not a face"),
+                "expected the detail to contain 'not a face', got: {detail}"
             );
         }
         other => panic!(
-            "expected Err(QueryFailed(\"...not a face...\")) when passing a solid handle for face_a, \
-             got {other:?}"
+            "expected Err(Kernel(KernelFailure)) naming \"not a face\" when passing a solid handle \
+             for face_a, got {other:?}"
         ),
     }
 }
 
-/// Passing the box's solid handle directly for `face_b` yields
-/// `QueryError::QueryFailed` with a message containing "not a face".
+/// Passing the box's solid handle directly for `face_b` yields a
+/// `KernelFailure` of the `surface_angle` op whose detail contains
+/// "not a face".
 #[test]
-fn non_face_shape_for_face_b_returns_query_failed() {
+fn non_face_shape_for_face_b_is_a_kernel_failure() {
     let (mut kernel, box_id) = box_kernel();
     let faces = kernel
         .extract_faces(box_id)
@@ -248,15 +251,16 @@ fn non_face_shape_for_face_b_returns_query_failed() {
     let valid_face = faces[0];
 
     match kernel.surface_angle(valid_face, box_id) {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::KernelFailure { op, detail })) => {
+            assert_eq!(op, "surface_angle");
             assert!(
-                msg.contains("not a face"),
-                "expected error message to contain 'not a face', got: {msg}"
+                detail.contains("not a face"),
+                "expected the detail to contain 'not a face', got: {detail}"
             );
         }
         other => panic!(
-            "expected Err(QueryFailed(\"...not a face...\")) when passing a solid handle for face_b, \
-             got {other:?}"
+            "expected Err(Kernel(KernelFailure)) naming \"not a face\" when passing a solid handle \
+             for face_b, got {other:?}"
         ),
     }
 }

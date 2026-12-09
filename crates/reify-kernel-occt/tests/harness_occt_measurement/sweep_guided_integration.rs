@@ -36,14 +36,14 @@ use crate::common::{self, Xyz};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 
-/// The label `wrap_occt_call` prefixes onto every diagnostic raised by the C++
-/// entry point behind `GeometryOp::SweepGuided`.
+/// The op a `KernelFailure` raised by the C++ entry point behind
+/// `GeometryOp::SweepGuided` carries.
 ///
 /// It is the wrapper symbol `make_pipe_shell`, not the `sweep_guided(...)` a
 /// DSL author actually wrote — promoting kernel diagnostics to DSL-level op
-/// names is tracked as #5895. The rejection assertions below reference this
-/// constant rather than spelling the symbol out, so that change is a one-line
-/// edit here instead of a rewrite of every test.
+/// names is tracked as #5895. The assertions below reference this constant
+/// rather than spelling the symbol out, so that change is a one-line edit here
+/// instead of a rewrite of every test.
 const SWEEP_GUIDED_OP_LABEL: &str = "make_pipe_shell";
 
 /// Build a closed circular wire profile at z=0 of the given radius.
@@ -271,10 +271,11 @@ fn sweep_guided_accepts_circle_face_profile() {
 /// answers "OCCT make_pipe_shell: Wrong usage of punctual sections" (measured)
 /// when every section is a point. That is an OCCT constraint on the sweep, not
 /// a Reify contract violation, and the assertions below pin exactly that
-/// distinction: the diagnostic must keep the "OCCT <op>: " framing and must NOT
-/// be the "unsupported profile shape type 'Vertex'" rejection the helper would
-/// raise if the vertex arm regressed. An `Ok` is accepted too — a future OCCT
-/// that lifts the punctual-section restriction is not a regression here.
+/// distinction: the error must be a `KernelFailure` of `make_pipe_shell`, and
+/// must NOT be a `ContractViolation` — the Reify-authored "unsupported profile
+/// shape type 'Vertex'" rejection the helper would raise if the vertex arm
+/// regressed. An `Ok` is accepted too — a future OCCT that lifts the
+/// punctual-section restriction is not a regression here.
 ///
 /// The building half of the vertex arm is covered by
 /// `loft_guided_accepts_vertex_section`, which pairs a vertex tip with a face
@@ -292,22 +293,16 @@ fn sweep_guided_vertex_profile_clears_the_section_contract() {
         guide,
     }) {
         Ok(_) => {}
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                !msg.contains("unsupported profile shape type"),
-                "a vertex profile must clear section_profile_to_wire's type \
-                 contract — it is one of the two kinds BRepFill_Section stores; \
-                 got the unsupported-type rejection: {msg}"
-            );
-            assert!(
-                msg.starts_with("OCCT "),
-                "a vertex profile may only fail INSIDE OCCT (a punctual-section \
-                 sweep is degenerate), which wrap_occt_call frames as \
-                 \"OCCT <op>: …\"; a Reify-authored \"<op>: …\" diagnostic here \
-                 would mean the vertex arm regressed to a rejection: {msg}"
-            );
-        }
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Err(GeometryError::KernelFailure { op, .. }) if op == SWEEP_GUIDED_OP_LABEL => {}
+        Err(GeometryError::ContractViolation { detail }) => panic!(
+            "a vertex profile must clear section_profile_to_wire's type contract — it \
+             is one of the two kinds BRepFill_Section stores; got a Reify-authored \
+             rejection, so the vertex arm regressed: {detail}"
+        ),
+        Err(other) => panic!(
+            "a vertex profile may only fail INSIDE OCCT (a punctual-section sweep is \
+             degenerate), as a KernelFailure of make_pipe_shell; got {other:?}"
+        ),
     }
 }
 
@@ -400,34 +395,22 @@ fn assert_sweep_rejected(
         path,
         guide,
     }) {
-        Err(GeometryError::OperationFailed(msg)) => {
+        // The variant is the framing: a Reify-detected C++ ContractViolation,
+        // not a KernelFailure from the broader std::exception catch arm.
+        Err(GeometryError::ContractViolation { detail }) => {
             assert!(
-                msg.contains(expected_fragment),
+                detail.contains(expected_fragment),
                 "error must contain the distinguishing phrase \
-                 {expected_fragment:?}, got: {msg}"
-            );
-            // One assertion, two properties. `wrap_occt_call` renders a
-            // Reify-detected ContractViolation as "<op>: <message>" and
-            // reserves "OCCT <op>: unexpected: …" for genuine OCCT-originated
-            // failures, so a leading "<label>: " proves BOTH that the failure
-            // is attributed to this entry point (not to loft_guided_profiles,
-            // which shares the helper and MakePipeShell underneath) AND that it
-            // arrived through the ContractViolation catch arm rather than the
-            // broader std::exception one.
-            let prefix = format!("{SWEEP_GUIDED_OP_LABEL}: ");
-            assert!(
-                msg.starts_with(&prefix),
-                "a Reify contract violation must surface as {prefix:?} + message \
-                 — no \"OCCT \" prefix, no \"unexpected\" framing; got: {msg}"
+                 {expected_fragment:?}, got: {detail}"
             );
             assert!(
-                !msg.contains("BRepFill_Section"),
+                !detail.contains("BRepFill_Section"),
                 "error must be a Reify diagnostic, not OCCT's opaque internal \
-                 wording, got: {msg}"
+                 wording, got: {detail}"
             );
         }
-        Ok(_) => panic!("expected OperationFailed for {expected_fragment:?}, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Ok(_) => panic!("expected ContractViolation for {expected_fragment:?}, got Ok"),
+        Err(other) => panic!("expected ContractViolation, got {:?}", other),
     }
 }
 

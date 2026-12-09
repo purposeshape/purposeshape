@@ -306,7 +306,7 @@ def suppress_giveback(avg10, release_threshold: float, held_back: int) -> bool:
 def _grab_burst(donor_fd: int, max_count: int) -> int:
     """Non-blocking drain up to max_count tokens from donor_fd into the reservoir.
 
-    Mirrors the read-half of _transfer_burst but WITHOUT a recipient FIFO:
+    Mirrors the read-half of transfer_burst but WITHOUT a recipient FIFO:
     the bytes are consumed from the donor and their count returned — they are
     conserved in the caller's `held_back` counter and re-injected into the
     donor later via seed_fifo when pressure_decide returns "release".
@@ -492,7 +492,7 @@ def _transfer(donor_fd: int, recipient_fd: int) -> bool:
     return True  # token was read; write-side exhausted (unreachable in practice)
 
 
-def _transfer_burst(donor_fd: int, recipient_fd: int, max_count: int) -> int:
+def transfer_burst(donor_fd: int, recipient_fd: int, max_count: int) -> int:
     """Transfer up to max_count tokens from donor_fd to recipient_fd.
 
     Loops the C1-safe one-token _transfer primitive, stopping when the donor
@@ -661,9 +661,9 @@ def main() -> None:
     #   4. Call decide(free_merge, free_task, …) for the C4 policy action.
     #   5. Suppress m2t when pressure is active or reservoir non-empty:
     #        if action=="m2t" and suppress_giveback(avg10, …, held_back): → "none"
-    #   6. Execute the (possibly suppressed) action via _transfer_burst:
-    #        "t2m" → _transfer_burst(task_fd, merge_fd, count)
-    #        "m2t" → _transfer_burst(merge_fd, task_fd, count)
+    #   6. Execute the (possibly suppressed) action via transfer_burst:
+    #        "t2m" → transfer_burst(task_fd, merge_fd, count)
+    #        "m2t" → transfer_burst(merge_fd, task_fd, count)
     #        "none" → no-op
     #   7. Sleep POLL_INTERVAL.
     #
@@ -674,7 +674,7 @@ def main() -> None:
     #                  (suppressed under pressure by step 5)
     #   otherwise → no-op
     #
-    # C1 conservation: _transfer_burst wraps _transfer (one token in-flight per
+    # C1 conservation: transfer_burst wraps _transfer (one token in-flight per
     # inner call, never dropped); _grab_burst absorbs into held_back (not dropped);
     # held_back is re-injected via seed_fifo on release.  Total invariant:
     #   free_merge + free_task + held_by_rustc + held_back == TOKENS throughout.
@@ -774,14 +774,14 @@ def main() -> None:
             action, count = "none", 0
 
         if action == "t2m":
-            _transfer_burst(task_fd, merge_fd, count)
+            transfer_burst(task_fd, merge_fd, count)
         elif action == "m2t":
             # ε retention is best-effort under concurrent merge consumption:
             # count = free_merge - epsilon was computed from the FIONREAD
             # snapshot; a concurrent merge consumer may drain merge to 0
             # before the burst completes.  C1 conservation is preserved
             # (no token is dropped); the state self-corrects on the next tick.
-            _transfer_burst(merge_fd, task_fd, count)
+            transfer_burst(merge_fd, task_fd, count)
         # "none" → no-op
 
         time.sleep(POLL_INTERVAL)

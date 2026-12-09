@@ -2,7 +2,9 @@
 //! shortest first, and after each one every path of every state compared
 //! between a core built on the session's store and a core on an empty
 //! store. The first difference is the walk's result, so it is one of the
-//! shortest there is.
+//! shortest there is. The session's core may register other kinds than
+//! the two compared, as a host that hands its store to a core one kind
+//! version on does.
 
 use std::fmt;
 
@@ -61,9 +63,11 @@ impl fmt::Display for Mismatch {
     }
 }
 
-/// One family walked on cores `make_core` builds.
+/// One family walked on cores `make_core` builds, each session made on
+/// one `make_session_core` builds.
 struct Walk<'a> {
     family: &'a Family,
+    make_session_core: &'a dyn Fn(Store) -> Core,
     make_core: &'a dyn Fn(Store) -> Core,
     /// Every path compared, in the order a core is asked for them.
     paths: Vec<&'a Path>,
@@ -96,7 +100,7 @@ impl Walk<'_> {
     /// Compares every path of every state after the session of `asks`.
     fn compare_after(&mut self, asks: &[Ask]) -> Result<(), Box<Mismatch>> {
         let family = self.family;
-        let core = self.core_on(Store::default());
+        let core = (self.make_session_core)(Store::default());
         let session = Session::held(family, core, Ending::AtRest, asks);
         self.reached.session();
         for state in family.states() {
@@ -147,15 +151,19 @@ pub fn sessions(choices: &[Ask], length: u32) -> impl Iterator<Item = Vec<Ask>> 
     })
 }
 
-/// Walks every session of one to `longest` asks over `family` on cores
-/// `make_core` builds; what the walk reached, or the first mismatch.
+/// Walks every session of one to `longest` asks over `family`, each made
+/// on a core `make_session_core` builds and its store handed to one
+/// `make_core` builds, which is compared with a core `make_core` builds on
+/// an empty store; what the walk reached, or the first mismatch.
 pub fn walk(
     family: &Family,
+    make_session_core: &dyn Fn(Store) -> Core,
     make_core: &dyn Fn(Store) -> Core,
     longest: u32,
 ) -> Result<Reached, Box<Mismatch>> {
     let mut walk = Walk {
         family,
+        make_session_core,
         make_core,
         paths: family.compared().collect(),
         fresh: FreshAnswers::new(family, make_core),

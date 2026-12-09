@@ -4,23 +4,26 @@
 //!   `cargo test -p reify-audit --test pdcheck`
 //!
 //! The lane is task-state-shaped, so these drive
-//! `pdcheck::resolve_delivered_check_paths` against an in-memory `tasks` table
-//! (raw JSON TEXT metadata, exactly as the live `.taskmaster/tasks/tasks.db`
-//! stores it) plus a `MockGitOps` supplying the tracked-file set and the
-//! commit/rename history. No real git repo and no real DB — the same hermetic
-//! shape as `tests/ptodo.rs`'s `mod inverse`.
+//! `pdcheck::resolve_delivered_check_paths` over the two task facts a run
+//! supplies it: the status census (which tasks can still land) and the task
+//! corpus (each task's `delivered_checks` rows, verbatim as the task API serves
+//! them), plus a `MockGitOps` supplying the tracked-file set and the
+//! commit/rename history. No real git repo and no task store — the same
+//! hermetic shape as `tests/ptodo.rs`'s `mod inverse`.
 
 mod common;
 
 mod pdcheck {
 
-use common::schema::{insert_task, insert_task_with_metadata, seed_tasks_db};
+use common::task_store::{corpus, open, statuses, task_with_checks};
 use reify_audit::kind::{Kind, PdeliveredCheckKind};
+use reify_audit::task_rows::{DbUse, StatusSource, TaskStatuses};
 use reify_audit::{
     AuditContext, EnumerationError, EvidenceRef, Finding, GitCommit, GitError, GitMethod, GitOps,
-    MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TrackedFiles,
+    MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TaskMetadata, TrackedFiles,
 };
-use std::collections::HashSet;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common;
@@ -45,32 +48,54 @@ fn mock_commit(sha: &str, subject: &str) -> GitCommit {
     GitCommit { sha: sha.to_string(), subject: subject.to_string() }
 }
 
-/// A `delivered_checks` metadata blob carrying one grep row.
-fn one_grep_row(name: &str, expect: &str, paths: &[&str]) -> String {
-    let paths: Vec<String> = paths.iter().map(|p| format!("{p:?}")).collect();
-    format!(
-        r#"{{"delivered_checks":[{{"name":"{name}","kind":"grep","expect":"{expect}","pattern":"pub fn angle_spec","paths":[{}]}}]}}"#,
-        paths.join(",")
-    )
+/// One `delivered_checks` grep row.
+fn grep_row(name: &str, expect: &str, paths: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "kind": "grep",
+        "expect": expect,
+        "pattern": "pub fn angle_spec",
+        "paths": paths,
+    })
 }
 
-fn resolve(
-    conn: &rusqlite::Connection,
-    git: &dyn GitOps,
-    tracked: &HashSet<String>,
-) -> Vec<Finding> {
-    resolve_for(conn, git, tracked, None)
+/// The two task facts the lane reads, from one list of `(id, status, rows)`:
+/// the census records each task's status, and the corpus carries its rows.
+struct Backlog {
+    statuses: TaskStatuses,
+    tasks: HashMap<String, TaskMetadata>,
+}
+
+fn backlog(entries: &[(&str, &str, Vec<Value>)]) -> Backlog {
+    let rows: Vec<(&str, &str)> = entries.iter().map(|(id, status, _)| (*id, *status)).collect();
+    Backlog {
+        statuses: statuses(&rows),
+        tasks: corpus(
+            entries
+                .iter()
+                .map(|(id, status, checks)| task_with_checks(id, status, checks.clone())),
+        ),
+    }
+}
+
+fn resolve(backlog: &Backlog, git: &dyn GitOps, tracked: &HashSet<String>) -> Vec<Finding> {
+    resolve_for(backlog, git, tracked, None)
 }
 
 /// The narrowed form: `target_task_id` is what `--task <id>` supplies.
 fn resolve_for(
-    conn: &rusqlite::Connection,
+    backlog: &Backlog,
     git: &dyn GitOps,
     tracked: &HashSet<String>,
     target_task_id: Option<&str>,
 ) -> Vec<Finding> {
-    reify_audit::pdcheck::resolve_delivered_check_paths(conn, git, tracked, target_task_id)
-        .expect("resolve_delivered_check_paths")
+    reify_audit::pdcheck::resolve_delivered_check_paths(
+        &backlog.statuses,
+        &backlog.tasks,
+        git,
+        tracked,
+        target_task_id,
+    )
 }
 
 fn check_names(findings: &[Finding]) -> Vec<String> {
@@ -86,6 +111,14 @@ fn check_names(findings: &[Finding]) -> Vec<String> {
                 .expect("every finding carries a DeliveredCheck evidence ref")
         })
         .collect()
+}
+
+/// Git knows [`DEAD`]'s last commit, so a row naming it is a finding unless
+/// something other than git history says otherwise.
+fn git_knowing_dead() -> MockGitOps {
+    let mut git = MockGitOps::new();
+    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
+    git
 }
 
 /// A `GitOps` that counts `last_commit_for_path` calls and delegates
@@ -170,6 +203,7 @@ impl GitOps for CountingGitOps {
     }
 }
 
+
 // -------------------------------------------------------------------------
 // Scenario 1 — terminal tasks are skipped
 // -------------------------------------------------------------------------
@@ -178,22 +212,50 @@ impl GitOps for CountingGitOps {
 /// `done` or `cancelled` task's stale row is inert history, not a defect.
 #[test]
 fn terminal_tasks_are_skipped() {
-    let conn = seed_tasks_db();
-    for (id, status) in [(10, "done"), (11, "cancelled")] {
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            id,
-            status,
-            &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
-        );
-    }
+    let row = || vec![grep_row("angle-spec-absent-today", "present", &[DEAD])];
+    let backlog = backlog(&[("10", "done", row()), ("11", "cancelled", row())]);
 
-    let mut git = MockGitOps::new();
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
     assert!(findings.is_empty(), "terminal tasks must yield nothing; got {findings:?}");
+}
+
+/// The census is the status authority, not the corpus: a corpus task whose
+/// own `status` field disagrees with the census is judged by the census, in
+/// both directions.
+#[test]
+fn the_census_not_the_corpus_decides_whether_a_task_can_still_land() {
+    let row = || vec![grep_row("angle-spec-absent-today", "present", &[DEAD])];
+    let backlog = Backlog {
+        statuses: statuses(&[("20", "done"), ("21", "pending")]),
+        tasks: corpus([
+            task_with_checks("20", "pending", row()),
+            task_with_checks("21", "done", row()),
+        ]),
+    };
+
+    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let ids: Vec<&str> = findings.iter().map(|f| f.subject_key()).collect();
+    assert_eq!(ids, ["21"], "only the task the census holds non-terminal is judged: {ids:?}");
+}
+
+/// A corpus task the census does not know is not known to be able to land,
+/// so it is skipped rather than guessed at.
+#[test]
+fn a_corpus_task_missing_from_the_census_is_skipped() {
+    let backlog = Backlog {
+        statuses: statuses(&[("30", "pending")]),
+        tasks: corpus([task_with_checks(
+            "31",
+            "pending",
+            vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
+        )]),
+    };
+
+    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    assert!(
+        findings.is_empty(),
+        "a task absent from the census must yield nothing; got {findings:?}"
+    );
 }
 
 // -------------------------------------------------------------------------
@@ -202,20 +264,17 @@ fn terminal_tasks_are_skipped() {
 
 #[test]
 fn unsatisfiable_row_with_rename_target_emits_high_finding() {
-    let conn = seed_tasks_db();
-    insert_task_with_metadata(
-        &conn,
-        "master",
-        5778,
+    let backlog = backlog(&[(
+        "5778",
         "deferred",
-        &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
-    );
+        vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
+    )]);
 
     let mut git = MockGitOps::new();
     git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance to reify-ir"));
     git.set_rename_target_for_path(DEAD, "abc123", LIVE);
 
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -277,20 +336,17 @@ fn unsatisfiable_row_with_rename_target_emits_high_finding() {
 /// repair hint, which is evidence. What is wrong is identical either way.
 #[test]
 fn deleted_path_yields_the_same_kind_without_a_rename_hint() {
-    let conn = seed_tasks_db();
-    insert_task_with_metadata(
-        &conn,
-        "master",
-        5778,
+    let backlog = backlog(&[(
+        "5778",
         "pending",
-        &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
-    );
+        vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
+    )]);
 
     let mut git = MockGitOps::new();
     git.set_last_commit_for_path(DEAD, mock_commit("dead99", "drop arg_acceptance"));
     // No rename target set → a genuine delete.
 
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -323,20 +379,17 @@ fn deleted_path_yields_the_same_kind_without_a_rename_hint() {
 /// the reader at a path they cannot open.
 #[test]
 fn rename_target_absent_from_tracked_is_not_advertised() {
-    let conn = seed_tasks_db();
-    insert_task_with_metadata(
-        &conn,
-        "master",
-        5778,
+    let backlog = backlog(&[(
+        "5778",
         "pending",
-        &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
-    );
+        vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
+    )]);
 
     let mut git = MockGitOps::new();
     git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate then delete"));
     git.set_rename_target_for_path(DEAD, "abc123", "crates/reify-ir/src/gone_again.rs");
 
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -356,19 +409,16 @@ fn rename_target_absent_from_tracked_is_not_advertised() {
 /// shape — flagging it would make the lane useless.
 #[test]
 fn never_existed_path_yields_no_finding() {
-    let conn = seed_tasks_db();
-    insert_task_with_metadata(
-        &conn,
-        "master",
-        5778,
+    let backlog = backlog(&[(
+        "5778",
         "pending",
-        &one_grep_row("angle-spec-lands-here", "present", &["crates/reify-ir/src/to_be_born.rs"]),
-    );
+        vec![grep_row("angle-spec-lands-here", "present", &["crates/reify-ir/src/to_be_born.rs"])],
+    )]);
 
     // No git history for the path at all.
     let git = MockGitOps::new();
 
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
     assert!(
         findings.is_empty(),
         "a path with no git history is presumed to-be-created; got {findings:?}"
@@ -383,19 +433,13 @@ fn never_existed_path_yields_no_finding() {
 /// `expect: absent`, so the check succeeds while asserting nothing.
 #[test]
 fn vacuous_absent_row_emits_medium_finding() {
-    let conn = seed_tasks_db();
-    insert_task_with_metadata(
-        &conn,
-        "master",
-        5790,
+    let backlog = backlog(&[(
+        "5790",
         "pending",
-        &one_grep_row("bare-angle-resolver-retired", "absent", &[DEAD]),
-    );
+        vec![grep_row("bare-angle-resolver-retired", "absent", &[DEAD])],
+    )]);
 
-    let mut git = MockGitOps::new();
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -426,27 +470,25 @@ fn vacuous_absent_row_emits_medium_finding() {
 // Scenario 7 — determinism
 // -------------------------------------------------------------------------
 
-/// Sorted by (task_id as INTEGER, check name). The integer parse is what keeps
-/// #100 after #20 rather than lexicographically before it.
+/// Two grep rows on [`DEAD`], deliberately out of name order.
+fn z_then_a_rows() -> Vec<Value> {
+    vec![
+        grep_row("z-row", "present", &[DEAD]),
+        grep_row("a-row", "present", &[DEAD]),
+    ]
+}
+
+/// Sorted by (task id, numerically, then check name). The numeric order is
+/// what keeps #100 after #20 rather than lexicographically before it.
 #[test]
 fn findings_are_sorted_by_numeric_task_id_then_check_name() {
-    let conn = seed_tasks_db();
-    let two_rows = |a: &str, b: &str| {
-        format!(
-            r#"{{"delivered_checks":[
-                {{"name":"{a}","kind":"grep","expect":"present","pattern":"x","paths":["{DEAD}"]}},
-                {{"name":"{b}","kind":"grep","expect":"present","pattern":"x","paths":["{DEAD}"]}}
-            ]}}"#
-        )
-    };
-    // Inserted out of order, and each task's rows are out of order too.
-    insert_task_with_metadata(&conn, "master", 100, "pending", &two_rows("z-row", "a-row"));
-    insert_task_with_metadata(&conn, "master", 20, "pending", &two_rows("z-row", "a-row"));
+    let backlog = backlog(&[
+        ("100", "pending", z_then_a_rows()),
+        ("20", "pending", z_then_a_rows()),
+    ]);
+    let git = git_knowing_dead();
 
-    let mut git = MockGitOps::new();
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-
-    let first = resolve(&conn, &git, &tracked(&[LIVE]));
+    let first = resolve(&backlog, &git, &tracked(&[LIVE]));
     let ids: Vec<&str> = first.iter().map(|f| f.subject_key()).collect();
     assert_eq!(ids, ["20", "20", "100", "100"], "task ids must sort numerically: {ids:?}");
     assert_eq!(
@@ -455,35 +497,49 @@ fn findings_are_sorted_by_numeric_task_id_then_check_name() {
         "rows must sort by check name within a task"
     );
 
-    let second = resolve(&conn, &git, &tracked(&[LIVE]));
+    let second = resolve(&backlog, &git, &tracked(&[LIVE]));
     assert_eq!(first, second, "the order must be stable across runs");
+}
+
+/// The task API keys tasks by string, so an id need not be an integer. Such
+/// a task is still judged, and sorts after the numeric ids instead of
+/// stopping the sweep.
+#[test]
+fn a_non_integer_task_id_is_judged_and_sorts_after_the_numeric_ids() {
+    let backlog = backlog(&[
+        ("rfc-7", "pending", z_then_a_rows()),
+        ("20", "pending", z_then_a_rows()),
+    ]);
+
+    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let ids: Vec<&str> = findings.iter().map(|f| f.subject_key()).collect();
+    assert_eq!(ids, ["20", "20", "rfc-7", "rfc-7"], "{ids:?}");
 }
 
 // -------------------------------------------------------------------------
 // Single-task narrowing — what `--task <id>` means for a task-state lane
 // -------------------------------------------------------------------------
 
-/// `--task <id>` spot-checks ONE task. This lane iterates the tasks table, so
+/// `--task <id>` spot-checks ONE task. This lane iterates the backlog, so
 /// unlike the purely structural detectors it has a task to narrow to, and the
 /// likeliest caller is someone unblocking a single stuck dependent.
 #[test]
 fn a_target_task_id_narrows_the_sweep_to_that_task() {
-    let conn = seed_tasks_db();
-    let row = |name: &str| one_grep_row(name, "present", &[DEAD]);
-    insert_task_with_metadata(&conn, "master", 5778, "deferred", &row("angle-spec-absent-today"));
-    insert_task_with_metadata(&conn, "master", 5743, "pending", &row("length-hint-absent-today"));
-
-    let mut git = MockGitOps::new();
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
+    let row = |name: &str| vec![grep_row(name, "present", &[DEAD])];
+    let backlog = backlog(&[
+        ("5778", "deferred", row("angle-spec-absent-today")),
+        ("5743", "pending", row("length-hint-absent-today")),
+    ]);
+    let git = git_knowing_dead();
     let tracked = tracked(&[LIVE]);
 
     assert_eq!(
-        resolve(&conn, &git, &tracked).len(),
+        resolve(&backlog, &git, &tracked).len(),
         2,
-        "the unnarrowed sweep sees both seeded tasks"
+        "the unnarrowed sweep sees both tasks"
     );
 
-    let narrowed = resolve_for(&conn, &git, &tracked, Some("5778"));
+    let narrowed = resolve_for(&backlog, &git, &tracked, Some("5778"));
     let ids: Vec<&str> = narrowed.iter().map(|f| f.subject_key()).collect();
     assert_eq!(ids, ["5778"], "only the targeted task may be reported: {ids:?}");
 }
@@ -492,55 +548,41 @@ fn a_target_task_id_narrows_the_sweep_to_that_task() {
 /// with findings of its own must not surface a neighbour's.
 #[test]
 fn a_target_task_id_matching_no_task_yields_nothing() {
-    let conn = seed_tasks_db();
-    insert_task_with_metadata(
-        &conn,
-        "master",
-        5778,
+    let backlog = backlog(&[(
+        "5778",
         "deferred",
-        &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
-    );
-
-    let mut git = MockGitOps::new();
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
+        vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
+    )]);
+    let git = git_knowing_dead();
 
     assert!(
-        resolve_for(&conn, &git, &tracked(&[LIVE]), Some("9999")).is_empty(),
+        resolve_for(&backlog, &git, &tracked(&[LIVE]), Some("9999")).is_empty(),
         "a target id no task carries must report nothing"
     );
     assert!(
-        resolve_for(&conn, &git, &tracked(&[LIVE]), Some("577")).is_empty(),
+        resolve_for(&backlog, &git, &tracked(&[LIVE]), Some("577")).is_empty(),
         "the id comparison is exact, not a prefix match"
     );
 }
 
 // -------------------------------------------------------------------------
-// Scenario 8 — robustness against every malformed metadata shape
+// Scenario 8 — robustness against every malformed row shape
 // -------------------------------------------------------------------------
 
+/// The corpus carries `delivered_checks` rows verbatim, so a row that is not
+/// a JSON object reaches the lane as-is and must be inert there. (A metadata
+/// field that is not an array never becomes rows at all: the wire adapter
+/// decodes it to none.)
 #[test]
-fn malformed_metadata_yields_no_findings_and_no_panic() {
-    let conn = seed_tasks_db();
-    // metadata NULL.
-    insert_task(&conn, "master", 1, "pending");
-    let malformed = [
-        "not json at all",
-        r#"{"files":["crates/x.rs"]}"#,
-        r#"{"delivered_checks":"nope"}"#,
-        r#"{"delivered_checks":{}}"#,
-        r#"{"delivered_checks":null}"#,
-        r#"{"delivered_checks":["nope",7,null,[]]}"#,
-        "",
-    ];
-    for (offset, metadata) in malformed.iter().enumerate() {
-        insert_task_with_metadata(&conn, "master", 2 + offset as i64, "pending", metadata);
-    }
+fn malformed_rows_yield_no_findings_and_no_panic() {
+    let backlog = backlog(&[
+        ("1", "pending", vec![]),
+        ("2", "pending", vec![json!("nope"), json!(7), Value::Null, json!([]), json!([DEAD])]),
+        ("3", "pending", vec![json!({}), json!({"kind": "grep", "paths": [DEAD]})]),
+    ]);
 
-    let mut git = MockGitOps::new();
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
-    assert!(findings.is_empty(), "malformed metadata must be inert; got {findings:?}");
+    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    assert!(findings.is_empty(), "malformed rows must be inert; got {findings:?}");
 }
 
 // -------------------------------------------------------------------------
@@ -552,22 +594,11 @@ fn malformed_metadata_yields_no_findings_and_no_panic() {
 /// same dead path must cost ONE `last_commit_for_path` spawn, not two.
 #[test]
 fn the_git_seam_is_called_once_per_distinct_path() {
-    let conn = seed_tasks_db();
-    for id in [5778, 5779] {
-        insert_task_with_metadata(
-            &conn,
-            "master",
-            id,
-            "pending",
-            &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
-        );
-    }
+    let row = || vec![grep_row("angle-spec-absent-today", "present", &[DEAD])];
+    let backlog = backlog(&[("5778", "pending", row()), ("5779", "pending", row())]);
+    let git = CountingGitOps::new(git_knowing_dead());
 
-    let mut inner = MockGitOps::new();
-    inner.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-    let git = CountingGitOps::new(inner);
-
-    let findings = resolve(&conn, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
 
     assert_eq!(findings.len(), 2, "both tasks must be flagged; got {findings:?}");
     assert_eq!(
@@ -578,40 +609,92 @@ fn the_git_seam_is_called_once_per_distinct_path() {
 }
 
 // -------------------------------------------------------------------------
-// Scenario 10 — fail-soft degradation at the check() entry point
+// Scenario 10 — the check() entry point reads the run's status source
 // -------------------------------------------------------------------------
 
-/// With no `.taskmaster/tasks/tasks.db` under `project_root`, `check` must
-/// return zero findings and not panic. The exit class is untouched by an
-/// absent optional substrate; 125 is reserved for genuine arg/IO misconfig.
-///
-/// The accompanying stderr breadcrumb is a single `eprintln!` at the one
-/// degradation site, and like PTODO's §6.7 breadcrumb it is not captured
-/// in-process — this test pins the behavioural half only.
-#[test]
-fn check_degrades_to_zero_findings_when_tasks_db_absent() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut git = MockGitOps::new();
-    // Git knows the dead path's history, so nothing but the absent DB can
-    // explain an empty result.
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-
-    let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
-    let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(dir.path().to_path_buf(), &conn, &git, &jc);
-
-    let findings = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
-    assert!(
-        findings.is_empty(),
-        "an absent task DB must degrade fail-soft, not fabricate findings; got {findings:?}"
-    );
+/// The #5778 backlog as a run supplies it: the corpus carries the task's row,
+/// and `source` is the run's status source.
+fn context_over<'a>(
+    root: &std::path::Path,
+    conn: &'a rusqlite::Connection,
+    git: &'a dyn GitOps,
+    jc: &'a MockJCodemunchOps,
+    source: StatusSource,
+) -> AuditContext<'a> {
+    AuditContext::new(root.to_path_buf(), conn, git, jc)
+        .with_tasks(corpus([task_with_checks(
+            "5778",
+            "deferred",
+            vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
+        )]))
+        .with_status_source(source)
 }
 
-/// The complement of the test above: with the DB present at the DEFAULT path
-/// the lane runs, so an empty result there is a fact rather than a silent
-/// degradation.
+/// Git that knows [`DEAD`] was renamed to [`LIVE`].
+fn git_knowing_the_rename() -> MockGitOps {
+    let mut git = git_knowing_dead();
+    git.set_rename_target_for_path(DEAD, "abc123", LIVE);
+    git
+}
+
+/// With an open status source the lane runs, reports that it read the
+/// statuses, and flags the corpus row.
 #[test]
-fn check_resolves_the_lane_against_the_default_db_path() {
+fn check_reads_the_open_status_source_and_reports_it_read_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+    let git = git_knowing_the_rename();
+    let jc = MockJCodemunchOps::new();
+    let ctx = context_over(dir.path(), &conn, &git, &jc, open(&[("5778", "deferred")]));
+
+    let (findings, used) = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
+    assert_eq!(used, DbUse::Read, "an open source is read");
+    assert_eq!(findings.len(), 1, "expected the corpus row to be flagged; got {findings:?}");
+    assert_eq!(findings[0].severity(), Severity::High);
+    assert!(findings[0].summary().starts_with("delivered-check-unsatisfiable-path:"));
+}
+
+/// Without a census — never opened, or opened and unavailable — the lane
+/// reports nothing and says it did not read, so the dispatcher can name the
+/// run degraded rather than clean. Git knows the dead path's history, so
+/// nothing but the missing statuses can explain the empty result.
+#[test]
+fn check_without_statuses_reports_nothing_and_not_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+    let git = git_knowing_the_rename();
+    let jc = MockJCodemunchOps::new();
+
+    let unopened = AuditContext::new(dir.path().to_path_buf(), &conn, &git, &jc).with_tasks(
+        corpus([task_with_checks(
+            "5778",
+            "deferred",
+            vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
+        )]),
+    );
+    let unavailable = context_over(
+        dir.path(),
+        &conn,
+        &git,
+        &jc,
+        StatusSource::Unavailable { cause: "the test supplies none".to_string() },
+    );
+
+    for (label, ctx) in [("unopened", &unopened), ("unavailable", &unavailable)] {
+        let (findings, used) = reify_audit::pdcheck::check(ctx, &listing(&[LIVE]));
+        assert_eq!(used, DbUse::NotRead, "{label}: no census was read");
+        assert!(
+            findings.is_empty(),
+            "{label}: no census must mean no findings, not fabricated ones; got {findings:?}"
+        );
+    }
+}
+
+/// The lane never reads `.taskmaster/tasks/tasks.db` itself: a real one under
+/// the project root, holding the very row the lane would flag, changes nothing
+/// when the run has no status source.
+#[test]
+fn check_ignores_a_tasks_db_under_the_project_root() {
     let dir = tempfile::tempdir().expect("tempdir");
     common::schema::seed_tasks_db_at_with_metadata(
         &dir.path().join(".taskmaster/tasks/tasks.db"),
@@ -619,22 +702,18 @@ fn check_resolves_the_lane_against_the_default_db_path() {
             "master",
             5778,
             "deferred",
-            &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
+            &json!({"delivered_checks": [grep_row("angle-spec-absent-today", "present", &[DEAD])]})
+                .to_string(),
         )],
     );
-
-    let mut git = MockGitOps::new();
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-    git.set_rename_target_for_path(DEAD, "abc123", LIVE);
-
     let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+    let git = git_knowing_the_rename();
     let jc = MockJCodemunchOps::new();
     let ctx = AuditContext::new(dir.path().to_path_buf(), &conn, &git, &jc);
 
-    let findings = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
-    assert_eq!(findings.len(), 1, "expected the seeded row to be flagged; got {findings:?}");
-    assert_eq!(findings[0].severity(), Severity::High);
-    assert!(findings[0].summary().starts_with("delivered-check-unsatisfiable-path:"));
+    let (findings, used) = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
+    assert_eq!(used, DbUse::NotRead, "a tasks.db on disk is not a status source");
+    assert!(findings.is_empty(), "the on-disk row must not be read; got {findings:?}");
 }
 
 /// `check` resolves paths against the listing it is handed and never
@@ -644,28 +723,15 @@ fn check_resolves_the_lane_against_the_default_db_path() {
 #[test]
 fn pdcheck_reads_the_enumeration_it_is_handed() {
     let dir = tempfile::tempdir().expect("tempdir");
-    common::schema::seed_tasks_db_at_with_metadata(
-        &dir.path().join(".taskmaster/tasks/tasks.db"),
-        &[(
-            "master",
-            5778,
-            "deferred",
-            &one_grep_row("angle-spec-absent-today", "present", &[DEAD]),
-        )],
-    );
-
-    let mut git = MockGitOps::new();
+    let mut git = git_knowing_the_rename();
     git.fail(GitMethod::LsFiles);
-    git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance"));
-    git.set_rename_target_for_path(DEAD, "abc123", LIVE);
-
     let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(dir.path().to_path_buf(), &conn, &git, &jc);
+    let ctx = context_over(dir.path(), &conn, &git, &jc, open(&[("5778", "deferred")]));
 
-    let findings = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
+    let (findings, _) = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
 
-    assert_eq!(findings.len(), 1, "expected the seeded row to be flagged; got {findings:?}");
+    assert_eq!(findings.len(), 1, "expected the corpus row to be flagged; got {findings:?}");
     assert!(
         findings[0]
             .evidence()

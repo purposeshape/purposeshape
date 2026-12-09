@@ -40,6 +40,8 @@ mod best_practices_feature_datum_as_op_arg;
 mod fixture_scaffolding;
 #[path = "harness_kernel_realization/kernel_attribute_hook_wiring.rs"]
 mod kernel_attribute_hook_wiring;
+#[path = "harness_kernel_realization/kernel_failure_diagnostic.rs"]
+mod kernel_failure_diagnostic;
 #[path = "harness_kernel_realization/kernel_pin_enforcement.rs"]
 mod kernel_pin_enforcement;
 #[path = "harness_kernel_realization/kernel_queries_adjacent_faces.rs"]

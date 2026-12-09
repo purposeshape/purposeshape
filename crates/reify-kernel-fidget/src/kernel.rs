@@ -52,7 +52,7 @@ use std::collections::BTreeMap;
 use fidget::context::Tree;
 use fidget::shape::EzShape;
 
-use reify_ir::{BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE, TessError, Value};
+use reify_ir::{BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelId, Mesh, QueryError, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE, TessError, Value, unsupported_export_format, unsupported_op, unsupported_query};
 
 use crate::IsoMeshOptions;
 
@@ -233,12 +233,10 @@ impl FidgetKernel {
         y: f32,
         z: f32,
     ) -> Result<f32, QueryError> {
-        let tree = self.trees.get(&handle).ok_or_else(|| {
-            QueryError::QueryFailed(format!(
-                "Fidget SDF kernel: invalid handle {} (no Tree registered)",
-                handle.0
-            ))
-        })?;
+        let tree = self
+            .trees
+            .get(&handle)
+            .ok_or(QueryError::InvalidHandle(handle))?;
 
         let shape = fidget::jit::JitShape::from(tree.clone());
         let mut eval = fidget::jit::JitShape::new_point_eval();
@@ -482,52 +480,30 @@ impl GeometryKernel for FidgetKernel {
                 let tree = a.max(b.neg());
                 Ok(self.insert_tree(tree))
             }
-            // The catch-all message names (a) the rejected op, (b) the repr
-            // family (Sdf), and (c) the kernel identity (Fidget) so readers
-            // can attribute the failure. The
-            // fidget_kernel_execute_unsupported_op_names_op_in_message test
-            // pins this format over "Fillet" and "Translate".
-            other => Err(GeometryError::OperationFailed(format!(
-                "Fidget SDF kernel: {} not yet supported on Sdf representation",
-                other.kind_name()
-            ))),
+            other => Err(unsupported_op(other, KernelId::Fidget)),
         }
     }
 
-    /// Note on handle validation: this method does NOT check whether the
-    /// handle on the query refers to a registered Tree before returning the
-    /// "not yet supported" error. That's a small inconsistency with
-    /// `execute(Boolean { ... })` — which surfaces `InvalidReference` for
-    /// unknown handles — but it's deliberate: every Sdf query is uniformly
-    /// unsupported (queries require meshing first), so reporting the
-    /// handle-validity status would be both misleading (the operator's
-    /// problem isn't the handle, it's the unsupported op) and wasteful
-    /// (the lookup adds cost for no diagnostic value). When the
-    /// SDF→Mesh meshing follow-up lands and queries become available,
-    /// the handle-validity check moves to the front of this method.
+    /// A dangling primary handle is `InvalidHandle` (PRD L6); every query on a
+    /// live Sdf handle is unsupported, since queries need meshing first.
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        // The catch-all message names (a) the rejected query (via kind_name()),
-        // (b) the repr family (Sdf), and (c) the kernel identity (Fidget) so
-        // readers can attribute the failure. The
-        // fidget_kernel_query_export_each_emit_op_specific_message test
-        // pins this format over GeometryQuery::Volume.
-        Err(QueryError::QueryFailed(format!(
-            "Fidget SDF kernel: {} queries on Sdf require meshing — see arch §10.8 \
-             (SDF→Mesh follow-up task)",
-            query.kind_name(),
-        )))
+        let handle = query.primary_handle();
+        if !self.trees.contains_key(&handle) {
+            return Err(QueryError::InvalidHandle(handle));
+        }
+        Err(unsupported_query(query, KernelId::Fidget))
     }
 
     fn export(
         &self,
-        _handle: GeometryHandleId,
+        handle: GeometryHandleId,
         format: ExportFormat,
         _writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(format!(
-            "Fidget SDF kernel: {format:?} export from an Sdf representation is not \
-             supported — Sdf→BRep conversion is a v0.3 follow-up",
-        )))
+        if !self.trees.contains_key(&handle) {
+            return Err(ExportError::InvalidHandle(handle));
+        }
+        Err(unsupported_export_format(format, KernelId::Fidget))
     }
 
     /// Delegates to [`FidgetKernel::iso_mesh`] with `iso_value = 0.0` and
@@ -552,22 +528,6 @@ impl GeometryKernel for FidgetKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Trait-conformance pin: `FidgetKernel` must be `Send + Sync` and
-    /// upcastable to `Box<dyn GeometryKernel>` (the dyn-safe trait surface
-    /// `KernelRegistration::factory` returns).
-    ///
-    /// Replaces the `assert_stub_kernel_errors!(FidgetKernel::new, "Fidget")`
-    /// macro invocation: that macro asserted every op returns `Err`, which
-    /// is exactly what the wired-in implementation contradicts (Sphere/Box
-    /// and the SDF Booleans now succeed).
-    #[test]
-    fn fidget_kernel_is_send_sync_and_object_safe() {
-        fn assert_send_sync<T: Send + Sync>(_: &T) {}
-        let kernel = FidgetKernel::new();
-        assert_send_sync(&kernel);
-        let _boxed: Box<dyn GeometryKernel> = Box::new(FidgetKernel::new());
-    }
 
     /// Pins the contract that `execute(GeometryOp::Sphere { radius })`
     /// returns a fresh handle with `repr: None`.
@@ -603,9 +563,8 @@ mod tests {
         );
     }
 
-    /// Pins the Box-primitive SDF construction. The body in step-2 still
-    /// rejects Box via the catch-all "not yet supported" branch, so this
-    /// test fails until step-4 wires the standard Inigo-Quilez box SDF.
+    /// Pins the Box-primitive SDF construction (the standard Inigo-Quilez
+    /// box SDF).
     #[test]
     fn fidget_kernel_execute_box_returns_handle() {
         let mut kernel = FidgetKernel::new();
@@ -709,44 +668,34 @@ mod tests {
         assert_ne!(inter.id, right);
     }
 
-    /// Catch-all messages must name (a) the rejected op, (b) the repr
-    /// family Fidget answers on, and (c) the kernel's identity — so a
-    /// regression that drops the op-token interpolation is caught here.
+    /// The execute catch-all is the shared reify-ir rejection naming the op
+    /// and the fidget kernel.
     #[test]
     fn fidget_kernel_execute_unsupported_op_names_op_in_message() {
         let mut kernel = FidgetKernel::new();
-
-        let err = kernel
-            .execute(&GeometryOp::Fillet {
+        let ops = [
+            GeometryOp::Fillet {
                 target: GeometryHandleId(1),
                 edges: vec![],
                 radius: Value::Real(0.1),
-            })
-            .expect_err("Fillet must be rejected on Sdf");
-        match err {
-            GeometryError::OperationFailed(msg) => {
-                assert!(msg.contains("Fillet"), "{msg:?}");
-                assert!(msg.contains("Sdf"), "{msg:?}");
-                assert!(msg.contains("Fidget"), "{msg:?}");
-            }
-            other => panic!("expected OperationFailed, got {other:?}"),
-        }
-
-        let err = kernel
-            .execute(&GeometryOp::Translate {
+            },
+            GeometryOp::Translate {
                 target: GeometryHandleId(1),
                 dx: 0.0,
                 dy: 0.0,
                 dz: 0.0,
-            })
-            .expect_err("Translate must be rejected on Sdf");
-        match err {
-            GeometryError::OperationFailed(msg) => {
-                assert!(msg.contains("Translate"), "{msg:?}");
-                assert!(msg.contains("Sdf"), "{msg:?}");
-                assert!(msg.contains("Fidget"), "{msg:?}");
+            },
+        ];
+        for op in &ops {
+            let GeometryError::OperationFailed(want) =
+                reify_ir::unsupported_op(op, KernelId::Fidget)
+            else {
+                panic!("the shared op rejection must be OperationFailed");
+            };
+            match kernel.execute(op) {
+                Err(GeometryError::OperationFailed(got)) => assert_eq!(got, want),
+                other => panic!("expected OperationFailed for {op:?}, got {other:?}"),
             }
-            other => panic!("expected OperationFailed, got {other:?}"),
         }
     }
 
@@ -816,10 +765,8 @@ mod tests {
         }
     }
 
-    /// `query` and `export` must each emit op-specific error messages naming
-    /// the kernel (`Fidget`), the repr family (`Sdf`), and a reference to the
-    /// architecture pointer (`§10.8`) so diagnostics explain the limitation
-    /// rather than looking like generic catch-alls.
+    /// On a LIVE handle, `query` and `export` each return the shared reify-ir
+    /// rejection naming the query or export format and the fidget kernel.
     ///
     /// `tessellate` is no longer in this test: per PRD §8 task κ, the
     /// formerly-stubbed error path was replaced by real meshing via
@@ -827,58 +774,83 @@ mod tests {
     /// test covers the new contract; `fidget_kernel_iso_mesh_unknown_handle_errors`
     /// pins the `InvalidHandle` path.
     #[test]
-    fn fidget_kernel_query_export_each_emit_op_specific_message() {
-        use reify_ir::GeometryQuery;
-
-        let kernel = FidgetKernel::new();
+    fn fidget_kernel_query_and_export_return_the_shared_rejection() {
+        let mut kernel = FidgetKernel::new();
+        let live = kernel
+            .execute(&GeometryOp::Sphere {
+                radius: Value::Real(1.0),
+            })
+            .expect("Sphere execution must succeed on FidgetKernel")
+            .id;
 
         // (a) query
-        let err = kernel
-            .query(&GeometryQuery::Volume(GeometryHandleId(1)))
-            .expect_err("query must error on Sdf");
-        match err {
-            QueryError::QueryFailed(msg) => {
-                assert!(msg.contains("Volume"), "{msg:?}");
-                assert!(msg.contains("Fidget"), "{msg:?}");
-                assert!(msg.contains("Sdf"), "{msg:?}");
-                assert!(msg.contains("§10.8"), "{msg:?}");
-            }
+        let query = GeometryQuery::Volume(live);
+        let QueryError::QueryFailed(want) = reify_ir::unsupported_query(&query, KernelId::Fidget)
+        else {
+            panic!("the shared query rejection must be QueryFailed");
+        };
+        match kernel.query(&query) {
+            Err(QueryError::QueryFailed(got)) => assert_eq!(got, want),
             other => panic!("expected QueryFailed, got {other:?}"),
         }
 
         // (b) export
+        let ExportError::FormatError(want) =
+            reify_ir::unsupported_export_format(ExportFormat::Step, KernelId::Fidget)
+        else {
+            panic!("the shared export rejection must be FormatError");
+        };
         let mut sink: Vec<u8> = Vec::new();
-        let err = kernel
-            .export(GeometryHandleId(1), ExportFormat::Step, &mut sink)
-            .expect_err("export must error on Sdf");
-        match err {
-            ExportError::FormatError(msg) => {
-                assert!(msg.contains("Step"), "{msg:?}");
-                assert!(msg.contains("Fidget"), "{msg:?}");
-                assert!(msg.contains("Sdf"), "{msg:?}");
-            }
+        match kernel.export(live, ExportFormat::Step, &mut sink) {
+            Err(ExportError::FormatError(got)) => assert_eq!(got, want),
             other => panic!("expected FormatError, got {other:?}"),
         }
+        assert!(sink.is_empty(), "a rejected export must write nothing");
     }
 
-    /// `evaluate_sdf_at` on an unknown handle must surface
-    /// `QueryError::QueryFailed` (not `QueryError::InvalidHandle` — the
-    /// trait's existing query path uses `QueryFailed` for invalid lookups,
-    /// staying within the established error vocabulary). The test name
-    /// mirrors the actual error variant so a future reader grepping for
-    /// `QueryFailed` finds this pin directly.
+    /// A never-minted handle is named before the kind is refused (PRD L6):
+    /// `query` and `export` report `InvalidHandle` carrying that id.
     #[test]
-    fn fidget_kernel_evaluate_sdf_at_unknown_handle_returns_query_failed() {
+    fn fidget_kernel_query_and_export_on_a_dangling_handle_report_invalid_handle() {
+        let kernel = FidgetKernel::new();
+        let d = GeometryHandleId(999);
+
+        for query in [
+            GeometryQuery::Volume(d),
+            GeometryQuery::BoundingBox(d),
+            GeometryQuery::Distance { from: d, to: d },
+        ] {
+            match kernel.query(&query) {
+                Err(QueryError::InvalidHandle(id)) => {
+                    assert_eq!(id, d, "{}", query.kind_name())
+                }
+                other => panic!(
+                    "{}: expected InvalidHandle({d:?}), got {other:?}",
+                    query.kind_name()
+                ),
+            }
+        }
+
+        let mut sink: Vec<u8> = Vec::new();
+        for format in [ExportFormat::Step, ExportFormat::Stl] {
+            match kernel.export(d, format, &mut sink) {
+                Err(ExportError::InvalidHandle(id)) => assert_eq!(id, d, "{format:?}"),
+                other => panic!("{format:?}: expected InvalidHandle({d:?}), got {other:?}"),
+            }
+        }
+        assert!(sink.is_empty(), "a rejected export must write nothing");
+    }
+
+    /// `evaluate_sdf_at` on an unknown handle reports `InvalidHandle`, as the trait query path does.
+    #[test]
+    fn fidget_kernel_evaluate_sdf_at_unknown_handle_returns_invalid_handle() {
         let kernel = FidgetKernel::new();
         let err = kernel
             .evaluate_sdf_at(GeometryHandleId(999), 0.0, 0.0, 0.0)
             .expect_err("unknown handle must error");
         match err {
-            QueryError::QueryFailed(msg) => {
-                assert!(msg.contains("invalid"), "{msg:?}");
-                assert!(msg.contains("999"), "{msg:?}");
-            }
-            other => panic!("expected QueryFailed, got {other:?}"),
+            QueryError::InvalidHandle(id) => assert_eq!(id, GeometryHandleId(999)),
+            other => panic!("expected InvalidHandle, got {other:?}"),
         }
     }
 
@@ -1386,5 +1358,16 @@ mod tests {
             "armed release build changed the accept/reject disposition: \
              bare={bare:?} control={control:?}"
         );
+    }
+
+    #[test]
+    fn fidget_serves_no_capability() {
+        use reify_test_support::kernel_capabilities::{
+            assert_served_capabilities_match_source, served_capabilities,
+        };
+
+        let mut k = FidgetKernel::new();
+        assert_served_capabilities_match_source(&mut k, include_str!("kernel.rs"), "FidgetKernel");
+        assert!(served_capabilities(&mut k).is_empty());
     }
 }

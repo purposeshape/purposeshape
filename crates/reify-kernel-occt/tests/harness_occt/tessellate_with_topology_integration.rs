@@ -248,7 +248,7 @@ fn assert_bt1(name: &str, body: &TessellatedBody, extracted: &Extracted, expecte
         "{name}: topology validates, so each regular edge's nodes are shared by exactly its faces"
     );
     if expected.closed
-        && let Err(violation) = mesh.validate(0.0)
+        && let Err(violation) = mesh.check_mesh_contract(0.0)
     {
         panic!("{name}: the welded mesh satisfies the mesh contract: {violation:?}");
     }

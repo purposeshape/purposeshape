@@ -11,7 +11,8 @@ render_step is the one producer of a step's text. The kind decides the
 loader-path scrub: a TOOL step's text starts with it, a CARGO or BUILTIN
 step's never does, and the node lane carries it inside its own braces. A
 SENTINEL step's text is the token the executor intercepts; the text plan
-prints its annotation in its place.
+prints its annotation in its place. A step that defers its failure is preceded
+by DEFERRED_FAILURE_NOTE, the one exception to COMMANDS_MARKER's rule.
 """
 
 import json
@@ -25,7 +26,6 @@ from reify_verify.plan import (
     Cargo,
     CargoEnvMissing,
     CargoEnvSourced,
-    CargoTestRun,
     Chain,
     Command,
     ConfirmRecorded,
@@ -62,6 +62,10 @@ ENVIRONMENT_MARKER = (
     "command overrides it inline — see the LD_LIBRARY_PATH scrub on non-cargo lines) ---"
 )
 COMMANDS_MARKER = "# --- commands (executed in order; '&&' semantics — stop on first failure) ---"
+DEFERRED_FAILURE_NOTE = (
+    "# deferred failure (an exception to '&&'): if the command below fails, the commands that also "
+    "defer still run, and the run stops with the first such failure before the next command that does not"
+)
 EMPTY_PLAN = "# (no commands — nothing to verify for this action/scope)"
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 KILL_AFTER = "timeout --kill-after=60"
@@ -110,7 +114,6 @@ def _header_data(header: PlanHeader) -> dict:
         "profiles": [profile.value for profile in header.profiles],
         "scope": header.scope.value,
         "include_infra": int(header.include_infra),
-        "nextest": int(header.nextest),
         "role": header.role.value,
     }
 
@@ -142,6 +145,7 @@ def _step_data(index: int, step: Step) -> dict:
         "executes": step.kind.execution.value,
         "command": to_data(step.command, tagged=True),
         "annotation": list(step.annotation),
+        "defers_failure": step.defers_failure,
         "render": render_step(step),
     }
 
@@ -149,7 +153,8 @@ def _step_data(index: int, step: Step) -> dict:
 def _step_lines(step: Step) -> tuple[str, ...]:
     if step.kind is StepKind.SENTINEL:
         return step.annotation
-    return (*step.annotation, render_step(step))
+    note = (DEFERRED_FAILURE_NOTE,) if step.defers_failure else ()
+    return (*note, *step.annotation, render_step(step))
 
 
 def render_step(step: Step) -> str:
@@ -191,12 +196,6 @@ def render_command(command: Command) -> str:
             return _infra_leaf_loop(command)
         case NextestRun():
             return _nextest_run(command)
-        case CargoTestRun():
-            return (
-                f"{KILL_AFTER} {command.wall} {command.prio}cargo test "
-                f"{_test_target(command.selector, command.release, command.features)}"
-                f" -- --test-threads={command.test_threads}"
-            )
         case ConfirmRecorded():
             return _confirm_recorded(command)
         case SlotFdClosed(body=body):
@@ -263,7 +262,7 @@ def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
 
     Without retry ids the heavy expression is double-quoted after the target;
     with them it joins the ids' expression single-quoted after the threads,
-    since nextest unions several -E. A heavy-only pass runs ignored tests
+    since nextest unions several -E. A pass that runs ignored tests does so
     either way.
     """
     heavy = {
@@ -271,7 +270,7 @@ def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
         HeavyPartition.EXCLUDED: f"not ({flags.heavy_filter})",
         HeavyPartition.ONLY: f"({flags.heavy_filter})",
     }[flags.heavy]
-    run_ignored = " --run-ignored all" if flags.heavy is HeavyPartition.ONLY else ""
+    run_ignored = " --run-ignored all" if flags.run_ignored else ""
     if not flags.retry_ids:
         return (f' -E "{heavy}"{run_ignored}' if heavy else ""), ""
     ids = " | ".join(f"test(={test_id})" for test_id in flags.retry_ids)
@@ -361,8 +360,7 @@ def _header(plan: Plan) -> tuple[str, ...]:
     lines = [
         f"# verify.sh plan — action={header.action.value} "
         f"profile={header.profile_selection.value} scope={header.scope.value} "
-        f"include_infra={int(header.include_infra)} nextest={int(header.nextest)} "
-        f"role={header.role.value}",
+        f"include_infra={int(header.include_infra)} role={header.role.value}",
     ]
     if plan.selective_infra_note:
         lines.append(

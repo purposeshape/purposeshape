@@ -1,15 +1,15 @@
 """
-executor_harness.py — the side-by-side runner B2's executor-parity members drive
-(S18 ε, task 9101; PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md
-§5 B2, D10).
+executor_harness.py — the runner the executor members drive (S18 ε, task 9101;
+PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md §5 B6, D10):
+verify runs that execute their plans, in the shared clone, on a stub farm.
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the members import it via the sys.path idiom. It builds on
-scope_record_harness's shared clone and runner and plan_parity_harness's stub
+scope_record_harness's shared clone and runner and verify_scenarios's stub
 helpers rather than keeping copies of its own.
 
-Every scenario runs `bash scripts/verify.sh`, then `/usr/bin/python3 -I -B
-scripts/verify.py`, in the shared clone. Each side gets its own scratch root,
+run_both runs a scenario through the scripts/verify.sh shim as an executable, then
+`/usr/bin/python3 -I -B scripts/verify.py`, in the shared clone. Each side gets its own scratch root,
 so a ledger or TMPDIR one side writes is never the other's input: the root
 holds a private TMPDIR, semaphore lock, ledger dir, sweep ledger, PSI
 dispatch file, stub log, stub env file and every --confirm-failed path (the
@@ -17,7 +17,9 @@ log, the JUnit report, each profile's manifest and sidecar). Inputs both sides
 read (a pressure file, a recorded manifest) come from the scenario's setup,
 under one directory shared by both sides. verify.py alone runs through run_py
 the same way; with merged=True a side's two streams are one capture, as
-dark-factory's confirm consumer reads them. launch starts one side and
+dark-factory's confirm consumer reads them. run_lane runs the clone's
+scripts/run-offline-deep.sh the same way, executed from the clone's root as
+dark-factory spawns the offline lane. launch starts one side and
 returns the running process, for a test that must signal it or know its pid;
 await_handshake reads the `<pid> <sid> <pgid>` a stub blocked on a FIFO wrote,
 and session_members finds what is left of a session; await_stderr_line
@@ -25,12 +27,18 @@ reads a running side's stderr up to a line it names. Admission stays off unless 
 knobs point at a non-FIFO, and the nextest probe never sleeps. hold_slot
 holds a lock's one test-run slot from outside, for contention.
 
-confirm_state is the setup of a --confirm-failed run: a recorded debug
-manifest and its sidecar, and a nextest stub reporting two failures.
+ConfirmFile names each profile's two confirm files, the manifest and the
+sidecar: the knob naming one and where a run under a root keeps it.
+plant_recording writes one profile's manifest and sidecar in the inputs, as
+a recording run leaves them. confirm_state is the setup of a --confirm-failed
+run: a planted recording of one profile (debug unless named) and a nextest
+stub reporting two failures. nextest_reports_red_in reports those two
+failures in one profile's pass alone, and an all-pass report, or a failed
+build, in the other's.
 
-compare() is byte-for-byte on the exit code, stdout and stderr once both
-sides are normalised: pids, each side's scratch root, generated temp names,
-timestamps and the seconds a slot acquire waited are replaced by placeholders.
+Every outcome is normalised: pids, the side's scratch root, generated temp
+names, timestamps and the seconds a slot acquire waited are replaced by
+placeholders.
 
 A scenario that executes steps runs on the stub farm (stubbed()): PATH is a
 stub directory, then /usr/bin and /bin, and HOME has no ~/.cargo/env. Every
@@ -52,11 +60,11 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
-from plan_parity_harness import JOBSERVER_FIFO_KNOBS, SYSTEM_BIN_DIRS, write_stub  # noqa: E402
 from scope_record_harness import (  # noqa: E402,F401
     HANG_GUARD_SECS,
     Clone,
@@ -65,14 +73,18 @@ from scope_record_harness import (  # noqa: E402,F401
     run_command,
     the_clone,
 )
+from verify_scenarios import JOBSERVER_FIFO_KNOBS, SYSTEM_BIN_DIRS, write_stub  # noqa: E402
 
 REPO_ROOT = INFRA_DIR.parents[1]
 PYTHON = "/usr/bin/python3"
 SEMAPHORE_LIB = "scripts/lib_test_semaphore.sh"
 RELEASE_ARTIFACTS = ("target/release/reify-audit",)
 CONCURRENT_SCENARIOS = 8
-SIDES = ("bash", "py")
+SIDES = ("shim", "py")
+LANE = "lane"
+LANE_SCRIPT = "scripts/run-offline-deep.sh"
 PROFILES = ("debug", "release")
+BUILD_FAILED = 101
 ADMISSION_OFF = {"REIFY_PSI_GATE_DISABLE": "1", "REIFY_COMPILE_GATE_DISABLE": "1"}
 STUB_PROGRAMS = ("cargo", "npm", "npx", "sccache")
 NODE_RUNNER = "scripts/gui-vitest-run.sh"
@@ -93,6 +105,22 @@ CONFIRM_LOG = "confirm.log"
 CONFIRM_JUNIT = "junit/reify-confirm.xml"
 
 Setup = Callable[[Path], Mapping[str, str | None] | None]
+
+
+class ConfirmFile(Enum):
+    """The two files a recording run writes for each profile, by the extension each carries: the manifest
+    of the ids its pass saw fail and the sidecar pinning the tree it ran on."""
+
+    MANIFEST = "txt"
+    SIDECAR = "json"
+
+    def knob(self, profile: str) -> str:
+        """The REIFY_VERIFY_CONFIRM_* knob naming this file of `profile`."""
+        return f"REIFY_VERIFY_CONFIRM_{self.name}_{profile.upper()}"
+
+    def under(self, root: Path, profile: str) -> Path:
+        """This file of `profile`, where a run under `root` keeps it."""
+        return root / f"confirm-{self.name.lower()}-{profile}.{self.value}"
 
 
 @dataclass(frozen=True)
@@ -142,12 +170,16 @@ class Side:
 
     def confirm_manifest(self, profile: str) -> Path:
         """The confirm manifest this side's recording run wrote for `profile`, unless the scenario names another."""
-        return self.root / f"confirm-manifest-{profile}.txt"
+        return ConfirmFile.MANIFEST.under(self.root, profile)
+
+    def confirm_sidecar(self, profile: str) -> Path:
+        """The sidecar this side's recording run wrote beside `profile`'s manifest, unless the scenario names another."""
+        return ConfirmFile.SIDECAR.under(self.root, profile)
 
 
 @dataclass(frozen=True)
 class Pair:
-    bash: Side
+    shim: Side
     py: Side
 
 
@@ -167,8 +199,7 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
         REIFY_NEXTEST_PROBE_RETRY_SLEEP="0",
         REIFY_VERIFY_CONFIRM_LOG=str(root / CONFIRM_LOG),
         REIFY_VERIFY_CONFIRM_JUNIT=str(root / CONFIRM_JUNIT),
-        **{f"REIFY_VERIFY_CONFIRM_MANIFEST_{p.upper()}": str(root / f"confirm-manifest-{p}.txt") for p in PROFILES},
-        **{f"REIFY_VERIFY_CONFIRM_SIDECAR_{p.upper()}": str(root / f"confirm-sidecar-{p}.json") for p in PROFILES},
+        **{kind.knob(profile): str(kind.under(root, profile)) for kind in ConfirmFile for profile in PROFILES},
         **ADMISSION_OFF,
         **{knob: str(unpinned / knob.lower()) for knob in JOBSERVER_FIFO_KNOBS},
     )
@@ -181,9 +212,12 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
 
 
 def _command(side: str, clone: Clone, cwd: Path, argv: tuple[str, ...]) -> list[str]:
-    """The side's command line, its script named relative to `cwd`."""
-    if side == "bash":
-        return ["bash", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd), *argv]
+    """The side's command line, its script named relative to `cwd`; the shim and the lane script are
+    executed, as dark-factory does."""
+    if side == "shim":
+        return [os.path.join(".", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd)), *argv]
+    if side == LANE:
+        return [os.path.join(".", os.path.relpath(clone.root / LANE_SCRIPT, cwd)), *argv]
     return [PYTHON, "-I", "-B", os.path.relpath(clone.root / "scripts" / "verify.py", cwd), *argv]
 
 
@@ -230,7 +264,7 @@ def _run_sides(scenario: Scenario, sides: tuple[str, ...], clone: Clone, keep, m
     `keep`, when given, is called with the sides first, while their files are
     still on disk. `merged` joins each side's stderr to its stdout.
     """
-    with tempfile.TemporaryDirectory(prefix="executor-parity-") as scratch_name:
+    with tempfile.TemporaryDirectory(prefix="executor-run-") as scratch_name:
         scratch = Path(scratch_name)
         overrides = _set_up(scenario, scratch)
         ran = tuple(_run_side(clone, scenario, side, scratch, overrides, merged) for side in sides)
@@ -240,13 +274,13 @@ def _run_sides(scenario: Scenario, sides: tuple[str, ...], clone: Clone, keep, m
 
 
 def run_both(scenario: Scenario, clone: Clone | None = None, keep: Callable[[Pair], None] | None = None) -> Pair:
-    """Run `scenario` through bash verify.sh, then verify.py, in the shared clone.
+    """Run `scenario` through the verify.sh shim, then verify.py, in the shared clone.
 
     Both scratch roots are deleted on return; `keep`, when given, is called
     with the pair first, while each side's files are still on disk.
     """
     clone = the_clone() if clone is None else clone
-    on_disk = None if keep is None else (lambda bash, py: keep(Pair(bash, py)))
+    on_disk = None if keep is None else (lambda shim, py: keep(Pair(shim, py)))
     return Pair(*_run_sides(scenario, SIDES, clone, on_disk))
 
 
@@ -262,30 +296,16 @@ def run_py(
     return side
 
 
-def run_many(scenarios, clone: Clone | None = None) -> list[tuple[Scenario, Pair]]:
-    """run_both over independent scenarios, concurrently; each has its own scratch roots."""
-    scenarios = list(scenarios)
+def run_lane(
+    scenario: Scenario, clone: Clone | None = None, keep: Callable[[Side], None] | None = None, merged: bool = False
+) -> Side:
+    """Run `scenario` through the clone's LANE_SCRIPT, its argv the script's own; `keep` and `merged` as run_py's.
+
+    The script sets the offline role itself, so the scenario need not.
+    """
     clone = the_clone() if clone is None else clone
-    with ThreadPoolExecutor(max_workers=CONCURRENT_SCENARIOS) as pool:
-        pairs = list(pool.map(lambda s: run_both(s, clone), scenarios))
-    return list(zip(scenarios, pairs))
-
-
-def run_many_inspected(
-    scenarios, inspect: Callable[[Side], object], clone: Clone | None = None
-) -> list[tuple[Pair, tuple[object, object]]]:
-    """run_both over independent scenarios, concurrently: each Pair, with what `inspect` read
-    from bash's files, then python's, while they were still on disk."""
-    scenarios = list(scenarios)
-    clone = the_clone() if clone is None else clone
-
-    def one(scenario):
-        seen = []
-        pair = run_both(scenario, clone, lambda ran: seen.extend((inspect(ran.bash), inspect(ran.py))))
-        return pair, tuple(seen)
-
-    with ThreadPoolExecutor(max_workers=CONCURRENT_SCENARIOS) as pool:
-        return list(pool.map(one, scenarios))
+    (side,) = _run_sides(scenario, (LANE,), clone, keep, merged)
+    return side
 
 
 @dataclass(frozen=True)
@@ -513,69 +533,6 @@ def normalised(outcome: Outcome, root: Path | None = None) -> Outcome:
     return Outcome(
         outcome.returncode, normalise_text(outcome.stdout, root), normalise_text(outcome.stderr, root)
     )
-
-
-def _first_difference(stream: str, bash_text: str, py_text: str) -> str:
-    bash_lines, py_lines = bash_text.splitlines(), py_text.splitlines()
-    for n in range(max(len(bash_lines), len(py_lines))):
-        bash_line = bash_lines[n] if n < len(bash_lines) else "<no line>"
-        py_line = py_lines[n] if n < len(py_lines) else "<no line>"
-        if bash_line != py_line:
-            return f"{stream} line {n + 1} differs:\n  bash: {bash_line!r}\n  py:   {py_line!r}"
-    return f"{stream} differs in its line endings:\n  bash: {bash_text!r}\n  py:   {py_text!r}"
-
-
-def compare(bash: Outcome, py: Outcome) -> str | None:
-    """None when the two normalised outcomes are byte-identical, else what differs first."""
-    if bash.returncode != py.returncode:
-        return (
-            f"exit code differs: bash {bash.returncode}, py {py.returncode}\n"
-            f"bash stderr:\n{bash.stderr}\npy stderr:\n{py.stderr}"
-        )
-    for stream in ("stdout", "stderr"):
-        bash_text, py_text = getattr(bash, stream), getattr(py, stream)
-        if bash_text != py_text:
-            return _first_difference(stream, bash_text, py_text)
-    return None
-
-
-@dataclass(frozen=True)
-class ExpectedDivergence:
-    """One of PRD D8's listed executor-side divergences, asserted positively both ways.
-
-    python's outcome on `scenario` equals transform(bash's outcome on
-    `reference`), and bash's outcome on `scenario` differs from python's.
-    `reference` defaults to `scenario`; it is another invocation only where
-    bash reaches python's outcome by a different route.
-    """
-
-    name: str
-    citation: str
-    scenario: Scenario
-    transform: Callable[[Outcome], Outcome] = lambda outcome: outcome
-    reference: Scenario | None = None
-
-
-def check_divergence(expected: ExpectedDivergence, clone: Clone | None = None) -> str | None:
-    """None when `expected` holds both ways, else the failure message."""
-    pair = run_both(expected.scenario, clone)
-    if compare(pair.bash.outcome, pair.py.outcome) is None:
-        return (
-            f"[{expected.name}] expected divergence did not occur — bash converged; "
-            f"delete the entry ({expected.citation})"
-        )
-    reference = pair.bash if expected.reference is None else run_both(expected.reference, clone).bash
-    difference = compare(expected.transform(reference.outcome), pair.py.outcome)
-    if difference is not None:
-        return (
-            f"[{expected.name}] python is not bash's outcome transformed as {expected.citation} "
-            f"lists (the 'bash' side below is the transformed one)\n{difference}"
-        )
-    return None
-
-
-def with_env(scenario: Scenario, **env: str | None) -> Scenario:
-    return replace(scenario, env={**scenario.env, **env})
 
 
 def _stub_body(label: str, key: str) -> str:
@@ -848,24 +805,79 @@ def nextest_reports_two_failures(inputs: Path) -> dict[str, str]:
     return {cargo_knob("nextest", "EXEC"): str(stub)}
 
 
+ALL_PASS_JUNIT = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<testsuites name="nextest-run" tests="1" failures="0" errors="0" '
+    'uuid="00000000-0000-0000-0000-000000000002" timestamp="2026-09-18T06:40:07.301+01:00" time="0.010">\n'
+    '    <testsuite name="junitprobe" tests="1" disabled="0" errors="0" failures="0">\n'
+    f'        <testcase name="{NOW_PASSES}" classname="junitprobe" '
+    'timestamp="2026-09-18T06:40:07.302+01:00" time="0.010">\n'
+    "        </testcase>\n"
+    "    </testsuite>\n</testsuites>\n"
+)
+
+
+def nextest_reports_red_in(profile: str, other_builds: bool = True) -> Setup:
+    """A setup making the farm's `cargo nextest run` plant TWO_FAILURES_JUNIT at
+    REIFY_VERIFY_CONFIRM_JUNIT and exit 100 in `profile`'s pass, the debug pass being the one
+    without --release, and plant ALL_PASS_JUNIT and exit 0 in the other profile's; unless
+    `other_builds`, the other profile's pass instead exits BUILD_FAILED with no report, as a pass
+    whose build fails does."""
+    if profile not in PROFILES:
+        raise ValueError(f"nextest_reports_red_in: profile {profile!r} is not one of {PROFILES}")
+
+    def setup(inputs: Path) -> dict[str, str]:
+        red, green = inputs / "two-failures.xml", inputs / "all-pass.xml"
+        red.write_text(TWO_FAILURES_JUNIT, encoding="utf-8")
+        green.write_text(ALL_PASS_JUNIT, encoding="utf-8")
+        other = f"_report={shlex.quote(str(green))}; _rc=0" if other_builds else f"exit {BUILD_FAILED}"
+        stub = inputs / "nextest-run"
+        write_stub(
+            stub,
+            'case " $* " in *" --release "*) _profile=release ;; *) _profile=debug ;; esac\n'
+            f'if [ "$_profile" = {profile} ]; then _report={shlex.quote(str(red))}; _rc=100\n'
+            f"else {other}; fi\n"
+            'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
+            'cp "$_report" "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
+            'exit "$_rc"\n',
+        )
+        return {cargo_knob("nextest", "EXEC"): str(stub)}
+
+    return setup
+
+
 def head_tree(clone: Clone | None = None) -> str:
     """`git rev-parse HEAD:` in the clone: the tree a confirm run pins its manifest to."""
     return (the_clone() if clone is None else clone).git("rev-parse", "HEAD:")
 
 
-def confirm_state(manifest: tuple[str, ...] | None = RECORDED, tree_oid: str | None = None) -> Setup:
+def plant_recording(
+    inputs: Path, profile: str, manifest: tuple[str, ...], tree_oid: str | None = None
+) -> dict[str, str]:
+    """A `profile` manifest of `manifest`'s ids and a sidecar pinning `tree_oid` (default: head_tree()),
+    written where ConfirmFile keeps them under `inputs`, as a recording run leaves them; the knobs naming them."""
+    if profile not in PROFILES:
+        raise ValueError(f"plant_recording: profile {profile!r} is not one of {PROFILES}")
+    recorded = ConfirmFile.MANIFEST.under(inputs, profile)
+    recorded.write_text("".join(f"{name}\n" for name in manifest), encoding="utf-8")
+    sidecar = ConfirmFile.SIDECAR.under(inputs, profile)
+    stamp = {"tree_oid": tree_oid or head_tree(), "profiles": profile, "timestamp": "2026-09-18T00:00:00Z"}
+    sidecar.write_text(json.dumps(stamp, separators=(",", ":")) + "\n", encoding="utf-8")
+    return {ConfirmFile.MANIFEST.knob(profile): str(recorded), ConfirmFile.SIDECAR.knob(profile): str(sidecar)}
+
+
+def confirm_state(
+    manifest: tuple[str, ...] | None = RECORDED, tree_oid: str | None = None, profile: str = "debug"
+) -> Setup:
     """The setup of a --confirm-failed run: nextest_reports_two_failures, and unless `manifest` is
-    None a recorded debug manifest of its ids whose sidecar pins `tree_oid` (default: head_tree())."""
+    None a planted `profile` recording of its ids whose sidecar pins `tree_oid` (plant_recording)."""
+    if profile not in PROFILES:
+        raise ValueError(f"confirm_state: profile {profile!r} is not one of {PROFILES}")
 
     def setup(inputs: Path) -> dict[str, str]:
         env = nextest_reports_two_failures(inputs)
         if manifest is None:
             return env
-        recorded = inputs / "recorded-debug.txt"
-        recorded.write_text("".join(f"{name}\n" for name in manifest), encoding="utf-8")
-        sidecar = inputs / "recorded-debug.json"
-        stamp = {"tree_oid": tree_oid or head_tree(), "profiles": "debug", "timestamp": "2026-09-18T00:00:00Z"}
-        sidecar.write_text(json.dumps(stamp, separators=(",", ":")) + "\n", encoding="utf-8")
-        return {**env, "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG": str(recorded), "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG": str(sidecar)}
+        return {**env, **plant_recording(inputs, profile, manifest, tree_oid)}
 
     return setup

@@ -1,33 +1,16 @@
 //! The host's scenarios (docs/prds/instances-on-the-core.md section 10):
 //! `Host` driven directly over sources the second output compiles.
 
-use std::path::Path;
-
-use reify_core::{
-    DefinitionName, Diagnostic, DiagnosticCode, InstancePath, PathName, Severity, Type,
-};
+use reify_core::{DiagnosticCode, PathName, Type};
 use reify_eval_instances::{
-    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings, Totals,
-    Unbuilt, VerdictAnswer,
+    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
+    OutsideReadsAnswer, ProblemAnswer, Settings, Totals, VerdictAnswer,
 };
-use reify_eval_source::{
-    DeclaredType, DefinitionList, Member, MemberKind, MemberTable, compile_entry,
-};
+use reify_eval_source::{DeclaredType, DefinitionList, Member, MemberKind, MemberTable};
 
 use crate::expected_value;
+use crate::scenario_builders::{compiled, compiled_with_errors, failed, in_entry, path};
 use crate::value_match::value_mismatch;
-
-/// The definition list of `source`, compiled as an entry file with no
-/// error, so a scenario never runs over a source that stopped lowering
-/// cleanly.
-fn compiled(source: &str) -> DefinitionList {
-    let (definitions, errors) = compiled_with_errors(source);
-    assert!(
-        errors.is_empty(),
-        "{source:?} compiles with no error, but gives {errors:?}"
-    );
-    definitions
-}
 
 /// The definition list of `source`, a source a scenario compiles broken
 /// on purpose, which gives exactly the errors of `codes`.
@@ -37,29 +20,6 @@ fn compiled_with(source: &str, codes: &[DiagnosticCode]) -> DefinitionList {
     let expected: Vec<Option<DiagnosticCode>> = codes.iter().copied().map(Some).collect();
     assert_eq!(given, expected, "the errors {source:?} gives: {errors:?}");
     definitions
-}
-
-/// The definition list of `source`, compiled as an entry file, and its
-/// errors.
-fn compiled_with_errors(source: &str) -> (DefinitionList, Vec<Diagnostic>) {
-    let output = compile_entry(Path::new("/nonexistent/host-scenario.ri"), source)
-        .unwrap_or_else(|refusal| panic!("the second output lowers {source:?}: {refusal:?}"));
-    let errors = output
-        .diagnostics
-        .into_iter()
-        .filter(|diagnostic| diagnostic.severity == Severity::Error)
-        .collect();
-    (output.definitions, errors)
-}
-
-/// The definition `name` of the entry module.
-fn in_entry(name: &str) -> DefinitionName {
-    DefinitionName::new(None, PathName::new(name).expect("an identifier"))
-}
-
-fn path(text: &str) -> InstancePath {
-    text.parse()
-        .unwrap_or_else(|error| panic!("`{text}` is a path: {error}"))
 }
 
 /// Scenario H2: only a declared root is evaluated. A definition in the list
@@ -259,14 +219,6 @@ fn assert_value(at: &str, answer: &HostAnswer, expected: &str) {
     }
 }
 
-fn failed(failure: AnswerFailure) -> HostAnswer {
-    HostAnswer::Failed(failure)
-}
-
-fn not_built(unbuilt: Unbuilt) -> HostAnswer {
-    HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NotBuilt(unbuilt)))
-}
-
 /// A cell evaluates its own unit over the cells of its instance.
 #[test]
 fn cells_evaluate_over_their_own_instance() {
@@ -379,21 +331,49 @@ fn a_root_parameter_with_no_default_is_undefined() {
     assert_eq!(answered, [HostAnswer::Value(reify_ir::Value::Undef)]);
 }
 
-/// A cell whose unit makes an instance answers no-kind-supplied, naming
-/// making an instance.
+/// A cell whose unit makes an instance answers the made instance's value
+/// (built by #10651; this once pinned the cell no-kind-supplied, naming
+/// making an instance). The made instance is below the cell at
+/// `/made[chain]`, its parameter given no argument evaluating its own
+/// default, and it tells a solve its problem as any instance does (this
+/// once pinned that refused, until μ₁, #10655, lifted it).
 #[test]
-fn a_cell_making_an_instance_is_not_built() {
+fn a_cell_making_an_instance_answers_the_made_value() {
     let answered = answers(
         "structure def Plate { param t : Length = 1mm }\n\
          structure def A { let c = Plate() }\n",
         "A",
         &MemberKinds::built(),
-        &["A.c"],
+        &[
+            "A.c",
+            "A.c/made[0].t",
+            "A.c/made[0]/arguments",
+            "A.c/made[0]/problem",
+        ],
     );
-    assert_eq!(answered, [not_built(Unbuilt::MakingAnInstance)]);
-    if let HostAnswer::Failed(AnswerFailure::Instance(failure)) = &answered[0] {
-        assert_eq!(failure.code(), "no-kind-supplied");
-    }
+    assert!(
+        matches!(
+            answered[0],
+            HostAnswer::Value(reify_ir::Value::StructureInstance(_))
+        ),
+        "`A.c` answers a structure value, not {:?}",
+        answered[0]
+    );
+    assert_value("A.c/made[0].t", &answered[1], "1 mm");
+    assert_eq!(answered[2], HostAnswer::Verdict(VerdictAnswer::Satisfied));
+    assert_eq!(
+        answered[3],
+        HostAnswer::Problem(ProblemAnswer {
+            unknowns: Vec::new(),
+            constraints: Vec::new(),
+            objectives: Vec::new(),
+            outside: OutsideReadsAnswer {
+                arguments: Vec::new(),
+                writer: Vec::new(),
+            },
+            children: Vec::new(),
+        })
+    );
 }
 
 /// With no row for cells, a cell answers no-kind-supplied.
@@ -767,28 +747,54 @@ fn untyped_braces_lets_reading_each_other_are_a_compile_error() {
     compiled(&in_braces("let a : Length = b  let b = a * 1"));
 }
 
-/// A read through a braces `let` holding a structure value opens that value,
-/// as a read through a definition's `let` does: neither is built.
+/// A parameter read through a braces `let` holding a structure value is a
+/// field read of that value, as a read through a definition's `let` is.
 #[test]
-fn a_read_through_a_braces_let_opens_its_value_as_a_definitions_let_does() {
+fn a_parameter_read_through_a_braces_let_is_a_field_read_as_through_a_definitions_let() {
     let through_definition_let = answers(
         "structure def Plate { param t : Length = 3mm }\n\
-         structure def Asm { param v : Plate  let c = v  constraint c.t > 1mm }\n",
+         structure def Asm { param v : Plate = Plate(t: 3mm)  let c = v  \
+         constraint c.t > 1mm }\n",
         "Asm",
         &MemberKinds::built(),
         &["Asm/constraint[0]"],
     );
     let through_braces_let = answers(
         "structure def Plate { param t : Length = 3mm }\n\
-         structure def Asm { param v : Plate  sub p : Plate { let c = v  constraint c.t > 1mm } }\n",
+         structure def Asm { param v : Plate = Plate(t: 3mm)  \
+         sub p : Plate { let c = v  constraint c.t > 1mm } }\n",
         "Asm",
         &MemberKinds::built(),
         &["Asm.p/braces/constraint[0]"],
     );
-    assert_eq!(through_definition_let, [not_built(Unbuilt::OpeningAValue)]);
+    assert_eq!(
+        through_definition_let,
+        [HostAnswer::Verdict(VerdictAnswer::Satisfied)]
+    );
     assert_eq!(through_braces_let, through_definition_let);
-    if let HostAnswer::Failed(AnswerFailure::Instance(failure)) = &through_braces_let[0] {
-        assert_eq!(failure.code(), "no-kind-supplied");
+}
+
+/// A quantifier's binder reads a `let` of each element through that
+/// element's own value, so `exists` over the list answers as the unrolled
+/// reads of each element do, in both orders of request. Were every element
+/// given the first element's answer, `via_binder` would be false (the
+/// task's NOTE of 2026-11-30, claim B8).
+#[test]
+fn a_read_through_a_binder_opens_each_element_its_own() {
+    let source = "structure def Plate { param t : Length  pub let area = t * 40mm }\n\
+         structure def Asm { let ps = [Plate(t: 1mm), Plate(t: 2mm), Plate(t: 3mm)]  \
+         let via_binder = exists p in ps: p.area == 80mm^2  \
+         let unrolled = ps[0].area == 80mm^2 or ps[1].area == 80mm^2 \
+         or ps[2].area == 80mm^2 }\n";
+    let truth = HostAnswer::Value(reify_ir::Value::Bool(true));
+    for order in [
+        ["Asm.via_binder", "Asm.unrolled"],
+        ["Asm.unrolled", "Asm.via_binder"],
+    ] {
+        let answered = answers(source, "Asm", &MemberKinds::built(), &order);
+        for (at, answer) in order.iter().zip(&answered) {
+            assert_eq!(answer, &truth, "`{at}`, asked in the order {order:?}");
+        }
     }
 }
 
@@ -987,6 +993,52 @@ fn scenario_h4() {
         undefined_guard,
         [failed(AnswerFailure::PresenceUndetermined(Class::Partial))],
         "a member whose guard is a root's parameter with no value"
+    );
+
+    // The first again through a made instance (κ₂, #10651): `u` is a root's
+    // parameter with no value, made into `Plate`'s `t` inline (`c`) and
+    // through a function (`d`, D10(d): the parameter keeps its argument's
+    // class; `g`, through a function passing it through a `let`, whose local
+    // keeps its binding's origin); and `lit()` makes `Plate(t: undef)` in its body (`e`), whose
+    // literal `undef` the verdict on arguments does not count, as inline.
+    // A parameter bound to the literal is reify-expr's to pin (its making
+    // tests, `mk(undef)` built by hand): the compile refuses `mk(undef)`,
+    // and a call `mk()` of a parameter defaulted to `undef` never enters
+    // `mk`, its filled-in literal typed `Error`, which no overload takes.
+    let through_made_instance = answers(
+        "structure def Plate { param t : Length  constraint t >= 3mm }
+         fn mk(t : Length) -> Plate { Plate(t: t) }
+         fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
+         fn lit() -> Plate { Plate(t: undef) }
+         structure def Top { param u : Length  let c = Plate(t: u)  let d = mk(u)  let e = lit()  let g = mk_let(u) }
+",
+        "Top",
+        &MemberKinds::built(),
+        &[
+            "Top.c/made[0]/constraint[0]",
+            "Top.c/made[0]/arguments",
+            "Top.d/made[0,0]/constraint[0]",
+            "Top.d/made[0,0]/arguments",
+            "Top.e/made[0,0]/arguments",
+            "Top.e/made[0,0]/constraint[0]",
+            "Top.g/made[0,0]/constraint[0]",
+            "Top.g/made[0,0]/arguments",
+        ],
+    );
+    assert_eq!(
+        through_made_instance,
+        [
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            HostAnswer::Verdict(VerdictAnswer::Satisfied),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+        ],
+        "a root's parameter with no value, made into an instance's argument inline or \
+         through a function; and the literal `undef` through a function"
     );
 }
 

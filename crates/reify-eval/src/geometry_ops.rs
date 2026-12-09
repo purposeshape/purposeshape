@@ -10179,9 +10179,15 @@ fn parse_curvature_matrix_reply(
 /// The kernel returns raw dimensionless `Value::Real` cell values
 /// (`[[m11,m12,m13],[m21,m22,m23],[m31,m32,m33]]`) because
 /// `GeometryQuery::InertiaTensor` predates the dimensioned-Scalar wrap; the
-/// eval-side owns the MomentOfInertia (kg·m²) tagging so the result matches
-/// the compile-time `Tensor<2,3,MomentOfInertia>` cell type from
+/// eval-side owns the MomentOfInertia tagging so the result matches the
+/// compile-time `Tensor<2,3,MomentOfInertia>` cell type from
 /// `topology_selector_result_type`.
+///
+/// This tag is the INV-AD-1 MOI kernel crossing. A kernel integrates the mass
+/// second moment ∫ρr²dV, which is kg·m²; the rotational inertia Reify names is
+/// kg·m²/rad² (#5825). η² = 1 rad², so the crossing leaves every si_value
+/// unchanged. Catalogued in docs/legibility/design-invariants.md ("Crossing
+/// catalogue and identities").
 ///
 /// Returns `Some(Value::Undef)` (with a Warning diagnostic) on a kernel
 /// error or any malformed shape (non-List reply, non-List row, non-numeric
@@ -10219,6 +10225,8 @@ fn dispatch_inertia_tensor(
             );
         }
     };
+    let mass_second_moment =
+        reify_core::DimensionVector::MASS.mul(&reify_core::DimensionVector::AREA);
     let mut tensor_rows = Vec::with_capacity(rows.len());
     for row in rows {
         let cols = match row {
@@ -10233,15 +10241,17 @@ fn dispatch_inertia_tensor(
         let mut tensor_cols = Vec::with_capacity(cols.len());
         for col in cols {
             // The kernel emits dimensionless Value::Real; accept a
-            // dimensionless Scalar too so the dispatch stays kernel-
-            // implementation agnostic (mirrors kernel_distance's
-            // Real|Scalar leniency).
+            // dimensionless Scalar, a kg·m² mass-second-moment Scalar (the
+            // crossing input) or an already-rotational-inertia Scalar too, so
+            // the dispatch stays kernel-implementation agnostic (mirrors
+            // kernel_distance's Real|Scalar leniency).
             let si = match col {
                 reify_ir::Value::Real(v) => *v,
                 reify_ir::Value::Scalar {
                     si_value,
                     dimension,
                 } if *dimension == reify_core::DimensionVector::DIMENSIONLESS
+                    || *dimension == mass_second_moment
                     || *dimension == reify_core::DimensionVector::MOMENT_OF_INERTIA =>
                 {
                     *si_value

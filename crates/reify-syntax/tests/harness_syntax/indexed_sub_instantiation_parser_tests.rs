@@ -20,7 +20,7 @@ use reify_core::ModulePath;
 /// The α target surface: the committed PRD fixture whose only parse blocker was
 /// the indexer clause.
 const SURFACE_FIXTURE: &str =
-    include_str!("../../../../docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri");
+    include_str!("../../../../tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri");
 
 /// Canonical indexed-sub source shared by the lowering assertions.
 const INDEXED_SUB_SOURCE: &str = "structure S { sub idlers[i in 0..4] = Pulley(od: 30mm + i * 2mm) at transform3(orient_identity(), vec3(0mm, 0mm, 0mm)) }";
@@ -88,7 +88,7 @@ fn all_subs(source: &str) -> Vec<SubDecl> {
 /// Filtering on the task cite rather than on the full message keeps the
 /// assertions robust to wording edits while staying exact about *which*
 /// diagnostic is meant: `#5482` is the canonical, greppable marker β deletes.
-fn interim_diagnostics(source: &str) -> Vec<reify_ast::decl::ParseError> {
+fn interim_diagnostics(source: &str) -> Vec<reify_ast::ParseError> {
     reify_syntax::parse(source, ModulePath::single("test"))
         .errors
         .iter()

@@ -28,7 +28,7 @@
 //! as a second registry-subsystem harness.
 //!
 //! Layout contract C1 (naming, the mandatory `#[path]`, kLOC cap, baseline
-//! ratchet): see `tests/infra/test_harness_kloc_cap.sh` C1 header and
+//! ratchet): see `docs/contributor/harness-layout-contract.md` C1 and
 //! `docs/prds/merge-gate-compile-cost.md` §3 W1 / §5 C1 — kept there, not
 //! restated here. Explicit `#[path]` is required: this harness root is an
 //! integration-test crate root, where a bare `mod <file>;` would resolve to the

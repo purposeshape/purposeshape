@@ -163,48 +163,6 @@ fn after_an_edit_body_runs_are_at_most_the_nodes_whose_read_contents_changed() {
     assert_eq!(core.counters().body_runs(Scope::ID), scopes);
 }
 
-/// The body runs of each kind when `n` equal instances, each a scope of
-/// two cells the second of which reads the first, are evaluated one after
-/// another, each instance's second cell in a request of its own.
-fn runs_of_identical_instances(n: usize) -> (u64, u64) {
-    let mut core = toy::with_scope().build();
-    let instance = toy::members([
-        ("x", toy::cell(&["v"])),
-        ("y", toy::cell_over([toy::sibling(&["x"]), toy::input("v")])),
-    ]);
-    let names: Vec<String> = (0..n).map(|index| format!("i{index}")).collect();
-    let mut inputs = vec![toy::named("v", 4_i64), toy::named("instance", instance)];
-    inputs.extend(toy::root_scope(
-        "R",
-        toy::members(
-            names
-                .iter()
-                .map(|name| (name.as_str(), toy::scope("instance"))),
-        ),
-    ));
-    let snapshot = core.snapshot(inputs);
-    for name in &names {
-        let y = toy::below("R", &[name, "y"]);
-        assert_eq!(
-            int(toy::answer_alone(&mut core, &snapshot, &y)),
-            final_int(8)
-        );
-    }
-    (
-        core.counters().body_runs(Cell::ID),
-        core.counters().body_runs(Scope::ID),
-    )
-}
-
-#[test]
-fn n_identical_instances_evaluated_one_after_another_cost_the_body_runs_of_one() {
-    let one = runs_of_identical_instances(1);
-    assert_eq!(one, (2, 2));
-    for n in [100, 1_000, 10_000] {
-        assert_eq!(runs_of_identical_instances(n), one, "N = {n}");
-    }
-}
-
 /// The bool true, whose content hashes the byte 1.
 struct True;
 

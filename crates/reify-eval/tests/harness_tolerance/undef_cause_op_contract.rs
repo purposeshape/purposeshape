@@ -421,7 +421,7 @@ fn user_undef_and_awaiting_solve_survive_the_op_contract_pass() {
 /// Inline, not a `tests/fixtures/` file: the eval-invariant corpus sweep would
 /// flag the deliberate undefs.
 const MASS_DIMENSION_SOURCE: &str = "structure def MpDim {
-  let inertia = [[1kg*m^2,0kg*m^2,0kg*m^2],[0kg*m^2,1kg*m^2,0kg*m^2],[0kg*m^2,0kg*m^2,1kg*m^2]]
+  let inertia = [[1kg*m^2/rad^2,0kg*m^2/rad^2,0kg*m^2/rad^2],[0kg*m^2/rad^2,1kg*m^2/rad^2,0kg*m^2/rad^2],[0kg*m^2/rad^2,0kg*m^2/rad^2,1kg*m^2/rad^2]]
   let wrong = mass_properties(2m, point3(0mm,0mm,0mm), inertia)
   let right = mass_properties(2kg, point3(0mm,0mm,0mm), inertia)
   let pm_wrong = point_mass(2m)

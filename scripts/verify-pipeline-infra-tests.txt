@@ -5,10 +5,11 @@
 #   to the repo-relative glob of infra tests that guard it.
 #
 #   When a task-level verify (--scope branch or --scope staged, no --include-infra)
-#   detects that an artifact in this map was changed, verify.sh's select_infra_tests()
-#   adds that artifact's test glob to SELECTED_INFRA_GLOBS, and build_plan() emits
-#   a guarded for-loop that runs each matching test via `timeout ... bash` BEFORE
-#   the expensive cargo test poles (fail-fast).
+#   detects that an artifact in this map was changed, reify_verify.selection's
+#   select_infra adds that artifact's test glob to the run's Selection, and the
+#   planner's selective-infra emitter (reify_verify/build.py) emits a guarded
+#   for-loop that runs each matching test via `timeout ... bash` BEFORE the
+#   expensive cargo test poles (fail-fast).
 #
 # Format:
 #   Each active row has two whitespace-separated fields:
@@ -18,7 +19,8 @@
 #   Comment lines (^\s*#) and blank lines are ignored.
 #
 # Consuming code:
-#   scripts/verify.sh: select_infra_tests() (inline, reads _VP_INFRA_MAP)
+#   scripts/reify_verify/selection.py: select_infra (reads INFRA_MAP)
+#   scripts/verify-pipeline-guard.sh: is-registered (the row keys)
 #
 # When to update:
 #   Add a row when a new verify-pipeline artifact gains infra drift-guards.
@@ -58,10 +60,6 @@ tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_t
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.
 tests/infra/test_verify_selective_infra_member_exit_record.py    tests/infra/test_verify_selective_infra_member_exit_record.sh
-# Task 10333: the nextest-absent harness's exit record; its assertions live in the .py,
-# and an edit to the harness it copies selects it too.
-tests/infra/test_verify_nextest_absent_suites_exit_record.py    tests/infra/test_verify_nextest_absent_suites_exit_record.sh
-tests/infra/test_verify_nextest_absent_suites.sh    tests/infra/test_verify_nextest_absent_suites_exit_record.sh
 # Task 8678: the adoption-ratchet data table and engine select its wrapper.
 tests/infra/adoption-ratchet.manifest    tests/infra/test_infra_adoption_ratchet.sh
 tests/infra/adoption_ratchet.py    tests/infra/test_infra_adoption_ratchet.sh
@@ -135,8 +133,13 @@ scripts/refresh-warm-base.sh         tests/infra/test_prune_unconsulted_target.s
 # Task 9765: the built-tree arm of refresh-warm-base.sh's inv.9 guard, pinned by a .py suite.
 scripts/refresh-warm-base.sh         tests/infra/test_refresh_warm_base_built_tree.sh
 tests/infra/test_refresh_warm_base_built_tree.py  tests/infra/test_refresh_warm_base_built_tree.sh
-# Its WriterParity class replays verify.sh's own attempt-0 stamp line, so moving
-# or reshaping that sidecar reds here instead of disabling the guard fail-open.
+# Its WriterParity class replays the merge-role plan's own attempt-0 stamp line,
+# so moving or reshaping that sidecar reds here instead of disabling the guard
+# fail-open. The planner decides that stamp (testregion.py, from policy.py's
+# attempt_sidecar), renders its line (render.py), and is entered through the shim.
+scripts/reify_verify/testregion.py   tests/infra/test_refresh_warm_base_built_tree.sh
+scripts/reify_verify/render.py       tests/infra/test_refresh_warm_base_built_tree.sh
+scripts/reify_verify/policy.py       tests/infra/test_refresh_warm_base_built_tree.sh
 scripts/verify.sh                    tests/infra/test_refresh_warm_base_built_tree.sh
 # Task 10152: the promote-time eviction of build-script runs the build root's
 # cargo would rerun, pinned by a .py suite whose RefreshStep class also pins
@@ -264,7 +267,12 @@ scripts/gc-worktree-targets.sh       tests/infra/test_merge_verify_trim_units.sh
 # test_command premise it relies on, pinned by a .py suite behind a .sh wrapper.
 dark-factory-orchestrator.yaml       tests/infra/test_merge_verify_workspace_seam.sh
 tests/infra/test_merge_verify_workspace_seam.py    tests/infra/test_merge_verify_workspace_seam.sh
-# Its premise check plans verify.sh's merge role, which the test_verify_*.sh glob misses.
+# Its premise check plans the merge role (scope=all from policy.py, the
+# whole-workspace nextest pass from testregion.py, rendered by render.py), which
+# the test_verify_*.sh glob misses; it is entered through the verify.sh shim.
+scripts/reify_verify/policy.py       tests/infra/test_merge_verify_workspace_seam.sh
+scripts/reify_verify/testregion.py   tests/infra/test_merge_verify_workspace_seam.sh
+scripts/reify_verify/render.py       tests/infra/test_merge_verify_workspace_seam.sh
 scripts/verify.sh                    tests/infra/test_merge_verify_workspace_seam.sh
 scripts/warm-lane-preflight.sh       tests/infra/test_warm_lane_pool.sh
 scripts/warm-lane-preflight.sh       tests/infra/test_warm_lane_preflight.sh
@@ -379,6 +387,9 @@ scripts/provision-warm-lane-fs.sh    tests/infra/test_warm_lane_sizing_lifecycle
 # (see CLAUDE.md) — editing any of these three artifacts routes the task
 # through the full --scope all gate.
 tests/infra/run-all-classification.manifest    tests/infra/test_run_all_classification.sh
+# Task 11180: every spawn-weights row must name a pool member, so a
+# reclassification or rename here selects that lint at branch scope.
+tests/infra/run-all-classification.manifest    tests/infra/test_run_all_spawn_order.sh
 tests/infra/run-all-classification-lib.sh      tests/infra/test_run_all_classification.sh
 # Task 9441: run_all.sh's per-member budget lib; every run_all*-driving suite
 # spawns its members through it.
@@ -386,25 +397,37 @@ tests/infra/run-all-member-budget-lib.sh    tests/infra/test_run_all*.sh
 # Task 10372: run_all.sh's per-member TMPDIR lib; every run_all*-driving suite
 # spawns its members through it.
 tests/infra/run-all-member-tmpdir-lib.sh    tests/infra/test_run_all*.sh
+# Task 11180: run_all.sh's pool spawn-order lib; every run_all*-driving suite
+# runs its pool through it.
+tests/infra/run-all-spawn-order-lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_order.sh
+# Task 9780: the content-skip closures manifest, its guard-only literal exemptions,
+# the guard and its suite select the closure-completeness guard's wrapper.
+tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_closures.sh
+tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_skip_closures.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/test_run_all_skip_closures.py    tests/infra/test_run_all_skip_closures.sh
 tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classification.sh
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
 # a tests/infra/test_*.sh has no run-all-classification.manifest row (or a row
-# has no file). scripts/check-infra-classification-manifest.sh is
-# emitted-not-sourced by verify.sh (like scripts/check-manifold-deps.sh), so it
-# still has no manual row in scripts/verify-pipeline-paths.txt — but as of task
-# 6320 that is no longer a coverage gap: the guard's emitted-gate clause
-# auto-derives every repo-relative *.sh path invoked LITERALLY by an
-# add()/add_tool() plan line, so this script IS load-bearing and an edit to it
-# routes through the full --scope all gate. It needs no manual row precisely BECAUSE it is
-# auto-derived (the same reason the sourced libs have none).
+# has no file). scripts/check-infra-classification-manifest.sh is an emitted
+# gate script (like scripts/check-manifold-deps.sh), so it has no manual row in
+# scripts/verify-pipeline-paths.txt, and that is no coverage gap: the guard's
+# planner clause reads every emitter's declared gate path from
+# verify.py --print-gates, so this script IS load-bearing and an edit to it
+# routes through the full --scope all gate. It needs no manual row precisely
+# BECAUSE it is declared (the same reason the planner's libs have none).
 # These rows are therefore the cheap per-task fail-fast complement to that
 # full-gate route, not a substitute for it (one-artifact-multiple-rows pattern,
 # like scripts/seed-warm-lane.sh above): the lib row guards the accessors, and
-# the scripts/verify.sh row runs the (e) plan-shape assertion as a per-task
-# pole whenever build_plan()'s gate emission is edited.
+# the scripts/reify_verify/build.py row runs the (e) plan-shape assertion as a
+# per-task pole whenever the planner's gate emission (STATIC_GATES and its
+# placement before the expensive poles) is edited. The scripts/verify.sh row
+# covers the shim the assertion plans through.
 scripts/check-infra-classification-manifest.sh    tests/infra/test_infra_classification_manifest_gate.sh
 tests/infra/run-all-classification-lib.sh         tests/infra/test_infra_classification_manifest_gate.sh
+scripts/reify_verify/build.py                     tests/infra/test_infra_classification_manifest_gate.sh
 scripts/verify.sh                                 tests/infra/test_infra_classification_manifest_gate.sh
 
 # Task 4917 (A6) offline/gate heavy-test partition drift-guard.
@@ -418,18 +441,15 @@ scripts/heavy-test-filter-lib.sh     tests/infra/test_verify_offline_partition.s
 # Task 6485: the slow-timeout tiering guard over .config/nextest.toml.
 # Closes a MEASURED gap -- tests/infra/test_nextest_slow_priority.sh had no row
 # anywhere, so a task-scope edit to the nextest overrides never selected the very
-# guard that covers them. It is NOT reachable via the
-# `scripts/verify.sh -> tests/infra/test_verify_*.sh` glob row above: that glob
-# matches on basename, and this one does not start with `test_verify_`, which is
-# why the explicit scripts/verify.sh row below is required rather than redundant.
+# guard that covers them.
 #
-# All three rows are load-bearing after task 6485: the guard DERIVES the heavy set
-# by sourcing scripts/heavy-test-filter-lib.sh (Assertions J/K) and EXTRACTS the
-# offline release wall from scripts/verify.sh (Assertion L), so an edit to either
-# can break it -- not merely an edit to the config it checks.
+# Both rows are load-bearing: the guard DERIVES the heavy set by sourcing
+# scripts/heavy-test-filter-lib.sh (Assertions J/K), so an edit to the lib can
+# break it -- not merely an edit to the config it checks. The scripts/verify.sh
+# row went with Assertion L, which moved to tests/infra/test_verify_role_policy.py
+# (task 9103); that member reads the walls through verify.py --print-role-policy.
 .config/nextest.toml                 tests/infra/test_nextest_slow_priority.sh
 scripts/heavy-test-filter-lib.sh     tests/infra/test_nextest_slow_priority.sh
-scripts/verify.sh                    tests/infra/test_nextest_slow_priority.sh
 
 # Task 4955 doc-sync drift guard: operational docs cross-referenced by
 # tests/infra doc-sync checks (scripts/doc-sync-paths.txt) get their citing
@@ -627,8 +647,8 @@ scripts/verify-pipeline-paths.txt    tests/infra/test_verify_pipeline_guard.sh
 #   - scripts/setup-dev.sh                  (its dpkg OCCT expectation must be
 #     a member of OCCT_ACCEPTED_SONAMES)
 # check-manifold-deps.sh needs no scripts/verify-pipeline-paths.txt row: it is
-# emitted-not-sourced by verify.sh, so the guard's emitted-gate clause already
-# auto-derives it as load-bearing. These rows are the cheap per-task fail-fast
+# an emitted gate script, so the guard's planner clause already derives it as
+# load-bearing from verify.py --print-gates. These rows are the cheap per-task fail-fast
 # complement to that full-gate route. Under-declaration here would only lose
 # fail-fast, never soundness — the merge-tier --scope all run executes the test
 # regardless.
@@ -998,6 +1018,9 @@ scripts/reify_audit_findings.py    tests/infra/test_docs_truth_sweep.sh
 tests/infra/stub_escalation_mcp.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
 scripts/escalation_mcp.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
 scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
+# Task 8809: the PDOCCOVER gate suite reads the findings array through the
+# same parser.
+scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pdoccover.sh
 # Task 6347: the sweep's systemd --user deployment (units, installer, and the
 # shared installer library it introduces) is pinned by a .py suite behind a
 # thin .sh wrapper, same pair shape.
@@ -1048,6 +1071,8 @@ tests/infra/test_run_all_member_tmpdir.py    tests/infra/test_run_all_member_tmp
 tests/infra/proc_strays.py    tests/infra/test_run_all_member_tmpdir.sh
 tests/infra/test_run_all_phase_log.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_phase_log.sh
+tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.sh
+tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh
 
@@ -1069,6 +1094,11 @@ scripts/reify_verify/queries.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/queries.py    tests/infra/test_verify_policy.sh
 tests/infra/test_verify_policy.py    tests/infra/test_verify_policy.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_policy.sh
+# It takes its env, plan header and PATH farm from the shared corpus and harness.
+tests/infra/verify_scenarios.py    tests/infra/test_verify_policy.sh
+tests/infra/scope_record_harness.py    tests/infra/test_verify_policy.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_policy.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_policy.sh
 
 # S18 β (#9097; PRD verify-structured-plan-and-role-table D14): the --print-scope record's members.
 tests/infra/test_verify_scope_record.py    tests/infra/test_verify_scope_record.sh
@@ -1105,22 +1135,28 @@ scripts/occt-touching-crates.txt    tests/infra/test_verify_scope_record.sh
 tests/infra/harness-layout-lib.sh    tests/infra/test_verify_narrowing_selection.sh
 scripts/verify-pipeline-infra-tests.txt    tests/infra/test_verify_narrowing_selection.sh
 
-# S18 γ1 (#9098; PRD verify-structured-plan-and-role-table D13, D14): B1, the plan-parity members.
-# The core member, its per-action grid shards and the γ2 (#9099) test-region members share the
-# harness and the clone, so the shared modules select every member (the glob); each member's own
-# .py selects its wrapper.
-tests/infra/test_verify_plan_parity.py    tests/infra/test_verify_plan_parity.sh
-tests/infra/test_verify_plan_parity_lint.py    tests/infra/test_verify_plan_parity_lint.sh
-tests/infra/test_verify_plan_parity_typecheck.py    tests/infra/test_verify_plan_parity_typecheck.sh
-tests/infra/test_verify_plan_parity_test.py    tests/infra/test_verify_plan_parity_test.sh
-tests/infra/test_verify_plan_parity_all.py    tests/infra/test_verify_plan_parity_all.sh
-tests/infra/test_verify_plan_parity_region.py    tests/infra/test_verify_plan_parity_region.sh
-tests/infra/test_verify_plan_parity_retry.py    tests/infra/test_verify_plan_parity_retry.sh
-tests/infra/plan_parity_harness.py    tests/infra/test_verify_plan_parity*.sh
-tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_parity*.sh
-tests/infra/tree_under_test.py    tests/infra/test_verify_plan_parity*.sh
-tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_parity*.sh
-scripts/verify-ledger.py    tests/infra/test_verify_plan_parity.sh
+# Task 11384: the cargo metadata replay; scope_record_harness.py imports it, so it selects every harness member.
+tests/infra/test_cargo_metadata_replay.py    tests/infra/test_cargo_metadata_replay.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_cargo_metadata_replay.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_scope_record.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrowing_selection.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_selector_copies.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_cases.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_model.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_print_gates.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_executor_contract.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_structure.sh
+
+# S18 ζ (#9112; PRD verify-structured-plan-and-role-table D8, D13): the plan-cases member, which
+# holds the premises the retired plan-parity members (#9098, #9099) checked. Its own .py, the
+# helpers it imports and the ledger whose classify it reads select its wrapper; scripts/verify.sh,
+# scripts/verify.py and the package modules select it through their tests/infra/test_verify_*.sh rows.
+tests/infra/test_verify_plan_cases.py    tests/infra/test_verify_plan_cases.sh
+tests/infra/verify_scenarios.py    tests/infra/test_verify_plan_cases.sh
+tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_cases.sh
+tests/infra/tree_under_test.py    tests/infra/test_verify_plan_cases.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_cases.sh
+scripts/verify-ledger.py    tests/infra/test_verify_plan_cases.sh
 # The plan-model unit member: its own .py and the helpers it imports, the clone harness included,
 # select its wrapper; the package modules select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_plan_model.py    tests/infra/test_verify_plan_model.sh
@@ -1153,47 +1189,28 @@ scripts/reify_verify/diagnostics.py    tests/infra/test_verify_policy.sh
 scripts/gen-nextest-config.sh    tests/infra/test_verify_plan_model.sh
 
 # S18 κ (#9100; PRD verify-structured-plan-and-role-table D12, D15): B3's planner half, the
-# --print-gates member. Its own .py and the B1 helpers it imports select its wrapper; the package
+# --print-gates member. Its own .py and the scenario helpers it imports select its wrapper; the package
 # modules and scripts/verify.py select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_print_gates.py    tests/infra/test_verify_print_gates.sh
-tests/infra/plan_parity_harness.py    tests/infra/test_verify_print_gates.sh
+tests/infra/verify_scenarios.py    tests/infra/test_verify_print_gates.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_print_gates.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_print_gates.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_print_gates.sh
 # S18 ε (#9101; PRD verify-structured-plan-and-role-table §5 B6, D10): B6, the executor-contract
-# member. Its own .py, the helpers it imports and the semaphore lib whose --hold arm it pins
-# select its wrapper; the package modules select it through their tests/infra/test_verify_*.sh rows.
+# member. Its own .py, the helpers it imports, the semaphore lib whose --hold arm it pins and the
+# two record seams whose records it reads select its wrapper; the package modules select it
+# through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_executor_contract.py    tests/infra/test_verify_executor_contract.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_executor_contract.sh
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_executor_contract.sh
 tests/infra/executor_harness.py    tests/infra/test_verify_executor_contract.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_executor_contract.sh
-tests/infra/plan_parity_harness.py    tests/infra/test_verify_executor_contract.sh
+tests/infra/verify_scenarios.py    tests/infra/test_verify_executor_contract.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_executor_contract.sh
 tests/infra/proc_strays.py    tests/infra/test_verify_executor_contract.sh
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_executor_contract.sh
-# B2's execution-half member: its own .py, the executor harness, the helpers the harness
-# imports and the semaphore lib its contender holds select its wrapper, as for
-# test_verify_print_gates.sh above.
-tests/infra/test_verify_executor_parity.py    tests/infra/test_verify_executor_parity.sh
-scripts/lib_test_semaphore.sh    tests/infra/test_verify_executor_parity.sh
-tests/infra/executor_harness.py    tests/infra/test_verify_executor_parity.sh
-tests/infra/scope_record_harness.py    tests/infra/test_verify_executor_parity.sh
-tests/infra/plan_parity_harness.py    tests/infra/test_verify_executor_parity.sh
-tests/infra/tree_under_test.py    tests/infra/test_verify_executor_parity.sh
-tests/infra/verify_ledger_env.py    tests/infra/test_verify_executor_parity.sh
-tests/infra/proc_strays.py    tests/infra/test_verify_executor_parity.sh
-# B2's run-records member: its own .py, the executor harness, the helpers the harness imports and
-# the two record seams the executor runs select its wrapper.
-tests/infra/test_verify_executor_parity_records.py    tests/infra/test_verify_executor_parity_records.sh
-tests/infra/executor_harness.py    tests/infra/test_verify_executor_parity_records.sh
-tests/infra/scope_record_harness.py    tests/infra/test_verify_executor_parity_records.sh
-tests/infra/plan_parity_harness.py    tests/infra/test_verify_executor_parity_records.sh
-tests/infra/tree_under_test.py    tests/infra/test_verify_executor_parity_records.sh
-tests/infra/verify_ledger_env.py    tests/infra/test_verify_executor_parity_records.sh
-tests/infra/proc_strays.py    tests/infra/test_verify_executor_parity_records.sh
-scripts/verify-ledger.py    tests/infra/test_verify_executor_parity_records.sh
-scripts/lib_main_checkout.sh    tests/infra/test_verify_executor_parity_records.sh
+scripts/verify-ledger.py    tests/infra/test_verify_executor_contract.sh
+scripts/lib_main_checkout.sh    tests/infra/test_verify_executor_contract.sh
 # The executor's package modules (S18 ε #9101): the glob rows, as for every package module above.
 scripts/reify_verify/admission.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/admission.py    tests/infra/test_verify_policy.sh
@@ -1216,6 +1233,49 @@ scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh
+# S18 η1 (#9103; docs/prds/offline-deep-test-lane.md DA6): the role reachability member. It reads
+# the ceilings from .config/nextest.toml, the heavy atoms from the filter lib, the merge outer wall
+# from dark-factory-orchestrator.yaml (formerly test_occt_flock_gate.sh T10), and every role's walls
+# from verify.py --print-role-policy; scripts/verify.sh, scripts/verify.py and the package modules
+# select it through their tests/infra/test_verify_*.sh rows. The yaml row is load-bearing: the yaml
+# is not a full-gate path, so without it a yaml-only retune of the outer wall would select nothing
+# (the same reason as the test_verify_admission_knob_parity.sh row). The query's env and runner
+# live in tests/infra/verify_package_query.py, which builds on verify_ledger_env.py.
+.config/nextest.toml    tests/infra/test_verify_role_policy.sh
+scripts/heavy-test-filter-lib.sh    tests/infra/test_verify_role_policy.sh
+dark-factory-orchestrator.yaml    tests/infra/test_verify_role_policy.sh
+tests/infra/test_verify_role_policy.py    tests/infra/test_verify_role_policy.sh
+tests/infra/verify_package_query.py    tests/infra/test_verify_role_policy.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_role_policy.sh
+# S18 η2 (#9104; PRD verify-structured-plan-and-role-table §3 item 4, D14): the plan-structure
+# member, which asks verify.py's JSON plan and stub-farm runs what suites used to grep out of
+# verify.sh's source. Its own .py, the helpers it imports and the artifacts it exercises select its
+# wrapper; scripts/release-scope-lib.sh and scripts/cpu-admit.sh select it through their
+# tests/infra/test_verify_*.sh rows.
+tests/infra/test_verify_plan_structure.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/verify_scenarios.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/tree_under_test.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/proc_strays.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/verify_package_query.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/orchestrator_verify_env.py    tests/infra/test_verify_plan_structure.sh
+dark-factory-orchestrator.yaml    tests/infra/test_verify_plan_structure.sh
+scripts/gui-vitest-run.sh    tests/infra/test_verify_plan_structure.sh
+scripts/gen-nextest-config.sh    tests/infra/test_verify_plan_structure.sh
+scripts/lib_test_semaphore.sh    tests/infra/test_verify_plan_structure.sh
+scripts/lib_native_ld_path.sh    tests/infra/test_verify_plan_structure.sh
+# S18 η2 (#9104): the orchestrator yaml's verify_env reader, moved out of the ambient-isolation member.
+tests/infra/orchestrator_verify_env.py    tests/infra/test_verify_env_ambient_isolation.sh
+# S18 ι (#9108): the sandbox member's .py and the helper it imports select its wrapper; the sandbox lib selects both its suites.
+tests/infra/test_verify_sandbox_inventory.py    tests/infra/test_verify_sandbox_inventory.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_sandbox_inventory.sh
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_inventory.sh
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
+# It holds every sandbox inventory path to the guard's full gate, so the guard and its manifest select it.
+scripts/verify-pipeline-guard.sh     tests/infra/test_verify_sandbox_inventory.sh
+scripts/verify-pipeline-paths.txt    tests/infra/test_verify_sandbox_inventory.sh
 # Task 10341: the PRD-gate substrate guard is sourced by two wrappers and tested directly by a third.
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_substrate_guard.sh
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_corpus.sh

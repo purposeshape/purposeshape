@@ -47,6 +47,20 @@ pub enum MemberKind {
     AssociatedType,
 }
 
+impl MemberKind {
+    /// Whether a member of this kind gives a verdict, and so is numbered
+    /// among an instance's constraints, `/constraint[k]`; a count constraint
+    /// gives its collection's count instead.
+    pub fn gives_verdict(self) -> bool {
+        matches!(
+            self,
+            MemberKind::Constraint
+                | MemberKind::AppliedConstraintDefinition
+                | MemberKind::ForallConstraint
+        )
+    }
+}
+
 /// The kind of the member `decl` writes. For a `param` or `let`,
 /// `cell_types` are the types its value is given (its table entry's and the
 /// existing compile's), and it is a geometry member when either is geometry:

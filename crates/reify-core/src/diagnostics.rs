@@ -4068,6 +4068,72 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaPressureFaceUnresolved,
 
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`
+    /// (#7189; coordinate-target-fea C9). `Severity::Error`, emitted once per
+    /// `PointSupport` whose nearest mesh node lies farther from `at` than the
+    /// mesh's longest tet edge `h_max`: the point is off the body. Both the
+    /// static and the modal solve refuse before solving. The message names
+    /// the kind, `at`, the distance and `h_max`.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_FEA_POINT_OFF_BODY`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointOffBody,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`
+    /// (#7189; coordinate-target-fea C9). `Severity::Error`, emitted when a
+    /// static solve's support list holds only `PointSupport`s and their
+    /// restrained nodes leave rigid-body modes free; the solve is refused
+    /// before it runs. The message names the free-mode count.
+    ///
+    /// support-realization-policy δ #9383 folds this code into
+    /// `FeaSupportsUnderRestrained`.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `E_FEA_POINT_SUPPORTS_UNDER_RESTRAINED`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointSupportsUnderRestrained,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
+    /// shell route (#7189; coordinate-target-fea C9). `Severity::Error`,
+    /// emitted when a `PointSupport` is declared on a solve forced onto the
+    /// shell route (`ShellForce::On`): the shell solve cannot restrain a
+    /// coordinate patch, so the solve is refused rather than run without it.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_FEA_POINT_TARGET_REQUIRES_TET`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointTargetRequiresTet,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
+    /// shell route (#7189; coordinate-target-fea C9). `Severity::Warning`,
+    /// emitted when a shell-classified body carries `PointSupport`s under
+    /// `ShellForce::Auto`: the solve falls back to the tet route so the
+    /// point supports are honoured.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `W_FEA_POINT_TARGET_SHELL_FALLBACK`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointTargetShellFallback,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
+    /// a-posteriori branch (#7189; coordinate-target-fea C9).
+    /// `Severity::Warning`, emitted when `adaptive: true` is requested on a
+    /// solve with any `PointSupport`: adaptive refinement does not yet carry
+    /// point supports across refinements, so the single-shot solve is
+    /// returned instead.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `W_FEA_ADAPTIVE_DECLINED_POINT_TARGET`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaAdaptiveDeclinedPointTarget,
+
 
     /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
     /// (ambient-default collection pre-pass — ambient-default-material task B).
@@ -4825,6 +4891,23 @@ pub enum DiagnosticCode {
     /// (severity convention: `E_*` → Error). Registered in task #3556
     /// (annotation-args ε, PRD §4 Phase 2 LEAF).
     AnnotationEvalFailed,
+    /// Origin: `crates/reify-compiler/src/annotations/schema.rs::check_allow_indeterminate_args`
+    /// (task #6793, driver-contract λ).
+    ///
+    /// Emitted when `@allow_indeterminate`, a bare marker, is written with
+    /// arguments. The arguments are ignored and the marker still applies, so
+    /// an argument such as `(false)` cannot opt out silently.
+    ///
+    /// Not yet uniform: `@solid`'s equivalent "takes no arguments" warning
+    /// (`check_solid_args`) and the `@shell` / `@display` "extra arguments will
+    /// be ignored" warnings are still uncoded, so a filter on this code misses
+    /// them.
+    ///
+    /// Canonical message: `"@allow_indeterminate takes no arguments; the
+    /// arguments are ignored and the Indeterminate tolerance applies"`.
+    ///
+    /// Severity: Warning.
+    AnnotationArgsIgnored,
     /// Origin: `crates/reify-compiler/src/variant_construct.rs` — generic-variant
     ///          construction type-argument inference (task γ #4031).
     /// Severity: `Error` (set at the construction site in the variant checker).
@@ -5237,6 +5320,19 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
+    /// (introduced by #5419, DIC ε; INV-SF-4).
+    ///
+    /// A connect's frame alignment is refused, and not generated, only when
+    /// `reify_ir::StructuralReason::prove` proves it undefined on every run;
+    /// the proven class is stated there.
+    ///
+    /// Canonical message prefix: `"E_CONSTRAINT_INERT: the frame alignment
+    /// <label> this connect would generate can never be verified"`.
+    ///
+    /// PRD-prose mnemonic: `E_CONSTRAINT_INERT` (severity convention:
+    /// `E_*` → Error).
+    ConstraintInert,
     /// Origin: `crates/reify-compiler/src/geometry_list.rs::push_element_cap_error`
     /// (task #5385, geometry-list lets). One code for both emitters of the cap:
     /// the declaring geometry-list let, and an inline list passed straight to
@@ -5842,6 +5938,15 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     ConstraintExpressionNotBool,
+    /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
+    /// lowering reported with no more specific kind.
+    ParseSyntaxError,
+    /// Origin: `reify_ast::ParseErrorKind::MemberContinuationAmbiguity` (task #8742). A
+    /// member-list line the grammar joined onto the previous member's expression.
+    MemberContinuationAmbiguity,
+    /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
+    /// lowering error touched, reported by the module-level backstop.
+    UnattributedParseFault,
 }
 
 /// A diagnostic message with location and optional labels.

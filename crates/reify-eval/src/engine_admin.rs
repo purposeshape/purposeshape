@@ -1217,8 +1217,8 @@ impl Engine {
     /// (either it was already there, or it was successfully looked up in the
     /// registry and instantiated).  Returns `false` when the registry does not
     /// contain the OpenVDB kernel name — this is the graceful degradation path
-    /// for `cfg(not(has_openvdb))` builds, where the `inventory::submit!`
-    /// registration is not compiled in and the key is absent from the map.
+    /// when the registry lacks the OpenVDB kernel (it is not linked into this
+    /// binary), so the key is absent from the map.
     ///
     /// # Design notes
     ///
@@ -1238,8 +1238,8 @@ impl Engine {
     ///   overhang/draft-only modules keep the single-pick OCCT engine.
     /// - **Idempotent**: safe to call multiple times; the second call returns
     ///   `true` without re-inserting or re-allocating.
-    /// - **C1/D5 preserved**: on `cfg(not(has_openvdb))` or if the registry
-    ///   lookup fails, returns `false` → `realize_solid_sdf` gets `None` →
+    /// - **C1/D5 preserved**: when the registry lacks the OpenVDB kernel (it is
+    ///   not linked into this binary) or the lookup fails, returns `false` → `realize_solid_sdf` gets `None` →
     ///   `measure_thickness_pair` → `Value::Undef` → Indeterminate → no
     ///   `_DFM_MIN_WALL`/`_MIN_FEATURE` diagnostic (never a false Violated).
     pub fn ensure_openvdb_kernel(&mut self) -> bool {

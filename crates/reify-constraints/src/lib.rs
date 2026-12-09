@@ -30,12 +30,14 @@ pub mod trust_region;
 
 pub use classifier::ConstraintClassifier;
 pub use cpsat::{CpSatSolver, SolveAllResult};
-pub use decompose::{SubProblem, decompose_into_components};
+pub use decompose::SubProblem;
 pub use predicates::{
     centrality_gate, has_inequality_slack, objective_is_money, robustness_floor_applies,
     signed_term_contribution,
 };
-pub use registry::{ObjectiveConsumption, SolverRegistry, objective_consumption};
+pub use registry::{
+    ObjectiveConsumption, SolverRegistry, decompose_problem, objective_consumption,
+};
 // Constrained-2D-sketch solver substrate (docs/prds/v0_6/constrained-2d-sketch.md
 // §7 C5).  The typed data model is re-exported at the crate root so consumers
 // name `reify_constraints::SketchSystem` rather than reaching into the module;
@@ -57,7 +59,7 @@ pub use solver::DimensionalSolver;
 // γ cost_robustness_tradeoff (task #4791): re-exported so integration tests can
 // compute the λ=0 Chebyshev-centre reference independently of the tradeoff blend
 // dispatch under test (see `cost_robustness_tradeoff_blend.rs`).
-pub use solver::build_centrality_objective;
+pub use solver::cost::build_centrality_objective;
 pub use solvespace::{SolveSpaceSolver, solve_sketch};
 pub use trial::TrialModel;
 
@@ -68,8 +70,8 @@ use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Type};
 use reify_ir::{
     CompiledExpr, CompiledExprKind, ComputeDispatch, ComputeDispatchFailure,
     ComputeDispatchOutcome, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
-    ConstraintResult, IndeterminateReason, RefusedOperation, Satisfaction, TransientReason,
-    Value,
+    ConstraintResult, IndeterminateReason, RefusedOperation, Satisfaction, StructuralReason,
+    TransientReason, Value,
 };
 
 /// Does any leaf operand of `expr` resolve to `Undef` in `values`?
@@ -279,9 +281,11 @@ fn value_kind_label(v: &Value) -> String {
 /// and checks whether they are satisfied (true), violated (false), or
 /// indeterminate (undef).
 ///
-/// An indeterminate verdict records the [`classify_undef`] reason; its
-/// diagnostic is an error when that reason is unexpected under INV-SF-4
-/// ([`IndeterminateReason::is_unexpected`]) and a warning otherwise.
+/// An indeterminate verdict records the Structural proof
+/// ([`StructuralReason::prove`]) when one applies, else the
+/// [`classify_undef`] reason; its diagnostic is an error when that reason is
+/// unexpected under INV-SF-4 ([`IndeterminateReason::is_unexpected`]) and a
+/// warning otherwise.
 pub struct SimpleConstraintChecker;
 
 impl ConstraintChecker for SimpleConstraintChecker {
@@ -331,12 +335,15 @@ fn check_one(
             None,
         ),
         Value::Undef => {
-            let classified = classify_undef(expr, &ctx);
-            indeterminate_result(
-                id,
-                classified,
+            let cause = match StructuralReason::prove(expr) {
+                Some(proof) => IndeterminateReason::Structural(proof),
+                None => IndeterminateReason::Transient(classify_undef(expr, &ctx)),
+            };
+            let (reason, forwarded) = attribute_dispatch_failure(
+                cause,
                 recorder.and_then(FailureRecordingDispatch::into_first_failure),
-            )
+            );
+            indeterminate_result(id, reason, forwarded)
         }
         _ => (
             Satisfaction::Violated,
@@ -372,41 +379,55 @@ fn eval_context<'a>(
     }
 }
 
-/// The verdict for a constraint that evaluated to `Undef`, whose cause
-/// [`classify_undef`] gave as `classified`.
+/// Merges a recorded dispatch failure (one whose body fallback was itself
+/// `Undef`) into the `Undef`'s `cause`, returning the final reason and the
+/// failure diagnostics to forward with it.
 ///
-/// A recorded dispatch failure (one whose body fallback was itself `Undef`)
-/// replaces only the all-leaves-defined guess (`OperatorUndefinedForKinds`):
-/// an undefined input is the more upstream cause and keeps precedence. The
+/// The failure replaces only the all-leaves-defined guess
+/// (`OperatorUndefinedForKinds`): an undefined input is the more upstream
+/// cause and keeps precedence, and a Structural proof is run-invariant and
+/// keeps it too, though the failure's diagnostics are still forwarded. The
 /// failure is proven to have contributed an `Undef`, not to be the only cause:
 /// in `(f(x) > 1 or true) and <refused operator>` the failed `f` is absorbed
 /// and the refusal decides, yet the failure is still named.
+fn attribute_dispatch_failure(
+    cause: IndeterminateReason,
+    failure: Option<(String, ComputeDispatchFailure)>,
+) -> (IndeterminateReason, Vec<Diagnostic>) {
+    match (cause, failure) {
+        (
+            IndeterminateReason::Transient(TransientReason::OperatorUndefinedForKinds { .. }),
+            Some((target, failure)),
+        ) => (
+            IndeterminateReason::Transient(TransientReason::ComputeDispatchFailed {
+                target,
+                kind: failure.kind,
+            }),
+            failure.diagnostics,
+        ),
+        (proof @ IndeterminateReason::Structural(_), Some((_, failure))) => {
+            (proof, failure.diagnostics)
+        }
+        (cause, _) => (cause, Vec::new()),
+    }
+}
+
+/// The verdict for a constraint that evaluated to `Undef` for `reason`.
 ///
-/// The indeterminate line is an error when the final reason is unexpected
-/// under INV-SF-4 ([`IndeterminateReason::is_unexpected`]) and a warning
-/// otherwise. The failure's own diagnostics follow it at their
-/// producer's severity, each restated as a claim about this constraint (see
+/// The indeterminate line is an error when the reason is unexpected under
+/// INV-SF-4 ([`IndeterminateReason::is_unexpected`]) and a warning otherwise.
+/// The `forwarded` failure diagnostics follow it at their producer's
+/// severity, each restated as a claim about this constraint (see
 /// [`forwarded_claim`]).
 fn indeterminate_result(
     id: &ConstraintNodeId,
-    classified: TransientReason,
-    failure: Option<(String, ComputeDispatchFailure)>,
+    reason: IndeterminateReason,
+    forwarded: Vec<Diagnostic>,
 ) -> (
     Satisfaction,
     ConstraintDiagnostics,
     Option<IndeterminateReason>,
 ) {
-    let (reason, forwarded) = match (classified, failure) {
-        (TransientReason::OperatorUndefinedForKinds { .. }, Some((target, failure))) => (
-            TransientReason::ComputeDispatchFailed {
-                target,
-                kind: failure.kind,
-            },
-            failure.diagnostics,
-        ),
-        (reason, _) => (reason, Vec::new()),
-    };
-    let reason = IndeterminateReason::Transient(reason);
     let claim = format!("constraint {} indeterminate: {}", id, reason);
     let indeterminate = if reason.is_unexpected() {
         Diagnostic::error(claim.clone())
@@ -489,7 +510,8 @@ mod tests {
     use reify_core::{ConstraintNodeId, DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
     use reify_ir::{
         BinOp, CompiledExpr, ComputeDispatchFailure, ComputeDispatchOutcome, ComputeFailureKind,
-        IndeterminateReason, RefusedOperation, TransientReason, UnOp, Value, ValueMap,
+        IndeterminateReason, RefusedOperation, SelectorKind, StructuralReason, TransientReason,
+        UnOp, Value, ValueMap,
     };
 
     fn mm(v: f64) -> Value {
@@ -1706,6 +1728,135 @@ mod tests {
         assert!(
             matches!(errors[..], [only] if only.ends_with("test::stress diverged")),
             "only the named failure's diagnostics are forwarded: {errors:?}"
+        );
+    }
+
+    fn string_literal(text: &str) -> CompiledExpr {
+        CompiledExpr::literal(Value::String(text.to_string()), Type::String)
+    }
+
+    /// `port @ face("label")`, as the compiler lowers it.
+    fn face_selector(port: &str, label: &str) -> CompiledExpr {
+        CompiledExpr::ad_hoc_selector(
+            string_literal(port),
+            SelectorKind::Face,
+            vec![string_literal(label)],
+        )
+    }
+
+    /// `port @ point(0mm, 0mm, 0mm)`, as the compiler lowers it.
+    fn point_selector(port: &str) -> CompiledExpr {
+        let origin = || CompiledExpr::literal(mm(0.0), Type::length());
+        CompiledExpr::ad_hoc_selector(
+            string_literal(port),
+            SelectorKind::Point,
+            vec![origin(), origin(), origin()],
+        )
+    }
+
+    fn frames_coincide(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+        CompiledExpr::binop(BinOp::Eq, left, right, Type::Bool)
+    }
+
+    fn structural_selectors(result: &ConstraintResult) -> Vec<String> {
+        match &result.indeterminate_reason {
+            Some(IndeterminateReason::Structural(StructuralReason::UnresolvableSelectors(
+                payload,
+            ))) => payload.selectors().to_vec(),
+            other => panic!("expected a Structural reason, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inline_face_selector_equality_is_a_structural_reason() {
+        let result = check_single(
+            cnid("Root", 0),
+            &frames_coincide(face_selector("a", "top"), face_selector("b", "bottom")),
+            &ValueMap::new(),
+        );
+
+        assert_eq!(result.satisfaction, Satisfaction::Indeterminate);
+        assert_eq!(
+            structural_selectors(&result),
+            [r#"a @ face("top")"#, r#"b @ face("bottom")"#]
+        );
+        let reason = result
+            .indeterminate_reason
+            .as_ref()
+            .expect("a Structural reason is recorded");
+        let [indeterminate] = result.diagnostics.messages.as_slice() else {
+            panic!(
+                "expected exactly one diagnostic, got {:?}",
+                result.diagnostics.messages
+            );
+        };
+        assert_eq!(indeterminate.severity, Severity::Error);
+        assert_eq!(
+            indeterminate.code,
+            Some(DiagnosticCode::ConstraintIndeterminate)
+        );
+        assert_eq!(
+            indeterminate.message,
+            format!("constraint Root#constraint[0] indeterminate: {reason}")
+        );
+    }
+
+    #[test]
+    fn point_and_face_selector_equality_is_structural() {
+        let result = check_single(
+            cnid("Root", 0),
+            &frames_coincide(point_selector("a"), face_selector("b", "bottom")),
+            &ValueMap::new(),
+        );
+
+        assert_eq!(result.satisfaction, Satisfaction::Indeterminate);
+        assert_eq!(structural_selectors(&result), [r#"b @ face("bottom")"#]);
+    }
+
+    /// R2 (never-false-Inert): `@point` frames are outside the proven class.
+    #[test]
+    fn point_selector_equality_stays_transient() {
+        let result = check_single(
+            cnid("Root", 0),
+            &frames_coincide(point_selector("a"), point_selector("b")),
+            &ValueMap::new(),
+        );
+
+        assert_eq!(result.satisfaction, Satisfaction::Indeterminate);
+        assert_eq!(
+            result.indeterminate_reason,
+            transient(TransientReason::OperatorUndefinedForKinds { kinds: vec![] })
+        );
+        assert_eq!(result.diagnostics.messages[0].severity, Severity::Warning);
+    }
+
+    /// A dispatch failure beside a Structural proof does not displace the
+    /// run-invariant reason, but its diagnostics are still forwarded.
+    #[test]
+    fn a_failure_beside_a_structural_proof_is_forwarded_not_named() {
+        let expr = frames_coincide(face_selector("a", "top"), stress_call("beside_face"));
+
+        let result = check_one_with(
+            &expr,
+            &ValueMap::new(),
+            &[optimized_stress_fn()],
+            &FailingDispatch {
+                kind: ComputeFailureKind::Failed,
+            },
+        );
+
+        assert_eq!(structural_selectors(&result), [r#"a @ face("top")"#]);
+        let reason = result
+            .indeterminate_reason
+            .as_ref()
+            .expect("a Structural reason is recorded");
+        let claim = format!("constraint Probe#constraint[0] indeterminate: {reason}");
+        assert_eq!(
+            error_messages(&result),
+            [
+                claim.as_str(),
+                format!("{claim}: stiffness matrix is singular").as_str()
+            ]
         );
     }
 }

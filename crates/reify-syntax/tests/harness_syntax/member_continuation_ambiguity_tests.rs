@@ -15,13 +15,9 @@
 use crate::common::tracked_corpus::{
     INERT_PROBE_RI, swept_ri_paths, tracked_fixture_repo, workspace_root,
 };
+use reify_ast::ParseErrorKind;
 use reify_core::ModulePath;
 use std::path::Path;
-// The "is this a member-continuation diagnostic?" question is answered by the
-// rule's own exported discriminator, never by a substring predicate restated
-// here: the recogniser lives next to the message it recognises, so a reword
-// lands in exactly one place for every caller in every crate.
-use reify_syntax::member_continuation::is_member_continuation_message as is_member_continuation_error;
 
 /// REPRO 1 from task #7094: leading-operator continuation inside a structure
 /// member body.
@@ -38,7 +34,7 @@ fn member_continuation_errors(source: &str) -> Vec<(u32, u32, String)> {
     parsed
         .errors
         .iter()
-        .filter(|e| is_member_continuation_error(&e.message))
+        .filter(|e| e.kind == ParseErrorKind::MemberContinuationAmbiguity)
         .map(|e| (e.span.start, e.span.end, e.message.clone()))
         .collect()
 }
@@ -68,10 +64,10 @@ fn leading_operator_continuation_is_rejected_at_the_operator() {
         &src[err.span.start as usize..err.span.end as usize]
     );
 
-    assert!(
-        is_member_continuation_error(&err.message),
-        "message must name the member-continuation ambiguity, got: {:?}",
-        err.message
+    assert_eq!(
+        err.kind,
+        ParseErrorKind::MemberContinuationAmbiguity,
+        "the error must be the member-continuation ambiguity, got: {err:?}",
     );
 }
 
@@ -295,7 +291,7 @@ fn a_broken_parse_gets_no_continuation_diagnostic() {
             parsed
                 .errors
                 .iter()
-                .any(|e| !is_member_continuation_error(&e.message)),
+                .any(|e| e.kind != ParseErrorKind::MemberContinuationAmbiguity),
             "{label}: fixture must still produce a syntax error of its own; got {:?}",
             parsed.errors
         );

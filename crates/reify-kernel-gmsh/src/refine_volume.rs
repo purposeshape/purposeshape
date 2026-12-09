@@ -2,9 +2,8 @@
 //!
 //! PRD reference: `docs/prds/v0_4/a-posteriori-error-estimation.md` task #2.
 //!
-//! Exposes [`refine_volume_with_size_field`] with a uniform signature in both
-//! `cfg(has_gmsh)` (real FFI) and `cfg(not(has_gmsh))` (stub) build modes —
-//! mirrors the convention established by [`crate::mesh_profile_2d::mesh_plane_2d`].
+//! Exposes [`refine_volume_with_size_field`], a sibling entry point of
+//! [`crate::mesh_profile_2d::mesh_plane_2d`].
 //!
 //! # Cache-invalidation contract
 //!
@@ -144,15 +143,12 @@ const REFINE_CLASSIFY_ANGLES: ClassifyAngles = ClassifyAngles {
 ///
 /// # Errors
 ///
-/// `cfg(has_gmsh)`: returns `GeometryError::OperationFailed` on FFI failure
-/// or if Gmsh produces no volume elements. A failure inside the capture window
-/// also carries the tail of gmsh's captured Info/Warning stream (see
+/// Returns `GeometryError::OperationFailed` on FFI failure or if Gmsh
+/// produces no volume elements. A failure inside the capture window also
+/// carries the tail of gmsh's captured Info/Warning stream (see
 /// [`crate::log_capture`]).
 ///
-/// `cfg(not(has_gmsh))`: always returns `GeometryError::OperationFailed`
-/// containing [`crate::STUB_UNAVAILABLE_MARKER`] — downstream callers
-/// detect this via `msg.contains(STUB_UNAVAILABLE_MARKER)`.
-/// Real FFI-backed remesh implementation.
+/// # Relation to `mesh_to_volume`
 ///
 /// Mirrors `crates/reify-kernel-gmsh/src/kernel_real.rs::mesh_to_volume` and
 /// diverges from it in three places:
@@ -368,22 +364,6 @@ pub fn refine_volume_with_size_field(
         .mesh;
     let _ = ffi::clear();
     Ok(volume)
-}
-
-/// Stub-build companion: always returns `GeometryError::OperationFailed`
-/// containing [`crate::STUB_UNAVAILABLE_MARKER`].
-#[cfg(not(has_gmsh))]
-pub fn refine_volume_with_size_field(
-    _surface: &Mesh,
-    _size_field: &BackgroundSizeField,
-    _options: &MeshingOptions,
-    _order: ElementOrderTag,
-) -> Result<VolumeMesh, GeometryError> {
-    Err(GeometryError::OperationFailed(format!(
-        "refine_volume_with_size_field: {} in this build \
-         (libgmsh not detected at build time)",
-        crate::STUB_UNAVAILABLE_MARKER,
-    )))
 }
 
 /// RAII removal of the post view + `PostView` mesh-size field that

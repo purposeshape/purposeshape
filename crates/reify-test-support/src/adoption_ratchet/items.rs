@@ -153,6 +153,15 @@ pub(super) fn fn_name(code: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The name of the module that `code` declares without a body: `mod name;`.
+pub(super) fn out_of_line_module_name(code: &str) -> Option<&str> {
+    let (_, item) = split_attributes(code);
+    let after_keyword = after_item_keyword(item, "mod")?;
+    let name = leading_identifier(after_keyword);
+    let after_name = after_keyword[name.len()..].trim_start();
+    (!name.is_empty() && after_name.starts_with(';')).then_some(name)
+}
+
 /// `rest` without a leading `(crate)` / `(in path)` visibility scope.
 fn skip_visibility_scope(rest: &str) -> &str {
     rest.strip_prefix('(')

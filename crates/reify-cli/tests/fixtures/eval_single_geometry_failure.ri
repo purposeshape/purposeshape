@@ -1,0 +1,10 @@
+module eval_single_geometry_failure
+
+// One failing geometry op: the 50mm fillet radius exceeds the 10mm box, so
+// OCCT's fillet fails. `reify eval` must print exactly one `error:` line for
+// it (task 9304, #5346 item 2), in the bridge fault's user-visible text.
+
+structure Part {
+    let b = box(10mm, 10mm, 10mm)
+    let f = fillet(b, 50mm)
+}

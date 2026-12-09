@@ -1669,14 +1669,14 @@ fn option_wrapped_point_param_given_string_errors() {
     );
 }
 
-// ── (b) excluded family: Matrix ← nested list literal ────────────────────────
+// ── Matrix ← nested list literal: rejected, with a `matrix(…)` hint ─────────
 //
-// A nested list literal is the idiomatic spelling of a Matrix3x3, but it
-// compiles to `List<List<Real>>` and `type_compatible` has no
-// `List<List<Real>>` → Matrix arm. This is NOT a placeholder artifact — it is
-// a genuinely missing coercion rule, so it cannot be fixed by placeholder
-// detection alone. Shape from the MassProperties ctor
-// in every examples/dynamics/*_idyn.ri.
+// A nested list literal compiles to `List<List<_>>`, which carries neither a
+// row/column count nor a quantity slot. Since task 9570 the `Matrix`/`Tensor`
+// arm rejects every `List` arg, as the `Vector` arm always has: the one spelling
+// of a matrix value is the typed rank-2 constructor `matrix([[…]])` (or `diag([…])`
+// for a diagonal), whose compiled `Tensor` type carries both. Shape from the
+// `MassProperties` ctor the dynamics examples used to write.
 const SRC_FAMILY_MATRIX: &str = r#"module test.family_matrix
 structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
 structure def Root {
@@ -1684,24 +1684,91 @@ structure def Root {
 }
 "#;
 
-/// Clean fixture for the promoted `Matrix` family.
-///
-/// A nested list literal is the IDIOMATIC spelling of a `Matrix3x3` — it is what
-/// the `MassProperties` ctor in `examples/dynamics/pendulum_idyn.ri:29` writes —
-/// and it compiles to `List<List<Real>>`. `List<List<Real>>` carries no element
-/// counts in its type, so the declared m/n arity is structurally unverifiable at
-/// this leaf; the dedicated `Matrix`/`Tensor` arm therefore accepts `Type::List`
-/// and deliberately applies NO arity check (spec §4.9 Matrix/Tensor row:
-/// "element counts are not checked").
+/// A bare nested list at a `Matrix` param is an `ArgTypeMismatch` whose message
+/// ends with the fix: the typed `matrix([[…]])` constructor.
 #[test]
-fn matrix_param_given_nested_list_literal_stays_clean() {
+fn matrix_param_given_nested_list_literal_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_FAMILY_MATRIX);
-    let diags = ctor_conformance_diags(&module);
+    let diags = assert_single_arg_type_mismatch_error_in(
+        &module,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← [[Real]]",
+    );
     assert!(
-        diags.is_empty(),
-        "a Matrix<3,3,_> param given a nested list literal must emit ZERO ctor-conformance \
-         diagnostics — the literal compiles to List<List<Real>> and no List→Matrix coercion \
-         rule exists in type_compat.rs. Got: {diags:#?}"
+        diags[0].message.ends_with("; write matrix([[...], ...])"),
+        "the nested-list rejection must name the one matrix spelling, got: {:?}",
+        diags[0].message
+    );
+}
+
+const SRC_MATRIX_GIVEN_2X2_LIST: &str = r#"module test.matrix_2x2_list
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: [[1kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 1kg*m^2/rad^2]])
+}
+"#;
+
+/// A 2×2 nested list at a 3×3 param: the wrong arity, written as a list.
+#[test]
+fn matrix_param_given_2x2_list_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_GIVEN_2X2_LIST,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 2×2 [[MomentOfInertia]]",
+    );
+}
+
+const SRC_MATRIX_GIVEN_LENGTH_LIST: &str = r#"module test.matrix_length_list
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: [[1m, 0m, 0m], [0m, 1m, 0m], [0m, 0m, 1m]])
+}
+"#;
+
+/// A 3×3 nested list of the wrong quantity (Length) at a MomentOfInertia param.
+#[test]
+fn matrix_param_given_length_list_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_GIVEN_LENGTH_LIST,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 3×3 [[Length]]",
+    );
+}
+
+const SRC_MATRIX_GIVEN_TYPED_CONSTRUCTORS: &str = r#"module test.matrix_typed_constructors
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let d = Body(inertia: diag([1kg*m^2/rad^2, 2kg*m^2/rad^2, 3kg*m^2/rad^2]))
+    let m = Body(inertia: matrix([[1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 2kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 0kg*m^2/rad^2, 3kg*m^2/rad^2]]))
+}
+"#;
+
+/// The clean twin: `diag([…])` and a 3×3 `matrix([[…]])` of MomentOfInertia
+/// entries are the accepted spellings at the same param.
+#[test]
+fn matrix_param_given_diag_or_matrix_of_its_quantity_stays_clean() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_MATRIX_GIVEN_TYPED_CONSTRUCTORS,
+        "Matrix<3,3,MomentOfInertia> ← diag([…]) / matrix([[…]]) of MomentOfInertia",
+    );
+}
+
+const SRC_MATRIX_BUILTIN_OF_OTHER_ARITY: &str = r#"module test.matrix_builtin_other_arity
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: matrix([[1kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 1kg*m^2/rad^2]]))
+}
+"#;
+
+/// The task signal on the canonical spelling: a 2×2 `matrix([[…]])` of the
+/// param's own quantity at a 3×3 param. The arm checks rows/cols before the
+/// quantity slot.
+#[test]
+fn matrix_builtin_of_other_arity_at_moment_of_inertia_param_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_BUILTIN_OF_OTHER_ARITY,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 2×2 matrix([[MomentOfInertia]])",
     );
 }
 
@@ -1729,18 +1796,12 @@ structure def Root {
 }
 "#;
 
-/// Value floor on the `Matrix`/`Tensor` arm's `Type::List` ACCEPT itself.
+/// A flat `List<String>` at a `Matrix` param is rejected like any other list.
 ///
-/// The arm accepts `Type::List` because a nested list literal is the idiomatic
-/// `Matrix3x3` spelling — but "is a list" is a weaker claim than "is a matrix
-/// literal". A `Matrix`-typed param never pairs with the literal walker's
+/// A `Matrix`-typed param never pairs with the literal walker's
 /// `(Type::List(param), ListLiteral)` arm (the param is `Matrix`, not `List`),
-/// so `["a", "b"]` reaches this leaf as a bare `List<String>` type. An
-/// unconstrained `Type::List(_)` accept therefore left the just-promoted family
-/// silent on exactly the shape the accept was written to admit.
-///
-/// `list_bottoms_out_numeric` closes it by peeling `List` recursively and
-/// requiring a numeric/tensor bottom.
+/// so `["a", "b"]` reaches the `Matrix`/`Tensor` arm as a bare `List<String>`
+/// type. It is not a nested list, so its message carries no `matrix(…)` hint.
 #[test]
 fn matrix_param_given_string_list_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(
@@ -1970,21 +2031,21 @@ fn scalar_param_at_rank0_tensor_param_stays_clean() {
     );
 }
 
-// The `Matrix`/`Tensor` arm's NOMINAL SELF-ACCEPT (a genuinely `Type::Matrix`-
-// typed arg at a `Matrix` param, and with it the deliberate ABSENCE of an m/n
-// arity check) is pinned by `matrix_param_accepts_matrix_arg_without_arity_check`
-// in `conformance/mod.rs`'s own `mod tests`, alongside the Point-arity probes
-// and for the same reason: no inline `.ri` fixture reliably yields a
-// `Type::Matrix`-typed arg, so the `Type` is constructed directly. The probes
-// above cover only the LOOSE accepts (nested list literal, `Vector` →
-// `Tensor<1,…>`, a matching or dimension-generic scalar at a rank-0 `Tensor`).
+// The `Matrix`/`Tensor` arm's rows/cols check on a genuinely `Type::Matrix`-
+// typed arg at a `Matrix` param is pinned by the parity probes in
+// `acceptance_divergence_parity_tests.rs` (`matrix_rejects_matrix_arg_of_other_arity`,
+// `matrix_judges_a_transposed_arg_by_its_true_shape`), which take that arg from a
+// `Matrix`-typed param. The probes above cover only the LOOSE accepts
+// (`Vector` → `Tensor<1,…>`, a matching or dimension-generic scalar at a rank-0
+// `Tensor`).
 
-// ── (b) excluded family: Field ← erased Field<Real, Real> ────────────────────
+// ── (b) excluded family: Field ← Real-domain Field<Real, Real> ───────────────
 //
-// An analytical `field def` erases both slots to the numeric fallback, so its
-// result_type is `Field<Real, Real>` whatever the declared domain/codomain.
-// Shape from examples/fea_shell_channels.ri, which alone emitted six such
-// warnings (top / mid / bottom / displacement / stress / frame).
+// A `field def` carries its declared domain/codomain, and this one declares
+// `Real -> Real`. A Real arg domain is not judged, because an unannotated
+// lambda param is also typed Real. Shape from examples/fea_shell_channels.ri,
+// which alone emitted six such warnings (top / mid / bottom / displacement /
+// stress / frame).
 const SRC_FAMILY_FIELD: &str = r#"module test.family_field
 field def scalar_field : Real -> Real { source = analytical { |x| 100.0 } }
 structure def Holder { param mode_shape : Field<Point3<Length>, Vector3<Length>> }
@@ -1995,27 +2056,19 @@ structure def Root {
 
 /// Clean fixture for the promoted `Field` family.
 ///
-/// BOTH slots of a `Field` erase to the expression compiler's numeric fallback:
-/// an analytical `field def` carries `result_type = Field<Real, Real>` however
-/// its domain/codomain were declared. Comparing the declaration against that
-/// placeholder would be comparing a declaration against a hole, which is exactly
-/// why the dedicated arm added for this family is SHAPE-based and is not routed
-/// through `type_compatible` (same posture as the adjacent `Type::Vector` arm).
-///
-/// Before task 5465 this passed via blanket family exclusion; it now passes
-/// because the `Type::Field` arm accepts any `Type::Field { .. }` regardless of
-/// domain/codomain. This is the same 6-warning shape
+/// The field def carries its declared `Field<Real, Real>`. The `Type::Field`
+/// arm leaves a Real arg domain Unverifiable, because the relation cannot tell
+/// a declared Real domain from an unannotated lambda param, which is typed
+/// Real whatever slot it targets. The judged cases (a non-Real domain, a
+/// mismatched codomain) are pinned by `field_judges_typed_args_and_skips_real_domain`
+/// in `acceptance_divergence_parity_tests.rs`. This is the same 6-warning shape
 /// `examples/fea_shell_channels.ri` exhibited (top / mid / bottom /
 /// displacement / stress / frame).
 #[test]
-fn field_param_given_erased_analytical_field_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_FAMILY_FIELD);
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a Field<Point3<Length>, Vector3<Length>> param given an analytical field whose \
-         result_type erases to Field<Real, Real> must emit ZERO ctor-conformance diagnostics. \
-         Got: {diags:#?}"
+fn field_param_given_real_domain_field_def_stays_clean() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_FAMILY_FIELD,
+        "a Field<Point3<Length>, Vector3<Length>> param given a Real -> Real field def",
     );
 }
 
@@ -2029,8 +2082,9 @@ structure def Root {
 /// Value floor for the promoted `Field` family: a `String` at a `Field` slot is
 /// not field-shaped by any reading and must be rejected.
 ///
-/// The arm's OTHER accept — a lambda, i.e. a `Type::Function` arg — is pinned by
-/// `field_param_accepts_function_arg` in `conformance/mod.rs`'s own `mod tests`.
+/// The arm's lambda leg — a `Type::Function` arg — is pinned by
+/// `field_param_does_not_judge_real_domain_function_arg` in `conformance/mod.rs`'s
+/// own `mod tests`.
 #[test]
 fn field_param_given_string_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(
@@ -2259,6 +2313,23 @@ fn assert_single_arg_type_mismatch_error_in<'a>(
     param_name: &str,
     label: &str,
 ) -> Vec<&'a Diagnostic> {
+    assert_single_ctor_conformance_error_in(
+        module,
+        DiagnosticCode::ArgTypeMismatch,
+        param_name,
+        label,
+    )
+}
+
+/// Code-parameterized core of [`assert_single_arg_type_mismatch_error_in`]:
+/// exactly one ctor-conformance diagnostic, `Error`-severity, carrying `code`
+/// and naming `param_name`.
+fn assert_single_ctor_conformance_error_in<'a>(
+    module: &'a CompiledModule,
+    code: DiagnosticCode,
+    param_name: &str,
+    label: &str,
+) -> Vec<&'a Diagnostic> {
     let diags = ctor_conformance_diags(module);
     assert_eq!(
         diags.len(),
@@ -2273,8 +2344,8 @@ fn assert_single_arg_type_mismatch_error_in<'a>(
     );
     assert_eq!(
         diags[0].code,
-        Some(DiagnosticCode::ArgTypeMismatch),
-        "{label}: expected ArgTypeMismatch, got: {:?}",
+        Some(code),
+        "{label}: expected {code:?}, got: {:?}",
         diags[0].code
     );
     assert!(
@@ -2810,7 +2881,16 @@ const SPELLABLE_BASE_UNITS: [&str; 10] =
 /// Assert `source`'s sole rejection carries the hint AND names the dimension
 /// `type_name` resolves to, using that dimension's own `canonical_name()`.
 fn assert_hint_names_dimension(source: &str, type_name: &str, label: &str) {
-    let message = sole_ctor_conformance_message(source, label);
+    assert_message_hint_names_dimension(
+        &sole_ctor_conformance_message(source, label),
+        type_name,
+        label,
+    );
+}
+
+/// Message-level half of [`assert_hint_names_dimension`], for a probe that has
+/// already compiled its fixture and holds the rejection.
+fn assert_message_hint_names_dimension(message: &str, type_name: &str, label: &str) {
     assert!(
         message.contains(HINT_CLAUSE_PREFIX),
         "{label}: rejection at a dimensioned slot must carry the migration hint \
@@ -2940,6 +3020,99 @@ fn g_migration_hint_example_round_trips_for_every_named_dimension() {
          (`Frequency`, s⁻¹) — either the registry lost every such dimension (then \
          delete the escape hatch) or the derivation stopped declining them (then it is \
          offering a signed-power example the hint does not intend)"
+    );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// task 6240: wrong-kind actuator-limit pairing (stdlib trajectory)
+// ═════════════════════════════════════════════════════════════════════════════
+//
+// A limit or shaper of the wrong joint kind is rejected at the ctor call site
+// by two existing mechanisms, neither of which reads a trait: #5627's strict
+// DimensionVector equality at the limit's `max_force` slot, and the nominal
+// StructureRef check at each shaper's concrete `actuator_limits` element type.
+
+const SRC_REVOLUTE_LIMIT_GIVEN_FORCE: &str = r#"module test.revolute_limit_given_force
+structure def Root { let l = RevoluteJointLimit(joint: 0.0, max_force: 2.0N) }
+"#;
+
+const SRC_PRISMATIC_LIMIT_GIVEN_TORQUE: &str = r#"module test.prismatic_limit_given_torque
+structure def Root { let l = JointLimit(joint: 0.0, max_force: 2.0Nm) }
+"#;
+
+const SRC_PRISMATIC_SHAPER_GIVEN_REVOLUTE_LIMITS: &str = r#"module test.prismatic_shaper_given_revolute_limits
+structure def Root {
+    let s = TOTSShaper(modes: [], actuator_limits: [RevoluteJointLimit(joint: 0.0, max_force: 2.0Nm)], velocity_limit: 300mm/s, acceleration_limit: 5000mm/s/s, vibration_tolerance: 0.05)
+}
+"#;
+
+const SRC_REVOLUTE_SHAPER_GIVEN_PRISMATIC_LIMITS: &str = r#"module test.revolute_shaper_given_prismatic_limits
+structure def Root {
+    let s = RevoluteTOTSShaper(modes: [], actuator_limits: [JointLimit(joint: 0.0, max_force: 2.0N)], velocity_limit: 1.0rad/1.0s, acceleration_limit: 1.0rad/1.0s/1.0s, vibration_tolerance: 0.05)
+}
+"#;
+
+const SRC_MATCHED_ACTUATOR_LIMIT_KINDS: &str = r#"module test.matched_actuator_limit_kinds
+structure def Root {
+    let prismatic_limit = JointLimit(joint: 0.0, max_force: 2.0N)
+    let revolute_limit = RevoluteJointLimit(joint: 0.0, max_force: 2.0Nm)
+    let prismatic_shaper = TOTSShaper(modes: [], actuator_limits: [JointLimit(joint: 0.0, max_force: 2.0N)], velocity_limit: 300mm/s, acceleration_limit: 5000mm/s/s, vibration_tolerance: 0.05)
+    let revolute_shaper = RevoluteTOTSShaper(modes: [], actuator_limits: [RevoluteJointLimit(joint: 0.0, max_force: 2.0Nm)], velocity_limit: 1.0rad/1.0s, acceleration_limit: 1.0rad/1.0s/1.0s, vibration_tolerance: 0.05)
+}
+"#;
+
+/// A limit given the other kind's `max_force` dimension: one `ArgTypeMismatch`
+/// naming `max_force`, whose hint names the dimension the slot wanted.
+fn assert_wrong_kind_limit_rejected(source: &str, expected_dimension: &str, label: &str) {
+    let module = compile_source_with_stdlib(source);
+    let diags = assert_single_arg_type_mismatch_error_in(&module, "max_force", label);
+    assert_message_hint_names_dimension(&diags[0].message, expected_dimension, label);
+}
+
+/// A shaper given the other kind's limits: one `TypeNotConformingToStructureRef`
+/// naming `actuator_limits`.
+fn assert_wrong_kind_shaper_limits_rejected(source: &str, label: &str) {
+    assert_single_ctor_conformance_error_in(
+        &compile_source_with_stdlib(source),
+        DiagnosticCode::TypeNotConformingToStructureRef,
+        "actuator_limits",
+        label,
+    );
+}
+
+#[test]
+fn revolute_wrong_kind_actuator_limits_are_rejected() {
+    assert_wrong_kind_limit_rejected(
+        SRC_REVOLUTE_LIMIT_GIVEN_FORCE,
+        "Torque",
+        "RevoluteJointLimit.max_force ← Force",
+    );
+    assert_wrong_kind_shaper_limits_rejected(
+        SRC_REVOLUTE_SHAPER_GIVEN_PRISMATIC_LIMITS,
+        "RevoluteTOTSShaper.actuator_limits ← [JointLimit]",
+    );
+}
+
+#[test]
+fn prismatic_wrong_kind_actuator_limits_are_rejected() {
+    assert_wrong_kind_limit_rejected(
+        SRC_PRISMATIC_LIMIT_GIVEN_TORQUE,
+        "Force",
+        "JointLimit.max_force ← Torque",
+    );
+    assert_wrong_kind_shaper_limits_rejected(
+        SRC_PRISMATIC_SHAPER_GIVEN_REVOLUTE_LIMITS,
+        "TOTSShaper.actuator_limits ← [RevoluteJointLimit]",
+    );
+}
+
+/// Non-vacuity floor for the two tests above: the same four ctors with MATCHED
+/// kinds are clean, so each rejection there is caused by the kind mismatch alone.
+#[test]
+fn matched_kind_actuator_limits_are_accepted() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_MATCHED_ACTUATOR_LIMIT_KINDS,
+        "matched actuator-limit kinds",
     );
 }
 
@@ -3096,8 +3269,10 @@ fn g_i5_dimensioned_slot_given_int_still_errors() {
 // The quantity slot of `Vector`/`Point`/`Matrix`/`Tensor` is dimension-checked
 // under strict equality: reject iff BOTH sides name a dimension and they
 // disagree, where a dimensionless `Scalar` and `Int` name DIMENSIONLESS (task
-// 5766, V2 since task 9568). `Field` is HELD LOOSE by decision (it has no
-// quantity slot — see `field_hold_*` below and the normative block in
+// 5766, V2 since task 9568). `Field` has no quantity slot of its own: its arm
+// judges the domain / codomain slots through the same relation (see
+// `field_judges_typed_args_and_skips_real_domain` in
+// `acceptance_divergence_parity_tests.rs` and the provenance block in
 // `crates/reify-core/src/ty.rs`).
 //
 // The four tests below pin the whole boundary of the `Vector` half in one place.
@@ -3892,7 +4067,7 @@ structure def Root {
 ///
 /// `math_fn_result_type("matrix", …)` takes the quantity from the first element,
 /// so `matrix([[1mm, …], …])` compiles to `Tensor2x3<Scalar[m]>` while the param
-/// declares `Matrix3x3<Scalar[m^2·kg]>`. Both sides name a concrete — and
+/// declares `Matrix3x3<Scalar[m^2·kg·rad^-2]>`. Both sides name a concrete — and
 /// different — dimension, so the conflict is decidable from the type alone.
 ///
 /// Also the empirical proof that `MomentOfInertia` in a `Matrix<3,3,…>` slot
@@ -3913,17 +4088,14 @@ fn matrix_builtin_cross_dimension_at_inertia_param_errors_arg_type_mismatch() {
     );
 }
 
-// FENCES (a) and (b) for this family are ALREADY PINNED above and must stay
-// green through the tightening; they are cited here rather than cloned, because
-// re-asserting an identical fixture in two places is the lockstep duplication
-// that rots (house rule G7):
+// FENCES (a) and (b) for this family are ALREADY PINNED above; they are cited
+// here rather than cloned, because re-asserting an identical fixture in two
+// places is the lockstep duplication that rots (house rule G7):
 //
-//   (a) `matrix_param_given_nested_list_literal_stays_clean` — a
+//   (a) `matrix_param_given_nested_list_literal_errors_arg_type_mismatch` — a
 //       `Matrix<3,3,MomentOfInertia>` param fed `[[0.0, …], …]`. `Type::List`
-//       carries NO quantity slot, so there is nothing to compare and the arm
-//       must stay silent. This is the spelling all 12 corpus
-//       `MassProperties.inertia` sites use (`examples/dynamics/*_idyn.ri`), and
-//       it is the reason strict equality is unavailable for this family.
+//       carries no quantity slot, so since task 9570 the arm rejects the list
+//       itself and points at `matrix([[…]])`, whose type does carry one.
 //   (b) `tensor_param_given_vector_stays_clean` — a `Tensor<1,3,Length>` param
 //       fed `vec3(0m, 0m, 1m)`: dimensions AGREE, so silent.
 
@@ -4066,9 +4238,9 @@ structure def Surface {
 }
 structure def Root {
     let s = Surface(moi: matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ]))
 }
 "#;
@@ -4086,7 +4258,7 @@ fn tensor_matching_dimension_at_moi_param_stays_clean() {
     // Non-vacuity guard, load-bearing HERE above all: this is the only new fixture
     // with no rejecting sibling to prove its param/arg spelling still reaches the
     // walker, so an unresolvable `MomentOfInertia`, a `Tensor<2,3,Q>` resolution
-    // regression, or a change in how `1.0 * 1kg * 1m * 1m` types would otherwise
+    // regression, or a change in how `1kg*m^2/rad^2` types would otherwise
     // leave the fence passing vacuously.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -4098,7 +4270,7 @@ fn tensor_matching_dimension_at_moi_param_stays_clean() {
     assert!(
         diags.is_empty(),
         "a Tensor<2,3,MomentOfInertia> param fed a matrix(…) whose elements carry the SAME \
-         dimension (kg·m²) must stay SILENT — the quantity rule compares DimensionVectors, \
+         dimension (kg·m²/rad²) must stay SILENT — the quantity rule compares DimensionVectors, \
          it does not reject dimensioned args. Got: {diags:#?}"
     );
 }

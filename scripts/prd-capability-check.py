@@ -12,9 +12,9 @@ Committed-probe-set format (JSON):
                 "expected": {
                     "observation": "present" | "absent",
                     "match": {                       // per kind: _MATCH_KEYS_BY_KIND
-                        "exit_code": <int>,
-                        "stderr_contains": "<str>",
-                        "stdout_contains": "<str>",
+                        "exit_code": <int, not bool>,
+                        "stderr_contains": "<non-empty str>",
+                        "stdout_contains": "<non-empty str>",
                         "stdout_value": {            // value kind ONLY, required there
                             "pattern": "<regex with >=1 capture group>",
                             "group": <int|str>,      // optional, default 1
@@ -705,18 +705,49 @@ def _is_signature(value: Any) -> bool:
     return isinstance(value, str) and bool(value)
 
 
+def _is_exit_code(value: Any) -> bool:
+    """True for an integer exit status; a bool is not one, though Python calls it an int."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _refuse_mistyped_match_keys(index: int, match: Dict[str, Any]) -> None:
+    """Reject a consulted match key whose value is not the type its observation compares.
+
+    match_predicate() and observe_with_evidence()'s ir arm compare these keys
+    with == and `in`: a string exit_code never equals the integer status (the
+    probe silently reads ABSENT), a bool passes for 0 or 1, a non-string
+    signature raises TypeError mid-run, and an empty signature is in every
+    output.  The rule list is tests/prd-gate/README.md.
+    """
+    if _EXIT_CODE_KEY in match and not _is_exit_code(match[_EXIT_CODE_KEY]):
+        value = match[_EXIT_CODE_KEY]
+        raise ValueError(
+            f"probe[{index}] has match.{_EXIT_CODE_KEY} = {value!r}, of type "
+            f"{type(value).__name__}; it is compared with the run's exit "
+            "status, so it must be an int that is not a bool"
+        )
+    for key in sorted(_SIGNATURE_KEYS & match.keys()):
+        value = match[key]
+        if not _is_signature(value):
+            raise ValueError(
+                f"probe[{index}] has match.{key} = {value!r}, of type "
+                f"{type(value).__name__}; it must be one non-empty string, the "
+                "single substring the output must contain (a list is not "
+                "accepted: name the most specific substring, e.g. the error code)"
+            )
+
+
 def _validate_check_predicate(index: int, match: Dict[str, Any]) -> None:
     """Reject a check probe whose match constrains nothing about the run.
 
     match_predicate() holds for every run when no key constrains it, so such a
-    probe observes PRESENT whatever reify does.  A constraining key is an integer
-    exit_code (a bool is not one, though Python calls it an int) or a
-    stderr_contains / stdout_contains that _is_signature().  Only the absence of
-    any constraining key is refused here; a key that sits beside a constraining
-    one is not judged.
+    probe observes PRESENT whatever reify does.  A constraining key is an
+    exit_code that _is_exit_code() or a stderr_contains / stdout_contains that
+    _is_signature().  Each present key's type was already judged by
+    _refuse_mistyped_match_keys(), so only the absence of any constraining key
+    is refused here.
     """
-    exit_code = match.get(_EXIT_CODE_KEY)
-    constrains_exit = isinstance(exit_code, int) and not isinstance(exit_code, bool)
+    constrains_exit = _is_exit_code(match.get(_EXIT_CODE_KEY))
     constrains_output = any(_is_signature(match.get(key)) for key in _SIGNATURE_KEYS)
     if not (constrains_exit or constrains_output):
         raise ValueError(
@@ -928,6 +959,7 @@ def load_probe_set(text: str) -> List[Probe]:
                 f"got {type(match).__name__}"
             )
         _refuse_unconsulted_match_keys(i, probe_kind, match)
+        _refuse_mistyped_match_keys(i, match)
         if probe_kind == ProbeKind.VALUE:
             _validate_value_predicate(i, match)
         elif probe_kind == ProbeKind.CHECK:
@@ -1113,7 +1145,7 @@ def match_predicate(run: ProbeRun, match: Dict[str, Any]) -> bool:
     All set fields must hold simultaneously (AND semantics).
     An empty match dict {} is always satisfied (no criterion).
 
-    Supported fields:
+    Supported fields (their types are guaranteed by load_probe_set):
         exit_code (int)     — run.exit_code must equal this value
         stderr_contains (str) — this string must appear in run.stderr
         stdout_contains (str) — this string must appear in run.stdout

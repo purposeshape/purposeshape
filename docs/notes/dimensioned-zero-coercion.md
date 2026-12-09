@@ -96,9 +96,9 @@ rewrite *cannot* fire. A site that merely declines to depend on the rewrite is a
 - **`structural_physical.ri`'s `trait Rigid` PD constraint.** The coercion DOES reach an
   `IndexAccess` operand. Measured: with `param moi : Tensor<2,3,MomentOfInertia>` and
   `let eig = eigenvalues(moi)`, `constraint eig[0] > 0` compiles with ZERO error diagnostics, while
-  `constraint eig[0] > 1m` errors `dimension mismatch in comparison: Scalar[m^2·kg] vs Scalar[m]`
+  `constraint eig[0] > 1m` errors `dimension mismatch in comparison: Scalar[m^2·kg·rad^-2] vs Scalar[m]`
   (the mismatch arm is what makes the clean compile a measurement: it proves the operand really
-  typed as a dimensioned `Scalar`). So `moi_principal[0] > 0.0 * 1kg * 1m * 1m` keeps its
+  typed as a dimensioned `Scalar`). So `moi_principal[0] > 0kg*m^2/rad^2` keeps its
   dimensioned RHS by **choice**, exactly as the `0N` / `0kg` sites above do.
 
   No shape-based carve-out is expressible in the first place: `coerce_zero_operand`

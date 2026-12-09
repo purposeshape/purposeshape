@@ -14,6 +14,14 @@
 //! is present but its count is not given (`count-not-given`), is given by
 //! more than one count constraint (`count-given-more-than-once`), or is
 //! negative (`count-negative`): D13 item 2.
+//!
+//! A unit whose evaluation makes an instance in an iteration over a set
+//! answers `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
+//! unobservable, and a made instance is named by the indices of the
+//! iterations it is made in (contract 7.1), so no name is free of that
+//! order. It is a failure of its own, not unbuilt: no leaf is planned to
+//! build it. An instance opened there is unbuilt, not refused
+//! ([`Unbuilt::OpenInSetIteration`]).
 
 use reify_eval_core::Hash128;
 use reify_eval_source::MemberKind;
@@ -30,6 +38,8 @@ pub enum InstanceFailure {
     },
     NotBuilt(Unbuilt),
     Count(CountFailure),
+    /// An instance made in an iteration over a set (Q-I11, esc-11203-2).
+    MadeInSetIteration,
 }
 
 impl InstanceFailure {
@@ -41,6 +51,7 @@ impl InstanceFailure {
             InstanceFailure::Count(CountFailure::NotGiven) => "count-not-given",
             InstanceFailure::Count(CountFailure::GivenMoreThanOnce) => "count-given-more-than-once",
             InstanceFailure::Count(CountFailure::Negative) => "count-negative",
+            InstanceFailure::MadeInSetIteration => "made-in-set-iteration",
         }
     }
 
@@ -65,35 +76,87 @@ pub enum CountFailure {
 /// the second output built no unit for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
-    /// A constructor call, which makes an instance (#10651).
-    MakingAnInstance,
-    /// A call of a function written in source, the standard library's
-    /// included (#10651).
-    UserFunction,
-    /// `undetermined`, `constrained` or `partially_determined` (#10661).
+    /// Any state test, `determined` included, in the body of a function
+    /// written in source, where no determinacy map is; or `undetermined`,
+    /// `constrained` or `partially_determined` of what is no value read of a
+    /// member of an instance, which declares no `constrained` node: an
+    /// instance read as a value, a structural query or presence test of one,
+    /// or a `let` of a sub's braces.
     StateTest,
-    /// A selector, or a node typed geometry, feature or selector (#10611).
+    /// A selector, or a node typed geometry, feature or selector, a
+    /// parameter read into its instance's value included (#10611).
     SelectorOrGeometry,
-    /// A purpose's reflective query on its subject (#10657).
+    /// A purpose's reflective query on its subject, or the reflective list
+    /// of cells the old engine expands one to (#10657).
     PurposeReflection,
-    /// A reflective list of cells (#10650).
-    ReflectiveList,
     /// A meta access, which the evaluator cannot answer without the meta
     /// blocks no cell is given (#10865).
     MetaAccess,
-    /// `children`, `members` or `descendants` (#10650).
-    StructuralQuery,
-    /// An instance read as a value (#10650).
+    /// An instance read as a value where no `as-value` is read: a read the
+    /// second output's walk did not type as an instance, such as one of a
+    /// match arm's cluster (#10648); an argument the arguments verdict
+    /// judges whose member is an instance; or a member read of a value met
+    /// in mid-expression whose member, in the instance opened from that
+    /// value, is an instance or a collection.
     InstanceAsValue,
-    /// A read through a binder (#10652).
-    ReadThroughBinder,
-    /// A step that opens a cell's value as an instance (#10652).
-    OpeningAValue,
-    /// The unknown an `auto` argument stands for (#10655, #10656).
-    ArgumentUnknown,
+    /// A structure value that carries the values decided at or below its
+    /// instance, opened as an instance: the opened instance takes those
+    /// values in place of its unknowns and runs no solve, which is #11465's
+    /// to build.
+    OpeningDecidedValues,
+    /// A structure value no instance can be opened from: its type text
+    /// names no definition, or it carries a field that is no parameter's
+    /// name. Only a value a built-in minted can be one; how such a value
+    /// names its definition is #11460's.
+    UnopenableValue,
+    /// A member read that opens a value met in mid-expression, reached
+    /// through an iteration over a set. A made instance there is refused
+    /// (Q-I11), but an opened one is never counted and is the value it is
+    /// opened from; whether it is refused too, or keyed by that value, is
+    /// the ruling #11459 asks for.
+    OpenInSetIteration,
+    /// An unknown the member table marks unlisted
+    /// ([`reify_eval_source::UnlistedUnknown`]), so no instance declares a
+    /// cell for it: a `problem` holding one is refused, and a cell reading
+    /// one answers this. A constructor's `auto` argument that rule F gives
+    /// no anchor is one (reify-eval-source's `auto_anchors`).
+    Unknown,
+    /// The solve's node at `/solves`, whose row of the table of member
+    /// kinds is empty: the solve design's (#10610).
+    Solve,
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
     /// braces, where no one scope binds the names written there, a bare name
     /// of the braces binding two definitions.
     WrittenWithNoUnit,
+    /// A constructor call the walk reaches through an evaluation that no
+    /// call site numbers, so its instance would have no name (contract
+    /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
+    /// field's call, by a calculus operator or by a bounded reduction; or
+    /// in a function body a built-in evaluates itself, as `solve_load_cases`
+    /// does (#11382).
+    UnnumberedMake,
+    /// A member read that opens a value met in mid-expression, reached as
+    /// an unnumbered make is, so the opened instance would have no name
+    /// (#11382).
+    UnnumberedOpen,
+    /// `constrained` of a member that a unit of its holder's own text that
+    /// may make instances can read, where no other constraint counts:
+    /// whether the made instance's own constraints can read it is not built
+    /// (#11501).
+    ConstrainedThroughMake,
+    /// A call of a function written in source that the unit's function
+    /// table does not hold: the body of a lambda another cell made calls a
+    /// function only that cell's unit reaches (#11399).
+    UnreachedFunction,
+    /// A call of a function written in source whose name the unit's
+    /// function table holds, but no function of which takes the call's
+    /// compiled argument types: a call relying on a parameter default of
+    /// `undef`, whose filled-in literal the compile types `Error` (#11358).
+    NoMatchingOverload,
+    /// A call the existing compile left a built-in's call although it names
+    /// a function written in source, not a built-in: in a function's body, a
+    /// call of the function itself or of one declared after it, which the
+    /// compile does not resolve and the evaluator answers undefined (#7686).
+    UnresolvedCall,
 }

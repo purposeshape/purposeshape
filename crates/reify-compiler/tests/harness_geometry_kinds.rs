@@ -2,7 +2,7 @@
 //! contracts (the `VARIANT_COUNT` registry backstops that `reify-eval`'s
 //! registry-completeness locks depend on).
 //!
-//! Task #5754 (units-length κ; C1 contract in tests/infra/test_harness_kloc_cap.sh, PRD
+//! Task #5754 (units-length κ; C1 contract in docs/contributor/harness-layout-contract.md, PRD
 //! docs/prds/merge-gate-compile-cost.md §5): κ's new public-API regression lock is landed
 //! HERE, as a C1-sanctioned compile unit, rather than as a top-level standalone
 //! `tests/geometry_kind_variant_count.rs`. That standalone form was flagged

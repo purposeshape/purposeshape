@@ -4,21 +4,39 @@
 //! task that changes those types edits this file and `host/core_calls`
 //! only.
 //!
-//! The claim of determinism (PRD 5.4, rule 8): no kind of this crate opens a
-//! view or uses what was there last time, so every result follows from its
-//! reads alone.
+//! The claim of determinism (PRD 5.4, rule 8): no kind of this crate uses
+//! what was there last time, and none but the test solver (decision D8,
+//! compiled for tests only) opens a view, so every result follows from its
+//! reads alone. The test solver's follows from its reads and from its
+//! trials' reads, each through a view it opens once its own reads are done
+//! (O9) and drops before the next opens; the core (#10562) stores its
+//! result with what its trials rested on.
 //!
 //! What each helper promises:
 //! - `need`: the value at a ref, or what the body answers instead: absent
 //!   where the ref names nothing, blocked by the ref where it failed;
 //! - `optional`: the value at a ref, or none where the ref names nothing;
 //!   blocked by the ref where it failed;
+//! - `optional_sharing_cycle`, for an unknown reading its decision: as
+//!   `optional`, but where what it read is on a ring of waits the body
+//!   answers that ring's cycle as its own, which the core files as any
+//!   other result (first used by μ₁, #10655);
 //! - `value` and `passed_on`: the body answers a value it made, or one it
 //!   read, unchanged;
 //! - `read_cells`: what each of a batch of refs gave, read as cells in one
 //!   request: a cell's defined value, its undefined value's cause, absent,
 //!   a node that is no cell, a node whose presence is undetermined with its
 //!   class, or failed;
+//! - `read_and_make`: what each of a batch of refs gave, read as
+//!   `read_cells` reads it, and the value of each of a batch of children
+//!   the body declares (first used by κ₂, #10651): the refs and the
+//!   children's declarations in one request, then each child's value, read
+//!   as a cell at its ref, in a second, so that read never rests on how the
+//!   core orders the items of one request; with no child to declare, the
+//!   one request;
+//! - `declare`: the body declares a child, and goes on whatever the child
+//!   answers (first used by κ₂, #10651, for a node's list of what it
+//!   made);
 //! - `read_each`: what each of a batch of refs gave, read as `T` in one
 //!   request: a value, absent, presence undetermined with its class, or
 //!   failed, a value of another type included;
@@ -31,16 +49,26 @@
 //!   guard is false (first used by θ₁, #10647);
 //! - `presence_undetermined`: the body answers that whether its node is
 //!   there is undetermined, described (first used by θ₁, #10647).
+//! - `child_value`, for the test solver: the value of a child the body
+//!   declares, none where it is absent; where it failed, the body answers
+//!   that failure;
+//! - `Trial`, for the test solver: a view the body opens supposing each of
+//!   a batch of cells to hold a defined value, and what a read through it
+//!   gave, read as `read_each` reads, with whether it depended on what the
+//!   view supposes.
 //!
 //! `Answered` is what one read of a cell gave, in the adapter's terms: a
-//! defined value, an undefined one with its cause, nothing there, a node
+//! defined value, with the class a value the cell made was made with where
+//! it is one, an undefined one with its cause, nothing there, a node
 //! whose presence is undetermined, a failure the reader is blocked by, or a
 //! node that is no cell. Presence undetermined is decoded here, once, for
 //! every batched read.
 
 use std::sync::Arc;
 
-use reify_eval_core::{Cx, Description, Failure, KindId, Outcome, Produced, Ref, Value, Wanted};
+use reify_eval_core::{
+    Cx, Declaration, Description, Failure, KindId, Outcome, Produced, Ref, Step, Value, Wanted,
+};
 
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
@@ -58,7 +86,9 @@ pub(crate) enum Read<T> {
 /// What one read of a cell gave.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Answered {
-    Value(reify_ir::Value),
+    /// A defined value, and, where it is one the cell made, the class of
+    /// the arguments it was made with that had no value (D10(h)).
+    Value(reify_ir::Value, Option<Class>),
     Undefined(Undefined),
     Absent,
     PresenceUndetermined(Class),
@@ -92,38 +122,148 @@ pub(crate) async fn optional<T: Value, Out: Value>(
     }
 }
 
+pub(crate) async fn optional_sharing_cycle<T: Value, Out: Value>(
+    cx: &Cx,
+    at: &Ref,
+) -> Result<Option<Arc<T>>, Produced<Out>> {
+    match cx.read::<T>(at).await {
+        Outcome::Value(value) => Ok(Some(value)),
+        Outcome::Absent => Ok(None),
+        Outcome::Failure(Failure::Cycle) => {
+            Err(Produced::Outcome(Outcome::Failure(Failure::Cycle)))
+        }
+        Outcome::Failure(_) => Err(blocked_by(at.clone())),
+    }
+}
+
 pub(crate) async fn read_cells(cx: &Cx, at: &[Ref]) -> Vec<Answered> {
     cx.read_all::<CellResult>(&wanted(at))
         .await
         .into_iter()
-        .map(|outcome| match outcome {
-            Outcome::Value(cell) => match &cell.undefined {
-                Some(undefined) => Answered::Undefined(undefined.clone()),
-                None => Answered::Value(cell.value.clone()),
-            },
-            Outcome::Absent => Answered::Absent,
-            Outcome::Failure(Failure::WrongType { .. }) => Answered::NotACell,
-            Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
-                Some(class) => Answered::PresenceUndetermined(class),
-                None => Answered::Failed,
-            },
-        })
+        .map(answered)
         .collect()
+}
+
+/// A child the body declares at `step` as `declaration` says, whose value
+/// it reads as a cell at `value_at`.
+pub(crate) struct Declared {
+    pub(crate) step: Step,
+    pub(crate) declaration: Declaration,
+    pub(crate) value_at: Ref,
+}
+
+/// What `reads` gave, read as cells, then what the value of each of
+/// `children`, declared, gave.
+pub(crate) async fn read_and_make(
+    cx: &Cx,
+    reads: &[Ref],
+    children: Vec<Declared>,
+) -> (Vec<Answered>, Vec<Answered>) {
+    if children.is_empty() {
+        return (read_cells(cx, reads).await, Vec::new());
+    }
+    let mut asked = wanted(reads);
+    let mut values = Vec::with_capacity(children.len());
+    for child in children {
+        asked.push(Wanted::child(child.step, child.declaration));
+        values.push(child.value_at);
+    }
+    let mut outcomes = cx.read_all::<CellResult>(&asked).await;
+    outcomes.truncate(reads.len());
+    let read = outcomes.into_iter().map(answered).collect();
+    (read, read_cells(cx, &values).await)
+}
+
+/// Declares the child at `step` as `declaration` says, a `T`; what it
+/// answers is not looked at.
+pub(crate) async fn declare<T: Value>(cx: &Cx, step: Step, declaration: Declaration) {
+    let _answered: Outcome<T> = cx.child(step, declaration).await;
+}
+
+/// What one read of a cell gave, by its outcome.
+fn answered(outcome: Outcome<CellResult>) -> Answered {
+    match outcome {
+        Outcome::Value(cell) => match &cell.undefined {
+            Some(undefined) => Answered::Undefined(undefined.clone()),
+            None => Answered::Value(cell.value.clone(), cell.made_with),
+        },
+        Outcome::Absent => Answered::Absent,
+        Outcome::Failure(Failure::WrongType { .. }) => Answered::NotACell,
+        Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
+            Some(class) => Answered::PresenceUndetermined(class),
+            None => Answered::Failed,
+        },
+    }
 }
 
 pub(crate) async fn read_each<T: Value>(cx: &Cx, at: &[Ref]) -> Vec<Read<T>> {
     cx.read_all::<T>(&wanted(at))
         .await
         .into_iter()
-        .map(|outcome| match outcome {
-            Outcome::Value(value) => Read::Value(value),
-            Outcome::Absent => Read::Absent,
-            Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
-                Some(class) => Read::PresenceUndetermined(class),
-                None => Read::Failed,
-            },
-        })
+        .map(read_of)
         .collect()
+}
+
+/// What one read of a `T` gave, by its outcome.
+fn read_of<T>(outcome: Outcome<T>) -> Read<T> {
+    match outcome {
+        Outcome::Value(value) => Read::Value(value),
+        Outcome::Absent => Read::Absent,
+        Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
+            Some(class) => Read::PresenceUndetermined(class),
+            None => Read::Failed,
+        },
+    }
+}
+
+#[cfg(any(test, feature = "test-solver"))]
+pub(crate) async fn child_value<T: Value, Out: Value>(
+    cx: &Cx,
+    step: Step,
+    declaration: Declaration,
+) -> Result<Option<Arc<T>>, Produced<Out>> {
+    match cx.child::<T>(step, declaration).await {
+        Outcome::Value(value) => Ok(Some(value)),
+        Outcome::Absent => Ok(None),
+        Outcome::Failure(failure) => Err(Produced::Outcome(Outcome::Failure(failure))),
+    }
+}
+
+/// A view a body opened supposing cells to hold values: one trial of a
+/// solve. Dropping it closes the view.
+#[cfg(any(test, feature = "test-solver"))]
+pub(crate) struct Trial<'a> {
+    view: reify_eval_core::View<'a>,
+}
+
+#[cfg(any(test, feature = "test-solver"))]
+impl<'a> Trial<'a> {
+    /// The trial supposing the cell at each ref of `cells` to hold its
+    /// value, defined.
+    ///
+    /// # Panics
+    ///
+    /// If a value is undefined: a supposed cell holds a defined value.
+    pub(crate) fn supposing(
+        cx: &'a Cx,
+        cells: impl IntoIterator<Item = (Ref, reify_ir::Value)>,
+    ) -> Self {
+        let supposed = cells.into_iter().map(|(at, value)| {
+            let cell = CellResult::new(value, None, &[]);
+            let content = cell.content();
+            (at, Outcome::of(reify_eval_core::Input::of(cell, content)))
+        });
+        Self {
+            view: cx.suppose(reify_eval_core::Substitution::of(supposed)),
+        }
+    }
+
+    /// What the read at `at` gave through the trial's view, and whether it
+    /// depended on what the view supposes.
+    pub(crate) async fn read<T: Value>(&self, at: &Ref) -> (Read<T>, bool) {
+        let viewed = self.view.read::<T>(at).await;
+        (read_of(viewed.outcome), viewed.depended)
+    }
 }
 
 /// Read as cells: a value of another type, which the typed read answers

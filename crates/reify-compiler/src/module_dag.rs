@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::{IndexMap, IndexSet};
 
-use reify_core::{Diagnostic, DiagnosticCode, ModulePath, ModulePathParseError};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, ModulePathParseError};
 
 use crate::CompiledModule;
 use crate::cfg::{CfgSet, import_cfg_satisfied};
@@ -882,7 +882,11 @@ pub fn compile_project_with_entry_source_cfg(
         return Err(parsed
             .errors
             .iter()
-            .map(|e| Diagnostic::error(e.message.clone()))
+            .map(|e| {
+                Diagnostic::error(e.message.clone())
+                    .with_code(e.kind.diagnostic_code())
+                    .with_label(DiagnosticLabel::new(e.span, "parse error"))
+            })
             .collect());
     }
 

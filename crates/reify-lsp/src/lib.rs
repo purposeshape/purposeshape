@@ -7,6 +7,7 @@
 pub mod analysis;
 pub mod blocking_work;
 pub mod bridge;
+mod cfg_option;
 pub mod completion;
 pub mod convert;
 pub mod decl_oracle;
@@ -17,6 +18,8 @@ pub mod hover;
 pub mod references;
 pub mod server;
 pub mod symbols;
+#[cfg(test)]
+mod test_fixtures;
 
 /// Re-export test support types for cross-crate test use.
 #[cfg(any(test, feature = "test-support"))]

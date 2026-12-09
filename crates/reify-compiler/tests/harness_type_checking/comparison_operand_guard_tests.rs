@@ -291,15 +291,16 @@ structure def S {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// LIVE STDLIB PATTERN REGRESSION (task 4229, structural_physical.ri:80)
+// LIVE STDLIB PATTERN REGRESSION (task 4229, structural_physical.ri `trait Rigid`)
 // The EXACT form my CmpOperandKind fixit recommends must compile clean.
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// `eigenvalues(m)[0] > 0.0 * 1kg * 1m * 1m` — the scalar-reduction comparison
+/// `eigenvalues(m)[0] > 0kg*m^2/rad^2` — the scalar-reduction comparison
 /// that is the canonical fixit my CmpOperandKind diagnostic recommends.
 ///
-/// This is the exact pattern used in structural_physical.ri:80 (task 4229 Rigid PD
-/// constraint).  A guard that rejected its own suggested fix would be
+/// This is the exact pattern used in structural_physical.ri's `trait Rigid` (task
+/// 4229 PD constraint; MomentOfInertia zero in kg·m²/rad² per #5825).  A guard
+/// that rejected its own suggested fix would be
 /// self-contradictory.  Must compile clean.
 #[test]
 fn scalar_from_matrix_reduction_gt_dimensioned_zero_compiles_clean() {
@@ -307,7 +308,7 @@ fn scalar_from_matrix_reduction_gt_dimensioned_zero_compiles_clean() {
 structure def S {
     param m : Matrix<3, 3, MomentOfInertia>
     let eigs = eigenvalues(m)
-    constraint eigs[0] > 0.0 * 1kg * 1m * 1m
+    constraint eigs[0] > 0kg*m^2/rad^2
 }
 "#;
     let module = compile_source_with_stdlib(src);

@@ -327,6 +327,50 @@ fn a_substituted_count_declares_that_many_elements() {
     );
 }
 
+struct SupposedMembers;
+
+impl Plan for SupposedMembers {
+    const ID: KindId = KindId("views.probe.supposed_members");
+
+    fn trials() -> Vec<Trial> {
+        let members = toy::members([("m", toy::cell(&["five"]))]);
+        let supposed = Outcome::of(toy::input_of(members));
+        let member = |name| Read::Int(Ref::binding("s").step(Step::named(name)));
+        vec![Trial {
+            substitution: Substitution::of([(Ref::binding("s"), supposed)]),
+            reads: vec![member("m"), member("n")],
+        }]
+    }
+}
+
+/// A node a view supposes declares what its kind declares from the
+/// supposed value, as any other answer does: s, a scope whose own member
+/// is n, supposed to have the member m alone, declares m, a cell over
+/// five, and no n.
+#[test]
+fn a_supposed_scope_declares_the_members_of_its_supposed_value() {
+    let mut core = with_probe::<SupposedMembers>(toy::with_scope()).build();
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("s", toy::scope("s.members")),
+            ("probe", probe::<SupposedMembers>(&["s"])),
+        ]),
+    );
+    let snapshot = core.snapshot([
+        members,
+        root,
+        toy::named("five", 5_i64),
+        toy::named("one", 1_i64),
+        toy::named("s.members", toy::members([("n", toy::cell(&["one"]))])),
+    ]);
+
+    assert_eq!(
+        probed(&mut core, &snapshot),
+        vec![saw(Seen::Int(5), true), saw(Seen::Absent, true)]
+    );
+}
+
 struct SupposesAnInput;
 
 impl Plan for SupposesAnInput {
@@ -705,6 +749,79 @@ fn an_opaque_view_opener_result_has_a_content_covering_what_its_trials_read() {
         core.counters().body_runs(Unpeek::ID),
         2,
         "the reader is found in the store by the content of what the trial read"
+    );
+}
+
+#[test]
+fn an_opaque_view_opener_result_has_a_content_covering_whether_what_its_trials_read_depended() {
+    use crate::probe::{self as logging, DependedReads};
+
+    let builder = || {
+        toy::with_scope()
+            .kind::<logging::Probe>()
+            .and_then(|builder| builder.kind::<DependedReads>())
+            .expect("distinct kinds")
+    };
+    let inputs = |seen: Declaration| {
+        let probe = logging::probe(
+            toy::input("problem"),
+            [toy::sibling(&["u"])],
+            [toy::sibling(&["seen"])],
+        );
+        let reader = logging::depended_reads(toy::sibling(&["probe"]));
+        let design = toy::root_scope(
+            "root",
+            toy::members([
+                ("u", toy::cell(&["u0"])),
+                ("seen", seen),
+                ("probe", probe),
+                ("reader", reader),
+            ]),
+        );
+        design
+            .into_iter()
+            .chain([
+                toy::named("problem", toy::problem([vec![Part::Int(0)]], 1)),
+                toy::named("u0", 9_i64),
+                toy::named("zero", 0_i64),
+            ])
+            .collect::<Vec<_>>()
+    };
+    let over_u = || toy::cell_over([toy::sibling(&["u"])]);
+    let over_zero = || toy::cell(&["zero"]);
+    let reader = toy::member("reader");
+    let answer = |core: &mut Core, inputs: Vec<(InputKey, Input)>| {
+        let snapshot = core.snapshot(inputs);
+        toy::value_of::<i64>(toy::answer_alone(core, &snapshot, &reader))
+    };
+    let mut core = builder().build();
+
+    assert_eq!(
+        answer(&mut core, inputs(over_u())),
+        1,
+        "seen reads 0 through the view by way of u, which the view supposes"
+    );
+    assert_eq!(
+        answer(&mut builder().build(), inputs(over_zero())),
+        0,
+        "on an empty store, seen reads 0 through the view without depending on it"
+    );
+    assert_eq!(
+        answer(&mut core, inputs(over_zero())),
+        0,
+        "the probe read the same content as before, but it did not depend on the view, \
+         so the reader of its log is not found in the store"
+    );
+
+    let runs = core.counters().body_runs(DependedReads::ID);
+    let unrelated = inputs(over_u())
+        .into_iter()
+        .chain([toy::named("unrelated", 0_i64)]);
+    assert_eq!(answer(&mut core, unrelated.collect()), 1);
+    assert_eq!(
+        core.counters().body_runs(DependedReads::ID),
+        runs,
+        "the reader is found in the store where its trial read alike and depended alike"
     );
 }
 

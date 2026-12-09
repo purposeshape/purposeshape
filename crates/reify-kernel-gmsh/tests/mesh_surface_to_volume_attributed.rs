@@ -118,7 +118,7 @@ fn six_face_anchors() -> Vec<(GeometryHandleId, [f64; 3])> {
 /// `Mesh::weldedness(_).raw_welded` is `false` (the raw index buffer no
 /// longer references each distinct position exactly once) while the
 /// position-welded quotient stays the identical closed, consistently-wound
-/// cube (`Mesh::validate` still accepts it unchanged). Mirrors OCCT's
+/// cube (`Mesh::check_mesh_contract` still accepts it unchanged). Mirrors OCCT's
 /// per-face-block tessellation output (occt_wrapper.cpp:5847) — the shape
 /// the #4876 preflight (`preflight_watertight_surface`, mesh_boundary.rs)
 /// and the gmsh attributed producer actually consume.

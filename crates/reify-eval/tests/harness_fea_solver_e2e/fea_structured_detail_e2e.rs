@@ -20,16 +20,14 @@
 //! because a same-engine re-eval is served by the in-memory NodeCache and never
 //! reaches `run_compute_dispatch`, where the persistent lookup lives.
 
-use reify_eval::{
-    StructuredComputeDetail,
-    compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail},
-};
+use reify_compute_contract::{FeaDetail, RigidBodyMode};
+use reify_eval::StructuredComputeDetail;
 use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
 
 /// Unconstrained-body solve (no supports) → Completed with FeaUnderConstrained warning.
 ///
 /// (1) eval_result.structured_detail must carry exactly one payload:
-///     Fea(FeaDiagnosticDetail::Unconstrained { rigid_body_modes: all 6 })
+///     Fea(FeaDetail::Unconstrained { rigid_body_modes: all 6 })
 ///
 /// (2) check_result.structured_detail (from a fresh engine) must carry the same payload.
 ///     This proves the EvalResult → CheckResult propagation — the R3b-2 read point.
@@ -38,11 +36,9 @@ fn fea_unconstrained_eval_and_check_carry_structured_detail() {
     let source = include_str!("../fixtures/fea_no_supports.ri");
     let compiled = parse_and_compile_with_stdlib(source);
 
-    let expected_detail = vec![StructuredComputeDetail::Fea(
-        FeaDiagnosticDetail::Unconstrained {
-            rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-        },
-    )];
+    let expected_detail = vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+        rigid_body_modes: RigidBodyMode::ALL.into(),
+    })];
 
     // (1) eval_result.structured_detail carries the Unconstrained payload.
     {
@@ -79,11 +75,9 @@ fn fea_unconstrained_eval_and_check_carry_structured_detail() {
 #[test]
 fn fea_unconstrained_structured_detail_survives_a_warm_persistent_serve() {
     let source = include_str!("../fixtures/fea_no_supports.ri");
-    let expected_detail = vec![StructuredComputeDetail::Fea(
-        FeaDiagnosticDetail::Unconstrained {
-            rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-        },
-    )];
+    let expected_detail = vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+        rigid_body_modes: RigidBodyMode::ALL.into(),
+    })];
     let tmp = tempfile::TempDir::new().expect("tmp dir creation must succeed");
 
     // ── Engine A: cold solve, which writes the persistent entry ─────────────
@@ -206,10 +200,8 @@ fn fea_multi_case_unsupported_case_structured_detail_survives_to_eval_result() {
 
     assert_eq!(
         eval_result.structured_detail,
-        vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            }
-        )],
+        vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })],
     );
 }

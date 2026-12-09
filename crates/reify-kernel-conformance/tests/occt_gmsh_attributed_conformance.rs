@@ -1,7 +1,7 @@
 //! OCCT→gmsh `mesh_surface_to_volume_attributed` conformance arm — kernel-
 //! seam ξ (task #5116) acceptance test (kernel-seam ε, INV-GEO-2).
 //!
-//! produce (OCCT box + tessellate) → validate(0.0) Ok → build face_anchors
+//! produce (OCCT box + tessellate) → check_mesh_contract(0.0) Ok → build face_anchors
 //! (`common::occt_face_anchors`: `extract_faces` + face centroid) → consume
 //! (`GeometryKernel::mesh_surface_to_volume_attributed`) → re-validate
 //! (per-node attribution preserved + VolumeMesh structural invariants). See
@@ -44,7 +44,7 @@ fn occt_box_attributed_volume_preserves_face_attribution() {
         .tessellate(solid.id, 1.0e-4)
         .expect("box tessellate should succeed");
 
-    mesh.validate(0.0)
+    mesh.check_mesh_contract(0.0)
         .expect("real OCCT-tessellated box must satisfy the mesh contract");
 
     let face_anchors = common::occt_face_anchors(&mut kernel, solid.id);

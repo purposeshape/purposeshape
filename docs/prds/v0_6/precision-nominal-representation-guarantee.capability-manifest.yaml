@@ -665,7 +665,23 @@ tasks:
       on id.entity; the subject is never consulted) -- AND a SILENT VARIANT exists: bound
       declared inside geometry-owning Sphere with subject typed as a different structure Peer
       reports OK + exit 0 while Sphere''s own mesh is silently coarsened 3.3x past its #precision.
-      That silent variant is a new INV-SF-3 hazard absent from the PRD.'
+      That silent variant is a new INV-SF-3 hazard absent from the PRD. AMENDED 2026-12-06 by
+      task 11296 (esc-6189-14) -- D3-3 is superseded by task 6189 (task/6189, merged 95a6cbaae9;
+      commit ''fix(tolerance): attribute a RepresentationWithin bound to a realization budget
+      only when it is about the declaring structure''). The realization budget is now read by
+      Engine::compute_demanded_tols -> Engine::demanded_tolerance_for_realization ->
+      tolerance_combine::extract_own_representation_bound, which counts a bound only when it is
+      DECLARED ON T AND ABOUT T (subject self, or any subject typed T).
+      extract_output_tolerance_bound is unchanged but serves the Output-occurrence callers only;
+      it no longer feeds the realization deflection. So the trigger is ''declared on T and about
+      T'', not the declaration site alone, and the SILENT VARIANT is RETIRED: harness_tolerance
+      tolerance_attribution::the_measured_repro_meshes_the_declaring_structure_like_its_identical_peer
+      (case D) asserts Sphere and Peer achieve the same deviation (before the fix it measured
+      Sphere 6.006e-4 m vs Peer 7.482e-5 m at #precision(0.1mm) on sphere(10mm)). The
+      self-subject circular layout still REPLACEs #precision (case B,
+      a_bound_about_the_declaring_structure_itself_still_drives_its_deflection), so the mechanism
+      this row verifies, its delivered_check grep and its PASS verdict are unaffected. Rule home:
+      docs/prds/v0_2/per-purpose-tolerance.md, Resolved design decisions, Entity-level bound.'
     verdict: PASS
     delivered_check:
       kind: grep

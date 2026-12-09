@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-test_merge_verify_trim_units.py — stdlib unittest for leo-laptop's
+test_merge_verify_trim_units.py — stdlib unittest for a verify host's
 _merge-verify cargo-target trim: deploy/systemd/reify-merge-verify-trim.{service,timer}
 running scripts/prune-unconsulted-target.sh (task 9246).
 
@@ -11,10 +11,12 @@ DEPLOY CONTRACT: dark_factory's scripts/deploy/install_laptop_merge_verify_trim.
 (task 7042) installs these files and refuses to when its step-1 checks fail;
 DeployContract mirrors those checks so that refusal is caught here first.
 
-HERMETIC: ExecStartRuns re-roots the service's own argv onto a temp worktree
-base and refuses to spawn while any element still names /home/leo/src/reify.
-`findmnt` (relatime) and `df` (ample free space, unless a test swaps in a
-scarce one) are PATH stubs.
+HERMETIC: ExecStartRuns resolves the service's own argv the way a systemd
+--user manager would, with a drop-in pointing REIFY_WORKTREE_BASE at a temp
+worktree base, and refuses to spawn while any path argument lies outside that
+fixture. `findmnt` (relatime) and `df` (ample free space, unless a test swaps in
+a scarce one) are PATH stubs. SharedWorktreeBase runs gc-worktree-targets.sh in
+dry-run under a fixture HOME, with `du` stubbed so it sizes nothing.
 """
 
 import configparser
@@ -24,6 +26,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,6 +66,18 @@ echo "Avail"
 echo "1073741824"
 """
 
+# The _merge-verify target is a symlink onto the disk that also holds the
+# task-verify lane, and the trim's df follows it, so the service's floor guards
+# that disk. The lane drops its kept build below its 150 GiB floor
+# (task_verify_lane_min_free_gib in the private verify-hosts roster); 250 is
+# that floor plus one lane build.
+LANE_DISK_FREE_TARGET_GIB = 250
+
+STUB_DF_ONE_GIB_UNDER_LANE_DISK_TARGET = f"""#!/bin/sh
+echo "Avail"
+echo "{(LANE_DISK_FREE_TARGET_GIB - 1) * 2**30}"
+"""
+
 
 def read_unit(path):
     parser = configparser.ConfigParser(interpolation=None, strict=False)
@@ -72,8 +87,52 @@ def read_unit(path):
     return parser
 
 
-def exec_start_argv():
-    return shlex.split(read_unit(SERVICE)["Service"]["ExecStart"])
+def list_directive(unit, section, key):
+    """The entries a list directive such as Environment= or ExecStart= holds
+    after every `key` line of `section` applies in file order, an empty
+    assignment resetting the list. read_unit's configparser keeps only the
+    last line of a repeated key, so it cannot represent these."""
+    entries, current = [], None
+    for line in Path(unit).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            continue
+        name, separator, value = line.partition("=")
+        if current == section and separator and name.strip() == key:
+            value = value.strip()
+            entries = entries + [value] if value else []
+    return entries
+
+
+VARIABLE_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def resolved_exec_start(home, drop_in_environment=None, unit=SERVICE):
+    """The service's ExecStart argv as a systemd --user manager runs it for a
+    user whose home is `home`. Environment= values get %h expanded; the
+    drop-in's assignments apply after them, as systemd parses a drop-in after
+    the unit; then each ExecStart word gets %h expanded and every ${NAME}
+    replaced by its value in effect ('' if unset), staying one argument."""
+    assignments = [token.split("=", 1)
+                   for line in list_directive(unit, "Service", "Environment")
+                   for token in shlex.split(line)]
+    assignments += list((drop_in_environment or {}).items())
+    environment = {name: value.replace("%h", home) for name, value in assignments}
+    commands = list_directive(unit, "Service", "ExecStart")
+    if len(commands) != 1:
+        raise AssertionError(f"the model resolves exactly one ExecStart= command; "
+                             f"{unit} has {len(commands)}")
+    return [VARIABLE_REFERENCE.sub(lambda ref: environment.get(ref.group(1), ""),
+                                   word.replace("%h", home))
+            for word in shlex.split(commands[0])]
+
+
+def merge_verify_paths(base):
+    """(lane locks, [debug, release] profiles) of the _merge-verify lane under
+    worktree base `base`."""
+    return ({f"{base}/_merge-verify.lock", f"{base}/.merge_verify.lock"},
+            [f"{base}/_merge-verify/target/debug", f"{base}/_merge-verify/target/release"])
 
 
 def parse_prune_argv(argv):
@@ -86,6 +145,34 @@ def parse_prune_argv(argv):
         else:
             positionals.append(arg)
     return flags, positionals
+
+
+class ExecStartModel(unittest.TestCase):
+    """resolved_exec_start against synthetic units: the systemd list semantics
+    a later edit of the real unit may come to rely on."""
+
+    def resolve(self, service_section):
+        tmp = tempfile.TemporaryDirectory(prefix="test-exec-start-model-")
+        self.addCleanup(tmp.cleanup)
+        unit = Path(tmp.name) / SERVICE_NAME
+        unit.write_text(f"[Unit]\nDescription=model probe\n\n[Service]\n{service_section}",
+                        encoding="utf-8")
+        return resolved_exec_start("/home/u", unit=unit)
+
+    def test_every_environment_line_applies_in_order_and_an_empty_one_resets_the_list(self):
+        argv = self.resolve(
+            "Environment=STALE=1\n"
+            "Environment=\n"
+            'Environment="REIFY_WORKTREE_BASE=%h/src/reify/.worktrees" RUST_LOG=info\n'
+            "Environment=RUST_LOG=debug\n"
+            "ExecStart=%h/bin/probe ${REIFY_WORKTREE_BASE}/x ${STALE}/y ${RUST_LOG}\n")
+
+        self.assertEqual(argv, ["/home/u/bin/probe", "/home/u/src/reify/.worktrees/x", "/y",
+                                "debug"])
+
+    def test_a_second_exec_start_command_is_beyond_the_model(self):
+        with self.assertRaisesRegex(AssertionError, "exactly one ExecStart= command"):
+            self.resolve("ExecStart=/bin/true\nExecStart=/bin/false\n")
 
 
 class DeployContract(unittest.TestCase):
@@ -114,17 +201,34 @@ class UnitFiles(unittest.TestCase):
         self.assertEqual(service["Service"]["Type"], "oneshot")
         self.assertNotIn("Install", service.sections())
 
-    def test_exec_start_runs_the_installed_script_on_the_merge_verify_target(self):
-        argv = exec_start_argv()
+    def test_on_leo_laptop_every_path_resolves_to_todays_literal(self):
+        argv = resolved_exec_start("/home/leo")
         flags, positionals = parse_prune_argv(argv)
 
-        self.assertEqual(argv[0], INSTALLED_PRUNE, "nothing may run from the laptop checkout")
+        # dark_factory's installer greps the unit text for INSTALLED_PRUNE.
+        self.assertEqual(shlex.split(read_unit(SERVICE)["Service"]["ExecStart"])[0],
+                         INSTALLED_PRUNE)
+        self.assertEqual(argv[0], "/home/leo/.local/lib/reify-verify-host/prune-unconsulted-target.sh",
+                         "nothing may run from a checkout")
         self.assertGreaterEqual(int(flags["--window-days"][-1]), 3)
         self.assertIn("--free-floor-gib", flags)
         # relatime's up-to-24 h atime lag, plus one build.
         self.assertGreaterEqual(int(flags["--protect-hours"][-1]), 26)
         self.assertEqual(set(flags["--lock"]), LANE_LOCKS)
         self.assertEqual(positionals, PROFILES)
+
+    def test_on_verify_trial_every_path_resolves_under_the_verify_users_reify_worktrees(self):
+        flags, positionals = parse_prune_argv(resolved_exec_start("/home/verify"))
+
+        self.assertEqual((set(flags["--lock"]), positionals),
+                         merge_verify_paths("/home/verify/src/reify/.worktrees"))
+
+    def test_a_drop_in_setting_reify_worktree_base_moves_every_path_there(self):
+        flags, positionals = parse_prune_argv(resolved_exec_start(
+            "/home/verify", {"REIFY_WORKTREE_BASE": "/srv/reify-ci/worktrees"}))
+
+        self.assertEqual((set(flags["--lock"]), positionals),
+                         merge_verify_paths("/srv/reify-ci/worktrees"))
 
     def test_timer_is_persistent_owns_the_service_and_installs_into_timers(self):
         timer = read_unit(TIMER)
@@ -176,14 +280,18 @@ class ExecStartRuns(unittest.TestCase):
     def records(self):
         return sorted(self.worktrees.glob("_merge-verify/target/*/.fingerprint/*/*"))
 
-    def rerooted_args(self):
-        """The ExecStart arguments (argv[0] dropped: the repo's own script runs
-        in its place), with the laptop worktree base swapped for the fixture."""
-        args = [arg.replace(LAPTOP_WORKTREES, str(self.worktrees))
-                for arg in exec_start_argv()[1:]]
-        leaked = [arg for arg in args if LAPTOP_CHECKOUT in arg]
-        self.assertEqual(leaked, [], "refusing to run the unit against the real checkout")
-        return args
+    def fixture_args(self):
+        """The ExecStart arguments for a fixture user whose drop-in points
+        REIFY_WORKTREE_BASE at the fixture (argv[0] dropped: the repo's own
+        script runs in its place)."""
+        argv = resolved_exec_start(str(self.tmp / "home"),
+                                   {"REIFY_WORKTREE_BASE": str(self.worktrees)})
+        flags, positionals = parse_prune_argv(argv)
+        fixture = Path(os.path.realpath(self.tmp))
+        outside = [path for path in flags["--lock"] + positionals
+                   if not Path(os.path.realpath(path)).is_relative_to(fixture)]
+        self.assertEqual(outside, [], "refusing to run the unit outside the fixture")
+        return argv[1:]
 
     def hold(self, lock_name):
         fd = os.open(str(self.worktrees / lock_name), os.O_RDWR | os.O_CREAT, 0o644)
@@ -191,7 +299,7 @@ class ExecStartRuns(unittest.TestCase):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def run_unit(self):
-        args = self.rerooted_args()
+        args = self.fixture_args()
         env = {k: v for k, v in os.environ.items() if not k.startswith("REIFY_TEST_")}
         env["PATH"] = f"{self.stub_dir}{os.pathsep}{env.get('PATH', '')}"
         return subprocess.run(["bash", str(PRUNE_SCRIPT), *args], capture_output=True,
@@ -225,8 +333,8 @@ class ExecStartRuns(unittest.TestCase):
         self.assertEqual([str(p) for p in self.kept + self.outside_protect if not p.is_file()],
                          [], "with ample free space the trim evicted inside the age window")
 
-    def test_below_the_floor_the_service_evicts_units_outside_the_protect_window(self):
-        self.write_stub("df", STUB_DF_ONE_GIB)
+    def assertEvictsOutsideTheProtectWindowOnly(self, df_stub):
+        self.write_stub("df", df_stub)
         records = self.records()
 
         result = self.run_unit()
@@ -235,6 +343,12 @@ class ExecStartRuns(unittest.TestCase):
         self.assertEqual([str(p) for p in self.outside_protect if p.exists()], [])
         self.assertEqual([str(p) for p in self.kept if not p.is_file()], [])
         self.assertEqual([str(p) for p in records if not p.is_file()], [])
+
+    def test_below_the_floor_the_service_evicts_units_outside_the_protect_window(self):
+        self.assertEvictsOutsideTheProtectWindowOnly(STUB_DF_ONE_GIB)
+
+    def test_one_gib_under_the_lane_disk_target_the_service_evicts_units_outside_the_protect_window(self):
+        self.assertEvictsOutsideTheProtectWindowOnly(STUB_DF_ONE_GIB_UNDER_LANE_DISK_TARGET)
 
     def test_the_laptop_trim_never_removes_a_fingerprint_record(self):
         """On this persistent target a removed record is gone for good, and
@@ -248,6 +362,44 @@ class ExecStartRuns(unittest.TestCase):
         self.assertEqual([str(p) for p in self.superseded if p.exists()], [],
                          "the trim did not run, so the records' survival proves nothing")
         self.assertEqual([str(p) for p in records if not p.is_file()], [])
+
+
+STUB_DU_SIZES_NOTHING = """#!/bin/sh
+for last; do :; done
+printf '0\\t%s\\n' "$last"
+"""
+
+
+class SharedWorktreeBase(unittest.TestCase):
+    """gc-worktree-targets.sh and the trim unit default the host's worktree
+    base separately; their defaults must name the same directory."""
+
+    def test_the_gc_sweep_defaults_to_the_worktree_base_the_trim_resolves(self):
+        tmp = tempfile.TemporaryDirectory(prefix="test-shared-worktree-base-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home = root / "home"
+        idle = home / "src" / "reify" / ".worktrees" / "task-idle" / "target"
+        idle.mkdir(parents=True)
+        two_days_ago = time.time() - 2 * DAY
+        os.utime(idle, (two_days_ago, two_days_ago))
+        stub_dir = root / "stub-bin"
+        stub_dir.mkdir()
+        du = stub_dir / "du"
+        du.write_text(STUB_DU_SIZES_NOTHING)
+        du.chmod(0o755)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("REIFY_") and k != "DRY_RUN"}
+        env.update({"HOME": str(home), "DRY_RUN": "1",
+                    "PATH": f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"})
+
+        result = subprocess.run(["bash", str(GC_SCRIPT)], capture_output=True, text=True,
+                                env=env, cwd=root, check=False)
+
+        _, positionals = parse_prune_argv(resolved_exec_start(str(home)))
+        base = Path(positionals[0]).parents[2]
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"[dry-run] would remove {base}/task-idle/target", result.stdout)
 
 
 if __name__ == "__main__":

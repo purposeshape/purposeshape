@@ -690,6 +690,7 @@ class FakeProc:
 
 SELF_PID = 100
 VERIFY_TEST_ARGV = ["bash", "./scripts/verify.sh", "test", "--scope", "all"]
+PY_ENTRY_ARGV = ["/usr/bin/python3", "-I", "-B", "-u"]
 
 
 def populated_proc(test):
@@ -710,8 +711,13 @@ def populated_proc(test):
     proc.add(300, 50, "bash", ["bash", "/w/lane/scripts/verify.sh", "all", "--profile", "both"])
     proc.add(301, 300, "bash", ["bash", "/w/lane/scripts/verify.sh", "all", "--profile", "both"])
     proc.add(302, 301, "cargo", ["cargo", "clippy", "--workspace"])
-    # a --print-plan oracle run is not a run
+    # other run C: the shim exec'd into the Python entry script, a plan-line step, its cargo
+    proc.add(800, 1, "python3", PY_ENTRY_ARGV + ["/w/lane2/scripts/verify.py", "test", "--scope", "branch"])
+    proc.add(801, 800, "bash", ["bash", "-c", "nice -n 15 cargo nextest run --workspace"])
+    proc.add(802, 801, "cargo", ["cargo", "nextest", "run", "--workspace"])
+    # a --print-plan oracle run is not a run, under either entry script
     proc.add(400, 1, "bash", ["bash", "scripts/verify.sh", "test", "--print-plan"])
+    proc.add(900, 1, "python3", PY_ENTRY_ARGV + ["scripts/verify.py", "test", "--print-plan"])
     # an agent's cargo, outside any verify
     proc.add(499, 1, "claude", ["claude", "--print"])
     proc.add(500, 499, "cargo", ["cargo", "check"])
@@ -846,7 +852,10 @@ class SnapshotTests(unittest.TestCase):
                 for edge in ("before", "after"):
                     self.assertIs(step["sccache"][edge]["available"], False)
                     self.assertTrue(step["sccache"][edge]["reason"])
-                    self.assertEqual(step["concurrency"][edge]["other_verify_runs"], 2)
+                    self.assertEqual(
+                        step["concurrency"][edge]["other_verify_runs"], 3,
+                        "runs A and B under verify.sh, run C under the Python entry script verify.py",
+                    )
 
     def test_concurrency_counts_from_proc_scan(self):
         boundary(self.journal, CLIPPY_INDEX, "before", self.env())
@@ -855,8 +864,20 @@ class SnapshotTests(unittest.TestCase):
         boundary(self.journal, CLIPPY_INDEX, "after", self.env())
         step = self.finalized_step(CLIPPY_INDEX)
         host = {"loadavg_1": 3.52, "psi_cpu_some_avg10": 12.34}
+        python_entry = "run C, exec'd by the shim into the Python entry script verify.py, counts"
         self.assertEqual(
             step["concurrency"]["before"],
+            {
+                "other_verify_runs": 3,
+                "cargo_in_other_verifies": 3,
+                "cargo_outside_verifies": 1,
+                "rustc_total": 2,
+                "host": host,
+            },
+            python_entry,
+        )
+        self.assertEqual(
+            step["concurrency"]["after"],
             {
                 "other_verify_runs": 2,
                 "cargo_in_other_verifies": 2,
@@ -864,16 +885,7 @@ class SnapshotTests(unittest.TestCase):
                 "rustc_total": 2,
                 "host": host,
             },
-        )
-        self.assertEqual(
-            step["concurrency"]["after"],
-            {
-                "other_verify_runs": 1,
-                "cargo_in_other_verifies": 1,
-                "cargo_outside_verifies": 1,
-                "rustc_total": 2,
-                "host": host,
-            },
+            python_entry,
         )
 
     def test_host_fields_null_when_absent(self):

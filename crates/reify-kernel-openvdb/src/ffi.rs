@@ -1,9 +1,8 @@
 //! CXX bridge to the OpenVDB C++ wrapper.
 //!
-//! Gated on `cfg(has_openvdb)` — only compiled when `/opt/reify-deps` (or an
-//! override via `OPENVDB_INCLUDE_DIR`/`OPENVDB_LIB_DIR`) is detected by
-//! `build.rs`. When the cfg is not set, the stub kernel in `kernel.rs` is the
-//! only `OpenVdbKernel` implementation, and this module is absent.
+//! Gated on `cfg(has_openvdb)`, which `build.rs` always sets: it locates
+//! `/opt/reify-deps` (or an override via `OPENVDB_INCLUDE_DIR` /
+//! `OPENVDB_LIB_DIR`) and fails the build when libopenvdb is missing.
 //!
 //! # Namespace
 //!
@@ -96,8 +95,8 @@ pub mod ffi {
         fn grid_voxel_sizes(h: &OpenVdbGridHandle) -> [f64; 3];
         fn grid_units(h: &OpenVdbGridHandle) -> String;
         // Pure read of the cached MetaMap-backed grid name. No lazy init,
-        // no tree walk — safe to call from `&self` callers under the Sync
-        // audit list at `src/kernel_real.rs:220-260`. Used by the
+        // no tree walk — safe to call from `&self` callers under the
+        // `unsafe impl Sync` maintenance contract in `src/kernel_real.rs`. Used by the
         // test-only `OpenVdbKernel::grid_name_for_test` accessor to pin
         // the no-mutation invariant for `write_vdb_grid` (regression
         // guard against in-place `setName` reverts).

@@ -13,7 +13,7 @@
 //! Layout contract C1 — stem-named modules, why the `#[path]` on every declaration
 //! below is mandatory rather than stylistic, the kLOC cap, the baseline ratchet, and
 //! the by-design test-id change (no `#[test]` fn added or removed, invariant I3):
-//! see `tests/infra/test_harness_kloc_cap.sh`'s C1/C2 header, kept there, not
+//! see `docs/contributor/harness-layout-contract.md` (C1/C2), kept there, not
 //! restated here.
 //!
 //! Crate-local: this harness declares the shared `common` helper ONCE, because a
@@ -24,10 +24,6 @@
 //! than stray. The line count itself is computed by `harness_layout_unit_lines`
 //! (tests/infra/harness-layout-lib.sh) and deliberately not pinned here, where nothing
 //! would recompute it.
-//!
-//! `mul_div_static_runtime_parity` carries its own `#![cfg(feature = "test-support")]`
-//! inner attribute. It belongs to that member and must stay inside it: hoisting it here
-//! would silently gate all 20 members on the feature.
 //!
 //! Routing vs. the two sibling roots added by this same leaf — the line is subsystem,
 //! not filename. THIS root asks whether an EXPRESSION type-checks.

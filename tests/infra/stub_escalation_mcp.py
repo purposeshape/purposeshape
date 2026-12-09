@@ -9,7 +9,9 @@ scripts as real subprocesses:
   - StubReifyAudit: an executable reify-audit written to a chosen path, which
     logs its argv and replays a canned stderr and exit code per `--pattern`
     token, shaped like the real binary's JSON-on-stderr contract;
-  - finding() / detector_stderr(): builders for that contract's findings.
+  - finding() / detector_stderr(): builders for that contract's findings —
+    the typed record {pattern, kind, severity, subject, subject_key, summary,
+    detail, evidence} — and the stderr carrying them.
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the suites import it via the sys.path idiom.
@@ -48,14 +50,24 @@ EMPTY_CORPUS_REFUSAL = (
 )
 
 
-def finding(path, kind="stale-status-header", pattern="PPrdStatus", severity="High"):
-    """One finding, shaped like the binary's serde output."""
+def finding(path, kind="stale-status-header", pattern="PPrdStatus", severity="High", line=None):
+    """One finding about the file `path`, shaped like the binary's serde
+    output: the summary is the Prefixed `<kind>: <detail>` rendering, and a
+    line-located kind's first evidence is its FileLine."""
+    detail = f"{path} — a canned summary"
+    if line is None:
+        evidence = [{"File": {"path": path}}]
+    else:
+        evidence = [{"FileLine": {"path": path, "line": line, "symbol": None}}]
     return {
         "pattern": pattern,
+        "kind": kind,
         "severity": severity,
-        "task_id": path,
-        "summary": f"{kind}: {path} — a canned summary",
-        "evidence": [{"File": {"path": path}}],
+        "subject": {"path": path},
+        "subject_key": path,
+        "summary": f"{kind}: {detail}",
+        "detail": detail,
+        "evidence": evidence,
     }
 
 

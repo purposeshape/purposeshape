@@ -373,7 +373,7 @@ assert "plan_count_noncomment_lines: single command line -> 1" \
 # Every case below is a VERBATIM line shape captured from `verify.sh --print-plan`
 # (merge-gate `--profile both --scope all` and narrowing-active `--profile both
 # --scope branch` runs of the same fixture) — not invented. The `cargo test`
-# twin in (g) is emit_nextest_pass's NEXTEST=0 `cargo test` fallback.
+# twin in (g) is the former NEXTEST=0 fallback twin, removed by #11182.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- plan_is_narrowing_axis_line: narrowing-axis classification ---"
@@ -404,7 +404,7 @@ assert "plan_is_narrowing_axis_line (e): cargo check -p <affected> --tests is ON
 assert "plan_is_narrowing_axis_line (f): cargo check --workspace --tests is ON-axis" \
     plan_is_narrowing_axis_line "timeout --kill-after=60 20m cargo check --workspace --tests"
 
-# (g) DEBUG nextest site, emit_nextest_pass's NEXTEST=0 `cargo test` fallback twin.
+# (g) DEBUG nextest site, the former NEXTEST=0 `cargo test` fallback twin (removed by #11182).
 assert "plan_is_narrowing_axis_line (g): cargo test -p <affected> fallback is ON-axis" \
     plan_is_narrowing_axis_line "timeout --kill-after=60 60m nice -n 15 ionice -c 2 -n 7 cargo test -p reify-doc -p reify-ir -- --test-threads=1 9<&-"
 

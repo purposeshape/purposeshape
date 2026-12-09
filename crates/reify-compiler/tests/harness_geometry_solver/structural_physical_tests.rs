@@ -1404,7 +1404,7 @@ structure def AutoRigid : Rigid {
     );
 }
 
-/// task 4229: Rigid injects a `constraint moi_principal[0] > 0.0 * 1kg * 1m * 1m`
+/// task 4229: Rigid injects a `constraint moi_principal[0] > 0kg*m^2/rad^2`
 /// (positive-definiteness via smallest eigenvalue index access) and removes the
 /// old scalar `constraint moment_of_inertia > 0`.
 ///
@@ -1412,6 +1412,8 @@ structure def AutoRigid : Rigid {
 /// (1) A CompiledConstraint exists whose BinOp LHS is
 ///     `IndexAccess { object: ValueRef(moi_principal), .. }` with `op == Gt`.
 /// (2) No CompiledConstraint has `ValueRef(moment_of_inertia)` as its direct BinOp LHS.
+/// (3) That constraint's RHS is a MomentOfInertia-dimensioned zero (kg·m²/rad²,
+///     #5825), not the kernel's kg·m² mass second moment.
 ///
 /// RED against base: omitting conformer fails compile (conformance error); even
 /// if it compiled the old scalar constraint would be present and the IndexAccess
@@ -1461,6 +1463,20 @@ structure def AutoRigid2 : Rigid {
             .iter()
             .map(|cc| format!("{:?}", cc.expr.kind))
             .collect::<Vec<_>>()
+    );
+
+    // (3) The PD constraint's RHS zero carries the MomentOfInertia dimension.
+    let pd_rhs_type = match &moi_principal_pd.unwrap().expr.kind {
+        CompiledExprKind::BinOp { right, .. } => &right.result_type,
+        other => panic!("moi_principal PD constraint must be a BinOp, got {other:?}"),
+    };
+    assert_eq!(
+        *pd_rhs_type,
+        Type::Scalar {
+            dimension: DimensionVector::MOMENT_OF_INERTIA
+        },
+        "Rigid's PD constraint must compare against a MomentOfInertia zero \
+         (kg·m²/rad², #5825), not a kg·m² one"
     );
 
     // (2) Assert there is NO constraint with moment_of_inertia as a direct ValueRef LHS.

@@ -394,7 +394,7 @@ mod tests {
 
     use super::super::case::{Case, HostEvent};
     use super::super::design::{Bind, Decl, Key, ModelPath, Val, path, root, step};
-    use super::super::generator::{Features, GATE_EVENTS, INHERITING_EVENTS, gate_cases, generate};
+    use super::super::generator::{Features, GATE_EVENTS, gate_cases, generate};
     use super::{PROBE_ROOT, is_probe_root};
 
     /// The outer probe, at the probe root.
@@ -415,9 +415,13 @@ mod tests {
                     if paths.contains(&outer_probe()))
             };
             demanding += usize::from(case.events.iter().any(demands));
-            let first_of_triple = &case.events[case.events.len() - INHERITING_EVENTS];
-            kept += usize::from(matches!(first_of_triple, HostEvent::Evaluate { paths, .. }
-                if paths.iter().any(|path| is_probe_root(&path.root))));
+            let mut after_drawn = case.events[GATE_EVENTS..].iter();
+            let first_of_triple = after_drawn.find_map(|event| match event {
+                HostEvent::Evaluate { paths, .. } => Some(paths),
+                _ => None,
+            });
+            let mut triple_kept = first_of_triple.into_iter().flatten();
+            kept += usize::from(triple_kept.any(|path| is_probe_root(&path.root)));
         }
         assert!(
             demanding > 0,
@@ -533,6 +537,10 @@ mod tests {
                     paths: outside(paths),
                     turns: *turns,
                     then: *then,
+                },
+                HostEvent::Replace { of, paths } => HostEvent::Replace {
+                    of: *of,
+                    paths: outside(paths),
                 },
             })
             .collect();

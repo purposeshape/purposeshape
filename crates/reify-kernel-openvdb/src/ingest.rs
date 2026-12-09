@@ -10,12 +10,8 @@
 //!
 //! `docs/prds/v0_2/imported-field-source.md` "Decomposition plan" task 2.
 //!
-//! # v0.2 scope
-//!
-//! Real OpenVDB FFI is deferred to a follow-up task (the file-read entry
-//! point [`read_vdb_file`] returns [`IngestError::FfiNotImplemented`] until
-//! the FFI lands). This module ships the in-memory ingestion path that
-//! the compiler/eval wiring (task 5) and a future FFI body will plug into.
+//! The in-memory ingestion path is what the compiler/eval wiring (task 5)
+//! and the FFI file-read entry point [`read_vdb_file`] both feed.
 //!
 //! # Module layout
 //!
@@ -24,7 +20,7 @@
 //! - [`IngestError`] — fatal ingestion failures (returned via `Result::Err`).
 //! - [`IngestOutcome`] — successful return: `SampledField` + non-fatal warnings.
 //! - [`lower_to_sampled`] — orchestrates the in-memory lowering pipeline.
-//! - [`read_vdb_file`] — v0.2 stub that returns `FfiNotImplemented`.
+//! - [`read_vdb_file`] — reads a `.vdb` file through the OpenVDB FFI.
 
 use reify_ir::sampled::{LINSPACE_MAX_INTERVALS, LinspaceError, linspace_inclusive};
 use reify_core::units::BUILTIN_UNITS;
@@ -88,13 +84,6 @@ pub struct OpenVdbGridSource {
 /// [`IngestOutcome::warnings`] instead.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IngestError {
-    /// Returned by [`read_vdb_file`] until the OpenVDB FFI lands. Carries
-    /// the path that the caller asked to read so the error message can
-    /// name it concretely.
-    FfiNotImplemented {
-        /// The path the caller asked to read.
-        path: String,
-    },
     /// The OpenVDB grid declared a unit whose dimension does not match the
     /// codomain type's dimension (e.g. grid units = `m` (Length) but
     /// codomain = Pressure).
@@ -656,14 +645,9 @@ fn resolve_value_si_scale(
 
 /// Read a `.vdb` file and lower the named `FloatGrid` to a [`SampledField`].
 ///
-/// When `cfg(has_openvdb)` is set (i.e. `/opt/reify-deps` is present), this
-/// function opens the file via the OpenVDB FFI, extracts grid metadata and
+/// Opens the file via the OpenVDB FFI, extracts grid metadata and
 /// active-voxel data, and delegates downstream validation/lowering to
 /// [`lower_to_sampled`].
-///
-/// When `cfg(has_openvdb)` is NOT set (stub build), the function returns
-/// [`IngestError::FfiNotImplemented`] so callers can distinguish the
-/// stub-mode surface-scaffold from a real read failure.
 ///
 /// # Parameters
 ///
@@ -674,22 +658,11 @@ fn resolve_value_si_scale(
 ///
 /// # Errors
 ///
-/// - `cfg(has_openvdb)`: returns [`IngestError::FileReadError`] for
-///   file-not-found, missing/wrong-type grid, or other FFI-layer failures;
-///   propagates all [`IngestError`] variants from [`lower_to_sampled`].
-/// - `cfg(not(has_openvdb))`: always returns [`IngestError::FfiNotImplemented`].
-#[cfg(not(has_openvdb))]
-pub fn read_vdb_file(
-    path: &str,
-    _grid_name: &str,
-    _codomain_type: &Type,
-) -> Result<IngestOutcome, IngestError> {
-    Err(IngestError::FfiNotImplemented {
-        path: path.to_string(),
-    })
-}
-
-/// Real `read_vdb_file` body — compiled only when `cfg(has_openvdb)` is set.
+/// Returns [`IngestError::FileReadError`] for file-not-found, missing or
+/// wrong-type grid, or other FFI-layer failures; propagates all
+/// [`IngestError`] variants from [`lower_to_sampled`].
+///
+/// # Implementation
 ///
 /// Opens the named `FloatGrid` from `path` via the cxx-bridge FFI, densifies
 /// active voxels into a row-major f64 buffer over the active bounding box,
@@ -775,13 +748,6 @@ pub fn read_vdb_file(
 impl std::fmt::Display for IngestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IngestError::FfiNotImplemented { path } => write!(
-                f,
-                "OpenVDB file ingestion is not yet implemented; \
-                 reify-kernel-openvdb's read_vdb_file is a v0.2 \
-                 ingestion-API surface scaffold for task 2666. \
-                 Real OpenVDB FFI is a follow-up task. (path = {path})"
-            ),
             IngestError::UnitMismatch {
                 expected_dimension,
                 found_dimension,

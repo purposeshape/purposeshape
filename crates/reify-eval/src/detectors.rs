@@ -551,12 +551,12 @@ mod tests {
 
     /// A `Value::Matrix` built from a plain `[[f64; 3]; 3]`, with each cell
     /// wrapped as a dimensioned `Value::Scalar { si_value, dimension:
-    /// MOMENT_OF_INERTIA }` (kg·m²) — the OTHER numeric cell shape
+    /// MOMENT_OF_INERTIA }` (kg·m²/rad²) — the OTHER numeric cell shape
     /// `MassProperties::read_inertia` accepts alongside bare `Value::Real` /
     /// `Value::Int`, and the shape a real `MassProperties` inertia tensor
     /// actually carries. Exercised through the detector's classification path
     /// by `mass_properties_psd_detector_accepts_dimensioned_scalar_cells`.
-    fn matrix3_scalar_kg_m2(rows: [[f64; 3]; 3]) -> Value {
+    fn matrix3_moment_of_inertia_scalars(rows: [[f64; 3]; 3]) -> Value {
         Value::Matrix(
             rows.iter()
                 .map(|row| {
@@ -857,7 +857,7 @@ mod tests {
 
     /// `MassPropertiesPsdDetector` dispatches through `InertiaResult::Valid`
     /// when `inertia` is a `Value::Matrix` of dimensioned `Value::Scalar`
-    /// cells (kg·m² moment-of-inertia quantities) — the most
+    /// cells (kg·m²/rad² moment-of-inertia quantities) — the most
     /// production-realistic input shape (real `MassProperties` tensors
     /// carry dimensioned cells, not bare `Value::Real`/`Value::Int`),
     /// routed through this detector's `Valid`/PSD dispatch. A PSD identity
@@ -870,7 +870,7 @@ mod tests {
     #[test]
     fn mass_properties_psd_detector_accepts_dimensioned_scalar_cells() {
         let scalar_cell = ValueCellId::new("BodyI", "mass_props");
-        let scalar_value = mass_properties(Some(matrix3_scalar_kg_m2([
+        let scalar_value = mass_properties(Some(matrix3_moment_of_inertia_scalars([
             [1.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
             [0.0, 0.0, 1.0],

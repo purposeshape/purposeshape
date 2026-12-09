@@ -210,8 +210,10 @@ pub(crate) fn match_representation_within_shape(
 ///
 /// Delegates directly to [`match_representation_within_shape`] — see that
 /// function for the gate definitions. This function is the public asserter
-/// entry point; [`extract_output_tolerance_bound`] is the budget-extractor
-/// entry point. Both share the same gate implementation so they cannot drift.
+/// entry point; [`extract_output_tolerance_bound`] extracts an Output
+/// occurrence's bound and [`extract_own_representation_bound`] the bound that
+/// sets a realization's tessellation budget. All three share the same gate
+/// implementation so they cannot drift.
 ///
 /// ## Return value
 ///
@@ -717,9 +719,39 @@ pub(crate) fn compute_representation_bounds(module: &CompiledModule) -> BTreeMap
 /// Gates 2-4 are delegated to [`match_representation_within_shape`].
 /// `crate::tolerance_scope::extract_tolerance_bindings` is now a third caller
 /// of that helper (landed as task 4542), so the two extractors cannot drift.
+///
+/// A realization's tessellation budget does not use this query: it counts
+/// only the bounds a structure declares about itself, via
+/// [`extract_own_representation_bound`].
 pub fn extract_output_tolerance_bound(
     constraints: &PersistentMap<ConstraintNodeId, ConstraintNodeData>,
     output_template_name: &str,
+) -> Option<f64> {
+    tightest_bound_declared_on(constraints, output_template_name, |_subject| true)
+}
+
+/// The tightest `RepresentationWithin` bound template `template_name`
+/// declares about ITSELF: declared on the template and with a subject typed
+/// as it (e.g. `RepresentationWithin(self, B)`). This is the bound that sets
+/// the template's tessellation deflection. A bound about another structure is
+/// an assertion only and never sets it (task 6189; rule recorded in
+/// `docs/prds/v0_2/per-purpose-tolerance.md`, "Resolved design decisions").
+pub(crate) fn extract_own_representation_bound(
+    constraints: &PersistentMap<ConstraintNodeId, ConstraintNodeData>,
+    template_name: &str,
+) -> Option<f64> {
+    tightest_bound_declared_on(constraints, template_name, |subject| {
+        subject == template_name
+    })
+}
+
+/// Min-fold of the `RepresentationWithin` bounds declared on
+/// `declaring_entity` whose subject's `StructureRef` name `subject_counts`
+/// accepts. Gates and silent-skip posture: [`extract_output_tolerance_bound`].
+fn tightest_bound_declared_on(
+    constraints: &PersistentMap<ConstraintNodeId, ConstraintNodeData>,
+    declaring_entity: &str,
+    subject_counts: impl Fn(&str) -> bool,
 ) -> Option<f64> {
     // Silent-skip audit (locked by `extract_output_tolerance_bound_skips_
     // non_finite_non_length_and_unrelated_entity`):
@@ -731,23 +763,26 @@ pub fn extract_output_tolerance_bound(
     //                                 :StructureRef, Literal Scalar LENGTH
     //                                 finite≥0). Every non-match returns None
     //                                 → `continue` here.
+    //   Subject filter                skips subjects `subject_counts` rejects
     // No `panic!`, `expect`, or `unwrap` is reachable — malformed graphs
     // are silently skipped.
     let mut tightest: Option<f64> = None;
     for (id, data) in constraints.iter() {
         // Gate 1: entity exact-match filter.
-        if id.entity != output_template_name {
+        if id.entity != declaring_entity {
             continue;
         }
 
         // Gates 2-4: shared recognition shape (UFC + ValueRef:StructureRef +
-        // Literal Scalar LENGTH finite≥0). Only the bound (si_value) is needed
-        // here — subject vcid and StructureRef name are discarded (C2: public
-        // signature and behavior are byte-identical to the pre-factoring impl).
-        let Some((_vcid, _struct_name, si_value)) = match_representation_within_shape(&data.expr)
+        // Literal Scalar LENGTH finite≥0).
+        let Some((_vcid, subject_struct_name, si_value)) =
+            match_representation_within_shape(&data.expr)
         else {
             continue;
         };
+        if !subject_counts(&subject_struct_name) {
+            continue;
+        }
 
         // Min-fold under partial-order "tighter satisfies looser" semantics.
         tightest = Some(match tightest {

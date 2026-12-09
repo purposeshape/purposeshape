@@ -70,6 +70,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -318,6 +320,8 @@ mod tests {
             has_old_core_release: _,
             has_deferred_watch: _,
             trigger_met: _,
+            do_not_complete: _,
+            delivered_checks: _,
         } = TaskMetadata {
             task_id: "0".to_string(),
             status: "done".to_string(),
@@ -336,6 +340,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         };
         let DoneProvenance {
             kind: _,
@@ -393,6 +399,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -474,6 +482,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -570,6 +580,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -660,6 +672,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -877,6 +891,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -959,6 +975,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -1037,6 +1055,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
         task_metadata.insert(
@@ -1059,6 +1079,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -1155,6 +1177,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
         task_metadata.insert(
@@ -1177,6 +1201,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -1235,6 +1261,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         }
     }
 
@@ -1409,6 +1437,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -1475,6 +1505,8 @@ mod tests {
                     has_old_core_release: false,
                     has_deferred_watch: false,
                     trigger_met: false,
+                    do_not_complete: false,
+                    delivered_checks: vec![],
                 },
             );
             let jc = MockJCodemunchOps::new();
@@ -1587,6 +1619,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
         task_metadata.insert(
@@ -1609,6 +1643,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -2572,6 +2608,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -2659,6 +2697,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -2751,6 +2791,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
         task_metadata.insert(
@@ -2773,6 +2815,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -2852,6 +2896,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -2945,6 +2991,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3084,6 +3132,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
         let jc = InertJc;
@@ -3173,6 +3223,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3283,6 +3335,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3355,6 +3409,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3483,6 +3539,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3548,6 +3606,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3633,6 +3693,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3709,6 +3771,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3798,6 +3862,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -3884,6 +3950,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
@@ -3945,6 +4013,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -4040,6 +4110,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -4283,6 +4355,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
         task_metadata.insert(
@@ -4308,6 +4382,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -4496,6 +4572,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -4585,6 +4663,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -4674,6 +4754,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 

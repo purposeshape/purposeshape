@@ -13,7 +13,7 @@
 //! Ownership notes (asserted through PUBLIC seams only — integration tests
 //! cannot reach `pub(crate)`/private items):
 //! - B5's raw-bytes golden is owned by `feature_id_content_hash_bytes_golden`
-//!   in `crates/reify-ir/src/geometry.rs` (needs the `pub(crate)`
+//!   in `crates/reify-ir/src/geometry_id.rs` (needs the `pub(crate)`
 //!   `FeatureId::content_hash_bytes`). This file asserts B5's
 //!   PUBLIC-observable consequence via `Value::Feature(_).content_hash()`.
 //! - B9's exhaustiveness half (`assert_all_value_variants_listed` /
@@ -79,7 +79,7 @@ fn b3_display_from_str_round_trip_matrix() {
 
 /// B4 (premise I3): the pinned malformed-string set is rejected by both
 /// `FromStr` and `TryFrom<&str>`. Mirrors the exact set pinned in-crate by
-/// `feature_id_from_str_rejects_malformed` (`reify-ir/src/geometry.rs`),
+/// `feature_id_from_str_rejects_malformed` (`reify-ir/src/geometry_id.rs`),
 /// which additionally pins the specific `FeatureIdParseError` variants.
 #[test]
 fn b4_malformed_strings_rejected() {

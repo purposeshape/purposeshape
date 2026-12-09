@@ -13,8 +13,8 @@
 //! - a node that is traversed obtains its own primal from the crate-private
 //!   value-semantics helpers ([`crate::eval_add`], [`crate::eval_sub`],
 //!   [`crate::eval_mul`], [`crate::eval_div`], [`crate::eval_pow`],
-//!   [`crate::eval_mod`], [`crate::negate_value`], [`crate::eval_eq`],
-//!   [`crate::eval_ne`], [`crate::eval_cmp`]), from [`crate::kleene`], from
+//!   [`crate::eval_mod`], [`crate::negate_value`]), from the one comparison
+//!   table [`crate::eval_comparison`], from [`crate::kleene`], from
 //!   `reify_stdlib::eval_builtin`, or from `crate::field_reductions`.
 //!
 //! The corollary, and the one maintenance rule this module has: wherever
@@ -543,8 +543,8 @@ fn eval_dual_binop(
         note(record, path, KinkKind::Mod, mod_quotient_choice(&ld.value, &rd.value));
     }
 
-    // `eval_binop`'s strict-`Undef` precheck (lib.rs:3852-3855), which the dual
-    // path would otherwise skip by calling the helpers directly.  On this arm
+    // `eval_binop`'s strict-`Undef` precheck, which the dual path would
+    // otherwise skip by calling the helpers directly.  On this arm
     // the helpers happen to fall through to `Undef` anyway — but only by
     // accident of their `_ =>` arms, so stating the rule here makes the
     // arithmetic path's correctness explicit instead of contingent on every
@@ -641,13 +641,13 @@ fn eval_dual_comparison(
     let ld = descend(left, 0, ctx, seeds, env, record, path);
     let rd = descend(right, 1, ctx, seeds, env, record, path);
 
-    // `eval_binop`'s strict-`Undef` precheck.  Here it is load-bearing rather
-    // than belt-and-braces: `eval_eq`'s `Enum` arm answers `Bool(false)` for
-    // an `Enum` against anything WITHOUT consulting the other operand, so
-    // calling it directly turns "this cell is not known" into "these are
-    // definitely different".
+    // `eval_binop`'s strict-`Undef` precheck.  Without it the comparison
+    // table would still answer `Undef` and the arm below would note the same
+    // `Unresolved` kink, so the precheck is load-bearing only for the
+    // `UndefPrimal` refusal, which names THIS comparison's site; without it
+    // `jacobian_row` would blame the root.
     //
-    // The kink is still NOTED: one was genuinely traversed, and `Unresolved`
+    // The kink is NOTED: one was genuinely traversed, and `Unresolved`
     // is the honest choice because the evaluator resolved nothing.  Recording
     // `Unsatisfied` instead would show λ (#6679) a settled branch and buy a
     // phantom alternation the moment the cell becomes determined, and would
@@ -661,15 +661,8 @@ fn eval_dual_comparison(
         return DualValue::opaque(Value::Undef);
     }
 
-    let value = match op {
-        BinOp::Eq => crate::eval_eq(&ld.value, &rd.value),
-        BinOp::Ne => crate::eval_ne(&ld.value, &rd.value),
-        BinOp::Lt => crate::eval_cmp(&ld.value, &rd.value, |a, b| a < b),
-        BinOp::Le => crate::eval_cmp(&ld.value, &rd.value, |a, b| a <= b),
-        BinOp::Gt => crate::eval_cmp(&ld.value, &rd.value, |a, b| a > b),
-        BinOp::Ge => crate::eval_cmp(&ld.value, &rd.value, |a, b| a >= b),
-        _ => unreachable!("guarded by the caller"),
-    };
+    let value = crate::eval_comparison(op, &ld.value, &rd.value)
+        .expect("guarded by the caller: a comparison op");
     let choice = match value {
         Value::Bool(true) => BranchChoice::Satisfied,
         Value::Bool(false) => BranchChoice::Unsatisfied,

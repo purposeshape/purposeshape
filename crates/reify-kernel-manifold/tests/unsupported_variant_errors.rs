@@ -7,12 +7,26 @@
 //! The rejected ops and queries are B-rep-only, which a mesh kernel cannot
 //! answer by construction. A mesh-answerable variant could be implemented
 //! later, and this contract would then fail for a reason unrelated to it.
+//!
+//! Queries and exports run on a LIVE handle: a dangling one is reported as
+//! `InvalidHandle` before the kind is refused (`dangling_handle_taxonomy.rs`).
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryKernel,
     GeometryOp, GeometryQuery, QueryCapability, QueryError, Value,
 };
 use reify_kernel_manifold::ManifoldKernel;
+
+fn kernel_with_live_cube() -> (ManifoldKernel, GeometryHandleId) {
+    let mut kernel = ManifoldKernel::new();
+    let live = GeometryKernel::ingest_mesh(
+        &mut kernel,
+        &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+    )
+    .expect("unit cube ingests")
+    .id;
+    (kernel, live)
+}
 
 fn assert_names_variant_and_kernel(msg: &str, token: &str) {
     assert!(
@@ -55,11 +69,11 @@ fn execute_rejects_edge_selecting_op_naming_its_kind() {
 
 #[test]
 fn query_rejects_brep_only_variant_naming_its_kind() {
+    let (kernel, live) = kernel_with_live_cube();
     let queries = [
-        GeometryQuery::EdgeLength(GeometryHandleId(1)),
-        GeometryQuery::ShapeLocalTolerance(GeometryHandleId(1)),
+        GeometryQuery::EdgeLength(live),
+        GeometryQuery::ShapeLocalTolerance(live),
     ];
-    let kernel = ManifoldKernel::new();
     for query in queries {
         assert_eq!(
             query.capability_kind(),
@@ -81,11 +95,11 @@ fn query_rejects_brep_only_variant_naming_its_kind() {
 
 #[test]
 fn export_rejects_unsupported_format_naming_it() {
-    let kernel = ManifoldKernel::new();
+    let (kernel, live) = kernel_with_live_cube();
     for format in [ExportFormat::Step, ExportFormat::Obj] {
         let token = format!("{format:?}");
         let mut buf: Vec<u8> = Vec::new();
-        match kernel.export(GeometryHandleId(1), format, &mut buf) {
+        match kernel.export(live, format, &mut buf) {
             Err(ExportError::FormatError(msg)) => assert_names_variant_and_kernel(&msg, &token),
             other => panic!("expected FormatError from export({token}), got {other:?}"),
         }
@@ -93,7 +107,7 @@ fn export_rejects_unsupported_format_naming_it() {
 
         let mut buf: Vec<u8> = Vec::new();
         let options = ExportOptions::default();
-        match kernel.export_with_options(GeometryHandleId(1), format, &options, &mut buf) {
+        match kernel.export_with_options(live, format, &options, &mut buf) {
             Err(ExportError::FormatError(msg)) => assert_names_variant_and_kernel(&msg, &token),
             other => {
                 panic!("expected FormatError from export_with_options({token}), got {other:?}")

@@ -127,34 +127,32 @@
 //!
 //! These entries go into `ParsedModule::errors`, and INV-SF-7 forbids the
 //! quiet pick — so "reported" is not enough, the compile has to STOP. Every
-//! path that compiles a file a user named does stop, and none of them was
-//! changed by #7094:
+//! path that compiles a file a user named does stop:
 //!
-//! - `reify_compiler::module_dag` — the project/import entry. Both
-//!   `ModuleDag::compile_module` and `compile_project_with_entry_source_cfg`
-//!   map a non-empty `parsed.errors` to `Diagnostic::error` and return `Err`
-//!   before any compilation phase runs. Pinned by
+//! - `reify-cli`'s `parse_and_compile_program`, behind `reify check`, `eval`,
+//!   `build` and the other program commands — renders each `parsed.errors`
+//!   entry and returns `ExitCode::FAILURE` before it calls
+//!   `reify_compiler::program::compile_program_with_parsed_entry`.
+//! - `reify_compiler::module_dag` — `ModuleDag::compile_module` (each module
+//!   a program compile imports) and `compile_project_with_entry_source_cfg`
+//!   (a project entry) map a non-empty `parsed.errors` to `Diagnostic::error`
+//!   and return `Err` before any compilation phase runs. The entry arm is
+//!   pinned by
 //!   `crates/reify-compiler/tests/harness_langcore/member_continuation_hard_error_tests.rs`,
 //!   which asserts `Severity::Error` explicitly so a downgrade cannot pass.
-//! - `reify-cli`'s single-file `parse_and_compile` — prints each
-//!   `parsed.errors` entry and returns `ExitCode::FAILURE` before it calls
-//!   `compile_with_stdlib_checked`.
 //!
-//! `compile_builder::pre_pass::forward_parse_errors` DOES downgrade every
-//! `ParseError` to a `Diagnostic::warning` (deliberately: it runs after a
-//! best-effort parse, and its blanket behaviour is not #7094's to change).
-//! That downgrade is only reachable when a caller hands a `ParsedModule`
-//! straight to `compile_with_prelude_*` without checking `errors` first,
-//! which is what the test helpers do — both entry paths above pre-check, so
-//! no member-continuation entry reaches it on a user-facing compile. If a
-//! future production caller skips that pre-check, the fix is a structural
-//! marker on the entry (not a message-prefix match, which would be a
-//! substring hack under INV-SF-6). The tests that must single this diagnostic
-//! out of a mixed list do match on text, but through exactly one exported
-//! predicate — [`is_member_continuation_message`] — so that marker, when it
-//! arrives, replaces one function body rather than N scattered `contains`
-//! calls.
+//! `compile_builder::pre_pass::forward_parse_errors`, which every
+//! `compile_with_prelude_*` compile runs first, also forwards each
+//! `ParseError` as a `Diagnostic::error`. It is reached only when a caller
+//! hands a `ParsedModule` straight to the compiler without checking `errors`,
+//! which is what the test helpers do.
+//!
+//! Each entry carries `ParseErrorKind::MemberContinuationAmbiguity`, which
+//! `compile_project_with_entry_source_cfg` reports as
+//! `DiagnosticCode::MemberContinuationAmbiguity` labelled at the entry's span.
+//! Tests single the diagnostic out by that kind or code, never by message text.
 
+use reify_ast::{ParseError, ParseErrorKind};
 use reify_core::SourceSpan;
 
 /// Member-list container node kinds this check covers.
@@ -291,10 +289,10 @@ pub const MEMBER_LIST_CONTAINER_EXCLUSIONS: &[(&str, &str)] = &[
 
 /// Scan `root` for member-continuation ambiguities.
 ///
-/// Returns `(span, message)` pairs in source order, each span covering exactly
-/// the offending row-leading token — never the whole member, which would bury
-/// the boundary the author actually needs to see.
-pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<(SourceSpan, String)> {
+/// Returns the `MemberContinuationAmbiguity` parse errors in source order, each
+/// span covering exactly the offending row-leading token — never the whole
+/// member, which would bury the boundary the author actually needs to see.
+pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<ParseError> {
     // A tree that did not parse cleanly has no member boundaries worth reading
     // (see "Only clean parses" above): under error recovery, spans and start
     // columns are the parser's guesses, not the author's layout.
@@ -330,7 +328,11 @@ pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<(So
     // The stack walk visits siblings in reverse; sort so diagnostics land in
     // source order regardless of traversal shape.
     out.sort_by_key(|(span, _)| (span.start, span.end));
-    out
+    out.into_iter()
+        .map(|(span, message)| {
+            ParseError::new(ParseErrorKind::MemberContinuationAmbiguity, message, span)
+        })
+        .collect()
 }
 
 /// The members of a container: its direct named children lying strictly
@@ -460,11 +462,7 @@ fn check_selector_line(selector: tree_sitter::Node<'_>, out: &mut Vec<(SourceSpa
     }
 }
 
-/// The stable head of every member-continuation diagnostic, and the ONLY text
-/// [`is_member_continuation_message`] matches on.
-///
-/// Written once, used by both the constructor and the recogniser, so the
-/// wording and the discriminator cannot drift apart.
+/// The shared head of every member-continuation message.
 const MESSAGE_HEAD: &str = "ambiguous member continuation:";
 
 /// The diagnostic wording.
@@ -502,24 +500,4 @@ fn detached_selector_message() -> String {
          must be on the same line as its base expression; join it onto that line to apply \
          a selector, or move the comment off this line to start an annotation"
     )
-}
-
-/// Does `message` identify a member-continuation ambiguity?
-///
-/// THE discriminator, exported so every caller — in this crate and in
-/// `reify-compiler`'s test suites — asks the same question of the same text.
-/// Three independent substring predicates previously stood in for this, one
-/// per test file; reword the diagnostic and each would have drifted separately
-/// (SPOT).
-///
-/// This is still text matching, and text matching is the wrong shape: a
-/// structured kind or code on `ParseError` would make the discriminator DATA.
-/// Keeping the match here rather than at each call site is what makes that
-/// later change a one-function edit.
-///
-/// `contains`, not `starts_with`, because a caller may read the message after
-/// a renderer has prefixed it with a location (`reify_compiler::module_dag`
-/// maps `ParsedModule::errors` into `Diagnostic`s that way).
-pub fn is_member_continuation_message(message: &str) -> bool {
-    message.contains(MESSAGE_HEAD)
 }

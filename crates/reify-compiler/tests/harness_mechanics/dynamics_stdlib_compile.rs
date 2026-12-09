@@ -136,7 +136,7 @@ fn mass_properties_origin_argument_is_an_unknown_field() {
         format!(
             r#"
 structure def MassPropsOriginProbe {{
-    let mp = MassProperties(mass: 1kg, com: point3(0mm, 0mm, 0mm), inertia: [[0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]]{origin_arg})
+    let mp = MassProperties(mass: 1kg, com: point3(0mm, 0mm, 0mm), inertia: diag([0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2]){origin_arg})
 }}
 "#
         )

@@ -7,9 +7,10 @@
 #
 # WHAT A ROW MEANS, and the distinction a reader must not blur:
 #   * An ESCAPE comment at a site means "this is LEGITIMATE, and here is the
-#     argument, written where the next reader will find it". Exactly one
-#     exists in tree (far_future_stamp in watcher_tests.rs); adding a second
-#     also takes a diff to _ESC_ALLOWLIST_SIZE, which is the reviewable act.
+#     argument, written where the next reader will find it". None exists in
+#     tree today (#9285 removed the last, far_future_stamp in watcher_tests.rs);
+#     adding one also takes a diff to _ESC_ALLOWLIST_SIZE, which is the
+#     reviewable act.
 #   * A ROW HERE MEANS THE OPPOSITE: "PRE-EXISTING DEBT that must not grow".
 #     Nothing listed below is blessed. Each one is a real hand-rolled
 #     deadline or elapsed upper bound -- a flake waiting for a loaded host --

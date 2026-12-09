@@ -10,11 +10,11 @@
 #       backstop for the heavy --no-run nextest link outside the held slot);
 #       ordering: compile-gate < first --no-run line < @@SEMAPHORE_ACQUIRE@@
 #   W4b (W9): merge-role 'test' plan still contains compile-gate line
-#       (plan-shape is role-invariant; runtime merge-bypass is in compile_gate())
+#       (plan-shape is role-invariant; the runtime bypass is the gate's)
 #   W5: merge-role 'all' plan still contains the compile-gate line
 #       (runtime-bypassed, plan-shape is role-invariant — CAVEAT 1)
-#   W6: structural — verify.sh defines compile_gate() and contains the
-#       DF_VERIFY_ROLE=merge bypass inside it (source grep)
+#   (The runtime merge bypass itself, per role, is pinned by
+#   tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole.)
 #   W7: preservation — clippy, gui-feature cargo check, psi-gate, and nextest
 #       run still present in the 'all' plan; compile-gate carries no
 #       nice/ionice prefix and no 'cargo' token
@@ -164,15 +164,6 @@ assert "W3-all: compile-gate index < psi-gate index" \
 # Ordering: compile-gate < ACQUIRE marker (block-entry gate for unified build+test block).
 # No --no-run line exists in the plan (task 4862 revert: build+test in one slot-held block).
 # (PLAN_TEST_FULL includes comment lines so the ACQUIRE marker is visible)
-#
-# The test-line greps below match `cargo (test|nextest run)` — the same
-# alternation already used at W7 and throughout test_verify_role_prio.sh — so
-# they hold on a host WITHOUT cargo-nextest, where verify.sh gracefully emits
-# `cargo test` instead (plan header nextest=0). Both the ordering property and
-# the absence of --no-run are plan-shape facts, not nextest-specific ones; the
-# bare `cargo nextest run` form made the ordering assert FAIL and the --no-run
-# assert pass VACUOUSLY on such a host (task 5599). Guarded by
-# tests/infra/test_verify_nextest_absent_suites.sh.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- W4: test plan contains compile-gate ordered before ACQUIRE (block-entry gate, tasks 4853/4862) ---"
@@ -200,7 +191,8 @@ assert "W4: compile-gate index < ACQUIRE marker index in test plan (block-entry 
 # ---------------------------------------------------------------------------
 # W4b (W9): merge-role test plan still contains compile-gate (role-invariant)
 # Mirror of W5 for the test action: the plan line is emitted regardless of
-# DF_VERIFY_ROLE; the merge bypass fires at RUNTIME inside compile_gate().
+# DF_VERIFY_ROLE; the merge bypass fires at RUNTIME, when the gate runs
+# (tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole).
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- W4b (W9): merge-role test plan still contains compile-gate (role-invariant) ---"
@@ -216,19 +208,6 @@ echo "--- W5: merge-role all plan still contains compile-gate (runtime bypass) -
 
 assert "W5: merge-role all plan contains compile-gate line (plan-shape role-invariant)" \
     bash -c 'printf "%s\n" "$1" | grep -q "verify\.sh compile-gate"' _ "$PLAN_MERGE"
-
-# ---------------------------------------------------------------------------
-# W6: structural — verify.sh source contains compile_gate() definition and
-#     DF_VERIFY_ROLE=merge bypass inside compile_gate
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- W6: verify.sh structural checks ---"
-
-assert "W6: verify.sh defines compile_gate()" \
-    grep -q "^compile_gate()" "$VERIFY"
-
-assert "W6: compile_gate() contains DF_VERIFY_ROLE=merge bypass" \
-    bash -c 'awk "/^compile_gate\(\)/,/^\}/" "$1" | grep -q "DF_VERIFY_ROLE.*merge"' _ "$VERIFY"
 
 # ---------------------------------------------------------------------------
 # W7: preservation — all expected plan components still present in 'all' plan,

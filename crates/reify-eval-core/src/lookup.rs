@@ -5,20 +5,22 @@
 //! lookup's own path (contract 7.1). At the records of what a
 //! view-opener's trials rested on (contract 6) it checks each in turn, in
 //! a view of its own that supposes what the trials supposed, member by
-//! member in the order they were first read.
+//! member in the order they were first read, gathering what that view
+//! reads outside it as a run's views gather it.
 
 use std::mem;
 use std::sync::Arc;
 
 use crate::content::Content;
 use crate::declaration::Declaration;
-use crate::declared_children::DeclaredChildren;
+use crate::declared_children::{DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
-use crate::index::{Declared, Entry, Index, Place, StateId};
+use crate::index::{Declared, Entry, Index, NodeKey, Place, StateId, Views};
 use crate::key::Key;
 use crate::outcome::{Erased, Outcome};
+use crate::path_table::{PathId, PathTable};
 use crate::record::Answers;
-use crate::rested_on::RestedOn;
+use crate::rested_on::{Member, Outside, Recording, RestedOn};
 
 pub(crate) struct Lookup {
     declared: Declared,
@@ -40,14 +42,32 @@ pub(crate) struct Lookup {
 }
 
 /// A lookup's check of the records at the key `at`: the record it is
-/// checking, how many of its members held, and the view it checks them
-/// in, once open.
+/// checking, how many of its members held, the view it checks them in,
+/// once open, and what that view has read outside it.
 struct Check {
     at: Key,
     records: Vec<Arc<RestedOn>>,
     record: usize,
     held: usize,
     view: Option<StateId>,
+    recording: Recording<NodeKey>,
+}
+
+impl Check {
+    /// What the view of the record that held read outside it, with each
+    /// input and declaration member of that record as it names a place
+    /// from the lookup's node at `at`; none where the view's reads could
+    /// not be recorded.
+    fn outside(self, at: PathId, paths: &mut PathTable) -> Option<Outside> {
+        let record = &self.records[self.record];
+        let members = record
+            .members()
+            .iter()
+            .filter(|(member, _)| !matches!(member, Member::Node { .. }))
+            .map(|(member, content)| Some((member.read_from(at, paths)?, *content)))
+            .collect::<Option<Vec<_>>>()?;
+        self.recording.outside_beside(members)
+    }
 }
 
 /// What a check does next.
@@ -85,6 +105,11 @@ impl Lookup {
         &self.children
     }
 
+    /// The ancestors whose runs declared the way down to its node's path.
+    pub fn run_declarers(&self) -> &RunDeclarers {
+        &self.declared.run_declarers
+    }
+
     /// The level of the deepest substitution the answer it finds depends
     /// on so far.
     pub fn dependence(&self) -> Dependence {
@@ -98,18 +123,29 @@ impl Lookup {
     }
 
     /// Gives up the lookup, which found the result `outcome` of `content`:
-    /// the node's final answer, with the node's declaration, the steps of
-    /// the children it declared, the level of the deepest substitution the
+    /// the node's final answer, with the node's declaration, the children
+    /// it declared with theirs, the level of the deepest substitution the
     /// result depended on and what it read. Found after checking what a
-    /// view-opener's trials rested on, it is a view-opener's answer.
-    pub fn found(self, outcome: Outcome<Erased>, content: Content) -> Entry {
-        let opened_view = self.is_checking();
+    /// view-opener's trials rested on, it is a view-opener's answer, with
+    /// what its check's view read outside it (`Check::outside`), its node
+    /// being at `at`.
+    pub fn found(
+        self,
+        outcome: Outcome<Erased>,
+        content: Content,
+        at: PathId,
+        paths: &mut PathTable,
+    ) -> Entry {
+        let views = match self.check {
+            Some(check) => Views::Opened(check.outside(at, paths)),
+            None => Views::NoneOpened,
+        };
         Entry {
             declaration: Some(self.declared.declaration),
-            children_declared: self.children.into_steps(),
+            children_declared: self.children.into_record(),
             reads: self.reads.into(),
-            opened_view,
-            under_declared_child: self.declared.under_declared_child,
+            views,
+            run_declarers: self.declared.run_declarers,
             ..Entry::settled(outcome, content, self.dependence)
         }
     }
@@ -135,6 +171,7 @@ impl Lookup {
             record: 0,
             held: 0,
             view: None,
+            recording: Recording::default(),
         });
     }
 
@@ -158,6 +195,12 @@ impl Lookup {
         })
     }
 
+    /// The record of what its check's view reads outside it, while it is
+    /// checking.
+    pub fn recording(&mut self) -> Option<&mut Recording<NodeKey>> {
+        self.check.as_mut().map(|check| &mut check.recording)
+    }
+
     /// Records that the view `view` checks the current record.
     pub fn opened_check(&mut self, view: StateId) {
         if let Some(check) = &mut self.check {
@@ -178,6 +221,7 @@ impl Lookup {
         let check = self.check.as_mut()?;
         check.record += 1;
         check.held = 0;
+        check.recording = Recording::default();
         check.view.take()
     }
 

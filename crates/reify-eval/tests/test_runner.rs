@@ -306,6 +306,94 @@ fn run_tests_keeps_a_run_dependent_undef_indeterminate() {
     );
 }
 
+#[test]
+fn test_result_fails_run_truth_table() {
+    use reify_eval::TestStatus::{Fail, Indeterminate, Pass};
+    for (status, allows_indeterminate, fails) in [
+        (Pass, false, false),
+        (Pass, true, false),
+        (Fail, false, true),
+        (Fail, true, true),
+        (Indeterminate, false, true),
+        (Indeterminate, true, false),
+    ] {
+        let result = reify_eval::TestResult {
+            name: "T".to_string(),
+            status,
+            allows_indeterminate,
+            diagnostics: vec![],
+            constraint_results: vec![],
+        };
+        assert_eq!(
+            result.fails_run(),
+            fails,
+            "status={status:?}, allows_indeterminate={allows_indeterminate}"
+        );
+    }
+}
+
+// Leo ruling 3(c): an Indeterminate fails the run unless the test carries
+// @allow_indeterminate.
+#[test]
+fn run_tests_carries_allow_indeterminate_from_the_annotation() {
+    let compiled = parse_and_compile(
+        "@test @allow_indeterminate structure TestTolerated { param divisor : Int = 0\n let w = 10mm / divisor\n constraint w > 0mm && w < 10mm }\n\
+         @test structure TestUntolerated { param divisor : Int = 0\n let w = 10mm / divisor\n constraint w > 0mm && w < 10mm }",
+    );
+    let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
+    assert_eq!(results.len(), 2);
+    let by_name = |name: &str| {
+        results
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no result named {name}"))
+    };
+    let tolerated = by_name("TestTolerated");
+    let untolerated = by_name("TestUntolerated");
+    for result in [tolerated, untolerated] {
+        assert_eq!(
+            result.status,
+            reify_eval::TestStatus::Indeterminate,
+            "{}: diagnostics: {:?}",
+            result.name,
+            result.diagnostics
+        );
+    }
+    assert!(tolerated.allows_indeterminate);
+    assert!(!tolerated.fails_run());
+    assert!(!untolerated.allows_indeterminate);
+    assert!(untolerated.fails_run());
+}
+
+// INV-SF-2: an Error-severity diagnostic fails the test even when every
+// constraint it checked is Satisfied.
+#[test]
+fn run_tests_fails_a_test_whose_error_diagnostic_sits_beside_satisfied_constraints() {
+    let compiled = parse_and_compile(
+        "@test structure TestErrorBesideSatisfied { param x : Real = 1\n let a = b + 1\n let b = a + 1\n constraint x > 0 }",
+    );
+    let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert!(
+        !result.constraint_results.is_empty(),
+        "expected at least one constraint result"
+    );
+    for entry in &result.constraint_results {
+        assert_eq!(entry.satisfaction, Satisfaction::Satisfied, "{entry:?}");
+    }
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.message.contains("circular let-binding dependency")),
+        "expected the circular-let Error, got: {:?}",
+        result.diagnostics
+    );
+    assert_eq!(result.status, reify_eval::TestStatus::Fail);
+}
+
 // FEA end-to-end: run_tests over a @test block calling solve_elastic_static.
 // Proves task 4468's build_test_engine trampoline registration reaches a real
 // FEA solve. GREEN on current main; RED (Indeterminate) only on a pre-4468 tree.

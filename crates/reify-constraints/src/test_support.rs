@@ -1,9 +1,10 @@
 //! What reify-constraints' unit tests share across modules: value/expression
 //! builders, a TrialModel builder, and the FEA-binding dispatch fixture.
 //!
-//! Each item carries its own `#[cfg(test)]` instead of the `mod` declaration:
-//! the adoption-ratchet matcher (`reify_test_support::adoption_ratchet`) cannot
-//! follow a test-gated out-of-line module.
+//! Each item carries its own `#[cfg(test)]` instead of the `mod` declaration.
+//! Either form keeps the items out of production code and out of the adoption
+//! ratchets' production rows: `reify_test_support::adoption_ratchet` reads the
+//! file of a test-gated out-of-line module as test code.
 
 #[cfg(test)]
 use reify_ir::{ResolutionProblem, ValueMap};
@@ -78,6 +79,38 @@ pub(crate) fn as_constraints(
         .enumerate()
         .map(|(i, e)| (reify_core::ConstraintNodeId::new("Derive", i as u32), e))
         .collect()
+}
+
+/// Hand-build a dimensionless single-term `WeightedSum` set with an explicit weight.
+///
+/// Mirrors the struct-literal construction used by
+/// `eval_objective_set_panics_on_incoherent_dimensions`; every term is
+/// dimensionless, so `reify_ir::objective_terms_coherent` is satisfied and the
+/// I-UNITS `debug_assert!` at the head of the fold stays quiet.
+#[cfg(test)]
+pub(crate) fn weighted_set(
+    terms: Vec<(reify_ir::ObjectiveSense, f64, f64)>,
+) -> reify_ir::ObjectiveSet {
+    use reify_ir::{ObjectiveCombination, ObjectiveSet, ObjectiveTerm};
+    ObjectiveSet {
+        terms: terms
+            .into_iter()
+            .map(|(sense, weight, v)| {
+                let mut t = ObjectiveTerm::new(sense, real_lit(v));
+                t.weight = weight;
+                t
+            })
+            .collect(),
+        combination: ObjectiveCombination::WeightedSum,
+        cost_robustness_lambda: None,
+    }
+}
+
+/// The problem's own domain table, as a solve derives it.
+#[cfg(test)]
+pub(crate) fn domain_table_of(problem: &ResolutionProblem) -> crate::domain::DomainTable {
+    crate::solver::derive_domains(problem, None)
+        .expect("fixture integrity: the fixture problem is not refuted by derive_domains")
 }
 
 /// The minimal whole-model joint-drive shape, hand-built.

@@ -193,6 +193,27 @@ impl Engine {
         crate::tolerance_combine::combine_demanded_tolerance(output_bound, purpose_bound)
     }
 
+    /// The demanded tolerance (SI metres) for one realization of
+    /// `template_name`: the tighter of the bound the template declares about
+    /// itself ([`crate::tolerance_combine::extract_own_representation_bound`])
+    /// and the active purpose's tolerance at `entity_ref`. Same shape as
+    /// [`Self::demanded_tolerance_for_output`], except that a bound the
+    /// template declares about another structure does not count (task 6189).
+    pub(crate) fn demanded_tolerance_for_realization(
+        &self,
+        template_name: &str,
+        entity_ref: &str,
+    ) -> Option<f64> {
+        let own_bound = self.eval_state.as_ref().and_then(|state| {
+            crate::tolerance_combine::extract_own_representation_bound(
+                &state.snapshot.graph.constraints,
+                template_name,
+            )
+        });
+        let purpose_bound = self.active_tolerance_for(entity_ref);
+        crate::tolerance_combine::combine_demanded_tolerance(own_bound, purpose_bound)
+    }
+
     /// Walk `module.templates`, identify (Input, Output) occurrence templates,
     /// and emit one imported-tolerance-promise diagnostic per
     /// (Input × Output × active-purpose-binding) triple by forwarding the

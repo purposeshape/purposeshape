@@ -7,11 +7,12 @@
 //!
 //! The rejected ops are B-rep edge ops, which a voxel kernel cannot run by
 //! construction, so a voxel op implemented later cannot break this contract
-//! for an unrelated reason. `query()` refuses EVERY query: the implicit-solids
-//! capability manifest's 'openvdb-cannot-serve-queries' row relies on that.
-//!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern of `tests/dense_sdf_ingest_tests.rs`.
+//! for an unrelated reason. `query()` refuses EVERY query on a live handle: the
+//! implicit-solids capability manifest's 'openvdb-cannot-serve-queries' row
+//! relies on that. The export catch-all is covered too, over a B-rep format
+//! (STEP). Queries and exports run on a live handle, because a dangling one is
+//! reported as `InvalidHandle` before the kind is refused
+//! (`dangling_handle_taxonomy.rs`).
 
 #[cfg(has_openvdb)]
 fn assert_names_variant_and_kernel(msg: &str, token: &str) {
@@ -23,6 +24,21 @@ fn assert_names_variant_and_kernel(msg: &str, token: &str) {
         msg.contains("openvdb"),
         "message does not name the kernel: {msg:?}"
     );
+}
+
+#[cfg(has_openvdb)]
+fn kernel_with_live_mesh() -> (
+    reify_kernel_openvdb::OpenVdbKernel,
+    reify_ir::GeometryHandleId,
+) {
+    let mut kernel = reify_kernel_openvdb::OpenVdbKernel::new();
+    let live = reify_ir::GeometryKernel::register_mesh_handle(
+        &mut kernel,
+        &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+    )
+    .expect("unit cube registers")
+    .id;
+    (kernel, live)
 }
 
 #[cfg(has_openvdb)]
@@ -60,15 +76,14 @@ fn execute_rejects_op_openvdb_does_not_run_naming_its_kind() {
 #[cfg(has_openvdb)]
 #[test]
 fn query_rejects_every_query_naming_its_kind() {
-    use reify_ir::{GeometryHandleId, GeometryKernel, GeometryQuery, QueryError};
-    use reify_kernel_openvdb::OpenVdbKernel;
+    use reify_ir::{GeometryKernel, GeometryQuery, QueryError};
 
+    let (kernel, live) = kernel_with_live_mesh();
     let queries = [
-        GeometryQuery::Volume(GeometryHandleId(1)),
-        GeometryQuery::BoundingBox(GeometryHandleId(1)),
-        GeometryQuery::Centroid(GeometryHandleId(1)),
+        GeometryQuery::Volume(live),
+        GeometryQuery::BoundingBox(live),
+        GeometryQuery::Centroid(live),
     ];
-    let kernel = OpenVdbKernel::new();
     for query in queries {
         match kernel.query(&query) {
             Err(QueryError::QueryFailed(msg)) => {
@@ -82,11 +97,20 @@ fn query_rejects_every_query_naming_its_kind() {
     }
 }
 
-#[cfg(not(has_openvdb))]
+#[cfg(has_openvdb)]
 #[test]
-fn unsupported_variant_errors_skipped_without_cfg() {
-    println!(
-        "unsupported_variant_errors: has_openvdb cfg not set, skipping the real-kernel \
-         catch-all contract"
-    );
+fn export_rejects_format_openvdb_does_not_write_naming_it() {
+    use reify_ir::{ExportError, ExportFormat, GeometryKernel};
+
+    let format = ExportFormat::Step;
+    let (kernel, live) = kernel_with_live_mesh();
+    let mut buf: Vec<u8> = Vec::new();
+    match kernel.export(live, format, &mut buf) {
+        Err(ExportError::FormatError(msg)) => {
+            assert_names_variant_and_kernel(&msg, &format!("{format:?}"))
+        }
+        other => panic!("expected FormatError for {format:?}, got {other:?}"),
+    }
+    assert!(buf.is_empty(), "a rejected export must write nothing");
 }
+

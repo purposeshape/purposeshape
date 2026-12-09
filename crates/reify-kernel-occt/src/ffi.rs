@@ -100,9 +100,9 @@ pub mod ffi {
         ap242_fell_back: bool,
     }
 
-    /// Which single corruption the `*_for_test` STEP fixture hooks inject into
-    /// the transferred model before the INV-AD-4 plane-angle guard runs
-    /// (#6344).
+    /// Which single fault the `*_for_test` STEP fixture hooks inject: into the
+    /// transferred model before the INV-AD-4 plane-angle guard runs (#6344),
+    /// or at the Transfer step itself (#7378).
     ///
     /// WHY INJECTION EXISTS AT ALL — the canonical statement; everything else
     /// points here. `STEPConstruct_UnitContext::Init`, the sole builder of the
@@ -182,6 +182,45 @@ pub mod ffi {
         /// (which is what consumes it) and caught by the SEPARATE mode arm —
         /// the declaration walk provably cannot see it.
         AngleModeDeg,
+        /// Hand `STEPControl_Writer::Transfer` a NULL shape in place of the
+        /// caller's, so OCCT's own Transfer returns `IFSelect_RetVoid` and
+        /// leaves the model empty. The only way to reach the Transfer-status
+        /// refusal: under `STEPControl_AsIs` every non-null input transfers
+        /// `IFSelect_RetDone` (measured on system OCCT 7.8), and a null input
+        /// is refused earlier by `reject_empty_input_shape`.
+        TransferNullShape,
+    }
+
+    /// The first byte of a fault `wrap_occt_call` envelopes: which class it
+    /// caught. The one definition of the wire tags, read by the C++ encoder
+    /// through the generated header and by `crate::ffi_fault`'s decoder. ASCII
+    /// SOH/STX/ETX: valid UTF-8, and never the first byte of a natural message.
+    #[repr(u8)]
+    enum FfiFaultTag {
+        Contract = 1,
+        Native = 2,
+        Internal = 3,
+    }
+
+    /// Which fault `raise_fault_for_test` throws, so each arm of the fault
+    /// envelope (decoded by `crate::ffi_fault`) is driven by a real C++ throw.
+    #[derive(Debug)]
+    #[repr(u8)]
+    enum FfiFaultInjection {
+        /// A `ContractViolation` inside `wrap_occt_call`.
+        Contract,
+        /// A `Standard_Failure` subclass with a message, inside `wrap_occt_call`.
+        Native,
+        /// A `Standard_Failure` subclass with NO message, inside `wrap_occt_call`.
+        NativeEmptyMessage,
+        /// A plain `std::exception` inside `wrap_occt_call`.
+        Internal,
+        /// A non-`std::exception` throw (`throw 42`) inside `wrap_occt_call`.
+        Unknown,
+        /// A `ContractViolation` inside a `wrap_occt_call` nested in another.
+        Nested,
+        /// A `std::runtime_error` thrown OUTSIDE any `wrap_occt_call`.
+        Unenveloped,
     }
 
     /// Result of `export_step_with_injected_fault_for_test` (#6344): the STEP
@@ -1337,7 +1376,8 @@ pub mod ffi {
         ///
         /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
         /// Negative or NaN values cause the C++ implementation to throw a
-        /// `std::runtime_error`, which maps to `Err(QueryError::QueryFailed(_))` at the
+        /// `ContractViolation`, which maps to
+        /// `Err(QueryError::Kernel(KernelFault::ContractViolation { .. }))` at the
         /// Rust call site rather than silently returning a misleading `false`.
         fn point_on_shape(
             shape: &OcctShape,
@@ -1353,8 +1393,10 @@ pub mod ffi {
         /// returns `true` when `State() == TopAbs_IN || State() == TopAbs_ON`.
         ///
         /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-        /// Negative or NaN values cause the C++ implementation to throw, which maps to
-        /// `Err(QueryError::QueryFailed(_))` at the Rust call site.
+        /// Negative or NaN values cause the C++ implementation to throw a
+        /// `ContractViolation`, which maps to
+        /// `Err(QueryError::Kernel(KernelFault::ContractViolation { .. }))` at the
+        /// Rust call site.
         fn contains_solid(
             shape: &OcctShape,
             px: f64,
@@ -1371,8 +1413,10 @@ pub mod ffi {
         /// Hausdorff distance is deferred to v0.4 per PRD §5.1 + Open Question §10.
         ///
         /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-        /// Negative or NaN values cause the C++ implementation to throw, which maps to
-        /// `Err(QueryError::QueryFailed(_))` at the Rust call site.
+        /// Negative or NaN values cause the C++ implementation to throw a
+        /// `ContractViolation`, which maps to
+        /// `Err(QueryError::Kernel(KernelFault::ContractViolation { .. }))` at the
+        /// Rust call site.
         fn geo_equiv_topo_sample(
             a: &OcctShape,
             b: &OcctShape,
@@ -1631,6 +1675,10 @@ pub mod ffi {
         /// (already caught by `get_shape`). Default construction cannot throw,
         /// so this returns a plain `UniquePtr` (no `Result`).
         fn make_null_shape_for_test() -> UniquePtr<OcctShape>;
+
+        /// Always fails, with the fault `injection` names (see
+        /// [`FfiFaultInjection`]).
+        fn raise_fault_for_test(injection: FfiFaultInjection) -> Result<()>;
 
         /// `body_shape_kind`'s TopAbs switch on a raw `TopAbs_ShapeEnum`
         /// ordinal: the only way to reach its `TopAbs_SHAPE` arm, since no

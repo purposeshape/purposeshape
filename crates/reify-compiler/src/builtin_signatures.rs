@@ -117,7 +117,7 @@
 //!   dimension) and Range slots (`edges_by_length` / `faces_by_area`).
 //! - **Indirect gating is not gating.** `rounded_box` / `rounded_rect` /
 //!   `zone_cylinder` / `zone_annulus` / `zone_profile` DESUGAR into
-//!   Box/Cylinder/Rectangle/Circle/Pipe/Thicken ops, so their own surface
+//!   Box/Cylinder/Rectangle/Circle/Pipe/OffsetSolid ops, so their own surface
 //!   arguments never reach a gated position under these names. A slot here
 //!   would be NEW coverage whose arg name disagrees with whatever the eval
 //!   layer reports for the desugared op — breaking the same-wording premise
@@ -777,7 +777,7 @@ pub(crate) fn builtin_arg_slots(name: &str, arg_count: usize) -> &'static [Check
         // NOT slotted here, each for a stated reason rather than by omission:
         // - `rounded_box` / `zone_cylinder` / `zone_annulus` / `zone_profile` —
         //   gated only INDIRECTLY. They DESUGAR into Box/Cylinder/Rectangle/
-        //   Circle/Pipe/Thicken ops, so their own surface arguments never reach
+        //   Circle/Pipe/OffsetSolid ops, so their own surface arguments never reach
         //   a gated position under these names. A slot here would therefore be
         //   NEW coverage whose arg name disagrees with whatever the eval layer
         //   reports for the desugared op — breaking D9's same-wording premise.
@@ -1299,9 +1299,9 @@ pub(crate) fn check_builtin_arg_types(
                 //
                 // Two precedents make the same call elsewhere in the compiler,
                 // and this arm aligns with both rather than inventing a rule:
-                // `type_compat::is_mul_div_gradualism_skip` (type_compat.rs,
-                // cited from expr.rs:2037) already lists `ScalarParam`
-                // alongside `TypeParam` as a DEFER kind; and
+                // `operator_typing::is_gradual_operand` (operator_typing.rs)
+                // already lists `ScalarParam` alongside `TypeParam` as a
+                // DEFER kind; and
                 // `type_acceptance::scalar_param_arg_defers_at_scalar_slot`
                 // (task 5627 γ D4-5 / PRD invariant I5)
                 // makes the identical call at the struct-ctor layer.

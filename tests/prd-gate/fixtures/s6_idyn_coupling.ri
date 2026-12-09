@@ -6,8 +6,8 @@ import std.dynamics
 
 // Probe: an open chain with a coupling body through trajectory inverse dynamics.
 structure def CouplingIdyn {
-    let mp_a = MassProperties(mass: 2kg, com: point3(0mm, 0mm, 0mm), inertia: [[0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]])
-    let mp_b = MassProperties(mass: 3kg, com: point3(0mm, 0mm, 0mm), inertia: [[0.2, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.2]])
+    let mp_a = MassProperties(mass: 2kg, com: point3(0mm, 0mm, 0mm), inertia: diag([0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2]))
+    let mp_b = MassProperties(mass: 3kg, com: point3(0mm, 0mm, 0mm), inertia: diag([0.2kg*m^2/rad^2, 0.2kg*m^2/rad^2, 0.2kg*m^2/rad^2]))
     let j_x = prismatic(dir(1, 0, 0), 0mm .. 1000mm)
     let j_c = couple(j_x, -1.0)
     let m0 = mechanism()

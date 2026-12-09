@@ -32,7 +32,8 @@ impl Core {
     /// the work no other live request waits on is dropped.
     ///
     /// A request keeps its demand, and what its answers read, until the
-    /// host or its budget ends it. The first request on a snapshot made by
+    /// host or its budget ends it or its demand is replaced
+    /// (`replace_demand`). The first request on a snapshot made by
     /// `Snapshot::edit` takes what the new snapshot inherits (contract
     /// 4.4): what is kept then on the snapshot it was edited from, if a
     /// live request is on that one and none there still wants an answer,
@@ -49,13 +50,30 @@ impl Core {
         self.executor.evaluate(snapshot, demand, budget)
     }
 
+    /// Replaces what `request` demands with `demand` (contract 2.4). A path
+    /// newly demanded is answered as `evaluate` answers one: told at once
+    /// where the snapshot has answered it, otherwise once it is answered,
+    /// and kept from then on. A path still demanded is not told again. A
+    /// path no longer demanded is told nothing more and leaves what the
+    /// request keeps, so a snapshot edited afterwards does not inherit it
+    /// through this request (contract 4.4); the work no live request still
+    /// waits on is dropped, as `end` drops it. Replacing the demand of a
+    /// request the core has already ended does nothing.
+    ///
+    /// # Panics
+    ///
+    /// If another core opened `request`.
+    pub fn replace_demand(&mut self, request: &Request, demand: Demand) {
+        self.executor.replace_demand(request, demand);
+    }
+
     /// Ends `request`, dropping every node in progress that no live request
     /// still waits on, directly or through what it reads; a running section
-    /// such a body started is told through `cancelled`. Its demand is
-    /// released: what only it kept is no longer inherited by a later
-    /// snapshot. A snapshot that already inherited from its snapshot keeps
-    /// what it took, so ending the request afterwards drops only the work
-    /// nothing else needs. Ending the last live request on a snapshot while
+    /// such a body started is told through `cancelled`. Its demand, as last
+    /// replaced, is released: what only it kept is no longer inherited by a
+    /// later snapshot. A snapshot that already inherited from its snapshot
+    /// keeps what it took, so ending the request afterwards drops only the
+    /// work nothing else needs. Ending the last live request on a snapshot while
     /// what it inherited is still being confirmed leaves the snapshot able
     /// to answer, but no snapshot edited from it inherits from it. Ending a
     /// request the core has already ended does nothing.

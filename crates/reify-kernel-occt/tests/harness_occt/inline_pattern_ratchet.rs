@@ -8,8 +8,12 @@
 //! (γ2, ε, θ, δ) add rows here; ι's rows (viii)–(x) home each lib.rs
 //! partition's OCCT calls in history.rs, query.rs and execute.rs, θ's row
 //! (xi) homes every channel send in handle.rs's `call` / `call_async` / `job`
-//! transport, and δ's row (xii) caps ffi.rs's `fn <type>_op_history_<x>`
-//! declarations at one records accessor and one take fn per history type. Equal
+//! transport, δ's row (xii) caps ffi.rs's `fn <type>_op_history_<x>`
+//! declarations at one records accessor and one take fn per history type, and
+//! μ's row (xiii) builds the channel-death `ChannelDied` only in handle.rs's
+//! `chan_died`, which reads the recorded actor state, and λ2's row (xiv) bans
+//! a `map_err` closure that flattens its bound error into a stringly failure
+//! variant as `<bound>.to_string()`, erasing the error's class. Equal
 //! validation messages across entry points are a behavioural property, guarded
 //! by `op_args_entry_point_parity.rs`, not a row here. γ2's rows (iv)–(vi) share one homed-uses mechanism: named
 //! identifiers used only inside their home fns, every home seen using one.
@@ -951,12 +955,22 @@ fn row_ii_handle_as_f64_within_baseline() {
 struct HomedRow {
     id: &'static str,
     idents: &'static [&'static str],
-    /// When set, only a use immediately preceded by one of these texts counts.
-    receivers: Option<&'static [&'static str]>,
+    form: UseForm,
     /// `(file basename, fn)` pairs where a use is at home.
     homes: &'static [(&'static str, &'static str)],
     baseline: usize,
     remedy: &'static str,
+}
+
+/// Which whole-token occurrences of a row's identifiers count as uses.
+enum UseForm {
+    Any,
+    /// Only a use immediately preceded by one of these texts.
+    After(&'static [&'static str]),
+    /// Only a struct expression or pattern: the token, or `Self` inside an
+    /// impl whose self type is the token, is followed by `{` and is not the
+    /// type named by a declaration, an impl header or a return type.
+    StructExpr,
 }
 
 #[derive(Debug, Default)]
@@ -979,18 +993,100 @@ fn has_receiver(text: &str, at: usize, receiver: &str) -> bool {
         .is_some_and(|rest| starts_token(text.as_bytes(), rest.len()))
 }
 
+fn is_struct_expr(text: &str, at: usize, ident: &str) -> bool {
+    let bytes = text.as_bytes();
+    let braced = bytes.get(skip_ws(bytes, at + ident.len())) == Some(&b'{');
+    let before = text[..at].trim_end();
+    let names_a_type = ["struct", "enum", "union", "impl", "for", "->"]
+        .iter()
+        .any(|kw| has_receiver(before, before.len(), kw));
+    braced && !names_a_type
+}
+
+/// `header` with a leading generic parameter list `<…>` removed.
+fn after_generics(header: &str) -> &str {
+    let header = header.trim_start();
+    if !header.starts_with('<') {
+        return header;
+    }
+    let bytes = header.as_bytes();
+    let mut depth = 0usize;
+    for (k, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' => depth += 1,
+            b'>' if k > 0 && bytes[k - 1] == b'-' => {}
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &header[k + 1..];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+/// The last path segment of the self type an impl header names, the header
+/// being the text between `impl` and its `{`: `<T> Tr for a::Foo<T> where …`
+/// names `Foo`. `None` for a self type that is not a path, such as `&Foo`.
+fn impl_self_type(header: &str) -> Option<&str> {
+    let header = ident_offsets(header, "where")
+        .next()
+        .map_or(header, |at| &header[..at]);
+    let ty = match ident_offsets(header, "for").last() {
+        Some(at) => &header[at + "for".len()..],
+        None => after_generics(header),
+    }
+    .trim_start();
+    let end = ty
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .unwrap_or(ty.len());
+    ty[..end].rsplit("::").next().filter(|seg| !seg.is_empty())
+}
+
+/// Offsets of `Self` struct expressions and patterns in the body of an impl
+/// whose self type is one of the row's identifiers. An `impl Trait` type in a
+/// signature reads as naming its trait, never a row's struct, so it adds none.
+fn self_struct_exprs(row: &HomedRow, text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let no_literals = vec![false; bytes.len()];
+    let bodies: Vec<(usize, usize)> = ident_offsets(text, "impl")
+        .filter_map(|at| {
+            let open = at + text[at..].find('{')?;
+            let ty = impl_self_type(&text[at + "impl".len()..open])?;
+            row.idents
+                .contains(&ty)
+                .then(|| (open, matching_brace(bytes, &no_literals, open)))
+        })
+        .collect();
+    ident_offsets(text, "Self")
+        .filter(|&at| is_struct_expr(text, at, "Self"))
+        .filter(|at| {
+            bodies
+                .iter()
+                .any(|&(open, close)| (open..close).contains(at))
+        })
+        .collect()
+}
+
 /// Byte offsets of every use of the row's identifiers in `text`, in order.
 fn use_offsets(row: &HomedRow, text: &str) -> Vec<usize> {
     let mut offsets: Vec<usize> = row
         .idents
         .iter()
-        .flat_map(|ident| ident_offsets(text, ident))
-        .filter(|&at| !is_declared_name(text, at))
-        .filter(|&at| {
-            row.receivers
-                .is_none_or(|rs| rs.iter().any(|r| has_receiver(text, at, r)))
+        .flat_map(|&ident| ident_offsets(text, ident).map(move |at| (ident, at)))
+        .filter(|&(_, at)| !is_declared_name(text, at))
+        .filter(|&(ident, at)| match row.form {
+            UseForm::Any => true,
+            UseForm::After(rs) => rs.iter().any(|r| has_receiver(text, at, r)),
+            UseForm::StructExpr => is_struct_expr(text, at, ident),
         })
+        .map(|(_, at)| at)
         .collect();
+    if let UseForm::StructExpr = row.form {
+        offsets.extend(self_struct_exprs(row, text));
+    }
     offsets.sort_unstable();
     offsets
 }
@@ -1078,7 +1174,7 @@ const ROW_IV_BOOLEAN: HomedRow = HomedRow {
         "boolean_op_history_records",
         "boolean_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_boolean_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_boolean_history",
@@ -1090,7 +1186,7 @@ const ROW_IV_LOCAL_FEATURE: HomedRow = HomedRow {
         "local_feature_op_history_records",
         "local_feature_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_local_feature_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_local_feature_history",
@@ -1102,7 +1198,7 @@ const ROW_IV_SWEEP: HomedRow = HomedRow {
         "sweep_op_history_records",
         "sweep_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_sweep_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_sweep_history",
@@ -1114,7 +1210,7 @@ const ROW_IV_LOFT: HomedRow = HomedRow {
         "loft_op_history_records",
         "loft_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_loft_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_loft_history",
@@ -1152,7 +1248,7 @@ const ROW_V: HomedRow = HomedRow {
         "extract_vertices",
         "sub_shapes",
     ],
-    receivers: Some(&["self.", "Self::", "OcctKernel::", "store."]),
+    form: UseForm::After(&["self.", "Self::", "OcctKernel::", "store."]),
     homes: &[
         ("lib.rs", "extract_edges"),
         ("lib.rs", "extract_faces"),
@@ -1173,7 +1269,7 @@ fn row_v_selection_membership_mapping_within_baseline() {
 const ROW_VI: HomedRow = HomedRow {
     id: "vi",
     idents: &["get_edges", "get_faces", "get_vertices"],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("shape_store.rs", "sub_shapes")],
     baseline: 0,
     remedy: "enumerate sub-shapes through ShapeStore::sub_shapes",
@@ -1205,11 +1301,13 @@ fn skip_ws(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// One past the parameter list of a `map_err(` head, whose `map_err` token
-/// starts at `at`, when its closure (`move` optional) discards its argument:
-/// the parameter is `_` or a `_`-led name such as `_e`, typed or not. `None`
-/// when the closure binds its argument.
-fn discarding_closure_body(bytes: &[u8], at: usize) -> Option<usize> {
+/// The parameter name and one past the parameter list of a `map_err(` head,
+/// whose `map_err` token starts at `at`, when it takes a one-parameter closure
+/// (`move` optional) whose parameter is an identifier, typed or not. `None`
+/// when the head takes no such closure. The one closure-head grammar rows
+/// (vii) and (xiv) share.
+fn closure_param(text: &str, at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
     let mut i = skip_ws(bytes, at + "map_err".len());
     if bytes.get(i) != Some(&b'(') {
         return None;
@@ -1222,20 +1320,30 @@ fn discarding_closure_body(bytes: &[u8], at: usize) -> Option<usize> {
         return None;
     }
     i = skip_ws(bytes, i + 1);
-    if bytes.get(i) != Some(&b'_') {
-        return None;
-    }
-    i += 1;
+    let start = i;
     while bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
         i += 1;
     }
+    if i == start {
+        return None;
+    }
+    let name = &text[start..i];
     i = skip_ws(bytes, i);
     if bytes.get(i) == Some(&b':') {
         while bytes.get(i).is_some_and(|&b| b != b'|') {
             i += 1;
         }
     }
-    (bytes.get(i) == Some(&b'|')).then_some(i + 1)
+    (bytes.get(i) == Some(&b'|')).then_some((name, i + 1))
+}
+
+/// One past the parameter list of a `map_err(` head whose [`closure_param`]
+/// discards its argument: the parameter is `_` or a `_`-led name such as `_e`.
+/// `None` when the closure binds its argument.
+fn discarding_closure_body(text: &str, at: usize) -> Option<usize> {
+    closure_param(text, at)
+        .filter(|(name, _)| name.starts_with('_'))
+        .map(|(_, body)| body)
 }
 
 /// The segments of the `::`-separated path starting at `at`.
@@ -1281,7 +1389,7 @@ fn row_vii_scan(label: &str, src: &str) -> RowVii {
     let source_lines: Vec<&str> = src.lines().collect();
     let mut scan = RowVii::default();
     for at in ident_offsets(&text, "map_err") {
-        let Some(body) = discarding_closure_body(text.as_bytes(), at) else {
+        let Some(body) = discarding_closure_body(&text, at) else {
             continue;
         };
         scan.heads += 1;
@@ -1343,7 +1451,7 @@ const ROW_VIII: HomedRow = HomedRow {
         "make_pipe_with_history",
         "make_loft_with_history",
     ],
-    receivers: Some(&["ffi::"]),
+    form: UseForm::After(&["ffi::"]),
     homes: &[
         ("history.rs", "boolean_fuse_with_history"),
         ("history.rs", "boolean_cut_with_history"),
@@ -1384,10 +1492,14 @@ const ROW_IX: HomedRow = HomedRow {
         "query_edge_tangent",
         "query_volume_measurement",
     ],
-    receivers: Some(&["ffi::"]),
-    homes: &[("query.rs", "query"), ("query.rs", "volume_measurement")],
+    form: UseForm::After(&["ffi::"]),
+    homes: &[
+        ("query.rs", "query"),
+        ("query.rs", "volume_measurement"),
+        ("query.rs", "bounds"),
+    ],
     baseline: 0,
-    remedy: "answer through query::query / query::volume_measurement",
+    remedy: "answer through query::query / query::volume_measurement / query::bounds",
 };
 
 #[test]
@@ -1408,7 +1520,7 @@ const ROW_X: HomedRow = HomedRow {
         "make_torus",
         "make_half_space",
     ],
-    receivers: Some(&["ffi::"]),
+    form: UseForm::After(&["ffi::"]),
     homes: &[("execute.rs", "execute")],
     baseline: 0,
     remedy: "build through an execute::execute arm",
@@ -1428,7 +1540,7 @@ fn row_x_solid_primitive_builders_only_in_execute() {
 const ROW_XI: HomedRow = HomedRow {
     id: "xi",
     idents: &["send", "blocking_send", "try_send"],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[
         ("handle.rs", "call"),
         ("handle.rs", "call_async"),
@@ -1505,6 +1617,147 @@ fn row_xii_op_history_ffi_declarations_within_baseline() {
          baseline edit:\n{}",
         live.len(),
         render(&live)
+    );
+}
+
+// ── row (xiii): channel death built only in chan_died ───────────────────────
+
+// A struct expression or pattern of `ChannelDied` counts, and so does one of
+// `Self` inside an `impl ChannelDied` or `impl Trait for ChannelDied` body; its
+// declaration, impl headers and return types do not. Blind spot: a hand-written
+// conversion such as `.map_err(|died| GeometryError::OperationFailed(died.to_string()))`
+// names no `ChannelDied` token. Row (xiv) flags that exact form, and the
+// per-family panic tests in harness_occt_kernel/handle.rs hold the `?`
+// conversion.
+const ROW_XIII: HomedRow = HomedRow {
+    id: "xiii",
+    idents: &["ChannelDied"],
+    form: UseForm::StructExpr,
+    homes: &[("handle.rs", "chan_died")],
+    baseline: 0,
+    remedy: "build it only through OcctKernelHandle::chan_died(op), which reads the actor-state \
+             cell, and convert it with `?` through the error type's From<ChannelDied>",
+};
+
+#[test]
+fn row_xiii_channel_died_built_only_in_chan_died() {
+    assert_homed_row(&ROW_XIII);
+}
+
+// ── row (xiv): errors flattened to their Display text ───────────────────────
+
+const ROW_XIV_BASELINE: usize = 0;
+
+/// The stringly failure variants a binding `map_err` must not flatten its
+/// argument into.
+const ROW_XIV_VARIANTS: &[&str] = &[
+    "OperationFailed",
+    "QueryFailed",
+    "IoError",
+    "FormatError",
+    "TessellationFailed",
+];
+
+#[derive(Debug, Default)]
+struct RowXiv {
+    live: Vec<Finding>,
+    /// Binding `map_err` heads examined, whatever their body.
+    heads: usize,
+}
+
+/// The bound name and body offset of a `map_err(` head whose [`closure_param`]
+/// binds its argument to a name not led by `_`. The mirror of
+/// [`discarding_closure_body`]: `None` when the closure discards its argument
+/// or the head takes no closure.
+fn binding_closure_param(text: &str, at: usize) -> Option<(&str, usize)> {
+    closure_param(text, at).filter(|(name, _)| !name.starts_with('_'))
+}
+
+/// One past the token sequence `tokens` read from `at`, whitespace allowed
+/// before each token; a word token must end at a word boundary.
+fn after_tokens(bytes: &[u8], mut at: usize, tokens: &[&str]) -> Option<usize> {
+    for token in tokens {
+        at = skip_ws(bytes, at);
+        if !bytes[at..].starts_with(token.as_bytes()) {
+            return None;
+        }
+        at += token.len();
+        if token.bytes().all(is_ident_byte) && bytes.get(at).is_some_and(|&b| is_ident_byte(b)) {
+            return None;
+        }
+    }
+    Some(at)
+}
+
+/// Does the closure body at `body`, braced or not, lead with a path ending in
+/// one of [`ROW_XIV_VARIANTS`] applied to exactly `<bound>.to_string()`?
+fn flattens_to_display_text(text: &str, body: usize, bound: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = skip_ws(bytes, body);
+    if bytes.get(i) == Some(&b'{') {
+        i = skip_ws(bytes, i + 1);
+    }
+    let segments = path_segments(text, i);
+    if !segments
+        .last()
+        .is_some_and(|last| ROW_XIV_VARIANTS.contains(last))
+    {
+        return false;
+    }
+    let path_end = i + segments.iter().map(|s| s.len() + "::".len()).sum::<usize>() - "::".len();
+    after_tokens(
+        bytes,
+        path_end,
+        &["(", bound, ".", "to_string", "(", ")", ")"],
+    )
+    .is_some()
+}
+
+/// Scans the whole production text, as row (vii) does, so a brace-bodied
+/// closure split across lines is read whole.
+fn row_xiv_scan(label: &str, src: &str) -> RowXiv {
+    let text = production_view(src).skeleton_lines().join("\n");
+    let source_lines: Vec<&str> = src.lines().collect();
+    let mut scan = RowXiv::default();
+    for at in ident_offsets(&text, "map_err") {
+        let Some((bound, body)) = binding_closure_param(&text, at) else {
+            continue;
+        };
+        scan.heads += 1;
+        if flattens_to_display_text(&text, body, bound) {
+            let line = text[..at].matches('\n').count() + 1;
+            scan.live.push(Finding {
+                file: label.to_owned(),
+                line,
+                text: source_lines[line - 1].trim().to_owned(),
+            });
+        }
+    }
+    scan
+}
+
+#[test]
+fn row_xiv_no_map_err_flattens_its_error_to_a_string() {
+    let mut scan = RowXiv::default();
+    for (label, src) in production_sources(crate_sources()) {
+        let file_scan = row_xiv_scan(&label, &src);
+        scan.live.extend(file_scan.live);
+        scan.heads += file_scan.heads;
+    }
+    assert!(
+        scan.heads > 0,
+        "row (xiv): no binding `map_err` head found in production code, so the matcher may be \
+         reading nothing"
+    );
+    assert!(
+        within_baseline(scan.live.len(), ROW_XIV_BASELINE),
+        "row (xiv): {} `map_err(|e| …::<Variant>(e.to_string()))` flattening(s) > baseline \
+         {ROW_XIV_BASELINE}. Instead, propagate with `?`: an FFI fault as \
+         `.map_err(FfiFault::from)?`, and a GeometryError, TessError or std::io::Error through \
+         reify-ir's From impls, which keep the error's class; a new instance needs a visible \
+         baseline edit:\n{}",
+        scan.live.len(),
+        render(&scan.live)
     );
 }
 
@@ -2756,4 +3009,223 @@ mod tests {
         .collect();
     assert_eq!(lines, vec![2, 4]);
     assert!(row_xii_scan("src/history_decode.rs", src).is_empty());
+}
+
+// ── self-tests: row (xiii) ──────────────────────────────────────────────────
+
+#[test]
+fn row_xiii_flags_builds_and_patterns_outside_chan_died_and_clears_at_home() {
+    let src = snippet(
+        r#"
+fn call(&self) -> Result<R, ChannelDied> {
+    answer.blocking_recv().map_err(|_| ChannelDied { op: "query", state: ActorState::Shutdown })
+}
+fn describe(died: ChannelDied) -> &'static str {
+    let ChannelDied { op, .. } = died;
+}
+fn chan_died(&self, op: &'static str) -> ChannelDied { ChannelDied { op, state: self.state.read() } }
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    let live: Vec<usize> = scan.live.iter().map(|f| f.line).collect();
+    assert_eq!(live, vec![2, 5]);
+    assert_eq!(
+        unseen_homes(&ROW_XIII, &scan.homes_seen),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn row_xiii_ignores_declarations_impl_headers_return_types_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+pub struct ChannelDied {
+    op: &'static str,
+}
+impl std::fmt::Display for ChannelDied {
+    fn fmt(&self) {}
+}
+impl ChannelDied {
+    fn chan_died(&self) -> ChannelDied {
+        self.died.clone()
+    }
+}
+fn call(&self) -> Result<R, ChannelDied> {
+    // ChannelDied { op: "call" }
+    let label = "ChannelDied { op }";
+}
+#[cfg(test)]
+mod tests {
+    fn probe() {
+        let died = ChannelDied { op: "probe", state: ActorState::Running };
+    }
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert!(scan.homes_seen.is_empty(), "{scan:?}");
+}
+
+#[test]
+fn row_xiii_flags_self_builds_and_patterns_only_inside_an_impl_of_channel_died() {
+    let src = snippet(
+        r#"
+impl ChannelDied {
+    fn shutdown(op: &'static str) -> Self {
+        Self { op, state: ActorState::Shutdown }
+    }
+    fn chan_died(&self, op: &'static str) -> Self { Self { op, state: self.state.read() } }
+}
+impl<T> Clone for crate::handle::ChannelDied where T: for<'a> Fn(&'a u8) {
+    fn clone(&self) -> Self { let Self { op, state } = self; }
+}
+impl From<ChannelDied> for GeometryError {
+    fn from(died: ChannelDied) -> Self {
+        Self { message: died.to_string() }
+    }
+}
+impl<F: Fn() -> ChannelDied> Wrapper<F> {
+    fn wrap(f: F) -> Self { Self { f } }
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    let live: Vec<usize> = scan.live.iter().map(|f| f.line).collect();
+    assert_eq!(live, vec![3, 8]);
+    assert_eq!(
+        unseen_homes(&ROW_XIII, &scan.homes_seen),
+        Vec::<String>::new()
+    );
+}
+
+// ── self-tests: row (xiv) ───────────────────────────────────────────────────
+
+fn row_xiv_live_lines(src: &str) -> Vec<usize> {
+    row_xiv_scan("src/lib.rs", src)
+        .live
+        .iter()
+        .map(|f| f.line)
+        .collect()
+}
+
+#[test]
+fn row_xiv_flags_each_flattening_variant_on_one_line() {
+    let src = snippet(
+        r#"
+fn x(&self, shape: &OcctShape) -> Result<(), E> {
+    let a = ffi::make_box(1.0).map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+    let b = ffi::query_volume(shape).map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+    let c = writer.write_all(bytes).map_err(|e| ExportError::IoError(e.to_string()))?;
+    let d = ffi::export_step(shape).map_err(|e| ExportError::FormatError(e.to_string()))?;
+    let f = ffi::tessellate(shape).map_err(|e| TessError::TessellationFailed(e.to_string()))?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn row_xiv_flags_a_renamed_binding_a_typed_binding_and_a_move_closure() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, QueryError> {
+    let a = ffi::query_area(shape).map_err(|err| QueryError::QueryFailed(err.to_string()))?;
+    let b = ffi::query_length(shape)
+        .map_err(|x: cxx::Exception| QueryError::QueryFailed(x.to_string()))?;
+    let c = ffi::query_volume(shape).map_err(move |e| QueryError::QueryFailed(e.to_string()))?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2, 4, 5]);
+}
+
+#[test]
+fn row_xiv_flags_the_brace_bodied_form_across_lines() {
+    let src = snippet(
+        r#"
+fn e(&self, shape: &OcctShape) -> Result<(), ExportError> {
+    let result = ffi::export_step(shape, schema)
+        .map_err(FfiFault::from)
+        .map_err(|e| {
+            ExportError::FormatError(e.to_string())
+        })?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![4]);
+}
+
+#[test]
+fn row_xiv_flags_a_qualified_error_path() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, reify_ir::QueryError> {
+    ffi::query_area(shape).map_err(|e| reify_ir::QueryError::QueryFailed(e.to_string()))
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2]);
+}
+
+#[test]
+fn row_xiv_clears_once_rewritten_to_the_question_mark() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, QueryError> {
+    Ok(ffi::query_area(shape).map_err(FfiFault::from)?)
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        scan.heads, 0,
+        "`map_err(FfiFault::from)` binds no closure parameter"
+    );
+}
+
+#[test]
+fn row_xiv_does_not_flag_added_context_another_argument_an_unlisted_target_or_a_discard() {
+    let src = snippet(
+        r#"
+fn x(&self, shape: &OcctShape, other: &str) -> Result<(), E> {
+    let a = ffi::make_box(1.0).map_err(|e| GeometryError::OperationFailed(format!("ctx: {e}")))?;
+    let b = ffi::query_area(shape).map_err(|e| QueryError::QueryFailed(other.to_string()))?;
+    let c = ffi::read_step(bytes).map_err(|e| StepBodyError::Native { detail: e.to_string() })?;
+    let d = ffi::query_length(shape).map_err(|_| QueryError::QueryFailed(area()))?;
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        scan.heads, 3,
+        "the three binding heads are examined, the `|_|` one is not"
+    );
+}
+
+#[test]
+fn row_xiv_ignores_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+/// Never `.map_err(|e| QueryError::QueryFailed(e.to_string()))`.
+fn q() {
+    // .map_err(|e| GeometryError::OperationFailed(e.to_string())) was the old flattening
+    let _hint = ".map_err(|e| TessError::TessellationFailed(e.to_string()))";
+}
+#[cfg(test)]
+mod tests {
+    fn t(shape: &OcctShape) -> Result<f64, QueryError> {
+        ffi::query_area(shape).map_err(|e| QueryError::QueryFailed(e.to_string()))
+    }
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        scan.heads, 0,
+        "no production binding `map_err` head remains"
+    );
 }

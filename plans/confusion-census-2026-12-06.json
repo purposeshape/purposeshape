@@ -1,0 +1,1541 @@
+{
+  "record_version": 2,
+  "run_id": "census-reify-20261206",
+  "date": "2026-12-06",
+  "project_id": "reify",
+  "project_root": "/home/leo/src/reify",
+  "force": false,
+  "method": {
+    "run_id": "census-reify-20261206",
+    "as_of_sha": "959ed158f83c7ff5624955b353e3ee16d34f0f47",
+    "since": "2eebd70872c1dce4c957f7ffcc5fb544f21fd1f4",
+    "evidence": {
+      "window": [
+        "2026-11-06T00:00:00+00:00",
+        "2026-12-06T00:00:00+00:00"
+      ],
+      "sessions_enumerated": 5263,
+      "skipped_coded": 376,
+      "skipped_zero_signal": 2448,
+      "mined": 40,
+      "ledger_rows": 521
+    },
+    "verification": {
+      "confirmed": 4,
+      "weakened": 0,
+      "refuted": 9,
+      "unverified": 0
+    },
+    "cost": {
+      "miner_calls": 40,
+      "verify_calls": 17,
+      "synthesis_calls": 1,
+      "probe_calls": 3,
+      "embedding_calls": 1,
+      "wall_clock_secs": 733.62
+    },
+    "inputs_consumed": [
+      "review-reify-20261015",
+      "review-all-reify-20261010"
+    ],
+    "extra": {
+      "inputs_consumed_note": "/hotspot-survey: no record matching plans/bug-hotspot-survey-<YYYY-MM-DD>[-<n>]-full-findings.json",
+      "screened": {
+        "title": 0,
+        "session": 0,
+        "key": 0,
+        "cross_instrument": 0
+      },
+      "attached": 0,
+      "adjudicated": 10,
+      "ledger_created_this_run": false,
+      "ledger_state": "ok",
+      "ledger_pruned": 405,
+      "ledger_error": null,
+      "verify_normalisations": {
+        "anchor_rewritten": 0,
+        "anchor_from_remediation": 0,
+        "anchor_from_title": 0,
+        "tag_dropped": 0,
+        "severity_missing": 0,
+        "severity_substituted": 0,
+        "severity_reason_missing": 0,
+        "route_defaulted": 0,
+        "remediation_rejected": 0,
+        "reason_missing": 0
+      },
+      "reverify": {
+        "due": 4,
+        "offered": 4,
+        "gone": 3,
+        "present": 1,
+        "inconclusive": 0,
+        "deferred": 0
+      },
+      "slug_rejections": {
+        "count": 0,
+        "values": [],
+        "values_omitted": 0
+      }
+    }
+  },
+  "mining": {
+    "batch_stats": [
+      {
+        "index": 0,
+        "total": 20,
+        "succeeded": 20,
+        "failed": 0,
+        "dup_rate": 0.9,
+        "saturated": true,
+        "status": "ok"
+      },
+      {
+        "index": 1,
+        "total": 20,
+        "succeeded": 20,
+        "failed": 0,
+        "dup_rate": 0.95,
+        "saturated": true,
+        "status": "ok"
+      }
+    ],
+    "stop_reason": "saturated",
+    "max_batches": 50
+  },
+  "verify_coverage": {
+    "novel": 3,
+    "offered": 3,
+    "cap": 150
+  },
+  "mass_rejection": null,
+  "dropped_verdicts": [],
+  "matrix_md": "| origin \\ manifested | implement | recon | unknown |\n| --- | --- | --- | --- |\n| prd | 1 | 1 | 0 |\n| unknown | 0 | 0 | 2 |\n",
+  "synthesis": {
+    "outcome": "ok",
+    "calls": 1,
+    "reason": null,
+    "brief": {
+      "run_id": "census-reify-20261206",
+      "new": [
+        {
+          "key": "fk-0fe73c540ad9",
+          "entry_id": "entry-cand-20261124-4",
+          "title": "PRD acceptance criterion names a type (SchemaNode) that does not exist in code; the substitute mapping is recorded only in scattered comments and notes",
+          "cause": "The PRD words a criterion in terms of a forward-looking architectural concept (SchemaNode) that was never built as a Rust type. The real stand-in, EvaluationGraph::topology_fingerprint(), is documented only in production comments, tests and notes. An agent working from the PRD searches for a nonexistent symbol and must reconstruct the mapping from several files, which raises the cost and risk of the next change.",
+          "area": "repo",
+          "anchor": "docs/prds/auto-type-param-resolution.md",
+          "tags": [
+            "h11",
+            "h1",
+            "comments",
+            "kind:confusion"
+          ],
+          "origin_phase": "prd",
+          "manifested_phase": "recon",
+          "sessions": [
+            "c0a446fc-6680-427f-be4f-e322ea0270bb/subagents/agent-a67f39a23f2f0d2b9"
+          ],
+          "verdict": {
+            "severity": "low",
+            "severity_reason": "The cost is contained: a reader greps for a missing symbol and then finds the mapping in the test file. It is worth fixing when the PRD is next touched.",
+            "reason": "docs/prds/auto-type-param-resolution.md criterion 7 (line 96, also lines 31, 68 and 109) says 'Resolution flips a SchemaNode's topology fingerprint'. No SchemaNode type exists in crates/. Every crates/ hit is a comment or a test doc-comment: auto_type_param.rs:100 and :1368, forall_elaborate.rs:141, :294 and :310, forall_statement_lower_tests.rs:2270 and :2456, and the test at crates/reify-eval/tests/harness_auto_resolution/auto_type_param_topology_trigger_tests.rs:50-54. That test file says the fingerprint stands in for the 'SchemaNode.compute()' concept in arch \u00a76.2-6.4. The PRD never mentions topology_fingerprint (0 matches), so the mapping from SchemaNode to the real mechanism is recorded only in code comments and tests. An agent working from the PRD has to reconstruct it from several files.",
+            "proposal": "Add a note to acceptance criterion 7 saying that SchemaNode is an architectural concept with no Rust type, and that the criterion is realised by EvaluationGraph::topology_fingerprint(), pinned by crates/reify-eval/tests/harness_auto_resolution/auto_type_param_topology_trigger_tests.rs.",
+            "route": "mechanical"
+          }
+        },
+        {
+          "key": "fk-446efab13fd2",
+          "entry_id": "entry-cand-20261205-4",
+          "title": "Task spec references a file path that no longer exists on main after a refactor folded it elsewhere, leaving the task blocked with an empty branch",
+          "cause": "The task's target path (crates/reify-eval/src/compute_targets/fea_loads.rs) is absent from main. A prior refactor commit (eb237f0a2e) relocated the mechanism into std.modal.analysis, and the task branch has zero commits. The agent must reconstruct the current target from git history and the reaper's blocked-status record, which costs context and risks acting on a stale premise.",
+          "area": "repo",
+          "anchor": "slug:stale-task-target-path",
+          "tags": [
+            "h11",
+            "kind:confusion"
+          ],
+          "origin_phase": "unknown",
+          "manifested_phase": "unknown",
+          "sessions": [
+            "54be9930-6f93-4bb5-ac11-7da050f68416"
+          ],
+          "verdict": {
+            "severity": "low",
+            "severity_reason": "The cost is one wasted investigation per stale task spec. It is contained and does not touch source code.",
+            "reason": "crates/reify-eval/src/compute_targets/fea_loads.rs does not exist. The directory holds fea_diagnostics.rs, load_cases.rs, membrane_load.rs, tensegrity_load.rs and others, but no fea_loads.rs. The only tracked mention of the path is docs/legibility/confusion-codebook.yaml. I did not check commit eb237f0a2e or the task's branch state, so the claim that a refactor moved the mechanism into std.modal.analysis is unverified. The stale reference sits in the task spec, which is task-store data outside this tree.",
+            "proposal": null,
+            "route": "mechanical"
+          }
+        },
+        {
+          "key": "fk-d05d3f25a300",
+          "entry_id": "entry-cand-20261205-2",
+          "title": "Warm-lane .task/metadata.json assumed present but absent while plan.json exists at the same path",
+          "cause": "The agent reads .task/metadata.json in the warm-lane worktree on the assumption it exists. It is missing there while plan.json is present, so the agent spends repeated turns on failed reads and has to re-derive the bootstrap layout.",
+          "area": "repo",
+          "anchor": "slug:warm-lane-task-metadata-absent",
+          "tags": [
+            "h11",
+            "h13",
+            "kind:confusion"
+          ],
+          "origin_phase": "unknown",
+          "manifested_phase": "unknown",
+          "sessions": [
+            "4ee68f6f-7506-4616-9759-3cc1acf74fe1"
+          ],
+          "verdict": {
+            "severity": "low",
+            "severity_reason": "The cost is a few wasted turns on failed reads. The agent recovers from plan.json, and no wrong change results.",
+            "reason": "In the current tree, /home/leo/src/warm-lanes/worktrees/_lane-13/.task/ holds only two symlinks: plan.json and iterations.jsonl. They point into .task-meta/task-5010/. There is no metadata.json, so a read of it there fails as reported. A search of the reify tree's md, sh and py files found no mention of .task/metadata.json, so nothing in the tree teaches that path. Which artifacts get linked into a lane is decided by dark-factory's artifacts.py (ARTIFACT_ROOTS, LANE_SYMLINKED_ARTIFACTS), which this tree doesn't contain.",
+            "proposal": null,
+            "route": "mechanical"
+          }
+        },
+        {
+          "key": "fk-5400eb2cc331",
+          "entry_id": "entry-cand-20261205-1",
+          "title": "Task spec prose names a not-yet-landed dependency or field as existing substrate",
+          "cause": "Task specs reference substrate that does not exist yet (a parity harness pending in #5521, a field absent from the type). The agent must detect and work around each reference, and an agent without that check could cite or build on nonexistent code.",
+          "area": "repo",
+          "anchor": "docs/prds/v0_6/spec-conformance-suite.md",
+          "tags": [
+            "h11",
+            "h10",
+            "kind:confusion"
+          ],
+          "origin_phase": "unknown",
+          "manifested_phase": "implement",
+          "sessions": [
+            "3b3565ca-ea49-40c1-afd8-97b0bccaf357"
+          ],
+          "verdict": {
+            "severity": "low",
+            "severity_reason": "The PRD already states that the harness is absent, so the cost is contained: an agent must cross-check the dependency rows against the caveat on line 50.",
+            "reason": "The tree supports the sighting. docs/prds/v0_6/spec-conformance-suite.md line 50 says the \u03b7/#5521 cross-driver parity harness 'does not exist yet' and that no in-tree parity test asserts cross-driver diagnostic-set equality. Lines 113 and 215-216 wire task \u03c7 #6787 to #5521 as a dependency. The harness is therefore described in several places as a dependency, with its absence flagged in only one. A reader of the dependency table could take it for existing substrate. The cited task-spec text is a task record outside the tree. I could not check it, and I could not check the claim that the type lacks a field.",
+            "proposal": "In the dependency table row for resolution-unification (line 113) and the \u03c7 wiring note (lines 215-216), mark #5521 as a pending dependency whose harness does not yet exist, so the caveat is not stated only on line 50.",
+            "route": "mechanical"
+          }
+        }
+      ],
+      "re_observed": [],
+      "unkeyed_re_observed": 6,
+      "invariant_counts": {},
+      "counts": {
+        "mined": 40,
+        "confirmed": 4,
+        "refuted": 9,
+        "screened_title": 0,
+        "screened_session": 0,
+        "screened_key": 0,
+        "screened_cross_instrument": 0,
+        "attached": 0,
+        "adjudicated": 10
+      }
+    },
+    "document": {
+      "new": [
+        {
+          "key": "fk-0fe73c540ad9",
+          "observation": "Acceptance criterion 7 of docs/prds/auto-type-param-resolution.md (line 96, also lines 31, 68 and 109) is worded in terms of a SchemaNode's topology fingerprint, but no SchemaNode type exists in crates/. Every hit there is a comment or a test doc-comment. The PRD has 0 matches for topology_fingerprint, so the mapping to EvaluationGraph::topology_fingerprint() is recorded only in code comments and in crates/reify-eval/tests/harness_auto_resolution/auto_type_param_topology_trigger_tests.rs:50-54. Under heuristic 1, informative names, the criterion names a thing a reader cannot find as a symbol. Under heuristic 11, SPOT, the criterion-to-mechanism mapping has no single home and has to be reconstructed from several files. Under the Comments stance, rationale that must persist belongs in a tracked doc with a pointer from the code, and here it lives only inline. Severity is low: the cost is a grep for a missing symbol before the test file supplies the mapping. The proposal is a note on criterion 7 naming the real mechanism and its pinning test."
+        },
+        {
+          "key": "fk-446efab13fd2",
+          "observation": "crates/reify-eval/src/compute_targets/fea_loads.rs does not exist on main. The directory holds fea_diagnostics.rs, load_cases.rs, membrane_load.rs, tensegrity_load.rs and others. The only tracked mention of the path is docs/legibility/confusion-codebook.yaml. The stale reference sits in the task spec, which is task-store data outside the tree. Under heuristic 11, SPOT, the task record holds its own copy of a code location that nothing derives from the tree, so it does not follow when the code moves. Only the path's absence was verified. The cause's account of a refactor (eb237f0a2e) folding the mechanism into std.modal.analysis, and of an empty task branch, was not checked. Severity is low: one wasted investigation per stale spec, with no source touched. There is no proposal, because nothing in this tree carries the stale reference."
+        },
+        {
+          "key": "fk-d05d3f25a300",
+          "observation": "In /home/leo/src/warm-lanes/worktrees/_lane-13/.task/ there are only two symlinks, plan.json and iterations.jsonl, both pointing into .task-meta/task-5010/. There is no metadata.json, so a read of it there fails as the session reported. A search of the reify tree's md, sh and py files found no mention of .task/metadata.json. Which artifacts are linked into a lane is decided by dark-factory's artifacts.py (ARTIFACT_ROOTS, LANE_SYMLINKED_ARTIFACTS), which this tree does not contain. Under heuristic 11, SPOT, the lane layout has one home, and it is outside the tree the agent is working in. Under heuristic 13, files make internal sense in isolation, the contents of a lane's .task/ cannot be predicted from the lane or from the reify tree alone. Severity is low: a few failed reads, recovery from plan.json, and no wrong change. There is no proposal, because the deciding code is in dark-factory."
+        },
+        {
+          "key": "fk-5400eb2cc331",
+          "observation": "docs/prds/v0_6/spec-conformance-suite.md line 50 says the \u03b7/#5521 cross-driver parity harness 'does not exist yet' and that no in-tree parity test asserts cross-driver diagnostic-set equality. Line 113 and lines 215-216 wire task \u03c7 #6787 to #5521 as a dependency without repeating that caveat. Under heuristic 11, SPOT, the fact that the harness is pending is stated at one point, while the dependency is stated at others that do not point back to it. Under heuristic 10, clear invariants informatively, redundantly, uniformly enforced, the rule that a named dependency must already exist as substrate is not checked where the dependency is named, so a reader of the dependency table alone can take the harness for existing code. The verified evidence is in the PRD only. The task-spec text and the claim that a type lacks a field are outside the tree and were not checked. Severity is low, because the PRD does state the absence. The proposal is to mark #5521 as pending in the line-113 row and the \u03c7 wiring note."
+        }
+      ],
+      "re_observed": [],
+      "phase_refinements": [
+        {
+          "key": "fk-5400eb2cc331",
+          "origin_phase": "prd",
+          "manifested_phase": "implement",
+          "why": "The only evidence the verdict confirmed is in the PRD: docs/prds/v0_6/spec-conformance-suite.md names #5521 as a dependency on line 113 and lines 215-216 and flags its absence only on line 50. The task-spec text could not be checked. The brief therefore places the origin in the PRD rather than unknown. The manifested phase stays as stamped."
+        }
+      ],
+      "corrections": [],
+      "notes": [
+        {
+          "claim": "The title and cause of fk-5400eb2cc331 are broader than what was confirmed.",
+          "evidence": "The title speaks of task spec prose and of a field absent from a type. The verdict confirmed only the PRD's uneven statement of the #5521 harness's absence, and says the task-spec text and the missing-field claim could not be checked.",
+          "verified": false
+        },
+        {
+          "claim": "The cause of fk-446efab13fd2 includes a refactor history that no one checked.",
+          "evidence": "The verdict says commit eb237f0a2e and the task's branch state were not checked. Only the absence of crates/reify-eval/src/compute_targets/fea_loads.rs and its single tracked mention, in docs/legibility/confusion-codebook.yaml, were confirmed. That mention is the codebook's own record of the path, not a source that teaches it.",
+          "verified": false
+        },
+        {
+          "claim": "The reify project instructions may already point to where a lane's metadata.json lives, which would narrow fk-d05d3f25a300's 'nothing in the tree teaches that path'.",
+          "evidence": "The Pointers table in /home/leo/src/reify/CLAUDE.md, as supplied with this run, has a row titled \"A lane's `.task/`: which task artifacts it links, where metadata.json / reviews / verdicts live\". It points to dark-factory's orchestrator/src/orchestrator/artifacts.py and agents/lane_task_guidance.py. The verdict searched for the literal string .task/metadata.json, which that row does not contain. Whether the session's agent had this row in view was not established.",
+          "verified": false
+        },
+        {
+          "claim": "Two findings are routed mechanical with no proposal, and any fix for them would be made outside the reify tree.",
+          "evidence": "fk-446efab13fd2's stale reference is in the task store. fk-d05d3f25a300's lane layout is decided by dark-factory's artifacts.py. Both verdicts carry proposal: null with route: mechanical.",
+          "verified": false
+        },
+        {
+          "claim": "For fk-446efab13fd2 and fk-d05d3f25a300 the brief's evidence does not place either phase better than the unknown stamp, so no refinement was made.",
+          "evidence": "Each rests on a single session. For fk-446efab13fd2, how the task spec came to hold the path (written stale, or made stale by a later refactor) is unverified. For fk-d05d3f25a300, the brief does not say in which phase the agent attempted the read.",
+          "verified": false
+        }
+      ]
+    },
+    "applied": {
+      "clusters_refined": 1,
+      "entries_refined": 1,
+      "corrections_applied": 0,
+      "correction_skipped": 0,
+      "skipped_unknown_entry": 0
+    },
+    "standing": 120
+  },
+  "filing": {
+    "decisions": [
+      {
+        "entry_id": "entry-cand-20261124-4",
+        "finding_key": "fk-0fe73c540ad9",
+        "title": "PRD acceptance criterion names a type (SchemaNode) that does not exist in code; the substitute mapping is recorded only in scattered comments and notes",
+        "project_root": "/home/leo/src/reify",
+        "step": "semantic",
+        "standing": "filed",
+        "ticket": null,
+        "task_id": 11156,
+        "resolution": "existing",
+        "note": null,
+        "disposition": "filed:11156"
+      },
+      {
+        "entry_id": "entry-cand-20261205-1",
+        "finding_key": "fk-5400eb2cc331",
+        "title": "Task spec prose names a not-yet-landed dependency or field as existing substrate",
+        "project_root": "/home/leo/src/reify",
+        "step": "curator",
+        "standing": "filed",
+        "ticket": "tkt_0RXT5X8MT788MF1QJW1JTBWRNG",
+        "task_id": 11306,
+        "resolution": "created",
+        "note": null,
+        "disposition": "filed:11306"
+      },
+      {
+        "entry_id": "entry-cand-20261017-4",
+        "finding_key": "fk-8439f1f175a4",
+        "title": "git grep invoked with context flag after pathspec and a pathspec placed before `--`, failing with exit 128",
+        "project_root": "/home/leo/src/reify",
+        "step": "curator",
+        "standing": "filed",
+        "ticket": "tkt_0RXT5X8XMGPMN8SACNPX794DW1",
+        "task_id": 11307,
+        "resolution": "created",
+        "note": null,
+        "disposition": "filed:11307"
+      },
+      {
+        "entry_id": "entry-cand-20260924-8",
+        "finding_key": "fk-e536a9dd5f09",
+        "title": "Plan.json or task-meta iteration artifact missing at bootstrap",
+        "project_root": "/home/leo/src/reify",
+        "step": "curator",
+        "standing": "filed",
+        "ticket": "tkt_0RXT5X982G6Q1BMN9QWVMMSDKT",
+        "task_id": 11308,
+        "resolution": "created",
+        "note": null,
+        "disposition": "filed:11308"
+      }
+    ],
+    "unfiled": [],
+    "unreachable": null,
+    "carried": [],
+    "pending_tickets": [],
+    "budget_exhausted": false,
+    "errors": [],
+    "backfill": {
+      "linked": [],
+      "unmatched": [],
+      "error": null,
+      "done_in_run": "census-reify-20261022"
+    },
+    "structural": []
+  },
+  "dispositions": {
+    "any_back_links": true,
+    "statuses_error": null,
+    "rows": [
+      {
+        "entry_id": "entry-cand-20260807-1",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7894,
+        "task_status": "cancelled",
+        "outcome": "outranked",
+        "detail": 5910,
+        "disposition": "filed:5910"
+      },
+      {
+        "entry_id": "entry-cand-20260807-1",
+        "finding_key": null,
+        "project_root": "/home/leo/src/dark-factory",
+        "ticket": null,
+        "task_id": 5910,
+        "task_status": "pending",
+        "outcome": "live",
+        "detail": null,
+        "disposition": "filed:5910"
+      },
+      {
+        "entry_id": "entry-cand-20260921-14",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7895,
+        "task_status": "cancelled",
+        "outcome": "outranked",
+        "detail": 5913,
+        "disposition": "filed:5913"
+      },
+      {
+        "entry_id": "entry-cand-20260921-14",
+        "finding_key": null,
+        "project_root": "/home/leo/src/dark-factory",
+        "ticket": null,
+        "task_id": 5913,
+        "task_status": "pending",
+        "outcome": "live",
+        "detail": null,
+        "disposition": "filed:5913"
+      },
+      {
+        "entry_id": "entry-cand-20260823-13",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7896,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:ad0ab1acf3b7b3bb5220e2e9c36e4ac3f5e43f67"
+      },
+      {
+        "entry_id": "entry-cand-20260912-9",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7897,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260805-1",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7898,
+        "task_status": "pending",
+        "outcome": "live",
+        "detail": null,
+        "disposition": "filed:7898"
+      },
+      {
+        "entry_id": "entry-cand-20260818-22",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7899,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:ad0ab1acf3b7b3bb5220e2e9c36e4ac3f5e43f67"
+      },
+      {
+        "entry_id": "entry-cand-20260831-14",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7902,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309C15X3Y9GB5DQKBWFKM0H from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260813-9",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7903,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309CEWK4ZMJAYFZGKBXJP7M from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260821-14",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7905,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260901-16",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7907,
+        "task_status": "cancelled",
+        "outcome": "outranked",
+        "detail": 7960,
+        "disposition": "fixed:77df97265253c514ebd4fa0ef77361aafebeb929"
+      },
+      {
+        "entry_id": "entry-cand-20260901-16",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RW309CQ46Y4XMV82SNCC58XRQ",
+        "task_id": 7960,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:77df97265253c514ebd4fa0ef77361aafebeb929"
+      },
+      {
+        "entry_id": "entry-cand-20260803-1",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7908,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:ad0ab1acf3b7b3bb5220e2e9c36e4ac3f5e43f67"
+      },
+      {
+        "entry_id": "entry-cand-20260901-17",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7909,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260914-17",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7910,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RWNEF5J8S2DVXAZ6GN8H5H4T6 from run census-reify-20261106 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260914-18",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7912,
+        "task_status": "done",
+        "outcome": "outranked",
+        "detail": 9431,
+        "disposition": "filed:9431"
+      },
+      {
+        "entry_id": "entry-cand-20260914-18",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RW309D3JN4WBQX52BWG3KESDE",
+        "task_id": 9431,
+        "task_status": "pending",
+        "outcome": "live",
+        "detail": null,
+        "disposition": "filed:9431"
+      },
+      {
+        "entry_id": "entry-cand-20260921-16",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7913,
+        "task_status": "cancelled",
+        "outcome": "outranked",
+        "detail": 5979,
+        "disposition": "fixed:2eebd70872c1dce4c957f7ffcc5fb544f21fd1f4"
+      },
+      {
+        "entry_id": "entry-cand-20260921-16",
+        "finding_key": null,
+        "project_root": "/home/leo/src/dark-factory",
+        "ticket": "tkt_0RWNEF66XM5Y4NPV4MASWWG64S",
+        "task_id": 5979,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:2eebd70872c1dce4c957f7ffcc5fb544f21fd1f4"
+      },
+      {
+        "entry_id": "entry-cand-20260911-20",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7914,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260819-19",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7915,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260908-10",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7916,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260908-11",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7917,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260903-25",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7918,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260828-16",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7919,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260915-20",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7920,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309D9HGC305Y7YDSB0YJ465 from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260807-2",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7921,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260910-18",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7922,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260813-12",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7923,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:ad0ab1acf3b7b3bb5220e2e9c36e4ac3f5e43f67"
+      },
+      {
+        "entry_id": "entry-cand-20260818-23",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7924,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309DGXQA61N6SEEVYYAP8VT from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260923-10",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7925,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260918-15",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7926,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309VX04WN8MQPM15XB3DN7K from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260916-19",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7927,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260916-20",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7928,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260920-8",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7929,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309W5XY2B5MPD2ZC79XVZMA from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260826-33",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7930,
+        "task_status": "done",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309WDNRGXQ0E7BSG19XRWBA from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260904-15",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7931,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260912-11",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7932,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309WPD3FDBWHRHPVRN24S90 from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260830-14",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 7933,
+        "task_status": "cancelled",
+        "outcome": "abandoned",
+        "detail": "not sighted this run",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260926-5",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 8477,
+        "task_status": "cancelled",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RWNEF6HGX3V9AC38Y9Y63PC52 from run census-reify-20261106 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20261006-7",
+        "finding_key": null,
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 8476,
+        "task_status": "done",
+        "outcome": "answered",
+        "detail": "re-filing tkt_0RW309WXG8BWE3XX2DBAEEGMN6 from run census-reify-20261022 combined into this task by the curator; not re-filed while this task decides the entry",
+        "disposition": "open"
+      },
+      {
+        "entry_id": "entry-cand-20260924-8",
+        "finding_key": "fk-e536a9dd5f09",
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 9430,
+        "task_status": "done",
+        "outcome": "present",
+        "detail": 9430,
+        "disposition": "filed:11308"
+      },
+      {
+        "entry_id": "entry-cand-20261010-3",
+        "finding_key": "fk-9c36e1e93a30",
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RWCTNTDD53A2NJ735C8EB501K",
+        "task_id": 9587,
+        "task_status": "done",
+        "outcome": "gone",
+        "detail": "959ed158f83c7ff5624955b353e3ee16d34f0f47",
+        "disposition": "fixed:959ed158f83c7ff5624955b353e3ee16d34f0f47"
+      },
+      {
+        "entry_id": "entry-cand-20260726-13",
+        "finding_key": "fk-eaa27e3e892f",
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 9432,
+        "task_status": "blocked",
+        "outcome": "live",
+        "detail": null,
+        "disposition": "filed:9432"
+      },
+      {
+        "entry_id": "entry-cand-20260705-4",
+        "finding_key": "fk-7fb018091f5a",
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RWCTNTZB5BJ3A0K7BEGWKXJB4",
+        "task_id": 9588,
+        "task_status": "blocked",
+        "outcome": "live",
+        "detail": null,
+        "disposition": "filed:9588"
+      },
+      {
+        "entry_id": "entry-cand-20261013-2",
+        "finding_key": "fk-dcb1ccb996cf",
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RWNEF3A2DDCR4SRK1MPTJGA16",
+        "task_id": 9855,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:2eebd70872c1dce4c957f7ffcc5fb544f21fd1f4"
+      },
+      {
+        "entry_id": "entry-cand-20261023-2",
+        "finding_key": "fk-4c97f2d190b8",
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RWNEF3PYXEMGF42PEXTKV33W2",
+        "task_id": 9856,
+        "task_status": "done",
+        "outcome": "settled",
+        "detail": "fixed",
+        "disposition": "fixed:2eebd70872c1dce4c957f7ffcc5fb544f21fd1f4"
+      },
+      {
+        "entry_id": "entry-cand-20261021-5",
+        "finding_key": "fk-bd1a1a099642",
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RWNEF458E1SXAV3MF7GFF7MTQ",
+        "task_id": 9441,
+        "task_status": "done",
+        "outcome": "gone",
+        "detail": "959ed158f83c7ff5624955b353e3ee16d34f0f47",
+        "disposition": "fixed:959ed158f83c7ff5624955b353e3ee16d34f0f47"
+      },
+      {
+        "entry_id": "entry-cand-20261021-5",
+        "finding_key": "fk-bd1a1a099642",
+        "project_root": "/home/leo/src/reify",
+        "ticket": "tkt_0RWWQC64CMQGZA5AAEYHH9QJ7R",
+        "task_id": 9414,
+        "task_status": "done",
+        "outcome": "outranked",
+        "detail": 9441,
+        "disposition": "fixed:959ed158f83c7ff5624955b353e3ee16d34f0f47"
+      },
+      {
+        "entry_id": "entry-cand-20261102-1",
+        "finding_key": "fk-b86df78cf29f",
+        "project_root": "/home/leo/src/reify",
+        "ticket": null,
+        "task_id": 9993,
+        "task_status": "done",
+        "outcome": "gone",
+        "detail": "959ed158f83c7ff5624955b353e3ee16d34f0f47",
+        "disposition": "fixed:959ed158f83c7ff5624955b353e3ee16d34f0f47"
+      }
+    ],
+    "reverify": {
+      "due": 4,
+      "offered": 4,
+      "gone": 3,
+      "present": 1,
+      "inconclusive": 0,
+      "deferred": 0
+    },
+    "changes": [
+      {
+        "entry_id": "entry-cand-20261010-3",
+        "from_status": "open",
+        "to_status": "fixed",
+        "accepted_by": null,
+        "fixed_at_sha": "959ed158f83c7ff5624955b353e3ee16d34f0f47"
+      },
+      {
+        "entry_id": "entry-cand-20261021-5",
+        "from_status": "open",
+        "to_status": "fixed",
+        "accepted_by": null,
+        "fixed_at_sha": "959ed158f83c7ff5624955b353e3ee16d34f0f47"
+      },
+      {
+        "entry_id": "entry-cand-20261102-1",
+        "from_status": "open",
+        "to_status": "fixed",
+        "accepted_by": null,
+        "fixed_at_sha": "959ed158f83c7ff5624955b353e3ee16d34f0f47"
+      }
+    ],
+    "refiled": [
+      {
+        "entry_id": "entry-cand-20260924-8",
+        "supersedes_task": 9430,
+        "verified_present": true
+      }
+    ]
+  },
+  "screened": {
+    "counts": {
+      "title": 0,
+      "session": 0,
+      "key": 0,
+      "cross_instrument": 0
+    },
+    "inputs": {
+      "consumed": [
+        "review-reify-20261015",
+        "review-all-reify-20261010"
+      ],
+      "note": "/hotspot-survey: no record matching plans/bug-hotspot-survey-<YYYY-MM-DD>[-<n>]-full-findings.json"
+    },
+    "screened": [],
+    "surfaced": [],
+    "attached": [],
+    "re_observed": []
+  },
+  "adjudication": {
+    "model": "text-embedding-3-small",
+    "thresholds": {
+      "attach_min_similarity": 0.9,
+      "cluster_min_similarity": 0.85
+    },
+    "max_clusters_per_run": 10,
+    "skipped": null,
+    "embedding": {
+      "requests": 1,
+      "embedded": 30,
+      "cached": 891,
+      "pruned": 17
+    },
+    "queue_depth": {
+      "candidates": 789,
+      "clusters": 789
+    },
+    "processed": [
+      {
+        "representative": "cand-20261205-4",
+        "title": "Task spec references a file path that no longer exists on main after a refactor folded it elsewhere, leaving the task blocked with an empty branch",
+        "members": [
+          "cand-20261205-4"
+        ],
+        "sessions": 1,
+        "outcome": "verified"
+      },
+      {
+        "representative": "cand-20261205-3",
+        "title": "Heal tasks marked applied via task-store metadata.files with no repository commits on the task branch",
+        "members": [
+          "cand-20261205-3"
+        ],
+        "sessions": 1,
+        "outcome": "rejected"
+      },
+      {
+        "representative": "cand-20261205-2",
+        "title": "Warm-lane .task/metadata.json assumed present but absent while plan.json exists at the same path",
+        "members": [
+          "cand-20261205-2"
+        ],
+        "sessions": 1,
+        "outcome": "verified"
+      },
+      {
+        "representative": "cand-20261205-1",
+        "title": "Task spec prose names a not-yet-landed dependency or field as existing substrate",
+        "members": [
+          "cand-20261205-1"
+        ],
+        "sessions": 1,
+        "outcome": "verified"
+      },
+      {
+        "representative": "cand-20261204-2",
+        "title": "Shell test runner reports missing infrastructure tree as per-member test failures",
+        "members": [
+          "cand-20261204-2"
+        ],
+        "sessions": 1,
+        "outcome": "rejected"
+      },
+      {
+        "representative": "cand-20261204-1",
+        "title": "Escalation queue polled repeatedly with alternating level and compact filters instead of one consolidated query",
+        "members": [
+          "cand-20261204-1"
+        ],
+        "sessions": 1,
+        "outcome": "rejected"
+      },
+      {
+        "representative": "cand-20261203-1",
+        "title": "Test fixture field names assumed as x/y when the fixture defines width/height, so tests reference unknown cells",
+        "members": [
+          "cand-20261203-1"
+        ],
+        "sessions": 1,
+        "outcome": "rejected"
+      },
+      {
+        "representative": "cand-20261201-1",
+        "title": "Design doc topology.md states a blanket selector-coercion rule that contradicts spec \u00a73.3.3 for fillet, chamfer, chamfer_asymmetric, draft and shell_open",
+        "members": [
+          "cand-20261201-1"
+        ],
+        "sessions": 1,
+        "outcome": "rejected"
+      },
+      {
+        "representative": "cand-20261129-2",
+        "title": "Git command targets a task branch name assumed to be a lane's tip, but the lane worktree is checked out to a different task branch",
+        "members": [
+          "cand-20261129-2"
+        ],
+        "sessions": 1,
+        "outcome": "rejected"
+      },
+      {
+        "representative": "cand-20261129-1",
+        "title": "Freshness script header misstates build dependencies, so an agent reading it draws a false conclusion about what cargo install builds",
+        "members": [
+          "cand-20261129-1"
+        ],
+        "sessions": 1,
+        "outcome": "rejected"
+      }
+    ],
+    "attached": [],
+    "inconclusive": null,
+    "mass_rejection": null
+  },
+  "dry_run": null,
+  "withheld": [
+    {
+      "title": "Task spec references a file path that no longer exists on main after a refactor folded it elsewhere, leaving the task blocked with an empty branch",
+      "sighting_count": 1
+    },
+    {
+      "title": "Warm-lane .task/metadata.json assumed present but absent while plan.json exists at the same path",
+      "sighting_count": 1
+    }
+  ],
+  "sighting_fit": [
+    {
+      "entry_id": "entry-cand-20261017-4",
+      "title": "git grep invoked with context flag after pathspec and a pathspec placed before `--`, failing with exit 128",
+      "confirmed": [
+        "e011020f-147a-4fef-8454-1deaa9720d0b/subagents/agent-ab615e0b5b99a0839",
+        "d38922ae-d0a3-437c-aeff-dcffda15fc59/subagents/agent-a3efd82b981b0f972",
+        "8c93a817-29cc-490b-b131-0e38ddca0e43",
+        "146eafa1-728a-4192-8663-62c1acf07a97"
+      ],
+      "refuted": [],
+      "unchecked": [],
+      "error": null
+    }
+  ],
+  "findings": [
+    {
+      "id": "entry-cand-20261124-4",
+      "key": "fk-0fe73c540ad9",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "docs/prds/auto-type-param-resolution.md",
+      "tags": [
+        "h11",
+        "h1",
+        "comments",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts",
+        "present-tree"
+      ],
+      "statement": "The PRD words a criterion in terms of a forward-looking architectural concept (SchemaNode) that was never built as a Rust type. The real stand-in, EvaluationGraph::topology_fingerprint(), is documented only in production comments, tests and notes. An agent working from the PRD searches for a nonexistent symbol and must reconstruct the mapping from several files, which raises the cost and risk of the next change. Verifier: docs/prds/auto-type-param-resolution.md criterion 7 (line 96, also lines 31, 68 and 109) says 'Resolution flips a SchemaNode's topology fingerprint'. No SchemaNode type exists in crates/. Every crates/ hit is a comment or a test doc-comment: auto_type_param.rs:100 and :1368, forall_elaborate.rs:141, :294 and :310, forall_statement_lower_tests.rs:2270 and :2456, and the test at crates/reify-eval/tests/harness_auto_resolution/auto_type_param_topology_trigger_tests.rs:50-54. That test file says the fingerprint stands in for the 'SchemaNode.compute()' concept in arch \u00a76.2-6.4. The PRD never mentions topology_fingerprint (0 matches), so the mapping from SchemaNode to the real mechanism is recorded only in code comments and tests. An agent working from the PRD has to reconstruct it from several files.",
+      "proposal": "Add a note to acceptance criterion 7 saying that SchemaNode is an architectural concept with no Rust type, and that the criterion is realised by EvaluationGraph::topology_fingerprint(), pinned by crates/reify-eval/tests/harness_auto_resolution/auto_type_param_topology_trigger_tests.rs.",
+      "verdict": "confirmed",
+      "disposition": "filed:11156",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "entry-cand-20261205-4",
+      "key": "fk-446efab13fd2",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "slug:stale-task-target-path",
+      "tags": [
+        "h11",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts",
+        "present-tree"
+      ],
+      "statement": "The task's target path (crates/reify-eval/src/compute_targets/fea_loads.rs) is absent from main. A prior refactor commit (eb237f0a2e) relocated the mechanism into std.modal.analysis, and the task branch has zero commits. The agent must reconstruct the current target from git history and the reaper's blocked-status record, which costs context and risks acting on a stale premise. Verifier: crates/reify-eval/src/compute_targets/fea_loads.rs does not exist. The directory holds fea_diagnostics.rs, load_cases.rs, membrane_load.rs, tensegrity_load.rs and others, but no fea_loads.rs. The only tracked mention of the path is docs/legibility/confusion-codebook.yaml. I did not check commit eb237f0a2e or the task's branch state, so the claim that a refactor moved the mechanism into std.modal.analysis is unverified. The stale reference sits in the task spec, which is task-store data outside this tree.",
+      "proposal": null,
+      "verdict": "confirmed",
+      "disposition": "open",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "entry-cand-20261205-2",
+      "key": "fk-d05d3f25a300",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "slug:warm-lane-task-metadata-absent",
+      "tags": [
+        "h11",
+        "h13",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts",
+        "present-tree"
+      ],
+      "statement": "The agent reads .task/metadata.json in the warm-lane worktree on the assumption it exists. It is missing there while plan.json is present, so the agent spends repeated turns on failed reads and has to re-derive the bootstrap layout. Verifier: In the current tree, /home/leo/src/warm-lanes/worktrees/_lane-13/.task/ holds only two symlinks: plan.json and iterations.jsonl. They point into .task-meta/task-5010/. There is no metadata.json, so a read of it there fails as reported. A search of the reify tree's md, sh and py files found no mention of .task/metadata.json, so nothing in the tree teaches that path. Which artifacts get linked into a lane is decided by dark-factory's artifacts.py (ARTIFACT_ROOTS, LANE_SYMLINKED_ARTIFACTS), which this tree doesn't contain.",
+      "proposal": null,
+      "verdict": "confirmed",
+      "disposition": "open",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "entry-cand-20261205-1",
+      "key": "fk-5400eb2cc331",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "docs/prds/v0_6/spec-conformance-suite.md",
+      "tags": [
+        "h11",
+        "h10",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts",
+        "present-tree"
+      ],
+      "statement": "Task specs reference substrate that does not exist yet (a parity harness pending in #5521, a field absent from the type). The agent must detect and work around each reference, and an agent without that check could cite or build on nonexistent code. Verifier: The tree supports the sighting. docs/prds/v0_6/spec-conformance-suite.md line 50 says the \u03b7/#5521 cross-driver parity harness 'does not exist yet' and that no in-tree parity test asserts cross-driver diagnostic-set equality. Lines 113 and 215-216 wire task \u03c7 #6787 to #5521 as a dependency. The harness is therefore described in several places as a dependency, with its absence flagged in only one. A reader of the dependency table could take it for existing substrate. The cited task-spec text is a task record outside the tree. I could not check it, and I could not check the claim that the type lacks a field.",
+      "proposal": "In the dependency table row for resolution-unification (line 113) and the \u03c7 wiring note (lines 215-216), mark #5521 as a pending dependency whose harness does not yet exist, so the caveat is not stated only on line 50.",
+      "verdict": "confirmed",
+      "disposition": "filed:11306",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261116-4",
+      "key": "fk-ba422c4726c1",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "docs/prds/v0_6/direction-typing.md",
+      "tags": [
+        "h11",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "A task's RED-test premise (B17) assumed feature-datum projections are available when pattern and mirror operations compile. They actually resolve only after geometry ops compile, so those operations see undef. The false premise was found only when the architect examined the task, which blocked it (9638). The ordering of datum-projection resolution relative to geometry-op compilation is not stated where task authors would see it. Verifier: The ordering is now written down where task authors will read it. `docs/prds/v0_6/direction-typing.md` (line 276) and `direction-typing.capability-manifest.md` (line 140) both separate \u03b5's displayed projection on feature datums from \u03b5\u2032 #10154, where kernel-minted datums reach geometry ops. The cause is covered by `docs/prds/v0_6/realized-world-evaluation.md`, which makes realization-dependent values resolve at one site. The direction-typing program is marked SHIPPED, with \u03b5 #9638 and \u03b5\u2032 #10154 landed. I did not find a sentence in the compiler source that states 'datum projections resolve after geometry ops compile'. The PRDs are enough for a task author, though, and the original block was a one-time false premise in a RED-test spec.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261118-4",
+      "key": "fk-5608661ec7e1",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "slug:cargo-metadata-offline-unchecked-exit",
+      "tags": [
+        "h10",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "The agent redirects `cargo metadata --offline --locked` output to a file and parses it with python in the same command. On a cold registry cargo fails (rc=101, 'attempting to make an HTTP request, but --offline was specified'), the file is empty, and the real cause is buried above a JSONDecodeError 'Expecting value: line 1 column 1 (char 0)'. The cargo exit status is not checked before parsing, so the failure looks like a parse bug. A similar empty-input JSONDecodeError appears after an 'unparsed tree line' error in a second analysis script. Verifier: The cluster describes an ad-hoc shell pipeline that a subagent wrote in its own session. That pipeline redirects `cargo metadata --offline` into a file and runs python on it without checking cargo's exit status. No file in the tree contains it. The tree's own callers do check the status. `scripts/affected-crates-lib.sh` line 196 captures the metadata with `|| { ... }` and falls back to ALL with an explicit message naming a cold registry cache. `tests/infra/test_affected_crates_lib.sh` line 946 uses `if ! meta=... cargo metadata`. So the tree guards against this failure where it runs `cargo metadata`, and no specific existing file produces or teaches the confusion. The cause lies in the agent's own improvised commands.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261205-3",
+      "key": "fk-f92bd9216a74",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "slug:task-store-metadata-files-vs-repo-state",
+      "tags": [
+        "h11",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "Task-store updates that record file lists (metadata.files) are treated as applied repository changes, so tasks show already-applied heals while the branch has 0 commits over main and the referenced paths do not exist in main. Agents cannot reconcile store state with the repository and stall the escalation. Verifier: The cluster describes the state of the task store (fused-memory `update_task` with a `files` key), not a file in this tree. I could not confirm it. Bash was denied, so I couldn't check the task store or `git log`. A glob of `.git/refs/heads/task/11216*` found no loose ref. That doesn't settle it, because the branch may be packed or already gone. If the confusion is real, it comes from the task-store and escalation tooling in fused-memory and dark-factory. This tree doesn't contain that tooling, and no existing file here produces or fails to guard against it.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261204-2",
+      "key": "fk-4f8a643ed11d",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "tests/infra/run_all.sh",
+      "tags": [
+        "h10",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "run_all emits one 'No such file or directory' FAILED line per member once the infra tree is gone, and the data-factory classifier treats these as test failures, with no self-check distinguishing missing infrastructure from real failures. Verifier: The current tests/infra/run_all.sh already has the self-check the cluster says is missing. Its header documents a worktree-removal interruption guard (task #5261). If INFRA_DIR vanishes mid-run, the script emits a single `=== INTERRUPTED (worktree removed) ===` marker and exits 99. It does this instead of emitting per-member 'No such file or directory' (rc 127) FAILED lines, and 99 is a distinct code so dark-factory's ENV_TRANSIENT classifier can key off it. The guard is implemented as `_ra_interrupt_if_worktree_gone`, which appears 14 times in the file. The sighting probably came from a run before this guard landed, or one where the guard was not armed. It is armed only for a real no-arg `bash run_all.sh` run, not for fixtures that point INFRA_DIR at a temp dir. Any remaining misclassification would sit in dark-factory's classifier, which this tree does not contain.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261204-1",
+      "key": "fk-01371752e47b",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "slug:escalation-watcher-repeated-polling",
+      "tags": [
+        "h2",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "The watcher re-issues mcp__escalation__get_pending_escalations many times (x3 at level 1, x9 at level 2 compact, x7 at level 1 compact) while the queue state appears unchanged, cycling filter parameters rather than fetching once and acting on the result. This wastes context and tool calls and obscures which escalations are actually pending. Verifier: The claim is about how a watcher agent behaves in one session (b8563538, 2026-12-04), and I can't observe that in this tree. The repeated mcp__escalation__get_pending_escalations calls come from the dark-factory orchestrator and watcher tooling, which this tree doesn't contain. The pattern is also not new. docs/legibility/confusion-codebook.yaml already records the same polling-retry behaviour in several earlier sightings, including 7 retries in one session and 6\u201310 retries after a CEILING exit. No file in /home/leo/src/reify produces or teaches this behaviour, and none could guard against it.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261203-1",
+      "key": "fk-d82e117208e8",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "slug:fixture-field-name-assumption",
+      "tags": [
+        "h13",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "The agent assumed the fixture's autos use x/y coordinate fields without checking the fixture's actual schema, so box rows named cells the fixture does not define. Both the tests and a probe message had to be rewritten after the failure surfaced. Verifier: I couldn't find a fixture in tests/ that matches the cluster. The only 'autos' hits are an unrelated comment in tests/prd-gate/fixtures/driver_contract_allow_indeterminate.ri and the infra canon-cache fixtures, and none of them defines width/height autos or box rows. The evidence is one agent's own slip, and the agent fixed it in the same session. The tree doesn't show a file that teaches the x/y assumption or fails to guard against it.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261201-1",
+      "key": "fk-1d4a1990b194",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "crates/reify-mcp/src/tools/chunks/topology.md",
+      "tags": [
+        "h11",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "A documentation paragraph asserted that a selector used outside three coercion sites gives a silent wrong answer. The spec lists several operations that resolve selectors against the built body, so the paragraph was false and would mislead a later agent working on those operations. Verifier: There is no docs/topology.md in the tree. The matching file is crates/reify-mcp/src/tools/chunks/topology.md. Lines 42-48 still say selectors are coerced at 'exactly three' sites and that anywhere else gives a silent wrong answer. The very next sentence, at lines 46-48, then says the selector argument of fillet, chamfer, chamfer_asymmetric, draft and shell_open is not such a place, because the op resolves it against the built body. That carve-out is the correction the cluster says was missing, so the contradiction has already been fixed. I did not open spec \u00a73.3.3 to compare it against the carve-out.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261129-2",
+      "key": "fk-16693a5c7e28",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "slug:wrong-task-branch-assumed-in-lane-worktree",
+      "tags": [
+        "h10",
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "The agent ran git against task/10562 from a worktree whose HEAD was on task/10563, so the revision did not resolve and the agent's assumed branch state was wrong. A wrong branch assumption can route an escalation decision or merge to the wrong task. Verifier: The cluster describes one agent session's runtime error: `git` run against `task/10562` from a lane worktree whose HEAD was on `task/10563`. That is transient worktree and branch state in a session, not a fact about the current reify tree. The cluster cites no file in the tree that produces, teaches, or fails to guard against it. Lane acquisition and branch assignment are dark-factory orchestrator tooling, which this tree does not contain. I did not read or search the tree for this, so I found no tracked artifact that could be the source.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    },
+    {
+      "id": "cand-20261129-1",
+      "key": "fk-2050c8bc5f4b",
+      "area": "repo",
+      "sub_area": null,
+      "anchor": "scripts/reify-audit-freshness.sh",
+      "tags": [
+        "kind:confusion"
+      ],
+      "severity": "low",
+      "evidence_source": [
+        "agent-transcripts"
+      ],
+      "statement": "A code comment in the freshness script asserts that cargo install pulls in the full compiler stack via reify-test-support, which is inaccurate because that crate is only a dev-dependency and cargo install does not build dev-dependencies. An agent relying on the header would form the wrong picture of the install footprint. Verifier: The claim doesn't hold in the current tree. scripts/reify-audit-freshness.sh doesn't mention reify-test-support, a compiler stack, or a transitive build footprint. Its only `cargo install` mentions are a note that the script never invokes it (line 158) and a reinstall hint (line 498). A search of scripts/reify-audit-* found no such statement either. In crates/reify-audit/Cargo.toml, reify-test-support is a dev-dependency (line 42), so a header saying otherwise would be wrong. But no such header is present now, so the misleading text has already been removed or reworded.",
+      "proposal": null,
+      "verdict": "refuted",
+      "disposition": "refuted",
+      "first_seen": "census-reify-20261206",
+      "last_seen": [
+        "census-reify-20261206"
+      ],
+      "supersedes": []
+    }
+  ],
+  "area_map": {
+    "briefing": "review/briefing.yaml",
+    "areas": [
+      "analysis",
+      "assemblies",
+      "constraints-and-geometry",
+      "factory-infra",
+      "gui",
+      "kinematics-and-motion",
+      "language-pipeline",
+      "reify-audit",
+      "repo",
+      "tooling"
+    ],
+    "overlay": ".claude/skills/review-all/project.md",
+    "rules": [
+      [
+        "crates/reify-eval/src/{compute_persist,shell_extract_compute,morph_stage_*,engine_compute,modal_ops,dynamics_ops}.rs",
+        "analysis"
+      ],
+      [
+        "crates/reify-eval/src/trajectory_ops.rs",
+        "kinematics-and-motion"
+      ],
+      [
+        "crates/reify-eval/src/{geometry_ops*,topology_*,primitive_attribute_seed,selector_vocabulary_v2,sweep_classifier,structural_classifier,appearance,kernel_registry,dispatcher,warm_pool,realization_*,engine_constraints,relate_solve,tolerance_combine}",
+        "constraints-and-geometry"
+      ],
+      [
+        "crates/reify-eval/",
+        "language-pipeline"
+      ],
+      [
+        "crates/reify-stdlib/src/{trajectory/,joints,mechanism,loop_closure*,orientation,snapshot,flexures/}",
+        "kinematics-and-motion"
+      ],
+      [
+        "crates/reify-stdlib/src/{dynamics/,modal/,fea,analysis,loads,supports,tensegrity}",
+        "analysis"
+      ],
+      [
+        "crates/reify-stdlib/",
+        "constraints-and-geometry"
+      ],
+      [
+        "crates/reify-compiler/src/connect.rs",
+        "assemblies"
+      ],
+      [
+        "tree-sitter-reify/",
+        "language-pipeline"
+      ],
+      [
+        "crates/{reify-constraints,reify-kernel-*,reify-geometry}/",
+        "constraints-and-geometry"
+      ],
+      [
+        "crates/{reify-solver-elastic,reify-mesh-morph,reify-shell-extract,reify-fdm,reify-eval-fea-tests}/",
+        "analysis"
+      ],
+      [
+        "crates/reify-gcode/",
+        "kinematics-and-motion"
+      ],
+      [
+        "crates/{reify-cli,reify-lsp,reify-mcp,reify-config,reify-doc,reify-doc-build}/",
+        "tooling"
+      ],
+      [
+        "crates/reify-audit/",
+        "reify-audit"
+      ],
+      [
+        "dark-factory-orchestrator.yaml",
+        "factory-infra"
+      ],
+      [
+        "gui/**",
+        "gui"
+      ]
+    ],
+    "notes": []
+  },
+  "cost_note": "invoke calls: sonnet miner=40, sonnet verify=17, fable synthesis=1, haiku headroom-probe=3, sonnet sighting-fit=1"
+}

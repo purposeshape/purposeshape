@@ -570,13 +570,15 @@ fn build_corpus_repo(dir: &std::path::Path) -> CorpusRepo {
 ///
 /// Required of each element: it is a JSON **object** carrying
 ///
-/// * `pattern`  — non-empty string,
-/// * `severity` — string,
-/// * `task_id`  — string, possibly EMPTY (`PDeadCode` is repo-wide and belongs
-///   to no task, so it carries `""`; the field must be present and a string,
-///   but its emptiness says nothing),
-/// * `summary`  — non-empty string,
-/// * `evidence` — array.
+/// * `pattern`     — non-empty string,
+/// * `kind`        — non-empty string,
+/// * `severity`    — string,
+/// * `subject_key` — string, possibly EMPTY (a `PDeadCode` finding carries
+///   its symbol's file path, but the corpus-level unexamined finding is about
+///   the whole run, whose key is `""`; the field must be present and a
+///   string, but its emptiness says nothing),
+/// * `summary`     — non-empty string,
+/// * `evidence`    — array.
 ///
 /// # It asserts NOTHING about the array's LENGTH — deliberately
 ///
@@ -625,17 +627,17 @@ fn assert_well_formed_findings(findings: &[serde_json::Value], leg: &str) {
                 })
         };
 
-        for name in ["pattern", "summary"] {
+        for name in ["pattern", "kind", "summary"] {
             assert!(
                 !string_field(name).is_empty(),
                 "{leg} leg: findings[{i}]'s `{name}` is an empty string:\n{}",
                 render()
             );
         }
-        // `severity` must be a string; `task_id` must be a string but MAY be
-        // empty — see the doc above on PDeadCode.
+        // `severity` must be a string; `subject_key` must be a string but MAY
+        // be empty — see the doc above on the run subject.
         let _ = string_field("severity");
-        let _ = string_field("task_id");
+        let _ = string_field("subject_key");
 
         assert!(
             obj.get("evidence")
@@ -1565,26 +1567,36 @@ mod finding_shape {
         assert_well_formed_findings(&[], "leg");
     }
 
-    /// Both shapes the capstone's two legs can emit pass the predicate.
+    /// Every shape the capstone's two legs can emit passes the predicate.
     ///
-    /// `PDeadCode` carries `task_id: ""` — it is repo-wide and belongs to no
-    /// task — so the predicate must accept an EMPTY task id while still
-    /// requiring the field to be present and a string.
+    /// The corpus-level `dead-code-unexamined` finding is about the whole run
+    /// and carries `subject_key: ""`, so the predicate must accept an EMPTY
+    /// key while still requiring the field to be present and a string.
     #[test]
     fn p1_and_pdead_shaped_findings_are_well_formed() {
         let findings = vec![
             serde_json::json!({
                 "pattern": "P1ProducerOrphan",
+                "kind": "producer-orphan",
                 "severity": "Low",
-                "task_id": "synthetic-capstone-p1",
+                "subject_key": "synthetic-capstone-p1",
                 "summary": "orphaned public symbol",
                 "evidence": []
             }),
             serde_json::json!({
                 "pattern": "PDeadCode",
+                "kind": "dead-code",
                 "severity": "Low",
-                "task_id": "",
+                "subject_key": "crates/x/src/lib.rs",
                 "summary": "dead fn foo",
+                "evidence": []
+            }),
+            serde_json::json!({
+                "pattern": "PDeadCodeUnexamined",
+                "kind": "dead-code-unexamined",
+                "severity": "Low",
+                "subject_key": "",
+                "summary": "dead-code-unexamined: jcodemunch unreachable",
                 "evidence": []
             }),
         ];
@@ -1603,8 +1615,9 @@ mod finding_shape {
     #[should_panic(expected = "has no `pattern` field")]
     fn finding_with_no_pattern_field_is_rejected() {
         let findings = vec![serde_json::json!({
+            "kind": "dead-code",
             "severity": "Low",
-            "task_id": "t",
+            "subject_key": "t",
             "summary": "no pattern field",
             "evidence": []
         })];
@@ -1623,8 +1636,9 @@ mod finding_shape {
     fn finding_with_a_non_array_evidence_field_is_rejected() {
         let findings = vec![serde_json::json!({
             "pattern": "PDeadCode",
+            "kind": "dead-code",
             "severity": "Low",
-            "task_id": "",
+            "subject_key": "crates/x/src/lib.rs",
             "summary": "dead fn foo",
             "evidence": "oops"
         })];

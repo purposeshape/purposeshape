@@ -7,9 +7,11 @@ use std::path::Path;
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Kind, Step};
-use reify_eval_source::{DefinitionList, Member, MemberKind, Unit, compile_entry};
+use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, compile_entry};
 
 use crate::step_map;
+use crate::written_arguments::{WrittenArguments, WrittenFor};
+use crate::written_braces::WrittenBraces;
 
 /// The definition list of `source`, compiled as an entry file.
 pub(crate) fn compiled(source: &str) -> DefinitionList {
@@ -41,6 +43,53 @@ pub(crate) fn member_of<'d>(
         .iter()
         .find(|written| written.name.as_ref().map(PathName::as_str) == Some(member))
         .unwrap_or_else(|| panic!("{definition} declares {member}"))
+}
+
+/// The sub `sub`, as what arguments are written for.
+pub(crate) fn written_for(sub: &str) -> WrittenFor {
+    WrittenFor {
+        member: PathName::new(sub).expect("an identifier"),
+        key: None,
+    }
+}
+
+/// What the sub `sub` of the entry definition `definition` writes for its
+/// instance, as the instance is given it: its arguments, and its braces
+/// where it is written with them.
+pub(crate) fn written_by(
+    definitions: &DefinitionList,
+    definition: &str,
+    sub: &str,
+) -> (WrittenArguments, Option<WrittenBraces>) {
+    let member = member_of(definitions, definition, sub);
+    let writer = in_entry(definition);
+    let braces = member.braces.clone().map(|table| WrittenBraces {
+        writer: writer.clone(),
+        table,
+    });
+    (
+        WrittenArguments::new(writer, written_for(sub), member.arguments.clone()),
+        braces,
+    )
+}
+
+/// The arguments the sub `sub` of the entry definition `definition` writes,
+/// with `change` applied to the one for `parameter`: a field no source
+/// writes, since a test cannot build a `UnitId`.
+pub(crate) fn arguments_changed(
+    definitions: &DefinitionList,
+    definition: &str,
+    sub: &str,
+    parameter: &str,
+    change: impl FnOnce(&mut Argument),
+) -> WrittenArguments {
+    let mut arguments = member_of(definitions, definition, sub).arguments.clone();
+    let argument = arguments
+        .iter_mut()
+        .find(|argument| argument.parameter.as_str() == parameter)
+        .unwrap_or_else(|| panic!("{definition}.{sub} writes {parameter}"));
+    change(argument);
+    WrittenArguments::new(in_entry(definition), written_for(sub), arguments)
 }
 
 /// The unit of the member `member` of the entry definition `definition`.

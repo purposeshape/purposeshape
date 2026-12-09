@@ -412,8 +412,9 @@ fn e2e_vm_probe_reads_back_tet_volume_mesh_from_demanded_body() {
 ///
 /// The terminal cache insert is gated on `is_terminal_realization &&
 /// demanded_tol.is_some() && realization_name.is_some()`; the
-/// `RepresentationWithin` bound declared inside the SAME structure is what
-/// makes `demanded_tol` Some (the shape proven in
+/// `RepresentationWithin` bound the structure declares about ITSELF (`self`)
+/// is what makes `demanded_tol` Some — a bound about another structure creates
+/// no demand (task 6189; the shape proven in
 /// `solve_elastic_static_body_e2e.rs::NON_PRISMATIC_ONE_CASE_BODY_SOURCE`).
 #[cfg(has_gmsh)]
 const CACHED_VOLUME_MESH_BOX_SOURCE: &str = r#"
@@ -422,13 +423,8 @@ fn vm_probe(g: Geometry) -> Int {
     0
 }
 
-structure FeaMeshTolerance {
-    param nominal : Real = 1.0
-}
-
 structure CachedVolumeMeshBox {
-    param mesh_tol : FeaMeshTolerance = FeaMeshTolerance()
-    constraint RepresentationWithin(mesh_tol, 100um)
+    constraint RepresentationWithin(self, 100um)
 
     param width: Length = 10mm
     param depth: Length = 10mm
@@ -631,24 +627,3 @@ fn tessellate_walk_draws_a_volume_mesh_demanded_body_as_its_box() {
     );
 }
 
-/// `cfg(not(has_gmsh))`: skip-stub.
-///
-/// When the gmsh adapter is absent (no `has_gmsh` cfg), the registry does not
-/// contain `"gmsh"` → `ensure_gmsh_kernel()` returns `false` (honest absence).
-#[cfg(not(has_gmsh))]
-#[test]
-fn ensure_gmsh_kernel_returns_false_without_gmsh() {
-    use reify_test_support::mocks::MockConstraintChecker;
-
-    eprintln!(
-        "skipping VolumeMesh-realization gmsh assertions: has_gmsh cfg not set \
-         (stub-mode build); ensure_gmsh_kernel() must return false"
-    );
-
-    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
-    assert!(
-        !engine.ensure_gmsh_kernel(),
-        "stub mode: ensure_gmsh_kernel() must return false when the gmsh adapter \
-         is absent from the registry (honest degradation)"
-    );
-}

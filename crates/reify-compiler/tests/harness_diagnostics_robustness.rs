@@ -14,7 +14,7 @@
 //! Layout contract C1 — stem-named modules, why the `#[path]` on every declaration below
 //! is mandatory rather than stylistic, the kLOC cap, the baseline ratchet, and the
 //! by-design test-id change (no `#[test]` fn added or removed, invariant I3): see
-//! `tests/infra/test_harness_kloc_cap.sh`'s C1/C2 header, kept there, not restated here.
+//! `docs/contributor/harness-layout-contract.md` (C1/C2), kept there, not restated here.
 //!
 //! Crate-local: this harness deliberately does NOT declare the shared `common` helper — no
 //! member consumes it, and declaring it would charge this unit the whole of

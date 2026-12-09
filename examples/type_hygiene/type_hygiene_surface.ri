@@ -27,9 +27,9 @@ import std.si_units
 // This pins the probe-7 TensorOverride (§10 row 11, task η #4487).
 trait HasInertia {
     param moi : Tensor<2,3,MomentOfInertia> = matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ])
 }
 
@@ -50,9 +50,9 @@ structure def TypeHygieneSurface : HasInertia {
     // γ (task #4486) wired moment_of_inertia to accept a Material.density
     // (Value::Scalar{MASS_DENSITY}) via the arg_acceptance::density_spec path.
     // Under OCCT this evaluates to the analytic centroidal tensor:
-    //   I_xx ≈ 9.8125e-6 kg·m²  (H=30mm, D=10mm)
-    //   I_yy ≈ 2.55125e-5 kg·m² (W=50mm, D=10mm)
-    //   I_zz ≈ 3.33625e-5 kg·m² (W=50mm, H=30mm)
+    //   I_xx ≈ 9.8125e-6 kg·m²/rad²  (H=30mm, D=10mm)
+    //   I_yy ≈ 2.55125e-5 kg·m²/rad² (W=50mm, D=10mm)
+    //   I_zz ≈ 3.33625e-5 kg·m²/rad² (W=50mm, H=30mm)
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
     let b = box(50mm, 30mm, 10mm)
     let d = material.density

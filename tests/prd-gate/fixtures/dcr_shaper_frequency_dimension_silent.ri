@@ -34,11 +34,26 @@ import std.units
 //   CHOKEPOINT: compile-time struct-ctor field conformance. The file stops at
 //   compile, so input_shape / build_train_for_shaper / read_scalar_si never run
 //   and NEITHER profile is shaped, the 50Hz half included. This exit 1 is NOT
-//   ζ's signal. Machine pin: the gate-resident
-//   `ctor_conformance_corpus_residual_entries_are_all_live` (reify-compiler,
-//   harness_ctor_conformance_survey/disposition.rs).
+//   ζ's signal. Machine pin: the per-site `check`
+//   probes named in PERMANENT COMPILE-TIME REJECTION FIXTURE below.
 //   How ζ (#6941) reads its signal instead:
 //   docs/notes/ctor-conformance-flip-leaf-signals.md.
+//
+// PERMANENT COMPILE-TIME REJECTION FIXTURE (reclassified by #8008, 2026-12):
+//   This file is now a permanent negative test. The `shaper_rads` binding's ctor
+//   ArgTypeMismatch (target_frequency)
+//   is an IntendedRejection entry in CTOR_CONFORMANCE_REJECTION_FIXTURES
+//   (crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs),
+//   asserted per site by a `check` probe in
+//   tests/prd-gate/struct-ctor-conformance-probe-set.json, run by
+//   tests/infra/test_prd_gate_struct_ctor_conformance.sh.
+//   Do NOT dimension `shaper_rads`: that turns the file into its positive twin
+//   and erases the defect it pins (rule 2 of
+//   docs/notes/ctor-conformance-flip-leaf-signals.md).
+//   The leaf's silent-unit RED is carried below the compiler by:
+//   * ζ:
+//       crates/reify-eval/tests/input_shape_tots_compute_node.rs
+//         ::impulse_shapers_refuse_an_angular_velocity_target_frequency
 
 structure def DcrShaperFrequencyDimensionSilent {
     let wp0 = Waypoint(t: 0.0s, values: [0.0], vels: none, accels: none)

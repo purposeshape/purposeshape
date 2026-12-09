@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Infrastructure test for task 7192 (scripts/deploy-reify-audit-predone-hook.sh
-# delegates its install to scripts/reify-audit-reinstall.sh).
+# delegates its install to scripts/reify-audit-reinstall.sh) and task 11342 (its
+# step 4 writes fused-memory's predone-hook-reify.conf drop-in, not the unit).
 #
 # This wrapper is the member run_all.sh actually discovers: it globs
 # `test_*.sh` only. The real assertions live in the sibling .py; without this

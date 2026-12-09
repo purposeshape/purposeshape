@@ -108,7 +108,7 @@ fn collect_constraint_refs(expr: &CompiledExpr) -> HashSet<ValueCellId> {
 /// `domain` is taken lazily and only the `Type::Int` arm forces it; `None`
 /// means the constraints are refuted, which no enumeration survives.
 ///
-/// `decompose_into_components_with_reads` therefore caches the verdict PER AUTO
+/// `decompose_into_components` therefore caches the verdict PER AUTO
 /// PARAM INDEX in its component-assembly loop, over that component's
 /// constraints, so a decomposition performs at most one probe per auto param
 /// rather than one per (constraint × dependent-cell read × auto behind it). It
@@ -1152,9 +1152,12 @@ impl CpSatSolver {
                 // on any fold it cannot order. So every score reaching the heap
                 // is a finite, well-ordered, minimisation-sense f64 (F-result
                 // I2).
-                let Ok(score) =
-                    crate::solver::eval_objective_set(objective, &full, &problem.functions, None)
-                else {
+                let Ok(score) = crate::solver::cost::eval_objective_set(
+                    objective,
+                    &full,
+                    &problem.functions,
+                    None,
+                ) else {
                     // A model that did not score is DROPPED from the ranking,
                     // mirroring `solve_ranked_impl`'s "Solved-but-unscored
                     // candidate is dropped". Carrying it would mean a candidate

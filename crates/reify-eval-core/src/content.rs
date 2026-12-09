@@ -2,6 +2,7 @@
 //! hashed. Every content the core uses is computed here.
 
 use crate::declaration::Declaration;
+use crate::declared_children::ChildDeclarations;
 use crate::erased_kind::ErasedKind;
 use crate::failure::Failure;
 use crate::hash::{Encoder, Hash128};
@@ -47,6 +48,17 @@ impl Content {
     pub fn of_declaration(declaration: &Declaration) -> Self {
         let content = declaration.content();
         Self(Encoder::new("content.declaration").hash(content).finish())
+    }
+
+    /// The children a run declared, each step with its declaration's
+    /// content, in the order of steps (contract 7.1).
+    pub fn of_children(children: &ChildDeclarations) -> Self {
+        let mut encoder = Encoder::new("content.children");
+        encoder.sequence(children.iter(), |encoder, (step, declaration)| {
+            step.encode(encoder);
+            encoder.hash(declaration.content());
+        });
+        Self(encoder.finish())
     }
 
     pub fn of_failure(failure: &Failure) -> Self {

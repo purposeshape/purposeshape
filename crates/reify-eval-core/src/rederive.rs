@@ -45,7 +45,7 @@ pub(crate) fn rederive(
     paths: &mut PathTable,
 ) -> Verdict {
     let too_deep = matches!(entry.outcome, Outcome::Failure(Failure::TooDeep { .. }));
-    if entry.reads.is_empty() || entry.opened_view || too_deep {
+    if entry.reads.is_empty() || entry.opened_view() || too_deep {
         return Verdict::Unchecked;
     }
     let Some(declared) = declared(key, kinds, index, paths) else {
@@ -111,7 +111,7 @@ fn follow(
             Some(Stored::Result(result)) => {
                 let found = Entry {
                     declaration: Some(declaration),
-                    children_declared: children.into_steps(),
+                    children_declared: children.into_record(),
                     ..Entry::settled(result.outcome.clone(), result.content, entry.dependence)
                 };
                 let found = limit_check::children(found, index.limits(), kinds);

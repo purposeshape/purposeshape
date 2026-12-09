@@ -2,9 +2,8 @@
 # verify.sh's TEST plan EXECUTES the gui-feature-gated suite.
 #
 # scripts/verify.sh's add_test_passes emits a gui-feature TEST pass,
-# `_gui_feat_cmd`: `cargo nextest run -p reify-gui --features gui`, or the
-# `cargo test` fallback when cargo-nextest is absent. That pass EXECUTES the
-# #[cfg(feature = "gui")] tests. It is distinct from build_plan's lint-side
+# `_gui_feat_cmd`: `cargo nextest run -p reify-gui --features gui`. That pass
+# EXECUTES the #[cfg(feature = "gui")] tests. It is distinct from build_plan's lint-side
 # "gui-feature compile-check" (`cargo check -p reify-gui --features gui --tests`),
 # which runs nothing. This member pins the test pass's shape, its placement in
 # the plan, and its narrowing on the affected-crate axis.
@@ -12,13 +11,6 @@
 # The INV-FEA-1 static gate (gui/src-tauri/src/engine.rs's
 # MorphRegistration::Enabled arm) lives in
 # tests/infra/test_compute_trampoline_registration_wired.sh.
-#
-# HOST-INDEPENDENCE.  Every match below uses `cargo (test|nextest run)`, never
-# the bare literal `cargo nextest run`.  verify.sh falls back to `cargo test`
-# when cargo-nextest is absent from PATH and both arms of emit_nextest_pass's
-# if/else are shape-identical; tests/infra/test_verify_nextest_absent_suites.sh
-# holds the canonical statement of that idiom.  A literal-only grep here would
-# match nothing — and therefore pass vacuously — on a nextest-less host.
 
 set -euo pipefail
 
@@ -183,26 +175,15 @@ assert "gui-feature pass carries trailing ' 9<&-' (FD-close for children)" \
 # the only mechanism that applies them.  A gui-feature pass without it runs
 # UNCAPPED, and a --features gui build links tauri + webkit2gtk + OCCT inside
 # the held semaphore slot — exactly the RSS wave the slot exists to bound.
-#
-# Genuinely runner-specific (cargo test has no --config-file), so it is guarded
-# in the skip-OUTSIDE-assert form of test_occt_gated_scope.sh's PLAN_HAS_NEXTEST
-# guard — an in-body `exit 0` would increment PASS while checking nothing.
 echo ""
 echo "--- (b5): the nextest arm carries --config-file with a non-empty path ---"
-PLAN_HAS_NEXTEST="$(printf '%s\n' "$TEST_PLAN_SEGS" | grep -c 'cargo nextest run' || true)"
-if [ "$PLAN_HAS_NEXTEST" -gt 0 ]; then
-    assert "gui-feature nextest pass carries '--config-file'" \
-        bash -c 'printf "%s\n" "$GUI_PASS" | grep -qF -- "--config-file"'
-    # Non-empty ARGUMENT, not merely the flag: an unpopulated ${_cfg_path}
-    # renders as a bare `--config-file ` and would satisfy a flag-only grep
-    # while silently degrading the pass to an uncapped run.
-    assert "gui-feature nextest pass's --config-file argument is non-empty" \
-        bash -c 'printf "%s\n" "$GUI_PASS" | grep -qE -- "--config-file [^[:space:];&|]+"'
-else
-    echo "  SKIP: (b5) --config-file — the plan has no 'cargo nextest run' line on"
-    echo "        this host (nextest=0) and the cargo-test fallback has no"
-    echo "        --config-file, so the property is genuinely runner-specific."
-fi
+assert "gui-feature nextest pass carries '--config-file'" \
+    bash -c 'printf "%s\n" "$GUI_PASS" | grep -qF -- "--config-file"'
+# Non-empty ARGUMENT, not merely the flag: an unpopulated ${_cfg_path}
+# renders as a bare `--config-file ` and would satisfy a flag-only grep
+# while silently degrading the pass to an uncapped run.
+assert "gui-feature nextest pass's --config-file argument is non-empty" \
+    bash -c 'printf "%s\n" "$GUI_PASS" | grep -qE -- "--config-file [^[:space:];&|]+"'
 
 # -- (b7): emitted INSIDE the semaphore bracket --------------------------------
 # verify.sh's comment above `add "@@SEMAPHORE_ACQUIRE@@"` in add_test_passes
@@ -259,37 +240,18 @@ echo "--- (b10): still emitted for --scope branch when the change is under gui/s
 
 # _make_plan_fixture <dir> — build a hermetic throwaway repo that can run
 # `verify.sh --print-plan` without a cargo workspace, and leave it on a `main`
-# branch whose base commit holds exactly the scripts verify.sh sources.
+# branch whose base commit holds a verify sandbox built by copy_verify_sandbox.
 #
 # ONE copy of the bootstrap, called by all three fixtures below (b10's BR_FIX,
 # b13's ST_FIX, b15's IN_FIX) — they differ only in what they stage or commit on
-# TOP of this base, which stays at each call site. SPOT: the `.sh` half of the
-# copy list is drift-guarded by assert_source_closure_copied, but the DATA
-# dependencies (occt-touching-crates.txt, release-sensitive-crates.txt,
-# .config/nextest.toml) and the Python module occt-scope-lib.sh runs
-# (reify_path_attribution.py) are not, so a new one added to verify.sh in three
-# places would fail opaquely in whichever copy was missed.
+# TOP of this base, which stays at each call site.
 _make_plan_fixture() {
-    local _dir="$1" _f
-    mkdir -p "$_dir/scripts" "$_dir/.config"
-    for _f in verify.sh occt-scope-lib.sh occt-touching-crates.txt release-scope-lib.sh \
-              release-sensitive-crates.txt affected-crates-lib.sh lib_test_semaphore.sh \
-              lib_slot_acquire.sh lib_event_log.sh lib_clock_stop.sh cpu-admit.sh \
-              lib_proc_reaper.sh \
-              lib_git_env_scrub.sh lib_main_checkout.sh reify_path_attribution.py \
-              gen-nextest-config.sh heavy-test-filter-lib.sh; do
-        cp "$REPO_ROOT/scripts/$_f" "$_dir/scripts/$_f"
-    done
-    cp "$REPO_ROOT/.config/nextest.toml" "$_dir/.config/nextest.toml"
-    chmod +x "$_dir/scripts/verify.sh"
-    # Preflight: fail loudly if verify.sh's TRANSITIVE source closure gained a lib
-    # that this copy list misses — otherwise the callers' 2>/dev/null swallows it
-    # and their assertions fail opaquely (task #5154).
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$_dir/scripts" verify.sh || return 1
+    local _dir="$1"
+    copy_verify_sandbox "$_dir" || return 1
     git -C "$_dir" init -q
     git -C "$_dir" config user.email test@invalid.local
     git -C "$_dir" config user.name test
-    git -C "$_dir" add scripts .config
+    git -C "$_dir" add -A
     git -C "$_dir" commit -q -m base
     git -C "$_dir" branch -M main
 }
@@ -312,6 +274,11 @@ assert "b10: branch-scope plan capture is complete (structural markers present)"
     plan_capture_complete "$BR_PLAN_OUT"
 assert "b10: gui/src-tauri branch-scope plan STILL emits the gui-feature test pass" \
     bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -E "cargo (test|nextest run)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
+# The sandbox carries scripts/verify-pipeline-infra-tests.txt, whose row
+# gui/src-tauri/src/engine.rs -> test_compute_trampoline_registration_wired.sh
+# makes this branch plan select that member as a selective-infra leaf.
+assert "b10: the sandbox carries the infra map, so the gui/src-tauri/src/engine.rs branch plan selects its mapped selective-infra leaf (test_compute_trampoline_registration_wired.sh)" \
+    bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -qF -- "for _vt in tests/infra/test_compute_trampoline_registration_wired.sh;"'
 
 # -- (b11): NARROWED on the affected-crate axis --------------------------------
 # b10 above exercises the NARROW_ACTIVE=0 path only (the workspace-less fixture
@@ -630,29 +597,24 @@ assert "b15: a COMPUTED-EMPTY closure on --scope staged does NOT emit the gui-fe
     test "$IN_STAGED" -eq 0
 
 # -- (b12): --test-threads reaches the gui-feature pass ------------------------
-# `verify.sh --test-threads=N` caps test-execution parallelism.  The cargo-test
-# fallback arm always honoured it; the nextest arm did not, so an explicit
+# `verify.sh --test-threads=N` caps test-execution parallelism.  The gui-feature
+# nextest pass once ignored it, so an explicit
 # --test-threads capped every workspace pass but left THIS pass — a tauri +
 # webkit2gtk + OCCT link inside the held semaphore slot — uncapped.
 echo ""
 echo "--- (b12): an explicit --test-threads=N reaches the gui-feature pass ---"
-TT_GUI_PASS="$(_gui_feature_pass_lines "$(bash "$REPO_ROOT/scripts/verify.sh" test --profile debug --scope all --include-infra --test-threads=3 --print-plan 2>/dev/null)")"
+TT_PLAN_FULL=""
+capture_print_plan TT_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" test --profile debug --scope all --include-infra --test-threads=3 --print-plan 2>/dev/null || true
+assert "(b12) --test-threads=3 plan capture is complete" plan_capture_complete "$TT_PLAN_FULL"
+TT_GUI_PASS="$(_gui_feature_pass_lines "$TT_PLAN_FULL")"
 export TT_GUI_PASS
 assert "gui-feature pass carries --test-threads=3 when verify.sh is given --test-threads=3" \
     bash -c 'printf "%s\n" "$TT_GUI_PASS" | grep -qF -- "--test-threads=3"'
 
-# Default (flag unset) must stay byte-identical to before this amendment.  On
-# the nextest arm that means NO --test-threads fragment at all; the cargo-test
-# fallback arm always emits `-- --test-threads=1` (its OCCT serialization
-# guard), so the assertion is genuinely runner-specific and is guarded in the
-# skip-OUTSIDE-assert form (test_occt_gated_scope.sh's PLAN_HAS_NEXTEST guard).
-if [ "$PLAN_HAS_NEXTEST" -gt 0 ]; then
-    assert "gui-feature nextest pass carries NO --test-threads fragment when the flag is unset" \
-        bash -c '[ -n "$GUI_PASS" ] && ! printf "%s\n" "$GUI_PASS" | grep -qF -- "--test-threads"'
-else
-    echo "  SKIP: (b12) default-shape — the cargo-test fallback arm always carries"
-    echo "        '-- --test-threads=1' (its OCCT serialization guard), so 'no"
-    echo "        --test-threads by default' is a nextest-arm-only property."
-fi
+# Default (flag unset) must stay byte-identical to before this amendment:
+# NO --test-threads fragment at all.
+assert "gui-feature nextest pass carries NO --test-threads fragment when the flag is unset" \
+    bash -c '[ -n "$GUI_PASS" ] && ! printf "%s\n" "$GUI_PASS" | grep -qF -- "--test-threads"'
 
 test_summary

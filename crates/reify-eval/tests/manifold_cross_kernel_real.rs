@@ -347,7 +347,7 @@ fn manifold_real_boolean_union_is_nondegenerate_solid() {
 /// End-to-end observable-signal + regression guard for kernel-seam γ (task
 /// 5104, PRD `kernel-seam-contracts.md` §4 site-2): `ManifoldKernel::ingest_mesh`
 /// surfaces a structured `GeometryError::MeshContractViolation` for a
-/// contract-violating mesh — diagnosed by `Mesh::validate` *before*
+/// contract-violating mesh — diagnosed by the mesh-contract check *before*
 /// `Manifold::from_mesh_f64`'s generic `NotManifold` error — while a valid
 /// mesh still ingests.
 ///
@@ -411,7 +411,7 @@ fn manifold_ingest_contract_violating_mesh_yields_structured_diagnostic() {
     assert!(
         ok.is_ok(),
         "a valid closed-orientable mesh must still ingest after wiring \
-         Mesh::validate(); got {ok:?}",
+         the mesh-contract check; got {ok:?}",
     );
 }
 

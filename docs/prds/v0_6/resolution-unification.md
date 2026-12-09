@@ -555,7 +555,7 @@ runs against P1's landed net)
   qualifies through a re-export, which is left to the stdlib-namespace PRD's
   qualified-reference work (consumer #5505). An entity-form `pub import a.Helper`
   re-exports a's whole pub surface until ν #5527's narrowing lands. Pinned by
-  `crates/reify-compiler/tests/harness_modules_ports/pub_import_reexport_tests.rs` and
+  `crates/reify-compiler/tests/harness_modules_ports_name_resolution/pub_import_reexport_tests.rs` and
   `crates/reify-cli/tests/harness_cli/cli_pub_import_reexport.rs`.
   Limits at landing, measured with `reify check`: (1) For an import unit, re-export
   visibility is compile-time only. If app does `import lib` (a facade over parts) and
@@ -689,7 +689,7 @@ resolve #5387 relationship per its live status (§6 row 2).
      (`examples/m8_tolerancing.ri`, `examples/io_export.ri`,
      `examples/gdt_conformance_{satisfied,violated}.ri`,
      `examples/tolerancing/gdt_pass_weave.ri`,
-     `docs/prds/v0_6/fixtures/surface_finish_functional.ri`) did carry the pattern
+     `tests/prd-gate/fixtures/surface_finish_functional.ri`) did carry the pattern
      but sat outside α's declared `examples/stdlib/` scope, so α deferred it rather
      than blind-sweeping it. That caution was warranted:
      `gdt_conformance_violated.ri` cited a *distinct* rationale (the η pass resolves

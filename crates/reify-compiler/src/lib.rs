@@ -61,7 +61,9 @@ mod member_path;
 pub mod module_dag;
 mod module_pragmas;
 pub mod name_env;
+mod operator_typing;
 mod orientation_signatures;
+mod overload_resolution;
 mod port_path;
 pub mod prelude_context;
 pub mod program;
@@ -86,6 +88,9 @@ mod trajectory_signatures;
 mod type_acceptance;
 mod type_compat;
 mod type_resolution;
+#[cfg(test)]
+mod type_test_fixtures;
+mod type_unification;
 mod types;
 mod units;
 mod unresolved_function;
@@ -126,6 +131,7 @@ pub(crate) use annotations::*;
 pub(crate) use arg_check::*;
 pub(crate) use conformance::*;
 pub(crate) use connect::*;
+#[allow(unused_imports)]
 pub(crate) use entity::*;
 pub(crate) use expr::*;
 pub(crate) use flexure_signatures::*;
@@ -134,10 +140,14 @@ pub(crate) use forall_elaborate::*;
 #[allow(unused_imports)]
 pub(crate) use functions::*;
 pub(crate) use geometry::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_boolean::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_curve::*;
 pub(crate) use geometry_list::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_modify::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_transform::*;
 pub(crate) use guards::*;
 pub(crate) use ice::*;
@@ -147,6 +157,7 @@ pub(crate) use math_signatures::*;
 pub(crate) use orientation_signatures::*;
 #[allow(unused_imports)]
 pub(crate) use termination::*;
+#[allow(unused_imports)]
 pub(crate) use trait_requirements::*;
 #[allow(unused_imports)]
 pub(crate) use traits::*;
@@ -188,53 +199,6 @@ use reify_ir::{
     SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH, TAG_USER_FUNCTION_CALL, UnOp,
     Value,
 };
-
-/// Expose `validate_annotations` to integration tests without plumbing a full
-/// compilation context.
-///
-/// # Stability
-///
-/// This function is intentionally named with `__` prefix to signal that it is
-/// an internal test shim and **not part of the public API**. It may be removed
-/// or changed at any time. Gated behind `feature = "test-support"` (or
-/// `cfg(test)` for in-crate tests); not part of the released public API.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-// G-allow: task #3530 (done) parity shim — test-support-gated (feature = "test-support"), consumed by the validate_annotations parity test (tests/annotation_schema_registry_parity.rs); schema-delegation migration landed (validate_annotations now delegates to schema::validate_via_schema), shim retained for its live test consumer
-pub fn __validate_annotations_for_parity_test(
-    annotations: &[reify_ir::Annotation],
-    context: &str,
-) -> Vec<reify_core::Diagnostic> {
-    let mut diagnostics = Vec::new();
-    annotations::validate_annotations(annotations, context, &mut diagnostics);
-    diagnostics
-}
-
-/// Expose `infer_mul_div_result` to the static-vs-runtime Mul/Div parity
-/// integration test without widening the compiler's public API.
-///
-/// `None` means no static result type, which a runtime `Undef` mirrors for
-/// both refusals: unsupported operand kinds, and a combined dimension whose
-/// exponent overflows `Rational`.
-///
-/// # Stability
-///
-/// This function is intentionally named with `__` prefix to signal that it is
-/// an internal test shim and **not part of the public API**. It may be removed
-/// or changed at any time. Gated behind `feature = "test-support"` (or
-/// `cfg(test)` for in-crate tests); not part of the released public API.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-// G-allow: task #5063 (done) — test-support-gated parity shim, consumed by
-// tests/mul_div_static_runtime_parity.rs (static-vs-runtime Mul/Div parity,
-// INV-COMP-3 enforcement).
-pub fn __infer_mul_div_result_for_parity_test(
-    op: reify_ir::BinOp,
-    left: &reify_core::Type,
-    right: &reify_core::Type,
-) -> Option<reify_core::Type> {
-    type_compat::infer_mul_div_result(op, left, right).ok()
-}
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
 ///
@@ -292,16 +256,18 @@ pub fn __resolve_function_overload_for_parity_test(
     arg_types: &[reify_core::Type],
     functions: &[reify_ir::CompiledFunction],
 ) -> ParityOverloadVerdict {
-    match type_compat::resolve_function_overload(name, arg_types, functions) {
-        type_compat::OverloadResolution::Resolved(f) => ParityOverloadVerdict::Resolved {
+    match overload_resolution::resolve_function_overload(name, arg_types, functions) {
+        overload_resolution::OverloadResolution::Resolved(f) => ParityOverloadVerdict::Resolved {
             index: functions
                 .iter()
                 .position(|c| std::ptr::eq(c, f))
                 .expect("resolved candidate must be an element of `functions`"),
         },
-        type_compat::OverloadResolution::NoUserFunctions => ParityOverloadVerdict::NoUserFunctions,
-        type_compat::OverloadResolution::NoMatch(_) => ParityOverloadVerdict::NoMatch,
-        type_compat::OverloadResolution::Ambiguous(v) => {
+        overload_resolution::OverloadResolution::NoUserFunctions => {
+            ParityOverloadVerdict::NoUserFunctions
+        }
+        overload_resolution::OverloadResolution::NoMatch(_) => ParityOverloadVerdict::NoMatch,
+        overload_resolution::OverloadResolution::Ambiguous(v) => {
             ParityOverloadVerdict::Ambiguous { count: v.len() }
         }
     }

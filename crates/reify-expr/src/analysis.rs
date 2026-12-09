@@ -75,7 +75,7 @@ use reify_core::{DimensionVector, Type};
 use reify_ir::{FieldSourceKind, SampledField, Value};
 
 use super::sanitize::sanitize_value;
-use super::{EvalContext, apply_lambda_with_point_unpacking, sampled};
+use super::{EvalContext, refuse_input, sample_lambda_at, sampled};
 
 /// Extract the element dimension from a 3×3 matrix/tensor codomain type.
 ///
@@ -179,48 +179,21 @@ fn tensor_backing(field_val: &Value) -> Option<TensorBacking<'_>> {
 /// `compute_laplacian` (a Sampled source with any other lambda slot falls
 /// through to the validator and is still rejected). This wrapper instead admits
 /// the pair here and stays LAZY — nothing is projected at construction time.
-fn validate_tensor_field<'a>(
-    field_val: &'a Value,
-    op: &str,
-) -> Option<(&'a Type, &'a Type, DimensionVector)> {
+fn validate_tensor_field(field_val: &Value) -> Option<(&Type, &Type, DimensionVector)> {
     let (domain_type, codomain_type) = match field_val {
         Value::Field {
             domain_type,
             codomain_type,
             ..
         } => (domain_type, codomain_type),
-        _ => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] {op}: argument is not a Field: {:?}",
-                field_val
-            );
-            return None;
-        }
+        _ => return None,
     };
 
     // The (source, lambda) PAIR — `tensor_backing` owns the admitted set and
     // why either half alone is wrong (Imported is also SampledField-backed).
-    if tensor_backing(field_val).is_none() {
-        #[cfg(debug_assertions)]
-        eprintln!(
-            "[reify-expr] {op}: unsupported (source, lambda) pair: {:?}",
-            field_val
-        );
-        return None;
-    }
+    tensor_backing(field_val)?;
 
-    let elem_dim = match tensor_element_dimension(codomain_type) {
-        Some(d) => d,
-        None => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] {op}: codomain is not a 3×3 tensor: {:?}",
-                codomain_type
-            );
-            return None;
-        }
-    };
+    let elem_dim = tensor_element_dimension(codomain_type)?;
 
     Some((domain_type, codomain_type, elem_dim))
 }
@@ -244,8 +217,8 @@ fn scalar_type_for_dim(dim: DimensionVector) -> Type {
 /// Each differs only in the source kind variant.
 ///
 /// The resulting field has `codomain_type = Scalar<element_dim>`.
-fn wrap_tensor_field(field_val: &Value, op: &str, source_kind: FieldSourceKind) -> Value {
-    let (domain_type, _codomain_type, elem_dim) = match validate_tensor_field(field_val, op) {
+fn wrap_tensor_field(field_val: &Value, source_kind: FieldSourceKind) -> Value {
+    let (domain_type, _codomain_type, elem_dim) = match validate_tensor_field(field_val) {
         Some(triple) => triple,
         None => return Value::Undef,
     };
@@ -269,7 +242,7 @@ fn wrap_tensor_field(field_val: &Value, op: &str, source_kind: FieldSourceKind) 
 /// `source = FieldSourceKind::VonMises` and the original field stored in the
 /// lambda slot.
 pub(crate) fn compute_von_mises(field_val: &Value) -> Value {
-    wrap_tensor_field(field_val, "von_mises", FieldSourceKind::VonMises)
+    wrap_tensor_field(field_val, FieldSourceKind::VonMises)
 }
 
 /// Create a PrincipalStresses-wrapped field from a tensor field.
@@ -279,11 +252,10 @@ pub(crate) fn compute_von_mises(field_val: &Value) -> Value {
 /// `Value::List` of 3 scalars (the eigenvalues sorted ascending), so the
 /// codomain is `Type::List(Box<scalar_type>)` rather than a bare scalar.
 pub(crate) fn compute_principal_stresses(field_val: &Value) -> Value {
-    let (domain_type, _codomain_type, elem_dim) =
-        match validate_tensor_field(field_val, "principal_stresses") {
-            Some(triple) => triple,
-            None => return Value::Undef,
-        };
+    let (domain_type, _codomain_type, elem_dim) = match validate_tensor_field(field_val) {
+        Some(triple) => triple,
+        None => return Value::Undef,
+    };
 
     let scalar_ty = scalar_type_for_dim(elem_dim);
     let result_codomain = Type::List(Box::new(scalar_ty));
@@ -303,7 +275,7 @@ pub(crate) fn compute_principal_stresses(field_val: &Value) -> Value {
 /// `source = FieldSourceKind::MaxShear` and the original field stored in the
 /// lambda slot.
 pub(crate) fn compute_max_shear(field_val: &Value) -> Value {
-    wrap_tensor_field(field_val, "max_shear", FieldSourceKind::MaxShear)
+    wrap_tensor_field(field_val, FieldSourceKind::MaxShear)
 }
 
 /// Create a SafetyFactor-wrapped field from a tensor field and yield strength.
@@ -313,19 +285,12 @@ pub(crate) fn compute_max_shear(field_val: &Value) -> Value {
 /// strength is captured in the field value as a `Value::List` containing the
 /// original field and the yield value in the lambda slot.
 pub(crate) fn compute_safety_factor(field_val: &Value, yield_val: &Value) -> Value {
-    let (domain_type, _codomain_type, _elem_dim) =
-        match validate_tensor_field(field_val, "safety_factor") {
-            Some(triple) => triple,
-            None => return Value::Undef,
-        };
+    let (domain_type, _codomain_type, _elem_dim) = match validate_tensor_field(field_val) {
+        Some(triple) => triple,
+        None => return Value::Undef,
+    };
 
-    // Validate yield_val is numeric
     if yield_val.as_f64().is_none() {
-        #[cfg(debug_assertions)]
-        eprintln!(
-            "[reify-expr] safety_factor: yield strength is not numeric: {:?}",
-            yield_val
-        );
         return Value::Undef;
     }
 
@@ -404,7 +369,7 @@ fn sample_unary_analysis_at_point(
     ctx: &EvalContext,
     builtin_name: &str,
 ) -> Value {
-    let tensor = apply_lambda_with_point_unpacking(inner_lambda, point, ctx);
+    let tensor = sample_lambda_at(inner_lambda, point, ctx);
     if tensor.is_undef() {
         return Value::Undef;
     }
@@ -428,7 +393,7 @@ pub(crate) fn sample_von_mises_at_point(
                 [reify_stdlib::compute_von_mises_3x3(w)]
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, tensor_field),
     }
 }
 
@@ -449,7 +414,7 @@ pub(crate) fn sample_principal_stresses_at_point(
                 reify_stdlib::compute_eigenvalues_3x3(w).unwrap_or([f64::NAN; 3])
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, tensor_field),
     }
 }
 
@@ -470,7 +435,7 @@ pub(crate) fn sample_max_shear_at_point(
                 [reify_stdlib::compute_max_shear_3x3(w)]
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, tensor_field),
     }
 }
 
@@ -489,19 +454,12 @@ pub(crate) fn sample_safety_factor_at_point(
     // Extract original field and yield value from the List
     let (field_val, yield_val) = match captured {
         Value::List(items) if items.len() == 2 => (&items[0], &items[1]),
-        _ => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] safety_factor sample: expected List[field, yield], got {:?}",
-                captured
-            );
-            return Value::Undef;
-        }
+        _ => return refuse_input(ctx, captured),
     };
 
     match tensor_backing(field_val) {
         Some(TensorBacking::Callable(lambda)) => {
-            let tensor = apply_lambda_with_point_unpacking(lambda, point, ctx);
+            let tensor = sample_lambda_at(lambda, point, ctx);
             if tensor.is_undef() {
                 return Value::Undef;
             }
@@ -509,12 +467,12 @@ pub(crate) fn sample_safety_factor_at_point(
         }
         Some(TensorBacking::Grid(grid)) => {
             let Some(yield_si) = yield_val.as_f64() else {
-                return Value::Undef;
+                return refuse_input(ctx, yield_val);
             };
             sample_tensor_grid_at_point(grid, point, codomain_type, ctx, move |w| {
                 [yield_si / reify_stdlib::compute_von_mises_3x3(w)]
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, field_val),
     }
 }

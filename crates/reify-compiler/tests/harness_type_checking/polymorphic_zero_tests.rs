@@ -3,7 +3,7 @@
 //! Tests verify that comparison expressions `member > 0` / `0 < member` produce
 //! NO error diagnostics for every dimension family touched by the stdlib migration:
 //! - Base dimensions: Length, Mass
-//! - Compound-product: MomentOfInertia (kg·m²)
+//! - Compound-product: MomentOfInertia (kg·m²/rad²)
 //! - Compound-quotient: Stiffness (N/m), Velocity (m/s)
 //!
 //! The `no error diagnostics` assertions below are NOT vacuous: comparisons DO
@@ -93,13 +93,13 @@ structure S {
     assert_no_error_diagnostics(&compiled.diagnostics, "mass > 0 comparison");
 }
 
-/// `member > 0` — compound-product dimension MomentOfInertia (kg·m²).
+/// `member > 0` — compound-product dimension MomentOfInertia (kg·m²/rad²).
 #[test]
 fn moment_of_inertia_gt_zero_no_error() {
     let compiled = compile_source_with_stdlib(
         r#"
 structure S {
-    param moi : MomentOfInertia = 1kg * 1m * 1m
+    param moi : MomentOfInertia = 1kg*m^2/rad^2
     constraint moi > 0
 }
 "#,
@@ -508,7 +508,7 @@ structure S {
 
 /// `moi_principal[0] > 0` — SUBSCRIPT-IndexAccess operand, the shape backing
 /// `structural_physical.ri`'s `trait Rigid` / `constraint moi_principal[0] >
-/// 0.0 * 1kg * 1m * 1m`.
+/// 0kg*m^2/rad^2`.
 ///
 /// WHY THIS PIN EXISTS. `docs/notes/dimensioned-zero-coercion.md` once filed
 /// the subscript form under "where the rule does NOT reach" while filing the
@@ -548,7 +548,7 @@ structure S {
 /// NON-VACUITY GUARD for `index_access_subscript_gt_zero_no_error` above.
 ///
 /// The identical subscript operand against a mismatched NON-ZERO literal must
-/// be rejected with `DiagnosticCode::DimensionMismatch` (`Scalar[m^2·kg]` vs
+/// be rejected with `DiagnosticCode::DimensionMismatch` (`Scalar[m^2·kg·rad^-2]` vs
 /// `Scalar[m]`). That is what makes the positive a measurement rather than an
 /// assertion: it proves `eig[0]` really typed as a dimensioned Scalar, so the
 /// bare `0` in the sibling case must have been coerced — a dimensioned Scalar

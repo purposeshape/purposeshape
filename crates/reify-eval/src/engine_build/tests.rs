@@ -7425,7 +7425,7 @@ structure Assembly {
     ///     `result[1][0] == Some(2e-5)`, and `result[1][1] == None` —
     ///     pinning correct positional alignment plus that an
     ///     `active_tolerance_scope` entry surfaces through the chain as
-    ///     `Some(_)`.  Note: `demanded_tolerance_for_output` already
+    ///     `Some(_)`.  Note: `demanded_tolerance_for_realization` already
     ///     incorporates `active_tolerance_for` internally (the purpose_bound
     ///     path in `combine_demanded_tolerance`), so the seeded scope entry
     ///     surfaces via that function directly — no `.or_else` fallback is
@@ -7484,7 +7484,7 @@ structure Assembly {
         // Seed `active_tolerance_scope` (crate-private field, directly
         // accessible from `mod tests` within the same crate) so that
         // `active_tolerance_for("EntityA")` and `active_tolerance_for("EntityB_0")`
-        // return `Some`.  `demanded_tolerance_for_output` incorporates
+        // return `Some`.  `demanded_tolerance_for_realization` incorporates
         // `active_tolerance_for` as its purpose_bound path inside
         // `combine_demanded_tolerance`, so the seeded scope entries surface
         // as `Some(_)` through that function directly.  This test pins

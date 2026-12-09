@@ -20,7 +20,7 @@ pub(crate) struct ConstraintKind;
 impl Kind for ConstraintKind {
     type Out = Verdict;
     const ID: KindId = kind_ids::CONSTRAINT;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<Verdict> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
@@ -30,7 +30,7 @@ impl Kind for ConstraintKind {
             Ok(unit) => unit,
             Err(answered) => return answered,
         };
-        match drive::run(cx, &unit).await {
+        match drive::run(cx, &unit, None).await {
             Ended::Finished(end) => {
                 core_seam::value(Verdict::of(&end.value, end.undefined, end.read))
             }
@@ -38,6 +38,7 @@ impl Kind for ConstraintKind {
             Ended::Unsupplied(unbuilt) => {
                 core_seam::failed(kind_ids::CONSTRAINT, &InstanceFailure::NotBuilt(unbuilt))
             }
+            Ended::Failed(failure) => core_seam::failed(kind_ids::CONSTRAINT, &failure),
         }
     }
 

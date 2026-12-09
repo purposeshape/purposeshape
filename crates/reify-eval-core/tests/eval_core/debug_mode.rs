@@ -351,3 +351,39 @@ fn the_debug_mode_rederives_a_body_declared_child_told_after_its_declarer_fails(
     assert_eq!(seen.disagreed, Vec::<String>::new());
     assert_eq!(seen.answers_rederived, 2);
 }
+
+/// R's member call, whose run declares five cell children, at sites 1 to
+/// 5, under a children setting of 4: it answers `TooManyChildren`, which
+/// re-deriving the stored value gives only with the children the stored
+/// requests declared, counted against the setting.
+#[test]
+fn the_debug_mode_rederives_a_call_with_more_children_than_the_setting_as_agreeing() {
+    let mut core = toy::with_every_kind().debug_mode().build();
+    let site = |at| toy::site(&[at], false, 0, toy::cell(&["a"]));
+    let calls = toy::Calls((1..=5).map(site).collect());
+    let mut inputs = vec![
+        toy::named("a", 1_i64),
+        toy::named("calls", calls),
+        toy::limit(Limit::ChildrenPerNode, 4),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("call", toy::call([toy::input("a")], toy::input("calls")))]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    let call = toy::below("R", &["call"]);
+    let first_child = call.child(toy::call_step(&[1], None));
+    let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&first_child, &call]);
+    assert_eq!(
+        toy::failed(toy::answer_at(&events, &request, &call)),
+        Failure::TooManyChildren { limit: 4 }
+    );
+    let seen = Seen::of(&core, &events, &[&request]);
+    assert_eq!(seen.disagreed, Vec::<String>::new());
+    assert_eq!(
+        (seen.finals, seen.answers_rederived),
+        (2, 2),
+        "the call's failure is re-derived as well as its child"
+    );
+    core.end(request);
+}

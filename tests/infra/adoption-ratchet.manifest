@@ -94,11 +94,53 @@ shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/ge
 # raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
 # capture_print_plan and certified by plan_capture_complete; a piped
 # '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.
-# The ERE counts only a capture piped to grep on the same line. An unpiped
-# "$(... --print-plan ...)" capture lacks the oracle too and this row cannot
-# see it, so a 0 here does not mean that no raw capture is left.
+# The ERE counts only a capture piped to grep on the same line;
+# unpiped-print-plan-capture counts the unpiped form.
 raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 | θ3 #9107
+# unpiped-print-plan-capture: the unpiped "$(... --print-plan ...)" form of a
+# raw capture -- a line whose "$(" opener shares the line with --print-plan, or
+# whose `bash ... --print-plan` line also carries the closing )". Held at 0
+# since #11047. A capture through a helper function, or one whose opener and
+# closer sit on lines without --print-plan, is invisible to both rows.
+unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 0 | #11047
 # kernel-name-literal-set: #kernel(...) targets derive from KernelId::ALL filtered
 # by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
 # module_pragmas.rs quotes no kernel registry name outside a // comment.
 kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/reify-compiler/src/module_pragmas.rs | 0 | ι₁ #8987
+# jobserver-heredoc-import: the balancer's in-process unit oracle is
+# tests/infra/test_jobserver_balancer_units.py, which loads
+# scripts/jobserver-balancer.py once; the daemon-behaviour bash member loads it
+# in no heredoc.
+jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
+# verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox (introduced by ι #9108); the last hand copy, test_verify_pipeline_guard.sh's clause-3 fixture, went with that clause at the S18 cutover (ζ #9112).
+verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 0 | ι #9108
+# native-{cfg,check-cfg,env-rerun,find}-*: kernel-interface PRD R5 (β₁ #8935).
+# A build script that detects a native dep calls reify_build_utils::require,
+# the one entry: it emits the dep's check-cfg, the rerun on both override env
+# vars and the cfg, and fails closed when the dep is absent. So no build.rs
+# hand-emits any of them or calls the retired find. The engine skips only
+# '#' lines, so a '//' comment in a build.rs counts as a hit.
+native-cfg-hand-emit-crates | rustc-cfg=has_ | crates/*/build.rs | 0 | β₁ #8935
+native-cfg-hand-emit-gui | rustc-cfg=has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-crates | rustc-check-cfg=cfg[(]has_ | crates/*/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-gui | rustc-check-cfg=cfg[(]has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-crates | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | crates/*/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-gui | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-find-call-crates | reify_build_utils::find[(] | crates/*/build.rs | 0 | β₁ #8935
+native-find-call-gui | reify_build_utils::find[(] | gui/src-tauri/build.rs | 0 | β₁ #8935
+# bespoke-kernel-double-{eval,geometry,mesh-morph}: hand-written GeometryKernel
+# test doubles, counted per crate. δ₆ #8963 ships the shared building blocks
+# (AllErrorKernel, ObservingKernel and impl_all_error_kernel!) in
+# crates/reify-test-support/src/kernel_doubles.rs; δ₇ #8964 migrates the
+# replaceable doubles onto them and lowers each ceiling. The pattern counts
+# every GeometryKernel impl, not only doubles: the geometry row also counts the
+# production SingleKernelHolder (crates/reify-geometry/src/lib.rs) and the
+# forwarding guard's reference kernels RecordingKernel and Unregistered, so
+# its floor is not zero. Only Unregistered can move, onto
+# impl_all_error_kernel!(Unregistered, NO_KERNEL), which yields the same four
+# refusals.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 44 | δ₇ #8964
+bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
+bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
+# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
+reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811

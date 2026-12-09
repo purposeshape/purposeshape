@@ -4563,6 +4563,7 @@ dependencies = [
  "reify-ast",
  "reify-core",
  "reify-eval-core",
+ "reify-eval-instances",
  "reify-eval-source",
  "reify-expr",
  "reify-ir",
@@ -4583,6 +4584,7 @@ dependencies = [
  "reify-ast",
  "reify-compiler",
  "reify-core",
+ "reify-expr",
  "reify-ir",
  "reify-syntax",
  "tempfile",
@@ -4624,6 +4626,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "reify-foreign-module"
+version = "0.1.0"
+dependencies = [
+ "pathdiff",
+ "reify-ast",
+ "reify-core",
+ "reify-ir",
+ "reify-syntax",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "workspace-feature-union",
+]
+
+[[package]]
 name = "reify-gcode"
 version = "0.1.0"
 dependencies = [
@@ -4637,7 +4655,6 @@ dependencies = [
  "reify-core",
  "reify-ir",
  "reify-test-support",
- "syn 2.0.117",
  "workspace-feature-union",
 ]
 
@@ -4920,9 +4937,22 @@ dependencies = [
  "reify-core",
  "reify-gcode",
  "reify-ir",
- "reify-stdlib",
  "reify-test-support",
  "tracing",
+ "workspace-feature-union",
+]
+
+[[package]]
+name = "reify-step-import"
+version = "0.1.0"
+dependencies = [
+ "reify-build-utils",
+ "reify-core",
+ "reify-foreign-module",
+ "reify-ir",
+ "reify-kernel-occt",
+ "reify-syntax",
+ "tempfile",
  "workspace-feature-union",
 ]
 
@@ -4953,6 +4983,8 @@ dependencies = [
  "reify-ir",
  "reify-syntax",
  "serde_json",
+ "strum 0.26.3",
+ "syn 2.0.117",
  "tempfile",
  "tracing",
  "workspace-feature-union",

@@ -7,10 +7,10 @@
 use std::any::type_name;
 
 use reify_eval_core::{
-    Binding, Cx, Declaration, Failure, Kind, KindId, Outcome, Produced, Ref, View, Viewed,
+    Binding, Cx, Declaration, Failure, Hash128, Kind, KindId, Outcome, Produced, Ref, View, Viewed,
 };
 
-use crate::toy::{self, Problem};
+use crate::toy::{self, Contented, Problem};
 
 /// What one read through a probe's view gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,4 +116,35 @@ pub fn probe(
     constraints: impl IntoIterator<Item = Binding>,
 ) -> Declaration {
     toy::solve_shaped(Probe::ID, problem, unknowns, constraints)
+}
+
+/// Reads the log at "log" and answers, hashed by value, how many of its
+/// reads depended on their view's substitution; absent or a failure is its
+/// answer.
+pub struct DependedReads;
+
+impl Kind for DependedReads {
+    type Out = i64;
+    const ID: KindId = KindId("toy.probe.depended_reads");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        Produced::Outcome(match cx.read::<Log>(&Ref::binding("log")).await {
+            Outcome::Value(log) => {
+                let reads = log.0.iter().flatten();
+                Outcome::of(reads.filter(|saw| saw.depended).count() as i64)
+            }
+            Outcome::Absent => Outcome::Absent,
+            Outcome::Failure(failure) => Outcome::Failure(failure),
+        })
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// How many reads of the log `log` names depended on their view.
+pub fn depended_reads(log: Binding) -> Declaration {
+    Declaration::new(DependedReads::ID).bind("log", log)
 }

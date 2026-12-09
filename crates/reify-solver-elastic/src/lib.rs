@@ -303,7 +303,6 @@
 //! };
 //! let _ = Mesh2dError::EmptyBoundary;
 //! let _ = Mesh2dError::DegenerateBoundary;
-//! let _ = Mesh2dError::GmshUnavailable;
 //! let _ = Mesh2dError::ProfileUnresolvable("profile handle did not resolve".to_string());
 //! // Pin the four function items by their full signatures.
 //! let _: fn(&[[f64; 2]; 4]) -> f64 = compute_quad_skew;
@@ -582,7 +581,7 @@ pub mod adaptive;
 pub use adaptive::{
     AdaptiveEstimate, AdaptiveProblem, BudgetReason, ConvergenceStatus, DORFLER_THETA, QoiEstimate,
     RefinementBudget, STALL_MIN_RELATIVE_DROP, dorfler_size_hints, is_stalled, mark_dorfler,
-    refine_marked_elements, run_adaptive_refinement,
+    refine_marked_elements, run_adaptive_refinement, tet_mean_edge_lengths,
 };
 // Task 3000: per-probe target_accuracy contract + lazy-refinement timing contract.
 pub use adaptive::{

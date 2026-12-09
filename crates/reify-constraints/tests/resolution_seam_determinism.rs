@@ -1,6 +1,6 @@
 //! I4 / T1 of `docs/prds/v0_6/solver-driver-parity.md` (§4.4, §4.7): no hash
 //! iteration order may reach a `ResolutionProblem` or the result built from
-//! one. Driven only through the public API: `decompose_into_components`,
+//! one. Driven only through the public API: `decompose_problem`,
 //! `SolverRegistry` and `objective_consumption`.
 //!
 //! These tests are the guard. The `clippy::iter_over_hash_type` deny on
@@ -26,7 +26,7 @@
 //! `crates/reify-cli/tests/harness_cli/cli_eval_registry_determinism.rs`.
 
 use reify_constraints::{
-    DimensionalSolver, ObjectiveConsumption, SolverRegistry, decompose_into_components,
+    DimensionalSolver, ObjectiveConsumption, SolverRegistry, decompose_problem,
     objective_consumption,
 };
 use reify_core::{ConstraintNodeId, Type, ValueCellId};
@@ -139,7 +139,7 @@ fn three_singleton_components() -> ResolutionProblem {
 fn decompose_returns_components_in_first_constraint_order() {
     let runs = across_fresh_threads(RUNS, || {
         let p = three_singleton_components();
-        decompose_into_components(&p.auto_params, &p.constraints, None, &p.dependent_cells)
+        decompose_problem(&p)
             .iter()
             .map(|c| {
                 let autos = c.auto_params.clone();
@@ -450,7 +450,7 @@ fn decompose_lists_each_components_autos_in_the_callers_declaration_order() {
     for declared in &orders {
         let runs = across_fresh_threads(RUNS, || {
             let p = six_autos_two_components(declared);
-            decompose_into_components(&p.auto_params, &p.constraints, None, &p.dependent_cells)
+            decompose_problem(&p)
                 .iter()
                 .map(|c| c.auto_params.clone())
                 .collect::<Vec<_>>()
