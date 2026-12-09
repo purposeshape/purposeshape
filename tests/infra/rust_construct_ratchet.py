@@ -20,7 +20,8 @@ from types import MappingProxyType
 LEXER_LIB = Path(__file__).resolve().parents[2] / "scripts" / "lib_rust_production_view.sh"
 
 _EXPORTS = ("RUST_LEXER_AWK", "RUST_PRODUCTION_VIEW_AWK")
-_LOAD = 'source "$1" && printf "%s\\0%s" "$RUST_LEXER_AWK" "$RUST_PRODUCTION_VIEW_AWK"'
+_LOAD = ('source "$1" && printf "' + "\\0".join(["%s"] * len(_EXPORTS)) + '" '
+         + " ".join(f'"${name}"' for name in _EXPORTS))
 
 _FILE_MARK = "\x01"
 
@@ -29,9 +30,9 @@ _OPERAND_INDEX = r'''
 BEGIN { for (operand = 1; operand < ARGC; operand++) operand_index[ARGV[operand]] = operand }
 '''
 
-_PRODUCTION_DRIVER = _OPERAND_INDEX + r'''
+_PRODUCTION_DRIVER = _OPERAND_INDEX + f'BEGIN {{ file_mark = "\\{ord(_FILE_MARK):03o}" }}\n' + r'''
 FILENAME != marked_file {
-    printf "\001%d\n", operand_index[FILENAME]
+    printf "%s%d\n", file_mark, operand_index[FILENAME]
     marked_file = FILENAME
 }
 { printf "%d\t%s\n", FNR, code }
@@ -168,8 +169,11 @@ class RowResult:
 
 
 def _batch_label(paths: list[Path]) -> str:
-    first = paths[0]
-    return str(first) if len(paths) == 1 else f"{first} and {len(paths) - 1} more file(s)"
+    """One file by its path; several by count and common directory, so no
+    innocent file reads as a failure's subject."""
+    if len(paths) == 1:
+        return str(paths[0])
+    return f"{len(paths)} files under {os.path.commonpath(map(os.path.abspath, paths))}"
 
 
 @cache
@@ -202,9 +206,9 @@ def _run_awk(export: str, driver: str, paths: list[Path], stdin: bytes = b"") ->
         raise LexError(f"{_batch_label(paths)}: could not launch the shared lexer: "
                        f"{error}") from error
     if proc.returncode != 0 or proc.stderr:
-        detail = (proc.stderr.decode("utf-8", "replace").strip()
-                  or f"no diagnostic, lexing {_batch_label(paths)}")
-        raise LexError(f"shared lexer exited {proc.returncode}: {detail}")
+        diagnostic = proc.stderr.decode("utf-8", "replace").strip() or "no diagnostic"
+        raise LexError(f"shared lexer exited {proc.returncode} lexing "
+                       f"{_batch_label(paths)}: {diagnostic}")
     return proc.stdout.decode("utf-8", "surrogateescape").split("\n")[:-1]
 
 

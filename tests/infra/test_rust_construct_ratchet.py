@@ -7,10 +7,12 @@ Suites that pin real rows (e.g. tests/infra/test_compiler_decl_pass_ratchets.py)
 build on this engine; its contract lives here so it outlives any one of them.
 """
 
+import json
 import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -34,6 +36,13 @@ def demo_row(construct, *paths, view=rcr.View.CODE, baseline=10, target=0,
                    lowered_by=lowered_by)
 
 
+def write_shim(directory, command, body):
+    """An executable /bin/sh script named `command` in `directory`."""
+    shim = Path(directory) / command
+    shim.write_text(f"#!/bin/sh\n{body}\n")
+    shim.chmod(0o755)
+
+
 @contextmanager
 def counted_runs(*commands):
     """Put a shim for each command first on PATH that logs one line per run,
@@ -45,10 +54,8 @@ def counted_runs(*commands):
             real = shutil.which(command)
             log = Path(shim_dir) / f"{command}.log"
             log.touch()
-            shim = Path(shim_dir) / command
-            shim.write_text(f"#!/bin/sh\necho run >> {shlex.quote(str(log))}\n"
-                            f'exec {shlex.quote(real)} "$@"\n')
-            shim.chmod(0o755)
+            write_shim(shim_dir, command, f"echo run >> {shlex.quote(str(log))}\n"
+                                          f'exec {shlex.quote(real)} "$@"')
             logs[command] = log
         path = f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"
         with mock.patch.dict(os.environ, {"PATH": path}):
@@ -257,6 +264,62 @@ class LexFailure(TempRoot):
             rcr.evaluate((demo_row(r"\bneedle\(", "src/*.rs"),), self.root)
         self.assertIn("src/b.rs", str(caught.exception))
         self.assertNotIn("src/a.rs", str(caught.exception))
+
+    def test_a_failure_with_no_diagnostic_names_the_batch(self):
+        for name in ("a", "b"):
+            self.write(f"src/{name}.rs", rust_fn("    needle();"))
+        shim_dir = self.fresh_root()
+        write_shim(shim_dir, "awk", "exit 2")
+        with mock.patch.dict(os.environ, {"PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}"}):
+            with self.assertRaises(rcr.LexError) as caught:
+                rcr.evaluate((demo_row(r"\bneedle\(", "src/*.rs"),), self.root)
+        self.assertIn(f"2 files under {self.root / 'src'}", str(caught.exception))
+
+
+EVALUATE_COLD_THEN_RETRY = r'''
+import json, os, re, sys
+from pathlib import Path
+infra_dir, root, failing_path = sys.argv[1:]
+sys.path.insert(0, infra_dir)
+import rust_construct_ratchet as rcr
+rows = (rcr.Row(row_id="demo", construct=re.compile(r"\bneedle\("), view=rcr.View.CODE,
+                paths=("src/a.rs",), baseline=10, target=0, lowered_by="owner-x"),)
+report = {}
+inherited_path = os.environ["PATH"]
+os.environ["PATH"] = failing_path
+try:
+    rcr.evaluate(rows, Path(root))
+except rcr.LexError as error:
+    report["cold_error"] = str(error)
+os.environ["PATH"] = inherited_path
+report["retry_count"] = rcr.evaluate(rows, Path(root))[0].count
+print(json.dumps(report))
+'''
+
+
+class ColdLexerLoad(TempRoot):
+    """Each case runs in a fresh interpreter, where the lexer is not yet loaded."""
+
+    def test_a_failed_load_names_the_file_and_the_next_evaluation_retries(self):
+        self.write("src/a.rs", rust_fn("    needle();"))
+        bash_shims = {"bash is not on PATH": None,
+                      "bash exits non-zero": "echo no lib here >&2; exit 3",
+                      "bash writes stderr": "echo warning >&2; printf '%s\\0%s' lexer view",
+                      "an export is missing": "printf '%s' lexer",
+                      "an export is empty": "printf '%s\\0%s' lexer ''"}
+        for case, body in bash_shims.items():
+            with self.subTest(case):
+                failing_path = self.fresh_root()
+                if body is not None:
+                    write_shim(failing_path, "bash", body)
+                proc = subprocess.run(
+                    [sys.executable, "-c", EVALUATE_COLD_THEN_RETRY,
+                     str(INFRA_DIR), str(self.root), str(failing_path)],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                report = json.loads(proc.stdout)
+                self.assertIn("src/a.rs", report.get("cold_error", ""), report)
+                self.assertEqual(report["retry_count"], 1)
 
 
 class LexerRuns(TempRoot):
