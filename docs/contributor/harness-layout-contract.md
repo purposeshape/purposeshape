@@ -38,7 +38,15 @@ mod <file>;
 
 **SUBTOPIC SPLITS.** A unit nearing the cap is split by carving a coherent subtopic into its own `harness_<topic>_<subtopic>/main.rs` (precedent: `harness_syntax_lowering`), never by cutting a numbered shard. Each resulting unit's members share one theme, and the new target name is the selector. Leo's ruling (R3, 2026-10-19): "Now, in A0, but cluster by subtopic rather than simply sharding by number (`harness_<topic>_<subtopic>`) so that each file has a coherent theme".
 
-**WHICH HARNESS.** Choose a new member's unit by topic first. Then check headroom in the guard's own output: a unit listed in the advisory approaching-cap block that the live scan prints (Section 5) is near the cap, so split it by subtopic rather than add to it. The exact reading for one unit is the guard's measure:
+**WHICH HARNESS.** Choose a new member's unit by topic first. reify-cli's three units have an ordered placement rule, where the first match wins:
+
+1. A test that uses none of the shared `crates/reify-cli/tests/common/` helpers goes to `harness_cli_surface`. That is the one reify-cli unit that does not include `tests/common/`, so the helpers are never compiled into it.
+2. Else a test whose stem is `cli_check` or begins `cli_check_` goes to `harness_cli_check`.
+3. Else it goes to `harness_cli`.
+
+Nothing enforces this rule mechanically, and two older `harness_cli` members (`corpus_no_bare_scalar`, `units_length_boundary_ledger`) use no `tests/common/` helper, so an existing member's placement is not evidence of the rule.
+
+Then check headroom in the guard's own output: a unit listed in the advisory approaching-cap block that the live scan prints (Section 5) is near the cap, so split it by subtopic rather than add to it. The exact reading for one unit is the guard's measure:
 
 ```text
 bash -c 'source tests/infra/harness-layout-lib.sh; harness_layout_unit_lines crates/<c>/tests/harness_<topic>/main.rs'
