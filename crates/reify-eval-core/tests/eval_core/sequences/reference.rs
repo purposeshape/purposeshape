@@ -219,6 +219,8 @@ enum Tried {
 /// order, and the paths it deferred to the reference the opener runs in.
 pub struct Trial {
     reference: Reference,
+    /// The places `read_places` names, in order, held as a slice for
+    /// `demand`; `read_named` writes both.
     demand: Vec<ModelPath>,
     /// The place each constraint the opener read named, in order; none for
     /// a ref settled without a node.
@@ -256,6 +258,13 @@ impl Trial {
         &self.read_places
     }
 
+    /// Records the place the opener's next constraint read named: none for
+    /// a ref settled without a node.
+    fn read_named(&mut self, place: Option<&ModelPath>) {
+        self.demand.extend(place.cloned());
+        self.read_places.push(place.cloned());
+    }
+
     /// Each place the trial's own view substitutes, not those of a trial
     /// it is inside, with the outcome supposed there, in place order.
     pub fn supposing(&self) -> impl Iterator<Item = (&ModelPath, &Expect)> {
@@ -269,11 +278,7 @@ impl Trial {
     /// The places the trial's own view substitutes, not those of a trial it
     /// is inside.
     pub fn supposed(&self) -> impl Iterator<Item = &ModelPath> {
-        self.reference
-            .suppositions
-            .last()
-            .into_iter()
-            .flat_map(|supposition| supposition.supposed.keys())
+        self.supposing().map(|(place, _)| place)
     }
 
     /// Each path the trial answered, with its answer.
@@ -620,7 +625,7 @@ impl Reference {
 
     /// Whether a node is declared at `path` here, as far as answering found.
     pub fn declares_node(&self, path: &ModelPath) -> bool {
-        matches!(self.declared.get(path), Some((Declared::Node(_), _)))
+        self.declared(path).is_some()
     }
 
     /// Every place a read of the reference named.
@@ -1304,12 +1309,11 @@ impl Reference {
     ) -> Result<(Option<ModelPath>, Expect), Halt> {
         Ok(match self.target(at, decl, &bare(&constraint(index)))? {
             Target::Settled(outcome) => {
-                trial.read_places.push(None);
+                trial.read_named(None);
                 (None, outcome)
             }
             Target::Path(path) => {
-                trial.demand.push(path.clone());
-                trial.read_places.push(Some(path.clone()));
+                trial.read_named(Some(&path));
                 let outcome = self.read_in(at, trial, &path)?.expected.outcome.clone();
                 (Some(path), outcome)
             }
