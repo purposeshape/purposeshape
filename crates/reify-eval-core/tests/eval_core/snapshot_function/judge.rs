@@ -11,11 +11,12 @@ use std::fmt;
 
 use reify_eval_core::{Path, RequestError};
 
-use super::driver::{Driver, Live, Played, Shown, Told, Work};
+use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
 use crate::sequences::seen::Seen;
+use crate::toy;
 
 /// The property a fault breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +134,7 @@ pub enum Fault {
     },
     WorkWhereNothingChanged {
         request: RequestNo,
-        spent: Work,
+        spent: toy::Work,
     },
 }
 
@@ -269,7 +270,9 @@ impl fmt::Display for Fault {
                 "from the opening of {request} to rest, where nothing its demand reaches read \
                  anything that changed, the core resolved {} paths, ran {} bodies and probed \
                  the store {} times",
-                spent.paths_resolved, spent.body_runs, spent.store_lookups
+                spent.resolved,
+                spent.runs(),
+                spent.lookups
             ),
         }
     }
@@ -523,19 +526,12 @@ mod tests {
     use super::{Fault, judged};
     use crate::sequences::design::{path, step};
     use crate::sequences::seen::Seen;
-    use crate::snapshot_function::driver::{Driver, Live, Played, Told, Work};
+    use crate::snapshot_function::driver::{Counts, Driver, Live, Played, Told};
     use crate::snapshot_function::families::two_cells_apart;
     use crate::snapshot_function::family::{Asks, DemandId, SnapshotNo};
     use crate::snapshot_function::meaning::Meaning;
     use crate::snapshot_function::moves::{Move, RequestNo, Step};
     use crate::toy;
-
-    const NO_WORK: Work = Work {
-        paths_resolved: 0,
-        store_lookups: 0,
-        index_entries_touched: 0,
-        body_runs: 0,
-    };
 
     /// The session's first request, for [x, y] of two cells apart on the
     /// initial snapshot, given `budget`, told nothing yet.
@@ -556,8 +552,8 @@ mod tests {
             told,
             disagreed: Vec::new(),
             turned: None,
-            before: NO_WORK,
-            after: NO_WORK,
+            before: Counts::default(),
+            after: Counts::default(),
             live: vec![live],
             opened: None,
         }

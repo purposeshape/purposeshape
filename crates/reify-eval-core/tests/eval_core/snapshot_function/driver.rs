@@ -8,16 +8,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Budget, Builder, Core, Event, Kind, Path, Request, RequestError, RequestId, Snapshot, Store,
-    Turn,
+    Budget, Builder, Core, Event, Kind, KindId, Path, Request, RequestError, RequestId, Snapshot,
+    Store, Turn,
 };
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
 use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, Which};
+use crate::logged::{Logging, Runs, start_log};
 use crate::probe::Probe;
 use crate::sequences::design::{Inputs, ModelPath, Val, to_core};
 use crate::sequences::seen::Seen;
-use crate::toy;
+use crate::toy::{self, Plain, Wrap};
 
 /// What one step showed the host, with the host's account around it.
 #[derive(Debug)]
@@ -28,8 +29,8 @@ pub struct Played {
     pub disagreed: Vec<Disagreement>,
     /// What a `Turn` or `Wait` returned.
     pub turned: Option<Turn>,
-    pub before: Work,
-    pub after: Work,
+    pub before: Counts,
+    pub after: Counts,
     /// The requests live when the core was called, after the host's own
     /// change of the step: each as it stood before the core told anything.
     pub live: Vec<Live>,
@@ -110,26 +111,49 @@ pub struct Disagreement {
     pub rederived: String,
 }
 
-/// The core's counters a step is measured by; body runs are summed over
-/// the toy kinds and the probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Work {
-    pub paths_resolved: u64,
-    pub store_lookups: u64,
-    pub index_entries_touched: u64,
-    pub body_runs: u64,
+/// What a step is measured by, at one moment or between two: the core's
+/// work, with the body runs of each kind `kinds_counted` names; the
+/// sections it started; and, where the session's runs are logged, the run
+/// log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub work: toy::Work,
+    pub sections: u64,
+    pub runs: Option<Runs>,
 }
 
-impl Work {
-    /// What the core counted from `before` to this.
-    pub fn since(&self, before: &Work) -> Work {
-        Work {
-            paths_resolved: self.paths_resolved - before.paths_resolved,
-            store_lookups: self.store_lookups - before.store_lookups,
-            index_entries_touched: self.index_entries_touched - before.index_entries_touched,
-            body_runs: self.body_runs - before.body_runs,
+impl Counts {
+    /// What was counted from `before` to this.
+    pub fn since(&self, before: &Counts) -> Counts {
+        let runs = self.runs.as_ref().zip(before.runs.as_ref());
+        Counts {
+            work: self.work.since(&before.work),
+            sections: self.sections - before.sections,
+            runs: runs.map(|(now, before)| now.since(before)),
         }
     }
+}
+
+/// A demand a request held on its snapshot during a turn, a wait or a run
+/// before the closing probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HeldDemand {
+    pub on: SnapshotNo,
+    pub asks: Asks,
+}
+
+/// Every kind whose body runs a session counts: the toy kinds and the
+/// probe.
+pub fn kinds_counted() -> Vec<KindId> {
+    let toys = toy::TOY_KINDS.iter().map(|(kind, _)| *kind);
+    toys.chain([Probe::ID]).collect()
+}
+
+/// `kinds` and the probe, registered as `W` wraps it.
+pub fn with_probe<W: Wrap>(kinds: Builder) -> Builder {
+    kinds
+        .kind::<W::Of<Probe>>()
+        .expect("the probe's id is not a toy kind's")
 }
 
 /// A request as the host holds it.
@@ -228,17 +252,34 @@ pub struct Driver<'f> {
     /// The snapshot the last edit made, or the initial one before any.
     latest: SnapshotNo,
     pace: Pace,
+    /// Whether the core's kinds and probe are logged, and the run log is
+    /// this session's.
+    logs_runs: bool,
+    /// Each demand held, in the order first held.
+    held_demands: Vec<HeldDemand>,
+    /// Whether the closing probe has started.
+    probing: bool,
 }
 
 impl<'f> Driver<'f> {
     /// A host of `family`'s initial snapshot, made whole, on a core of
     /// `kinds`, the probe, the debug mode and the toy kernel, on an empty
-    /// store, as `sequences::session::core_with_probe` builds it.
+    /// store, as `sequences::session::core_with_probe` builds it. Its runs
+    /// are not logged.
     pub fn new(family: &'f Family, kinds: Builder) -> Self {
+        Self::with_kinds::<Plain>(family, kinds, false)
+    }
+
+    /// As `new`, on every toy kind, each and the probe logged, with this
+    /// thread's run log started afresh for the session.
+    pub fn logged(family: &'f Family) -> Self {
+        start_log();
+        Self::with_kinds::<Logging>(family, toy::with_every_kind_as::<Logging>(), true)
+    }
+
+    fn with_kinds<W: Wrap>(family: &'f Family, kinds: Builder, logs_runs: bool) -> Self {
         let watch = toy::Watch::default();
-        let builder = kinds
-            .kind::<Probe>()
-            .expect("the probe's id is not a toy kind's")
+        let builder = with_probe::<W>(kinds)
             .debug_mode()
             .on_store(Store::default());
         let mut core = toy::ungated(builder, &watch);
@@ -260,7 +301,32 @@ impl<'f> Driver<'f> {
                 just_turned: false,
                 sections_running: false,
             },
+            logs_runs,
+            held_demands: Vec::new(),
+            probing: false,
         }
+    }
+
+    /// Whether this session's runs are logged: `Counts::runs` is given.
+    pub fn logs_runs(&self) -> bool {
+        self.logs_runs
+    }
+
+    /// Each demand a request held on its snapshot during a turn, a wait or
+    /// a run before the closing probe, in the order first held.
+    pub fn held_demands(&self) -> &[HeldDemand] {
+        &self.held_demands
+    }
+
+    /// The results of each kind the core's store holds.
+    pub fn filed(&self) -> toy::Filed {
+        toy::Filed::in_store(&self.core)
+    }
+
+    /// A copy of the core's store, without the toy shapes, to build
+    /// another core on.
+    pub fn store_without_shapes(&self) -> Store {
+        toy::store_without_shapes(&self.core)
     }
 
     pub fn family(&self) -> &'f Family {
@@ -332,9 +398,10 @@ impl<'f> Driver<'f> {
 
     /// Makes `step` and records what it showed.
     pub fn play(&mut self, step: Step) -> Played {
-        let before = self.work();
+        let before = self.counts();
         let (opened, turned) = self.make(step);
-        let live = self.live().cloned().collect();
+        let live: Vec<Live> = self.live().cloned().collect();
+        self.note_held(step, &live);
         let (told, disagreed) = self.heard();
         self.pace.after(step, turned);
         Played {
@@ -343,9 +410,28 @@ impl<'f> Driver<'f> {
             disagreed,
             turned,
             before,
-            after: self.work(),
+            after: self.counts(),
             live,
             opened,
+        }
+    }
+
+    /// Notes each demand of `live` held over `step`, until the closing
+    /// probe starts.
+    fn note_held(&mut self, step: Step, live: &[Live]) {
+        self.probing |= matches!(step, Step::Probe(_));
+        let turns = matches!(step, Step::Move(Move::Turn | Move::Wait | Move::Run));
+        if self.probing || !turns {
+            return;
+        }
+        for live in live {
+            let held = HeldDemand {
+                on: live.on,
+                asks: live.asks,
+            };
+            if !self.held_demands.contains(&held) {
+                self.held_demands.push(held);
+            }
         }
     }
 
@@ -562,17 +648,11 @@ impl<'f> Driver<'f> {
         }
     }
 
-    fn work(&self) -> Work {
-        let counters = self.core.counters();
-        let kinds = toy::TOY_KINDS.iter().map(|(kind, _)| *kind);
-        let body_runs = kinds
-            .chain([Probe::ID])
-            .map(|kind| counters.body_runs(kind));
-        Work {
-            paths_resolved: counters.paths_resolved(),
-            store_lookups: counters.store_lookups(),
-            index_entries_touched: counters.index_entries_touched(),
-            body_runs: body_runs.sum(),
+    fn counts(&self) -> Counts {
+        Counts {
+            work: toy::Work::of(&self.core, &kinds_counted()),
+            sections: self.core.counters().sections(),
+            runs: self.logs_runs.then(Runs::logged),
         }
     }
 
@@ -712,15 +792,17 @@ impl<'f> Driver<'f> {
 }
 
 mod tests {
-    use super::{Driver, Index, Played};
+    use super::{Driver, HeldDemand, Index, Played};
     use crate::sequences::design::{
         Inputs, declaration, input, inputs, int, members, named, path, root, scope, shape, step,
     };
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
-    use crate::snapshot_function::family::{Demand, DemandId, Design, EditId, Family, SnapshotNo};
+    use crate::snapshot_function::family::{
+        Asks, Demand, DemandId, Design, EditId, Family, SnapshotNo,
+    };
     use crate::snapshot_function::moves::{Alphabet, Ends, Move, On, RequestNo, Step};
     use crate::toy;
-    use reify_eval_core::Turn;
+    use reify_eval_core::{Kind, Turn};
 
     const X: DemandId = DemandId(0);
     const A_IS_2: EditId = EditId(0);
@@ -948,5 +1030,26 @@ mod tests {
         assert_eq!(opened.on, FIRST);
         assert_eq!((opened.index, opened.inherited_from), (Index::Open, None));
         assert_eq!(told_at_once(&edited_back), 1, "{edited_back:?}");
+    }
+
+    #[test]
+    fn a_logged_session_counts_the_runs_of_each_step_and_one_on_given_kinds_does_not() {
+        let family = two_cells_one_reading_the_other();
+        let mut logged = Driver::logged(&family);
+        assert!(logged.logs_runs());
+        logged.play(open(On::Held(FIRST)));
+        let run = logged.play(Step::Move(Move::Run));
+        let ran = run.after.since(&run.before);
+        let runs = ran.runs.expect("the session's runs are logged");
+        let cells = runs.of(toy::Cell::ID);
+        assert_eq!((cells.completed, ran.work.runs_of(toy::Cell::ID)), (1, 1));
+        let held = HeldDemand {
+            on: FIRST,
+            asks: Asks::Demand(X),
+        };
+        assert_eq!(logged.held_demands(), [held]);
+        let mut plain = Driver::new(&family, toy::with_every_kind());
+        assert!(!plain.logs_runs());
+        assert_eq!(plain.play(open(On::Held(FIRST))).after.runs, None);
     }
 }

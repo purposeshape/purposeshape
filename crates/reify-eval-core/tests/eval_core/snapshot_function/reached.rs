@@ -467,8 +467,8 @@ impl Counting<'_, '_> {
         let told_on_source = inheritance.told_on_source.contains(model);
         let source = self.meaning.answer(driver.inputs(inheritance.from), model);
         let differs = source != self.meaning.answer(driver.inputs(live.on), model);
-        let no_work = played.before.body_runs == played.after.body_runs
-            && played.before.store_lookups == played.after.store_lookups;
+        let (before, after) = (&played.before.work, &played.after.work);
+        let no_work = before.runs() == after.runs() && before.lookups == after.lookups;
         let took_over = inheritance.first == request && inheritance.kept.contains(model);
         let reached = &mut *self.reached;
         reached.add_if(Count::StaleAnswerPossible, told_on_source && differs);
@@ -481,7 +481,7 @@ impl Counting<'_, '_> {
         let depended = reads.clone().any(|saw| saw.depended);
         let both = depended && reads.any(|saw| !saw.depended);
         let played = self.played;
-        let no_body_ran = played.before.body_runs == played.after.body_runs;
+        let no_body_ran = played.before.work.runs() == played.after.work.runs();
         let reached = &mut *self.reached;
         reached.add_if(Count::LogWithReadsThatDependedAndDidNot, both);
         reached.add_if(Count::LogToldWithNoBodyRun, no_body_ran);

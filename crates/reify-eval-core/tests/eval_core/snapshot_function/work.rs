@@ -27,7 +27,7 @@
 
 use std::collections::BTreeSet;
 
-use super::driver::{Driver, Played, Work};
+use super::driver::{Counts, Driver, HeldDemand, Played};
 use super::family::{Asks, Design, SnapshotNo, shown};
 use super::judge::Fault;
 use super::meaning::Meaning;
@@ -39,9 +39,6 @@ use crate::sequences::seen::Seen;
 /// One session's work checks, given each step as it is played.
 #[derive(Default)]
 pub struct WorkCheck {
-    /// Each demand a request of the session held on its snapshot during a
-    /// turn, a wait or a run.
-    held: BTreeSet<(SnapshotNo, Asks)>,
     /// Each `Open` of the session that inherited.
     inherited: Vec<Inherited>,
     /// Whether, after the last step, the core was known idle and each live
@@ -61,7 +58,7 @@ struct Inherited {
     on: SnapshotNo,
     from: SnapshotNo,
     kept_by: BTreeSet<ModelPath>,
-    before: Work,
+    before: Counts,
 }
 
 impl WorkCheck {
@@ -78,10 +75,6 @@ impl WorkCheck {
     ) -> Result<(), Fault> {
         if !driver.family().design.is_plain() {
             return Ok(());
-        }
-        if let Step::Move(Move::Turn | Move::Wait | Move::Run) = played.step {
-            let held = played.live.iter().map(|live| (live.on, live.asks));
-            self.held.extend(held);
         }
         let judged = match (self.opened_settled.take(), played.step) {
             (Some(opened), Step::Move(Move::Run)) if driver.family().design == Design::Plain => {
@@ -124,7 +117,7 @@ impl WorkCheck {
             meaning,
             reached,
         };
-        let needed = judging.volumes_needed(&self.held);
+        let needed = judging.volumes_needed(driver.held_demands());
         for inherited in &self.inherited {
             let careless = judging.careless_box_possible(inherited, &needed);
             judging.reached.add_if(Count::CarelessBoxPossible, careless);
@@ -164,7 +157,7 @@ fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
         on: opened.on,
         from,
         kept_by: kept_by.cloned().collect(),
-        before: played.before,
+        before: played.before.clone(),
     })
 }
 
@@ -192,26 +185,25 @@ impl Judging<'_, '_> {
         self.reached
             .add_if(Count::BoundBelowDownstream, bound < downstream);
         self.reached.add_if(Count::BoundOfNothing, bound == 0);
-        let spent = run.after.since(&opened.before);
+        let spent = run.after.work.since(&opened.before.work);
         let measures = [
-            (Measure::IndexEntriesTouched, spent.index_entries_touched),
-            (Measure::StoreLookups, spent.store_lookups),
+            (Measure::IndexEntriesTouched, spent.touched),
+            (Measure::StoreLookups, spent.lookups),
         ];
         for (measure, measured) in measures {
             let session = || in_words(family, steps).steps;
             self.reached.measured(measure, measured, bound, session);
         }
         let request = opened.request;
-        if spent.paths_resolved > bound {
+        if spent.resolved > bound {
             return Err(Fault::PastTheBound {
                 request,
-                resolved: spent.paths_resolved,
+                resolved: spent.resolved,
                 unreached: rework.unreached.iter().map(shown).collect(),
                 changed: rework.changed.iter().map(shown).collect(),
             });
         }
-        let nothing_done =
-            spent.paths_resolved == 0 && spent.body_runs == 0 && spent.store_lookups == 0;
+        let nothing_done = spent.resolved == 0 && spent.runs() == 0 && spent.lookups == 0;
         if rework.nothing_changed() && !nothing_done {
             return Err(Fault::WorkWhereNothingChanged { request, spent });
         }
@@ -220,9 +212,9 @@ impl Judging<'_, '_> {
 
     /// The volume of each box the reference makes for a demand of `held`
     /// on its snapshot.
-    fn volumes_needed(&mut self, held: &BTreeSet<(SnapshotNo, Asks)>) -> BTreeSet<i64> {
+    fn volumes_needed(&mut self, held: &[HeldDemand]) -> BTreeSet<i64> {
         let mut needed = BTreeSet::new();
-        for (on, asks) in held {
+        for HeldDemand { on, asks } in held {
             let demand = self.driver.family().paths(*asks);
             let boxes = self.meaning.boxes_for(self.driver.inputs(*on), demand);
             needed.extend(boxes.values().copied());
@@ -260,7 +252,7 @@ impl Judging<'_, '_> {
 
 mod tests {
     use super::WorkCheck;
-    use crate::snapshot_function::driver::{Driver, Played, Work};
+    use crate::snapshot_function::driver::{Driver, Played};
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
     use crate::snapshot_function::family::SnapshotNo;
     use crate::snapshot_function::judge::Fault;
@@ -269,17 +261,13 @@ mod tests {
     use crate::snapshot_function::reached::Reached;
     use crate::toy;
 
-    const NO_WORK: Work = Work {
-        paths_resolved: 0,
-        store_lookups: 0,
-        index_entries_touched: 0,
-        body_runs: 0,
-    };
-
-    /// What the work checks find at a run to rest whose record shows
-    /// `spent`, after a request for [x] run to rest and one for [x] on the
-    /// edit of u, which nothing reads, played on a core.
-    fn run_after_an_edit_nothing_reads(spent: Work) -> Result<(), Fault> {
+    /// What the work checks find at a run to rest whose record shows the
+    /// work `spend` adds, after a request for [x] run to rest and one for
+    /// [x] on the edit of u, which nothing reads, played on a core; and
+    /// that work.
+    fn run_after_an_edit_nothing_reads(
+        spend: fn(&mut toy::Work),
+    ) -> (Result<(), Fault>, toy::Work) {
         let family = two_cells_one_reading_the_other();
         let mut driver = Driver::new(&family, toy::with_every_kind());
         let (mut meaning, mut reached) = (Meaning::default(), Reached::default());
@@ -305,59 +293,50 @@ mod tests {
         }
         let opened = opened.expect("three steps were played");
         let before = opened.after;
+        let mut after = before.clone();
+        spend(&mut after.work);
+        let spent = after.work.since(&before.work);
         let run = Played {
             step: Step::Move(Move::Run),
             told: Vec::new(),
             disagreed: Vec::new(),
             turned: None,
             before,
-            after: Work {
-                paths_resolved: before.paths_resolved + spent.paths_resolved,
-                store_lookups: before.store_lookups + spent.store_lookups,
-                index_entries_touched: before.index_entries_touched + spent.index_entries_touched,
-                body_runs: before.body_runs + spent.body_runs,
-            },
+            after,
             live: opened.live.clone(),
             opened: None,
         };
         steps.push(run.step);
-        work.step(&run, &driver, &mut meaning, &mut reached, &steps)
+        let judged = work.step(&run, &driver, &mut meaning, &mut reached, &steps);
+        (judged, spent)
     }
 
     #[test]
     fn no_work_where_nothing_read_changed_passes() {
-        let touched = Work {
-            index_entries_touched: 3,
-            ..NO_WORK
-        };
-        assert_eq!(run_after_an_edit_nothing_reads(touched), Ok(()));
+        let (judged, _) = run_after_an_edit_nothing_reads(|work| work.touched += 3);
+        assert_eq!(judged, Ok(()));
     }
 
     #[test]
     fn a_path_resolved_where_the_edit_changed_nothing_read_breaks_p7c() {
-        let resolved = Work {
-            paths_resolved: 1,
-            ..NO_WORK
-        };
+        let (judged, _) = run_after_an_edit_nothing_reads(|work| work.resolved += 1);
         let expected = Fault::PastTheBound {
             request: RequestNo(1),
             resolved: 1,
             unreached: Vec::new(),
             changed: Vec::new(),
         };
-        assert_eq!(run_after_an_edit_nothing_reads(resolved), Err(expected));
+        assert_eq!(judged, Err(expected));
     }
 
     #[test]
     fn a_store_probe_where_nothing_read_changed_breaks_nothing_done() {
-        let looked_up = Work {
-            store_lookups: 1,
-            ..NO_WORK
-        };
+        let (judged, looked_up) = run_after_an_edit_nothing_reads(|work| work.lookups += 1);
+        assert_eq!(looked_up.lookups, 1);
         let expected = Fault::WorkWhereNothingChanged {
             request: RequestNo(1),
             spent: looked_up,
         };
-        assert_eq!(run_after_an_edit_nothing_reads(looked_up), Err(expected));
+        assert_eq!(judged, Err(expected));
     }
 }

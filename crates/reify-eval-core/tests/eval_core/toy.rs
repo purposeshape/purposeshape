@@ -15,7 +15,7 @@ use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
     Erased, Event, Failure, Hash128, Held, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
     OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, Root, Section, Snapshot,
-    Space, Step, StepKey, Substitution, Turn, Value, Wanted,
+    Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
 };
 
 /// The content a test gives the core for one of its values: a hash of
@@ -1130,24 +1130,51 @@ pub fn with_toys() -> Builder {
 /// How a kind is registered on a builder.
 pub type Register = fn(Builder) -> Result<Builder, DuplicateKind>;
 
+/// A way of registering a kind: as `Of<K>`, a kind in its place.
+pub trait Wrap {
+    type Of<K: Kind>: Kind;
+}
+
+/// Each kind registered as itself.
+pub struct Plain;
+
+impl Wrap for Plain {
+    type Of<K: Kind> = K;
+}
+
 /// Every PRD toy kind built so far (PRD 5.4), with its registration: the
 /// one list `with_every_kind` registers and the two-places table must
 /// cover. A kind added here needs a two-places entry.
-pub const TOY_KINDS: [(KindId, Register); 10] = [
-    (Cell::ID, Builder::kind::<Cell>),
-    (Scope::ID, Builder::kind::<Scope>),
-    (Guard::ID, Builder::kind::<Guard>),
-    (Collection::ID, Builder::kind::<Collection>),
-    (Shape::ID, Builder::kind::<Shape>),
-    (Measure::ID, Builder::kind::<Measure>),
-    (Call::ID, Builder::kind::<Call>),
-    (Solve::ID, Builder::kind::<Solve>),
-    (Solved::<i64>::ID, Builder::kind::<Solved<i64>>),
-    (Solved::<bool>::ID, Builder::kind::<Solved<bool>>),
-];
+pub const TOY_KINDS: [(KindId, Register); 10] = toy_kinds::<Plain>();
+
+/// Every PRD toy kind, each registered as `W` wraps it, under the id it
+/// is registered with.
+const fn toy_kinds<W: Wrap>() -> [(KindId, Register); 10] {
+    [
+        registered::<W::Of<Cell>>(),
+        registered::<W::Of<Scope>>(),
+        registered::<W::Of<Guard>>(),
+        registered::<W::Of<Collection>>(),
+        registered::<W::Of<Shape>>(),
+        registered::<W::Of<Measure>>(),
+        registered::<W::Of<Call>>(),
+        registered::<W::Of<Solve>>(),
+        registered::<W::Of<Solved<i64>>>(),
+        registered::<W::Of<Solved<bool>>>(),
+    ]
+}
+
+const fn registered<K: Kind>() -> (KindId, Register) {
+    (K::ID, Builder::kind::<K>)
+}
 
 pub fn with_every_kind() -> Builder {
-    with_registered(TOY_KINDS.map(|(_, register)| register))
+    with_every_kind_as::<Plain>()
+}
+
+/// Every toy kind, each registered as `W` wraps it.
+pub fn with_every_kind_as<W: Wrap>() -> Builder {
+    with_registered(toy_kinds::<W>().map(|(_, register)| register))
 }
 
 /// Every toy kind, but the kind under `id` registered by `register`.
@@ -1576,7 +1603,7 @@ pub fn got(answer: Answer<Erased>) -> Got {
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
 /// touched and paths resolved.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,
     pub lookups: u64,
@@ -1624,6 +1651,35 @@ impl Work {
     pub fn runs(&self) -> u64 {
         self.runs.values().sum()
     }
+}
+
+/// How many results of each kind a core's store holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filed {
+    by_kind: BTreeMap<KindId, u64>,
+}
+
+impl Filed {
+    /// What `core`'s store holds now; the core is left as it was.
+    pub fn in_store(core: &Core) -> Filed {
+        let mut by_kind = BTreeMap::new();
+        let _ = core.selected_store(|result| {
+            *by_kind.entry(result.kind()).or_default() += 1;
+            false
+        });
+        Filed { by_kind }
+    }
+
+    /// The results of `kind`; none where the store holds none.
+    pub fn of(&self, kind: KindId) -> u64 {
+        self.by_kind.get(&kind).copied().unwrap_or(0)
+    }
+}
+
+/// A copy of `core`'s store to build another core on: every result but
+/// the toy shapes, whose boxes live in `core`'s own kernel.
+pub fn store_without_shapes(core: &Core) -> Store {
+    core.selected_store(|result| result.kind() != Shape::ID)
 }
 
 /// The sizes of model G1 is asserted at.

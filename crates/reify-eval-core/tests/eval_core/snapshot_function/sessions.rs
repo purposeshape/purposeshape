@@ -51,14 +51,28 @@ impl Walk {
     }
 }
 
-/// Walks `walk` on cores with every toy kind: what it reached, or the
-/// first mismatch.
+/// Walks `walk` on cores with every toy kind, their runs logged: what it
+/// reached, or the first mismatch.
 pub fn walk(walk: &Walk) -> Result<Reached, Box<Mismatch>> {
-    walk_on(walk, toy::with_every_kind)
+    walked(walk, Kinds::Logged)
 }
 
-/// Walks `walk` on cores with the kinds `kinds` registers.
+/// Walks `walk` on cores with the kinds `kinds` registers, their runs not
+/// logged.
 pub fn walk_on(walk: &Walk, kinds: fn() -> Builder) -> Result<Reached, Box<Mismatch>> {
+    walked(walk, Kinds::Given(kinds))
+}
+
+/// The kinds each session's core registers beside the probe.
+#[derive(Clone, Copy)]
+enum Kinds {
+    /// Every toy kind, each and the probe logged.
+    Logged,
+    /// Those the builder registers, and the probe, none logged.
+    Given(fn() -> Builder),
+}
+
+fn walked(walk: &Walk, kinds: Kinds) -> Result<Reached, Box<Mismatch>> {
     let mut walker = Walker {
         walk,
         kinds,
@@ -95,7 +109,7 @@ pub fn sessions<E>(
 
 struct Walker<'w> {
     walk: &'w Walk,
-    kinds: fn() -> Builder,
+    kinds: Kinds,
     meaning: Meaning,
     reached: Reached,
     replays: Replays,
@@ -112,7 +126,7 @@ impl Walker<'_> {
             ..
         } = self.walk;
         let _printed = PrintedIfPanicking { family, moves };
-        let mut session = Session::new(family, (self.kinds)(), moves.len());
+        let mut session = Session::new(family, self.kinds, moves.len());
         let first = self.replays.of_prefix(moves, setup.len());
         let mut shown = Vec::new();
         for (at, step) in moves.iter().enumerate() {
@@ -158,9 +172,13 @@ struct Session<'f> {
 }
 
 impl<'f> Session<'f> {
-    fn new(family: &'f Family, kinds: Builder, moves: usize) -> Self {
+    fn new(family: &'f Family, kinds: Kinds, moves: usize) -> Self {
+        let driver = match kinds {
+            Kinds::Logged => Driver::logged(family),
+            Kinds::Given(kinds) => Driver::new(family, kinds()),
+        };
         Self {
-            driver: Driver::new(family, kinds),
+            driver,
             census: Census::default(),
             work: WorkCheck::default(),
             steps: Vec::new(),
