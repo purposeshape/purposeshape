@@ -11,7 +11,7 @@ use std::thread::LocalKey;
 
 use reify_eval_core::{
     Answer, Binding, Builder, ClaimFailure, Core, Cx, Declaration, Erased, Event, Failure, Hash128,
-    Input, InputKey, Kind, KindId, Outcome, Path, Produced, Ref,
+    Input, InputKey, Kind, KindId, Outcome, Path, Produced, Ref, SnapshotId,
 };
 
 use crate::probe::{self, Log, Probe, Saw};
@@ -356,21 +356,38 @@ fn tried_twice(numbered: KindId) -> Vec<(InputKey, Input)> {
     inputs
 }
 
-/// The probe's log on `core`, over the numbered solve `numbered`, with the
-/// events its request was told.
-fn logged(core: &mut Core, numbered: KindId) -> (Log, Vec<Event>) {
+/// What a probe over the numbered solve logged, on a snapshot of
+/// `tried_twice`.
+struct Logged {
+    log: Log,
+    /// The events of the turn its request ran in.
+    events: Vec<Event>,
+    snapshot: SnapshotId,
+}
+
+/// The probe's log on `core`, over the numbered solve `numbered`.
+fn logged(core: &mut Core, numbered: KindId) -> Logged {
     let snapshot = core.snapshot(tried_twice(numbered));
     let log = toy::member("log");
     let (request, events) = toy::evaluate_to_idle(core, &snapshot, &[&log]);
     let told = toy::the_value::<Log>(&events, &request, &log);
-    (Log(told.0.clone()), events)
+    Logged {
+        log: Log(told.0.clone()),
+        events,
+        snapshot: snapshot.id(),
+    }
+}
+
+/// The path of the numbered solve in `tried_twice`.
+fn numbered_solve() -> Path {
+    toy::below("root", &["slot", "s"])
 }
 
 #[test]
 fn a_second_run_at_a_filled_key_answers_the_result_already_held() {
     NUMBERED.with(|runs| runs.set(0));
     let mut session = numbered_builder().debug_mode().build();
-    let (log, events) = logged(&mut session, NumberedSolve::ID);
+    let Logged { log, events, .. } = logged(&mut session, NumberedSolve::ID);
     assert_eq!(
         session.counters().body_runs(NumberedSolve::ID),
         2,
@@ -384,12 +401,18 @@ fn a_second_run_at_a_filled_key_answers_the_result_already_held() {
     );
     let disagreed = toy::disagreements(&events);
     assert!(disagreed.is_empty(), "{disagreed:?}");
+    let claims_failed = claims_failed(&events);
+    assert!(
+        claims_failed.is_empty(),
+        "a run that makes no claim is never reported for differing from the held result: \
+         {claims_failed:?}"
+    );
 
     let mut fresh = numbered_builder()
         .on_store(session.selected_store(|_| true))
         .build();
     assert_eq!(
-        logged(&mut fresh, NumberedSolve::ID).0,
+        logged(&mut fresh, NumberedSolve::ID).log,
         log,
         "a core on the session's store"
     );
@@ -403,36 +426,54 @@ fn next_run(runs: &'static LocalKey<Counted<i64>>) -> i64 {
     })
 }
 
-/// The failures of determinism claims of kind `kind` among `events`.
-fn claims_of_kind_failed(events: &[Event], kind: KindId) -> Vec<ClaimFailure> {
+/// Each false claim of determinism told among `events`: in which snapshot,
+/// where, of which kind, and how it was found false.
+fn claims_failed(events: &[Event]) -> Vec<(SnapshotId, Path, KindId, ClaimFailure)> {
     events
         .iter()
         .filter_map(|event| match event {
             Event::ClaimFailed {
-                kind: of, failure, ..
-            } if *of == kind => Some(failure.clone()),
+                snapshot,
+                path,
+                kind,
+                failure,
+            } => Some((*snapshot, path.clone(), *kind, failure.clone())),
             _ => None,
         })
         .collect()
 }
 
-/// Q-C2, what is left of it (catalogue section 6; task 10571's note of
-/// 2026-12-01). Step-5's model, with the numbered solve claiming its result
-/// deterministic, falsely: under the second trial it runs again at the key
-/// the run under the first filed, and returns a result other than the one
-/// held there. Contract 5.6 settles the answer: at most one result per key
-/// is live, so the second run answers the held result. It does not say what
-/// else the core does then; that is the open half, put to Leo. Today, with
-/// claims not re-run, the core accepts the run without notice: no event
-/// names it. With every claim re-run, the re-run of a run, numbered on,
-/// reports another content.
+/// The failures of determinism claims of kind `kind` among `events`.
+fn claims_of_kind_failed(events: &[Event], kind: KindId) -> Vec<ClaimFailure> {
+    claims_failed(events)
+        .into_iter()
+        .filter(|(_, _, of, _)| *of == kind)
+        .map(|(_, _, _, failure)| failure)
+        .collect()
+}
+
+/// Q-C2, what is left of it (catalogue section 6), as Leo ruled it
+/// (2026-12-09, esc-10571-3): a run that claimed its result deterministic,
+/// and finished at a key where another result is held, is reported where
+/// the two differ. Step-5's model, with the numbered solve claiming its
+/// result deterministic, falsely: under the second trial it runs again at
+/// the key the run under the first filed, and returns a result other than
+/// the one held there. Contract 5.6 settles the answer: at most one result
+/// per key is live, so the second run answers the held result. The core
+/// reports the claim false there, with the debug mode's re-runs off; with
+/// every claim re-run, the re-run of a run, numbered on, reports another
+/// content too.
 #[test]
-fn a_false_determinism_claim_at_a_filled_key_answers_the_result_already_held() {
+fn a_false_determinism_claim_at_a_filled_key_is_reported_and_answers_the_result_already_held() {
     let held = vec![Saw::int(1, true)];
 
     NUMBERED.with(|runs| runs.set(0));
     let mut session = numbered_builder().debug_mode().build();
-    let (log, events) = logged(&mut session, FalselyDeterministicSolve::ID);
+    let Logged {
+        log,
+        events,
+        snapshot,
+    } = logged(&mut session, FalselyDeterministicSolve::ID);
     assert_eq!(
         session.counters().body_runs(FalselyDeterministicSolve::ID),
         2,
@@ -445,12 +486,26 @@ fn a_false_determinism_claim_at_a_filled_key_answers_the_result_already_held() {
     );
     let disagreed = toy::disagreements(&events);
     assert!(disagreed.is_empty(), "{disagreed:?}");
+    assert_eq!(
+        claims_failed(&events),
+        [(
+            snapshot,
+            numbered_solve(),
+            FalselyDeterministicSolve::ID,
+            ClaimFailure::OtherContentThanHeld
+        )],
+        "the second run's dropped result differs from the one held at its key"
+    );
 
     NUMBERED.with(|runs| runs.set(0));
     let mut rerunning = numbered_builder().rerun_claims(NonZeroU64::MIN).build();
-    let (log, events) = logged(&mut rerunning, FalselyDeterministicSolve::ID);
+    let Logged { log, events, .. } = logged(&mut rerunning, FalselyDeterministicSolve::ID);
     assert_eq!(log, Log(vec![held.clone(), held]));
     let failed = claims_of_kind_failed(&events, FalselyDeterministicSolve::ID);
+    assert!(
+        failed.contains(&ClaimFailure::OtherContentThanHeld),
+        "the second run's result differs from the held one: {failed:?}"
+    );
     assert!(
         failed.contains(&ClaimFailure::OtherContent),
         "a re-run is numbered on, so its content differs: {failed:?}"
