@@ -149,18 +149,21 @@ native-cfg-gate-kernel-conformance | ^[^/]*has_(occt|gmsh|openvdb) | crates/reif
 native-cfg-gate-geometry | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-geometry/**/*.rs | 0 | β₂ #8936
 native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test-support/**/*.rs | 0 | β₂ #8936
 # bespoke-kernel-double-{eval,geometry,mesh-morph}: hand-written GeometryKernel
-# test doubles, counted per crate. δ₆ #8963 ships the shared building blocks
+# impls, counted per crate. δ₆ #8963 shipped the shared building blocks
 # (AllErrorKernel, ObservingKernel and impl_all_error_kernel!) in
-# crates/reify-test-support/src/kernel_doubles.rs; δ₇ #8964 migrates the
-# replaceable doubles onto them and lowers each ceiling. The pattern counts
-# every GeometryKernel impl, not only doubles: the geometry row also counts the
-# production SingleKernelHolder (crates/reify-geometry/src/lib.rs) and the
-# forwarding guard's reference kernels RecordingKernel and Unregistered, so
-# its floor is not zero. Only Unregistered can move, onto
-# impl_all_error_kernel!(Unregistered, NO_KERNEL), which yields the same four
-# refusals.
-bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 44 | δ₇ #8964
-bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
+# crates/reify-test-support/src/kernel_doubles.rs; δ₇ #8964 migrated every
+# double the PRD rule calls replaceable onto them or onto a MockGeometryKernel
+# configuration, and set each ceiling to its measured residual. The residual
+# is the doubles in files under the old-evaluation-core hold (#10510), the
+# PRD's named hook-subject doubles, and the doubles whose subject no rule arm
+# covers (mesh ingest that mints handles, query/query_many or make_compound
+# observation, staged or computed replies, closest_point_on_shape projectors).
+# The geometry row also counts the production SingleKernelHolder
+# (crates/reify-geometry/src/lib.rs) and the forwarding guard's reference
+# RecordingKernel, so its floor is not zero. The per-double ledger is in δ₇'s
+# landing commit message.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 31 | δ₇ #8964
+bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
 # reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
 reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811
