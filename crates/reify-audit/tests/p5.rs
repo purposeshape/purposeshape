@@ -5104,6 +5104,44 @@ mod tests {
         assert!(findings.is_empty(), "{findings:?}");
         assert!(matches!(used, DbUse::Failed { .. }), "{used:?}");
     }
+
+    /// The pre-done runs.db use of `meta` against a runs.db failing every
+    /// query, so `DbUse::Read` proves no query ran.
+    fn pre_done_runs_db_use(git: &MockGitOps, meta: TaskMetadata) -> DbUse {
+        let task_id = meta.task_id.clone();
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![meta]));
+        p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, &task_id).1
+    }
+
+    #[test]
+    fn pre_done_without_provenance_never_queries_runs_db() {
+        let mut git = MockGitOps::new();
+        git.set_path_tracked_on("main", "crates/x/8400.rs", true);
+
+        let used = pre_done_runs_db_use(
+            &git,
+            pre_done_meta("8400", "in-progress", &["crates/x/8400.rs"]),
+        );
+
+        assert_eq!(used, DbUse::Read, "a provenance-less hook call asks runs.db nothing");
+    }
+
+    #[test]
+    fn pre_done_with_non_merged_provenance_never_queries_runs_db() {
+        let mut git = MockGitOps::new();
+        let mut meta = landed_merged(&mut git, "8401");
+        meta.done_provenance
+            .as_mut()
+            .expect("landed_merged writes provenance")
+            .kind = Some("found_on_main".to_string());
+
+        let used = pre_done_runs_db_use(&git, meta);
+
+        assert_eq!(used, DbUse::Read, "only merged provenance is corroborated against runs.db");
+    }
 }
 
 

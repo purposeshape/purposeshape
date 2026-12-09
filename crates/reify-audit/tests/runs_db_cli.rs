@@ -10,7 +10,10 @@
 //! leg: no task gets a per-task runs.db finding, and the run prints exactly one
 //! `reify-audit: P5: …` breadcrumb saying its findings are not a clean bill of
 //! health. The default path resolves against `--project-root`, not the
-//! process's working directory.
+//! process's working directory. `--require-tasks-db` guards only the task
+//! statuses: an unusable runs.db is never its refusal.
+
+mod common;
 
 #[path = "common/cli_fixture.rs"]
 mod cli_fixture;
@@ -21,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use cli_fixture::write_empty_tasks_json;
+use common::findings::parse_findings_from_stderr;
+use common::task_store::write_statuses_file;
 use serde_json::Value;
 use task_json::task_fixture;
 
@@ -74,19 +79,8 @@ fn run(cmd: &mut Command) -> (Output, String) {
     (output, stderr)
 }
 
-/// The findings array: the last block on stderr, opened by a line-leading `[`.
-fn findings(stderr: &str) -> Vec<Value> {
-    let start = stderr
-        .rfind("\n[")
-        .map(|pos| pos + 1)
-        .or_else(|| stderr.starts_with('[').then_some(0))
-        .unwrap_or_else(|| panic!("no findings array on stderr:\n{stderr}"));
-    serde_json::from_str(&stderr[start..])
-        .unwrap_or_else(|e| panic!("findings array does not parse: {e}\nstderr:\n{stderr}"))
-}
-
 fn assert_no_runs_db_finding(stderr: &str) {
-    for finding in findings(stderr) {
+    for finding in parse_findings_from_stderr(stderr) {
         assert_ne!(finding["pattern"], "P5PhantomDone", "{finding}\nstderr:\n{stderr}");
         let summary = finding["summary"].as_str().unwrap_or_default();
         assert!(
@@ -159,10 +153,11 @@ fn a_runs_db_query_that_fails_mid_run_degrades_p5_once() {
     let runs_db = tmp.path().join("runs.db");
     write_runs_db(&runs_db, "CREATE TABLE events (id INTEGER);");
 
-    let (_output, stderr) = run(audit_command(tmp.path(), &tasks)
+    let (output, stderr) = run(audit_command(tmp.path(), &tasks)
         .args(["--pattern", "P5", "--runs-db"])
         .arg(&runs_db));
 
+    assert_eq!(output.status.code(), Some(0), "stderr:\n{stderr}");
     assert_no_runs_db_finding(&stderr);
     assert_eq!(stderr.matches(QUERY_FAILED).count(), 1, "stderr:\n{stderr}");
     assert_eq!(stderr.matches(UNAVAILABLE).count(), 0, "stderr:\n{stderr}");
@@ -180,6 +175,63 @@ fn pre_done_with_a_missing_runs_db_creates_no_file() {
 
     assert_eq!(output.status.code(), Some(0), "stderr:\n{stderr}");
     assert!(!runs_db.exists(), "a read-only open must not create runs.db");
-    assert!(findings(&stderr).is_empty(), "stderr:\n{stderr}");
+    assert!(
+        parse_findings_from_stderr(&stderr).is_empty(),
+        "stderr:\n{stderr}"
+    );
     assert_eq!(stderr.matches(UNAVAILABLE).count(), 1, "stderr:\n{stderr}");
+}
+
+/// The refusal `--require-tasks-db` gives a run whose task statuses are
+/// unavailable.
+const STATUSES_UNAVAILABLE_EXIT: i32 = 255;
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = common::git_env::git_cmd(dir)
+        .args(args)
+        .status()
+        .expect("spawn git");
+    assert!(status.success(), "git {args:?} exited {:?}", status.code());
+}
+
+/// A one-commit repo holding no PTODO marker, so PTODO's status lanes read
+/// the census and find nothing.
+fn marker_free_repo(dir: &Path) {
+    git(dir, &["init", "--initial-branch=main"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("README.md"), "no markers here\n").expect("write README.md");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-m", "seed"]);
+}
+
+#[test]
+fn require_tasks_db_never_refuses_a_missing_runs_db() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let aux = tempfile::tempdir().expect("tempdir");
+    marker_free_repo(repo.path());
+    let tasks = write_tasks_json(aux.path(), &MERGED_IDS);
+    let statuses = write_statuses_file(aux.path(), &[(MERGED_IDS[0], "done")]);
+    let runs_db = aux.path().join("runs.db");
+
+    let (output, stderr) = run(audit_command(repo.path(), &tasks)
+        .args([
+            "--pattern",
+            "PTODO,P5",
+            "--require-tasks-db",
+            "--statuses-file",
+        ])
+        .arg(&statuses)
+        .arg("--runs-db")
+        .arg(&runs_db));
+
+    assert_ne!(
+        output.status.code(),
+        Some(STATUSES_UNAVAILABLE_EXIT),
+        "an unusable runs.db is not unavailable task statuses; stderr:\n{stderr}"
+    );
+    assert_eq!(output.status.code(), Some(0), "stderr:\n{stderr}");
+    assert_eq!(stderr.matches(UNAVAILABLE).count(), 1, "stderr:\n{stderr}");
+    assert_no_runs_db_finding(&stderr);
 }

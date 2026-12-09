@@ -480,6 +480,7 @@ mod tests {
         );
 
         let default = root.join("data/orchestrator/runs.db");
+        std::fs::create_dir_all(default.parent().unwrap()).expect("mkdir");
         let runs_db = RunsDb::open(root, None);
         assert_unavailable_naming(&runs_db, &default);
         assert!(
