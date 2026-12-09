@@ -918,6 +918,7 @@ rm -rf "$_J_FIX"
 GATE_RESIDENT_FILTERS=(
     'package(reify-eval) & binary(representation_within_assertion)'
     'package(reify-eval-core) & binary(eval_core) & test(/^sequences::reduce::tests::every_candidate_of_gate_shard_/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::gate::/)'
 )
 # Reachability of this tier under the walls of the roles that run it (DA6's rule)
 # is checked in tests/infra/test_verify_role_policy.py (task 9103).
