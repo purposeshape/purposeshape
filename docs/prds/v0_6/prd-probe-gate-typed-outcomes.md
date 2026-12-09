@@ -1,8 +1,14 @@
 # PRD — PRD probe gate: typed outcomes, one vocabulary, one path classifier, one MCP client
 
-**Status:** authored 2026-10-12 (review-all program `review-all-reify-20261010`, stream **S22**; decomposed 2026-10-12 in pass 2, task ids in §8). Amended 2026-10-20 by the retro-critic sitting (R14; see the closing section). Version-agnostic factory infrastructure; lives under `v0_6/` per the program's shared convention.
+**Status:** **SHIPPED** — every decomposition leaf landed: α #8633, β #8639, γ #8642, δ #8644, ε #8649, ζ #8651, η #8655, θ #8662, κ #8664, λ #8667 (this close leaf). Authored 2026-10-12 (review-all program `review-all-reify-20261010`, stream **S22**; decomposed 2026-10-12 in pass 2, task ids in §8). Amended 2026-10-20 by the retro-critic sitting (R14; see the closing section). Version-agnostic factory infrastructure; lives under `v0_6/` per the program's shared convention.
 
 **Amended 2026-10-13:** Leo reversed ruling R1 on 2026-10-12. The crate-graph overlap detector is retired (#8886), not wired into dark-factory. θ (#8662) no longer touches it, and the crate-closure idea moves to a merge-independence command at dark-factory's rebase re-verify gate (dark_factory #6943 hook, reify #8887, since released and pending). See §11 R1.
+
+**Freeze.** The body below is the AS-AUTHORED design record of this PRD as it stood when it was decomposed and amended (2026-10-12 to 2026-10-20). Measurements, code anchors, line and symbol counts, "today" and "in flight" statements and the decomposition rows describe the tree at that time; they are not current statements of fact.
+
+**LIVE vs AS-AUTHORED.**
+- **LIVE — §5 Contract (§5.1 to §5.7)**, including the §5.2 fail-closed corners added at close. `scripts/prd-capability-check.py` and `scripts/prd-decompose-verify.py` docstrings cite §5 as the authority, so a false claim there would propagate into the code. Keep it in step with the code.
+- **AS-AUTHORED — everything else:** §1 to §4, §6 to §11, the Retro-critic amendments, and the sibling `.capability-manifest.md`.
 
 **Class:** dev-process infra/tooling (no `.ri` language surface — the docs-truth gate does not fire).
 **Approach:** B+H (G5). The probe gate is consumed by every `/prd` decompose session; its records cross Python → JSON → LLM relay → JS; the path classifier feeds the merge gate's scope narrowing. §5 is the contract, §6 the two-way boundary-test sketch.
@@ -110,6 +116,11 @@ Each was re-measured for this PRD at main `8e6ffcac9d`, not inherited from the r
 4. no executed-probe evidence → `MALFORMED`
 5. `fixture_present is False` → `FIXTURE_ABSENT` (any remaining verdict, including a PASS that reached here via the rule-1 guard)
 6. otherwise → `BLOCKING`
+
+**[Fail-closed corners, recorded at close (λ #8667; from the ζ #8651 plan, esc-8651-1)]** Two corners the rules above leave unstated, implemented in `classify_record` and `synthesize_batch`:
+
+- **Rule 1 reads "verdict is `Verdict.PASS` and `fixture_present is True`".** Read literally, "verdict ∉ {FAIL, UNPROVABLE, HARNESS_ERROR}" would let an out-of-vocabulary verdict through as `NON_BLOCKING`. A `verdict` that is not a `Verdict` value (missing, garbage, a list) instead joins rule 3 and is `MALFORMED`. Every in-vocabulary verdict is routed exactly as the rules state.
+- **`executed` counts only non-`MALFORMED` records that carry executed-probe evidence.** A record rule 3 makes `MALFORMED` (for instance a PASS with a null or missing `fixture_present`) carries evidence but adjudicates nothing, so it must not count. If it did, the `.mjs` leaf rule `blocks ? BLOCKS : executed === 0 ? NOT_VERIFIED : VERIFIED` would read `VERIFIED`, which B5′ forbids.
 
 (Rule 1's guard is what routes M1's PASS-on-missing-fixture to `FIXTURE_ABSENT`; with D3 it can only arise from a relayed record, since α itself now emits UNPROVABLE there. Rule 3 keeps a relayed PASS with a missing or `null` `fixture_present` from reading VERIFIED, B5′.)
 
