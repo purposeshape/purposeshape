@@ -167,13 +167,12 @@ pub(crate) fn element_stiffness_generic_with_d_global<E: ReferenceElement>(
         // catches the merely-tiny case where division by `det` in
         // `inverse_transpose_3x3` would inflate FP error to dominate the
         // final `K_e`. Both conditions trip a `debug_assert!` rather than
-        // silently propagating `NaN` / `±∞`. PRD task #21 (diagnostics)
-        // will replace this with a mesh-scale-aware degeneracy detector
-        // and proper error reporting.
+        // silently propagating `NaN` / `±∞`. See `MIN_JACOBIAN_DET` for
+        // why this is a floor and where the mesh-level check lives.
         debug_assert!(
             det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
             "degenerate element: |det J| = {} at quad point {:?} (must be > {} \
-             and finite — see PRD task #21 for the future diagnostic path)",
+             and finite; the mesh-level check is find_degenerate_tet)",
             det.abs(),
             q.coord,
             MIN_JACOBIAN_DET,

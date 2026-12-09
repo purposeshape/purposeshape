@@ -89,15 +89,15 @@ pub fn element_stress_p1(
     let det = j_mat[0][0] * (j_mat[1][1] * j_mat[2][2] - j_mat[1][2] * j_mat[2][1])
         - j_mat[0][1] * (j_mat[1][0] * j_mat[2][2] - j_mat[1][2] * j_mat[2][0])
         + j_mat[0][2] * (j_mat[1][0] * j_mat[2][1] - j_mat[1][1] * j_mat[2][0]);
-    // Degenerate-element guard (debug-only). Mirrors the convention used
-    // by `assembly/tet.rs:182` for the same primitive: `det.is_normal()`
-    // catches ±0, ±∞, NaN, and subnormals; the absolute-value floor
-    // catches the merely-tiny case where dividing by `det` in
-    // `inverse_transpose_3x3` would inflate FP error into `σ_e`.
+    // Degenerate-element guard (debug-only). Same guard as
+    // `element_stiffness_generic_with_d_global` in `assembly/tet.rs`:
+    // `det.is_normal()` catches ±0, ±∞, NaN, and subnormals; the
+    // absolute-value floor catches the merely-tiny case where dividing by
+    // `det` in `inverse_transpose_3x3` would inflate FP error into `σ_e`.
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "degenerate tet in element_stress_p1: |det J| = {} (must be > {} \
-         and finite — see PRD task #21 for the future diagnostic path)",
+         and finite; the mesh-level check is find_degenerate_tet)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );
@@ -307,7 +307,7 @@ pub fn element_gradient_p1(phys_nodes: &[[f64; 3]; 4], u_e: &[f64; 12]) -> [[f64
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "degenerate tet in element_gradient_p1: |det J| = {} (must be > {} \
-         and finite — see PRD task #21 for the future diagnostic path)",
+         and finite; the mesh-level check is find_degenerate_tet)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );

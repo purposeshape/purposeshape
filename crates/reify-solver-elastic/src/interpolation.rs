@@ -46,8 +46,8 @@ use crate::math::{MIN_JACOBIAN_DET, inverse_transpose_3x3};
 /// # Preconditions
 ///
 /// The tet must be non-degenerate (`det J != 0`). A degenerate tet
-/// returns non-finite barycentric coordinates; diagnosing that
-/// condition is PRD task #21's job.
+/// returns non-finite barycentric coordinates, and a debug build
+/// asserts on it (see `crate::math::MIN_JACOBIAN_DET`).
 pub fn barycentric_p1(phys_nodes: &[[f64; 3]; 4], p: [f64; 3]) -> [f64; 4] {
     // J = [v1−v0 | v2−v0 | v3−v0] — column-stored as J[i][j] = (v_{j+1} − v_0)[i].
     let v0 = phys_nodes[0];
@@ -63,12 +63,12 @@ pub fn barycentric_p1(phys_nodes: &[[f64; 3]; 4], p: [f64; 3]) -> [f64; 4] {
     // Degenerate-element guard (debug-only). `det.is_normal()` catches
     // ±0, ±∞, NaN, and subnormals; the absolute-value floor catches the
     // merely-tiny case where division by `det` in `inverse_transpose_3x3`
-    // would inflate FP error to dominate the barycentric coords. Mirrors
-    // the convention used by `assembly/tet.rs:182` for the same primitive.
+    // would inflate FP error to dominate the barycentric coords. Same
+    // guard as `element_stiffness_generic_with_d_global` in `assembly/tet.rs`.
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "degenerate tet in barycentric_p1: |det J| = {} (must be > {} \
-         and finite — see PRD task #21 for the future diagnostic path)",
+         and finite; the mesh-level check is find_degenerate_tet)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );
