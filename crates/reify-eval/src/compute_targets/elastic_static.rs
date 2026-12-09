@@ -181,6 +181,7 @@
 //! TODO: thread `StructureRegistry` through the trampoline signature once // ptodo:allow — permanent design note, no live owner
 //! ComputeFn/ComputeOutcome are moved into reify-ir.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -220,6 +221,7 @@ use super::shell_solve::{
 
 // Task 2929: FEA diagnostic mapping glue.
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
+use super::point_support::{self, PointTarget};
 use super::stdlib_inputs::{
     AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed, ElasticOptions,
     ExecutionParams, FaceSupportSpec, GravitySpec, InputDecodeError, LoadPath, LoadSpec,
@@ -623,8 +625,17 @@ pub fn solve_elastic_static_trampoline(
     } = collect_loads(loads, density);
     let supports = gate_or_fail!(decode_supports(&value_inputs[5]));
     let support_count = supports.len();
-    let PartitionedSupports { faces, .. } = partition_supports(supports);
+    let PartitionedSupports { faces, points } = partition_supports(supports);
     let faces: &[FaceSupportSpec] = &faces;
+
+    // ── (3a) Point supports (task 7189) ──────────────────────────────────────
+    //
+    // Coordinate-addressed supports hold their node patches on top of the
+    // face clamp, which applies unless the list is point-only
+    // (support-realization-policy D8, ImplicitClamp{unless: PointOnly}):
+    // supports add, never reinterpret, so a point-only model is held by
+    // exactly its points (docs/notes/fea-point-supports.md).
+    let apply_face_clamp = points.is_empty() || !faces.is_empty();
 
     // ── (3b) Shell-route dispatch (task 3594/δ) ──────────────────────────────
     //
@@ -726,7 +737,7 @@ pub fn solve_elastic_static_trampoline(
         if let Some(detail) = fea_structured_detail(&failure) {
             structured_detail.push(StructuredComputeDetail::Fea(detail));
         }
-    } else if !any_support_targets(faces, SYNTHETIC_CLAMP_FACE) {
+    } else if apply_face_clamp && !any_support_targets(faces, SYNTHETIC_CLAMP_FACE) {
         let failure = FeaFailure::UnderConstrained { support_count };
         let span = first_instance_source_span(&value_inputs[5]);
         route_diagnostics.push(fea_diagnostic_to_core(&failure, span));
@@ -927,8 +938,8 @@ pub fn solve_elastic_static_trampoline(
         };
     }
 
-    // ── (4) Supports: non-empty list → cantilever is clamped at root ─────────
-    // (We don't inspect individual FixedSupport fields; presence is sufficient.)
+    // ── (4) Supports: see §(3a) — the face clamp and any point-support patches
+    // reach the solve together as a `CantileverBcs`.
 
     // ── (5) Recover prior warm state ─────────────────────────────────────────
     // `OpaqueState` has no `Clone`, so recover via `downcast_ref` + `CgWarmState::clone`
@@ -1034,6 +1045,14 @@ pub fn solve_elastic_static_trampoline(
         None
     };
 
+    let bcs = CantileverBcs {
+        // Cloned (not moved): the task-4902 adaptive branch below reuses
+        // `bc_override` to seed `CantileverAdaptiveProblem` with the SAME
+        // BC selection this single-shot solve used.
+        node_override: bc_override.clone(),
+        apply_face_clamp,
+        point_supports: points,
+    };
     let (fea, fresh_warm) = match solve_cantilever_fea(
         &model,
         length,
@@ -1047,10 +1066,7 @@ pub fn solve_elastic_static_trampoline(
         deterministic,
         threads_opt,
         progress_opt,
-        // Cloned (not moved): the task-4902 adaptive branch below reuses
-        // `bc_override` to seed `CantileverAdaptiveProblem` with the SAME
-        // BC selection this single-shot solve used.
-        bc_override.clone(),
+        &bcs,
         None,
     ) {
         Ok(solve) => solve,
@@ -1721,6 +1737,27 @@ type SolverMesh = (Vec<[f64; 3]>, Vec<[usize; 4]>);
 /// `target`) keeps both coordinate selections — byte-identical to the pre-4092
 /// solver.
 type BcNodeSetOverride = Option<(Option<Vec<usize>>, Option<Vec<usize>>)>;
+
+/// The boundary conditions [`solve_cantilever_fea`] applies: the task-4092
+/// selector override, whether the (root or overridden) face clamp applies, and
+/// the coordinate-addressed point supports unioned on top of it (task 7189).
+/// `Default` is the legacy cantilever: root clamp, no override, no points.
+#[derive(Clone, Debug)]
+pub(crate) struct CantileverBcs {
+    pub node_override: BcNodeSetOverride,
+    pub apply_face_clamp: bool,
+    pub point_supports: Vec<PointTarget>,
+}
+
+impl Default for CantileverBcs {
+    fn default() -> Self {
+        Self {
+            node_override: None,
+            apply_face_clamp: true,
+            point_supports: Vec::new(),
+        }
+    }
+}
 
 /// Minimum x-extent (mesh units) for which the cantilever BC model is well-posed
 /// on a realized mesh. At or below this, the x_min (clamp) and x_max (tip)
@@ -2618,6 +2655,111 @@ fn synthetic_grid_counts(length: f64, height: f64) -> (usize, usize, usize) {
     (nx, ny, nz)
 }
 
+/// The synthetic `nx×ny×nz` cantilever box over `[0,L]×[0,W]×[0,H]`: node
+/// coordinates, Freudenthal tets, and the x_max (tip) / x_min (root) face
+/// node sets. Shared by `solve_cantilever_fea` and the trampoline's point-
+/// support validation, so both see the same nodes (task 7189).
+pub(crate) struct SyntheticCantileverMesh {
+    pub coords: Vec<[f64; 3]>,
+    pub tet_connectivity: Vec<[usize; 4]>,
+    pub tip_nodes: Vec<usize>,
+    pub root_nodes: Vec<usize>,
+}
+
+pub(crate) fn synthetic_cantilever_mesh(
+    length: f64,
+    width: f64,
+    height: f64,
+    (nx, ny, nz): (usize, usize, usize),
+) -> SyntheticCantileverMesh {
+    let nx1 = nx + 1;
+    let ny1 = ny + 1; // 2 nodes along Y
+    let nz1 = nz + 1;
+    let n_nodes = nx1 * ny1 * nz1;
+
+    let node_idx = |ix: usize, iy: usize, iz: usize| -> usize { iz * ny1 * nx1 + iy * nx1 + ix };
+    let node_coord = |ix: usize, iy: usize, iz: usize| -> [f64; 3] {
+        [
+            ix as f64 * length / nx as f64,
+            iy as f64 * width / ny as f64,
+            iz as f64 * height / nz as f64,
+        ]
+    };
+
+    let mut coords = vec![[0.0f64; 3]; n_nodes];
+    for iz in 0..nz1 {
+        for iy in 0..ny1 {
+            for ix in 0..nx1 {
+                coords[node_idx(ix, iy, iz)] = node_coord(ix, iy, iz);
+            }
+        }
+    }
+
+    // Freudenthal decomposition of each hex (c[0]..c[7]) into 6 tets
+    // sharing the main body diagonal c[0]→c[6]; node ordering gives a
+    // positive Jacobian determinant (right-handed orientation).
+    let n_tets = nx * ny * nz * 6;
+    let mut tet_connectivity: Vec<[usize; 4]> = Vec::with_capacity(n_tets);
+    for hz in 0..nz {
+        for hy in 0..ny {
+            for hx in 0..nx {
+                let c = [
+                    node_idx(hx, hy, hz),             // c[0]: local (0,0,0)
+                    node_idx(hx + 1, hy, hz),         // c[1]: local (1,0,0)
+                    node_idx(hx + 1, hy + 1, hz),     // c[2]: local (1,1,0)
+                    node_idx(hx, hy + 1, hz),         // c[3]: local (0,1,0)
+                    node_idx(hx, hy, hz + 1),         // c[4]: local (0,0,1)
+                    node_idx(hx + 1, hy, hz + 1),     // c[5]: local (1,0,1)
+                    node_idx(hx + 1, hy + 1, hz + 1), // c[6]: local (1,1,1)
+                    node_idx(hx, hy + 1, hz + 1),     // c[7]: local (0,1,1)
+                ];
+                // Six tets sharing diagonal c[0]→c[6]:
+                let tets: [[usize; 4]; 6] = [
+                    [c[0], c[1], c[2], c[6]], // T0: det = +dx·dy·dz
+                    [c[0], c[2], c[3], c[6]], // T1: det = +dx·dy·dz
+                    [c[0], c[5], c[1], c[6]], // T2: det = +dx·dy·dz (c[5]↔c[1] swap)
+                    [c[0], c[3], c[7], c[6]], // T3: det = +dx·dy·dz
+                    [c[0], c[4], c[5], c[6]], // T4: det = +dx·dy·dz
+                    [c[0], c[7], c[4], c[6]], // T5: det = +dx·dy·dz (c[7]↔c[4] swap)
+                ];
+                for conn in tets {
+                    tet_connectivity.push(conn);
+                }
+            }
+        }
+    }
+
+    // Tip face: ix == nx. Root face: ix == 0.
+    let tip_nodes: Vec<usize> = (0..nz1)
+        .flat_map(|iz| (0..ny1).map(move |iy| node_idx(nx, iy, iz)))
+        .collect();
+    let root_nodes: Vec<usize> = (0..nz1)
+        .flat_map(|iz| (0..ny1).map(move |iy| node_idx(0, iy, iz)))
+        .collect();
+    SyntheticCantileverMesh {
+        coords,
+        tet_connectivity,
+        tip_nodes,
+        root_nodes,
+    }
+}
+
+/// The fully clamped nodes of a cantilever solve: the face clamp (when it
+/// applies) united with every point-support patch, sorted and duplicate-free.
+fn dirichlet_nodes(face_nodes: &[usize], coords: &[[f64; 3]], bcs: &CantileverBcs) -> Vec<usize> {
+    let face: &[usize] = if bcs.apply_face_clamp {
+        face_nodes
+    } else {
+        &[]
+    };
+    let points = bcs
+        .point_supports
+        .iter()
+        .flat_map(|target| point_support::patch_nodes(target, coords));
+    let nodes: BTreeSet<usize> = face.iter().copied().chain(points).collect();
+    nodes.into_iter().collect()
+}
+
 /// The realized cantilever's `(root, tip)` node sets: the nodes on the x_min
 /// face (clamped) and the x_max face (loaded) of `coords`' bounding box,
 /// selected by coordinate (task 4091 design_dec[2]).
@@ -2713,15 +2855,18 @@ pub(crate) fn solve_cantilever_fea(
     deterministic: bool,
     threads: Option<usize>,
     progress: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl>,
-    // task 4092: selector-resolved BC node-set override. `None` (production today,
-    // when no Load/Support carries a `target`) keeps the coordinate-based
-    // root/tip cantilever selection — byte-identical to the pre-4092 solver.
-    // `Some((clamp_override, load_override))` supersedes that selection PER SIDE:
-    // a `Some` clamp set replaces the Dirichlet (root) node set, a `Some` load set
-    // replaces the tip node set; a `None` side keeps its coordinate selection.
-    // The override sets index into the SAME mesh that drives this solve (the
-    // realized `VolumeMesh` whose boundary resolved them — see the trampoline).
-    bc_override: BcNodeSetOverride,
+    // task 4092: `bcs.node_override` is the selector-resolved BC node-set
+    // override. `None` (production today, when no Load/Support carries a
+    // `target`) keeps the coordinate-based root/tip cantilever selection —
+    // byte-identical to the pre-4092 solver. `Some((clamp_override,
+    // load_override))` supersedes that selection PER SIDE: a `Some` clamp set
+    // replaces the Dirichlet (root) node set, a `Some` load set replaces the tip
+    // node set; a `None` side keeps its coordinate selection. The override sets
+    // index into the SAME mesh that drives this solve (the realized
+    // `VolumeMesh` whose boundary resolved them — see the trampoline).
+    // task 7189: `bcs.apply_face_clamp` / `bcs.point_supports` — see
+    // [`CantileverBcs`] and the Dirichlet block below.
+    bcs: &CantileverBcs,
     // task 4902: mesh-free UNIFORM grid-resolution override for the synthetic
     // (`provided_mesh = None`) arm ONLY. `None` (every pre-4902 call site) keeps
     // today's `synthetic_grid_counts(length, height)` heuristic — byte-identical.
@@ -2794,73 +2939,14 @@ pub(crate) fn solve_cantilever_fea(
             // an explicit override (task 4902 adaptive-refinement seam). See
             // `synthetic_grid_counts` for the near-cubic XZ rationale (P1
             // shear-locking) and the ny=1 bending-about-Y reasoning.
-            let (nx, ny, nz) =
-                grid_override.unwrap_or_else(|| synthetic_grid_counts(length, height));
-            let nx1 = nx + 1;
-            let ny1 = ny + 1; // 2 nodes along Y
-            let nz1 = nz + 1;
-            let n_nodes = nx1 * ny1 * nz1;
-
-            let node_idx =
-                |ix: usize, iy: usize, iz: usize| -> usize { iz * ny1 * nx1 + iy * nx1 + ix };
-            let node_coord = |ix: usize, iy: usize, iz: usize| -> [f64; 3] {
-                [
-                    ix as f64 * length / nx as f64,
-                    iy as f64 * width / ny as f64,
-                    iz as f64 * height / nz as f64,
-                ]
-            };
-
-            let mut coords = vec![[0.0f64; 3]; n_nodes];
-            for iz in 0..nz1 {
-                for iy in 0..ny1 {
-                    for ix in 0..nx1 {
-                        coords[node_idx(ix, iy, iz)] = node_coord(ix, iy, iz);
-                    }
-                }
-            }
-
-            // Freudenthal decomposition of each hex (c[0]..c[7]) into 6 tets
-            // sharing the main body diagonal c[0]→c[6]; node ordering gives a
-            // positive Jacobian determinant (right-handed orientation).
-            let n_tets = nx * ny * nz * 6;
-            let mut tet_connectivity: Vec<[usize; 4]> = Vec::with_capacity(n_tets);
-            for hz in 0..nz {
-                for hy in 0..ny {
-                    for hx in 0..nx {
-                        let c = [
-                            node_idx(hx, hy, hz),             // c[0]: local (0,0,0)
-                            node_idx(hx + 1, hy, hz),         // c[1]: local (1,0,0)
-                            node_idx(hx + 1, hy + 1, hz),     // c[2]: local (1,1,0)
-                            node_idx(hx, hy + 1, hz),         // c[3]: local (0,1,0)
-                            node_idx(hx, hy, hz + 1),         // c[4]: local (0,0,1)
-                            node_idx(hx + 1, hy, hz + 1),     // c[5]: local (1,0,1)
-                            node_idx(hx + 1, hy + 1, hz + 1), // c[6]: local (1,1,1)
-                            node_idx(hx, hy + 1, hz + 1),     // c[7]: local (0,1,1)
-                        ];
-                        // Six tets sharing diagonal c[0]→c[6]:
-                        let tets: [[usize; 4]; 6] = [
-                            [c[0], c[1], c[2], c[6]], // T0: det = +dx·dy·dz
-                            [c[0], c[2], c[3], c[6]], // T1: det = +dx·dy·dz
-                            [c[0], c[5], c[1], c[6]], // T2: det = +dx·dy·dz (c[5]↔c[1] swap)
-                            [c[0], c[3], c[7], c[6]], // T3: det = +dx·dy·dz
-                            [c[0], c[4], c[5], c[6]], // T4: det = +dx·dy·dz
-                            [c[0], c[7], c[4], c[6]], // T5: det = +dx·dy·dz (c[7]↔c[4] swap)
-                        ];
-                        for conn in tets {
-                            tet_connectivity.push(conn);
-                        }
-                    }
-                }
-            }
-
-            // Tip face: ix == nx. Root face: ix == 0.
-            let tip_nodes: Vec<usize> = (0..nz1)
-                .flat_map(|iz| (0..ny1).map(move |iy| node_idx(nx, iy, iz)))
-                .collect();
-            let root_nodes: Vec<usize> = (0..nz1)
-                .flat_map(|iz| (0..ny1).map(move |iy| node_idx(0, iy, iz)))
-                .collect();
+            let grid = grid_override.unwrap_or_else(|| synthetic_grid_counts(length, height));
+            let (nx, ny, nz) = grid;
+            let SyntheticCantileverMesh {
+                coords,
+                tet_connectivity,
+                tip_nodes,
+                root_nodes,
+            } = synthetic_cantilever_mesh(length, width, height, grid);
             (coords, tet_connectivity, nx, ny, nz, tip_nodes, root_nodes)
         }
     };
@@ -2874,12 +2960,12 @@ pub(crate) fn solve_cantilever_fea(
     // vice-versa). The outer `None` (production today — no Load/Support carries a
     // `target`) leaves BOTH sets at their coordinate values, so every current
     // scene is byte-identical to the pre-4092 solver.
-    if let Some((clamp_override, load_override)) = bc_override {
+    if let Some((clamp_override, load_override)) = &bcs.node_override {
         if let Some(clamp) = clamp_override {
-            root_nodes = clamp;
+            root_nodes = clamp.clone();
         }
         if let Some(load) = load_override {
-            tip_nodes = load;
+            tip_nodes = load.clone();
         }
     }
 
@@ -3011,21 +3097,22 @@ pub(crate) fn solve_cantilever_fea(
     // ── Dirichlet BCs: clamp all DOFs at the root (x_min) face ────────────────
     //
     // `root_nodes` was selected during mesh acquisition above (the x_min face on
-    // both the synthetic and realized paths).
+    // both the synthetic and realized paths). Point-support patches (task 7189)
+    // add to it; with the default `bcs` the set is exactly `root_nodes`.
     //
     // The fully fixed root face is a deliberate modelling choice. Its perimeter
     // is a re-entrant clamp singularity (stress unbounded at the clamp edges), so
     // the Z-Z indicator and Dörfler marks concentrate there under refinement.
-    let mut bcs: Vec<DirichletBc> = Vec::new();
-    for &rn in &root_nodes {
-        for axis in 0..3usize {
-            bcs.push(DirichletBc {
-                dof: 3 * rn + axis,
+    let dirichlet: Vec<DirichletBc> = dirichlet_nodes(&root_nodes, &coords, bcs)
+        .into_iter()
+        .flat_map(|node| {
+            (0..3).map(move |axis| DirichletBc {
+                dof: 3 * node + axis,
                 value: 0.0,
-            });
-        }
-    }
-    apply_dirichlet_row_elimination(&mut k, &mut f, &bcs);
+            })
+        })
+        .collect();
+    apply_dirichlet_row_elimination(&mut k, &mut f, &dirichlet);
 
     // ── Solve ─────────────────────────────────────────────────────────────────
     let opts = CgSolverOptions {
@@ -3556,7 +3643,10 @@ impl AdaptiveProblem for CantileverAdaptiveProblem {
             true, // deterministic: bit-stable per-iteration solves.
             None,
             progress_opt,
-            self.bc_override.clone(),
+            &CantileverBcs {
+                node_override: self.bc_override.clone(),
+                ..CantileverBcs::default()
+            },
             Some(self.grid),
         )?;
 
@@ -3873,7 +3963,7 @@ impl AdaptiveProblem for RealizedAdaptiveProblem {
             // Coordinate BC selection, re-derived per solve. See the struct doc:
             // node indices do not survive a remesh, so an index-based override
             // cannot be carried across an iteration.
-            None,
+            &CantileverBcs::default(),
             // Synthetic-grid override is meaningless on the realized path.
             None,
         )
@@ -4857,9 +4947,7 @@ fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
 mod tests {
     use super::*;
     use crate::compute_targets::elastic_result::elastic_result_from_value;
-    use crate::compute_targets::point_support::{PointTarget, patch_nodes};
     use reify_ir::StructureTypeId;
-    use std::collections::BTreeSet;
     use reify_solver_elastic::{
         AnisotropicMaterial, BudgetReason, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
         OrthotropicMaterial, RefinementBudget, run_adaptive_refinement,
@@ -5256,7 +5344,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -5304,7 +5392,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -5359,7 +5447,7 @@ mod tests {
     fn patch_union(points: &[PointTarget], coords: &[[f64; 3]]) -> BTreeSet<usize> {
         points
             .iter()
-            .flat_map(|point| patch_nodes(point, coords))
+            .flat_map(|point| point_support::patch_nodes(point, coords))
             .collect()
     }
 
@@ -5419,7 +5507,10 @@ mod tests {
             point_target([0.03, 0.0, 0.005], 0.0),
         ];
         let expected: Vec<usize> = patch_union(&points, &mesh.coords).into_iter().collect();
-        assert!(expected.len() > 2, "the radius patch must hold several nodes");
+        assert!(
+            expected.len() > 2,
+            "the radius patch must hold several nodes"
+        );
         assert_eq!(
             dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &point_only_bcs(points)),
             expected
@@ -5486,8 +5577,12 @@ mod tests {
         .expect("the synthetic box passes the degenerate-tet gate");
 
         assert!(fea.converged, "the point-supported solve must converge");
-        let magnitude =
-            |n: usize| (0..3).map(|axis| fea.u[3 * n + axis].powi(2)).sum::<f64>().sqrt();
+        let magnitude = |n: usize| {
+            (0..3)
+                .map(|axis| fea.u[3 * n + axis].powi(2))
+                .sum::<f64>()
+                .sqrt()
+        };
         let largest = (0..fea.coords.len()).map(magnitude).fold(0.0, f64::max);
         assert!(largest > 0.0, "self-weight must deflect the beam");
         for dof in patch_dofs {
@@ -5599,7 +5694,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -5769,7 +5864,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -5798,7 +5893,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             Some((nx_default * 2, 1, nz_default * 2)),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -6622,7 +6717,10 @@ mod tests {
             true,
             None,
             None,
-            Some((Some(clamp_usize), Some(load_usize))),
+            &CantileverBcs {
+                node_override: Some((Some(clamp_usize), Some(load_usize))),
+                ..CantileverBcs::default()
+            },
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -6665,7 +6763,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -7449,7 +7547,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -7510,7 +7608,10 @@ mod tests {
                 true,
                 None,
                 None,
-                bc_override,
+                &CantileverBcs {
+                    node_override: bc_override,
+                    ..CantileverBcs::default()
+                },
                 grid_override,
             )
             .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -7630,7 +7731,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -7716,7 +7817,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -7734,7 +7835,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -7852,7 +7953,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -8018,7 +8119,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -9139,7 +9240,7 @@ mod tests {
                 cancelled = true;
                 CgIterationControl::Cancel
             }),
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -9182,7 +9283,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -9230,7 +9331,7 @@ mod tests {
             true,
             None,
             None,
-            None,
+            &CantileverBcs::default(),
             None,
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -9732,7 +9833,7 @@ mod tests {
 
         let solve = |model: &MaterialModel| {
             let (sol, _) = solve_cantilever_fea(
-                model, L, W, H, None, tip_force, None, &[], [0.0; 3], true, None, None, None,
+                model, L, W, H, None, tip_force, None, &[], [0.0; 3], true, None, None, &CantileverBcs::default(),
                 None,
             )
             .expect("well-shaped test mesh passes the degenerate-tet gate");
@@ -13305,7 +13406,7 @@ mod tests {
                 true,
                 None,
                 None,
-                None,
+                &CantileverBcs::default(),
                 grid_override,
             )
             .expect("the stubby synthetic box is not degenerate")
@@ -13469,7 +13570,7 @@ mod tests {
                 true,
                 None,
                 None,
-                None,
+                &CantileverBcs::default(),
                 None,
             )
             .expect("the box meshes are not degenerate")

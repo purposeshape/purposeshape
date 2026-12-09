@@ -176,7 +176,10 @@ fn static_point_supports_place_the_sag_where_beam_theory_puts_it() {
 
     let mid = inboard.uz_at(neutral(L / 2.0));
     let tip = inboard.uz_at(neutral(L));
-    assert!(mid < 0.0, "inboard (a=0.05) span must sag, uz(L/2) = {mid:e}");
+    assert!(
+        mid < 0.0,
+        "inboard (a=0.05) span must sag, uz(L/2) = {mid:e}"
+    );
     assert!(
         mid.abs() > 2.0 * tip.abs(),
         "inboard: span sag {mid:e} must dominate the overhang end {tip:e}"
@@ -184,7 +187,10 @@ fn static_point_supports_place_the_sag_where_beam_theory_puts_it() {
 
     let mid = outboard.uz_at(neutral(L / 2.0));
     let tip = outboard.uz_at(neutral(L));
-    assert!(tip < 0.0, "outboard (a=0.40) overhang must sag, uz(L) = {tip:e}");
+    assert!(
+        tip < 0.0,
+        "outboard (a=0.40) overhang must sag, uz(L) = {tip:e}"
+    );
     assert!(
         tip.abs() > 2.0 * mid.abs(),
         "outboard: overhang sag {tip:e} must dominate the span {mid:e}"
