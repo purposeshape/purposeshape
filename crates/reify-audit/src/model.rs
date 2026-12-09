@@ -749,6 +749,34 @@ mod tests {
         assert_eq!(ctx.now(), 1_700_000_000);
     }
 
+    #[test]
+    fn a_context_carries_the_runs_db_it_is_handed() {
+        use super::AuditContext;
+        use crate::git_ops::MockGitOps;
+        use crate::jcodemunch_ops::MockJCodemunchOps;
+        use crate::task_rows::RunsDb;
+        use rusqlite::Connection;
+        use std::path::Path;
+
+        let git = MockGitOps::new();
+        let jc = MockJCodemunchOps::new();
+
+        let ctx = AuditContext::new("/tmp/fake-project", &git, &jc);
+        assert!(
+            ctx.runs_db().unavailable_cause().is_some(),
+            "a context handed no runs.db has none"
+        );
+
+        let seeded = Connection::open_in_memory().expect("in-memory db");
+        seeded
+            .execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT)")
+            .expect("create events table");
+        let ctx = AuditContext::new("/tmp/fake-project", &git, &jc)
+            .with_runs_db(RunsDb::from_connection(":memory:", seeded));
+        assert_eq!(ctx.runs_db().unavailable_cause(), None);
+        assert_eq!(ctx.runs_db().path(), Path::new(":memory:"));
+    }
+
     /// A subject's key is the string the legacy `task_id` field carried.
     #[test]
     fn subject_key_is_the_legacy_task_id_string() {
