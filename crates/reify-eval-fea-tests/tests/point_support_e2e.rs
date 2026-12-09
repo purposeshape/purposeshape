@@ -363,6 +363,49 @@ fn static_point_supports_on_a_forced_shell_route_are_an_error() {
     );
 }
 
+/// A forced shell route on a body too thick for shells (H / min(L, W) =
+/// 60 / 200 = 0.3 ≥ shell_threshold 0.2) fails for two reasons, and both
+/// reach the user: the point supports need tets, and the body is too thick.
+#[test]
+fn static_point_supports_on_a_forced_shell_route_of_a_thick_body_report_both_errors() {
+    let source = r#"
+structure ThickBlockOnPoints {
+    param length : Length = 200mm
+    let width  = 200mm
+    let height = 60mm
+    let supports = [
+        PointSupport(at: point3(20mm, 0mm, 30mm)),
+        PointSupport(at: point3(20mm, 200mm, 30mm)),
+        PointSupport(at: point3(180mm, 100mm, 30mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports,
+        ElasticOptions(shell_force: ShellForce.On)
+    )
+}
+"#;
+    let eval = eval_source(source);
+    let error_codes: Vec<_> = errors(&eval).iter().map(|d| d.code).collect();
+    for code in [
+        DiagnosticCode::FeaPointTargetRequiresTet,
+        DiagnosticCode::ShellTooThick,
+    ] {
+        assert!(
+            error_codes.contains(&Some(code)),
+            "{code:?} must reach the user: {:#?}",
+            eval.diagnostics
+        );
+    }
+    assert!(
+        !matches!(
+            eval.values
+                .get(&ValueCellId::new("ThickBlockOnPoints", "result")),
+            Some(Value::StructureInstance(_))
+        ),
+        "a failed solve must not yield an ElasticResult"
+    );
+}
+
 // ── static: adaptive refinement declines visibly instead of re-clamping ──────
 
 /// The `outboard` beam of point_support_beam_static.ri with `adaptive: true`.

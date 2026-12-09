@@ -406,6 +406,12 @@ const POINT_TARGET_SHELL_OWNER: u32 = 8262;
 /// shell-failure policy: `On` adds a `FeaPointTargetRequiresTet` Error, which
 /// fails at the pre-solve refusal, and `Auto` falls back with a
 /// `FeaPointTargetShellFallback` Warning (`Off` never classifies Shell).
+///
+/// Known gap: the graph wiring does not see this re-route.
+/// `insert_shell_extract_upstream` (engine_eval.rs, held by #10510) still adds
+/// the shell-extract node from `classify_shell` alone, so a point-supported
+/// shell body pays for an unused extraction. The single route decision #9118
+/// plans (`plan_elastic_route`) has to account for points.
 fn route_with_point_supports(
     route: ShellRoute,
     shell_force: ShellForce,
@@ -879,15 +885,23 @@ pub fn solve_elastic_static_trampoline(
             FailurePolicy::HardError => {
                 // ShellForce::On (@shell): hard-error — no tet fallback.
                 // §7 message names ShellForce.Off / @solid as the opt-out.
+                // Any Error the route already accrued rides along, so a
+                // forced shell route's FeaPointTargetRequiresTet (task 7189)
+                // reaches the user beside this one.
+                let mut diagnostics: Vec<Diagnostic> = route_diagnostics
+                    .into_iter()
+                    .filter(|d| d.severity == reify_core::Severity::Error)
+                    .collect();
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "body thickness/extent ratio {ratio:.2} ≥ shell_threshold {shell_threshold:.2}: \
+                         body is too thick for shell solve (ratio must be < {shell_threshold:.2}). \
+                         Use ElasticOptions(shell_force: ShellForce.Off) / @solid to suppress this error."
+                    ))
+                    .with_code(DiagnosticCode::ShellTooThick),
+                );
                 return ComputeOutcome::Failed {
-                    diagnostics: vec![
-                        Diagnostic::error(format!(
-                            "body thickness/extent ratio {ratio:.2} ≥ shell_threshold {shell_threshold:.2}: \
-                             body is too thick for shell solve (ratio must be < {shell_threshold:.2}). \
-                             Use ElasticOptions(shell_force: ShellForce.Off) / @solid to suppress this error."
-                        ))
-                        .with_code(DiagnosticCode::ShellTooThick),
-                    ],
+                    diagnostics,
                     structured_detail: vec![],
                 };
             }
