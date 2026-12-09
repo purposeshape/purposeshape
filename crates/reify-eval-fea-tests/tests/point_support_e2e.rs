@@ -409,3 +409,80 @@ fn static_point_supports_decline_adaptive_refinement_with_a_warning() {
         "a point-only model has no root clamp: uz(0) = {root:e}"
     );
 }
+
+// ── modal: point supports realize the same end conditions as faces ───────────
+
+fn frequency(eval: &EvalResult, structure: &str, name: &str) -> f64 {
+    match cell(eval, structure, name) {
+        Value::Scalar { si_value, .. } => *si_value,
+        Value::Real(r) => *r,
+        other => panic!("{structure}.{name} must be a frequency, got {other:?}"),
+    }
+}
+
+/// Both members of each pair pin transverse displacement on the neutral axis
+/// and leave the bending rotation free, so Euler–Bernoulli gives them one f1;
+/// the residual is local support compliance, ≈ (H/L)³ ≈ 1e-3 of bending at
+/// L/H = 20, far inside 5%. Both share one P1 mesh, so locking cancels.
+/// Propped / pinned = 15.418 / 9.870 = 1.56; a demoted clamp would read ≈ 1.
+#[cfg_attr(debug_assertions, ignore = "heavy modal solve; release-only")]
+#[test]
+fn modal_point_supports_match_their_face_realizations() {
+    let eval = eval_source(include_str!("fixtures/point_support_beam_modes.ri"));
+    assert_no_errors(&eval);
+    let f1 = |name: &str| frequency(&eval, "PointSupportBeamModes", name);
+    let (face_pinned, point_pinned) = (f1("f1_face_pinned"), f1("f1_point_pinned"));
+    let (face_propped, point_propped) = (f1("f1_face_propped"), f1("f1_point_propped"));
+    assert!(
+        (point_pinned / face_pinned - 1.0).abs() < 0.05,
+        "pinned: point {point_pinned} Hz vs face {face_pinned} Hz"
+    );
+    assert!(
+        (point_propped / face_propped - 1.0).abs() < 0.05,
+        "propped: point {point_propped} Hz vs face {face_propped} Hz"
+    );
+    assert!(
+        point_propped / point_pinned > 1.3,
+        "the clamp must survive beside points: propped {point_propped} Hz vs pinned \
+         {point_pinned} Hz"
+    );
+}
+
+#[test]
+fn modal_off_body_point_support_is_an_error() {
+    let eval = eval_source(
+        r#"
+structure ModalOffBody {
+    param span : Length = 40mm
+    let width  = 20mm
+    let height = 10mm
+    let mi = FEAMaterialInput(material: Steel_AISI_1045())
+    let opts = ModalOptions(
+        n_modes: 2,
+        boundary_conditions: [
+            FixedSupport(target: face(beam, "x_min")),
+            PointSupport(at: point3(20mm, 10mm, 500mm))
+        ],
+        damping: NoDamping(),
+        reference_direction: dir(0.0, 0.0, 1.0)
+    )
+    let result = modal_analysis(mi.material, span, width, height, opts)
+    let beam = box(span, width, height)
+}
+"#,
+    );
+    assert!(
+        errors(&eval)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::FeaPointOffBody)),
+        "an off-body PointSupport must fail the modal solve: {:#?}",
+        eval.diagnostics
+    );
+    assert!(
+        !matches!(
+            eval.values.get(&ValueCellId::new("ModalOffBody", "result")),
+            Some(Value::StructureInstance(_))
+        ),
+        "a failed modal solve must not yield a ModalResult"
+    );
+}

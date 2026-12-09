@@ -4039,7 +4039,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        BeamMesh, DENSE_FALLBACK_MAX_DIM, DampingKind, FaceCompany,
+        BeamMesh, DENSE_FALLBACK_MAX_DIM, DampingKind, DirichletRealization, FaceCompany,
         FaceRealization,
         ModalAnalysisCache, ModalAssembly, SupportKind,
         ModalCoreResult, ModalDampingPlan, ModalMesh, ModalTrampolineRun, TransientCache,
@@ -4064,7 +4064,9 @@ mod tests {
     use crate::compute_targets::modal_result::{
         ModalResultParts, ModeParts, build_modal_result, build_mode,
     };
+    use crate::compute_targets::point_support::PointTarget;
     use crate::{CancellationHandle, ComputeOutcome};
+    use reify_core::DiagnosticCode;
     /// The eigensolve fixtures (the 1-D Laplacian pencil and its closed form,
     /// the graded-`B` pencil, the singular Neumann `K`) come from the solver
     /// crate's `#[doc(hidden)] pub` test-support seam — the same seam this module
@@ -6993,44 +6995,64 @@ mod tests {
             self.mesh.nodes.len()
         }
 
-        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`,
+        /// What [`build_dirichlet_bcs`] realizes for the face `supports`,
         /// wrapped in `ModalOptions.boundary_conditions` exactly as the
-        /// trampoline presents them.
-        fn dof_set(&self, supports: Vec<Value>) -> HashSet<usize> {
+        /// trampoline presents them, plus the point supports `points`.
+        fn realize(&self, supports: Vec<Value>, points: &[PointTarget]) -> DirichletRealization {
             build_dirichlet_bcs(
                 &supports_of(supports).expect("these supports decode"),
+                points,
                 &self.mesh.nodes,
                 self.length,
                 self.width,
                 self.height,
             )
-            .bcs
-            .iter()
-            .map(|b| b.dof)
-            .collect()
+        }
+
+        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`
+        /// and `points`.
+        fn dof_set_with_points(
+            &self,
+            supports: Vec<Value>,
+            points: &[PointTarget],
+        ) -> HashSet<usize> {
+            self.realize(supports, points)
+                .bcs
+                .iter()
+                .map(|b| b.dof)
+                .collect()
+        }
+
+        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`.
+        fn dof_set(&self, supports: Vec<Value>) -> HashSet<usize> {
+            self.dof_set_with_points(supports, &[])
+        }
+
+        /// The `I_ModalPinnedFaceRealization` messages [`build_dirichlet_bcs`]
+        /// emits for `supports` and `points`, in emission order.
+        fn realization_notes_with_points(
+            &self,
+            supports: Vec<Value>,
+            points: &[PointTarget],
+        ) -> Vec<String> {
+            self.realize(supports, points)
+                .diagnostics
+                .into_iter()
+                .inspect(|d| {
+                    assert_eq!(
+                        d.severity,
+                        Severity::Info,
+                        "a BC-realization note must be advisory, never a Warning/Error: {d:?}",
+                    );
+                })
+                .map(|d| d.message)
+                .collect()
         }
 
         /// The `I_ModalPinnedFaceRealization` messages [`build_dirichlet_bcs`]
         /// emits for `supports`, in emission order.
         fn realization_notes(&self, supports: Vec<Value>) -> Vec<String> {
-            build_dirichlet_bcs(
-                &supports_of(supports).expect("these supports decode"),
-                &self.mesh.nodes,
-                self.length,
-                self.width,
-                self.height,
-            )
-            .diagnostics
-            .into_iter()
-            .inspect(|d| {
-                assert_eq!(
-                    d.severity,
-                    Severity::Info,
-                    "a BC-realization note must be advisory, never a Warning/Error: {d:?}",
-                );
-            })
-            .map(|d| d.message)
-            .collect()
+            self.realization_notes_with_points(supports, &[])
         }
 
         fn on_x_min(&self, n: usize) -> bool {
@@ -8171,9 +8193,9 @@ mod tests {
         // union emits those nodes' DOFs twice. This test reads the RAW
         // `Vec<DirichletBc>` rather than [`BcFixture::dof_set`], because a
         // `HashSet` of dofs is exactly what would hide the duplicates.
-        let targets = supports_of(vec![fixed_support("x_min"), fixed_support("y_min")])
-            .expect("these supports decode");
-        let bcs = build_dirichlet_bcs(&targets, &f.mesh.nodes, f.length, f.width, f.height).bcs;
+        let bcs = f
+            .realize(vec![fixed_support("x_min"), fixed_support("y_min")], &[])
+            .bcs;
 
         let mut seen = HashSet::new();
         let dups: Vec<usize> = bcs
@@ -8188,6 +8210,105 @@ mod tests {
             dups.len(),
             bcs.len(),
             dups,
+        );
+    }
+
+    // ── task 7189: point supports in the modal Dirichlet set ────────────────
+
+    /// A radius-0 `PointTarget` at `at` (SI metres), with no source span.
+    fn point_target(at: [f64; 3]) -> PointTarget {
+        PointTarget {
+            at,
+            radius: 0.0,
+            span: None,
+        }
+    }
+
+    fn xyz_dofs(node: usize) -> HashSet<usize> {
+        [3 * node, 3 * node + 1, 3 * node + 2].into()
+    }
+
+    /// A point support adds the three translational DOFs of its node to what
+    /// the face supports realize.
+    #[test]
+    fn build_dirichlet_bcs_adds_point_support_dofs() {
+        let f = BcFixture::new();
+        let at = [f.length, 0.0, f.height / 2.0];
+        let expected = &f.dof_set(vec![fixed_support("x_min")]) | &xyz_dofs(f.node_at(at));
+        assert_eq!(
+            f.dof_set_with_points(vec![fixed_support("x_min")], &[point_target(at)]),
+            expected
+        );
+    }
+
+    /// The #6663 trap: a point names no face, so it is never a pinned face's
+    /// company. `[Pinned x_min]` with a point keeps the lone-pinned realization
+    /// (and its note) and adds only the point's DOFs.
+    #[test]
+    fn build_dirichlet_bcs_point_support_never_re_realizes_a_pinned_face() {
+        let f = BcFixture::new();
+        let at = [f.length, 0.0, f.height / 2.0];
+        let points = [point_target(at)];
+        let alone = f.dof_set(vec![pinned_support("x_min")]);
+        assert_eq!(
+            f.dof_set_with_points(vec![pinned_support("x_min")], &points),
+            &alone | &xyz_dofs(f.node_at(at))
+        );
+        assert_eq!(
+            f.realization_notes_with_points(vec![pinned_support("x_min")], &points),
+            f.realization_notes(vec![pinned_support("x_min")]),
+        );
+    }
+
+    /// A point patch overlapping the clamped face leaves the raw Dirichlet
+    /// vector sorted and duplicate-free.
+    #[test]
+    fn build_dirichlet_bcs_stays_sorted_and_unique_when_a_point_overlaps_a_face() {
+        let f = BcFixture::new();
+        let on_face = point_target([0.0, 0.0, f.height / 2.0]);
+        let bcs = f.realize(vec![fixed_support("x_min")], &[on_face]).bcs;
+        assert!(
+            bcs.windows(2).all(|pair| pair[0].dof < pair[1].dof),
+            "the Dirichlet set must be strictly ascending by dof: {:?}",
+            bcs.iter().map(|b| b.dof).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            bcs.iter().map(|b| b.dof).collect::<HashSet<_>>(),
+            f.dof_set(vec![fixed_support("x_min")]),
+            "a point on the clamped face adds nothing"
+        );
+    }
+
+    /// An off-body `PointSupport` fails the modal solve with one coded Error,
+    /// before any assembly, so no cache is reused.
+    #[test]
+    fn run_modal_analysis_fails_an_off_body_point_support() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+
+        let mut inputs = modal_inputs(0.02, 0.05, 0.1, STEEL_DENSITY, 2, None);
+        inputs[4] = modal_options(vec![
+            ("n_modes".to_string(), Value::Int(2)),
+            (
+                "boundary_conditions".to_string(),
+                Value::List(vec![
+                    fixed_support("x_min"),
+                    point_support([0.01, 0.025, 5.0], 0.0),
+                ]),
+            ),
+            (
+                "reference_direction".to_string(),
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+            ),
+        ]);
+        let run = run_modal_analysis(&inputs, None, &CancellationHandle::new());
+        assert!(!run.reused_assembly, "a refused solve reuses no assembly");
+        let ComputeOutcome::Failed { diagnostics, .. } = &run.outcome else {
+            panic!("an off-body PointSupport must fail, got {:?}", run.outcome);
+        };
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Error
+                && d.code == Some(DiagnosticCode::FeaPointOffBody)),
+            "expected a FeaPointOffBody Error: {diagnostics:#?}"
         );
     }
 
