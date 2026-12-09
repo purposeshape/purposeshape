@@ -2763,8 +2763,30 @@ mod tests {
             Type::Error,
             Type::TypeParam("T".to_string()),
             Type::ScalarParam("Q".to_string()),
+            Type::Projection {
+                base: Box::new(Type::TypeParam("P".into())),
+                member: "MotionValue".into(),
+            },
         ] {
             assert!(min_max_diagnostics("min", &[typed_arg(ty)]).is_empty());
+        }
+    }
+
+    #[test]
+    fn min_max_reject_concrete_nominal_types() {
+        for ty in [
+            Type::StructureRef("Bolt".into()),
+            Type::TraitObject("Material".into()),
+            Type::Union(vec![
+                Type::StructureRef("A".into()),
+                Type::StructureRef("B".into()),
+            ]),
+            Type::Applied {
+                name: "C".into(),
+                args: vec![],
+            },
+        ] {
+            assert_min_max_rejected("min", &[typed_arg(ty)], 1);
         }
     }
 
