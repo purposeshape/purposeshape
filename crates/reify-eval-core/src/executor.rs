@@ -9,6 +9,7 @@ mod openers;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
+use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
@@ -48,6 +49,7 @@ use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
 use crate::requests::{Request, Requests};
+use crate::rerun::{First, Reruns};
 use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
@@ -106,6 +108,9 @@ pub(crate) struct Executor {
     rested_on_alternatives: Option<usize>,
     /// Whether each final answer told is re-derived (`Builder::debug_mode`).
     debug_mode: bool,
+    /// The runs sampled to check a claim of determinism, and their re-runs
+    /// (`Builder::rerun_claims`).
+    reruns: Reruns,
     /// The nodes following the store for a result filed for them.
     lookups: BTreeMap<NodeKey, Lookup>,
     /// The confirmations going on (contract 4.4).
@@ -147,6 +152,7 @@ impl Executor {
         store: Store,
         rested_on_alternatives: Option<usize>,
         debug_mode: bool,
+        rerun_claims: Option<NonZeroU64>,
     ) -> Self {
         let core = CoreId::fresh();
         Self {
@@ -159,6 +165,7 @@ impl Executor {
             nonces: Nonces::of(core),
             rested_on_alternatives,
             debug_mode,
+            reruns: Reruns::new(rerun_claims),
             lookups: BTreeMap::new(),
             confirming: Confirming::default(),
             tasks: BTreeMap::new(),
@@ -1050,7 +1057,8 @@ impl Executor {
             .expect("a lookup is made only for a kind the core was built with");
         self.counters.count_body_run(kind_id);
         self.in_progress.stands(key, reached);
-        self.tasks.insert(key, Task::start(kind, declared));
+        let task = Task::start(kind, declared, self.reruns.sample());
+        self.tasks.insert(key, task);
         self.queue(key);
     }
 
@@ -1860,11 +1868,13 @@ impl Executor {
 
     /// Ends a node whose body produced `outcome` with `claim`, filing it in
     /// the store. An ending the core imposes makes no claim, which is the
-    /// default.
+    /// default. A run sampled to check its claim of determinism that makes
+    /// one is re-run first (`Reruns::rerun`).
     fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
-        let Some(task) = self.remove_reader(key) else {
+        let Some(mut task) = self.remove_reader(key) else {
             return;
         };
+        let transcript = task.take_transcript();
         let place = finish::Place {
             path: key.path,
             paths: &self.paths,
@@ -1872,6 +1882,20 @@ impl Executor {
             alternatives: self.rested_on_alternatives,
         };
         let finished = task.finish();
+        if let Some(transcript) = transcript
+            && claim == Claim::Deterministic
+        {
+            let kind = finished.declaration.kind();
+            let kind = self.kinds.get(kind).expect("a body ran of this kind");
+            let first = First {
+                snapshot: key.state.snapshot,
+                path: self.paths.path(key.path),
+                key: finished.chain.key().hash(),
+                outcome: &outcome,
+            };
+            self.counters.count_determinism_rerun();
+            self.reruns.rerun(first, transcript, kind, &mut self.events);
+        }
         let entry = finish::filed(
             finished,
             outcome,

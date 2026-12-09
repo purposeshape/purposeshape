@@ -9,6 +9,7 @@ use crate::hash::{Encoder, Hash128};
 use crate::input::Input;
 use crate::nonce::Unique;
 use crate::outcome::{Erased, Outcome, tagged_content};
+use crate::substitution::Substitution;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Content(Hash128);
@@ -61,6 +62,17 @@ impl Content {
             Outcome::Failure(failure) => Self::of_failure(failure),
             Outcome::Absent => Self::absent(),
         }
+    }
+
+    /// What a view supposes: each ref with the content of the outcome
+    /// supposed there, in order.
+    pub fn of_substitution(substitution: &Substitution) -> Self {
+        let mut encoder = Encoder::new("content.substitution");
+        encoder.sequence(substitution.items(), |encoder, (r, supposed)| {
+            r.encode(encoder);
+            encoder.hash(Self::of_supposed(supposed).hash());
+        });
+        Self(encoder.finish())
     }
 
     /// A node's declaration: what it says, as its content hashes it.

@@ -12,6 +12,7 @@ pub struct Counters {
     store_lookups: u64,
     index_entries_touched: u64,
     answers_rederived: u64,
+    determinism_reruns: u64,
 }
 
 impl Counters {
@@ -65,6 +66,15 @@ impl Counters {
         self.answers_rederived
     }
 
+    /// How many runs that claimed their result deterministic the debug mode
+    /// ran again to check the claim (`Builder::rerun_claims`); none unset.
+    /// A re-run moves no other counter: its body is not counted as a run,
+    /// and what it reads is given it from its first run, so it looks
+    /// nothing up and touches no index entry.
+    pub fn determinism_reruns(&self) -> u64 {
+        self.determinism_reruns
+    }
+
     pub(crate) fn count_body_run(&mut self, kind: KindId) {
         *self.body_runs.entry(kind).or_default() += 1;
     }
@@ -91,5 +101,9 @@ impl Counters {
 
     pub(crate) fn count_answer_rederived(&mut self) {
         self.answers_rederived += 1;
+    }
+
+    pub(crate) fn count_determinism_rerun(&mut self) {
+        self.determinism_reruns += 1;
     }
 }

@@ -1,5 +1,7 @@
 //! What a core is built with.
 
+use std::num::NonZeroU64;
+
 use crate::executor::Executor;
 use crate::host::Core;
 use crate::kind::Kind;
@@ -12,6 +14,7 @@ pub struct Builder {
     store: Store,
     rested_on_alternatives: Option<usize>,
     debug_mode: bool,
+    rerun_claims: Option<NonZeroU64>,
 }
 
 impl Builder {
@@ -52,12 +55,30 @@ impl Builder {
         self
     }
 
+    /// Builds the core in the debug mode, set also to check claims of
+    /// determinism (contract 5.6, 4.4): of the bodies it starts, the first
+    /// and then one in every `one_in` records what it asks and is replied,
+    /// and if it ends claiming its result deterministic it is run again,
+    /// given those replies in order. A re-run that asks otherwise, ends
+    /// sooner, makes another claim, returns another content or ends with a
+    /// failure outside the inputs is told as `Event::ClaimFailed`. Of a
+    /// value its kind does not hash by value, only the requests are
+    /// compared: the core sees no bits of it. A re-run tells nothing and
+    /// files nothing, and moves no counter but
+    /// `Counters::determinism_reruns`. Unset, nothing is re-run.
+    pub fn rerun_claims(mut self, one_in: NonZeroU64) -> Self {
+        self.debug_mode = true;
+        self.rerun_claims = Some(one_in);
+        self
+    }
+
     pub fn build(self) -> Core {
         let executor = Executor::new(
             self.kinds,
             self.store,
             self.rested_on_alternatives,
             self.debug_mode,
+            self.rerun_claims,
         );
         Core::new(executor)
     }

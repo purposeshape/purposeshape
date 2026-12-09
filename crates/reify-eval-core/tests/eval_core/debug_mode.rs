@@ -10,9 +10,9 @@ use std::cell::Cell as Counted;
 use std::num::NonZeroU64;
 
 use reify_eval_core::{
-    Answer, Binding, Builder, ClaimFailure, Core, Cx, Declaration, Event, Failure, Hash128,
-    Input, InputKey, Kind, KindId, Limit, Outcome, Path, Produced, Ref, Request, Snapshot, Space,
-    Step, StepKey, Wanted,
+    Answer, Binding, Builder, ClaimFailure, Core, Cx, Declaration, Event, Failure, Hash128, Input,
+    InputKey, Kind, KindId, Limit, Outcome, Path, Produced, Ref, Request, Snapshot, Space, Step,
+    StepKey, Wanted,
 };
 
 use crate::toy::{self, Contented};
@@ -504,7 +504,11 @@ fn debug_mode_catches_a_false_determinism_claim() {
         [(toy::member("d"), Growing::ID, ClaimFailure::OtherContent)],
         "d's re-run answers 2; f's re-run is given d's first answer, 1, and agrees"
     );
-    assert_eq!(f, Answer::Final(Outcome::of(1_i64)), "the first run's answers");
+    assert_eq!(
+        f,
+        Answer::Final(Outcome::of(1_i64)),
+        "the first run's answers"
+    );
     assert!(reruns >= 2, "d and f are re-run: {reruns}");
 
     let (f, events, reruns) = f_over_growing(toy::with_scope());

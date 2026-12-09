@@ -541,6 +541,9 @@ impl<'f> Driver<'f> {
                     path,
                     rederived: format!("{rederived:?}"),
                 }),
+                Event::ClaimFailed { .. } => {
+                    unreachable!("the driver's core is not set to re-run claims")
+                }
                 Event::Progress { .. } => {}
             }
         }

@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use crate::answer::Answer;
 use crate::core_id::CoreId;
+use crate::failure::OutsideFailure;
+use crate::kind_id::KindId;
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
 use crate::snapshot::SnapshotId;
@@ -45,6 +47,19 @@ pub enum Event {
         path: Path,
         rederived: Rederived,
     },
+    /// In the debug mode set to re-run claims (`Builder::rerun_claims`),
+    /// the run at `path` in `snapshot`, of `kind`, claimed its result
+    /// deterministic, and its re-run, given the answers that run was given,
+    /// found the claim false: `failure` says how. A false claim is a fault
+    /// in the kind's obligations (O1, O2, O8), never an answer: the answers
+    /// told stand. It concerns a run, not a request, so no request is
+    /// named.
+    ClaimFailed {
+        snapshot: SnapshotId,
+        path: Path,
+        kind: KindId,
+        failure: ClaimFailure,
+    },
     /// The core ended the request: it is no longer live, and nothing more
     /// is told to it.
     Ended {
@@ -70,6 +85,27 @@ pub enum Rederived {
     /// declared it there: the chain is in conflict with itself and cannot
     /// be followed.
     ChildConflict { step: Step },
+}
+
+/// How the re-run of a body that claimed its result deterministic, given
+/// the answers its first run was given in order, differed from that run
+/// (contract 5.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimFailure {
+    /// Its result has another content than the first run's, by the content
+    /// the kind gives. A value the kind does not hash by value has no bits
+    /// the core can see, so of such a run only the requests are compared.
+    OtherContent,
+    /// Its result is not claimed deterministic.
+    OtherClaim,
+    /// Its request `at`, counted from 0, is not the first run's request
+    /// there, or the first run made none there (O2).
+    OtherRequest { at: usize },
+    /// It ended after `at` requests, before making every request its first
+    /// run made.
+    EndedEarly { at: usize },
+    /// It ended with a failure outside the inputs.
+    EndedOutside(OutsideFailure),
 }
 
 /// Why the core ended a request. The core ends a request only when its

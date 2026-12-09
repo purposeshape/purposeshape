@@ -640,6 +640,9 @@ impl Session {
                         rederived: SeenRederived::of(rederived),
                     });
                 }
+                Event::ClaimFailed { .. } => {
+                    unreachable!("the session's cores are not set to re-run claims")
+                }
                 Event::Progress { .. } => {}
             }
         }
