@@ -56,6 +56,8 @@ sub vents : List<Vent>
 
 Parameters can be set in the curly-brace block. Omitted parameters get their default or remain `undef` — or set one to `auto` to let the solver choose it from the parent's constraints (see the `solving` chunk — topic `solving` of `reify_language_reference`, including its sub-instance caveat).
 
+A `sub`'s `{ … }` block takes parameter assignments and members only; a pragma or annotation inside it is rejected with an error.
+
 A dimensioned value set in a `sub` block or passed to a constructor carries its unit. This is a
 rule, not a style: a bare number is an error (`ArgTypeMismatch`), as it is in a `param` default
 (`ParamDefaultTypeMismatch`).

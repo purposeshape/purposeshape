@@ -311,12 +311,13 @@ pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<Par
             check_selector_line(node, &mut out);
         }
         if MEMBER_LIST_CONTAINERS.contains(&node.kind()) {
-            let members = members_of(node);
-            for &member in &members {
-                check_member(member, &mut out);
-            }
-            for pair in members.windows(2) {
-                check_detached_annotation(pair[0], pair[1], &mut out);
+            for body in member_bodies(node) {
+                for &member in body.members() {
+                    check_member(member, &mut out);
+                }
+                for pair in body.members().windows(2) {
+                    check_detached_annotation(pair[0], pair[1], &mut out);
+                }
             }
         }
         let mut cursor = node.walk();
@@ -335,32 +336,54 @@ pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<Par
         .collect()
 }
 
-/// The members of a container: its direct named children lying strictly
-/// between the container's `{` and `}` anonymous children.
+/// One brace-delimited member body of a container: its direct named children
+/// lying between one `{` and its `}`, extras (comments) excluded. An `ERROR`
+/// child is kept although recovery marks it extra, so the lowerer can report
+/// it; a clean tree has none.
+pub(crate) struct MemberBody<'t> {
+    members: Vec<tree_sitter::Node<'t>>,
+}
+
+impl<'t> MemberBody<'t> {
+    pub(crate) fn members(&self) -> &[tree_sitter::Node<'t>] {
+        &self.members
+    }
+}
+
+/// The member bodies of a container, one per top-level `{`…`}` pair of its
+/// direct children, in source order.
 ///
 /// Deliberately kind-agnostic — ANY named, non-extra child inside the braces
 /// is a member. Enumerating member KINDS instead would silently drift as
 /// `commonMembers()` in `grammar.js` grows.
-fn members_of(container: tree_sitter::Node<'_>) -> Vec<tree_sitter::Node<'_>> {
+///
+/// `guarded_block` yields two bodies (the `where` body and the `else` body);
+/// every other container yields one, or none when it has no brace-delimited
+/// body (a forward declaration, `joint_body`'s expression arm). A `{` still
+/// open after the last child closes there, so error recovery lowers what it
+/// can; only faulty trees have one, and [`check_member_continuations`] never
+/// reads those.
+pub(crate) fn member_bodies<'t>(container: tree_sitter::Node<'t>) -> Vec<MemberBody<'t>> {
+    let mut bodies = Vec::new();
+    let mut open: Option<Vec<tree_sitter::Node<'t>>> = None;
     let mut cursor = container.walk();
-    let children: Vec<_> = container.children(&mut cursor).collect();
-
-    let open = children.iter().position(|c| c.kind() == "{");
-    let close = children.iter().rposition(|c| c.kind() == "}");
-    let (Some(open), Some(close)) = (open, close) else {
-        // No brace-delimited body (e.g. a forward declaration): there is no
-        // member column to anchor the rule to, so there is nothing to check.
-        return Vec::new();
-    };
-    if close <= open {
-        return Vec::new();
+    for child in container.children(&mut cursor) {
+        match (child.kind(), open.as_mut()) {
+            ("{", None) => open = Some(Vec::new()),
+            ("}", Some(_)) => bodies.extend(open.take().map(|members| MemberBody { members })),
+            (_, Some(members)) if is_body_member(child) => members.push(child),
+            _ => {}
+        }
     }
+    bodies.extend(open.map(|members| MemberBody { members }));
+    bodies
+}
 
-    children[open + 1..close]
-        .iter()
-        .copied()
-        .filter(|c| c.is_named() && !c.is_extra())
-        .collect()
+/// Whether `child` is a member of the body (or body item) it sits in: any named node except
+/// an extra (a comment). An `ERROR` counts although recovery may mark it extra, so its body
+/// reports it rather than skipping it.
+pub(crate) fn is_body_member(child: tree_sitter::Node<'_>) -> bool {
+    child.is_named() && (child.is_error() || !child.is_extra())
 }
 
 /// `M`'s leaf tokens in source order, extras excluded.
