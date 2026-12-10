@@ -112,7 +112,7 @@ pub(crate) fn validate_regular3d(sdf: &SampledField) -> Result<(), GridValidatio
 
 #[cfg(test)]
 mod tests {
-    use super::{GridValidationError, validate_regular3d};
+    use super::{GridValidationError, validate_flat_data_length, validate_regular3d};
     use reify_ir::value::{InterpolationKind, SampledField, SampledGridKind};
     use std::sync::atomic::AtomicBool;
 
@@ -133,6 +133,26 @@ mod tests {
             ],
             interpolation: InterpolationKind::Linear,
             data: vec![1.0; 27],
+            oob_emitted: AtomicBool::new(false),
+        }
+    }
+
+    /// 2×2×2 Regular3D field with the given per-axis spacing and bounds, so
+    /// each axis-geometry test specifies only the one value it violates.
+    fn geometry_test_field(
+        spacing: [f64; 3],
+        bounds_min: [f64; 3],
+        bounds_max: [f64; 3],
+    ) -> SampledField {
+        SampledField {
+            name: "test-geom".to_string(),
+            kind: SampledGridKind::Regular3D,
+            bounds_min: bounds_min.to_vec(),
+            bounds_max: bounds_max.to_vec(),
+            spacing: spacing.to_vec(),
+            axis_grids: vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 1.0]],
+            interpolation: InterpolationKind::Linear,
+            data: vec![0.0; 8],
             oob_emitted: AtomicBool::new(false),
         }
     }
@@ -300,6 +320,212 @@ mod tests {
             assert_eq!(
                 err, *expected,
                 "{field} length-1 mismatch must report correct lengths in AxisLengthMismatch"
+            );
+        }
+    }
+
+    // ── axis-geometry tests ───────────────────────────────────────────────────
+
+    /// Every finite-valued axis-geometry violation reports the FIRST offending
+    /// axis with its exact spacing and bounds. Spacing must be finite and
+    /// positive: zero divides by zero in `sample_at_world`, negative flips the
+    /// index direction, ±Inf propagates NaN through fractional-index math.
+    /// Bounds must be finite and non-inverted. The axis-1 and axis-2 cases pin
+    /// that the per-axis loop reports the axis it found, not always 0.
+    #[test]
+    fn validate_regular3d_rejects_invalid_axis_geometry_with_exact_fields() {
+        // (case, spacing, bounds_min, bounds_max, offending axis)
+        type GeometryCase = (&'static str, [f64; 3], [f64; 3], [f64; 3], usize);
+        let inf = f64::INFINITY;
+        let cases: &[GeometryCase] = &[
+            ("zero spacing", [0.0, 1.0, 1.0], [0.0; 3], [1.0; 3], 0),
+            ("negative spacing", [-1.0, 1.0, 1.0], [0.0; 3], [1.0; 3], 0),
+            ("+Inf spacing", [inf, 1.0, 1.0], [0.0; 3], [1.0; 3], 0),
+            ("-Inf spacing", [-inf, 1.0, 1.0], [0.0; 3], [1.0; 3], 0),
+            ("+Inf bounds_max", [1.0; 3], [0.0; 3], [inf, 1.0, 1.0], 0),
+            ("-Inf bounds_min", [1.0; 3], [-inf, 0.0, 0.0], [1.0; 3], 0),
+            (
+                "inverted bounds",
+                [1.0; 3],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 1.0],
+                0,
+            ),
+            (
+                "zero spacing on axis 1",
+                [1.0, 0.0, 1.0],
+                [0.0; 3],
+                [1.0; 3],
+                1,
+            ),
+            (
+                "inverted bounds on axis 2",
+                [1.0; 3],
+                [0.0, 0.0, 1.0],
+                [1.0, 1.0, 0.0],
+                2,
+            ),
+        ];
+        for &(case, spacing, bounds_min, bounds_max, axis) in cases {
+            let sdf = geometry_test_field(spacing, bounds_min, bounds_max);
+            let err = validate_regular3d(&sdf).expect_err(&format!("{case} must be rejected"));
+            assert_eq!(
+                err,
+                GridValidationError::InvalidAxisGeometry {
+                    axis,
+                    spacing: spacing[axis],
+                    bounds_min: bounds_min[axis],
+                    bounds_max: bounds_max[axis],
+                },
+                "{case}"
+            );
+        }
+    }
+
+    /// NaN spacing on axis 0 → `InvalidAxisGeometry`. Pattern-match plus
+    /// `is_nan()`, because NaN != NaN under the derived `PartialEq`.
+    #[test]
+    fn validate_regular3d_rejects_nan_spacing() {
+        let sdf = geometry_test_field([f64::NAN, 1.0, 1.0], [0.0; 3], [1.0; 3]);
+        match validate_regular3d(&sdf) {
+            Err(GridValidationError::InvalidAxisGeometry {
+                axis: 0, spacing, ..
+            }) if spacing.is_nan() => {}
+            other => panic!(
+                "expected InvalidAxisGeometry {{ axis: 0, spacing: NaN, .. }}, got {other:?}"
+            ),
+        }
+    }
+
+    /// NaN bounds_min on axis 0 → `InvalidAxisGeometry`. `NaN > x` is false
+    /// under IEEE-754, so only the `is_finite()` half of the bound rule
+    /// catches it.
+    #[test]
+    fn validate_regular3d_rejects_nan_bounds() {
+        let sdf = geometry_test_field([1.0; 3], [f64::NAN, 0.0, 0.0], [1.0; 3]);
+        match validate_regular3d(&sdf) {
+            Err(GridValidationError::InvalidAxisGeometry {
+                axis: 0,
+                bounds_min,
+                ..
+            }) if bounds_min.is_nan() => {}
+            other => panic!(
+                "expected InvalidAxisGeometry {{ axis: 0, bounds_min: NaN, .. }}, got {other:?}"
+            ),
+        }
+    }
+
+    /// A zero-extent axis (bounds_min == bounds_max, one node per axis) is a
+    /// degenerate but legal configuration: the crate doctests rely on it.
+    #[test]
+    fn validate_regular3d_accepts_zero_extent_axes() {
+        let mut sdf = geometry_test_field([1.0; 3], [0.0; 3], [0.0; 3]);
+        sdf.axis_grids = vec![vec![0.0], vec![0.0], vec![0.0]];
+        sdf.data = vec![1.0];
+        assert_eq!(validate_regular3d(&sdf), Ok(()));
+    }
+
+    // ── flat-data-length tests ────────────────────────────────────────────────
+
+    /// 2×2×2 grid with one sample missing → `DataLengthMismatch { 8, 7 }`.
+    #[test]
+    fn validate_regular3d_rejects_data_one_short() {
+        let mut sdf = geometry_test_field([1.0; 3], [0.0; 3], [1.0; 3]);
+        sdf.data.pop();
+        assert_eq!(
+            validate_regular3d(&sdf),
+            Err(GridValidationError::DataLengthMismatch {
+                expected: 8,
+                found: 7,
+            })
+        );
+    }
+
+    /// Non-cubic 3×4×5 grid with 59 samples → `DataLengthMismatch { 60, 59 }`,
+    /// so the expected length is the product of three DIFFERENT extents.
+    #[test]
+    fn validate_regular3d_rejects_data_length_mismatch_on_asymmetric_extents() {
+        let sdf = SampledField {
+            name: "test-asymmetric-3x4x5".to_string(),
+            kind: SampledGridKind::Regular3D,
+            bounds_min: vec![0.0, 0.0, 0.0],
+            bounds_max: vec![2.0, 3.0, 4.0],
+            spacing: vec![1.0, 1.0, 1.0],
+            axis_grids: vec![
+                vec![0.0, 1.0, 2.0],
+                vec![0.0, 1.0, 2.0, 3.0],
+                vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            ],
+            interpolation: InterpolationKind::Linear,
+            data: vec![0.0; 59],
+            oob_emitted: AtomicBool::new(false),
+        };
+        assert_eq!(
+            validate_regular3d(&sdf),
+            Err(GridValidationError::DataLengthMismatch {
+                expected: 60,
+                found: 59,
+            })
+        );
+    }
+
+    /// Geometry is checked before data length: a field violating both reports
+    /// the geometry error.
+    #[test]
+    fn validate_regular3d_reports_axis_geometry_before_data_length() {
+        let mut sdf = geometry_test_field([0.0, 1.0, 1.0], [0.0; 3], [1.0; 3]);
+        sdf.data.pop();
+        assert_eq!(
+            validate_regular3d(&sdf),
+            Err(GridValidationError::InvalidAxisGeometry {
+                axis: 0,
+                spacing: 0.0,
+                bounds_min: 0.0,
+                bounds_max: 1.0,
+            })
+        );
+    }
+
+    /// Unit test of the flat-length helper: its overflow branch is unreachable
+    /// through `validate_regular3d` without allocating three 2^22-node axis
+    /// grids.
+    #[test]
+    fn validate_flat_data_length_routes_overflow_and_mismatch() {
+        assert_eq!(validate_flat_data_length(2, 3, 4, 24), Ok(()));
+
+        // 2^22 cubed = 2^66 overflows both 32- and 64-bit usize.
+        let n = 1usize << 22;
+        assert_eq!(
+            validate_flat_data_length(n, n, n, 0),
+            Err(GridValidationError::AxisExtentsOverflow {
+                nx: n,
+                ny: n,
+                nz: n
+            })
+        );
+
+        assert_eq!(
+            validate_flat_data_length(2, 3, 4, 23),
+            Err(GridValidationError::DataLengthMismatch {
+                expected: 24,
+                found: 23,
+            })
+        );
+    }
+
+    /// `AxisExtentsOverflow` Display names each of the three extents.
+    #[test]
+    fn axis_extents_overflow_display_includes_extent_values() {
+        let msg = GridValidationError::AxisExtentsOverflow {
+            nx: 3_000_000,
+            ny: 4_000_000,
+            nz: 5_000_000,
+        }
+        .to_string();
+        for extent in ["3000000", "4000000", "5000000"] {
+            assert!(
+                msg.contains(extent),
+                "AxisExtentsOverflow Display must include {extent}: {msg}"
             );
         }
     }

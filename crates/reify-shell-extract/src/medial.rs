@@ -1831,32 +1831,21 @@ mod tests {
         );
     }
 
-    /// RED test for `DataLengthMismatch`: constructs a 2×2×2 Regular3D
-    /// `SampledField` (so `nx*ny*nz = 8`) but provides only 4 data
-    /// values. Asserts that `compute_medial_mask` returns
-    /// `DataLengthMismatch { expected: 8, found: 4 }` rather than
-    /// panicking mid-loop with an opaque out-of-bounds index.
+    /// T13 seam test: a 2×2×2 field one sample short reaches
+    /// `compute_medial_mask`'s caller as the shared validator's
+    /// `DataLengthMismatch`, not as a mid-loop out-of-bounds panic.
     #[test]
     fn compute_medial_mask_rejects_data_length_mismatch() {
-        let sdf = SampledField {
-            name: "test-data-len-mismatch".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0, 0.0, 0.0],
-            bounds_max: vec![1.0, 1.0, 1.0],
-            spacing: vec![1.0, 1.0, 1.0],
-            axis_grids: vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 1.0]], // 2×2×2
-            interpolation: InterpolationKind::Linear,
-            data: vec![0.0; 4], // should be 8
-            oob_emitted: AtomicBool::new(false),
-        };
+        let mut sdf = geometry_test_field([1.0; 3], [0.0; 3], [1.0; 3]);
+        sdf.data.pop();
         let err = compute_medial_mask(&sdf, &MedialOptions::default())
             .expect_err("data-length-mismatch input must be rejected");
         assert_eq!(
             err,
-            MedialError::DataLengthMismatch {
+            MedialError::GridValidation(GridValidationError::DataLengthMismatch {
                 expected: 8,
-                found: 4,
-            }
+                found: 7,
+            })
         );
     }
 
@@ -1887,9 +1876,7 @@ mod tests {
     }
 
     /// Helper: build a 2×2×2 Regular3D SampledField with the given
-    /// per-axis spacing and bounds overrides. Used by the
-    /// `InvalidAxisGeometry` test family so each test only specifies
-    /// the one value it wants to violate.
+    /// per-axis spacing and bounds overrides.
     fn geometry_test_field(
         spacing: [f64; 3],
         bounds_min: [f64; 3],
@@ -1908,46 +1895,8 @@ mod tests {
         }
     }
 
-    /// RED — zero spacing on axis 0 must return `InvalidAxisGeometry`.
-    /// `spacing[0] = 0.0` makes `sample_at_world` divide by zero and
-    /// return NaN, which the `is_finite()` guard silently discards as
-    /// OOB. The new check rejects it up front with a typed error.
-    #[test]
-    fn compute_medial_mask_rejects_zero_spacing() {
-        let sdf = geometry_test_field([0.0, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("zero spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 0.0,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// RED — negative spacing on axis 0 must return `InvalidAxisGeometry`.
-    /// `spacing[0] = -1.0` flips index direction in trilinear
-    /// interpolation, producing silent geometric nonsense.
-    #[test]
-    fn compute_medial_mask_rejects_negative_spacing() {
-        let sdf = geometry_test_field([-1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("negative spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: -1.0,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// RED — NaN spacing on axis 0 must return `InvalidAxisGeometry`.
+    /// T13 seam test: NaN spacing on axis 0 reaches `compute_medial_mask`'s
+    /// caller as the shared validator's `InvalidAxisGeometry`.
     /// Uses pattern-match + `is_nan()` because `f64::NAN != f64::NAN`
     /// under IEEE-754 defeats `assert_eq!` on the derived `PartialEq`.
     #[test]
@@ -1956,37 +1905,13 @@ mod tests {
         let err = compute_medial_mask(&sdf, &MedialOptions::default())
             .expect_err("NaN spacing must be rejected");
         match err {
-            MedialError::InvalidAxisGeometry {
-                axis: 0, spacing, ..
-            } if spacing.is_nan() => {}
+            MedialError::GridValidation(GridValidationError::InvalidAxisGeometry {
+                axis: 0,
+                spacing,
+                ..
+            }) if spacing.is_nan() => {}
             other => panic!(
                 "expected InvalidAxisGeometry {{ axis: 0, spacing: NaN, .. }}, got {other:?}"
-            ),
-        }
-    }
-
-    /// NaN bounds_min on axis 0 must return `InvalidAxisGeometry`.
-    /// `f64::NAN > f64::NAN` evaluates to false under IEEE-754, so a
-    /// naive `bmin > bmax` check silently passes NaN bounds. The
-    /// `!bmin.is_finite()` predicate catches this class.
-    /// Uses pattern-match + `is_nan()` because NaN ≠ NaN under `PartialEq`.
-    #[test]
-    fn compute_medial_mask_rejects_nan_bounds() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [f64::NAN, 0.0, 0.0], // bounds_min[0] = NaN
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("NaN bounds_min must be rejected");
-        match err {
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                bounds_min,
-                ..
-            } if bounds_min.is_nan() => {}
-            other => panic!(
-                "expected InvalidAxisGeometry {{ axis: 0, bounds_min: NaN, .. }}, got {other:?}"
             ),
         }
     }
@@ -2284,256 +2209,6 @@ mod tests {
                 g[a]
             );
         }
-    }
-
-    /// RED — inverted bounds on axis 0 (`bounds_min > bounds_max`)
-    /// must return `InvalidAxisGeometry`. The `world_at_index` and
-    /// `sample_at_world` helpers produce geometrically nonsensical
-    /// results for inverted bounds; the `is_finite` guard then masks
-    /// the corruption as silent OOB.
-    #[test]
-    fn compute_medial_mask_rejects_inverted_bounds() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [1.0, 0.0, 0.0], // bounds_min[0] > bounds_max[0]
-            [0.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("inverted bounds must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 1.0,
-                bounds_min: 1.0,
-                bounds_max: 0.0,
-            }
-        );
-    }
-
-    /// Characterization — asymmetric-extents DataLengthMismatch: 3×4×5 grid
-    /// (nx*ny*nz = 60) with only 59 data elements.
-    ///
-    /// Pins (a) the validator handles non-cubic grids (axis lengths differ on
-    /// each axis) and (b) `validate_flat_data_length`'s checked_mul math is
-    /// exercised on asymmetric extents through the public API, not just the
-    /// unit test from step-5. The existing test at line 1628 uses a 2×2×2
-    /// cube; this complements it with an asymmetric case.
-    #[test]
-    fn compute_medial_mask_rejects_data_length_mismatch_on_asymmetric_extents() {
-        let sdf = SampledField {
-            name: "test-asymmetric-3x4x5".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0, 0.0, 0.0],
-            bounds_max: vec![2.0, 3.0, 4.0],
-            spacing: vec![1.0, 1.0, 1.0],
-            axis_grids: vec![
-                vec![0.0, 1.0, 2.0],           // nx = 3
-                vec![0.0, 1.0, 2.0, 3.0],      // ny = 4
-                vec![0.0, 1.0, 2.0, 3.0, 4.0], // nz = 5
-            ],
-            interpolation: InterpolationKind::Linear,
-            data: vec![0.0; 59], // should be 60 (3*4*5)
-            oob_emitted: AtomicBool::new(false),
-        };
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("3×4×5 grid with 59 data elements must be rejected");
-        assert_eq!(
-            err,
-            MedialError::DataLengthMismatch {
-                expected: 60,
-                found: 59,
-            },
-            "validate_flat_data_length must compute 3*4*5=60 and report found=59"
-        );
-    }
-
-    /// Characterization — +Inf spacing on axis 0 is rejected via `is_finite()`.
-    ///
-    /// Pins the implicit behavior that +Inf spacing (not just NaN/zero/negative)
-    /// is caught by the existing `sp.is_finite() && sp > 0.0` predicate.
-    /// Future refactors of the geometry-validation block must not silently
-    /// regress ±Inf handling.
-    #[test]
-    fn compute_medial_mask_rejects_positive_infinity_spacing() {
-        let sdf = geometry_test_field([f64::INFINITY, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("+Inf spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: f64::INFINITY,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — -Inf spacing on axis 0 is rejected via `is_finite()`.
-    #[test]
-    fn compute_medial_mask_rejects_negative_infinity_spacing() {
-        let sdf = geometry_test_field(
-            [f64::NEG_INFINITY, 1.0, 1.0],
-            [0.0, 0.0, 0.0],
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("-Inf spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: f64::NEG_INFINITY,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — +Inf bounds_max on axis 0 is rejected via `bmax.is_finite()`.
-    #[test]
-    fn compute_medial_mask_rejects_positive_infinity_bounds_max() {
-        let sdf = geometry_test_field([1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [f64::INFINITY, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("+Inf bounds_max must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 1.0,
-                bounds_min: 0.0,
-                bounds_max: f64::INFINITY,
-            }
-        );
-    }
-
-    /// Characterization — -Inf bounds_min on axis 0 is rejected via `bmin.is_finite()`.
-    #[test]
-    fn compute_medial_mask_rejects_negative_infinity_bounds_min() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [f64::NEG_INFINITY, 0.0, 0.0],
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("-Inf bounds_min must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 1.0,
-                bounds_min: f64::NEG_INFINITY,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — zero spacing on axis 1 is rejected with `axis: 1`.
-    ///
-    /// Pins that the validator's `for axis in 0..3` loop reports the correct
-    /// non-zero axis index, not always 0. A future refactor that collapsed the
-    /// loop to axis-0-only would silently miss axis-1/2 violations.
-    #[test]
-    fn compute_medial_mask_rejects_zero_spacing_on_axis_1() {
-        let sdf = geometry_test_field(
-            [1.0, 0.0, 1.0], // axis-1 spacing = 0
-            [0.0, 0.0, 0.0],
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("zero spacing on axis 1 must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 1,
-                spacing: 0.0,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — inverted bounds on axis 2 are rejected with `axis: 2`.
-    ///
-    /// Pins that the `for axis in 0..3` loop correctly identifies the first
-    /// violating axis when it is axis 2. bounds_min[2]=1.0 > bounds_max[2]=0.0.
-    #[test]
-    fn compute_medial_mask_rejects_inverted_bounds_on_axis_2() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [0.0, 0.0, 1.0], // bounds_min[2] = 1.0 > bounds_max[2] = 0.0
-            [1.0, 1.0, 0.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("inverted bounds on axis 2 must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 2,
-                spacing: 1.0,
-                bounds_min: 1.0,
-                bounds_max: 0.0,
-            }
-        );
-    }
-
-    /// Unit test for `validate_flat_data_length`: exercises all three result
-    /// branches (Ok, AxisExtentsOverflow, DataLengthMismatch) without
-    /// constructing a full SampledField — keeping the test fast and avoiding
-    /// the memory pressure needed to trigger a real overflow through the
-    /// public API.
-    #[test]
-    fn validate_flat_data_length_routes_overflow_and_mismatch() {
-        // (a) Ok on matching inputs: 2×3×4 = 24.
-        validate_flat_data_length(2, 3, 4, 24).expect("ok on consistent inputs");
-
-        // (b) AxisExtentsOverflow when the product overflows usize.
-        // 2^22 = 4_194_304; cubed = 2^66 which overflows both 32- and 64-bit usize.
-        let n = 1usize << 22;
-        match validate_flat_data_length(n, n, n, 0) {
-            Err(MedialError::AxisExtentsOverflow { nx, ny, nz }) => {
-                assert_eq!(nx, n, "AxisExtentsOverflow must carry nx");
-                assert_eq!(ny, n, "AxisExtentsOverflow must carry ny");
-                assert_eq!(nz, n, "AxisExtentsOverflow must carry nz");
-            }
-            other => panic!("expected AxisExtentsOverflow, got {other:?}"),
-        }
-
-        // (c) DataLengthMismatch when the product is valid but data_len differs.
-        assert_eq!(
-            validate_flat_data_length(2, 3, 4, 23),
-            Err(MedialError::DataLengthMismatch {
-                expected: 24,
-                found: 23,
-            }),
-            "DataLengthMismatch must carry expected=24 and found=23"
-        );
-    }
-
-    /// Display data-flow test: `MedialError::AxisExtentsOverflow` must include
-    /// each of the three extent values (nx, ny, nz) in the formatted message,
-    /// verifying that the variant fields are surfaced to the user.
-    #[test]
-    fn axis_extents_overflow_display_includes_extent_values() {
-        let err = MedialError::AxisExtentsOverflow {
-            nx: 3_000_000,
-            ny: 4_000_000,
-            nz: 5_000_000,
-        };
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("3000000"),
-            "AxisExtentsOverflow Display must include nx=3000000: {msg}"
-        );
-        assert!(
-            msg.contains("4000000"),
-            "AxisExtentsOverflow Display must include ny=4000000: {msg}"
-        );
-        assert!(
-            msg.contains("5000000"),
-            "AxisExtentsOverflow Display must include nz=5000000: {msg}"
-        );
     }
 
     // ── δ=4424 step-1: min_wall_thickness RED tests ──────────────────────────

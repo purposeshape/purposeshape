@@ -903,6 +903,54 @@ mod tests {
         );
     }
 
+    /// T13: a data buffer one sample short is a typed error. The mask voxel
+    /// [2, 2, 2] makes the marching-cubes loop read exactly the missing last
+    /// sample, so without the data-length check this read panics.
+    #[test]
+    fn extract_mid_surface_rejects_short_data_buffer() {
+        let mut sdf = minimal_3d_field();
+        sdf.data.pop();
+        let mask = MedialMask {
+            spacing: [1.0, 1.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            voxels: vec![[2, 2, 2]],
+        };
+        let err = extract_mid_surface(&sdf, &mask, &MidSurfaceOptions::default())
+            .expect_err("short data buffer must be rejected");
+        assert_eq!(
+            err,
+            MidSurfaceError::GridValidation(GridValidationError::DataLengthMismatch {
+                expected: 27,
+                found: 26,
+            })
+        );
+    }
+
+    /// T13: NaN SDF spacing is a typed error, not an empty mesh. NaN passes
+    /// the mask-alignment comparison, so only the shared axis-geometry check
+    /// catches it.
+    #[test]
+    fn extract_mid_surface_rejects_nan_spacing() {
+        let mut sdf = minimal_3d_field();
+        sdf.spacing[0] = f64::NAN;
+        let mask = MedialMask {
+            spacing: [1.0, 1.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            voxels: vec![],
+        };
+        match extract_mid_surface(&sdf, &mask, &MidSurfaceOptions::default()) {
+            Err(MidSurfaceError::GridValidation(GridValidationError::InvalidAxisGeometry {
+                axis: 0,
+                spacing,
+                ..
+            })) if spacing.is_nan() => {}
+            other => panic!(
+                "expected GridValidation(InvalidAxisGeometry {{ axis: 0, spacing: NaN, .. }}), \
+                 got {other:?}"
+            ),
+        }
+    }
+
     // ── Step 7: mask-alignment tests ─────────────────────────────────────────
 
     /// Mask with wrong spacing → `MaskGridMismatch`.
