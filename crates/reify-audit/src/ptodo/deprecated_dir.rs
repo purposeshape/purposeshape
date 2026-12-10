@@ -11,10 +11,39 @@ pub(super) struct DeprecatedDir {
     pub(super) standard: &'static str,
 }
 
-pub(super) const DEPRECATED_DIRS: &[DeprecatedDir] = &[];
+/// Each entry names a directory a `metadata.files` cite must not use and the
+/// document that deprecated it. A new deprecation is one added line. Glob
+/// grammar: literal `/`-separated components, `**` for zero or more
+/// components, and a trailing `/` meaning the directory or anything under it.
+pub(super) const DEPRECATED_DIRS: &[DeprecatedDir] = &[DeprecatedDir {
+    glob: "docs/prds/**/fixtures/",
+    standard: "tests/prd-gate/README.md → \"Where fixtures live\"",
+}];
 
-pub(super) fn deprecated_dir_of(_path: &str) -> Option<&'static DeprecatedDir> {
-    None
+/// The first [`DEPRECATED_DIRS`] entry the cited `path` lies in or under.
+/// Empty and `.` components are dropped, so `./x`, `x/` and `x` compare alike.
+pub(super) fn deprecated_dir_of(path: &str) -> Option<&'static DeprecatedDir> {
+    let cited = components(path);
+    DEPRECATED_DIRS
+        .iter()
+        .find(|dir| glob_prefixes(&components(dir.glob), &cited))
+}
+
+fn components(path: &str) -> Vec<&str> {
+    path.split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect()
+}
+
+/// Whether `glob` matches a leading run of `path`'s components.
+fn glob_prefixes(glob: &[&str], path: &[&str]) -> bool {
+    match glob.split_first() {
+        None => true,
+        Some((&"**", rest)) => (0..=path.len()).any(|skip| glob_prefixes(rest, &path[skip..])),
+        Some((head, rest)) => path
+            .split_first()
+            .is_some_and(|(first, tail)| first == head && glob_prefixes(rest, tail)),
+    }
 }
 
 #[cfg(test)]
@@ -64,9 +93,16 @@ mod tests {
         assert!(!DEPRECATED_DIRS.is_empty());
         for dir in DEPRECATED_DIRS {
             assert!(dir.glob.ends_with('/'), "{} must end with '/'", dir.glob);
-            assert!(!dir.glob.starts_with('/'), "{} must be repo-relative", dir.glob);
             assert!(
-                dir.glob.trim_end_matches('/').split('/').all(|c| !c.is_empty()),
+                !dir.glob.starts_with('/'),
+                "{} must be repo-relative",
+                dir.glob
+            );
+            assert!(
+                dir.glob
+                    .trim_end_matches('/')
+                    .split('/')
+                    .all(|c| !c.is_empty()),
                 "{} has an empty component",
                 dir.glob
             );
