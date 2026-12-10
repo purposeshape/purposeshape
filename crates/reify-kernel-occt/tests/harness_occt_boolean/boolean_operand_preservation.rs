@@ -10,11 +10,16 @@
 //!
 //! Each case snapshots the census of every handle it minted, runs one BOP entry
 //! point, and requires every census unchanged.
+//! A negative control reruns every case with the in-place edit switched back
+//! on and requires it to drift, so no case can pass vacuously.
 
 #![cfg(feature = "test-fixtures")]
 
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
-use reify_kernel_occt::{OcctKernel, ToleranceAndPcurveCensus};
+use reify_kernel_occt::{
+    OcctKernel, OperandPreservation, ToleranceAndPcurveCensus, operand_preservation,
+    with_operand_preservation,
+};
 
 const CUBE_SIDE: f64 = 0.01;
 const PLATE_SIDE: f64 = 0.04;
@@ -239,5 +244,62 @@ fn every_bop_entry_point_leaves_its_operands_untouched() {
         drifted.is_empty(),
         "a boolean edited an operand in place:\n{}",
         drifted.join("\n")
+    );
+}
+
+/// Every thread, the test thread included, starts at the production default.
+#[test]
+fn operands_are_preserved_by_default() {
+    assert_eq!(operand_preservation(), OperandPreservation::Preserved);
+}
+
+/// The negative control: with OCCT's in-place edit switched back on, every case
+/// must drift, so the invariant test above can never pass vacuously.
+#[test]
+fn every_case_exercises_occts_in_place_edit() {
+    let vacuous: Vec<&str> = cases()
+        .iter()
+        .filter(|case| {
+            with_operand_preservation(OperandPreservation::EditedInPlace, || census_drift(case))
+                .is_empty()
+        })
+        .map(|case| case.name)
+        .collect();
+    assert!(
+        vacuous.is_empty(),
+        "fixture {vacuous:?} no longer exercises OCCT's in-place edit; pick geometry that does"
+    );
+}
+
+#[test]
+fn with_operand_preservation_restores_the_previous_mode() {
+    let outer = operand_preservation();
+    with_operand_preservation(OperandPreservation::EditedInPlace, || {
+        assert_eq!(operand_preservation(), OperandPreservation::EditedInPlace);
+        with_operand_preservation(OperandPreservation::Preserved, || {
+            assert_eq!(operand_preservation(), OperandPreservation::Preserved);
+        });
+        assert_eq!(
+            operand_preservation(),
+            OperandPreservation::EditedInPlace,
+            "leaving the inner scope must restore the outer scope's mode"
+        );
+
+        let unwound = std::panic::catch_unwind(|| {
+            with_operand_preservation(OperandPreservation::Preserved, || {
+                panic!("deliberate panic inside a preserving scope")
+            })
+        });
+        assert!(unwound.is_err(), "the closure's panic must propagate");
+        assert_eq!(
+            operand_preservation(),
+            OperandPreservation::EditedInPlace,
+            "unwinding out of a scope must restore the prior mode too"
+        );
+    });
+    assert_eq!(
+        operand_preservation(),
+        outer,
+        "leaving the outermost scope must restore the thread's original mode"
     );
 }
