@@ -262,7 +262,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Widened 60 -> 61 on 2026-10-15 (#9058): `tsv` — reify-evidenced: #8662 landed the tracked
 # tests/infra/affected-crates-direct-sets.tsv (chosen deliberately, so not renamed), which
 # Cycle 10's live-corpus alarm flagged RED on main.  The γ mirror is dark_factory:6992 — see
-# the header status note.
+# the header status note.  #9319 later retired that file; the tracked
+# docs/notes/pruned-warm-base-seed-time-2026-12.{loop0,seeds}.tsv keep `tsv` reify-evidenced.
 # Widened 61 -> 62 on 2026-11-26 (#10618): `stderr` — trybuild reads expected compiler output
 # only from `<case>.stderr`, so #10554's must_not_compile/*.stderr files cannot be renamed
 # (Leo's ruling, esc-10554-4).  The γ mirror is dark_factory:11872 — see the header status note.
