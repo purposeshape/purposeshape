@@ -268,6 +268,7 @@ mod tests {
     use reify_core::RealizationNodeId;
     use reify_ir::GeometryHandleId;
     use reify_ir::value::GeometryHandleRef;
+    use reify_test_support::kernel_doubles::ObservingKernel;
     use reify_test_support::mocks::{
         FailingMockGeometryKernel, MockConstraintChecker, MockGeometryKernel,
     };
@@ -354,10 +355,11 @@ mod tests {
         reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0)
     }
 
-    /// The `GeometryKernel` methods no fake in this module may be asked for:
-    /// the recipe only tessellates and ingests, so reaching `execute`, `query`
-    /// or `export` is a bug that must fail loudly. Invoke it inside the fake's
-    /// `impl GeometryKernel` block.
+    /// The `GeometryKernel` methods no hand-written fake in this module may be
+    /// asked for: the recipe only tessellates and ingests, so reaching
+    /// `execute`, `query` or `export` is a bug that must fail loudly. Invoke it
+    /// inside the fake's `impl GeometryKernel` block. The Mock source kernel
+    /// is guarded by [`tessellating_box_kernel_with_log`] instead.
     macro_rules! unreachable_kernel_stubs {
         () => {
             fn execute(
@@ -385,8 +387,27 @@ mod tests {
 
     /// Source kernel whose `tessellate` returns the closed `box_2mm()` mesh;
     /// the voxelizer kernel, not this one, ingests it.
-    fn tessellating_box_kernel() -> MockGeometryKernel {
-        MockGeometryKernel::new().with_tessellation_output(box_2mm())
+    fn tessellating_box_kernel() -> ObservingKernel<MockGeometryKernel> {
+        tessellating_box_kernel_with_log().0
+    }
+
+    /// [`tessellating_box_kernel`], with the log of the tolerances it was
+    /// asked to tessellate at.
+    ///
+    /// The recipe asks its source kernel only to tessellate, so `execute` and
+    /// `export` panic here. `query` has no observer hook, but the Mock refuses
+    /// every query, so a recipe that queried it would stop before
+    /// tessellating; a test whose `None` must come from a later stage asserts
+    /// that this log is not empty.
+    fn tessellating_box_kernel_with_log() -> (ObservingKernel<MockGeometryKernel>, ToleranceLog) {
+        let mock = MockGeometryKernel::new().with_tessellation_output(box_2mm());
+        let tolerances = mock.tessellate_tolerances_ref();
+        let kernel = ObservingKernel::new(Box::new(mock))
+            .on_execute(|_, op, _| panic!("the recipe executed {op:?} on its source kernel"))
+            .on_export(|_, handle, _, _| {
+                panic!("the recipe exported {handle:?} from its source kernel")
+            });
+        (kernel, tolerances)
     }
 
     /// Mock kernel: `ingest_mesh` returns Ok(handle) so the chain reaches
@@ -518,9 +539,10 @@ mod tests {
         let mut engine = make_engine();
 
         // Source kernel: tessellating_box_kernel() returns box_2mm() from tessellate.
+        let (source, tolerances) = tessellating_box_kernel_with_log();
         engine
             .geometry_kernels
-            .insert("occt".to_string(), Box::new(tessellating_box_kernel()));
+            .insert("occt".to_string(), Box::new(source));
         engine.default_kernel_name = Some("occt".to_string());
 
         // "OpenVDB" stub: ingest_mesh → Ok(handle), densify → Err.
@@ -544,6 +566,10 @@ mod tests {
         assert!(
             engine.realize_solid_sdf(subject).is_none(),
             "densify Err path must return None (no panic)"
+        );
+        assert!(
+            !tolerances.lock().unwrap().is_empty(),
+            "the recipe must tessellate on its source kernel before densify fails"
         );
     }
 
@@ -843,8 +869,9 @@ mod tests {
     fn realize_solid_sdf_at_over_budget_resolution_returns_none() {
         use reify_kernel_openvdb::kernel_real::OpenVdbKernel;
 
+        let (source, tolerances) = tessellating_box_kernel_with_log();
         let (mut engine, subject) = engine_with(
-            Box::new(tessellating_box_kernel()),
+            Box::new(source),
             Box::new(OpenVdbKernel::new()),
             "gamma-at-over-budget",
         );
@@ -854,6 +881,10 @@ mod tests {
                 .realize_solid_sdf_at(subject, reify_ir::VoxelResolution::TargetVoxelSize(0.001))
                 .is_none(),
             "an over-budget resolution must degrade to None, not panic"
+        );
+        assert!(
+            !tolerances.lock().unwrap().is_empty(),
+            "the recipe must tessellate on its source kernel before the voxelizer rejects the budget"
         );
     }
 
