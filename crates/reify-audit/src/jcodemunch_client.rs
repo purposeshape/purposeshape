@@ -39,9 +39,9 @@
 //! by column name, letting each adapter read fields by name (mirroring
 //! `task_metadata_from_wire`'s `.get(field)` style).
 //!
-//! The two `get_layer_violations` variants return plain JSON payloads (not
-//! MUNCH). [`decode_tool_result`] routes between the two formats by inspecting
-//! the `#MUNCH/` prefix.
+//! A tool result whose text is not MUNCH is read as plain JSON, from
+//! `structuredContent` or `content[0].text`. [`decode_tool_result`] routes
+//! between the two formats by inspecting the `#MUNCH/` prefix.
 
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
@@ -55,7 +55,7 @@ use serde_json::{json, Value};
 use crate::mcp_handshake::check_initialize_response;
 use crate::{
     ChangedSymbol, DeadSymbol, DeclSuppression, JCodemunchCallFailed, JCodemunchOps,
-    LayerViolation, SymbolReference, UntestedSymbol,
+    SymbolReference, UntestedSymbol,
 };
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -66,9 +66,10 @@ const HTTP_TIMEOUT_SECS: u64 = 60;
 // LoadError
 // -----------------------------------------------------------------------
 
-/// Errors returned by [`JcodemunchClient`]. Variants map to fail-soft empty
-/// results at the [`RealJCodemunchOps`] boundary (per design decision:
-/// a down serve must not crash the sweep).
+/// Errors returned by [`JcodemunchClient`]. At the [`RealJCodemunchOps`]
+/// boundary a per-call error becomes a [`JCodemunchCallFailed`], which its
+/// detector records as unexamined, so a down serve never crashes the sweep
+/// (per design decision).
 #[derive(Debug)]
 pub enum LoadError {
     /// Transport-level failure — the endpoint never answered: connection
@@ -536,9 +537,6 @@ fn u64_from_integral_f64(f: f64) -> Option<u64> {
 /// spec delivers it as a `Value::String`.
 ///
 /// The pair covers every numeric column the adapters treat as MANDATORY.
-/// `layer_violations_from_wire`'s `rule_index` keeps a bare `as_u64()`
-/// deliberately: it is OPTIONAL, so a string there degrades the synthesized
-/// `rule[..]` label instead of dropping the violation.
 fn row_f64(row: &Value, key: &str) -> Option<f64> {
     let v = row.get(key)?;
     v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())
@@ -675,8 +673,11 @@ fn dead_symbols_from_wire(decoded: &Value) -> Vec<DeadSymbol> {
 
 /// Adapter: MUNCH-decoded value → `Vec<UntestedSymbol>`.
 ///
-/// Reads the `symbols` table; maps `symbol_id/name/file/confidence` by column
-/// name; derives `reached = (wire reason != "unreached")`.
+/// Reads the `symbols` table; maps `symbol_id/name/file/line/confidence` by
+/// column name; derives `reached = (wire reason != "unreached")`.
+///
+/// `line` is OPTIONAL and defaults to the `0` "not reported" sentinel, by the
+/// same rule and for the same reason as [`dead_symbols_from_wire`].
 fn untested_symbols_from_wire(decoded: &Value) -> Vec<UntestedSymbol> {
     let rows = match decoded.get("symbols").and_then(|v| v.as_array()) {
         Some(a) => a,
@@ -687,6 +688,7 @@ fn untested_symbols_from_wire(decoded: &Value) -> Vec<UntestedSymbol> {
             let symbol_id = row.get("symbol_id")?.as_str()?.to_string();
             let name = row.get("name")?.as_str()?.to_string();
             let file = row.get("file")?.as_str()?.to_string();
+            let line = row_u64(row, "line").unwrap_or(0) as usize;
             let confidence = row_f64(row, "confidence")?;
             let reason = row.get("reason").and_then(|r| r.as_str()).unwrap_or("");
             let reached = reason != "unreached";
@@ -694,6 +696,7 @@ fn untested_symbols_from_wire(decoded: &Value) -> Vec<UntestedSymbol> {
                 symbol_id,
                 name,
                 file,
+                line,
                 reached,
                 confidence,
             })
@@ -735,48 +738,6 @@ fn changed_symbols_from_wire(decoded: &Value) -> Vec<ChangedSymbol> {
                 file,
                 line,
                 suppression: None,
-            })
-        })
-        .collect()
-}
-
-/// Adapter: plain-JSON decoded value → `Vec<LayerViolation>`.
-///
-/// Reads the `violations` array; maps `from_file=from`, `to_file=to`;
-/// synthesizes `rule` from `rule_index + from_symbol + to_symbol`.
-/// Skips records where `allowed == true`.
-fn layer_violations_from_wire(decoded: &Value) -> Vec<LayerViolation> {
-    let violations = match decoded.get("violations").and_then(|v| v.as_array()) {
-        Some(a) => a,
-        None => return Vec::new(),
-    };
-    violations
-        .iter()
-        .filter_map(|v| {
-            let allowed = v.get("allowed").and_then(|a| a.as_bool()).unwrap_or(false);
-            if allowed {
-                return None;
-            }
-            let from_file = v.get("from")?.as_str()?.to_string();
-            let to_file = v.get("to")?.as_str()?.to_string();
-            let rule_index = v
-                .get("rule_index")
-                .and_then(|r| r.as_u64())
-                .map(|n| n.to_string())
-                .unwrap_or_default();
-            let from_symbol = v
-                .get("from_symbol")
-                .and_then(|s| s.as_str())
-                .unwrap_or("");
-            let to_symbol = v
-                .get("to_symbol")
-                .and_then(|s| s.as_str())
-                .unwrap_or("");
-            let rule = format!("rule[{rule_index}]: {from_symbol} → {to_symbol}");
-            Some(LayerViolation {
-                from_file,
-                to_file,
-                rule,
             })
         })
         .collect()
@@ -1226,31 +1187,6 @@ fn extract_g_allow(line: &str) -> Option<String> {
 }
 
 // -----------------------------------------------------------------------
-// filter_refs_to_file
-// -----------------------------------------------------------------------
-
-/// Retain only references whose `.file == file`. Input order is preserved.
-///
-/// This is the key client-side scoping step: jcodemunch's `find_references`
-/// API has no server-side file-scope parameter, so filtering is done here.
-///
-/// KNOWN LIMITATION: this discards every cross-file reference, not only
-/// same-named symbols declared in other files. A symbol consumed ONLY from
-/// another file — arguably the strongest evidence that it is NOT an
-/// orphan — ends up with an empty reference list after this filter runs.
-/// `p1_producer_orphan.rs`'s non-test-caller check therefore only ever sees
-/// same-file callers, even though its own condition does not spell out a
-/// same-file conjunct. Loosening this (e.g. if jcodemunch ever grows a
-/// server-side file-scope parameter — see the
-/// [`JCodemunchOps::find_references`](crate::JCodemunchOps::find_references)
-/// doc, which is what states the MUST — or having P1 treat cross-file refs
-/// as their own signal) is tracked as a follow-up (#6504) rather than
-/// fixed here.
-fn filter_refs_to_file(refs: Vec<SymbolReference>, file: &str) -> Vec<SymbolReference> {
-    refs.into_iter().filter(|r| r.file == file).collect()
-}
-
-// -----------------------------------------------------------------------
 // HTTP transport
 // -----------------------------------------------------------------------
 
@@ -1537,6 +1473,29 @@ impl RealJCodemunchOps {
             project_root: project_root.into(),
         })
     }
+
+    /// Calls `tool`, or reports why it failed: the per-call fail-soft
+    /// breadcrumb `jcodemunch <tool>: <error>` on stderr — or
+    /// `jcodemunch <tool>(<subject>): <error>` for a call about one `subject`
+    /// — and the [`JCodemunchCallFailed`] every op returns instead of an
+    /// answer.
+    fn call_or_fail(
+        &self,
+        tool: &'static str,
+        subject: Option<&str>,
+        arguments: Value,
+    ) -> Result<Value, JCodemunchCallFailed> {
+        self.client.call_tool(tool, arguments).map_err(|e| {
+            match subject {
+                Some(subject) => eprintln!("jcodemunch {tool}({subject}): {e}"),
+                None => eprintln!("jcodemunch {tool}: {e}"),
+            }
+            JCodemunchCallFailed {
+                tool,
+                detail: e.to_string(),
+            }
+        })
+    }
 }
 
 impl JCodemunchOps for RealJCodemunchOps {
@@ -1545,23 +1504,15 @@ impl JCodemunchOps for RealJCodemunchOps {
         since_sha: &str,
         until_sha: &str,
     ) -> Result<Vec<ChangedSymbol>, JCodemunchCallFailed> {
-        let decoded = match self.client.call_tool(
+        let decoded = self.call_or_fail(
             "get_changed_symbols",
+            None,
             json!({
                 "repo": self.repo,
                 "since_sha": since_sha,
                 "until_sha": until_sha,
             }),
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("jcodemunch get_changed_symbols: {e}");
-                return Err(JCodemunchCallFailed {
-                    tool: "get_changed_symbols",
-                    detail: e.to_string(),
-                });
-            }
-        };
+        )?;
         let mut symbols = changed_symbols_from_wire(&decoded);
         // A dropped row means a MANDATORY column (`name`/`file`) the wire
         // no longer carries. Reported once per call, never once per row.
@@ -1580,58 +1531,48 @@ impl JCodemunchOps for RealJCodemunchOps {
         Ok(symbols)
     }
 
-    fn find_references(&self, symbol: &ChangedSymbol) -> Vec<SymbolReference> {
-        let decoded = match self.client.call_tool(
+    fn find_references(
+        &self,
+        symbol: &ChangedSymbol,
+    ) -> Result<Vec<SymbolReference>, JCodemunchCallFailed> {
+        let decoded = self.call_or_fail(
             "find_references",
+            Some(&symbol.name),
             json!({
                 "repo": self.repo,
                 "identifier": symbol.name,
             }),
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("jcodemunch find_references({}): {e}", symbol.name);
-                return Vec::new();
-            }
-        };
+        )?;
         // Diagnosed against the table the decoder ACTUALLY read, which is
         // why it travels back with the rows: `__rows__` today, any other
-        // table on the fallback scan. Counted BEFORE `filter_refs_to_file`,
-        // since scoping to the declaring file is a deliberate narrowing,
-        // not a decode failure. What must be loud is rows the decoder could
-        // not read at all — an empty result there is indistinguishable
-        // from the genuine zero-reference answer P1 reads as a producer
-        // orphan.
-        let refs = match find_references_from_wire(&decoded) {
+        // table on the fallback scan. Rows the decoder could not read must
+        // be loud: unlike a failed call, which returns `Err`, they leave an
+        // `Ok` answer indistinguishable from the genuine zero-reference one
+        // P1 reads as a producer orphan.
+        match find_references_from_wire(&decoded) {
             Some(DecodedReferences { table, refs }) => {
                 if let Some(msg) =
                     dropped_rows_diagnostic("find_references", &decoded, table, refs.len())
                 {
                     eprintln!("{msg}");
                 }
-                refs
+                Ok(refs)
             }
-            // No table carried references at all, so there were no rows to
-            // drop and nothing to report.
-            None => Vec::new(),
-        };
-        filter_refs_to_file(refs, &symbol.file)
+            // No table carried references at all: the serve answered, with
+            // no rows to drop and nothing to report.
+            None => Ok(Vec::new()),
+        }
     }
 
-    fn get_dead_code(&self, min_confidence: f64) -> Vec<DeadSymbol> {
-        let decoded = match self.client.call_tool(
+    fn get_dead_code(&self, min_confidence: f64) -> Result<Vec<DeadSymbol>, JCodemunchCallFailed> {
+        let decoded = self.call_or_fail(
             "get_dead_code_v2",
+            None,
             json!({
                 "repo": self.repo,
                 "min_confidence": min_confidence,
             }),
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("jcodemunch get_dead_code_v2: {e}");
-                return Vec::new();
-            }
-        };
+        )?;
         let symbols = dead_symbols_from_wire(&decoded);
         // `confidence` is mandatory here (it is what `min_confidence`
         // filters on), so its drift would empty the whole PDEAD corpus and
@@ -1641,46 +1582,28 @@ impl JCodemunchOps for RealJCodemunchOps {
         {
             eprintln!("{msg}");
         }
-        symbols
+        Ok(symbols)
     }
 
-    fn get_untested_symbols(&self, min_confidence: f64) -> Vec<UntestedSymbol> {
-        let decoded = match self.client.call_tool(
+    fn get_untested_symbols(
+        &self,
+        min_confidence: f64,
+    ) -> Result<Vec<UntestedSymbol>, JCodemunchCallFailed> {
+        let decoded = self.call_or_fail(
             "get_untested_symbols",
+            None,
             json!({
                 "repo": self.repo,
                 "min_confidence": min_confidence,
             }),
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("jcodemunch get_untested_symbols: {e}");
-                return Vec::new();
-            }
-        };
+        )?;
         let symbols = untested_symbols_from_wire(&decoded);
         if let Some(msg) =
             dropped_rows_diagnostic("get_untested_symbols", &decoded, "symbols", symbols.len())
         {
             eprintln!("{msg}");
         }
-        symbols
-    }
-
-    fn get_layer_violations(&self) -> Vec<LayerViolation> {
-        let decoded = match self.client.call_tool(
-            "get_layer_violations",
-            json!({
-                "repo": self.repo,
-            }),
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("jcodemunch get_layer_violations: {e}");
-                return Vec::new();
-            }
-        };
-        layer_violations_from_wire(&decoded)
+        Ok(symbols)
     }
 }
 
@@ -1905,8 +1828,10 @@ mod tests {
         assert_eq!(row0.symbol_id, "analysis/phase_a_match.py::blob#function");
         assert_eq!(row0.name, "blob");
         assert_eq!(row0.file, "analysis/phase_a_match.py");
+        assert_eq!(row0.line, 7, "the `line` column is decoded, not dropped");
         assert!((row0.confidence - 1.0).abs() < 1e-9);
         assert!(!row0.reached, "reached should be false (reason=unreached)");
+        assert_eq!(symbols[1].line, 149);
     }
 
     // ------------------------------------------------------------------
@@ -2140,6 +2065,34 @@ mod tests {
         );
     }
 
+    /// PUNTESTED's half of
+    /// [`dead_symbols_from_wire_keeps_a_symbol_whose_line_column_is_absent`]:
+    /// a wire without the `line` column costs the symbol its location, never
+    /// the symbol.
+    #[test]
+    fn untested_symbols_from_wire_keeps_a_symbol_whose_line_column_is_absent() {
+        let munch = concat!(
+            "#MUNCH/1 tool=get_untested_symbols enc=gen1\n",
+            "\n",
+            "x=1 __stypes= __tables=t:symbols:symbol_id|name|kind|file|confidence|reason:\
+             str|str|str|str|float|str\n",
+            "t,a.rs::widget#function,widget,function,a.rs,0.93,unreached\n",
+        );
+        let v = munch_decode(munch).expect("decode line-less symbols munch");
+        let symbols = untested_symbols_from_wire(&v);
+        assert_eq!(
+            symbols.len(),
+            1,
+            "an absent `line` column must not delete the untested symbol; got {symbols:?}"
+        );
+        assert_eq!(symbols[0].name, "widget");
+        assert_eq!(symbols[0].file, "a.rs");
+        assert_eq!(
+            symbols[0].line, 0,
+            "an unreported line decodes to the same 0 sentinel `DeadSymbol` uses"
+        );
+    }
+
     /// Companion to
     /// [`changed_symbols_from_wire_tolerates_a_string_encoded_line_under_a_typeless_spec`]
     /// for the FLOAT half of the same second-order defect. Both captured
@@ -2199,6 +2152,7 @@ mod tests {
         assert_eq!(symbols[0].symbol_id, "a.rs::widget#function");
         assert_eq!(symbols[0].name, "widget");
         assert_eq!(symbols[0].file, "a.rs");
+        assert_eq!(symbols[0].line, 99, "the int column must stay intact too");
         assert!(
             !symbols[0].reached,
             "reason \"unreached\" must derive reached == false"
@@ -2367,37 +2321,6 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // step-11 / step-12: layer_violations_from_wire (both fixtures)
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn layer_violations_from_wire_empty_fixture() {
-        let fixture = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/jcodemunch/get_layer_violations.json"
-        ));
-        // This fixture is plain JSON (not MUNCH), returned directly
-        let payload: Value = serde_json::from_str(fixture).expect("fixture is valid JSON");
-        let violations = layer_violations_from_wire(&payload);
-        assert_eq!(violations.len(), 0, "expected 0 violations");
-    }
-
-    #[test]
-    fn layer_violations_from_wire_populated_fixture() {
-        let fixture = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/jcodemunch/get_layer_violations_populated.json"
-        ));
-        let payload: Value = serde_json::from_str(fixture).expect("fixture is valid JSON");
-        let violations = layer_violations_from_wire(&payload);
-        assert_eq!(violations.len(), 1, "expected 1 violation");
-        let v = &violations[0];
-        assert_eq!(v.from_file, "crates/reify-cli");
-        assert_eq!(v.to_file, "crates/reify-kernel");
-        assert!(v.rule.contains('0'), "rule should contain rule_index 0");
-    }
-
-    // ------------------------------------------------------------------
     // step-13 / step-14: extract_suppression
     // ------------------------------------------------------------------
 
@@ -2460,30 +2383,6 @@ mod tests {
             found.g_allow_marker.is_none(),
             "blank G-allow: should not produce a marker"
         );
-    }
-
-    // ------------------------------------------------------------------
-    // step-15 / step-16: filter_refs_to_file
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn filter_refs_to_file_keeps_matching() {
-        let refs = vec![
-            SymbolReference { file: "a.rs".to_string(), line: 1 },
-            SymbolReference { file: "b.rs".to_string(), line: 2 },
-            SymbolReference { file: "a.rs".to_string(), line: 3 },
-            SymbolReference { file: "c.rs".to_string(), line: 4 },
-        ];
-        let filtered = filter_refs_to_file(refs, "a.rs");
-        assert_eq!(filtered.len(), 2);
-        assert_eq!(filtered[0].line, 1);
-        assert_eq!(filtered[1].line, 3);
-    }
-
-    #[test]
-    fn filter_refs_to_file_empty_input() {
-        let filtered = filter_refs_to_file(Vec::new(), "a.rs");
-        assert!(filtered.is_empty());
     }
 
     // ------------------------------------------------------------------
@@ -2583,16 +2482,16 @@ mod tests {
     /// 1.108.54 already shipped for `line` — yields a `Vec` that is
     /// byte-for-byte indistinguishable from the genuine "this symbol has
     /// zero references" answer the empty-`__rows__` case deliberately
-    /// preserves. `p1_producer_orphan::check`'s
-    /// `has_non_test_caller` would then evaluate false for EVERY symbol
-    /// and P1 would emit a producer-orphan finding for every
-    /// well-referenced public symbol in a done task — a false-POSITIVE
-    /// storm, the opposite direction to the decoy-table hazard the
-    /// selector's doc reasons about.
+    /// preserves. `crate::has_non_test_caller` would then answer
+    /// `Ok(false)` for EVERY symbol and P1 would emit a producer-orphan
+    /// finding for every well-referenced public symbol in a done task — a
+    /// false-POSITIVE storm, the opposite direction to the decoy-table
+    /// hazard the selector's doc reasons about.
     ///
-    /// Dropping the rows stays correct (a reference with no file is not
-    /// something `filter_refs_to_file` can scope). Dropping them SILENTLY
-    /// is not, so this pins the diagnostic rather than the empty vec alone.
+    /// Dropping the rows stays correct: a reference with no file cannot be
+    /// classified test/non-test by `has_non_test_caller`. Dropping
+    /// them SILENTLY is not, so this pins the diagnostic rather than the
+    /// empty vec alone.
     #[test]
     fn find_references_from_wire_is_loud_when_rows_carry_no_file_column() {
         let decoded = json!({
@@ -2607,8 +2506,8 @@ mod tests {
         let refs = selected.refs;
         assert!(
             refs.is_empty(),
-            "a reference with no `file` cannot be scoped by filter_refs_to_file; \
-             got {refs:?}"
+            "a reference with no `file` cannot be classified test/non-test by \
+             P1's has_non_test_caller; got {refs:?}"
         );
         let msg = dropped_rows_diagnostic("find_references", &decoded, selected.table, refs.len())
             .expect(
@@ -3393,7 +3292,7 @@ mod tests {
     mod session_contract {
         use super::*;
 
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{self, BufRead, BufReader, Write};
         use std::net::{SocketAddr, TcpListener, TcpStream};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
@@ -3455,7 +3354,7 @@ mod tests {
                     Self::ToolsNotAnArray => json!({"tools": {"name": "not-an-array"}}),
                     Self::EntryWithoutName => json!({
                         "tools": [
-                            {"name": "get_layer_violations"},
+                            {"name": "get_dead_code_v2"},
                             {"description": "an entry with no name at all"},
                             {"name": "find_references"},
                         ],
@@ -3505,11 +3404,48 @@ mod tests {
             }
         }
 
+        /// How often a read blocked on a silent client wakes to re-check
+        /// the stop flag: a liveness tick, not a deadline.
+        const READ_POLL: Duration = Duration::from_millis(50);
+
+        /// The two error kinds std documents for an expired
+        /// `set_read_timeout`: `WouldBlock` on Unix, `TimedOut` on Windows.
+        const READ_TIMEOUT_TICKS: [io::ErrorKind; 2] =
+            [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+
+        fn is_read_timeout_tick(kind: io::ErrorKind) -> bool {
+            READ_TIMEOUT_TICKS.contains(&kind)
+        }
+
+        /// A read bounded by the stub's lifetime rather than a deadline:
+        /// each read-timeout tick is retried until `stop` is raised, so
+        /// teardown, never host load, ends a pending read.
+        struct StopBoundedRead<'a, R> {
+            inner: R,
+            stop: &'a AtomicBool,
+        }
+
+        impl<R: Read> Read for StopBoundedRead<'_, R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                loop {
+                    match self.inner.read(buf) {
+                        Err(e)
+                            if is_read_timeout_tick(e.kind())
+                                && !self.stop.load(Ordering::Relaxed) => {}
+                        other => return other,
+                    }
+                }
+            }
+        }
+
         /// Read one complete HTTP/1.1 request, returning its lowercased
         /// headers and parsed JSON body. Assumes `Content-Length` is
         /// present, which `ureq`'s `send_json` always sets.
-        fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
-            let mut reader = BufReader::new(stream.try_clone().ok()?);
+        fn read_request(stream: &TcpStream, stop: &AtomicBool) -> Option<Recorded> {
+            let mut reader = BufReader::new(StopBoundedRead {
+                inner: stream.try_clone().ok()?,
+                stop,
+            });
             // Request line: read and discard. The stub serves every path.
             let mut request_line = String::new();
             if reader.read_line(&mut request_line).ok()? == 0 {
@@ -3649,11 +3585,12 @@ mod tests {
                             continue;
                         }
                     };
-                    // Restore blocking semantics for BufReader, but bound
-                    // the read so a stalled peer can't wedge the join.
+                    // Blocking reads that poll `stop` every `READ_POLL` tick:
+                    // a slow client is waited for, and a stalled one cannot
+                    // wedge the join.
                     let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let recorded = match read_request(&mut stream) {
+                    let _ = stream.set_read_timeout(Some(READ_POLL));
+                    let recorded = match read_request(&stream, &stop_thread) {
                         Some(r) => r,
                         None => continue,
                     };
@@ -3805,6 +3742,140 @@ mod tests {
             }
         }
 
+        /// A reader that stays silent for its first `ticks` reads, each
+        /// reported as a `tick` error (what an expired read timeout looks
+        /// like), then yields `data`, then EOF.
+        struct SilentForTicks {
+            tick: io::ErrorKind,
+            ticks: usize,
+            data: &'static [u8],
+        }
+
+        impl Read for SilentForTicks {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.ticks > 0 {
+                    self.ticks -= 1;
+                    return Err(self.tick.into());
+                }
+                let n = self.data.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.data[..n]);
+                self.data = &self.data[n..];
+                Ok(n)
+            }
+        }
+
+        /// A client that is slow to speak is waited for: while the stub
+        /// runs, a read-timeout tick is not the end of a pending read.
+        #[test]
+        fn a_pending_read_waits_out_silent_ticks_while_the_stub_runs() {
+            let stop = AtomicBool::new(false);
+            for tick in READ_TIMEOUT_TICKS {
+                let mut reader = StopBoundedRead {
+                    inner: SilentForTicks {
+                        tick,
+                        ticks: 3,
+                        data: b"late request",
+                    },
+                    stop: &stop,
+                };
+
+                let mut received = Vec::new();
+                reader.read_to_end(&mut received).unwrap_or_else(|e| {
+                    panic!("{tick:?} ticks must be waited out while the stub runs: {e}")
+                });
+
+                assert_eq!(received, b"late request", "after {tick:?} ticks");
+            }
+        }
+
+        /// Teardown still ends a pending read: once the stub is stopped,
+        /// the first silent tick surfaces instead of being retried, so a
+        /// stalled peer cannot wedge `RecordingStub`'s `Drop`/join.
+        #[test]
+        fn a_pending_read_ends_at_the_first_silent_tick_once_the_stub_is_stopped() {
+            let stop = AtomicBool::new(true);
+            for tick in READ_TIMEOUT_TICKS {
+                let mut reader = StopBoundedRead {
+                    inner: SilentForTicks {
+                        tick,
+                        ticks: 1,
+                        data: b"late request",
+                    },
+                    stop: &stop,
+                };
+
+                let err = reader
+                    .read(&mut [0u8; 32])
+                    .expect_err("a stopped stub must not keep waiting, nor deliver data");
+
+                assert_eq!(err.kind(), tick);
+            }
+        }
+
+        /// How long the raw client below stays silent after connecting. It
+        /// spans many of the stub's read ticks, so a stub whose read is
+        /// bounded by a deadline shorter than this hangs up on the client.
+        const CLIENT_STALL: Duration = Duration::from_secs(1);
+
+        /// esc-8620-1: under heavy host load the client thread can be
+        /// descheduled between `connect()` and its first write. The stub
+        /// must wait for such a client and answer it; hanging up reaches
+        /// `ureq` as `Network Error: Unexpected EOF` where the status line
+        /// should be.
+        ///
+        /// A raw `TcpStream` stages the stall; `JcodemunchClient` cannot be
+        /// made to stall.
+        #[test]
+        fn a_client_that_stalls_between_connect_and_send_is_still_answered() {
+            let stub = RecordingStub::start();
+            let mut conn = TcpStream::connect(stub.addr).expect("connect to the recording stub");
+
+            conn.set_read_timeout(Some(CLIENT_STALL))
+                .expect("set the stall timeout");
+            let stalled = conn.read(&mut [0u8; 1]);
+            assert!(
+                matches!(&stalled, Err(e) if is_read_timeout_tick(e.kind())),
+                "the stub hung up (or sent unprompted) on a connected client \
+                 that had not yet sent its request; got {stalled:?}. `ureq` \
+                 reports this as `Network Error: Unexpected EOF` (esc-8620-1)",
+            );
+
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {},
+            })
+            .to_string();
+            let request = format!(
+                "POST /mcp HTTP/1.1\r\n\
+                 Host: {}\r\n\
+                 Content-Type: application/json\r\n\
+                 Content-Length: {}\r\n\
+                 \r\n\
+                 {body}",
+                stub.addr,
+                body.len(),
+            );
+            let written = conn.write_all(request.as_bytes());
+
+            // A hang guard at the production client's own patience, not a
+            // timing assertion. The stub replies `Connection: close`, so
+            // EOF ends the read.
+            conn.set_read_timeout(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
+                .expect("set the hang guard");
+            let mut reply = String::new();
+            let read = conn.read_to_string(&mut reply);
+
+            assert!(
+                reply.starts_with("HTTP/1.1 200")
+                    && reply.contains(&format!("Mcp-Session-Id: {ASSIGNED_SESSION}")),
+                "the late `initialize` must be answered with a session; \
+                 write: {written:?}, read: {read:?}, reply: {reply:?}",
+            );
+            stub.request_for("initialize");
+        }
+
         /// Contract item 1: the `initialize` POST carries NO
         /// `mcp-session-id` request header.
         ///
@@ -3853,7 +3924,7 @@ mod tests {
             // The stub's fallback arm answers `200 {}`, so the decoded
             // result is irrelevant here — the claim is about the request
             // headers this call puts on the wire.
-            let _ = client.call_tool("get_layer_violations", json!({}));
+            let _ = client.call_tool("get_dead_code_v2", json!({}));
 
             assert_eq!(
                 stub.request_for("notifications/initialized").session_header(),
@@ -4156,48 +4227,67 @@ mod tests {
             );
         }
 
-        /// Pins today's `RealJCodemunchOps::find_references` scoping
-        /// contract ([`JCodemunchOps::find_references`](crate::JCodemunchOps::find_references):
-        /// production impls MUST scope to `symbol.file`) through the
-        /// production route, over the live 3-segment `__rows__` payload.
-        /// Only the first row's file matches `symbol.file`, so exactly one
-        /// reference must survive `filter_refs_to_file`.
-        #[test]
-        fn find_references_decodes_the_real_wire_through_real_ops() {
-            const MUNCH_REAL_WIRE: &str = concat!(
-                "#MUNCH/1 tool=find_references enc=gen1\n",
-                "\n",
-                "@1=crates/reify-audit/\n",
-                "\n",
-                "x=1 __stypes= __tables=r:__rows__:file|specifier|match_type\n",
-                "r,@1src/jcodemunch_client.rs,crate,named\n",
-                "r,@1tests/p1.rs,reify_audit,named\n",
-            );
+        // --------------------------------------------------------------
+        // #6504: cross-file references survive the production seam
+        // --------------------------------------------------------------
 
+        /// The measured live `find_references` answer for identifier
+        /// `JCodemunchOps` (esc-6447-1, jcodemunch 1.108.54): one row per
+        /// file that IMPORTS it. The declaring file,
+        /// `crates/reify-audit/src/lib.rs`, is not among them, because a
+        /// Rust file never `use`s its own item.
+        const MUNCH_JCODEMUNCHOPS_IMPORTERS: &str = concat!(
+            "#MUNCH/1 tool=find_references enc=gen1\n",
+            "\n",
+            "@1=crates/reify-audit/\n",
+            "\n",
+            "x=1 __stypes= __tables=r:__rows__:file|specifier|match_type\n",
+            "r,@1src/bin/ptodo-baseline-gen.rs,reify_audit,named\n",
+            "r,@1src/bin/reify-audit.rs,reify_audit,named\n",
+            "r,@1src/jcodemunch_client.rs,crate,named\n",
+            "r,@1tests/p1.rs,reify_audit,named\n",
+        );
+
+        /// `RealJCodemunchOps::find_references` hands back every importer
+        /// the wire reports, through the production decode route.
+        #[test]
+        fn find_references_returns_cross_file_importers_through_real_ops() {
             let tmp = tempfile::TempDir::new().expect("create tempdir");
             let stub = RecordingStub::start_with_tool_calls(ToolCallReply::Munch(&[(
                 "find_references",
-                MUNCH_REAL_WIRE,
+                MUNCH_JCODEMUNCHOPS_IMPORTERS,
             )]));
             let ops = RealJCodemunchOps::new(stub.url(), "test-repo", tmp.path())
                 .expect("handshake against the recording stub must succeed");
 
             let symbol = ChangedSymbol {
                 name: "JCodemunchOps".to_string(),
-                file: "crates/reify-audit/src/jcodemunch_client.rs".to_string(),
+                file: "crates/reify-audit/src/lib.rs".to_string(),
                 line: 1,
                 suppression: None,
             };
-            let refs = ops.find_references(&symbol);
+            let refs = ops
+                .find_references(&symbol)
+                .expect("the stub answers find_references");
 
+            let files: Vec<&str> = refs.iter().map(|r| r.file.as_str()).collect();
             assert_eq!(
-                refs.len(),
-                1,
-                "find_references must scope to symbol.file per the \
-                 JCodemunchOps::find_references doc in lib.rs; got {refs:?}",
+                files,
+                vec![
+                    "crates/reify-audit/src/bin/ptodo-baseline-gen.rs",
+                    "crates/reify-audit/src/bin/reify-audit.rs",
+                    "crates/reify-audit/src/jcodemunch_client.rs",
+                    "crates/reify-audit/tests/p1.rs",
+                ],
+                "an import-based lookup never lists the declaring file ({}), so \
+                 narrowing the answer to it empties it; every importer must come \
+                 back, in wire order",
+                symbol.file,
             );
-            assert_eq!(refs[0].file, symbol.file);
-            assert_eq!(refs[0].line, 0, "the real wire reports no line");
+            assert!(
+                refs.iter().all(|r| r.line == 0),
+                "the real wire reports no line; got {refs:?}",
+            );
         }
     }
 }

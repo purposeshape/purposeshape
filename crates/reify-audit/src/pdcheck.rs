@@ -26,9 +26,10 @@
 //! is stated here because it cannot be re-derived from this tree, which parses
 //! `delivered_checks` nowhere else.
 
-use crate::task_rows::{PathHistory, metadata_array, non_terminal_master_tasks, path_present_in_tracked};
-use crate::{EvidenceRef, Finding, GitCommit, GitOps, Pattern, Severity};
-use std::collections::HashSet;
+use crate::kind::{Kind, PdeliveredCheckKind};
+use crate::task_rows::{DbUse, PathHistory, TaskStatuses, path_present_in_tracked};
+use crate::{EvidenceRef, Finding, GitCommit, GitOps, Severity, TaskMetadata, TrackedFiles};
+use std::collections::{HashMap, HashSet};
 
 /// Wire spelling of the only `kind` this lane reads. `script` and `manual`
 /// rows carry no grep pathspec, so their `paths` assert nothing about path
@@ -52,12 +53,11 @@ enum Verdict {
 }
 
 impl Verdict {
-    /// The finding `kind`, carried as a stable summary prefix rather than as a
-    /// per-kind [`Pattern`] variant — PTODO's convention.
-    fn kind(self) -> &'static str {
+    /// The finding's kind within [`crate::Pattern::PDeliveredCheckPath`].
+    fn kind(self) -> PdeliveredCheckKind {
         match self {
-            Verdict::Unsatisfiable => "delivered-check-unsatisfiable-path",
-            Verdict::VacuousAbsent => "delivered-check-vacuous-absent-path",
+            Verdict::Unsatisfiable => PdeliveredCheckKind::UnsatisfiablePath,
+            Verdict::VacuousAbsent => PdeliveredCheckKind::VacuousAbsentPath,
         }
     }
 
@@ -167,16 +167,20 @@ struct DeadPath {
     rename_target: Option<String>,
 }
 
-/// The lane: for each non-terminal master task, classify every
-/// `metadata.delivered_checks` row against the tracked-file set.
+/// The lane: for each corpus task the census holds non-terminal, classify
+/// every `metadata.delivered_checks` row against the tracked-file set.
+///
+/// `statuses` is the status authority; `tasks` supplies each task's rows,
+/// carried verbatim from the task API. A corpus task the census does not know
+/// is skipped, since nothing says it can still land.
 ///
 /// `target_task_id` narrows the sweep to one task — what `--task <id>` means
 /// for a task-state-shaped detector, and the shape someone unblocking a single
 /// stuck dependent actually wants. `None` sweeps the whole backlog.
 ///
-/// Task selection, the permissive metadata parse and the git memo are
-/// [`crate::task_rows`], shared with PTODO's ζ inverse lane. What is this
-/// lane's own is the quantifier and the finding kind, and both diverge from ζ
+/// Task selection and the git memo are [`crate::task_rows`], shared with
+/// PTODO's ζ inverse lane. What is this lane's own is the row grammar, the
+/// quantifier and the finding kind, and the last two diverge from ζ
 /// deliberately:
 ///
 /// 1. Iteration is per ROW with an all-paths-absent quantifier, not per path,
@@ -192,30 +196,29 @@ struct DeadPath {
 /// load-bearing arm [`PathHistory::resolve`] documents, and what keeps healthy
 /// post-state rows quiet.
 ///
-/// Findings are sorted by (task id as integer, check name) for determinism.
-/// Fail-soft on DB errors, propagated as `Err` for the caller to degrade.
+/// Findings are sorted by (task id, numerically where it is one, then check
+/// name) for determinism; a non-integer id sorts after the numeric ones.
 // G-allow: test-facing thin pub fn — its callers are the tests/pdcheck.rs integration test binary (a SEPARATE crate, so `pub(crate)` would break it) and `check` in this module. Mirrors ptodo::resolve_inverse's pub-for-integration-test pattern.
 pub fn resolve_delivered_check_paths(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
+    tasks: &HashMap<String, TaskMetadata>,
     git: &dyn GitOps,
     tracked: &HashSet<String>,
     target_task_id: Option<&str>,
-) -> rusqlite::Result<Vec<Finding>> {
+) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     let mut history = PathHistory::default();
 
-    for (id, metadata) in non_terminal_master_tasks(conn)? {
-        // Optional single-task narrowing (mirrors p5_phantom_done::check_with_target).
-        if let Some(target) = target_task_id
-            && id.to_string() != target
-        {
-            continue;
-        }
-
-        let rows: Vec<DeliveredCheckRow> = metadata_array(&metadata, "delivered_checks")
+    let candidates = tasks.values().filter(|task| {
+        statuses.is_non_terminal(&task.task_id)
+            // Optional single-task narrowing (mirrors p5_phantom_done::check_with_target).
+            && target_task_id.is_none_or(|target| task.task_id == target)
+    });
+    for task in candidates {
+        let rows = task
+            .delivered_checks
             .iter()
-            .filter_map(DeliveredCheckRow::from_json)
-            .collect();
+            .filter_map(DeliveredCheckRow::from_json);
 
         for row in rows {
             let Some(verdict) = classify_row(&row, tracked) else {
@@ -237,23 +240,19 @@ pub fn resolve_delivered_check_paths(
                 continue;
             }
 
-            out.push(build_finding(id, &row, verdict, &dead));
+            out.push(build_finding(&task.task_id, &row, verdict, &dead));
         }
     }
 
-    out.sort_by(|a, b| {
-        let id_a = a.task_id.parse::<i64>().unwrap_or(i64::MAX);
-        let id_b = b.task_id.parse::<i64>().unwrap_or(i64::MAX);
-        id_a.cmp(&id_b).then_with(|| check_name_of(a).cmp(&check_name_of(b)))
-    });
-    Ok(out)
+    out.sort_by_cached_key(|f| (f.subject().sort_key(), check_name_of(f)));
+    out
 }
 
 /// This lane's sort key within a task: the flagged row's `name`, read back out
 /// of the evidence that carries it.
 fn check_name_of(finding: &Finding) -> String {
     finding
-        .evidence
+        .evidence()
         .iter()
         .find_map(|e| match e {
             EvidenceRef::DeliveredCheck { check_name, .. } => Some(check_name.clone()),
@@ -265,7 +264,12 @@ fn check_name_of(finding: &Finding) -> String {
 /// One finding per flagged row. The repair hint names the first dead path that
 /// was renamed somewhere still tracked, since that is the one a fixer can act
 /// on; evidence carries every dead path's commit and target.
-fn build_finding(id: i64, row: &DeliveredCheckRow, verdict: Verdict, dead: &[DeadPath]) -> Finding {
+fn build_finding(
+    id: &str,
+    row: &DeliveredCheckRow,
+    verdict: Verdict,
+    dead: &[DeadPath],
+) -> Finding {
     // Name the source path in the hint too: with several dead paths in one row
     // a bare target leaves the fixer guessing which path it replaces.
     let hint = match dead.iter().find(|d| d.rename_target.is_some()) {
@@ -297,48 +301,40 @@ fn build_finding(id: i64, row: &DeliveredCheckRow, verdict: Verdict, dead: &[Dea
         }
     }
 
-    Finding {
-        pattern: Pattern::PDeliveredCheckPath,
-        severity: verdict.severity(),
-        task_id: id.to_string(),
-        summary: format!(
-            "{kind}: task #{id} check '{name}' (expect={polarity}, pattern '{pattern}') names no tracked path: {paths}{hint}",
-            kind = verdict.kind(),
+    let finding = Finding::for_task(
+        Kind::PDeliveredCheckPath(verdict.kind()),
+        verdict.severity(),
+        id.to_string(),
+        format!(
+            "task #{id} check '{name}' (expect={polarity}, pattern '{pattern}') names no tracked path: {paths}{hint}",
             name = row.name,
             polarity = row.expect.as_deref().unwrap_or_default(),
             pattern = row.pattern.as_deref().unwrap_or_default(),
             paths = row.paths.join(", "),
         ),
-        evidence,
-    }
+    );
+    finding.with_all_evidence(evidence)
 }
 
-/// [`crate::AuditContext`] entry point.
+/// [`crate::AuditContext`] entry point: resolves every row's paths against
+/// `tracked`, over the run's status census and task corpus.
 ///
-/// Degrades fail-soft: a missing or unreadable `.taskmaster/tasks/tasks.db` is
-/// an absent OPTIONAL substrate, so it yields zero findings behind one stderr
-/// breadcrumb naming the resolved path rather than an error exit. The exit
-/// class is untouched — 125 is reserved for genuine arg/IO misconfig.
-pub fn check(ctx: &crate::AuditContext) -> Vec<Finding> {
-    let tracked: HashSet<String> = ctx.git.ls_files().into_iter().collect();
-    let db_path = crate::ptodo::tasks_db_path(&ctx.project_root);
-    match crate::ptodo::open_tasks_db(&db_path).and_then(|conn| {
-        resolve_delivered_check_paths(&conn, ctx.git, &tracked, ctx.target_task_id.as_deref())
-    }) {
-        Ok(findings) => findings,
-        Err(e) => {
-            // Name the CAUSE, not a presumed one: this `Err` also covers a DB
-            // that opened fine and then failed to query (schema drift, a
-            // corrupt page). Blaming an absent file for that would send the
-            // reader looking for a path that is sitting right there.
-            let cause = if db_path.exists() { "query failed" } else { "absent" };
-            eprintln!(
-                "reify-audit: PDCHECK delivered_checks dead-path lane skipped — tasks.db {cause} at '{}': {e}; this is NOT a clean bill of health",
-                db_path.display()
-            );
-            Vec::new()
-        }
-    }
+/// Without a census the lane reports nothing and [`DbUse::NotRead`], which
+/// the dispatcher turns into the run's one degradation breadcrumb (or its
+/// `--require-tasks-db` refusal); the lane prints none of its own.
+pub fn check(ctx: &crate::AuditContext, tracked: &TrackedFiles) -> (Vec<Finding>, DbUse) {
+    let Some(statuses) = ctx.status_source().statuses() else {
+        return (Vec::new(), DbUse::NotRead);
+    };
+    let tracked: HashSet<String> = tracked.paths().iter().cloned().collect();
+    let findings = resolve_delivered_check_paths(
+        statuses,
+        ctx.task_metadata(),
+        ctx.git(),
+        &tracked,
+        ctx.target_task_id(),
+    );
+    (findings, DbUse::Read)
 }
 
 #[cfg(test)]

@@ -72,12 +72,9 @@ fn assert_dfm_diagnostic_count(result: &reify_eval::CheckResult, substr: &str, c
 /// RED until the example file is created (step-2): panics on `read_to_string`.
 #[cfg(has_openvdb)]
 fn load_and_compile_example() -> reify_compiler::CompiledModule {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/process/std_process_dfm_thickness.ri"
-    );
-    let source = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("failed to read example file {path}: {e}"));
+    let path = reify_test_support::examples_corpus::examples_dir().join("process/std_process_dfm_thickness.ri");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read example file {}: {e}", path.display()));
     reify_test_support::parse_and_compile_with_stdlib(&source)
 }
 
@@ -98,7 +95,7 @@ fn load_and_compile_example() -> reify_compiler::CompiledModule {
 fn make_occt_openvdb_engine() -> reify_eval::Engine {
     // Linker anchor — forces inventory::submit! in reify-kernel-openvdb/src/register.rs.
     let _anchor = reify_kernel_openvdb::register::openvdb_capability_descriptor();
-    reify_eval::Engine::with_registered_kernels(Box::new(
+    reify_eval::Engine::with_registered_kernels(reify_eval::SolverPosture::SolverFree, Box::new(
         reify_constraints::SimpleConstraintChecker,
     ))
 }
@@ -134,14 +131,6 @@ fn example_emits_min_wall_and_min_feature_warning() {
     assert_dfm_diagnostic_count(&result, "W_DFM_MIN_FEATURE", 1);
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-/// Compile coverage is provided by `examples_smoke.rs` (kernel-independent).
-#[cfg(not(has_openvdb))]
-#[test]
-fn example_emits_min_wall_and_min_feature_warning() {
-    eprintln!("SKIP: has_openvdb not set — skipping DFM thickness Warning e2e test");
-}
-
 // ── step-3 / step-4: Error slice ─────────────────────────────────────────────
 
 /// Asserts that exactly one `E_DFM_MIN_WALL` and one `E_DFM_MIN_FEATURE`
@@ -168,13 +157,6 @@ fn example_emits_min_wall_and_min_feature_error() {
 
     assert_dfm_diagnostic_count(&result, "E_DFM_MIN_WALL", 1);
     assert_dfm_diagnostic_count(&result, "E_DFM_MIN_FEATURE", 1);
-}
-
-/// Skip-stub for `cfg(not(has_openvdb))`.
-#[cfg(not(has_openvdb))]
-#[test]
-fn example_emits_min_wall_and_min_feature_error() {
-    eprintln!("SKIP: has_openvdb not set — skipping DFM thickness Error e2e test");
 }
 
 // ── step-5 / step-6: Info + conformer slice ───────────────────────────────────
@@ -215,9 +197,3 @@ fn example_emits_info_thickness_and_conformer_is_silent() {
     assert_dfm_diagnostic_count(&result, "_DFM_MIN_FEATURE", 3);
 }
 
-/// Skip-stub for `cfg(not(has_openvdb))`.
-#[cfg(not(has_openvdb))]
-#[test]
-fn example_emits_info_thickness_and_conformer_is_silent() {
-    eprintln!("SKIP: has_openvdb not set — skipping DFM thickness Info+conformer e2e test");
-}

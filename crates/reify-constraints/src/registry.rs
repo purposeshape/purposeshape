@@ -3,16 +3,19 @@
 //! Combines classification + decomposition to dispatch sub-problems
 //! to domain-specific solvers.
 
+#![deny(clippy::iter_over_hash_type)]
+
 use crate::decompose::{ExpandedObjectiveRefs, SubProblem};
 use crate::dependent_reads::{CellReads, DependentCellReads};
 use crate::discrete_fallback::DiscreteFirstFallback;
+use crate::predicates::signed_term_contribution;
 use reify_core::{ConstraintNodeId, Type, ValueCellId};
 use reify_ir::{
     AutoParam, BinOp, CompiledExpr, CompiledFunction, ComputeDispatch, ConstraintDomain, ConstraintSolver,
     ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, OptimalityStatus,
     RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, UnOp, Value, ValueMap,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ε-band constants (task ε — PRD §12.1).
 // Half-width δ = max(REL · |obj*|, ABS) so a near-zero obj* yields a non-degenerate band.
@@ -64,16 +67,18 @@ pub enum ObjectiveConsumption {
     /// produced zero components (no constraint references any auto param), so
     /// `solve_inner` returns at the `components.is_empty()` early exit. This is
     /// the pure-unconstrained-optimisation shape
-    /// (`docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`).
+    /// (`tests/prd-gate/fixtures/dic_min_unconstrained.ri`; pg-drift:allow — prose only; nothing compiled reads it).
     NoComponents,
     /// Components exist but the objective's value-refs match **no** component's
-    /// auto params, so `solve_inner` silently attaches it to component 0. The
+    /// auto params, so `solve_inner` silently attaches it to component 0, the
+    /// component holding the earliest-declared auto-reading constraint. The
     /// solve succeeds and the objective governs nothing.
     FallbackComponentZero,
     /// The healthy case: the objective's refs reach component `component`'s
     /// auto params, so that component genuinely carries the objective.
     Consumed {
-        /// Index into the decomposition's component vector.
+        /// Index into the decomposition's component vector, which is in
+        /// first-constraint declaration order.
         component: usize,
     },
 }
@@ -82,12 +87,11 @@ pub enum ObjectiveConsumption {
 /// components it routes on and the [`ObjectiveConsumption`] verdict those
 /// components imply.
 ///
-/// This is the single source both `solve_inner` and the public
-/// [`objective_consumption`] read — not two copies kept in step, but one body
-/// with one caller each — so the routing decision and the reported fact cannot
-/// diverge (G7). The `auto_params.is_empty()` short-circuit mirrors
-/// `solve_inner`'s own early exit, so no decomposition work is added on that
-/// path.
+/// `solve_inner`, the public [`objective_consumption`] and the public
+/// [`decompose_problem`] all read this one body, not copies kept in step, so
+/// the routing decision and the reported facts cannot diverge (G7). The
+/// `auto_params.is_empty()` short-circuit mirrors `solve_inner`'s own early
+/// exit, so no decomposition work is added on that path.
 ///
 /// Sharing the whole prelude, rather than just the decomposition call, is what
 /// makes the claim hold for LET-INDIRECTED objectives (task #5417 step-18,
@@ -98,11 +102,11 @@ pub enum ObjectiveConsumption {
 /// the routing — which then fired `E_OBJECTIVE_UNCONSUMED` on a model whose
 /// objective the solver had in fact consumed.
 ///
-/// The returned `component` index is an index INTO THE RETURNED VECTOR and is
-/// meaningless against any other decomposition: components are assembled by
-/// iterating a `HashMap` keyed on union-find roots, so their ORDER varies
-/// between invocations even for identical inputs. Callers must use the pair
-/// together.
+/// The returned `component` index is an index INTO THE RETURNED VECTOR, whose
+/// components are in first-constraint declaration order (the component holding
+/// the earliest-declared auto-reading constraint is index 0). It is meaningless
+/// against any other decomposition, such as one over a filtered or reordered
+/// problem, so callers must use the pair together.
 struct DecompositionPrelude {
     /// The components `solve_inner` routes on.
     components: Vec<SubProblem>,
@@ -164,7 +168,7 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
     let objective = problem.objective.as_ref().map(|obj: &ObjectiveSet| {
         let mut refs = std::collections::HashSet::new();
         for term in &obj.terms {
-            crate::dependent_reads::collect_value_refs(&term.expr, &mut refs);
+            crate::dependent_reads::value_ref_ids_through_lambdas(&term.expr, &mut refs);
         }
         ExpandedObjectiveRefs::expand(refs, &dependent_auto_reads)
     });
@@ -181,19 +185,17 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
     // objective-union step filters to auto indices, would get an empty set, and
     // would union nothing — two autos coupled only through that cell would land
     // in separate components, and the lookup below would fall through to the
-    // hardcoded `0`, handing the objective to an arbitrary component of a
-    // nondeterministic `HashMap` iteration while the other component's autos
-    // were solved feasibility-only against stale seeds.
+    // hardcoded `0`, handing the objective to whichever component holds the
+    // first-declared constraint while the other component's autos were solved
+    // feasibility-only against stale seeds.
     //
     // LAYER 2 (task #5467 / PRD2 α): the CONSTRAINT side follows
     // `dependent_cells` too, so `constraint s == 10.0` over `let s = a + b`
     // couples `a` and `b` into one component instead of referencing no auto at
-    // all and being skipped. `_with_reads` is called directly with the map built
-    // once above — the 4-arg `decompose_into_components` wrapper would rebuild
-    // it, a second transitive walk on the solve hot path.
-    let components = crate::decompose::decompose_into_components_with_reads(
-        &problem.auto_params,
-        &problem.constraints,
+    // all and being skipped. The map built once above is passed in, not
+    // rebuilt.
+    let components = crate::decompose::decompose_into_components(
+        problem.into(),
         objective.as_ref(),
         &dependent_auto_reads,
     );
@@ -257,11 +259,25 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
 /// practice: without it a `minimize` over a derived cell was reported dropped
 /// while the solver was consuming it (task #5417 step-18).
 ///
-/// Cost is one `decompose_into_components_with_reads` pass plus the transitive
+/// Cost is one `decompose_into_components` pass plus the transitive
 /// dependent-cell walk it needs — cheap relative to the solve it accompanies,
 /// and skipped entirely when the problem has no auto params.
 pub fn objective_consumption(problem: &ResolutionProblem) -> ObjectiveConsumption {
     decompose_and_classify(problem).1
+}
+
+/// The components [`SolverRegistry`] routes `problem` on: the decomposition
+/// half of `decompose_prelude`.
+///
+/// The objective's refs come from every [`ObjectiveSet`] term, expanded
+/// through `dependent_cells`. The vector is in first-constraint declaration
+/// order, and [`ObjectiveConsumption::Consumed`]'s `component` indexes into it.
+///
+/// A thin projection, deliberately NOT a second implementation: there is one
+/// prelude body, and this returns one of its three outputs.
+// G-allow: public test seam over SolverRegistry's decomposition prelude; consumers are reify-constraints' integration tests (component_routing_tests, decompose_tests, registry_tests' sole_component_domain and registry_mixed_dimensional_and_geometric, resolution_seam_determinism), which cannot reach a pub(crate) item
+pub fn decompose_problem(problem: &ResolutionProblem) -> Vec<SubProblem> {
+    decompose_prelude(problem).components
 }
 
 /// A registry that dispatches constraint sub-problems to domain-specific solvers.
@@ -305,11 +321,13 @@ impl SolverRegistry {
     /// Slot assignments (discrete routing: PRD2 §4.1,
     /// `docs/prds/v0_6/discrete-cost-minimisation.md`):
     /// - Dimensional: `DimensionalSolver` (Nelder-Mead; handles length/angle/scalar)
-    /// - Geometric: `SolveSpaceSolver` (SolveSpace; handles `std::distance`,
-    ///   `std::angle_between`, `std::parallel`, `std::tangent`, `std::geo::*`)
+    /// - Geometric: `SolveSpaceSolver` (SolveSpace); a component reaches it by
+    ///   [`crate::ConstraintClassifier`]'s name table (classifier.rs)
     /// - Logical: `CpSatSolver`
     /// - CrossDomain fallback: `DiscreteFirstFallback` — an all-discrete
-    ///   component goes to CP-SAT, anything else to `DimensionalSolver`
+    ///   component goes to CP-SAT, a mixed one to the enumerate×residual loop
+    ///   (CP-SAT enumerates the discrete autos, `DimensionalSolver` solves the
+    ///   rest per leaf), an all-continuous one to `DimensionalSolver`
     pub fn production() -> Self {
         Self::with_solvers(
             Box::new(crate::DimensionalSolver),
@@ -412,8 +430,9 @@ impl SolverRegistry {
         // exactly what the previous inline code did.
         //
         // `components` and `consumption` MUST be taken from the same call:
-        // `Consumed { component }` is an index into THIS vector, and component
-        // order varies between invocations (`HashMap`-keyed assembly).
+        // `Consumed { component }` is an index into THIS vector. Components are
+        // in first-constraint declaration order, so the `FallbackComponentZero`
+        // attachment and the first-failure early return below are deterministic.
         let DecompositionPrelude {
             components,
             consumption,
@@ -470,17 +489,20 @@ impl SolverRegistry {
         let mut other_values: HashMap<ValueCellId, Value> = HashMap::new();
         let mut other_unique = true;
 
+        let auto_param_of: HashMap<&ValueCellId, &AutoParam> =
+            problem.auto_params.iter().map(|ap| (&ap.id, ap)).collect();
+
         for (ci, component) in components.iter().enumerate() {
-            // Build sub-ResolutionProblem for this component. Autos keep
-            // DECLARATION order, never the component's hash order: CP-SAT
-            // searches in this order, so it decides which model comes back
-            // (PRD2 D4).
-            let sub_auto_params: Vec<AutoParam> = problem
+            // Build sub-ResolutionProblem for this component. Its autos come in
+            // the component's DECLARATION order: CP-SAT searches in this order,
+            // so it decides which model comes back
+            // (discrete-cost-minimisation §3 decision 10).
+            let sub_auto_params: Vec<AutoParam> = component
                 .auto_params
                 .iter()
-                .filter(|ap| component.auto_params.contains(&ap.id))
-                .cloned()
+                .map(|id| auto_param_of[id].clone())
                 .collect();
+            let component_autos: HashSet<&ValueCellId> = component.auto_params.iter().collect();
 
             // Attach objective only to the designated component
             let sub_objective = if objective_component == Some(ci) {
@@ -503,7 +525,8 @@ impl SolverRegistry {
                 .filter(|(id, _)| {
                     matches!(
                         dependent_auto_reads.lookup(id),
-                        CellReads::Foldable(autos) if autos.is_subset(&component.auto_params)
+                        CellReads::Foldable(autos)
+                            if autos.iter().all(|a| component_autos.contains(a))
                     )
                 })
                 .cloned()
@@ -538,7 +561,7 @@ impl SolverRegistry {
             //
             // It is kept because that cost is paid ONCE PER COMPONENT, not per
             // trial, while the sub-problem it builds then drives a best-of-K
-            // multistart (`multistart_points` in solver.rs, K rising with the
+            // multistart (`multistart_points` in solver/cost.rs, K rising with the
             // component's dimension), each start running Nelder-Mead for up to
             // a `FEASIBLE_OPT_ITERS_PER_DIM`-scaled iteration budget when
             // warm-started, or `MAX_ITERS` cold.  EVERY one of those iterations
@@ -557,7 +580,7 @@ impl SolverRegistry {
             // a per-site decision, which is exactly what #5720 had to fix for
             // `dependent_cells` — is covered by the compile-time tripwire
             // `resolution_problem_field_set_is_pinned_at_the_registry_spread_sites`
-            // (this file's `mod tests`) and its solver.rs sibling, which are
+            // (this file's `mod tests`) and its solver/tradeoff.rs sibling, which are
             // ADDITIVE to the spread, not a replacement for it.
             //
             // # Why `dependent_cells` is FILTERED per component (task #5720)
@@ -1042,7 +1065,7 @@ fn solve_lexicographic(
         // for the same reason.  Every site is enumerated by the compile-time
         // tripwires — this file's
         // `resolution_problem_field_set_is_pinned_at_the_registry_spread_sites`
-        // and its solver.rs sibling — which catch the failure mode the spread
+        // and its solver/tradeoff.rs sibling — which catch the failure mode the spread
         // itself cannot: a NEW field inherited WHOLESALE instead of getting a
         // per-site decision.
         let stage_problem = ResolutionProblem {
@@ -1061,6 +1084,10 @@ fn solve_lexicographic(
                 unique: stage_unique,
             } => {
                 // Warm-start the next stage from this stage's solution.
+                #[expect(
+                    clippy::iter_over_hash_type,
+                    reason = "copies a HashMap into a ValueMap; keys are distinct, so iteration order cannot reach the result"
+                )]
                 for (k, v) in &values {
                     current_values.insert(k.clone(), v.clone());
                 }
@@ -1090,7 +1117,7 @@ fn solve_lexicographic(
                 // autos, so every dependent cell in it is still at its stale base
                 // value.  A trivially feasible model then reported
                 // `ConstraintUnsatisfiable`, off by the full stale-vs-folded gap.
-                // `build_scoring_values` is the single fold authority (solver.rs) —
+                // `build_scoring_values` is the single fold authority (`crate::trial`) —
                 // this site is the reason its INVARIANT is crate-scoped, not
                 // module-scoped.
                 //
@@ -1106,7 +1133,7 @@ fn solve_lexicographic(
                     // user asked for on a model where the hook works everywhere else.
                     // Same two-sides-of-one-constraint-on-two-value-maps class as the
                     // stale-`current_values` defect this block already documents.
-                    let scored = crate::solver::build_scoring_values(
+                    let scored = crate::trial::build_scoring_values(
                         &current_values,
                         &values,
                         &base.dependent_cells,
@@ -1154,11 +1181,8 @@ fn solve_lexicographic(
 // ε-band private helpers
 // ============================================================================
 
-/// Compute the realized cost obj* for a rank at the current solution.
-///
-/// Mirrors `eval_objective_set` I3 fold (solver.rs):
-///   Minimize → acc += w·v
-///   Maximize → acc -= w·v
+/// Compute the realized cost obj* for a rank at the current solution, folding
+/// each term through [`signed_term_contribution`].
 /// Returns `None` if any term evaluates to a non-finite value.
 fn eval_rank_cost(
     rank_terms: &[ObjectiveTerm],
@@ -1191,10 +1215,7 @@ fn eval_rank_cost(
         let v = reify_expr::eval_expr(&term.expr, &ctx)
             .as_f64()
             .filter(|v| v.is_finite())?;
-        match term.sense {
-            ObjectiveSense::Minimize => acc += term.weight * v,
-            ObjectiveSense::Maximize => acc -= term.weight * v,
-        }
+        acc += signed_term_contribution(term, v);
     }
     Some(acc)
 }
@@ -1288,15 +1309,16 @@ mod tests {
     /// COMPILE-TIME DRIFT TRIPWIRE for the `ResolutionProblem` field set
     /// (task #5721 item 2) — registry half of a two-file pin.
     ///
-    /// SIX production sites in this crate build a `ResolutionProblem` with
+    /// SEVEN production sites in this crate build a `ResolutionProblem` with
     /// functional-update syntax, inheriting every field their literal does not
     /// name:
     ///
     /// - `registry.rs`: `solve_inner`'s `sub_problem`,
     ///   `solve_lexicographic`'s `stage_problem` and its degenerate
     ///   single-priority `ws_problem`
-    /// - `solver.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
+    /// - `solver/tradeoff.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
     ///   `rob_problem` and `blend_problem`
+    /// - `solver/core.rs`: `constraints_witness`'s `feasibility_problem`
     ///
     /// Anchors only, deliberately. An earlier revision restated each literal's
     /// override/inherit set here, and that prose is exactly what drifts — this
@@ -1316,7 +1338,7 @@ mod tests {
     /// exhaustive destructure carries NO `..` rest pattern, so adding a seventh
     /// field to `ResolutionProblem` fails to COMPILE here (E0027).
     ///
-    /// An IDENTICAL pin lives in `solver.rs`, beside that file's three spreads
+    /// An IDENTICAL pin lives in `solver/tradeoff.rs`, beside that file's three spreads
     /// (`resolution_problem_field_set_is_pinned_at_the_solver_spread_sites`).
     /// The duplication is the point: the pin's value is WHERE the break lands,
     /// and a single copy would break only here while handing the author a list
@@ -1367,7 +1389,6 @@ mod objective_consumption_tests {
         AutoParam {
             id: ValueCellId::new(entity, member),
             param_type: Type::dimensionless_scalar(),
-            bounds: None,
             free: false,
         }
     }
@@ -1450,9 +1471,9 @@ mod objective_consumption_tests {
 
     /// (3) Objective present, one auto, ZERO constraints ⇒ `NoComponents` —
     /// the `solve_inner` `components.is_empty()` shape. This is exactly
-    /// `docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`: the objective
-    /// reaches auto `a`, the decomposition builds no components, and the
-    /// registry drops the objective silently.
+    /// `tests/prd-gate/fixtures/dic_min_unconstrained.ri` (pg-drift:allow — prose only; nothing compiled reads it):
+    /// the objective reaches auto `a`, the decomposition builds no components,
+    /// and the registry drops the objective silently.
     #[test]
     fn objective_over_unconstrained_auto_reports_no_components() {
         let p = problem(vec![auto("P", "a")], vec![], Some(minimize_ref("P", "a")));
@@ -1652,13 +1673,10 @@ mod objective_consumption_tests {
             "`a` and `b` are coupled only THROUGH `s`; decomposition follows \
              `dependent_cells`, so they must not split — got {components:?}"
         );
-        let expected: std::collections::HashSet<ValueCellId> =
-            [ValueCellId::new("P", "a"), ValueCellId::new("P", "b")]
-                .into_iter()
-                .collect();
         assert_eq!(
-            components[0].auto_params, expected,
-            "the single component must hold BOTH autos"
+            components[0].auto_params,
+            vec![ValueCellId::new("P", "a"), ValueCellId::new("P", "b")],
+            "the single component must hold BOTH autos, in declaration order"
         );
         assert_eq!(
             verdict,
@@ -1688,21 +1706,15 @@ mod objective_consumption_tests {
     /// holding the autos the objective reaches.
     ///
     /// Compared on `auto_params` per component (`SubProblem` derives only
-    /// `Debug`), CANONICALLY SORTED rather than in vector order. That is not
-    /// laxity — it is MEASURED: `decompose_into_components_with_reads` assembles
-    /// its result by iterating a `HashMap<usize, Vec<usize>>` keyed on
-    /// union-find roots, so the vector ORDER varies per `HashMap` instance. Two
-    /// invocations over identical inputs came back in opposite orders in 4 of 6
-    /// consecutive runs during step-17. An order-sensitive assertion here would
-    /// be a coin flip, and — more to the point — the ORDER is not the property
-    /// worth pinning; membership is.
+    /// `Debug`), CANONICALLY SORTED rather than in vector order: membership is
+    /// the property this test pins. Component order is pinned separately, by
+    /// tests/resolution_seam_determinism.rs.
     ///
-    /// What the order-sensitivity DOES mean is that a `component` index derived
-    /// from one decomposition cannot be used to index another. `solve_inner`
-    /// attaches the objective with `objective_component == Some(ci)` over the
-    /// vector it holds, so the index and the vector must come from ONE call —
-    /// which is precisely what step-18 makes true, and what the second
-    /// assertion below pins.
+    /// A `component` index derived from one decomposition cannot be used to
+    /// index another. `solve_inner` attaches the objective with
+    /// `objective_component == Some(ci)` over the vector it holds, so the index
+    /// and the vector must come from ONE call — which is precisely what step-18
+    /// makes true, and what the second assertion below pins.
     #[test]
     fn the_verdicts_component_index_names_the_objectives_component() {
         let p = problem_with_deps(
@@ -1714,8 +1726,8 @@ mod objective_consumption_tests {
 
         let (classified, verdict) = decompose_and_classify(&p);
 
-        /// Component membership, canonicalised so the comparison does not
-        /// depend on `HashMap` iteration order (see the doc above).
+        /// Component membership, canonicalised so the comparison pins
+        /// membership only (see the doc above).
         fn shape(cs: &[SubProblem]) -> Vec<Vec<String>> {
             let mut out: Vec<Vec<String>> = cs
                 .iter()

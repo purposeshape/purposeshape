@@ -41,7 +41,7 @@ fi
 if [ "${ID:-}" != "ubuntu" ] || [ "${VERSION_ID:-}" != "24.04" ]; then
     err "This script supports Ubuntu 24.04 only. Detected: ${PRETTY_NAME:-unknown}"
     err "Other distros aren't supported yet — please file an issue at"
-    err "  https://github.com/leodearden/reify/issues"
+    err "  https://github.com/purposeshape/purposeshape/issues"
     err "describing your platform if you'd like to help port it."
     exit 1
 fi
@@ -96,6 +96,11 @@ fi
 # pkg-config (used by several build.rs scripts)
 if ! command -v pkg-config &>/dev/null; then
     APT_PACKAGES+=(pkg-config)
+fi
+
+# jq (the infra suite and its MCP helper scripts read JSON with it)
+if ! command -v jq &>/dev/null; then
+    APT_PACKAGES+=(jq)
 fi
 
 # clang (needed by bindgen for tree-sitter-cli build)
@@ -180,7 +185,8 @@ fi
 #     conda). If found, use it.
 #   - Otherwise, install micromamba (single static binary, ~13 MB) into
 #     /usr/local/bin.
-#   - Create the env at /opt/reify-deps from environment.yml.
+#   - Create the env at /opt/reify-deps from environment.linux-64.lock, the
+#     exact builds environment.yml once solved to (see that file's header).
 #   - Per-crate build.rs in reify-kernel-{gmsh,openvdb} embeds RPATH to
 #     /opt/reify-deps/lib so libgmsh + libopenvdb + their transitive deps
 #     (TBB, Imath, Blosc) resolve at runtime, scoped to just the crates that
@@ -222,9 +228,9 @@ if [ -f /opt/reify-deps/lib/libgmsh.so.4.15.2 ] \
     && [ -f /opt/reify-deps/lib/libopenvdb.so.13.0.0 ]; then
     ok "reify-deps env: gmsh 4.15.2 + openvdb 13.0.0"
 else
-    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0)..."
+    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0) from environment.linux-64.lock..."
     info "  This downloads ~150 MB on first install (~3-5 min)."
-    "$CONDA_BIN" create -y -p /opt/reify-deps -f environment.yml
+    "$CONDA_BIN" create -y -p /opt/reify-deps --file environment.linux-64.lock
     ok "reify-deps env created"
 fi
 
@@ -482,7 +488,10 @@ Environment=SCCACHE_CACHE_SIZE=${size}
 Environment=SCCACHE_IDLE_TIMEOUT=0
 Environment=SCCACHE_START_SERVER=1
 Environment=SCCACHE_NO_DAEMON=1
-ExecStartPre=-${sccache_bin} --stop-server
+# The pre-step must NOT inherit the two foreground-server variables above: sccache
+# refuses \`--stop-server\` while SCCACHE_START_SERVER=1 is set, and the \`-\` prefix
+# would hide that, leaving a stray default-cap server holding the port.
+ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER -u SCCACHE_NO_DAEMON ${sccache_bin} --stop-server
 ExecStart=${sccache_bin}
 Restart=always
 RestartSec=2
@@ -596,20 +605,30 @@ fi
 
 # ---------- cargo-nextest ----------
 #
-# scripts/verify.sh runs the non-OCCT workspace test tail through nextest (one
-# global pool over hundreds of test binaries). verify.sh falls back to plain
-# `cargo test` when nextest is absent, so this is a performance dependency, not
-# a hard one — but the orchestrator/hook fast path expects it present.
+# cargo-nextest is a hard requirement of a verify host. scripts/verify.sh runs
+# every workspace test pass through nextest (one global pool over hundreds of
+# test binaries), and, through scripts/reify_verify's availability probe,
+# refuses to plan without it: #11182 deleted the cargo-test fallback.
 
 if cargo nextest --version &>/dev/null; then
     ok "cargo-nextest $(cargo nextest --version 2>/dev/null | head -1 | awk '{print $2}')"
 else
     info "Installing cargo-nextest..."
     cargo install cargo-nextest --locked
+    if ! cargo nextest --version &>/dev/null; then
+        err "cargo-nextest is still not runnable after install — a verify host requires it (see scripts/reify_verify/environment.py nextest_probe)"
+        exit 1
+    fi
     ok "cargo-nextest installed"
 fi
 
 # ---------- tree-sitter-cli ----------
+# Tested with tree-sitter-cli 0.26.8 (tests/infra/test_tree_sitter_abi_pin.sh).
+# The install below deliberately carries NO version pin: both generators
+# (scripts/tree-sitter-generate.sh and tree-sitter-reify/build.rs) pass
+# `--abi 14`, the newest ABI the workspace's tree-sitter = "0.24" runtime loads,
+# so a newer CLI that defaults to ABI 15 (0.25+, issue #1) still emits a
+# loadable parser.
 
 if command -v tree-sitter &>/dev/null; then
     ok "tree-sitter $(tree-sitter --version 2>/dev/null | awk '{print $2}')"
@@ -642,10 +661,28 @@ if [ -d gui ] && [ -f gui/package-lock.json ]; then
     ok "gui npm packages"
 fi
 
+# gui/sidecar is its own package (gui/'s workspaces cover only packages/*); build-sidecar.sh refuses without it.
+if [ -f gui/sidecar/package-lock.json ]; then
+    info "Installing GUI sidecar npm dependencies..."
+    (cd gui/sidecar && npm ci --ignore-scripts)
+    ok "gui/sidecar npm packages"
+fi
+
+# ---------- canonical-build-path cargo trampoline ----------
+#
+# Puts the cargo trampoline first on login shells' and systemd --user units'
+# PATH (see the installer's header and CLAUDE.md "Canonical build path").
+# Non-fatal: without it cargo simply builds at the real path.
+if "$(dirname "${BASH_SOURCE[0]}")/install-canon-trampoline.sh"; then
+    ok "canonical-build-path cargo trampoline installed"
+else
+    warn "cargo trampoline install failed (see above) — non-fatal, continuing setup"
+fi
+
 # ---------- Verification ----------
 
 info "Running verification build (cargo check)..."
-cargo check --workspace 2>&1
+"$(dirname "${BASH_SOURCE[0]}")/canon_run.py" cargo check --workspace 2>&1
 ok "cargo check passed"
 
 # ---------- agent toolchain-cache redirect (landlock sandbox) ----------
@@ -706,7 +743,7 @@ fi
 # and gives the user a known-good first command to copy.
 
 info "Building release CLI for smoke test (this may take 5-15 min on first run)..."
-cargo build --release -p reify-cli
+"$(dirname "${BASH_SOURCE[0]}")/canon_run.py" cargo build --release -p reify-cli
 ok "release binary at target/release/reify"
 
 info "Smoke test: reify check examples/m5_geometry.ri"
@@ -714,7 +751,7 @@ if ./target/release/reify check examples/m5_geometry.ri; then
     ok "smoke test passed"
 else
     err "smoke test FAILED — please file an issue at"
-    err "  https://github.com/leodearden/reify/issues"
+    err "  https://github.com/purposeshape/purposeshape/issues"
     err "with the output above and your platform info (uname -a, lsb_release -a)."
     exit 1
 fi

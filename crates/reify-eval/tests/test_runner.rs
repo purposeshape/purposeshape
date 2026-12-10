@@ -16,14 +16,15 @@ const FEA_CANTILEVER_TEST_SRC: &str = r#"
     param height : Length = 100mm
 
     let material = Steel_AISI_1045()
-    let tip_load = PointLoad(point: "tip", force: 1000.0)
-    let mount = FixedSupport(target: "root")
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount = FixedSupport(target: face(body, "root"))
 
     let result = solve_elastic_static(
         material, length, width, height, [tip_load], [mount], ElasticOptions()
     )
 
     constraint result.max_von_mises > 0Pa
+    let body = box(length, width, height)
 }
 "#;
 
@@ -249,20 +250,148 @@ fn run_tests_with_constraint_def_reference_violated_returns_fail() {
     );
 }
 
-// Step 3: @test with auto param — actual Indeterminate (no mock, real SimpleConstraintChecker)
+// The runner solves the two-sided auto `x` to an interior point, so the
+// constraint reading it gets a real verdict instead of Indeterminate.
 #[test]
-fn run_tests_with_auto_param_returns_indeterminate() {
+fn run_tests_resolves_a_two_sided_auto_to_a_real_verdict() {
     let compiled = parse_and_compile(
-        "@test structure TestAuto { param x : Length = auto\n constraint x > 0 }",
+        "@test structure TestAuto { param x : Length = auto\n constraint x > 0 && x < 1m }",
     );
     let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "TestAuto");
     assert_eq!(
         results[0].status,
-        reify_eval::TestStatus::Indeterminate,
-        "auto param should produce Indeterminate via real SimpleConstraintChecker"
+        reify_eval::TestStatus::Pass,
+        "the runner should solve the auto and satisfy its constraint; diagnostics: {:?}",
+        results[0].diagnostics
     );
+    assert!(
+        !results[0].constraint_results.is_empty(),
+        "expected at least one constraint result"
+    );
+    for entry in &results[0].constraint_results {
+        assert_eq!(
+            entry.satisfaction,
+            Satisfaction::Satisfied,
+            "expected every constraint Satisfied; diagnostics: {:?}",
+            results[0].diagnostics
+        );
+    }
+}
+
+// `tolerance` is Undef because `divisor` is zero, a run-dependent value no
+// solve can change: solving autos must not turn this Indeterminate into Pass.
+#[test]
+fn run_tests_keeps_a_run_dependent_undef_indeterminate() {
+    let compiled = parse_and_compile(
+        "@test structure TestUndef { param divisor : Int = 0\n let tolerance = 1mm / divisor\n constraint tolerance > 0.1mm && tolerance < 1mm }",
+    );
+    let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].name, "TestUndef");
+    assert_eq!(
+        results[0].status,
+        reify_eval::TestStatus::Indeterminate,
+        "a run-dependent Undef must stay Indeterminate; diagnostics: {:?}",
+        results[0].diagnostics
+    );
+    assert_eq!(results[0].constraint_results.len(), 1);
+    assert!(
+        results[0].constraint_results[0]
+            .indeterminate_reason
+            .is_some(),
+        "the Indeterminate entry should carry its reason, got: {:?}",
+        results[0].constraint_results[0]
+    );
+}
+
+#[test]
+fn test_result_fails_run_truth_table() {
+    use reify_eval::TestStatus::{Fail, Indeterminate, Pass};
+    for (status, allows_indeterminate, fails) in [
+        (Pass, false, false),
+        (Pass, true, false),
+        (Fail, false, true),
+        (Fail, true, true),
+        (Indeterminate, false, true),
+        (Indeterminate, true, false),
+    ] {
+        let result = reify_eval::TestResult {
+            name: "T".to_string(),
+            status,
+            allows_indeterminate,
+            diagnostics: vec![],
+            constraint_results: vec![],
+        };
+        assert_eq!(
+            result.fails_run(),
+            fails,
+            "status={status:?}, allows_indeterminate={allows_indeterminate}"
+        );
+    }
+}
+
+// Leo ruling 3(c): an Indeterminate fails the run unless the test carries
+// @allow_indeterminate.
+#[test]
+fn run_tests_carries_allow_indeterminate_from_the_annotation() {
+    let compiled = parse_and_compile(
+        "@test @allow_indeterminate structure TestTolerated { param divisor : Int = 0\n let w = 10mm / divisor\n constraint w > 0mm && w < 10mm }\n\
+         @test structure TestUntolerated { param divisor : Int = 0\n let w = 10mm / divisor\n constraint w > 0mm && w < 10mm }",
+    );
+    let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
+    assert_eq!(results.len(), 2);
+    let by_name = |name: &str| {
+        results
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no result named {name}"))
+    };
+    let tolerated = by_name("TestTolerated");
+    let untolerated = by_name("TestUntolerated");
+    for result in [tolerated, untolerated] {
+        assert_eq!(
+            result.status,
+            reify_eval::TestStatus::Indeterminate,
+            "{}: diagnostics: {:?}",
+            result.name,
+            result.diagnostics
+        );
+    }
+    assert!(tolerated.allows_indeterminate);
+    assert!(!tolerated.fails_run());
+    assert!(!untolerated.allows_indeterminate);
+    assert!(untolerated.fails_run());
+}
+
+// INV-SF-2: an Error-severity diagnostic fails the test even when every
+// constraint it checked is Satisfied.
+#[test]
+fn run_tests_fails_a_test_whose_error_diagnostic_sits_beside_satisfied_constraints() {
+    let compiled = parse_and_compile(
+        "@test structure TestErrorBesideSatisfied { param x : Real = 1\n let a = b + 1\n let b = a + 1\n constraint x > 0 }",
+    );
+    let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert!(
+        !result.constraint_results.is_empty(),
+        "expected at least one constraint result"
+    );
+    for entry in &result.constraint_results {
+        assert_eq!(entry.satisfaction, Satisfaction::Satisfied, "{entry:?}");
+    }
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.message.contains("circular let-binding dependency")),
+        "expected the circular-let Error, got: {:?}",
+        result.diagnostics
+    );
+    assert_eq!(result.status, reify_eval::TestStatus::Fail);
 }
 
 // FEA end-to-end: run_tests over a @test block calling solve_elastic_static.

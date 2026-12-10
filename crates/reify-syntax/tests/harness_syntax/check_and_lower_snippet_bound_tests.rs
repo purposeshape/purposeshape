@@ -1,28 +1,30 @@
-//! The `check_and_lower!` diagnostic's source excerpt is length-bounded.
+//! The leaf refusal's source excerpt is length-bounded.
 //!
 //! INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md), task #5392:
 //! a diagnostic that reprints a block of source is unreadable, and on a recovered parse the
 //! offending node can span an entire declaration. These tests pin that the `invalid <label>: `
-//! diagnostics emitted by `check_and_lower!` carry a BOUNDED, single-line excerpt, while
+//! refusals emitted by the leaf guard `lower_guarded` carry a BOUNDED, single-line excerpt, while
 //! leaving the prefix — and any excerpt already inside the bound — untouched.
 //!
-//! SCOPE is `check_and_lower!` alone. The sibling `syntax error in <context>: ` arms in
-//! `ts_parser.rs` no longer interpolate raw `node_text` (task #6156), but `lower_connect_body`'s
-//! parameter and port-mapping arms still do (task #7756), so nothing here says the
-//! diagnostic-excerpt class is closed across the parser.
+//! SCOPE is the leaf refusal alone. The sibling `syntax error in <context>: ` arms in
+//! `ts_parser.rs` no longer interpolate raw `node_text` (task #6156), and a faulty connect
+//! parameter or port mapping is now reported by the connect leaf's refusal, but
+//! `lower_connect_body`'s clean-CST fallbacks (`connect parameter missing name`, `incomplete
+//! port mapping`) still do (task #7756), so nothing here says the diagnostic-excerpt class is
+//! closed across the parser.
 //!
 //! Asserted through the public `reify_syntax::parse` API on the messages it actually emits,
 //! not against the private `snippet` helper: the contract is the user-visible diagnostic.
 //! That is also why the newline case is pinned here as well as by `snippet`'s own unit tests
-//! — only the rendered message shows that no raw newline survives into a diagnostic, and both
-//! renderings are line-structured: `report_parse_errors` (crates/reify-cli/src/main.rs) writes
-//! one `Parse error: {error}` line per error, and `mcp_context` joins messages with "; ".
+//! — only the rendered message shows that no raw newline survives into a diagnostic, and the
+//! rendering is line-structured: `report_parse_errors` (crates/reify-cli/src/main.rs) writes
+//! one `Parse error: {error}` line per error.
 
 use reify_ast::ParseError;
 
 use crate::parse_error_lookup::{only_error_starting_with, parse_errors};
 
-/// The bound a `check_and_lower!` excerpt must honour: at most this many characters, plus the
+/// The bound a leaf-refusal excerpt must honour: at most this many characters, plus the
 /// ellipsis that marks a cut.
 const MAX_EXCERPT_CHARS: usize = 40;
 
@@ -78,7 +80,7 @@ fn assert_verbatim(body: &str, expected: &str, errors: &[ParseError]) {
 fn long_malformed_connect_is_truncated_with_an_ellipsis() {
     // `{ <member> -> }` has a "from" but no "to", so tree-sitter error recovery sets
     // has_error() on the connect_statement while keeping its kind — the proven vehicle for
-    // reaching `check_and_lower!` with an `invalid connect` label.
+    // reaching the connect leaf's refusal with an `invalid connect` label.
     let errors = parse_errors(
         "structure S { port a : out T  port b : in T  connect a -> b { shaft_alignment_reference_member -> } }",
     );

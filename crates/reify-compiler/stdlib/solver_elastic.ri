@@ -38,6 +38,12 @@
 //      so the PRD's `1e-6` defaults to `0.000001` here.
 //   4. PRD's `Number` and `Integer` map to Reify's `Real` and `Int` builtins.
 
+module std.solver.elastic
+
+import std.constitutive
+import std.fea.types
+import std.materials.fea
+
 // ── ElementOrder enum ────────────────────────────────────────────────────────
 
 // `ElementOrder` selects between first-order (P1, linear) and second-order
@@ -242,9 +248,9 @@ enum QoIDescriptor {}
 //                            since the multi-threaded fast path is disabled.
 //                            Default `false` (the solver picks threads/modes by
 //                            problem size: tiny problems run single-threaded;
-//                            large problems parallelise). The flag is NOT part of
-//                            the FEA cache key — it changes the result's bit
-//                            pattern, not its engineering value. Use for golden
+//                            large problems parallelise). The flag IS part of the
+//                            FEA cache key, so a deterministic request is never
+//                            served a result computed without it. Use for golden
 //                            tests, regression baselines, and cross-machine
 //                            result comparison. PRD task #18.
 //   target_accuracy        — relative energy-norm error target for the
@@ -501,6 +507,11 @@ structure def ElasticOptions {
 //                     ("solver hit the cap" vs "solver converged in 12
 //                     iters") and for tightening / relaxing `cg_tolerance`
 //                     on subsequent runs.
+//   warm_started    — solve telemetry: true iff the CG solve started from
+//                     the donated prior warm state (the warm-start heuristic
+//                     accepted it). False for a cold solve, the shell route,
+//                     buckling's pre-stress solve and a result replayed from
+//                     the persistent cache, which does not store it.
 structure def ElasticResult {
     param displacement : Field<Point3<Length>, Vector3<Length>>
     param stress : Field<Point3<Length>, Tensor<2, 3, Pressure>>
@@ -600,6 +611,7 @@ structure def ElasticResult {
     param max_von_mises : Pressure
     param converged : Bool
     param iterations : Int
+    param warm_started : Bool = false
 
     // ── A-posteriori error-estimation outputs ───────────────────────────────
     // (PRD docs/prds/v0_4/a-posteriori-error-estimation.md §"Error norm" /
@@ -607,8 +619,8 @@ structure def ElasticResult {
     // non-adaptive single-shot solve reports the trivial `Converged` status and
     // `none` for both optional fields. The engine builds ElasticResult as an
     // explicit Value::StructureInstance (not via this ctor), so it writes these
-    // via a shared helper — see
-    // crates/reify-eval/src/compute_targets/elastic_static.rs.
+    // through its one builder — see
+    // crates/reify-eval/src/compute_targets/elastic_result.rs.
     //
     //   error_indicator — per-element stress-norm error indicator for
     //                     visualisation; `none` when no a-posteriori estimate
@@ -707,7 +719,7 @@ structure def ShellStress {
 // solve_elastic_static accepts ConstitutiveLaw directly (task γ/4441 supertrait
 // + task δ/4442 shim retirement). Do NOT widen FEAMaterialInput.material to
 // ConstitutiveLaw — that would break buckling (`solve_buckling` in
-// solver_buckling_fns.ri, param material:ElasticMaterial).
+// solver_buckling.ri, param material:ElasticMaterial).
 pub structure def FEAMaterialInput {
     param material : ElasticMaterial
 }
@@ -759,9 +771,8 @@ pub structure def FEAMaterialInput {
 //     resolver prefers over this ConstitutiveLaw wildcard for a Field arg.
 //
 //   `loads : List<Load>` and `supports : List<Support>`:
-//     The `Load` and `Support` marker traits are declared in `std.fea.types`
-//     (loaded immediately before this module in `stdlib_loader.rs`), so they
-//     are in the growing prelude when this function compiles.
+//     The `Load` and `Support` marker traits are declared in `std.fea.types`,
+//     which this module imports.
 //     The overload resolver treats a `List<Trait>` param as a WILDCARD (matches
 //     any list argument regardless of element type), then a post-resolution
 //     conformance pass (`phase_fn_arg_conformance` → conformance/mod.rs) checks
@@ -772,14 +783,16 @@ pub structure def FEAMaterialInput {
 //     tightened from `List<Real>` placeholders in task ζ/4444 (resolved).
 //
 //   `options : ElasticOptions = ElasticOptions()`:
-//     The same-module ctor default `ElasticOptions()` now works because
-//     task-3895's same-module skeleton pre-pass (`phase_functions` in
-//     functions_phase.rs) builds `build_structure_def_skeleton` templates for
-//     all module `structure_refs` and threads them into the `neutral_scope`
-//     used to compile param defaults (`compile_function` in
-//     crates/reify-compiler/src/functions.rs).  The esc-3851-32
-//     phase-functions-before-phase-entities ordering blocker is therefore
-//     resolved at the def-site level.
+//     The same-module ctor default `ElasticOptions()` resolves because
+//     `structure def ElasticOptions` is declared ABOVE this function (see the
+//     `ElasticOptions` block earlier in this file), so its AUTHORITATIVE
+//     `TopologyTemplate` is already in the fn-body template registry when this
+//     default is compiled.  Task 5494 made function param defaults and bodies
+//     compile in the same source-order pass that builds entity templates, which
+//     is what resolves the esc-3851-32 ordering blocker at the def-site level —
+//     and it means DECLARATION ORDER IS LOAD-BEARING here: moving this function
+//     above `structure def ElasticOptions` would make the default a compile
+//     error (the compiler reports the ordering rule explicitly).
 //     Callers may omit `options` to use the all-defaults instance, or pass a
 //     custom `ElasticOptions(...)` to override specific fields.
 @optimized("solver::elastic_static")

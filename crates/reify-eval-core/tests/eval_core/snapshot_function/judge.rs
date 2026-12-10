@@ -1,0 +1,633 @@
+//! The checks over the record of each step: P1, right
+//! answers at every publication (P2 follows from it); P3, told what is
+//! demanded, once, and owed nothing at rest; P4, no request ended but by
+//! its own budget; P5, the debug mode agrees. The closing probe's steps are
+//! judged alike (P6). P0, the same moves showing the same events when
+//! replayed, compares two records of one move. A failure is a `Mismatch`,
+//! which reads without the code; the faults the work checks find
+//! (`work`) are among its faults.
+
+use std::fmt;
+
+use reify_eval_core::{Path, RequestError};
+
+use super::driver::{Driver, Live, Played, Shown, Told, Work};
+use super::family::{Asks, Family, SnapshotNo, shown};
+use super::meaning::Meaning;
+use super::moves::{RequestNo, Step, in_words};
+use crate::sequences::seen::Seen;
+
+/// The property a fault breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// P0.
+    SameEvents,
+    /// P1.
+    RightAnswers,
+    /// P3.
+    ToldOnce,
+    /// P4.
+    OwnBudget,
+    /// P5.
+    DebugModeAgrees,
+    /// P7.
+    NoBoxForALeftReader,
+    /// P8.
+    WorkFollowsTheChange,
+    /// Nothing read changed, nothing done.
+    NothingChangedNothingDone,
+}
+
+impl fmt::Display for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Check::SameEvents => "P0, the same moves, the same events: a replay showed otherwise",
+            Check::RightAnswers => {
+                "P1, right answers at every publication: an answer differs from the reference \
+                 meaning"
+            }
+            Check::ToldOnce => "P3, told what is demanded, once: a request is told otherwise",
+            Check::OwnBudget => "P4, no request ended but by its own budget: a request is not",
+            Check::DebugModeAgrees => "P5, the debug mode agrees: it disagrees",
+            Check::NoBoxForALeftReader => {
+                "P7, no box for a reader that left: a box no demand of the session needs was made"
+            }
+            Check::WorkFollowsTheChange => {
+                "P8, work follows the change, for a finished parent: more paths were resolved \
+                 than the change accounts for"
+            }
+            Check::NothingChangedNothingDone => {
+                "nothing read changed, nothing done: work was done where nothing the demand \
+                 reaches changed"
+            }
+        })
+    }
+}
+
+/// What a step showed against what the checks require.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    Replayed {
+        first: Box<Shown>,
+        again: Box<Shown>,
+    },
+    Answer {
+        request: RequestNo,
+        on: SnapshotNo,
+        path: String,
+        told: Box<Seen>,
+        meaning: Box<Seen>,
+    },
+    NotLive {
+        request: RequestNo,
+        path: String,
+    },
+    NotDemanded {
+        request: RequestNo,
+        path: String,
+    },
+    ToldAgain {
+        request: RequestNo,
+        path: String,
+    },
+    Owed {
+        request: RequestNo,
+        paths: Vec<String>,
+    },
+    AnsweredAfterItsEnd {
+        request: RequestNo,
+        path: String,
+    },
+    EndedNotLive {
+        request: RequestNo,
+    },
+    EndedOtherwise {
+        request: RequestNo,
+        error: RequestError,
+        budget: Option<u64>,
+    },
+    EndedWithinBudget {
+        request: RequestNo,
+        budget: u64,
+        needed: u64,
+    },
+    NotEnded {
+        request: RequestNo,
+        budget: u64,
+        needed: u64,
+    },
+    Disagreed {
+        request: RequestNo,
+        path: String,
+        rederived: String,
+    },
+    UnneededBox {
+        side: i64,
+        needed_volumes: Vec<i64>,
+    },
+    PastTheBound {
+        request: RequestNo,
+        resolved: u64,
+        unreached: Vec<String>,
+        changed: Vec<String>,
+    },
+    WorkWhereNothingChanged {
+        request: RequestNo,
+        spent: Work,
+    },
+}
+
+impl Fault {
+    pub fn check(&self) -> Check {
+        match self {
+            Fault::Replayed { .. } => Check::SameEvents,
+            Fault::Answer { .. } => Check::RightAnswers,
+            Fault::NotLive { .. }
+            | Fault::NotDemanded { .. }
+            | Fault::ToldAgain { .. }
+            | Fault::Owed { .. } => Check::ToldOnce,
+            Fault::AnsweredAfterItsEnd { .. }
+            | Fault::EndedNotLive { .. }
+            | Fault::EndedOtherwise { .. }
+            | Fault::EndedWithinBudget { .. }
+            | Fault::NotEnded { .. } => Check::OwnBudget,
+            Fault::Disagreed { .. } => Check::DebugModeAgrees,
+            Fault::UnneededBox { .. } => Check::NoBoxForALeftReader,
+            Fault::PastTheBound { .. } => Check::WorkFollowsTheChange,
+            Fault::WorkWhereNothingChanged { .. } => Check::NothingChangedNothingDone,
+        }
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fault::Replayed { first, again } => write!(
+                f,
+                "replayed as the start of a longer session, the step showed {again:?} where it \
+                 first showed {first:?}"
+            ),
+            Fault::Answer {
+                request,
+                on,
+                path,
+                told,
+                meaning,
+            } => write!(
+                f,
+                "{request}, on {on}, is told {path} = {told:?} where the reference meaning of \
+                 {on} there is {meaning:?}"
+            ),
+            Fault::NotLive { request, path } => {
+                write!(
+                    f,
+                    "{request}, which is not live, is told an answer at {path}"
+                )
+            }
+            Fault::NotDemanded { request, path } => {
+                write!(
+                    f,
+                    "{request} is told an answer at {path}, which it does not demand"
+                )
+            }
+            Fault::ToldAgain { request, path } => write!(
+                f,
+                "{request} is told {path} again, though the path has not left its demand since"
+            ),
+            Fault::Owed { request, paths } => write!(
+                f,
+                "the core is idle and {request} has not been told {}",
+                paths.join(", ")
+            ),
+            Fault::AnsweredAfterItsEnd { request, path } => {
+                write!(f, "{request} is told {path} after the core ended it")
+            }
+            Fault::EndedNotLive { request } => {
+                write!(f, "the core ends {request}, which is not live")
+            }
+            Fault::EndedOtherwise {
+                request,
+                error,
+                budget,
+            } => write!(
+                f,
+                "the core ends {request} with {error:?}, where its budget is {budget:?}"
+            ),
+            Fault::EndedWithinBudget {
+                request,
+                budget,
+                needed,
+            } => write!(
+                f,
+                "the core ends {request} for its budget of {budget} paths, where a fresh \
+                 reference resolves {needed} answering its demand"
+            ),
+            Fault::NotEnded {
+                request,
+                budget,
+                needed,
+            } => write!(
+                f,
+                "the core is idle and has not ended {request}, the session's first, whose budget \
+                 of {budget} paths is below the {needed} a fresh reference resolves answering \
+                 its demand"
+            ),
+            Fault::Disagreed {
+                request,
+                path,
+                rederived,
+            } => write!(
+                f,
+                "re-deriving the answer told to {request} at {path}, the debug mode finds \
+                 {rederived}"
+            ),
+            Fault::UnneededBox {
+                side,
+                needed_volumes,
+            } => write!(
+                f,
+                "the kernel made a box of side {side}, of volume {}, where the boxes the \
+                 demands the session's requests held need have the volumes {needed_volumes:?}",
+                side.pow(3)
+            ),
+            Fault::PastTheBound {
+                request,
+                resolved,
+                unreached,
+                changed,
+            } => write!(
+                f,
+                "from the opening of {request} to rest the core resolved {resolved} paths, \
+                 where the change accounts for {}: those its demand needs that the source kept \
+                 none of on its way, [{}], and those it reaches whose reads changed, [{}]",
+                unreached.len() + changed.len(),
+                unreached.join(", "),
+                changed.join(", ")
+            ),
+            Fault::WorkWhereNothingChanged { request, spent } => write!(
+                f,
+                "from the opening of {request} to rest, where nothing its demand reaches read \
+                 anything that changed, the core resolved {} paths, ran {} bodies and probed \
+                 the store {} times",
+                spent.paths_resolved, spent.body_runs, spent.store_lookups
+            ),
+        }
+    }
+}
+
+/// A check that failed in a session: the session in words, numbered, and
+/// the fault at its last step.
+#[derive(Debug)]
+pub struct Mismatch {
+    family: &'static str,
+    snapshots: Vec<String>,
+    steps: Vec<String>,
+    /// How many steps are the session's moves; the rest are the closing
+    /// probe's.
+    moves: usize,
+    fault: Fault,
+}
+
+impl Mismatch {
+    /// `fault`, at the last of `steps`, the first `moves` of which are the
+    /// session's moves.
+    pub fn new(family: &Family, steps: &[Step], moves: usize, fault: Fault) -> Self {
+        let words = in_words(family, steps);
+        Self {
+            family: family.name,
+            snapshots: words.snapshots,
+            steps: words.steps,
+            moves,
+            fault,
+        }
+    }
+
+    pub fn check(&self) -> Check {
+        self.fault.check()
+    }
+
+    pub fn fault(&self) -> &Fault {
+        &self.fault
+    }
+
+    /// The step the check failed at, counted from 1.
+    pub fn at(&self) -> usize {
+        self.steps.len()
+    }
+}
+
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}", self.check())?;
+        writeln!(f, "design family: {}", self.family)?;
+        for snapshot in &self.snapshots {
+            writeln!(f, "{snapshot}")?;
+        }
+        if self.moves == 0 {
+            writeln!(f, "a host makes no move on a core")?;
+        } else {
+            writeln!(f, "a host makes these moves on one core:")?;
+        }
+        for (at, step) in self.steps.iter().enumerate() {
+            if at == self.moves {
+                writeln!(f, "then the closing probe:")?;
+            }
+            writeln!(f, "  {}. {step}", at + 1)?;
+        }
+        write!(f, "at step {}, {}", self.at(), self.fault)
+    }
+}
+
+/// P0: a move replayed shows what it first showed.
+pub fn replayed(first: &Shown, again: &Shown) -> Result<(), Fault> {
+    match first == again {
+        true => Ok(()),
+        false => Err(Fault::Replayed {
+            first: Box::new(first.clone()),
+            again: Box::new(again.clone()),
+        }),
+    }
+}
+
+/// P1, P3, P4 and P5 over what `played` showed, on the snapshots of
+/// `driver`.
+pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result<(), Fault> {
+    let mut judging = Judging {
+        played,
+        driver,
+        meaning,
+    };
+    for (at, told) in played.told.iter().enumerate() {
+        match told {
+            Told::Answered {
+                request,
+                path,
+                seen,
+            } => judging.answered(at, *request, path, seen)?,
+            Told::Ended { request, error } => judging.ended(at, *request, error)?,
+        }
+    }
+    if let Some(disagreed) = played.disagreed.first() {
+        return Err(Fault::Disagreed {
+            request: disagreed.request,
+            path: driver.family().path_in_words(&disagreed.path),
+            rederived: disagreed.rederived.clone(),
+        });
+    }
+    match played.leaves_idle() {
+        true => judging.at_rest(),
+        false => Ok(()),
+    }
+}
+
+/// One step's record, judged on the snapshots of a driver.
+struct Judging<'a, 'f> {
+    played: &'a Played,
+    driver: &'a Driver<'f>,
+    meaning: &'a mut Meaning,
+}
+
+impl Judging<'_, '_> {
+    /// The answer `seen`, told at `path` to `request` as the `at`th thing
+    /// the step showed: to a live request (P3) the core has not ended
+    /// (P4), at a path it demands and was not told since the path entered
+    /// its demand (P3), the reference meaning there (P1).
+    fn answered(
+        &mut self,
+        at: usize,
+        request: RequestNo,
+        path: &Path,
+        seen: &Seen,
+    ) -> Result<(), Fault> {
+        let (played, family) = (self.played, self.driver.family());
+        let path_in_words = || family.path_in_words(path);
+        let Some(live) = played.live(request) else {
+            let path = path_in_words();
+            return Err(Fault::NotLive { request, path });
+        };
+        if played.ended_before(at, request) {
+            let path = path_in_words();
+            return Err(Fault::AnsweredAfterItsEnd { request, path });
+        }
+        let Some(model) = family.demanded(live.asks, path) else {
+            let path = path_in_words();
+            return Err(Fault::NotDemanded { request, path });
+        };
+        if live.told.contains(model) || played.answered_before(at, request, path) {
+            let path = path_in_words();
+            return Err(Fault::ToldAgain { request, path });
+        }
+        let meant = self.meaning.answer(self.driver.inputs(live.on), model);
+        match *seen == meant {
+            true => Ok(()),
+            false => Err(Fault::Answer {
+                request,
+                on: live.on,
+                path: shown(model),
+                told: Box::new(seen.clone()),
+                meaning: Box::new(meant),
+            }),
+        }
+    }
+
+    /// The core's end of `request`, the `at`th thing the step showed: of a
+    /// live request, once, for the paths budget it was given, which in a
+    /// plain family is below what its demand needs (P4).
+    fn ended(&mut self, at: usize, request: RequestNo, error: &RequestError) -> Result<(), Fault> {
+        let played = self.played;
+        let live = match played.live(request) {
+            Some(live) if !played.ended_before(at, request) => live,
+            _ => return Err(Fault::EndedNotLive { request }),
+        };
+        let budget = match error {
+            RequestError::PathsBudgetExhausted { budget } if live.budget == Some(*budget) => {
+                *budget
+            }
+            _ => {
+                return Err(Fault::EndedOtherwise {
+                    request,
+                    error: error.clone(),
+                    budget: live.budget,
+                });
+            }
+        };
+        match self.needed(live) {
+            Some(needed) if budget >= needed => Err(Fault::EndedWithinBudget {
+                request,
+                budget,
+                needed,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// With the core idle after the step: the session's first request
+    /// ended where its budget is below what its demand needs (P4), and
+    /// every live request the core has not ended told each path it demands
+    /// (P3).
+    fn at_rest(&mut self) -> Result<(), Fault> {
+        let (played, family) = (self.played, self.driver.family());
+        let everything = played.told.len();
+        for live in &played.live {
+            let request = live.request;
+            if played.ended_before(everything, request) {
+                continue;
+            }
+            if request == RequestNo(0)
+                && let Some(budget) = live.budget
+                && let Some(needed) = self.needed(live)
+                && budget < needed
+            {
+                return Err(Fault::NotEnded {
+                    request,
+                    budget,
+                    needed,
+                });
+            }
+            let demanded = family.paths(live.asks).iter();
+            let owed = demanded.filter(|path| {
+                let in_step = played.answered_before(everything, request, &path.to_core());
+                !live.told.contains(*path) && !in_step
+            });
+            let owed: Vec<String> = owed.map(shown).collect();
+            if !owed.is_empty() {
+                return Err(Fault::Owed {
+                    request,
+                    paths: owed,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// How many paths a fresh reference resolves answering what `live`
+    /// demands, where P4 holds the core to that number: in a plain family,
+    /// for a request whose demand was never replaced.
+    fn needed(&mut self, live: &Live) -> Option<u64> {
+        let family = self.driver.family();
+        let plain = family.design.is_plain();
+        let held_to_it = plain && !live.replaced && matches!(live.asks, Asks::Demand(_));
+        let inputs = self.driver.inputs(live.on);
+        held_to_it.then(|| {
+            self.meaning
+                .resolved_answering(inputs, family.paths(live.asks))
+        })
+    }
+}
+
+mod tests {
+    use std::collections::BTreeSet;
+
+    use reify_eval_core::RequestError;
+
+    use super::{Fault, judged};
+    use crate::sequences::design::{path, step};
+    use crate::sequences::seen::Seen;
+    use crate::snapshot_function::driver::{Driver, Live, Played, Told, Work};
+    use crate::snapshot_function::families::two_cells_apart;
+    use crate::snapshot_function::family::{Asks, DemandId, SnapshotNo};
+    use crate::snapshot_function::meaning::Meaning;
+    use crate::snapshot_function::moves::{Move, RequestNo, Step};
+    use crate::toy;
+
+    const NO_WORK: Work = Work {
+        paths_resolved: 0,
+        store_lookups: 0,
+        index_entries_touched: 0,
+        body_runs: 0,
+    };
+
+    /// The session's first request, for [x, y] of two cells apart on the
+    /// initial snapshot, given `budget`, told nothing yet.
+    fn first_for_x_and_y(budget: Option<u64>) -> Live {
+        Live {
+            request: RequestNo(0),
+            on: SnapshotNo(0),
+            asks: Asks::Demand(DemandId(2)),
+            budget,
+            replaced: false,
+            told: BTreeSet::new(),
+        }
+    }
+
+    fn run_to_rest(live: Live, told: Vec<Told>) -> Played {
+        Played {
+            step: Step::Move(Move::Run),
+            told,
+            disagreed: Vec::new(),
+            turned: None,
+            before: NO_WORK,
+            after: NO_WORK,
+            live: vec![live],
+            opened: None,
+        }
+    }
+
+    fn x_is_1() -> Told {
+        Told::Answered {
+            request: RequestNo(0),
+            path: path("top", [step("x")]).to_core(),
+            seen: Seen::Int(1),
+        }
+    }
+
+    fn judged_on_two_cells_apart(played: &Played) -> Result<(), Fault> {
+        let family = two_cells_apart();
+        let driver = Driver::new(&family, toy::with_every_kind());
+        judged(played, &driver, &mut Meaning::default())
+    }
+
+    #[test]
+    fn a_path_told_twice_while_demanded_breaks_p3() {
+        let played = run_to_rest(first_for_x_and_y(None), vec![x_is_1(), x_is_1()]);
+        let found = judged_on_two_cells_apart(&played);
+        let path = String::from("top/x");
+        let expected = Fault::ToldAgain {
+            request: RequestNo(0),
+            path,
+        };
+        assert_eq!(found, Err(expected));
+    }
+
+    #[test]
+    fn a_request_left_owed_a_path_at_rest_breaks_p3() {
+        let played = run_to_rest(first_for_x_and_y(None), vec![x_is_1()]);
+        let found = judged_on_two_cells_apart(&played);
+        let owed = vec![String::from("top/y")];
+        let expected = Fault::Owed {
+            request: RequestNo(0),
+            paths: owed,
+        };
+        assert_eq!(found, Err(expected));
+    }
+
+    #[test]
+    fn a_request_ended_within_what_its_demand_needs_breaks_p4() {
+        let ended = Told::Ended {
+            request: RequestNo(0),
+            error: RequestError::PathsBudgetExhausted { budget: 3 },
+        };
+        let played = run_to_rest(first_for_x_and_y(Some(3)), vec![ended]);
+        let found = judged_on_two_cells_apart(&played);
+        let expected = Fault::EndedWithinBudget {
+            request: RequestNo(0),
+            budget: 3,
+            needed: 3,
+        };
+        assert_eq!(found, Err(expected));
+    }
+
+    #[test]
+    fn the_first_request_left_live_at_rest_below_what_its_demand_needs_breaks_p4() {
+        let mut live = first_for_x_and_y(Some(2));
+        live.told = [path("top", [step("y")])].into();
+        let played = run_to_rest(live, vec![x_is_1()]);
+        let found = judged_on_two_cells_apart(&played);
+        let expected = Fault::NotEnded {
+            request: RequestNo(0),
+            budget: 2,
+            needed: 3,
+        };
+        assert_eq!(found, Err(expected));
+    }
+}

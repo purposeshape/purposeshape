@@ -5,7 +5,7 @@
 //! #5281 consolidation of the fea_/tensegrity_/stress_/objective_/multi_/process_/
 //! as_printed_/kinematic_ standalones, already once split by task #4880 to create
 //! `harness_process_dfm.rs` — had climbed back to 19429 of the 20000-line
-//! per-compile-unit cap enforced by `tests/infra/test_harness_kloc_cap.sh` rule (a):
+//! per-compile-unit cap of rule (a) (`docs/contributor/harness-layout-contract.md`):
 //! 97.1%, with module_lines=18931 across 43 files and only 571 lines of headroom. That
 //! rule's prescribed remedy for a module_lines-dominated squeeze is exactly this: "a
 //! harness that grows past the cap must be SPLIT into a second `harness_<subsystem2>.rs`,

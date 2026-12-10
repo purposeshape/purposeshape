@@ -1,0 +1,3 @@
+module aliases
+
+pub type Span = Length

@@ -1061,11 +1061,11 @@ mod tests {
     //!
     //! These tests pin the closed-extension contract: every non-seedable
     //! `GeometryOp` variant must return `Ok(())` without ever calling into
-    //! the kernel. They use a `MockKernel` that returns
-    //! `Err(QueryError::QueryFailed("..."))` from every method — if the
-    //! seeder's dispatch ever falls through into the kernel for one of
-    //! these variants, the test fails on the kernel-call error rather
-    //! than silently passing. The OCCT-gated integration tests in
+    //! the kernel. They pass test support's `AllErrorKernel`, which
+    //! refuses every method — if the seeder's dispatch ever falls through
+    //! into the kernel for one of these variants, the wrapping `expect`
+    //! fails on the kernel-call error rather than silently passing. The
+    //! OCCT-gated integration tests in
     //! `tests/topology_attribute_primitives_direct.rs` cover the
     //! seedable branches; this module is the unit-level safety net for
     //! the no-op fall-through arm.
@@ -1080,83 +1080,26 @@ mod tests {
     //! to be this illustration; task #6550 made it a seeded primitive, so
     //! the example was retargeted onto a variant that is still deferred.
     use super::*;
-    use reify_ir::{
-        ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryQuery,
-        Mesh, TessError,
-    };
-
-    /// In-test `GeometryKernel` that errors from every method. Used to
-    /// prove that `seed_primitive_attributes` does not call into the
-    /// kernel for non-primitive variants — every test in this module
-    /// passes the same `MockKernel` and asserts the seeder returns
-    /// `Ok(())`. If the seeder reached the kernel, the wrapping `expect`
-    /// would surface the synthetic error message.
-    struct MockKernel;
-
-    impl GeometryKernel for MockKernel {
-        fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-            unreachable!("seed_primitive_attributes must not call kernel.execute")
-        }
-
-        fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-            Err(QueryError::QueryFailed(
-                "MockKernel::query should not be called for non-primitive ops".into(),
-            ))
-        }
-
-        fn export(
-            &self,
-            _handle: GeometryHandleId,
-            _format: ExportFormat,
-            _writer: &mut dyn std::io::Write,
-        ) -> Result<(), ExportError> {
-            unreachable!("seed_primitive_attributes must not call kernel.export")
-        }
-
-        fn tessellate(
-            &self,
-            _handle: GeometryHandleId,
-            _tolerance: f64,
-        ) -> Result<Mesh, TessError> {
-            unreachable!("seed_primitive_attributes must not call kernel.tessellate")
-        }
-
-        fn extract_edges(
-            &mut self,
-            _handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            Err(QueryError::QueryFailed(
-                "MockKernel::extract_edges should not be called for non-primitive ops".into(),
-            ))
-        }
-
-        fn extract_faces(
-            &mut self,
-            _handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            Err(QueryError::QueryFailed(
-                "MockKernel::extract_faces should not be called for non-primitive ops".into(),
-            ))
-        }
-    }
+    use reify_ir::GeometryHandleId;
+    use reify_test_support::kernel_doubles::AllErrorKernel;
 
     fn feature_id() -> FeatureId {
         FeatureId::realization("Body", 0)
     }
 
-    /// Helper: invoke the seeder with a `MockKernel`, assert it returns
+    /// Helper: invoke the seeder with an `AllErrorKernel`, assert it returns
     /// `Ok(())`, and assert the table is unchanged. Panics on seeder
     /// error so each per-variant call site stays compact.
     #[track_caller]
     fn assert_seeds_nothing(op: &GeometryOp) {
-        let mut kernel = MockKernel;
+        let mut kernel = AllErrorKernel;
         let mut table = TopologyAttributeTable::default();
         // The face/edge slices must be empty — the dispatch is supposed
         // to never read them for non-seedable variants. Passing empty
         // slices means an accidental read would still not produce any
         // entries (rather than seeding garbage), but a fall-through into
         // the kernel for a Cylinder-shaped variant would still surface
-        // via the kernel's `MockKernel::query` error.
+        // via the kernel's `query` refusal.
         seed_primitive_attributes(
             &mut table,
             KernelId::Occt,
@@ -1382,7 +1325,7 @@ mod tests {
     // ─── task-6550 step-3: the pure `classify_revolved_face_roles` ──────────
     //
     // These tests are deliberately KERNEL-FREE, and need no mock at all: the
-    // in-module `MockKernel` errors from every method by construction — that is
+    // `AllErrorKernel` errors from every method by construction — that is
     // precisely what makes the closed-extension no-op pins above meaningful —
     // so it cannot serve staged `FaceNormal` / `BoundingBox` responses.
     // Extracting the ordering + role assignment into a pure function over
@@ -1395,7 +1338,7 @@ mod tests {
     // down use it to pin the query/zip/error-propagation behaviour on every
     // host. (An earlier revision of this comment claimed that logic was
     // "testable only behind the `OCCT_AVAILABLE` runtime guard" — true of
-    // `MockKernel`, false of the crate's shared mock.)
+    // `AllErrorKernel`, false of the crate's shared mock.)
     //
     // The literal values below are MEASURED from a real OCCT 7.8 tube
     // (outer_r = 10mm, inner_r = 5mm, height = 20mm): 4 faces — outer wall
@@ -1792,7 +1735,7 @@ mod tests {
 
         let fid = feature_id();
         let mut table = TopologyAttributeTable::default();
-        let mut kernel = MockKernel;
+        let mut kernel = AllErrorKernel;
 
         seed_primitive_attributes(
             &mut table,

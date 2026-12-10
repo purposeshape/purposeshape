@@ -1,0 +1,109 @@
+// PointSupport modal fixture (task 7189): point and face realizations of the
+// same Euler–Bernoulli end conditions, on one beam, in one eval.
+//
+// Steel beam L = 200 mm, W = 20 mm, H = 10 mm (modal mesh 120 × 1 × 6, P1).
+// Each pair pins transverse displacement on the neutral axis and leaves the
+// bending rotation free, so beam theory gives the pair one fundamental:
+//
+//   face_pinned   [PinnedSupport x_min, PinnedSupport x_max]
+//   point_pinned  points at both ends, both y edges, z = H/2
+//   face_propped  [FixedSupport x_min, PinnedSupport x_max]
+//   point_propped [FixedSupport x_min] + points at x = L, both y edges
+//
+// Propped / pinned = λ²(3.9266) / λ²(π) = 15.418 / 9.870 = 1.56. W = 2H puts
+// the lateral bending family about 2× above the vertical one, so
+// `first_frequency` is the vertical mode in all four.
+//
+// Ctor arguments bind by name (task 4522), so a misspelled label silently
+// takes its default (see clamped_clamped_beam_modes.ri); every ModalOptions
+// below spells the same labels. Each call gets its own span cell so the four
+// solves stay distinct nodes.
+
+import std.fea.multi_case
+import std.materials.fea
+import std.modal.analysis
+import std.si_units
+import std.solver.elastic
+import std.units
+
+structure PointSupportBeamModes {
+    param span : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+
+    let material = Steel_AISI_1045()
+    let mi = FEAMaterialInput(material: material)
+
+    let opts_face_pinned = ModalOptions(
+        n_modes: 4,
+        boundary_conditions: [
+            PinnedSupport(target: face(beam, "x_min")),
+            PinnedSupport(target: face(beam, "x_max"))
+        ],
+        damping: NoDamping(),
+        shift_frequency: 0Hz,
+        tol: 0.000000001,
+        max_iters: 200,
+        reference_direction: dir(0.0, 0.0, 1.0),
+        element_order: ElementOrder.P1
+    )
+    let opts_point_pinned = ModalOptions(
+        n_modes: 4,
+        boundary_conditions: [
+            PointSupport(at: point3(0mm, 0mm, 5mm)),
+            PointSupport(at: point3(0mm, 20mm, 5mm)),
+            PointSupport(at: point3(200mm, 0mm, 5mm)),
+            PointSupport(at: point3(200mm, 20mm, 5mm))
+        ],
+        damping: NoDamping(),
+        shift_frequency: 0Hz,
+        tol: 0.000000001,
+        max_iters: 200,
+        reference_direction: dir(0.0, 0.0, 1.0),
+        element_order: ElementOrder.P1
+    )
+    let opts_face_propped = ModalOptions(
+        n_modes: 4,
+        boundary_conditions: [
+            FixedSupport(target: face(beam, "x_min")),
+            PinnedSupport(target: face(beam, "x_max"))
+        ],
+        damping: NoDamping(),
+        shift_frequency: 0Hz,
+        tol: 0.000000001,
+        max_iters: 200,
+        reference_direction: dir(0.0, 0.0, 1.0),
+        element_order: ElementOrder.P1
+    )
+    let opts_point_propped = ModalOptions(
+        n_modes: 4,
+        boundary_conditions: [
+            FixedSupport(target: face(beam, "x_min")),
+            PointSupport(at: point3(200mm, 0mm, 5mm)),
+            PointSupport(at: point3(200mm, 20mm, 5mm))
+        ],
+        damping: NoDamping(),
+        shift_frequency: 0Hz,
+        tol: 0.000000001,
+        max_iters: 200,
+        reference_direction: dir(0.0, 0.0, 1.0),
+        element_order: ElementOrder.P1
+    )
+
+    let span_fp = span * 1.0
+    let span_pp = span * 1.0
+    let span_fx = span * 1.0
+    let span_px = span * 1.0
+
+    let result_face_pinned    = modal_analysis(mi.material, span_fp, width, height, opts_face_pinned)
+    let result_point_pinned   = modal_analysis(mi.material, span_pp, width, height, opts_point_pinned)
+    let result_face_propped   = modal_analysis(mi.material, span_fx, width, height, opts_face_propped)
+    let result_point_propped  = modal_analysis(mi.material, span_px, width, height, opts_point_propped)
+
+    let f1_face_pinned   = first_frequency(result_face_pinned)
+    let f1_point_pinned  = first_frequency(result_point_pinned)
+    let f1_face_propped  = first_frequency(result_face_propped)
+    let f1_point_propped = first_frequency(result_point_propped)
+
+    let beam = box(span, width, height)
+}

@@ -2,7 +2,8 @@
 //! faer's symbolic analysis (AMD ordering, lower triangle) and numeric
 //! `LLᵀ`, single-threaded — every faer call passes `Par::Seq` — with every
 //! allocation of the numeric step and the solve fallible. `SplitCholesky`
-//! and the seam's Direct tier ([`DirectTier`]) both factor through it.
+//! (both eigensolve operators) and the seam's Direct tier ([`DirectTier`])
+//! both factor through it.
 
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::linalg::cholesky::llt::factor::LltError as DenseLltError;
@@ -153,6 +154,12 @@ impl Factor {
 
     pub(crate) fn values(&self) -> &[f64] {
         &self.values
+    }
+
+    /// `rhs ← A⁻¹·rhs`. `Err(requested)` when the solve scratch cannot be
+    /// reserved.
+    pub(crate) fn solve_in_place(&self, rhs: MatMut<'_, f64>) -> Result<(), u64> {
+        self.symbolic.solve_in_place(&self.values, rhs)
     }
 }
 

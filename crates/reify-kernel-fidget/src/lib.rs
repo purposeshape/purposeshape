@@ -31,8 +31,7 @@
 //! as the cache-key hash producer for the per-op Mesh cache (φ's wiring job).
 //!
 //! Fidget is a pure-Rust crate (no FFI, no native lib, no `build.rs`), so the
-//! crate compiles unconditionally on every supported target — no `cfg`-gate
-//! mirroring OCCT's `has_occt` is needed.
+//! crate compiles unconditionally on every supported target.
 //!
 //! # Design templates
 //!

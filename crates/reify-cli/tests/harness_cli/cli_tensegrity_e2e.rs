@@ -8,7 +8,7 @@
 //! They spawn the `reify` CLI. Hosted in `reify-eval` they had NO cargo build
 //! edge on `reify-cli` and resolved `target/<profile>/reify` by path, so they
 //! asserted against a binary that could predate the change under test — a
-//! false green (observed on #5618). `env!("CARGO_BIN_EXE_reify")` gives them a
+//! false green (observed on #5618). `CARGO_BIN_EXE_reify` gives them a
 //! real build edge: cargo builds this package's `[[bin]]` before running its
 //! integration tests.
 //!
@@ -106,5 +106,57 @@ fn pavilion_cli_prints_both_form_find_and_load_results() {
         stdout.contains("MembraneLoadResult {"),
         "expected `MembraneLoadResult {{…}}` in `reify eval` stdout — the θ load signal; \
          got:\n{stdout}"
+    );
+}
+
+/// The BT12 fixture (`docs/prds/v0_6/analysis-stratum.md`, leaf ι): a
+/// form-found T-prism loaded through the declared `tensegrity_load`.
+const TENSEGRITY_LOAD_EVAL: &str = "tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri";
+
+/// The value `reify eval` printed for `cell`, from its `<cell> = <value>` line.
+fn value_of<'s>(stdout: &'s str, cell: &str) -> Option<&'s str> {
+    let prefix = format!("{cell} = ");
+    stdout.lines().find_map(|line| line.strip_prefix(&prefix))
+}
+
+/// BT12: `reify check` passes the fixture's own constraints (converged, one
+/// displacement per node, one force delta per member), and `reify eval` prints a
+/// converged `TensegrityLoadResult` with 6 displacements and 12 force deltas.
+#[test]
+fn tensegrity_load_fixture_converges_with_one_entry_per_node_and_member() {
+    let fixture = common::workspace_root().join(TENSEGRITY_LOAD_EVAL);
+    assert!(
+        fixture.exists(),
+        "{} is missing; if it was renamed or relocated, update TENSEGRITY_LOAD_EVAL",
+        fixture.display()
+    );
+    let fixture = fixture.to_string_lossy();
+
+    let (status, stdout, stderr) = common::run_subcommand("check", &fixture);
+    assert!(
+        status.success() && stdout.contains("All constraints satisfied."),
+        "`reify check {TENSEGRITY_LOAD_EVAL}` must satisfy every constraint\n\
+         stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let (status, stdout, stderr) = common::run_subcommand("eval", &fixture);
+    assert!(
+        status.success(),
+        "`reify eval {TENSEGRITY_LOAD_EVAL}` exited non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("TensegrityLoadResult { converged: true,"),
+        "expected `TensegrityLoadResult {{ converged: true, … }}` in `reify eval` stdout; \
+         got:\n{stdout}"
+    );
+    assert_eq!(
+        value_of(&stdout, "TPrismUnderLoad.displacement_count"),
+        Some("6"),
+        "one displacement per T-prism node; stdout:\n{stdout}"
+    );
+    assert_eq!(
+        value_of(&stdout, "TPrismUnderLoad.force_delta_count"),
+        Some("12"),
+        "one force delta per T-prism member; stdout:\n{stdout}"
     );
 }

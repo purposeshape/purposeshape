@@ -1,4 +1,4 @@
-//! Box / cube / cylinder mesh fixtures, and the tolerance they share
+//! Box / cube / cylinder mesh fixtures, the tolerance they share, and the `mesh_aabb` measure
 //!
 //! Hoisted from `crates/reify-kernel-gmsh/tests/common/mod.rs` by task #6387,
 //! completing the dedup that #6200 deliberately deferred (that module's own doc
@@ -14,13 +14,16 @@
 //! survive undetected. Deduplicating the geometry means a correction lands
 //! everywhere at once.
 //!
-//! `reify-kernel-manifold`'s offset-taking `test_fixtures::unit_cube_mesh` is
-//! the one deliberate exception and keeps its own box literal: that module is
-//! reachable from the crate's plain library artifact (the `test-fixtures`
-//! feature path), where `reify-test-support` is not linkable because it is only
-//! a dev-dependency there. `crates/reify-kernel-manifold/tests/
-//! cube_fixture_agreement.rs` is the executable guard that keeps the two
-//! honest.
+//! The box's triangle index block has one definition,
+//! `crates/reify-ir/src/box_triangle_indices.rs`, which [`prismatic_box_mesh`]
+//! `include!`s. A box builder that cannot link this crate includes the same
+//! file rather than copying the block. `reify-kernel-manifold`'s offset-taking
+//! `test_fixtures::unit_cube_mesh` is one: that module is reachable from the
+//! crate's plain library artifact (the `test-fixtures` feature path), where
+//! `reify-test-support` is not linkable because it is only a dev-dependency
+//! there. It shares the index block and keeps only its own offset vertex
+//! literal, which `crates/reify-kernel-manifold/tests/cube_fixture_agreement.rs`
+//! checks against [`prismatic_box_mesh`].
 //!
 //! This module is deliberately NOT glob-exported from `lib.rs` (see the note
 //! there): `assert_rel`, `unit_cube_mesh`, `prismatic_box_mesh`,
@@ -28,8 +31,13 @@
 //! hoisting them into the crate root, which many test files glob-import via
 //! `use reify_test_support::*;`, would risk an E0659 ambiguity against any
 //! future same-named item (compare `assert_rel_close` in reify-stdlib/reify-cli
-//! and the private `unit_cube_mesh` in reify-ir). Spell the module path:
+//! and reify-ir's `#[cfg(test)]` `unit_cube_mesh`, which builds its cube from
+//! the same index block). Spell the module path:
 //! `reify_test_support::mesh_fixtures::…`.
+//!
+//! [`mesh_aabb`] is the one exception: it was crate-root API before it moved
+//! here, so `lib.rs` re-exports it by name, and `reify_test_support::mesh_aabb`
+//! is its canonical path outside this crate.
 
 use reify_ir::Mesh;
 
@@ -73,9 +81,8 @@ pub fn assert_rel(actual: f64, expected: f64, rel: f64, what: &str) {
 /// Axis-aligned box spanning `[0,lx] x [0,ly] x [0,lz]`: 8 vertices / 12
 /// outward-wound triangles, enclosed volume exactly `lx * ly * lz`.
 ///
-/// The winding is vetted OUTWARD (unlike `through_thickness_tests.rs`'s
-/// `slab_surface_mesh`), which is a precondition for every signed-volume and
-/// divergence-theorem assertion built on it.
+/// The winding is vetted OUTWARD, which is a precondition for every
+/// signed-volume and divergence-theorem assertion built on it.
 pub fn prismatic_box_mesh(lx: f32, ly: f32, lz: f32) -> Mesh {
     Mesh {
         vertices: vec![
@@ -88,21 +95,7 @@ pub fn prismatic_box_mesh(lx: f32, ly: f32, lz: f32) -> Mesh {
             lx, ly, lz, // 6
             0.0, ly, lz, // 7
         ],
-        #[rustfmt::skip]
-        indices: vec![
-            // -Z bottom (outward = -Z, so CW from +Z view)
-            0, 2, 1,  0, 3, 2,
-            // +Z top
-            4, 5, 6,  4, 6, 7,
-            // -Y front
-            0, 1, 5,  0, 5, 4,
-            // +Y back
-            3, 7, 6,  3, 6, 2,
-            // -X left
-            0, 4, 7,  0, 7, 3,
-            // +X right
-            1, 2, 6,  1, 6, 5,
-        ],
+        indices: include!("../../reify-ir/src/box_triangle_indices.rs").to_vec(),
         normals: None,
     }
 }
@@ -248,4 +241,76 @@ pub fn tessellated_cylinder_mesh(r: f32, h: f32, n: usize) -> Mesh {
 /// independent closed form rather than against itself.
 pub fn tessellated_cylinder_volume(r: f64, h: f64, n: usize) -> f64 {
     0.5 * (n as f64) * r * r * (2.0 * std::f64::consts::PI / n as f64).sin() * h
+}
+
+/// Compute the axis-aligned bounding box of a tessellated [`reify_ir::Mesh`]
+/// by scanning its flat `[x0,y0,z0,x1,y1,z1,...]` vertex buffer.
+///
+/// Shared replacement for the private `mesh_aabb` copies duplicated across
+/// `reify-eval`'s e2e tests (task 4959; surfaced by task 3963 code review).
+///
+/// Uses `chunks_exact(3)` to walk the buffer, so if `mesh.vertices.len()` is
+/// not a multiple of 3 the trailing partial vertex is silently ignored (see
+/// `test_mesh_aabb_ignores_trailing_partial_vertex`).
+///
+/// # Panics
+/// Panics if `mesh.vertices` is empty.
+pub fn mesh_aabb(mesh: &reify_ir::Mesh) -> ([f32; 3], [f32; 3]) {
+    assert!(!mesh.vertices.is_empty(), "mesh_aabb: vertex buffer is empty");
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for v in mesh.vertices.chunks_exact(3) {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(v[axis]);
+            max[axis] = max[axis].max(v[axis]);
+        }
+    }
+    (min, max)
+}
+
+#[cfg(test)]
+mod tests {
+    /// mesh_aabb: computes the correct (min, max) AABB over a known flat
+    /// vertex buffer.
+    #[test]
+    fn test_mesh_aabb_known_bounds() {
+        let mesh = reify_ir::Mesh {
+            vertices: vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, -1.0, -2.0, -3.0],
+            indices: vec![],
+            normals: None,
+        };
+        let (min, max) = super::mesh_aabb(&mesh);
+        assert_eq!(min, [-1.0, -2.0, -3.0], "unexpected min; got {min:?}");
+        assert_eq!(max, [1.0, 2.0, 3.0], "unexpected max; got {max:?}");
+    }
+
+    /// mesh_aabb: panics on a mesh with an empty vertex buffer.
+    #[test]
+    #[should_panic(expected = "vertex buffer is empty")]
+    fn test_mesh_aabb_empty_vertices_panics() {
+        let mesh = reify_ir::Mesh {
+            vertices: vec![],
+            indices: vec![],
+            normals: None,
+        };
+        let _ = super::mesh_aabb(&mesh);
+    }
+
+    /// mesh_aabb: a vertex buffer whose length is not a multiple of 3 is
+    /// tolerated by silently ignoring the trailing partial vertex, since the
+    /// scan uses `chunks_exact(3)`. Pins down this documented tolerance so a
+    /// future change to the scan strategy doesn't shift it unnoticed.
+    #[test]
+    fn test_mesh_aabb_ignores_trailing_partial_vertex() {
+        let mesh = reify_ir::Mesh {
+            // Trailing lone `99.0` is a malformed partial vertex; it must not
+            // affect min/max (e.g. by leaking into axis 0 of a phantom vertex).
+            vertices: vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 99.0],
+            indices: vec![],
+            normals: None,
+        };
+        let (min, max) = super::mesh_aabb(&mesh);
+        assert_eq!(min, [0.0, 0.0, 0.0], "unexpected min; got {min:?}");
+        assert_eq!(max, [1.0, 2.0, 3.0], "unexpected max; got {max:?}");
+    }
 }

@@ -5,9 +5,10 @@
 # affected workspace-crate set per docs/prds/verify-scope-contract.md §3 C3/C4/C5.
 #
 # Assertions (B8 battery):
-#   1. C4: Cargo.lock (global) forces ALL
-#   2. C1/§5: non-crate paths (docs/**, gui/src/**) contribute no crates (no ALL)
-#   3. C5: unmappable path forces ALL
+#   1. C4: Cargo.lock (global) forces ALL (a ROUTING row, item 20)
+#   2. C1/§5: non-crate paths (docs/**, gui/src/**) contribute no crates (no
+#      ALL) (ROUTING rows, item 20)
+#   3. C5: unmappable path forces ALL (a ROUTING row, item 20)
 #   4. crates/<leaf-crate>/** maps to itself (reify-cli has no dependents)
 #   5. gui/src-tauri/** maps to reify-gui
 #   6. reverse closure of reify-core is NOT the ALL sentinel
@@ -22,21 +23,21 @@
 #  12. (task 4938) tests/infra/* non-crate allowlist composes with crate
 #      accumulation in a mixed diff (narrows; does not force ALL)
 #  13. (task 4938 amendment; unified by task 5124) drift guard:
-#      affected_crates(occt-seed) equals occt_touching_set — both now
-#      delegate to the single shared _reify_compile_closure helper
-#      (scripts/occt-scope-lib.sh), and this cross-check fails loudly if
-#      that ever regresses
-#  14. (task 5124) _reify_compile_closure — the shared helper both wrappers
-#      delegate to — is exercised directly: its output equals
-#      occt_touching_set and contains the seed crate
+#      affected_crates(occt-seed) equals occt_touching_set — the lib's
+#      affected_crates_closure and occt_touching_set share one compile
+#      closure, and this cross-check fails loudly if either's seed handling
+#      regresses
+#  14. (task 5124; repointed by task 9319) affected_crates_closure, the lib's
+#      public closure entry, seeded by name (bypassing attribution): its
+#      output equals occt_touching_set, which shares its closure helper
 #  15. (task 6292) cold registry cache: with CARGO_HOME redirected to an
 #      empty dir, affected_crates fails wide into the C5 ALL path and emits
-#      the fallback diagnostic on stderr — i.e. _reverse_closure's
+#      the fallback diagnostic on stderr — i.e. affected_crates_closure's
 #      `cargo metadata` performs no network I/O — and does so inside a 5s
 #      wall-clock bound that separately guards the pre-commit-hook stall
 #      hazard (the ALL/diagnostic pair is what discriminates; see the
 #      "WHAT PROVES WHAT" note on that block)
-#  16. (task 6292) argv coverage: _reverse_closure invokes cargo metadata
+#  16. (task 6292) argv coverage: affected_crates_closure invokes cargo metadata
 #      with --offline alongside task 6277's --locked
 #  17. (task 7427) INERT-SPOT: the inert class (docs/**, *.md, *.yaml, *.yml)
 #      is ONE list shared with verify.sh's decide_scope, so a mixed
@@ -56,14 +57,43 @@
 #      crate is unioned into the closure's result, never seeded (a set
 #      equality against the crate's source-touch closure, with the premise
 #      that makes it discriminate pinned alongside); plus a drift
-#      guard pinning _REIFY_DAG_GATE_CRATE to a real workspace member that
+#      guard pinning the module's DAG_GATE_CRATE to a real workspace member that
 #      hosts the gate; and a manifest whose crate resolves to no workspace
 #      package is exactly ALL, composing with task 6268's unresolvable-seed
 #      C5 arm
-#  20. (task 7491) OVERLAP-MIRROR-PARITY: scripts/reify_path_attribution.py,
-#      the Python mirror of this lib's per-path attribution, agrees with it
-#      on every tracked path plus a fixed boundary-probe list, and loads with
-#      no site-packages; plus a non-vacuity check on the bash side
+#  20. (task 9319) ROUTING: named boundary cases through affected_crates over
+#      a synthetic workspace (a subshell-scoped cargo() stub), each with a
+#      hand-written expected set — crate src and tests/ files, an inert
+#      crates/README.md against a crate-owned README, a per-crate manifest,
+#      tests/infra and its prefix boundary (tests/infrastructure/), docs,
+#      every C4 global glob, an empty crate name, a crates/ root manifest,
+#      the dev-dep-of-a-dev-dep exclusion, gui/src-tauri, gui/src, a renamed
+#      or deleted crate directory (with its stderr cause) and an unmappable
+#      path.
+#      (task 8662) ONCE pins one `attribute` (and at most one `closure`) per
+#      affected_crates call
+#  21. (task 8662) PATH-FACTS: reify_path_attribution.py's `attribute` CLI
+#      prints one record of independent facts (is_global, inert, tree, seed
+#      and unioned crates) per input line, in order; JSON agrees with TSV;
+#      bad argv exits non-zero
+#  22. (task 8662) CLOSURE: reify_path_attribution.py's `closure` CLI over a
+#      synthetic workspace — normal/build edges propagate, a dev edge only
+#      from the tested member, non-members never reported; an unknown seed is
+#      an empty exit-0 answer, malformed metadata exits non-zero; and
+#      affected_crates_closure (task 9319) prints the same A B E F G, fails
+#      wide to ALL naming the unresolvable seed for an unknown one, and prints
+#      nothing for no seeds
+#  23. (task 8662) GUARD: occt-scope-lib.sh and affected-crates-lib.sh each
+#      refuse to source without reify_path_attribution.py next to them,
+#      naming the module
+#  24. (task 9993) cold-registry pin: an empty CARGO_HOME cannot narrow
+#      reify-core's closure before the suite's own cargo fetch runs (negative
+#      control), and once that fetch has filled it, affected_crates and
+#      _workspace_member_dirs give exactly their warm answers
+#  25. (task 9319, folding #7766) with real cargo, a source file under a crate
+#      directory that names no workspace package is exactly ALL, its stderr
+#      naming the unresolvable seed and not a cargo failure; reify-doc is the
+#      positive control that still narrows
 
 set -euo pipefail
 
@@ -77,71 +107,183 @@ source "$SCRIPT_DIR/test_helpers.sh"
 source "$REPO_ROOT/scripts/affected-crates-lib.sh"
 
 # Also source occt-scope-lib.sh (read-only usage — sourcing, not editing) so
-# this file can cross-check _reverse_closure's ported compile-closure
-# algorithm against occt_touching_set's independent implementation of the
-# same model. See the drift-guard assertion below.
+# this file can cross-check affected_crates_closure against occt_touching_set.
+# Both delegate to the same compile-closure helper, so the cross-check pins
+# each caller's seed handling, not the helper. See the drift-guard assertion
+# below.
 [ -f "$REPO_ROOT/scripts/occt-scope-lib.sh" ] || { echo "ERROR: occt-scope-lib.sh not found at $REPO_ROOT/scripts/occt-scope-lib.sh"; exit 1; }
 source "$REPO_ROOT/scripts/occt-scope-lib.sh"
 
+source "$SCRIPT_DIR/cargo_inputs_lib.sh"
+
+# The attribution module's CLI: the suite reads the module's values through it
+# rather than through any lib's internals.
+_ATTRIBUTION_CLI="$REPO_ROOT/scripts/reify_path_attribution.py"
+
 echo "=== affected-crates-lib drift tests ==="
 
+# The workspace's locked registry inputs, for every target:
+# affected_crates_closure's and _workspace_member_dirs' unfiltered
+# `cargo metadata --offline` needs them all.
+_acl_fetch_cargo_inputs() { cargo_inputs_fetch --manifest-path "$REPO_ROOT/Cargo.toml"; }
+
+echo ""
+echo "--- Cargo inputs ---"
+assert_infra_input "cargo fetch --locked obtains the workspace's locked registry inputs (all targets)" \
+    "$CARGO_INPUTS_UNAVAILABLE_RC" _acl_fetch_cargo_inputs
+
 # ---------------------------------------------------------------------------
-# Preflight (review follow-up, task 6292): warm-registry-cache dependency.
+# Synthetic workspaces, shared by ROUTING and CLOSURE: a hand-built
+# `cargo metadata` answer, served to a lib entry by a stubbed cargo.
+# ---------------------------------------------------------------------------
+
+# _synthetic_cargo_meta <package>... [-- <non-member package>...] — print
+# `cargo metadata --format-version 1` JSON holding the keys the closure reads:
+# workspace_members, packages and resolve.nodes. A <package> is
+# <name>[:<dep>:<kind>]..., one <dep>:<kind> pair per edge to a dependency,
+# <kind> being normal, build or dev. A package after `--` is in packages and
+# resolve.nodes but not in workspace_members. Exits non-zero on a malformed
+# <package>.
+_synthetic_cargo_meta() {
+    python3 -S -c '
+import json, sys
+KINDS = {"normal": None, "build": "build", "dev": "dev"}
+def pkg_id(name):
+    return f"{name} 0.1.0 (path+file:///w/{name})"
+specs = sys.argv[1:]
+first_non_member = specs.index("--") if "--" in specs else len(specs)
+members, packages, nodes = [], [], []
+for i, spec in enumerate(specs):
+    if i == first_non_member:
+        continue
+    name, *edge_fields = spec.split(":")
+    deps, kinds = edge_fields[0::2], edge_fields[1::2]
+    if not name or len(deps) != len(kinds) or not set(kinds) <= KINDS.keys():
+        sys.exit(f"_synthetic_cargo_meta: bad package {spec!r}: want <name>[:<dep>:<normal|build|dev>]...")
+    if i < first_non_member:
+        members.append(pkg_id(name))
+    packages.append({"id": pkg_id(name), "name": name})
+    nodes.append({"id": pkg_id(name),
+                  "deps": [{"pkg": pkg_id(d), "dep_kinds": [{"kind": KINDS[k]}]}
+                           for d, k in zip(deps, kinds)]})
+print(json.dumps({"workspace_members": members, "packages": packages,
+                  "resolve": {"nodes": nodes}}))
+' "$@"
+}
+
+# _with_stub_metadata <meta> <out-var> <err-var> <cmd>... — run <cmd> with
+# cargo stubbed to answer `metadata` with <meta>; any other cargo call fails,
+# so a wrong invocation reds instead of being served. Sets <out-var> to
+# <cmd>'s stdout and <err-var> to its stderr, and returns <cmd>'s status (1 if
+# stderr cannot be captured). The stub is defined in the command
+# substitution's subshell, so it never leaks into a real-cargo block.
+_with_stub_metadata() {
+    local _wsm_meta="$1" _wsm_out_var="$2" _wsm_err_var="$3" _wsm_errf _wsm_out _wsm_rc
+    shift 3
+    _wsm_errf="$(mktemp "${TMPDIR:-/tmp}/reify-stub-metadata-err.XXXXXX")" || return 1
+    _wsm_out="$(
+        cargo() { [ "${1:-}" = metadata ] || return 1; printf '%s\n' "$_wsm_meta"; }
+        "$@" 2>"$_wsm_errf"
+    )" && _wsm_rc=0 || _wsm_rc=$?
+    printf -v "$_wsm_out_var" '%s' "$_wsm_out"
+    printf -v "$_wsm_err_var" '%s' "$(cat "$_wsm_errf")"
+    rm -f "$_wsm_errf"
+    return "$_wsm_rc"
+}
+
+# ---------------------------------------------------------------------------
+# ROUTING (task 9319): named boundary cases through the public affected_crates.
 #
-# Every real-cargo closure assertion below (#4-#14) needs `cargo metadata
-# --format-version 1 --locked --offline` — the exact invocation
-# _reverse_closure makes — to SUCCEED. On a genuinely cold ~/.cargo (fresh
-# container, new host, a setup-dev.sh that never ran) it cannot, so
-# affected_crates fails wide to ALL and all ~10 of those assertions fail
-# pointing at the closure logic rather than at the missing cache. Assertion
-# #15 is the only one that EXPECTS ALL; it passes in that environment.
+# One row per class of path, each with a hand-written expected set, so
+# breaking one class reds that class's own row. The workspace is SYNTHETIC,
+# served by _with_stub_metadata. That keeps every expected set small, exact
+# and immune to the real graph moving, while still driving the whole public
+# path: the attribution facts, the routing precedence, the closure and its C5
+# arms. A C4 row's ALL prints the same as a C5 row's; PATH-FACTS pins which
+# fact a path carries.
 #
-# Advisory, never fatal: this changes no pass/fail semantics, it only makes a
-# cold-cache environment emit one legible CAUSE line instead of ten
-# misleading SYMPTOMS. Re-emitted just before test_summary so the explanation
-# lands next to the FAIL tally rather than scrolled off the top. Costs one
-# extra `cargo metadata` (~2s warm) on top of a suite that already makes a
-# dozen.
-# ---------------------------------------------------------------------------
-_COLD_REGISTRY_PREFLIGHT=""
-if ! ( cd "$REPO_ROOT" && cargo metadata --format-version 1 --locked --offline ) >/dev/null 2>&1; then
-    _COLD_REGISTRY_PREFLIGHT="COLD REGISTRY CACHE: \`cargo metadata --locked --offline\` fails in $REPO_ROOT, so every real-cargo closure assertion below fails wide to ALL. This is an environment problem, not a closure-logic bug — warm it with \`cargo fetch --locked\` (or run scripts/setup-dev.sh) and re-run."
-    echo ""
-    echo "!!! $_COLD_REGISTRY_PREFLIGHT"
-fi
-
-# ---------------------------------------------------------------------------
-# Step 1: C4 global-force — Cargo.lock forces ALL
+# Members, each edge pointing at the dependency:
+#   rt-leaf                          no edges
+#   rt-lib                           no edges
+#   rt-app         normal -> rt-lib
+#   rt-tested         dev -> rt-lib
+#   rt-tested-dev     dev -> rt-tested   a dev-dep of a dev-dep of rt-lib
+#   reify-gui                        no edges (gui/src-tauri's crate)
+#   reify-build-utils                no edges (the crate-DAG gate's host)
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- C4: global files force ALL ---"
+echo "--- ROUTING: named boundary cases through affected_crates (synthetic workspace) ---"
 
-assert "Cargo.lock forces ALL" \
-    test "$(affected_crates Cargo.lock)" = "ALL"
+_ROUTING_META=""
+_routing_meta_once() {
+    [ -n "$_ROUTING_META" ] && return 0
+    _ROUTING_META="$(_synthetic_cargo_meta rt-leaf rt-lib rt-app:rt-lib:normal \
+        rt-tested:rt-lib:dev rt-tested-dev:rt-tested:dev reify-gui reify-build-utils)"
+}
 
-# ---------------------------------------------------------------------------
-# Step 3: C1/§5 non-crate paths — no crates contributed, must NOT force ALL
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- §5 non-crate paths contribute nothing (not ALL) ---"
+# _routing_run <path>... — affected_crates over the synthetic workspace. Sets
+# _ROUTING_OUT (LC_ALL=C sorted, space-joined), _ROUTING_ERR and _ROUTING_RC.
+_ROUTING_OUT=""
+_ROUTING_ERR=""
+_ROUTING_RC=""
+_routing_run() {
+    local out=""
+    _routing_meta_once || return 1
+    _with_stub_metadata "$_ROUTING_META" out _ROUTING_ERR affected_crates "$@" \
+        && _ROUTING_RC=0 || _ROUTING_RC=$?
+    _ROUTING_OUT="$(printf '%s' "$out" | LC_ALL=C sort | tr '\n' ' ')"
+    _ROUTING_OUT="${_ROUTING_OUT% }"
+}
 
-assert "docs path -> empty" \
-    test -z "$(affected_crates docs/architecture/x.md)"
+_check_routing_case() {
+    # Usage: <path> <expected: LC_ALL=C sorted, space-joined; empty for none>
+    _routing_run "$1" || return 1
+    echo "$1: want=[$2] got=[$_ROUTING_OUT] rc=$_ROUTING_RC stderr=[$_ROUTING_ERR]"
+    [ "$_ROUTING_RC" = 0 ] && [ "$_ROUTING_OUT" = "$2" ]
+}
 
-assert "gui frontend -> empty" \
-    test -z "$(affected_crates gui/src/App.tsx)"
+# _routing_case <name> <path> <expected> — one row of the table below.
+_routing_case() {
+    assert "ROUTING $1: $2 -> [$3]" _check_routing_case "$2" "$3"
+}
 
-assert "tests/infra shell/python -> empty (no ALL)" \
-    test -z "$(affected_crates tests/infra/test_cpu_load_governance.sh)"
+_routing_case "crate src file"                 crates/rt-leaf/src/lib.rs   "rt-leaf"
+_routing_case "crate tests/ file"              crates/rt-leaf/tests/it.rs  "rt-leaf"
+_routing_case "crates/ README owned by no crate (inert)" \
+                                               crates/README.md            ""
+_routing_case "crate-owned README (attribution outranks inert)" \
+                                               crates/rt-leaf/README.md    "rt-leaf"
+_routing_case "per-crate manifest (DAG-gate crate unioned)" \
+                                               crates/rt-leaf/Cargo.toml   "reify-build-utils rt-leaf"
+_routing_case "tests/infra path"               tests/infra/test_cpu_load_governance.sh ""
+_routing_case "tests/infra prefix boundary (C5)" \
+                                               tests/infrastructure/x      "ALL"
+_routing_case "docs/ path"                     docs/architecture/x.md      ""
+_routing_case "workspace-root Cargo.toml (C4)" Cargo.toml                  "ALL"
+_routing_case "workspace-root Cargo.lock (C4)" Cargo.lock                  "ALL"
+_routing_case ".cargo/ config (C4)"            .cargo/config.toml          "ALL"
+_routing_case "tree-sitter-reify/ file (C4)"   tree-sitter-reify/grammar.js "ALL"
+_routing_case "rust-toolchain file (C4)"       rust-toolchain.toml         "ALL"
+_routing_case "empty crate name (C5)"          crates//x                   "ALL"
+_routing_case "crates/ root manifest (C5)"     crates/Cargo.toml           "ALL"
+_routing_case "dev-dep-only edge (a dev-dep of a dev-dep is excluded)" \
+                                               crates/rt-lib/src/lib.rs    "rt-app rt-lib rt-tested"
+_routing_case "gui/src-tauri path"             gui/src-tauri/src/main.rs   "reify-gui"
+_routing_case "gui/src frontend path"          gui/src/App.tsx             ""
+_routing_case "renamed or deleted crate directory (C5)" \
+                                               crates/rt-gone/src/lib.rs   "ALL"
+_routing_case "unmappable path (C5)"           some/unknown/place.zzz      "ALL"
 
-# ---------------------------------------------------------------------------
-# Step 5: C5 fail-wide — unmappable path forces ALL
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- C5: unmappable path forces ALL ---"
-
-assert "unmappable path -> ALL" \
-    test "$(affected_crates some/unknown/place.zzz)" = "ALL"
+# The renamed/deleted row's ALL must come from the closure's unresolvable-seed
+# C5 rule: affected_crates' own second empty-closure enforcement would print
+# ALL even with that rule gone, so only the diagnostic tells them apart.
+_check_routing_unresolved_seed_names_cause() {
+    _routing_run crates/rt-gone/src/lib.rs || return 1
+    echo "got=[$_ROUTING_OUT] stderr=[$_ROUTING_ERR]"
+    [[ "$_ROUTING_ERR" == *"seed crate(s) resolved to no workspace package"* ]]
+}
+assert "ROUTING renamed or deleted crate directory: stderr names the unresolvable seed" \
+    _check_routing_unresolved_seed_names_cause
 
 # ---------------------------------------------------------------------------
 # INERT-SPOT (task 7427): the inert class is ONE list, shared with decide_scope.
@@ -228,7 +370,9 @@ assert "leaf crate cli -> itself" \
     test "$(affected_crates crates/reify-cli/src/main.rs)" = "reify-cli"
 
 _check_gui_maps_reify_gui() {
-    affected_crates gui/src-tauri/src/main.rs | grep -qx reify-gui
+    local out
+    out="$(affected_crates gui/src-tauri/src/main.rs)" || return 1
+    grep -qx reify-gui <<< "$out"
 }
 assert "gui/src-tauri maps to reify-gui" _check_gui_maps_reify_gui
 
@@ -250,8 +394,9 @@ assert "reify-core closure is NOT the ALL sentinel" _check_reify_core_not_ALL
 
 _check_contains() {
     # Usage: _check_contains <expected-crate> <input-file-path>
-    local expected="$1" input_path="$2"
-    affected_crates "$input_path" | grep -qx "$expected"
+    local expected="$1" input_path="$2" out
+    out="$(affected_crates "$input_path")" || return 1
+    grep -qx "$expected" <<< "$out"
 }
 assert "reify-core closure contains reify-ir"    _check_contains reify-ir    crates/reify-core/src/lib.rs
 assert "reify-core closure contains reify-eval"  _check_contains reify-eval  crates/reify-core/src/lib.rs
@@ -274,8 +419,9 @@ assert "reify-ir closure is NOT the ALL sentinel" _check_reify_ir_not_ALL
 # closure that walks ALL dep kinds (null/build/dev) transitively
 # over-approximates this.
 #
-# Ground-truth facts (independently known, not a clone of _reverse_closure's
-# algorithm — verified against scripts/occt-scope-lib.sh:occt_touching_set,
+# Ground-truth facts (independently known, not a clone of
+# affected_crates_closure's algorithm — verified against
+# scripts/occt-scope-lib.sh:occt_touching_set,
 # which computes the OCCT-touching set from the FORWARD direction):
 #   - reify-eval dev-deps reify-kernel-occt (crates/reify-eval/Cargo.toml) ->
 #     reify-eval's own tests DO compile OCCT.
@@ -295,8 +441,9 @@ echo "--- Task 4938 Fix #1: dev-dep non-transitivity ---"
 
 _check_not_contains() {
     # Usage: _check_not_contains <unexpected-crate> <input-file-path>
-    local unexpected="$1" input_path="$2"
-    ! affected_crates "$input_path" | grep -qx "$unexpected"
+    local unexpected="$1" input_path="$2" out
+    out="$(affected_crates "$input_path")" || return 1
+    ! grep -qx "$unexpected" <<< "$out"
 }
 
 _check_occt_seed_not_ALL() {
@@ -319,7 +466,7 @@ assert "OCCT-seed closure contains reify-eval (direct dev-dependent whose own te
 # Amendment (code-review follow-up, task 4938; unified by task 5124): drift
 # guard between the two callers of the shared compile-closure model.
 #
-# _reverse_closure (scripts/affected-crates-lib.sh) and occt_touching_set
+# affected_crates_closure (scripts/affected-crates-lib.sh) and occt_touching_set
 # (scripts/occt-scope-lib.sh) both delegate to the single shared
 # `_reify_compile_closure` helper (scripts/occt-scope-lib.sh) for the
 # adj_normal/adj_dev + normal_closure algorithm (the PRD calls this "reused
@@ -341,32 +488,33 @@ assert "affected_crates(occt-seed) equals occt_touching_set (both delegate to th
     _check_occt_seed_matches_touching_set
 
 # ---------------------------------------------------------------------------
-# Task 5124: direct exercise of the extracted shared helper.
+# Task 5124 (repointed by task 9319): the lib's public closure entry, seeded
+# by NAME.
 #
-# _reify_compile_closure (scripts/occt-scope-lib.sh) is the single
-# implementation of the adj_normal/adj_dev + normal_closure model that both
-# occt_touching_set and _reverse_closure delegate to. This calls it directly
-# (bypassing both wrappers) to guard against a helper that silently returns
-# nothing — a regression the drift-guard assert above would miss if both
-# wrappers happened to be broken identically.
+# affected_crates_closure (scripts/affected-crates-lib.sh) takes seed crate
+# names on argv. The drift guard above reaches it through affected_crates'
+# path attribution; this seeds it with reify-kernel-occt by name, bypassing
+# attribution, and compares it with real cargo against occt_touching_set,
+# which shares the same `_reify_compile_closure` helper. So it pins the entry's
+# argv seed handling, not the helper; a closure that lost its own seed would
+# lose it on both sides, and the OCCT-seed membership check above is what
+# catches that.
+#
+# Real cargo, so this stays ahead of every cargo() stub section below.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Task 5124: _reify_compile_closure direct exercise ---"
+echo "--- Task 5124: affected_crates_closure seeded by name ---"
 
-_check_compile_closure_matches_occt() {
-    local from_helper from_occt
-    from_helper="$(cargo metadata --format-version 1 2>/dev/null | _reify_compile_closure reify-kernel-occt | sort -u)"
+_check_closure_entry_matches_occt() {
+    local from_entry from_occt
+    from_entry="$(affected_crates_closure reify-kernel-occt | sort -u)"
     from_occt="$(occt_touching_set | sort -u)"
-    [ "$from_helper" = "$from_occt" ]
+    echo "affected_crates_closure reify-kernel-occt: [${from_entry//$'\n'/ }]"
+    echo "occt_touching_set:                         [${from_occt//$'\n'/ }]"
+    [ "$from_entry" = "$from_occt" ]
 }
-assert "_reify_compile_closure(reify-kernel-occt) equals occt_touching_set" \
-    _check_compile_closure_matches_occt
-
-_check_compile_closure_contains_seed() {
-    cargo metadata --format-version 1 2>/dev/null | _reify_compile_closure reify-kernel-occt | grep -qx reify-kernel-occt
-}
-assert "_reify_compile_closure(reify-kernel-occt) contains reify-kernel-occt (seed itself)" \
-    _check_compile_closure_contains_seed
+assert "affected_crates_closure reify-kernel-occt equals occt_touching_set" \
+    _check_closure_entry_matches_occt
 
 # ---------------------------------------------------------------------------
 # Task 4938 Fix #2 composition guard: the tests/infra/* non-crate allowlist
@@ -385,7 +533,9 @@ _check_mixed_not_ALL() {
 assert "mixed tests/infra + crate diff is NOT the ALL sentinel" _check_mixed_not_ALL
 
 _check_mixed_contains_reify_doc() {
-    affected_crates tests/infra/test_cpu_load_governance.sh crates/reify-doc/src/lib.rs | grep -qx reify-doc
+    local out
+    out="$(affected_crates tests/infra/test_cpu_load_governance.sh crates/reify-doc/src/lib.rs)" || return 1
+    grep -qx reify-doc <<< "$out"
 }
 assert "mixed tests/infra + crate diff contains reify-doc" _check_mixed_contains_reify_doc
 
@@ -393,7 +543,7 @@ assert "mixed tests/infra + crate diff contains reify-doc" _check_mixed_contains
 # EXAMPLES-CORPUS (task 7427): examples/**/*.ri maps to its reader crates.
 #
 # The examples/ tree is a test CORPUS: compiled Rust test targets walk it and
-# open .ri leaves by path. With no _file_to_crate rule for it, every one of the
+# open .ri leaves by path. With no seed rule for it, every one of the
 # 264 tracked .ri files was an unmappable path — so the C5 arm fired and an
 # .ri-only edit became the most expensive diff shape in the repo (a full
 # workspace verify for a corpus edit). Mapping it to the declared reader set
@@ -415,7 +565,9 @@ assert "examples/*.ri is NOT the ALL sentinel" _check_examples_ri_not_ALL
 
 _check_examples_ri_contains() {
     # Usage: _check_examples_ri_contains <expected-crate>
-    affected_crates examples/foo.ri | grep -qx "$1"
+    local out
+    out="$(affected_crates examples/foo.ri)" || return 1
+    grep -qx "$1" <<< "$out"
 }
 assert "examples/*.ri closure contains reify-eval"           _check_examples_ri_contains reify-eval
 assert "examples/*.ri closure contains reify-compiler"       _check_examples_ri_contains reify-compiler
@@ -468,7 +620,7 @@ echo "--- RI-CORPUS-DRIFT: every workspace member whose Rust sources read the ex
 # meaning "every member" the moment one is added outside `crates/`, which is how
 # this derivation first missed gui/src-tauri (reify-gui `include_str!`s a corpus
 # leaf at compile time) and then tree-sitter-reify. Empty output means
-# `cargo metadata` failed — see the cold-registry preflight above.
+# `cargo metadata` failed.
 _workspace_member_dirs() {
     local meta
     meta="$( cd "$REPO_ROOT" && cargo metadata --format-version 1 --locked --offline 2>/dev/null )" || return 0
@@ -498,11 +650,19 @@ for d, name in sorted(rows, key=lambda r: (-len(r[0]), r[0])):
 # OVER-derivation is the safe direction: it can only force a DECLARATION, and an
 # extra declared crate merely widens — the direction of error C5 already blesses.
 #
-# A member with no §5 mapping rule of its own (tree-sitter-reify, which
-# _is_global widens to ALL on its own edits) is still swept and still has to be
-# declared if it ever reads the corpus: an examples/*.ri edit must reach the
-# tests of every crate that opens those bytes, whatever that crate's own edits do.
+# A member with no §5 mapping rule of its own (tree-sitter-reify, which the
+# module's is_global fact widens to ALL on its own edits) is still swept and
+# still has to be declared if it ever reads the corpus: an examples/*.ri edit
+# must reach the tests of every crate that opens those bytes, whatever that
+# crate's own edits do.
 _RI_CORPUS_READ_RE='examples/|"examples"'
+
+# The DECLARED reader set: the module's seeds for a corpus leaf, read through
+# its public CLI once.
+_declared_corpus_readers() {
+    printf 'examples/x.ri\n' | python3 -S "$_ATTRIBUTION_CLI" attribute | cut -f4 | tr ',' ' '
+}
+_DECLARED_CORPUS_READERS="$(_declared_corpus_readers)" || _DECLARED_CORPUS_READERS=""
 
 _derived_ri_corpus_crates() {
     local members
@@ -541,12 +701,13 @@ _check_derived_subset_of_declared() {
     local derived missing=""
     derived="$(_derived_ri_corpus_crates)"
     echo "derived:  [$(printf '%s' "$derived" | tr '\n' ' ')]"
-    echo "declared: [${_RI_CORPUS_CRATES:-<unset>}]"
+    echo "declared: [$_DECLARED_CORPUS_READERS]"
     [ -n "$derived" ] || { echo "derivation produced NOTHING — cargo metadata, the grep or the projection broke"; return 1; }
+    case "$_DECLARED_CORPUS_READERS" in ""|-) echo "the module declared NO corpus readers"; return 1 ;; esac
     local c
     while IFS= read -r c; do
         [ -n "$c" ] || continue
-        case " ${_RI_CORPUS_CRATES:-} " in
+        case " $_DECLARED_CORPUS_READERS " in
             *" $c "*) ;;
             *) missing+=" $c" ;;
         esac
@@ -554,175 +715,82 @@ _check_derived_subset_of_declared() {
     [ -z "$missing" ] || { echo "UNDECLARED corpus readers:$missing"; return 1; }
     return 0
 }
-assert "derived examples/*.ri reader crates ⊆ declared _RI_CORPUS_CRATES" \
+assert "derived examples/*.ri reader crates ⊆ the module's declared corpus seeds" \
     _check_derived_subset_of_declared
 
 # ---------------------------------------------------------------------------
-# OVERLAP-MIRROR-PARITY (task 7491): scripts/reify_path_attribution.py mirrors
-# this lib's per-path attribution for the merge-queue overlap detector
-# (scripts/reify_overlap_detector.py). Both sides classify one path set and
-# must emit identical records, one per attribute:
-#   <path>\tG          _is_global
-#   <path>\tS:<crate>  each non-empty line _file_to_crate prints (a seed)
-#   <path>\tU:<crate>  _is_crate_manifest -> _REIFY_DAG_GATE_CRATE (a union)
-#
-# The path set is every tracked path (so a new arm for a real tracked shape
-# reds here unprompted) plus probes for each arm's glob boundaries, including
-# shapes absent from the tree. Predicates are compared individually, not
-# through affected_crates(): the two closure models differ by design, and
-# precedence is the caller's business on both sides.
-#
-# The bash side stays fork-free per path: redirect + mapfile, never `$(...)`.
-# Needs no cargo. The Python side runs under `python3 -S`, so it proves the
-# mirror loads with no site-packages — the shape of the gate's interpreter.
+# ONCE (task 8662; PRD D10): affected_crates runs the module ONCE per
+# invocation over its whole path list — one `attribute`, plus one `closure`
+# only when something seeds — never once per path (#7491 measured 73 s per
+# path against 3.9 s fork-free over 4,725 paths). A python3 shim on PATH logs
+# every invocation.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- OVERLAP-MIRROR-PARITY: the Python attribution mirror agrees with this lib on every tracked path ---"
+echo "--- ONCE: affected_crates runs attribute once per call, closure at most once ---"
 
-_OVERLAP_MIRROR_PROBES=(
-    Cargo.toml Cargo.lock .cargo/config.toml tree-sitter-reify/grammar.js
-    rust-toolchain rust-toolchain.toml rust-toolchain-nightly/x
-    crates/foo/src/lib.rs crates/foo/ crates/foo crates//x
-    crates/Cargo.toml crates//Cargo.toml crates/a/b/Cargo.toml crates/foo/Cargo.toml
-    gui/src-tauri/Cargo.toml gui/src-tauri/src/main.rs gui/src/App.tsx
-    examples/foo.ri examples/auto/bearing_unsat.ri examples/.ri
-    examples/foo.gcode examples/README.md
-    docs/x.md README.md dark-factory-orchestrator.yaml
-    tests/infra/x.sh scripts/verify.sh some/unknown/place.zzz
-)
+_ONCE_DONE=""
+_ONCE_DOCS_N=0
+_ONCE_DOCS_OUT=""
+_ONCE_DOCS_LOG=""
+_ONCE_CLI_N=0
+_ONCE_CLI_OUT=""
+_ONCE_CLI_LOG=""
 
-_OVERLAP_MIRROR_DONE=""
-_OVERLAP_MIRROR_PATHS=0
-_OVERLAP_MIRROR_PY_RC=""
-_OVERLAP_MIRROR_PY_ERR=""
-_OVERLAP_MIRROR_BASH_RECORDS=0
-_OVERLAP_MIRROR_PY_RECORDS=0
-_OVERLAP_MIRROR_DIFF_RC=""
-_OVERLAP_MIRROR_DIFF=""
-_OVERLAP_MIRROR_G=0
-_OVERLAP_MIRROR_U=0
-_OVERLAP_MIRROR_CRATE_S=0
-_OVERLAP_MIRROR_TRACKED_CRATE_PATHS=0
-_OVERLAP_MIRROR_CORPUS_MISSING=""
-
-# _overlap_mirror_bash_records <path-file> <scratch-file> — the bash side's
-# records, unsorted, on stdout.
-_overlap_mirror_bash_records() {
-    local path_file="$1" scratch="$2" p c
-    local -a crates
-    while IFS= read -r p; do
-        if _is_global "$p"; then
-            printf '%s\tG\n' "$p"
-        fi
-        _file_to_crate "$p" >"$scratch"
-        mapfile -t crates <"$scratch"
-        for c in "${crates[@]}"; do
-            if [ -n "$c" ]; then
-                printf '%s\tS:%s\n' "$p" "$c"
-            fi
-        done
-        if _is_crate_manifest "$p"; then
-            printf '%s\tU:%s\n' "$p" "$_REIFY_DAG_GATE_CRATE"
-        fi
-    done <"$path_file"
+# _once_run <log> <path>... — affected_crates <path>... with the python3 shim
+# on PATH; its invocations land in <log>. Prints affected_crates' output.
+_once_run() {
+    local log="$1" shim real
+    shift
+    real="$(command -v python3)" || return 1
+    shim="$(dirname "$log")/bin"
+    mkdir -p "$shim"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexec %q "$@"\n' "$log" "$real" >"$shim/python3"
+    chmod +x "$shim/python3"
+    : >"$log"
+    ( PATH="$shim:$PATH"; affected_crates "$@" )
 }
 
-# _overlap_mirror_python_records <path-file> — the Python side's records,
-# unsorted, on stdout.
-_overlap_mirror_python_records() {
-    python3 -S -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-import reify_path_attribution as rpa
-for line in sys.stdin:
-    p = line.rstrip("\n")
-    a = rpa.attribute(p)
-    if a.is_global:
-        print(f"{p}\tG")
-    for c in sorted(a.seed_crates):
-        print(f"{p}\tS:{c}")
-    for c in sorted(a.unioned_crates):
-        print(f"{p}\tU:{c}")
-' "$REPO_ROOT/scripts" <"$1"
-}
-
-# _count_lines <pattern> <file> — grep -c, but 0 rather than exit 1 on no match.
-_count_lines() {
-    grep -cE "$1" "$2" || true
-}
-
-_overlap_mirror_probe_once() {
-    [ -n "$_OVERLAP_MIRROR_DONE" ] && return 0
+_once_probe_once() {
+    [ -n "$_ONCE_DONE" ] && return 0
     local dir
-    dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-overlap-mirror.XXXXXX")" || return 1
-    git -C "$REPO_ROOT" ls-files >"$dir/tracked"
-    { cat "$dir/tracked"; printf '%s\n' "${_OVERLAP_MIRROR_PROBES[@]}"; } >"$dir/paths"
-    _OVERLAP_MIRROR_PATHS="$(wc -l <"$dir/paths")"
-
-    _overlap_mirror_bash_records "$dir/paths" "$dir/scratch" >"$dir/bash.raw"
-    LC_ALL=C sort "$dir/bash.raw" >"$dir/bash"
-    _overlap_mirror_python_records "$dir/paths" >"$dir/py.raw" 2>"$dir/py.err" \
-        && _OVERLAP_MIRROR_PY_RC=0 || _OVERLAP_MIRROR_PY_RC=$?
-    LC_ALL=C sort "$dir/py.raw" >"$dir/py"
-    _OVERLAP_MIRROR_PY_ERR="$(tail -n 5 "$dir/py.err")"
-
-    _OVERLAP_MIRROR_BASH_RECORDS="$(wc -l <"$dir/bash")"
-    _OVERLAP_MIRROR_PY_RECORDS="$(wc -l <"$dir/py")"
-    diff "$dir/bash" "$dir/py" >"$dir/diff" && _OVERLAP_MIRROR_DIFF_RC=0 || _OVERLAP_MIRROR_DIFF_RC=$?
-    _OVERLAP_MIRROR_DIFF="$(sed -n '1,40p' "$dir/diff")"
-
-    _OVERLAP_MIRROR_G="$(_count_lines $'\tG$' "$dir/bash")"
-    _OVERLAP_MIRROR_U="$(_count_lines $'\tU:' "$dir/bash")"
-    _OVERLAP_MIRROR_CRATE_S="$(_count_lines '^crates/[^/]+/.*'$'\t''S:' "$dir/bash")"
-    _OVERLAP_MIRROR_TRACKED_CRATE_PATHS="$(_count_lines '^crates/[^/]+/' "$dir/tracked")"
-    local c
-    for c in $_RI_CORPUS_CRATES; do
-        if [ "$(_count_lines "^examples/.*\.ri"$'\t'"S:$c\$" "$dir/bash")" -eq 0 ]; then
-            _OVERLAP_MIRROR_CORPUS_MISSING+=" $c"
-        fi
-    done
-
+    local -a docs cli
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-once.XXXXXX")" || return 1
+    mapfile -t docs < <(git -C "$REPO_ROOT" ls-files 'docs/*.md')
+    mapfile -t cli < <(git -C "$REPO_ROOT" ls-files -- crates/reify-cli)
+    _ONCE_DOCS_N="${#docs[@]}"
+    _ONCE_CLI_N="${#cli[@]}"
+    _ONCE_DOCS_OUT="$(cd "$REPO_ROOT" && _once_run "$dir/docs.log" "${docs[@]}")"
+    _ONCE_DOCS_LOG="$(cat "$dir/docs.log")"
+    _ONCE_CLI_OUT="$(cd "$REPO_ROOT" && _once_run "$dir/cli.log" "${cli[@]}")"
+    _ONCE_CLI_LOG="$(cat "$dir/cli.log")"
     rm -rf "$dir"
-    _OVERLAP_MIRROR_DONE=1
-    return 0
+    _ONCE_DONE=1
 }
 
-# Emitted by every checker, per the _cold_cache_report convention below.
-_overlap_mirror_report() {
-    echo "paths=$_OVERLAP_MIRROR_PATHS bash records=$_OVERLAP_MIRROR_BASH_RECORDS python records=$_OVERLAP_MIRROR_PY_RECORDS python rc=$_OVERLAP_MIRROR_PY_RC"
-    echo "python stderr (tail): $_OVERLAP_MIRROR_PY_ERR"
-    echo "bash G=$_OVERLAP_MIRROR_G U=$_OVERLAP_MIRROR_U crates/<name>/ S=$_OVERLAP_MIRROR_CRATE_S tracked crates/<name>/ paths=$_OVERLAP_MIRROR_TRACKED_CRATE_PATHS corpus readers with no examples/*.ri record:[$_OVERLAP_MIRROR_CORPUS_MISSING]"
-    echo "diff bash python (rc=$_OVERLAP_MIRROR_DIFF_RC, first 40 lines):"
-    printf '%s\n' "$_OVERLAP_MIRROR_DIFF"
+# _once_count <log text> <verb> — invocations whose argv carries ` <verb>`.
+_once_count() {
+    grep -c -- " $2" <<<"$1" || true
 }
 
-_check_overlap_mirror_python_runs() {
-    _overlap_mirror_probe_once || return 1
-    _overlap_mirror_report
-    [ "$_OVERLAP_MIRROR_PY_RC" = "0" ] && [ "$_OVERLAP_MIRROR_PY_RECORDS" -gt 0 ]
+_check_once() {
+    # Usage: <docs|cli> <want attribute> <want closure>
+    local log out n
+    _once_probe_once || return 1
+    case "$1" in
+        docs) log="$_ONCE_DOCS_LOG"; out="$_ONCE_DOCS_OUT"; n="$_ONCE_DOCS_N" ;;
+        cli)  log="$_ONCE_CLI_LOG";  out="$_ONCE_CLI_OUT";  n="$_ONCE_CLI_N" ;;
+    esac
+    echo "$1: $n paths -> affected_crates [${out//$'\n'/ }]"
+    echo "python3 invocations (argv, first 160 chars):"
+    cut -c1-160 <<<"$log" | sed 's/^/  /'
+    [ "$n" -ge 2 ] \
+        && [ "$(_once_count "$log" attribute)" -eq "$2" ] \
+        && [ "$(_once_count "$log" closure)" -eq "$3" ]
 }
-assert "reify_path_attribution imports and classifies under plain python3 (no dark-factory venv needed)" \
-    _check_overlap_mirror_python_runs
-
-_check_overlap_mirror_records_equal() {
-    _overlap_mirror_probe_once || return 1
-    _overlap_mirror_report
-    [ "$_OVERLAP_MIRROR_PY_RC" = "0" ] && [ "$_OVERLAP_MIRROR_DIFF_RC" = "0" ]
-}
-assert "Python mirror attributes every tracked + probe path exactly as affected-crates-lib.sh does (global / seed crates / DAG-gate union)" \
-    _check_overlap_mirror_records_equal
-
-_check_overlap_mirror_not_vacuous() {
-    _overlap_mirror_probe_once || return 1
-    _overlap_mirror_report
-    [ "$_OVERLAP_MIRROR_G" -ge 1 ] \
-        && [ "$_OVERLAP_MIRROR_U" -ge 1 ] \
-        && [ -z "$_OVERLAP_MIRROR_CORPUS_MISSING" ] \
-        && [ "$_OVERLAP_MIRROR_TRACKED_CRATE_PATHS" -ge 1 ] \
-        && [ "$_OVERLAP_MIRROR_CRATE_S" -ge "$_OVERLAP_MIRROR_TRACKED_CRATE_PATHS" ]
-}
-assert "OVERLAP-MIRROR-PARITY guard is not vacuous: the bash side emits global, union, every corpus reader's examples/*.ri seed, and a seed per tracked crate path" \
-    _check_overlap_mirror_not_vacuous
+assert "ONCE: affected_crates over every tracked docs/**/*.md runs attribute exactly once and closure never" \
+    _check_once docs 1 0
+assert "ONCE: affected_crates over every tracked crates/reify-cli/** runs attribute exactly once and closure exactly once" \
+    _check_once cli 1 1
 
 # ---------------------------------------------------------------------------
 # GV-PREMISE (task 7427): the two crates the vitest-gate fixtures are built on.
@@ -777,6 +845,13 @@ assert "gui/src-tauri/Cargo.toml touch pulls in reify-build-utils (the second pe
 assert "a non-manifest source touch does NOT pull in reify-build-utils — the rule keys on the manifest, not on the crate" \
     _check_not_contains reify-build-utils crates/reify-expr/src/lib.rs
 
+# The crate-DAG gate's host crate: the module's unioned crates for a per-crate
+# manifest, read through its public CLI once.
+_dag_gate_crate() {
+    printf 'crates/x/Cargo.toml\n' | python3 -S "$_ATTRIBUTION_CLI" attribute | cut -f5
+}
+_DAG_GATE_CRATE="$(_dag_gate_crate)" || _DAG_GATE_CRATE=""
+
 # Unioned into the RESULT, never seeded. Compared as SETS against the public
 # seam's own answers rather than a hand-written crate list, so it cannot rot as
 # the graph moves. The fixture is reify-cli because it is a leaf (#4): its own
@@ -784,7 +859,7 @@ assert "a non-manifest source touch does NOT pull in reify-build-utils — the r
 # would drag in, cannot hide inside it.
 _reify_cli_closure_plus_gate() {
     { affected_crates crates/reify-cli/src/main.rs
-      printf '%s\n' "$_REIFY_DAG_GATE_CRATE"; } | sort -u
+      printf '%s\n' "$_DAG_GATE_CRATE"; } | sort -u
 }
 
 _check_manifest_unions_gate_into_result() {
@@ -804,7 +879,7 @@ assert "a manifest touch = its crate's source-touch closure + the DAG-gate crate
 # union, a regression to seeding would pass the equality unseen.
 _check_seeding_differs_from_union() {
     local seeded unioned
-    seeded="$(affected_crates crates/reify-cli/src/main.rs "crates/$_REIFY_DAG_GATE_CRATE/src/lib.rs")"
+    seeded="$(affected_crates crates/reify-cli/src/main.rs "crates/$_DAG_GATE_CRATE/src/lib.rs")"
     unioned="$(_reify_cli_closure_plus_gate)"
     echo "seeded (source touch of both): [$(printf '%s' "$seeded"  | tr '\n' ' ')]"
     echo "unioned:                       [$(printf '%s' "$unioned" | tr '\n' ' ')]"
@@ -822,21 +897,23 @@ assert "mixed docs + manifest diff is NOT the ALL sentinel (manifest rule compos
     _check_manifest_mixed_not_ALL
 
 _check_manifest_mixed_contains_gate() {
-    affected_crates docs/x.md crates/reify-expr/Cargo.toml | grep -qx reify-build-utils
+    local out
+    out="$(affected_crates docs/x.md crates/reify-expr/Cargo.toml)" || return 1
+    grep -qx reify-build-utils <<< "$out"
 }
 assert "mixed docs + manifest diff still contains reify-build-utils (the allowlist does not short-circuit the manifest rule)" \
     _check_manifest_mixed_contains_gate
 
-# SPOT drift guard: scripts/affected-crates-lib.sh hardcodes the gate's host
-# crate name in _REIFY_DAG_GATE_CRATE, and nothing downstream validates it —
+# SPOT drift guard: scripts/reify_path_attribution.py hardcodes the gate's host
+# crate name in DAG_GATE_CRATE, and nothing downstream validates it —
 # the name is appended OUTSIDE the reverse closure, so cargo never sees it
 # until verify.sh expands it into `-p <crate>`. Both assertions below READ the
 # constant rather than restating its value, so they pin it in the direction
 # that has teeth: a stale constant (gate relocated, crate renamed) reds here
 # instead of hard-failing every branch verify that touches a manifest with
 # "package ID specification did not match any packages".
-assert "_REIFY_DAG_GATE_CRATE names the crate that hosts the DAG gate (crates/<crate>/tests/crate_dag_assertion.rs)" \
-    test -f "$REPO_ROOT/crates/$_REIFY_DAG_GATE_CRATE/tests/crate_dag_assertion.rs"
+assert "the module's DAG_GATE_CRATE names the crate that hosts the DAG gate (crates/<crate>/tests/crate_dag_assertion.rs)" \
+    test -f "$REPO_ROOT/crates/$_DAG_GATE_CRATE/tests/crate_dag_assertion.rs"
 
 # Workspace membership is a fact distinct from directory layout: the root
 # Cargo.toml lists members explicitly, and a package name need not equal its
@@ -847,7 +924,7 @@ assert "_REIFY_DAG_GATE_CRATE names the crate that hosts the DAG gate (crates/<c
 # a dependency would pass a plain grep after being dropped from `members`.
 # python3 is already a hard dependency of this suite via _reify_compile_closure.
 _check_gate_crate_is_workspace_member() {
-    echo "_REIFY_DAG_GATE_CRATE=[$_REIFY_DAG_GATE_CRATE]"
+    echo "DAG_GATE_CRATE=[$_DAG_GATE_CRATE]"
     local meta
     if ! meta="$(cd "$REPO_ROOT" && cargo metadata --format-version 1 --locked --offline --no-deps)" \
         || [ -z "$meta" ]; then
@@ -856,9 +933,9 @@ _check_gate_crate_is_workspace_member() {
     fi
     printf '%s\n' "$meta" \
         | python3 -c 'import json,sys; meta=json.load(sys.stdin); sys.exit(0 if sys.argv[1] in {p["name"] for p in meta["packages"]} else 1)' \
-            "$_REIFY_DAG_GATE_CRATE"
+            "$_DAG_GATE_CRATE"
 }
-assert "_REIFY_DAG_GATE_CRATE is a real workspace member, so the -p selector verify.sh emits for it resolves" \
+assert "the module's DAG_GATE_CRATE is a real workspace member, so the -p selector verify.sh emits for it resolves" \
     _check_gate_crate_is_workspace_member
 
 # Composition with the unresolvable-seed C5 arm (task 6268). A manifest path
@@ -884,10 +961,81 @@ assert "C5 integrity: a manifest whose crate resolves to no workspace package ->
     _check_unresolvable_manifest_is_exactly_ALL
 
 # ---------------------------------------------------------------------------
+# #7766 (folded into task 9319): a source file under a crate directory that
+# names no workspace package is exactly ALL, through the closure's
+# unresolvable-seed C5 arm (task 6268).
+#
+# Real-world shapes: a file added under a typo'd or not-yet-declared crate
+# directory; a crate directory whose package name differs from its directory
+# name; a branch deleting a crate directory whose `members` entry was removed
+# on main earlier, so C4 never fires.
+#
+# Real cargo, so the seed reaches the closure and resolves to nothing. The
+# stderr check rules out the cargo-failure arm, and the diagnostic is pinned
+# because affected_crates' second empty-closure enforcement would print ALL
+# even with the closure's own rule gone. reify-doc is the positive control:
+# without it, the ALL assertion could go green by breaking attribution
+# wholesale, since every path would then fail wide.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- #7766: a source file under an unresolvable crate directory is exactly ALL ---"
+
+_GHOST_DONE=""
+_GHOST_OUT=""
+_GHOST_ERR=""
+_GHOST_CONTROL_OUT=""
+_GHOST_CONTROL_ERR=""
+
+_ghost_probe_once() {
+    [ -n "$_GHOST_DONE" ] && return 0
+    local errf
+    errf="$(mktemp "${TMPDIR:-/tmp}/reify-ghost-err.XXXXXX")" || return 1
+    _GHOST_OUT="$(affected_crates crates/reify-ghost/src/lib.rs 2>"$errf")"
+    _GHOST_ERR="$(cat "$errf")"
+    _GHOST_CONTROL_OUT="$(affected_crates crates/reify-doc/src/lib.rs 2>"$errf")"
+    _GHOST_CONTROL_ERR="$(cat "$errf")"
+    rm -f "$errf"
+    _GHOST_DONE=1
+}
+
+# Emitted per checker, per the _cold_cache_report convention.
+_ghost_report() {
+    echo "crates/reify-ghost/src/lib.rs -> [${_GHOST_OUT//$'\n'/ }] stderr=[$_GHOST_ERR]"
+    echo "crates/reify-doc/src/lib.rs   -> [${_GHOST_CONTROL_OUT//$'\n'/ }] stderr=[$_GHOST_CONTROL_ERR]"
+}
+
+_check_ghost_is_exactly_ALL() {
+    _ghost_probe_once || return 1
+    _ghost_report
+    [ "$_GHOST_OUT" = "ALL" ]
+}
+assert "#7766: a source file under an unresolvable crate directory -> exactly ALL" \
+    _check_ghost_is_exactly_ALL
+
+_check_ghost_names_unresolvable_seed() {
+    _ghost_probe_once || return 1
+    _ghost_report
+    [[ "$_GHOST_ERR" == *"affected-crates-lib.sh: seed crate(s) resolved to no workspace package — falling back to ALL"* ]] \
+        && [[ "$_GHOST_ERR" != *"cargo metadata --locked --offline failed"* ]]
+}
+assert "#7766: its stderr names the unresolvable seed, not a cargo failure" \
+    _check_ghost_names_unresolvable_seed
+
+_check_ghost_control_narrows() {
+    _ghost_probe_once || return 1
+    _ghost_report
+    [ -n "$_GHOST_CONTROL_OUT" ] && [ "$_GHOST_CONTROL_OUT" != "ALL" ] \
+        && grep -qx reify-doc <<<"$_GHOST_CONTROL_OUT" \
+        && [[ "$_GHOST_CONTROL_ERR" != *"seed crate(s) resolved to no workspace package"* ]]
+}
+assert "#7766 positive control: crates/reify-doc/src/lib.rs narrows to a closure containing reify-doc, with no unresolvable-seed diagnostic" \
+    _check_ghost_control_narrows
+
+# ---------------------------------------------------------------------------
 # Amendment (code-review follow-up, task 6277): --locked non-mutation check.
 #
 # --locked's whole purpose is refusing to rewrite Cargo.lock rather than
-# silently updating it (scripts/affected-crates-lib.sh _reverse_closure).
+# silently updating it (scripts/affected-crates-lib.sh affected_crates_closure).
 # Must run against the REAL cargo, so it is placed here — before the
 # cargo-failure stub section below redefines cargo() for the rest of this
 # shell (see that section's own placement comment). This only holds while
@@ -910,7 +1058,7 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # ---------------------------------------------------------------------------
 # Amendment (task 6292): cold-registry-cache containment.
 #
-# --offline, alongside task 6277's --locked, makes _reverse_closure's
+# --offline, alongside task 6277's --locked, makes affected_crates_closure's
 # `cargo metadata` hermetic: --locked only refuses to REWRITE Cargo.lock, it
 # does not forbid network I/O. With --offline, a cold registry cache must
 # fail FAST into the pre-existing C5 fail-wide ALL path
@@ -922,7 +1070,7 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # cold registry. Deliberately does NOT set CARGO_NET_OFFLINE (or any offline
 # cargo config, or pass --offline from here): that would force the behaviour
 # under test from OUTSIDE the code and pass identically with or without the
-# flag in _reverse_closure's argv — a tautological green. RUSTUP_HOME is
+# flag in affected_crates_closure's argv — a tautological green. RUSTUP_HOME is
 # left untouched (it is independent of CARGO_HOME), so toolchain resolution
 # still works and cargo fails for the intended offline-resolution reason.
 #
@@ -936,8 +1084,8 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # the flag — NOT the no-network proof it was originally documented as.
 # Measured on this host, two runs each: 0.15-0.35s with --offline, versus
 # 12.3-12.7s for the same cold probe with --offline stripped from
-# _reverse_closure's argv and the network reachable. The original 20s bound
-# sat above BOTH and so passed identically either way, i.e. it asserted
+# affected_crates_closure's argv and the network reachable. The original 20s
+# bound sat above BOTH and so passed identically either way, i.e. it asserted
 # nothing. 5s sits between them — ~14x over the slowest measured offline run,
 # ~2.4x under the fastest measured networked one — so it now fails on a
 # revert as well, and still catches an offline path that regresses into
@@ -945,7 +1093,7 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # before retuning it.
 #
 # `timeout` wraps the WHOLE affected_crates call, not just cargo: wrapping
-# only cargo would let _reverse_closure's `|| { echo ALL; return 0; }`
+# only cargo would let affected_crates_closure's `|| { echo ALL; return 0; }`
 # swallow the kill and FALSE-GREEN this assertion. Wrapping the whole call
 # makes a timeout yield rc=124 with empty output, which fails it instead.
 #
@@ -1023,8 +1171,8 @@ assert "cold CARGO_HOME: fails fast (<${_COLD_CACHE_MAX_MS}ms) — bounds the ho
     _check_cold_cache_fast
 
 # Pins only the stable `falling back to ALL` substring, NOT the parenthetical
-# cause wording, which _reverse_closure's diagnostic rewrites alongside the
-# flag. This proves the C5 fallback path is what fired.
+# cause wording, which affected_crates_closure's diagnostic rewrites alongside
+# the flag. This proves the C5 fallback path is what fired.
 _check_cold_cache_diagnostic() {
     _cold_cache_probe_once || return 1
     _cold_cache_report
@@ -1037,14 +1185,404 @@ assert "cold CARGO_HOME: emits the C5 fallback diagnostic on stderr" \
     _check_cold_cache_diagnostic
 
 # ---------------------------------------------------------------------------
+# Cold-registry pin (task 9993): the suite's own cargo fetch makes its real-cargo
+# reads independent of the registry cache. Real cargo, so like the block above
+# it precedes every cargo()-stub section. The home holds ~1.3GB once fetched.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- Cold-registry pin (task 9993): an empty CARGO_HOME, once the suite's fetch has run, gives the warm answers ---"
+
+_ACL_PIN_HOME="$(mktemp -d "${TMPDIR:-/tmp}/reify-acl-pin-cargo-home.XXXXXX")"
+trap 'rm -rf "$_ACL_PIN_HOME"' EXIT
+
+_acl_pin_closure() { ( cd "$REPO_ROOT" && affected_crates crates/reify-core/src/lib.rs 2>/dev/null ); }
+
+_ACL_WARM_CLOSURE="$(_acl_pin_closure)" || true
+_ACL_WARM_MEMBERS="$(_workspace_member_dirs)" || true
+_ACL_COLD_CLOSURE=""
+_ACL_COLD_MEMBERS=""
+
+_acl_pin_report() {
+    echo "warm closure: [$_ACL_WARM_CLOSURE]"
+    echo "cold closure: [$_ACL_COLD_CLOSURE]"
+    echo "warm members: [$_ACL_WARM_MEMBERS]"
+    echo "cold members: [$_ACL_COLD_MEMBERS]"
+}
+
+_check_acl_warm_closure_narrows() {
+    _acl_pin_report
+    [ -n "$_ACL_WARM_CLOSURE" ] && [ "$_ACL_WARM_CLOSURE" != "ALL" ]
+}
+assert "warm: reify-core's closure is a real narrowing, neither empty nor ALL" \
+    _check_acl_warm_closure_narrows
+
+_check_acl_warm_members_listed() {
+    _acl_pin_report
+    [ -n "$_ACL_WARM_MEMBERS" ]
+}
+assert "warm: _workspace_member_dirs lists the workspace members" \
+    _check_acl_warm_members_listed
+
+_ACL_COLD_CLOSURE="$(CARGO_HOME="$_ACL_PIN_HOME" _acl_pin_closure)" || true
+_check_acl_unfetched_home_is_ALL() {
+    _acl_pin_report
+    [ "$_ACL_COLD_CLOSURE" = "ALL" ]
+}
+assert "before the fetch, the empty CARGO_HOME can only fail wide to ALL (negative control)" \
+    _check_acl_unfetched_home_is_ALL
+
+CARGO_HOME="$_ACL_PIN_HOME" assert_infra_input "the suite's cargo fetch fills an empty CARGO_HOME" \
+    "$CARGO_INPUTS_UNAVAILABLE_RC" _acl_fetch_cargo_inputs
+
+_ACL_COLD_CLOSURE="$(CARGO_HOME="$_ACL_PIN_HOME" _acl_pin_closure)" || true
+_ACL_COLD_MEMBERS="$(CARGO_HOME="$_ACL_PIN_HOME" _workspace_member_dirs)" || true
+
+_check_acl_fetched_closure_is_warm() {
+    _acl_pin_report
+    [ "$_ACL_COLD_CLOSURE" = "$_ACL_WARM_CLOSURE" ]
+}
+assert "the fetched empty CARGO_HOME gives reify-core's warm closure" \
+    _check_acl_fetched_closure_is_warm
+
+_check_acl_fetched_members_are_warm() {
+    _acl_pin_report
+    [ "$_ACL_COLD_MEMBERS" = "$_ACL_WARM_MEMBERS" ]
+}
+assert "the fetched empty CARGO_HOME gives _workspace_member_dirs' warm list" \
+    _check_acl_fetched_members_are_warm
+
+rm -rf "$_ACL_PIN_HOME"
+
+# ---------------------------------------------------------------------------
+# PATH-FACTS (task 8662): the attribution module's public CLI contract.
+#
+# `reify_path_attribution.py attribute` reads paths on stdin and writes one
+# record per input line, in input order, an empty line included:
+#   <is_global>\t<inert>\t<tree>\t<seed_crates>\t<unioned_crates>\t<path>
+# Booleans are 0/1; crate sets are comma-joined and sorted, `-` when empty;
+# the path is last. The facts are independent: precedence between them is each
+# consumer's (affected_crates' lives in affected-crates-lib.sh), so a
+# crate-owned *.md reports BOTH its seed and inert=1.
+#
+# Needs no cargo. Runs under `python3 -S`, the shape of the gate's
+# interpreter. One CLI run per format feeds every checker below.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- PATH-FACTS: reify_path_attribution.py attribute prints independent per-path facts ---"
+
+# Expected TSV records, hand-derived from the contract. The empty path sits
+# mid-list so the in-order check proves an empty line keeps its slot.
+_PATH_FACTS_EXPECTED=(
+    $'0\t1\tcrates\t-\t-\tcrates/README.md'
+    $'0\t1\tcrates\treify-mcp\t-\tcrates/reify-mcp/src/tools/chunks/syntax.md'
+    $'0\t0\tgui_tauri\treify-gui\t-\tgui/src-tauri/src/main.rs'
+    $'0\t0\tgui_src\t-\t-\tgui/src/App.tsx'
+    $'0\t1\tgui_other\t-\t-\tgui/README.md'
+    $'0\t0\tgui_other\t-\t-\tgui/package.json'
+    $'0\t0\ttests_infra\t-\t-\ttests/infra/x.sh'
+    $'0\t0\texamples\t-\t-\texamples/foo.gcode'
+    $'0\t0\texamples\treify-cli,reify-compiler,reify-eval,reify-eval-fea-tests,reify-gui,reify-syntax,reify-test-support\t-\texamples/bracket.ri'
+    $'0\t1\tother\t-\t-\tdocs/x.md'
+    $'0\t0\tother\t-\t-\t'
+    $'1\t0\tother\t-\t-\tCargo.lock'
+    $'0\t0\tcrates\treify-expr\treify-build-utils\tcrates/reify-expr/Cargo.toml'
+    $'0\t0\tother\t-\t-\tscripts/verify.sh'
+)
+# The record the JSON check below requires to carry seeds.
+_PATH_FACTS_SEEDED_PROBE="examples/bracket.ri"
+
+_PATH_FACTS_DONE=""
+_PATH_FACTS_PROBES=()
+_PATH_FACTS_TSV_RC=""
+_PATH_FACTS_JSON_RC=""
+_PATH_FACTS_ERR=""
+_PATH_FACTS_ELAPSED_MS=""
+_PATH_FACTS_TSV=()
+_PATH_FACTS_JSON_TEXT=""
+
+_path_facts_probe_once() {
+    [ -n "$_PATH_FACTS_DONE" ] && return 0
+    local dir rec t0 t1
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-path-facts.XXXXXX")" || return 1
+    for rec in "${_PATH_FACTS_EXPECTED[@]}"; do
+        _PATH_FACTS_PROBES+=("${rec##*$'\t'}")
+    done
+    printf '%s\n' "${_PATH_FACTS_PROBES[@]}" >"$dir/in"
+
+    # Elapsed is reported for legibility only; it is never asserted.
+    t0="$(date +%s%N)"
+    python3 -S "$_ATTRIBUTION_CLI" attribute --format tsv <"$dir/in" >"$dir/tsv" 2>"$dir/err" \
+        && _PATH_FACTS_TSV_RC=0 || _PATH_FACTS_TSV_RC=$?
+    t1="$(date +%s%N)"
+    _PATH_FACTS_ELAPSED_MS=$(( (t1 - t0) / 1000000 ))
+    python3 -S "$_ATTRIBUTION_CLI" attribute --format json <"$dir/in" >"$dir/json" 2>>"$dir/err" \
+        && _PATH_FACTS_JSON_RC=0 || _PATH_FACTS_JSON_RC=$?
+    mapfile -t _PATH_FACTS_TSV <"$dir/tsv"
+    _PATH_FACTS_JSON_TEXT="$(cat "$dir/json")"
+    _PATH_FACTS_ERR="$(tail -n 5 "$dir/err")"
+    rm -rf "$dir"
+    _PATH_FACTS_DONE=1
+    return 0
+}
+
+_path_facts_report() {
+    echo "attribute: probes=${#_PATH_FACTS_PROBES[@]} tsv records=${#_PATH_FACTS_TSV[@]} tsv rc=$_PATH_FACTS_TSV_RC json rc=$_PATH_FACTS_JSON_RC elapsed=${_PATH_FACTS_ELAPSED_MS}ms (one process, not asserted)"
+    echo "stderr (tail): $_PATH_FACTS_ERR"
+    echo "tsv records:"
+    printf '  [%s]\n' "${_PATH_FACTS_TSV[@]+"${_PATH_FACTS_TSV[@]}"}"
+}
+
+# _path_facts_record <path> — the TSV record whose path column is <path>.
+_path_facts_record() {
+    local rec
+    for rec in "${_PATH_FACTS_TSV[@]+"${_PATH_FACTS_TSV[@]}"}"; do
+        if [ "${rec##*$'\t'}" = "$1" ]; then
+            printf '%s\n' "$rec"
+            return 0
+        fi
+    done
+    return 1
+}
+
+_check_path_facts_one_record_per_line_in_order() {
+    _path_facts_probe_once || return 1
+    _path_facts_report
+    [ "$_PATH_FACTS_TSV_RC" = "0" ] || return 1
+    [ "${#_PATH_FACTS_TSV[@]}" -eq "${#_PATH_FACTS_PROBES[@]}" ] || return 1
+    local i tabs
+    for i in "${!_PATH_FACTS_PROBES[@]}"; do
+        tabs="${_PATH_FACTS_TSV[$i]//[!$'\t']/}"
+        [ "${#tabs}" -eq 5 ] || { echo "record $i has ${#tabs} tabs, want 5"; return 1; }
+        [ "${_PATH_FACTS_TSV[$i]##*$'\t'}" = "${_PATH_FACTS_PROBES[$i]}" ] \
+            || { echo "record $i is for [${_PATH_FACTS_TSV[$i]##*$'\t'}], input line $i is [${_PATH_FACTS_PROBES[$i]}]"; return 1; }
+    done
+}
+assert "attribute: N input lines (one empty) -> exactly N six-column records, in input order, from one process" \
+    _check_path_facts_one_record_per_line_in_order
+
+# _check_path_facts_record_is <expected record> — the record for the expected
+# record's path equals it exactly.
+_check_path_facts_record_is() {
+    local want="$1" got
+    _path_facts_probe_once || return 1
+    _path_facts_report
+    got="$(_path_facts_record "${want##*$'\t'}")" || { echo "no record for [${want##*$'\t'}]"; return 1; }
+    echo "want: [$want]"
+    echo "got:  [$got]"
+    [ "$got" = "$want" ]
+}
+for _pf_rec in "${_PATH_FACTS_EXPECTED[@]}"; do
+    assert "attribute facts: [${_pf_rec//$'\t'/ | }]" _check_path_facts_record_is "$_pf_rec"
+done
+unset _pf_rec
+
+# --format json: one object per input line with the same facts as the TSV
+# record on that line (JSON booleans, sorted crate lists, the tree's value).
+_check_path_facts_json_agrees_with_tsv() {
+    _path_facts_probe_once || return 1
+    _path_facts_report
+    [ "$_PATH_FACTS_JSON_RC" = "0" ] || return 1
+    python3 -S -c '
+import json, sys
+json_text, probe, tsv_lines = sys.argv[1], sys.argv[2], sys.argv[3:]
+json_lines = json_text.split("\n") if json_text else []
+print(f"json lines={len(json_lines)} tsv lines={len(tsv_lines)}")
+if len(json_lines) != len(tsv_lines):
+    sys.exit(1)
+keys = {"path", "is_global", "inert", "tree", "seed_crates", "unioned_crates"}
+seen_probe = False
+for j, t in zip(json_lines, tsv_lines):
+    o = json.loads(j)
+    if set(o) != keys:
+        sys.exit(f"keys {sorted(o)} != {sorted(keys)}")
+    if not (isinstance(o["is_global"], bool) and isinstance(o["inert"], bool)):
+        sys.exit(f"non-boolean flag in {j}")
+    for k in ("seed_crates", "unioned_crates"):
+        if o[k] != sorted(o[k]):
+            sys.exit(f"{k} not a sorted list in {j}")
+    as_tsv = "\t".join([
+        str(int(o["is_global"])), str(int(o["inert"])), o["tree"],
+        ",".join(o["seed_crates"]) or "-", ",".join(o["unioned_crates"]) or "-",
+        o["path"],
+    ])
+    if as_tsv != t:
+        sys.exit(f"json {j!r} disagrees with tsv {t!r}")
+    seen_probe |= o["path"] == probe and len(o["seed_crates"]) > 0
+if not seen_probe:
+    sys.exit(f"no seeded json record for {probe}")
+' "$_PATH_FACTS_JSON_TEXT" "$_PATH_FACTS_SEEDED_PROBE" "${_PATH_FACTS_TSV[@]+"${_PATH_FACTS_TSV[@]}"}"
+}
+assert "attribute --format json: one object per line, each agreeing with its TSV record (examples/bracket.ri included)" \
+    _check_path_facts_json_agrees_with_tsv
+
+_check_path_facts_cli_rejects() {
+    local rc
+    python3 -S "$_ATTRIBUTION_CLI" "$@" </dev/null && rc=0 || rc=$?
+    echo "argv [$*] -> rc=$rc"
+    [ "$rc" -ne 0 ]
+}
+assert "the CLI rejects an unknown verb (non-zero exit)" \
+    _check_path_facts_cli_rejects no-such-verb
+assert "attribute rejects --format xml (non-zero exit)" \
+    _check_path_facts_cli_rejects attribute --format xml
+
+# ---------------------------------------------------------------------------
+# CLOSURE (task 8662): `reify_path_attribution.py closure SEED...` is the one
+# compile closure; occt-scope-lib.sh's _reify_compile_closure is its entry
+# point for occt_touching_set and affected_crates_closure.
+#
+# Hermetic: synthetic `cargo metadata` JSON, no cargo. Workspace members A-G
+# and one NON-member X:
+#   B dev->A   C dev->B   D normal->B   E build->A   F normal->A   G dev->F
+#   X normal->A   (in packages and resolve.nodes, absent from workspace_members)
+# A member is affected by seed A iff its own normal/build closure, or that of
+# one of its DIRECT dev-deps, reaches A. So the closure of A is exactly
+# A B E F G: C is out (a dev-dep of a dev-dep does not propagate), D is out
+# (B's dev edge is not compiled when testing D), X is out (not a member).
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- CLOSURE: reify_path_attribution.py closure (normal/build vs dev edges) ---"
+
+_CLOSURE_EXPECTED=$'A\nB\nE\nF\nG'
+_CLOSURE_META=""
+_closure_meta_once() {
+    [ -n "$_CLOSURE_META" ] && return 0
+    _CLOSURE_META="$(_synthetic_cargo_meta A B:A:dev C:B:dev D:B:normal E:A:build \
+        F:A:normal G:F:dev -- X:A:normal)"
+}
+
+# _closure_cli_run <stdin text> <arg>... — sets _CLOSURE_RUN_{RC,OUT,ERR}.
+_CLOSURE_RUN_RC=""
+_CLOSURE_RUN_OUT=""
+_CLOSURE_RUN_ERR=""
+_closure_cli_run() {
+    local input="$1" errf
+    shift
+    errf="$(mktemp "${TMPDIR:-/tmp}/reify-closure-err.XXXXXX")" || return 1
+    _CLOSURE_RUN_OUT="$(python3 -S "$_ATTRIBUTION_CLI" closure "$@" <<<"$input" 2>"$errf")" \
+        && _CLOSURE_RUN_RC=0 || _CLOSURE_RUN_RC=$?
+    _CLOSURE_RUN_ERR="$(tail -n 3 "$errf")"
+    rm -f "$errf"
+    echo "closure $* -> rc=$_CLOSURE_RUN_RC out=[${_CLOSURE_RUN_OUT//$'\n'/ }] stderr(tail)=[$_CLOSURE_RUN_ERR]"
+}
+
+_check_closure_of_seed_is_exact() {
+    _closure_meta_once || return 1
+    _closure_cli_run "$_CLOSURE_META" A || return 1
+    [ "$_CLOSURE_RUN_RC" = "0" ] && [ "$_CLOSURE_RUN_OUT" = "$_CLOSURE_EXPECTED" ]
+}
+assert "closure A over the synthetic workspace prints exactly A B E F G, sorted, one per line, exit 0" \
+    _check_closure_of_seed_is_exact
+
+# _check_closure_of_seed_excludes <member> — the seed's closure is non-empty
+# and does not contain <member>.
+_check_closure_of_seed_excludes() {
+    _closure_meta_once || return 1
+    _closure_cli_run "$_CLOSURE_META" A || return 1
+    [ "$_CLOSURE_RUN_RC" = "0" ] && [ -n "$_CLOSURE_RUN_OUT" ] && ! grep -qx "$1" <<<"$_CLOSURE_RUN_OUT"
+}
+assert "closure A excludes C: a dev-dep of a dev-dep does not propagate" \
+    _check_closure_of_seed_excludes C
+assert "closure A excludes D: B's dev edge is not compiled when testing D" \
+    _check_closure_of_seed_excludes D
+assert "closure A excludes X: a non-member package is never reported" \
+    _check_closure_of_seed_excludes X
+
+_check_closure_of_unknown_seed_is_empty() {
+    _closure_meta_once || return 1
+    _closure_cli_run "$_CLOSURE_META" nope || return 1
+    [ "$_CLOSURE_RUN_RC" = "0" ] && [ -z "$_CLOSURE_RUN_OUT" ]
+}
+assert "closure of a seed naming no package prints nothing and exits 0 (affected_crates_closure owns the C5 rule for that case)" \
+    _check_closure_of_unknown_seed_is_empty
+
+# Non-zero because the METADATA is bad, not because argv was refused: an
+# argparse refusal prints `usage:`.
+_check_closure_rejects_metadata() {
+    _closure_cli_run "$1" A || return 1
+    [ "$_CLOSURE_RUN_RC" -ne 0 ] && [[ "$_CLOSURE_RUN_ERR" != *usage:* ]]
+}
+assert "closure exits non-zero on unparseable metadata ({)" \
+    _check_closure_rejects_metadata '{'
+assert "closure exits non-zero on metadata missing its keys ({})" \
+    _check_closure_rejects_metadata '{}'
+
+# The lib's public closure entry over the same workspace, served by
+# _with_stub_metadata. Sets _CLOSURE_ENTRY_{RC,OUT,ERR}.
+_CLOSURE_ENTRY_RC=""
+_CLOSURE_ENTRY_OUT=""
+_CLOSURE_ENTRY_ERR=""
+_closure_entry_run() {
+    _closure_meta_once || return 1
+    _with_stub_metadata "$_CLOSURE_META" _CLOSURE_ENTRY_OUT _CLOSURE_ENTRY_ERR \
+        affected_crates_closure "$@" && _CLOSURE_ENTRY_RC=0 || _CLOSURE_ENTRY_RC=$?
+    echo "affected_crates_closure $* -> rc=$_CLOSURE_ENTRY_RC out=[${_CLOSURE_ENTRY_OUT//$'\n'/ }] stderr=[$_CLOSURE_ENTRY_ERR]"
+}
+
+_check_closure_entry_of_seed_is_exact() {
+    _closure_entry_run A || return 1
+    [ "$_CLOSURE_ENTRY_RC" = "0" ] && [ "$_CLOSURE_ENTRY_OUT" = "$_CLOSURE_EXPECTED" ]
+}
+assert "affected_crates_closure A over the synthetic workspace prints exactly A B E F G, exit 0" \
+    _check_closure_entry_of_seed_is_exact
+
+_check_closure_entry_of_unknown_seed_is_ALL() {
+    _closure_entry_run nope || return 1
+    [ "$_CLOSURE_ENTRY_RC" = "0" ] && [ "$_CLOSURE_ENTRY_OUT" = "ALL" ]
+}
+assert "affected_crates_closure of a seed naming no package prints exactly ALL (C5), exit 0" \
+    _check_closure_entry_of_unknown_seed_is_ALL
+
+_check_closure_entry_of_unknown_seed_names_cause() {
+    _closure_entry_run nope || return 1
+    [[ "$_CLOSURE_ENTRY_ERR" == *"seed crate(s) resolved to no workspace package — falling back to ALL"* ]]
+}
+assert "affected_crates_closure of a seed naming no package names the unresolvable-seed cause on stderr" \
+    _check_closure_entry_of_unknown_seed_names_cause
+
+_check_closure_entry_of_no_seeds_is_empty() {
+    _closure_entry_run || return 1
+    [ "$_CLOSURE_ENTRY_RC" = "0" ] && [ -z "$_CLOSURE_ENTRY_OUT" ]
+}
+assert "affected_crates_closure with no seeds prints nothing and exits 0" \
+    _check_closure_entry_of_no_seeds_is_empty
+
+# ---------------------------------------------------------------------------
+# GUARD (task 8662): a lib that runs the module refuses to load without it,
+# naming it, instead of failing later inside a caller that silences stderr.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- GUARD: the libs refuse to source without reify_path_attribution.py ---"
+
+# _check_lib_refuses_without_module <lib> <file>... — copy the files, but not
+# the module, into a scratch dir; sourcing <lib> there fails naming the module.
+_check_lib_refuses_without_module() {
+    local lib="$1" dir err rc f
+    shift
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-lib-guard.XXXXXX")" || return 1
+    for f in "$@"; do
+        cp "$REPO_ROOT/scripts/$f" "$dir/$f"
+    done
+    err="$(bash -c 'source "$1/$2"' _ "$dir" "$lib" 2>&1 >/dev/null)" && rc=0 || rc=$?
+    rm -rf "$dir"
+    echo "source $lib without the module: rc=$rc stderr=[$err]"
+    [ "$rc" -ne 0 ] && [[ "$err" == *reify_path_attribution.py* ]]
+}
+assert "sourcing occt-scope-lib.sh without scripts/reify_path_attribution.py fails, naming the module" \
+    _check_lib_refuses_without_module occt-scope-lib.sh occt-scope-lib.sh occt-touching-crates.txt
+assert "sourcing affected-crates-lib.sh without scripts/reify_path_attribution.py fails, naming the module" \
+    _check_lib_refuses_without_module affected-crates-lib.sh affected-crates-lib.sh occt-scope-lib.sh occt-touching-crates.txt
+
+# ---------------------------------------------------------------------------
 # Step 11: C5 metadata-failure fail-wide + C4 global precedes crates in list
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- C5: cargo metadata failure -> ALL; C4: global anywhere -> ALL ---"
 
-# Stub cargo as a shell function that returns 1 (failure).
-# The stub is defined locally so it shadows the real cargo only within the
-# subshell created by $(...), which is what _reverse_closure calls.
+# Stub cargo as a shell function that returns 1 (failure). The stub is defined
+# in the current shell (assert invokes checkers directly, not in a subshell)
+# and is never unset, so it shadows the real cargo for the rest of the file;
+# that is why this section sits after every real-cargo block.
 _check_cargo_fail_all() {
     cargo() { return 1; }
     local result
@@ -1109,8 +1647,8 @@ assert "C4 precedence: a global path alongside a MANIFEST path -> exactly ALL (g
 # The C5 cargo-failure->ALL assertion above proves the fallback fires on any
 # cargo error, but it passes identically whether or not --locked/--offline
 # are on the invocation — a future revert of either flag would be silently
-# green here. This records the literal argv _reverse_closure hands to cargo
-# so a revert fails loudly and specifically.
+# green here. This records the literal argv affected_crates_closure hands to
+# cargo so a revert fails loudly and specifically.
 #
 # The --offline guard (task 6292) is the flag-level companion to the
 # cold-registry-cache assertion further up: unlike that one it needs neither
@@ -1128,13 +1666,13 @@ echo "--- Amendment (tasks 6277/6292): cargo metadata invoked with --locked --of
 # same captured argv rather than re-stubbing and re-running per flag.
 _RECORDED_CARGO_ARGV=""
 
-_record_reverse_closure_cargo_argv() {
+_record_closure_cargo_argv() {
     [ -n "$_RECORDED_CARGO_ARGV" ] && return 0
     local argv_file
     argv_file="$(mktemp "${TMPDIR:-/tmp}/reify-cargo-argv.XXXXXX")" || return 1
-    # shellcheck disable=SC2317  # invoked indirectly, via _reverse_closure
+    # shellcheck disable=SC2317  # invoked indirectly, via affected_crates_closure
     cargo() { printf '%s\n' "$*" >"$argv_file"; return 1; }
-    affected_crates crates/reify-core/src/lib.rs >/dev/null
+    affected_crates_closure reify-core >/dev/null
     _RECORDED_CARGO_ARGV="$(cat "$argv_file" 2>/dev/null)"
     rm -f "$argv_file"
     return 0
@@ -1147,32 +1685,23 @@ _recorded_cargo_argv_report() {
 }
 
 _check_cargo_invoked_with_locked() {
-    _record_reverse_closure_cargo_argv || return 1
+    _record_closure_cargo_argv || return 1
     _recorded_cargo_argv_report
     case "$_RECORDED_CARGO_ARGV" in
         metadata*--locked*) return 0 ;;
         *) return 1 ;;
     esac
 }
-assert "_reverse_closure invokes cargo metadata with --locked" _check_cargo_invoked_with_locked
+assert "affected_crates_closure invokes cargo metadata with --locked" _check_cargo_invoked_with_locked
 
 _check_cargo_invoked_with_offline() {
-    _record_reverse_closure_cargo_argv || return 1
+    _record_closure_cargo_argv || return 1
     _recorded_cargo_argv_report
     case "$_RECORDED_CARGO_ARGV" in
         metadata*--offline*) return 0 ;;
         *) return 1 ;;
     esac
 }
-assert "_reverse_closure invokes cargo metadata with --offline" _check_cargo_invoked_with_offline
-
-# Re-emit the cold-cache cause line adjacent to the FAIL tally (see the
-# preflight near the top of this file for why). Deliberately an `if` and not
-# `[ -n "$x" ] && echo ...`: at top level under `set -e` the latter exits the
-# script with status 1 on the healthy path, where the test is false.
-if [ -n "$_COLD_REGISTRY_PREFLIGHT" ]; then
-    echo ""
-    echo "!!! $_COLD_REGISTRY_PREFLIGHT"
-fi
+assert "affected_crates_closure invokes cargo metadata with --offline" _check_cargo_invoked_with_offline
 
 test_summary

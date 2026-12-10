@@ -14,7 +14,7 @@ Reflective substrate is **merged on main** (tasks 2289/2544/4137/4138 done) — 
 | Reflective placeholder materializes at activation | `grep:crates/reify-eval/src/engine_purposes.rs:809-970` (`expand_purpose_reflective_placeholders`); passing test `crates/reify-eval/tests/purpose_activation.rs:1422` (`activate_expands_geometric_params_placeholder_to_populated_list`) | **PASS** |
 | `determined(p)` intrinsic resolves + name-faithful semantics (present-but-undef ⇒ false) | `grep:crates/reify-compiler/src/expr.rs:1513-1549`; task 4138 (done) fixed `determined()` undef-state semantics | **PASS** |
 | `reify check --purpose <name>=<entity>` activation surface | **on main**: `grep:crates/reify-cli/src/main.rs:206` (`parse_purpose_flag`), `:279` (`--purpose` arg), `:387/:422` (`activate_purpose`/`activate_purpose_with_bindings`) — the flag + activation API have landed (purposes-completion CLI half merged ahead of its batch) | **PASS** (wired-on-main) |
-| Intrinsic call shape parses | `grammar-fixture:docs/prds/v0_6/fixtures/determinacy_intrinsics.ri` — `tree-sitter parse --quiet` exit 0, 0 ERROR nodes (verified 2026-06-02) | **PASS** (grammar) |
+| Intrinsic call shape parses | `grammar-fixture:tests/prd-gate/fixtures/determinacy_intrinsics.ri` — `tree-sitter parse --quiet` exit 0, 0 ERROR nodes (verified 2026-06-02) | **PASS** (grammar) |
 
 **Note:** α's leaf signal is the CLI end-to-end (BT4) — `reify check --purpose design_review=<entity> examples/determinacy_intrinsics.ri`, observable today because the `--purpose` flag is already on main — backed by the compile-side golden-equivalence (BT1–BT3). No unmerged-substrate assumption (G3 clean).
 

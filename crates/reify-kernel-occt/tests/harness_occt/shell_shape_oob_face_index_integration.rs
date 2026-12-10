@@ -4,8 +4,6 @@
 //! an index that exceeds the actual face count of the target shape, rather than
 //! silently discarding the bad index and producing a "successful" result.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
 
@@ -14,9 +12,9 @@ fn kernel_with_box() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)
@@ -35,7 +33,7 @@ fn shell_shape_out_of_bounds_face_index_returns_error() {
     });
 
     match result {
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::KernelFailure { detail: msg, .. }) => {
             assert!(
                 msg.contains("shell_shape"),
                 "expected error message containing 'shell_shape', got: {msg}"
@@ -53,8 +51,8 @@ fn shell_shape_out_of_bounds_face_index_returns_error() {
                 "expected error message containing 'has 6 faces', got: {msg}"
             );
         }
-        Ok(_) => panic!("expected OperationFailed for out-of-bounds face index 99, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Ok(_) => panic!("expected KernelFailure for out-of-bounds face index 99, got Ok"),
+        Err(other) => panic!("expected KernelFailure, got {:?}", other),
     }
 }
 
@@ -76,7 +74,7 @@ fn shell_shape_boundary_face_index_returns_error() {
     });
 
     match result {
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::KernelFailure { detail: msg, .. }) => {
             assert!(
                 msg.contains("shell_shape"),
                 "expected error message containing 'shell_shape', got: {msg}"
@@ -90,7 +88,7 @@ fn shell_shape_boundary_face_index_returns_error() {
                 "expected error message containing 'has 6 faces', got: {msg}"
             );
         }
-        Ok(_) => panic!("expected OperationFailed for out-of-bounds face index 6, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Ok(_) => panic!("expected KernelFailure for out-of-bounds face index 6, got Ok"),
+        Err(other) => panic!("expected KernelFailure, got {:?}", other),
     }
 }

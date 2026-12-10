@@ -54,7 +54,7 @@ def prd_finding(path, kind="stale-status-header"):
 
 
 def cite_finding(path, kind="fabricated-cite"):
-    return finding(path, kind, pattern="PManifestCite", severity="Medium")
+    return finding(path, kind, pattern="PManifestCite", severity="Medium", line=7)
 
 
 def hermetic_env():

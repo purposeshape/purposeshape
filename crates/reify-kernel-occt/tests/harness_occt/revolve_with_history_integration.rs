@@ -14,13 +14,9 @@
 //! - FULL revolve (360°) — `FirstShape()` and `LastShape()` reference the
 //!   same closed surface, so BOTH cap-index lists are empty (no caps).
 //!
-//! Mirrors the structure of `extrude_with_history_integration.rs`: gated on
-//! `OCCT_AVAILABLE` and `#![cfg(has_occt)]` so non-OCCT builds skip without
-//! linker errors.
+//! Mirrors the structure of `extrude_with_history_integration.rs`.
 
-#![cfg(has_occt)]
-
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle, revolve_synthesis_post_sort_for_test};
+use reify_kernel_occt::{OcctKernelHandle, revolve_synthesis_post_sort_for_test};
 use reify_ir::GeometryQuery;
 
 /// 5×10mm rectangular face profile, expressed in SI metres. Centered at
@@ -67,10 +63,6 @@ fn axis_dot_abs(n: [f64; 3], axis: [f64; 3]) -> f64 {
 /// until the FFI primitive + Rust handle method ship.
 #[test]
 fn partial_revolve_with_history_reports_caps_and_revolved_face_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let profile_id = make_offset_rect_profile(&mut kernel);
 
@@ -208,10 +200,6 @@ fn partial_revolve_with_history_reports_caps_and_revolved_face_records() {
 ///   faces, stable across partial vs full).
 #[test]
 fn full_revolve_with_history_reports_no_caps() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let profile_id = make_offset_rect_profile(&mut kernel);
 
@@ -420,10 +408,6 @@ fn full_revolve_with_history_reports_no_caps() {
 ///   - all result_subshape_index values in range
 #[test]
 fn full_revolve_triangle_profile_synthesis_regression() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let kernel = OcctKernelHandle::spawn();
 
     // Triangle in XZ plane: (15mm,0mm), (25mm,0mm), (20mm,10mm).
@@ -606,10 +590,6 @@ fn full_revolve_triangle_profile_synthesis_regression() {
 /// orderings: `[(0,0), (1,1), (2,2), (3,3)]`.
 #[test]
 fn full_revolve_synthesis_keeps_per_edge_record_ordering_stable_across_dimension_edits() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
 
     // Helper: revolve a rect profile and return the (parent_subshape_index,
@@ -695,10 +675,6 @@ fn full_revolve_synthesis_keeps_per_edge_record_ordering_stable_across_dimension
 /// the assertion is fully meaningful.
 #[test]
 fn full_revolve_misclassified_radial_edge_counter_best_effort() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let kernel = OcctKernelHandle::spawn();
 
     // Bottom edge: p1=(15mm,0,0) → p2=(25mm,0,2e-8). Δx=10mm, Δz=2e-8m.
@@ -800,10 +776,6 @@ fn full_revolve_misclassified_radial_edge_counter_best_effort() {
 ///     count == 0.
 #[test]
 fn revolve_synthesis_post_sort_drops_duplicate_parent_subshape_index() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     // --- Sub-test 1: one deliberate duplicate ---
     // Input: three records, two of which share parent_subshape_index=1.
     // After stable-sort by parent_subshape_index the order is already correct

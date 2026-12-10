@@ -35,9 +35,9 @@
 //! `is_geometry_consumer_call`, `is_symbolic_eval_wired_selector_ctor`) are
 //! `pub(crate)` — unreachable from an external integration test under
 //! `reify-eval/tests/`. This module lives as a crate-root sibling of
-//! `geometry_ops` (hooked from `lib.rs`, mirroring the `realization_read_gamma`
-//! precedent) rather than inside `geometry_ops.rs` itself, to keep that
-//! ~10k-line file — under active L5 refactor — unlocked.
+//! `geometry_ops` (hooked from `lib.rs`) rather than inside
+//! `geometry_ops.rs` itself, to keep that ~10k-line file — under active L5
+//! refactor — unlocked.
 //!
 //! ## What this module does NOT do
 //!
@@ -96,11 +96,20 @@
 //! compiler family is never even constructed into a probe `CompiledExpr`
 //! (confirmed: adding a fabricated `| "zzz_drift_probe"` arm to
 //! `is_geometry_consumer_call` alone, with no matching compiler-side
-//! registration, leaves all 5 tests GREEN). This module detects drift
-//! **among already-registered names** — an eval oracle recognizing a name
-//! nothing on the compiler side ever registers is a dead-code/typo
-//! question the type checker's unresolved-function-call diagnostics
-//! already answer, not this module's job.
+//! registration, leaves all 5 `geometry_ops` oracle tests GREEN). Those
+//! oracle tests detect drift **among already-registered names** — an eval
+//! oracle recognizing a name nothing on the compiler side ever registers is
+//! a dead-code/typo question the type checker's unresolved-function-call
+//! diagnostics already answer, not theirs.
+//!
+//! ## reify-stdlib dispatcher name sets
+//!
+//! The last section instead enumerates the name lists reify-stdlib's
+//! orientation, geometry and direction dispatchers export (each dispatcher
+//! declines any unlisted name, so each list is exactly what it evaluates) and
+//! compares them with the compiler's orientation and datum-constructor
+//! families, so it also catches an eval-only name: one a dispatcher evaluates
+//! but no compiler family types.
 
 use std::collections::BTreeSet;
 
@@ -560,9 +569,9 @@ fn topology_selector_eval_recognition_agrees_with_selector_names_family() {
     let universe = all_family_names();
     let selector_names = to_set(reify_compiler::GEOMETRY_TOPOLOGY_SELECTOR_NAMES);
 
-    // The kernel-free ctor set is exactly the documented 23 names (17
+    // The kernel-free ctor set is exactly the documented 28 names (17
     // original leaf ctors + the 6 probe-universe-visible task #5120 R2c
-    // additions).
+    // additions + the 5 task-5202 edge-class sugar ctors).
     let kernel_free_ctor_set = recognized(
         crate::geometry_ops::is_symbolic_eval_wired_selector_ctor,
         &universe,
@@ -586,6 +595,11 @@ fn topology_selector_eval_recognition_agrees_with_selector_names_family() {
         "extremal_by_centroid",
         "created_by_feature",
         "split_by_feature",
+        "top_edges",
+        "bottom_edges",
+        "vertical_edges",
+        "concave_edges",
+        "convex_edges",
         // task #5120 R2c: selector-composition algebra — the two members of
         // [`SOLID_CSG_SELECTOR_COMPOSITION_OVERLOAD`]. (`intersect` is also
         // wired eval-side but belongs to no compiler family, so it never
@@ -778,5 +792,132 @@ fn result_type_maps_agree_with_their_name_families_cross_crate() {
         "reify_compiler::geometry_query_result_type's Some-set must equal \
          GEOMETRY_QUERY_NAMES (15/15) — a name added to one without the other \
          silently falls through to the first-arg type-inference fallback"
+    );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// reify-stdlib dispatcher name sets
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A labelled builtin-name list: the label names the list in a finding.
+type NamedList<'a> = (&'a str, &'a [&'a str]);
+
+/// Every name in the union of `a` that is in none of `b`, sorted, each
+/// reported as `<side>: "<name>" (in <its a labels>) is in none of [<b labels>]`.
+fn names_on_one_side_only(side: &str, a: &[NamedList], b: &[NamedList]) -> Vec<String> {
+    let union = |lists: &[NamedList]| -> BTreeSet<String> {
+        lists.iter().flat_map(|(_, names)| to_set(names)).collect()
+    };
+    let labels = |lists: &[NamedList]| -> String {
+        lists
+            .iter()
+            .map(|(label, _)| *label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let b_labels = labels(b);
+    union(a)
+        .difference(&union(b))
+        .map(|name| {
+            let holders: Vec<NamedList> = a
+                .iter()
+                .copied()
+                .filter(|(_, names)| names.contains(&name.as_str()))
+                .collect();
+            format!(
+                "{side}: {name:?} (in {}) is in none of [{b_labels}]",
+                labels(&holders)
+            )
+        })
+        .collect()
+}
+
+/// The list at `$p`, labelled with that same path.
+macro_rules! named {
+    ($p:path) => {
+        (stringify!($p), $p)
+    };
+}
+
+const ORIENTATION_TYPED: NamedList = named!(reify_compiler::ORIENTATION_TYPED_FN_NAMES);
+const ORIENTATION_DECOMPOSER: NamedList = named!(reify_compiler::ORIENTATION_DECOMPOSER_FN_NAMES);
+const DATUM_CONSTRUCTOR: NamedList = named!(reify_compiler::DATUM_CONSTRUCTOR_NAMES);
+const ORIENTATION_DISPATCH: NamedList = named!(reify_stdlib::ORIENTATION_DISPATCH_NAMES);
+const GEOMETRY_DISPATCH: NamedList = named!(reify_stdlib::GEOMETRY_DISPATCH_NAMES);
+const DIRECTION_DISPATCH: NamedList = named!(reify_stdlib::DIRECTION_DISPATCH_NAMES);
+
+/// Every name the compiler types as an orientation producer or decomposer is
+/// evaluated by reify-stdlib's orientation or geometry dispatcher (the rigid
+/// motion half lives in `eval_geometry`), and every name `eval_orientation`
+/// evaluates is typed by one of those two compiler families.
+#[test]
+fn orientation_families_agree_with_stdlib_dispatchers() {
+    let compiler = [ORIENTATION_TYPED, ORIENTATION_DECOMPOSER];
+    let mut findings = names_on_one_side_only(
+        "compiler-only",
+        &compiler,
+        &[ORIENTATION_DISPATCH, GEOMETRY_DISPATCH],
+    );
+    findings.extend(names_on_one_side_only(
+        "eval-only",
+        &[ORIENTATION_DISPATCH],
+        &compiler,
+    ));
+    assert!(
+        findings.is_empty(),
+        "the compiler's orientation families and reify-stdlib's dispatchers \
+         disagree (a compiler-only name is typed but never evaluated; an \
+         eval-only name is evaluated but mistyped):\n{}",
+        findings.join("\n")
+    );
+}
+
+/// Every datum constructor the compiler types is evaluated by reify-stdlib's
+/// geometry or direction dispatcher, and every name `eval_direction`
+/// evaluates is a datum constructor.
+#[test]
+fn datum_constructor_family_agrees_with_stdlib_dispatchers() {
+    let mut findings = names_on_one_side_only(
+        "compiler-only",
+        &[DATUM_CONSTRUCTOR],
+        &[GEOMETRY_DISPATCH, DIRECTION_DISPATCH],
+    );
+    findings.extend(names_on_one_side_only(
+        "eval-only",
+        &[DIRECTION_DISPATCH],
+        &[DATUM_CONSTRUCTOR],
+    ));
+    assert!(
+        findings.is_empty(),
+        "the compiler's datum-constructor family and reify-stdlib's dispatchers \
+         disagree (a compiler-only name is typed but never evaluated; an \
+         eval-only name is evaluated but mistyped):\n{}",
+        findings.join("\n")
+    );
+}
+
+/// `eval_geometry` spans many compiler families (rigid motion, datum, affine,
+/// point/vector, field ops, determinacy, projection), so no single family can
+/// equal its list; the closed-world oracle is the eval-only check that sees a
+/// new arm there.
+#[test]
+fn every_name_the_stdlib_geometry_dispatcher_evaluates_is_a_known_builtin() {
+    let findings: Vec<String> = to_set(GEOMETRY_DISPATCH.1)
+        .into_iter()
+        .filter(|name| !reify_compiler::is_known_builtin(name))
+        .map(|name| {
+            format!(
+                "eval-only: {name:?} (in {}) is evaluated by reify-stdlib's geometry \
+                 dispatcher but typed by no compiler family \
+                 (reify_compiler::is_known_builtin is false)",
+                GEOMETRY_DISPATCH.0
+            )
+        })
+        .collect();
+    assert!(
+        findings.is_empty(),
+        "reify-stdlib's geometry dispatcher evaluates names no compiler family \
+         types:\n{}",
+        findings.join("\n")
     );
 }

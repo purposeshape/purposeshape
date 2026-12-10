@@ -57,7 +57,7 @@
 //! ## Fixture and source-inlining
 //!
 //! One shared geometry across all four arms (a 100 × 20 × 5 mm `Steel_AISI_1045`
-//! cantilever, `FixedSupport(target: "x_min")`, `n_modes: 2`, P2 elements),
+//! cantilever, `FixedSupport(target: face(beam, "x_min"))`, `n_modes: 2`, P2 elements),
 //! measured on this branch at f₁ = 418.0101090358127 Hz and
 //! f₂ = 1616.206557442738 Hz — both comfortably inside the physical band the
 //! guards below assert. Using ONE source for every arm is what makes the
@@ -65,18 +65,16 @@
 //! geometry, material or boundary conditions, only in the damping descriptor.
 //!
 //! The source is inlined as a `&str` rather than committed as a `.ri` fixture,
-//! copying `mechanism_modal_damping_e2e.rs`'s choice and its stated reason: a
-//! committed `.ri` read by a Rust test must be registered in
-//! `_RUST_COUPLED_RI_FIXTURES` in `scripts/verify.sh`, a verify-pipeline file
-//! that escalates this change to the full global gate.
+//! copying `mechanism_modal_damping_e2e.rs`'s choice.
 
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
 use reify_core::ValueCellId;
+use reify_eval::cache::NodeId;
 use reify_eval::compute_targets::register_compute_fns;
-use reify_ir::Value;
+use reify_ir::{Freshness, Value};
 use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
 
 /// The Rayleigh β the `_rayl` and `_both` arms declare, in seconds. Kept as a
@@ -99,7 +97,7 @@ structure def MaterialDampingProbe {
 
     let steel = Steel_AISI_1045()
     let mi = FEAMaterialInput(material: steel)
-    let root = FixedSupport(target: "x_min")
+    let root = FixedSupport(target: face(beam, "x_min"))
 
     // η read from the MODEL, never transcribed into the assertions.
     let eta : Real = steel.loss_factor
@@ -112,7 +110,7 @@ structure def MaterialDampingProbe {
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P2
     )
     let r_none = modal_analysis(mi.material, length, width, height, o_none)
@@ -129,7 +127,7 @@ structure def MaterialDampingProbe {
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P2
     )
     let r_rayl = modal_analysis(mi.material, length, width, height, o_rayl)
@@ -146,7 +144,7 @@ structure def MaterialDampingProbe {
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P2
     )
     let r_mat = modal_analysis(mi.material, length, width, height, o_mat)
@@ -163,7 +161,7 @@ structure def MaterialDampingProbe {
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P2
     )
     let r_both = modal_analysis(mi.material, length, width, height, o_both)
@@ -171,6 +169,7 @@ structure def MaterialDampingProbe {
     let f_both_2 : Frequency = r_both.modes[1].frequency
     let z_both_1 : Real = r_both.modes[0].damping_ratio
     let z_both_2 : Real = r_both.modes[1].damping_ratio
+    let beam = box(length, width, height)
 }
 "#;
 
@@ -513,7 +512,7 @@ const NOT_DAMPED_CODE: &str = "E_ModalDampingMaterialNotDamped";
 /// NOT conform to `Damped`, and asking for `MaterialDamping` over it.
 ///
 /// This is reachable ONLY because `modal_analysis(material : ElasticMaterial, …)`
-/// (`crates/reify-compiler/stdlib/modal_analysis_fns.ri`) does not require
+/// (`crates/reify-compiler/stdlib/modal_analysis.ri`) does not require
 /// `Damped` — verified on this branch: this exact source compiles and evaluates
 /// CLEAN today, exit 0, f₁ = 418.01 Hz, ζ = 0. That is the silent-zero defect B8
 /// converts, and it is why the rejection has to be eval-time.
@@ -535,7 +534,7 @@ structure def NotDampedProbe {
 
     let plain = PlainSteel()
     let mi = FEAMaterialInput(material: plain)
-    let root = FixedSupport(target: "x_min")
+    let root = FixedSupport(target: face(beam, "x_min"))
 
     let opts = ModalOptions(
         n_modes: 2,
@@ -544,11 +543,12 @@ structure def NotDampedProbe {
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P2
     )
     let r = modal_analysis(mi.material, length, width, height, opts)
     let n_modes_returned : Int = r.modes.count
+    let beam = box(length, width, height)
 }
 "#;
 
@@ -563,7 +563,7 @@ structure def DampedProbe {
 
     let steel = Steel_AISI_1045()
     let mi = FEAMaterialInput(material: steel)
-    let root = FixedSupport(target: "x_min")
+    let root = FixedSupport(target: face(beam, "x_min"))
 
     let opts = ModalOptions(
         n_modes: 2,
@@ -572,16 +572,30 @@ structure def DampedProbe {
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P2
     )
     let r = modal_analysis(mi.material, length, width, height, opts)
     let n_modes_returned : Int = r.modes.count
+    let beam = box(length, width, height)
 }
 "#;
 
+/// What one probe evaluation produced.
+struct ProbeEval {
+    /// The `r` result cell: a `ModalResult`, or `Undef` when the solve failed
+    /// (a failed cell is written no value).
+    r: Value,
+    /// The `r` cell's freshness: `Failed` when the solve failed.
+    r_freshness: Freshness,
+    /// The `n_modes_returned` cell, `Undef` when it was written no value.
+    n_modes_returned: Value,
+    /// The eval diagnostics.
+    diagnostics: Vec<reify_core::Diagnostic>,
+}
+
 /// Compile + eval `source`, asserting only that it COMPILES clean, and return
-/// `(mode count returned, eval diagnostics)`.
+/// its [`ProbeEval`].
 ///
 /// Deliberately does NOT assert eval is clean — these arms are exactly about
 /// what eval says.
@@ -591,7 +605,7 @@ structure def DampedProbe {
 /// material, plus `MaterialDamping` over a `Damped` one) and each is evaluated
 /// exactly once, so a cache would add a keyed map and buy nothing. If a future
 /// leaf adds a second reader of one of these sources, memoize then.
-fn eval_diagnostics(struct_name: &str, source: &str) -> (i64, Vec<reify_core::Diagnostic>) {
+fn eval_diagnostics(struct_name: &str, source: &str) -> ProbeEval {
     let compiled = parse_and_compile_with_stdlib(source);
     // (i) The source must COMPILE with no error-severity diagnostics. This is a
     // deliberately EVAL-time rejection, not a check-time one — the compiler
@@ -607,17 +621,15 @@ fn eval_diagnostics(struct_name: &str, source: &str) -> (i64, Vec<reify_core::Di
     let mut engine = make_simple_engine();
     register_compute_fns(&mut engine);
     let eval_result = engine.eval(&compiled);
-    let n = eval_result
-        .values
-        .get(&ValueCellId::new(struct_name, "n_modes_returned"))
-        .map(num)
-        .unwrap_or_else(|| {
-            panic!(
-                "{struct_name}.n_modes_returned not found; diagnostics: {:#?}",
-                eval_result.diagnostics
-            )
-        });
-    (n as i64, eval_result.diagnostics.clone())
+    let r_id = ValueCellId::new(struct_name, "r");
+    ProbeEval {
+        r: eval_result.values.get_or_undef(&r_id),
+        r_freshness: engine.freshness(&NodeId::Value(r_id)),
+        n_modes_returned: eval_result
+            .values
+            .get_or_undef(&ValueCellId::new(struct_name, "n_modes_returned")),
+        diagnostics: eval_result.diagnostics.clone(),
+    }
 }
 
 /// **B8 — a `MaterialDamping` solve over a non-`Damped` material is a LOUD,
@@ -639,7 +651,12 @@ fn eval_diagnostics(struct_name: &str, source: &str) -> (i64, Vec<reify_core::Di
 /// the nonzero exit.
 #[test]
 fn material_damping_over_a_non_damped_material_is_a_coded_eval_error() {
-    let (n_modes, diagnostics) = eval_diagnostics(
+    let ProbeEval {
+        r,
+        r_freshness,
+        diagnostics,
+        ..
+    } = eval_diagnostics(
         "NotDampedProbe",
         &NOT_DAMPED_SOURCE_TEMPLATE.replace("{damping}", "MaterialDamping()"),
     );
@@ -690,13 +707,19 @@ fn material_damping_over_a_non_damped_material_is_a_coded_eval_error() {
 
     // (vi) NO MODES CARRYING ζ = 0. B8's normative wording is "eval error
     // naming the material; NOT damping_ratio = 0", so an Error alongside a full
-    // modes list still fails the signal.
+    // modes list still fails the signal. The solve FAILS, so its cell is
+    // Failed and holds no value.
+    assert!(
+        matches!(r_freshness, Freshness::Failed { .. }),
+        "the rejection must FAIL the solve's cell; got {r_freshness:?}"
+    );
     assert_eq!(
-        n_modes, 0,
-        "the rejection must return the DEGENERATE empty-modes ModalResult, not \
-         a full modes list whose damping_ratio is 0 — a consumer reading \
-         ModalResult without inspecting diagnostics would otherwise be back in \
-         the silent-zero shape (PRD §C6). Got {n_modes} modes."
+        r,
+        Value::Undef,
+        "the rejection must FAIL the solve, leaving the result cell Undef — not \
+         a modes list whose damping_ratio is 0, which a consumer reading \
+         ModalResult without inspecting diagnostics would read as the \
+         silent-zero shape (PRD §C6). Got {r:?}"
     );
 }
 
@@ -737,7 +760,11 @@ fn the_not_damped_rejection_stays_silent_for_every_valid_combination() {
     ];
 
     for (label, struct_name, source) in cases {
-        let (n_modes, diagnostics) = eval_diagnostics(struct_name, &source);
+        let ProbeEval {
+            n_modes_returned,
+            diagnostics,
+            ..
+        } = eval_diagnostics(struct_name, &source);
         assert!(
             !diagnostics.iter().any(|d| d.message.contains(NOT_DAMPED_CODE)),
             "{label}: must emit NO {NOT_DAMPED_CODE} diagnostic at any \
@@ -750,10 +777,11 @@ fn the_not_damped_rejection_stays_silent_for_every_valid_combination() {
             "{label}: is a valid solve and must produce no Error diagnostics at \
              all; got {diagnostics:#?}"
         );
+        let n_modes = num(&n_modes_returned);
         assert!(
-            n_modes > 0,
+            n_modes > 0.0,
             "{label}: must still return a full modes list, got {n_modes} modes \
-             — a guard that degenerates a VALID solve is worse than no guard"
+             — a guard that fails a VALID solve is worse than no guard"
         );
     }
 }

@@ -7,14 +7,16 @@
 //!
 //! - `reify-audit --task <id> --pre-done`  P5 only; exit non-zero on detection.
 //! - `reify-audit --task <id>`             Spot-check, all three detectors.
-//! - `reify-audit --since <iso-date>`      Window sweep, all three detectors.
+//! - `reify-audit --project-root <path>`  Whole-corpus sweep, every default-sweep
+//!   detector. An empty argv prints usage and exits 125.
 //! - `--pattern <token>[,<token>…]`  Restrict which detector(s) run; comma-separated for multi-detector union (e.g. `--pattern P1,P2,P5`). The token vocabulary is [`reify_audit::pattern_flag::TOKENS`].
 //!   `PDIAG` is the INV-SF-6 codes-mandatory ratchet — opt-in only, and one of
 //!   the restricted detectors that move the exit code (see
 //!   `docs/notes/diagnostic-severity-policy.md`).
 //!   `PPRDSTATUS` is PRD status-prose drift — opt-in only, High, and raised to
-//!   the escalation queue by `scripts/pprdstatus-escalate.py`. A run of it
-//!   alone refuses an empty task corpus with 125.
+//!   the escalation queue by `scripts/pprdstatus-escalate.py`. `POLDCORE` is
+//!   the old-core hold — opt-in only, High. Both read only the task corpus, so a
+//!   run of them alone refuses an empty task corpus with 125.
 //!
 //! ## Output
 //!
@@ -24,14 +26,14 @@
 //! | Exit code | Meaning |
 //! |-----------|---------|
 //! | 0         | No High-severity findings |
-//! | 1–254     | Count of High-severity findings (capped at 254) |
+//! | 1–123     | Exact count of High-severity findings |
+//! | 124       | 124 or more High-severity findings (the count is the JSON array's) |
 //! | 125       | Infrastructure/setup error (arg parse, IO, serialization, empty task corpus for a corpus-only run set) |
-//! | 255       | `--require-tasks-db` and the PTODO lanes cannot use the task DB at the resolved path |
+//! | 255       | `--require-tasks-db` and task statuses are unavailable to a status-reading detector |
 //!
-//! Exit code 125 is reserved for errors so it never collides with a
-//! finding-count result — callers (D-1 hook, T-5 skill) can branch on
-//! `exit == 125` to detect misconfigured invocations without misreading
-//! them as "125 phantom-done tasks".
+//! The High count saturates at 124, so a finding count never reaches 125:
+//! 125 is always an infrastructure error, and 126–254 are never produced.
+//! Callers (D-1 hook, T-5 skill) branch on the exit code alone.
 //!
 //! ### Why JSON on stderr?
 //!
@@ -53,7 +55,8 @@
 //! keep the workspace convention consistent and avoid pulling a new dependency
 //! into `reify-audit`. See design §12 (minimal deps).
 
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -65,13 +68,18 @@ use std::process::ExitCode;
 // still carries its own (see that doc). The library's `MockJCodemunchOps`
 // remains test-only via the `test-support` feature.
 use reify_audit::{
-    AuditContext, Finding, RealGitOps, Severity, TaskMetadata, TimeWindow,
-    fused_memory_client::FusedMemoryClient,
+    AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
+    fused_memory_client::{self, FusedMemoryClient},
+    task_rows::{
+        self, DbUse, Degradation, RunsDb, StatusSource, runs_db_degraded, tasks_db_degraded,
+    },
     jcodemunch_client::RealJCodemunchOps,
     jcodemunch_index,
     jcodemunch_seam::{Seam, SeamUnavailable},
+    kind::{Kind, Pattern},
     p1_producer_orphan, p2_consumer_stub, p5_phantom_done, pattern_flag, pcite, pdcheck,
-    pdead_dead_code, pdiag, pdoccover, pdssentinel, player, pprdstatus, ptodo, puntested,
+    pdead_dead_code, pdiag, pdoccover, pdssentinel, plinecite, poldcore, pprdstatus, ptodo,
+    puntested,
 };
 
 // -----------------------------------------------------------------------
@@ -84,31 +92,36 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "Options:");
     let _ = writeln!(out, "  --task <id>              Spot-check a single task (all detectors)");
     let _ = writeln!(out, "  --pre-done               With --task: run P5 pre-done check only");
-    let _ = writeln!(out, "  --since <iso-date>       Window sweep from ISO date (all detectors)");
     let _ = writeln!(
         out,
         "  --pattern {} Restrict to detector(s); comma-separated for union (e.g. --pattern P1,P2,P5)",
         pattern_flag::TOKENS.join("|")
     );
     let _ = writeln!(out, "                           PDIAG: INV-SF-6 codes-mandatory ratchet (opt-in; see docs/notes/diagnostic-severity-policy.md)");
-    let _ = writeln!(out, "  --tasks-file <path>      JSON array of TaskMetadata (overrides live loader; for tests)");
+    let _ = writeln!(out, "  --tasks-file <path>      TaskMetadata JSON-array test fixture; overrides the live loader (fixtures only)");
+    let _ = writeln!(out, "  --statuses-file <path>   Recorded get_statuses reply giving a --tasks-file run its task statuses");
+    let _ = writeln!(out, "                           (fixtures only; requires --tasks-file, else exit 125)");
     let _ = writeln!(out, "  --fused-memory-url <url> MCP endpoint (default: $FUSED_MEMORY_URL or http://localhost:8002/mcp)");
-    let _ = writeln!(out, "  --runs-db <path>         SQLite runs.db path (default: data/orchestrator/runs.db)");
+    let _ = writeln!(
+        out,
+        "  --runs-db <path>         runs.db, opened read-only (default: <project-root>/{})",
+        task_rows::DEFAULT_RUNS_DB
+    );
     let _ = writeln!(out, "  --project-root <path>    Repo root for git ops + fused-memory project key (default: .)");
     let _ = writeln!(out, "  --jcodemunch-url <url>   jcodemunch MCP endpoint for P1 (default: $JCODEMUNCH_URL or http://127.0.0.1:8901/mcp)");
     let _ = writeln!(out, "  --jcodemunch-repo <id>   jcodemunch repo identifier (default: derived per-path, e.g. local/<basename>-<sha1[..8]>)");
     let _ = writeln!(out, "  --jcodemunch-index-dir <path> jcodemunch index directory for the freshness gate (default: $JCODEMUNCH_INDEX_DIR, else $CODE_INDEX_PATH, else $HOME/.code-index)");
     let _ = writeln!(out, "  --no-jcodemunch          Use inert stub (offline/test): P1 and P5's H2 pass yield nothing;");
     let _ = writeln!(out, "                           no connection, and no unexamined finding is recorded");
-    let _ = writeln!(out, "  --require-tasks-db       Refuse (exit 255, naming the resolved path) when the PTODO lanes");
-    let _ = writeln!(out, "                           cannot use the task DB, instead of degrading them; the run set");
-    let _ = writeln!(out, "                           must include PTODO (else exit 125)");
+    let _ = writeln!(out, "  --require-tasks-db       Refuse (exit 255, naming the cause) when task statuses are");
+    let _ = writeln!(out, "                           unavailable to a status-reading detector, instead of degrading");
+    let _ = writeln!(out, "                           its lanes; the run set must include one (else exit 125)");
     let _ = writeln!(out, "  --print-repo-id          Print the derived (or --jcodemunch-repo-overridden) jcodemunch");
     let _ = writeln!(out, "                           repo id for --project-root, then exit (no task/git/runs-db work)");
     let _ = writeln!(out, "  --help, -h               Show this help");
     let _ = writeln!(out, "  --version, -V            Print version");
     let _ = writeln!(out);
-    let _ = writeln!(out, "Conflicts: --pre-done cannot be combined with --pattern or --since.");
+    let _ = writeln!(out, "Conflicts: --pre-done cannot be combined with --pattern.");
     let _ = writeln!(out);
     let _ = writeln!(out, "--pre-done landing gate:");
     let _ = writeln!(out, "  Refuses the done-flip when a declared, non-gitignored metadata.files");
@@ -125,23 +138,30 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "                                   Soak by running this binary directly.");
     let _ = writeln!(out);
     let _ = writeln!(out, "Tasks source:");
-    let _ = writeln!(out, "  By default, tasks are loaded live from the fused-memory MCP server.");
-    let _ = writeln!(out, "  Pass --tasks-file <path> to load from a JSON array fixture instead");
-    let _ = writeln!(out, "  (used by the integration test suite).");
+    let _ = writeln!(out, "  Tasks are loaded live from the fused-memory MCP server (--pre-done: one");
+    let _ = writeln!(out, "  get_task; otherwise one get_tasks). Every production caller (the pre-done");
+    let _ = writeln!(out, "  wrapper, the /audit skill) uses this live loader. --tasks-file <path> is");
+    let _ = writeln!(out, "  for test fixtures only.");
+    let _ = writeln!(out, "  Task statuses, for the detectors that read them, come from one paged");
+    let _ = writeln!(out, "  get_statuses per run at the same endpoint; a --tasks-file run reads them");
+    let _ = writeln!(out, "  only from --statuses-file and never contacts the endpoint.");
     let _ = writeln!(out);
     let _ = writeln!(out, "Output:");
     let _ = writeln!(out, "  stderr: JSON array of Finding objects");
     let _ = writeln!(out, "  stdout: human-readable summary");
-    let _ = writeln!(out, "  exit 0:    no High-severity findings");
-    let _ = writeln!(out, "  exit 1-254: count of High-severity findings (capped at 254)");
-    let _ = writeln!(out, "  exit 125:  infrastructure/setup error (arg parse, IO failure, MCP unreachable,");
-    let _ = writeln!(out, "             empty task corpus when every selected detector needs it)");
-    let _ = writeln!(out, "  exit 255:  --require-tasks-db and the PTODO lanes cannot use the task DB at the");
-    let _ = writeln!(out, "             resolved path");
+    let _ = writeln!(out, "  exit 0:     no High-severity findings");
+    let _ = writeln!(out, "  exit 1-123: count of High-severity findings");
+    let _ = writeln!(out, "  exit 124:   124 or more High-severity findings (the count is in the JSON array)");
+    let _ = writeln!(out, "  exit 125:   infrastructure/setup error (arg parse, IO failure, MCP unreachable,");
+    let _ = writeln!(out, "              empty task corpus when every selected detector needs it)");
+    let _ = writeln!(out, "  exit 255:   --require-tasks-db and task statuses unavailable to a status-reading");
+    let _ = writeln!(out, "              detector");
     let _ = writeln!(out);
     let _ = writeln!(out, "Note: --tasks-file must be a JSON array of TaskMetadata objects");
     let _ = writeln!(out, "(all 9 fields required: task_id, status, files, done_provenance,");
-    let _ = writeln!(out, " title, prd, consumer_ref, audit_foundation, done_at).");
+    let _ = writeln!(out, " title, prd, consumer_ref, audit_foundation, done_at; optional:");
+    let _ = writeln!(out, " dependencies, has_old_core_release, has_deferred_watch, trigger_met,");
+    let _ = writeln!(out, " do_not_complete, delivered_checks).");
 }
 
 // Use std::io::Write trait alias to accept both stdout and stderr.
@@ -192,40 +212,193 @@ fn enforce_index_freshness(args: &Args, git: &RealGitOps, repo_id: &str) -> Resu
 }
 
 // -----------------------------------------------------------------------
-// §6.7 amendment — the opt-in task-DB precondition
+// §6.7 amendment — the run's status source and the opt-in requirement
 // -----------------------------------------------------------------------
 
-/// The refusal message for a task DB at `path` the PTODO lanes cannot use.
-/// One renderer, so the fast-path and the outcome refusal read alike.
-fn tasks_db_refusal(path: &Path, cause: &str) -> String {
+/// The `--require-tasks-db` refusal for a run whose task statuses are
+/// unavailable to a status-reading detector. One renderer, so the fast path
+/// and the dispatcher's per-row refusal read alike.
+fn tasks_db_refusal(cause: &str) -> String {
     format!(
-        "--require-tasks-db: task DB unusable at '{}' — {cause}; refusing rather \
-         than letting the DB-backed lanes report a vacuous clean (point \
-         REIFY_PTODO_TASKS_DB or --project-root at a tasks.db)",
-        path.display()
+        "--require-tasks-db: task statuses unavailable — {cause}; refusing rather \
+         than letting the status-reading lanes report a vacuous clean"
     )
 }
 
-/// The fast path: refuse a task DB that cannot even be opened before any
-/// task load or detector, so the common misconfiguration costs milliseconds.
-/// Returns the rendered refusal on `Err`.
-///
-/// Not the authority. A file that is not a tasks DB opens here and only fails
-/// inside the lanes; [`tasks_db_requirement_unmet`] enforces against that
-/// outcome. Resolves and opens through the calls `ptodo::check_with_stats`
-/// uses, so `REIFY_PTODO_TASKS_DB` is honoured alike.
-fn enforce_tasks_db_opens(project_root: &Path) -> Result<(), String> {
-    let path = ptodo::tasks_db_path(project_root);
-    ptodo::open_tasks_db(&path)
-        .map(drop)
-        .map_err(|e| tasks_db_refusal(&path, &e.to_string()))
+/// The fail-soft breadcrumb for one status-reading row whose run had no
+/// census.
+fn tasks_db_degraded_breadcrumb(token: &str, cause: &str) -> String {
+    format!(
+        "reify-audit: {token}: task statuses unavailable — {cause}; its status \
+         lanes degraded, so its findings are NOT a clean bill of health"
+    )
 }
 
-/// The authority: whether a `--require-tasks-db` run's detector degraded its
-/// DB-backed lanes, judged by what the run itself reports
-/// ([`ptodo::ScanStats::tasks_db`]) rather than by a separate probe.
-fn tasks_db_requirement_unmet(args: &Args, run: &DetectorRun) -> bool {
-    args.require_tasks_db && run.tasks_db == Some(ptodo::TasksDbMode::Absent)
+/// The breadcrumb for one status-reading row that ran none of its status
+/// lanes although the census was open. Deliberately free of the "statuses
+/// unavailable" and "lanes degraded" phrases, which consumers read as "no
+/// census".
+fn status_lanes_not_run_breadcrumb(token: &str) -> String {
+    format!(
+        "reify-audit: {token}: its status lanes did not run although task statuses \
+         were available; its findings are NOT a clean bill of health"
+    )
+}
+
+/// The breadcrumb for one status-reading row whose query against an open
+/// census failed. No status lane reports a failed query today.
+fn status_query_failed_breadcrumb(token: &str, cause: &str) -> String {
+    format!(
+        "reify-audit: {token}: a task-status query failed — {cause}; its findings \
+         are NOT a clean bill of health"
+    )
+}
+
+/// How every runs.db breadcrumb ends: P5 still ran its git legs.
+const RUNS_DB_DEGRADED_TAIL: &str =
+    "its runs.db corroboration degraded, so its findings are NOT a clean bill of health";
+
+/// A run-level source a detector row reads, so one reporter renders either's
+/// [`Degradation`].
+#[derive(Clone, Copy)]
+enum RunSource {
+    /// The run's task statuses ([`AuditContext::status_source`]).
+    TaskStatuses,
+    /// The run's runs.db handle ([`AuditContext::runs_db`]).
+    RunsDb,
+}
+
+/// The one stderr line for a row of `token` whose `source` is degraded. The
+/// runs.db lanes-not-run wording is deliberately free of the "runs.db
+/// unavailable" and "a runs.db query failed" phrases, which name a source
+/// that could not answer.
+fn degradation_breadcrumb(source: RunSource, token: &str, degradation: Degradation<'_>) -> String {
+    match (source, degradation) {
+        (RunSource::TaskStatuses, Degradation::SourceUnavailable { cause }) => {
+            tasks_db_degraded_breadcrumb(token, cause)
+        }
+        (RunSource::TaskStatuses, Degradation::LanesNotRun) => {
+            status_lanes_not_run_breadcrumb(token)
+        }
+        (RunSource::TaskStatuses, Degradation::QueryFailed { cause }) => {
+            status_query_failed_breadcrumb(token, cause)
+        }
+        (RunSource::RunsDb, Degradation::SourceUnavailable { cause }) => {
+            format!("reify-audit: {token}: runs.db unavailable — {cause}; {RUNS_DB_DEGRADED_TAIL}")
+        }
+        (RunSource::RunsDb, Degradation::QueryFailed { cause }) => {
+            format!(
+                "reify-audit: {token}: a runs.db query failed — {cause}; {RUNS_DB_DEGRADED_TAIL}"
+            )
+        }
+        (RunSource::RunsDb, Degradation::LanesNotRun) => format!(
+            "reify-audit: {token}: its runs.db lanes did not run although runs.db was \
+             open; its findings are NOT a clean bill of health"
+        ),
+    }
+}
+
+/// Report one row's [`Degradation`] of one `source`. Only a missing census is
+/// refused under `require_tasks_db`, as the rendered `Err`; every other reason
+/// is one stderr breadcrumb, and runs.db is never a refusal.
+fn report_degradation(
+    source: RunSource,
+    token: &str,
+    degradation: Option<Degradation<'_>>,
+    require_tasks_db: bool,
+) -> Result<(), String> {
+    let Some(degradation) = degradation else {
+        return Ok(());
+    };
+    if let (RunSource::TaskStatuses, Degradation::SourceUnavailable { cause }) =
+        (source, degradation)
+        && require_tasks_db
+    {
+        return Err(tasks_db_refusal(cause));
+    }
+    eprintln!("{}", degradation_breadcrumb(source, token, degradation));
+    Ok(())
+}
+
+/// Report how `detector`'s run used both run-level sources: the task
+/// statuses ([`tasks_db_degraded`]) and runs.db ([`runs_db_degraded`]).
+fn report_degradations(
+    detector: &Detector,
+    ctx: &AuditContext<'_>,
+    output: &DetectorOutput,
+    require_tasks_db: bool,
+) -> Result<(), String> {
+    report_degradation(
+        RunSource::TaskStatuses,
+        detector.token,
+        tasks_db_degraded(
+            detector.reads_tasks_db(),
+            ctx.status_source(),
+            &output.tasks_db,
+        ),
+        require_tasks_db,
+    )?;
+    report_degradation(
+        RunSource::RunsDb,
+        detector.token,
+        runs_db_degraded(detector.reads_runs_db(), ctx.runs_db(), &output.runs_db),
+        require_tasks_db,
+    )
+}
+
+/// The run's one status source, opened before the task load and before any
+/// detector. A run set with no status-reading detector never consults it.
+fn open_status_source(args: &Args) -> StatusSource {
+    if !run_set_reads_tasks_db(args) {
+        return StatusSource::Unavailable {
+            cause: "no selected detector reads task statuses".to_string(),
+        };
+    }
+    match &args.task_source {
+        TaskSource::Live { url } => {
+            fused_memory_client::open_status_source(url, Path::new(&args.project_root))
+        }
+        TaskSource::Fixtures {
+            statuses_file: Some(path),
+            ..
+        } => read_statuses_file(path),
+        TaskSource::Fixtures {
+            statuses_file: None,
+            ..
+        } => StatusSource::Unavailable {
+            cause: "a --tasks-file run reads task statuses only from --statuses-file, \
+                    and none was given"
+                .to_string(),
+        },
+    }
+}
+
+/// A `--statuses-file` fixture: a recorded `get_statuses` reply, decoded by
+/// the same function as the live pages.
+fn read_statuses_file(path: &str) -> StatusSource {
+    let decoded = std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        .and_then(|reply| {
+            fused_memory_client::task_statuses_from_reply(&reply).map_err(|e| e.to_string())
+        });
+    match decoded {
+        Ok(statuses) => StatusSource::Open(statuses),
+        Err(e) => StatusSource::Unavailable {
+            cause: format!("--statuses-file '{path}': {e}"),
+        },
+    }
+}
+
+/// The tokens of every row that reads task statuses, for messages that name
+/// what `--require-tasks-db` can guard.
+fn status_reading_tokens() -> String {
+    DETECTORS
+        .iter()
+        .filter(|detector| detector.reads_tasks_db)
+        .map(|detector| detector.token)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // -----------------------------------------------------------------------
@@ -234,30 +407,31 @@ fn tasks_db_requirement_unmet(args: &Args, run: &DetectorRun) -> bool {
 
 /// Infrastructure/setup error exit code.
 ///
-/// Reserved so it never collides with a High-severity finding count.
-/// D-1 hook and T-5 skill should branch on `exit == ERROR_EXIT` to detect
-/// misconfigured invocations separately from finding counts.
+/// The High count saturates at 124 ([`high_severity_exit_code`]), so no
+/// finding count reaches 125. Callers (D-1 hook, T-5 skill) read 125 as an
+/// infrastructure/setup error without parsing stderr.
 const ERROR_EXIT: u8 = 125;
 
-/// `--require-tasks-db`'s refusal when the PTODO lanes cannot use the task DB.
+/// `--require-tasks-db`'s refusal when task statuses are unavailable to a
+/// status-reading detector.
 ///
-/// Dedicated: outside the 1–254 High-count band, and distinct from
-/// [`ERROR_EXIT`], which PRD §6.7 forbids for DB absence. Its consumer is
-/// dark-factory 5796's cadenced sweep, which must tell a misconfigured DB
-/// path from a clean run without parsing stderr.
-const TASKS_DB_ABSENT_EXIT: u8 = 255;
+/// Dedicated: outside the 0–124 High-count channel, and distinct from
+/// [`ERROR_EXIT`], which PRD §6.7 forbids for absent statuses. Its consumer is
+/// dark-factory 5796's cadenced sweep, which must tell an unreachable task
+/// store from a clean run without parsing stderr.
+const STATUSES_UNAVAILABLE_EXIT: u8 = 255;
 
-/// Count High-severity findings and clamp to u8.
+/// The exit code for a completed run: 0 when clean, the exact High count for
+/// 1–123, and 124 for 124 or more, where the findings array holds the count.
 ///
-/// Capped at **254** (not 255) so that exit code 125 remains unambiguously
-/// reserved for infrastructure errors. A run with 255+ High findings returns
-/// 254, which is still a clear "many problems" signal to the caller.
+/// 124 is the largest code below [`ERROR_EXIT`], so every exit code means
+/// one outcome.
 fn high_severity_exit_code(findings: &[Finding]) -> u8 {
     let count = findings
         .iter()
-        .filter(|f| f.severity == Severity::High)
+        .filter(|f| f.severity() == Severity::High)
         .count();
-    count.min(254) as u8
+    count.min(124) as u8
 }
 
 // -----------------------------------------------------------------------
@@ -267,21 +441,13 @@ fn high_severity_exit_code(findings: &[Finding]) -> u8 {
 struct Args {
     task_id: Option<String>,
     pre_done: bool,
-    since: Option<String>,
-    /// Validated comma-separated detector token list (e.g. `"P1,P2,P5"`).
-    /// Each token is a member of [`pattern_flag::TOKENS`].
-    /// `None` means no restriction — all default-sweep detectors run.
-    /// Use `pattern_selects(val, token)` to test membership.
-    pattern: Option<String>,
-    /// `Some(path)` → load TaskMetadata from a JSON fixture (test path).
-    /// `None` → load live from fused-memory MCP at `fused_memory_url`.
-    /// Default is `None` (live loader); `--tasks-file` opts into the
-    /// fixture path for integration tests.
-    tasks_file: Option<String>,
-    /// MCP HTTP endpoint, falls back to `FUSED_MEMORY_URL` env or
-    /// `http://localhost:8002/mcp`. Ignored when `tasks_file` is `Some`.
-    fused_memory_url: String,
-    runs_db: String,
+    /// The detectors this run dispatches: `--pattern`, resolved once in
+    /// [`parse_args`], or the default sweep when it is absent.
+    run_set: RunSet,
+    /// Where every task fact (the corpus and the statuses) comes from.
+    task_source: TaskSource,
+    /// `--runs-db`: overrides `<project_root>/`[`task_rows::DEFAULT_RUNS_DB`].
+    runs_db: Option<String>,
     project_root: String,
     /// jcodemunch MCP endpoint for P1; falls back to `JCODEMUNCH_URL` env
     /// or `http://127.0.0.1:8901/mcp` (no trailing slash — `/mcp/` triggers
@@ -331,29 +497,41 @@ struct Args {
     /// `--project-root` to stdout and exit, touching none of the
     /// task/runs-db/git machinery below.
     print_repo_id: bool,
-    /// `--require-tasks-db`: opt-in. When set, a task DB the PTODO lanes
-    /// cannot use at the `ptodo::tasks_db_path`-resolved path is a refusal
-    /// ([`TASKS_DB_ABSENT_EXIT`]) rather than the §6.7 fail-soft. Valid only
-    /// for a run set that reads the DB ([`run_set_reads_tasks_db`]).
+    /// `--require-tasks-db`: opt-in. When set, task statuses unavailable to a
+    /// status-reading detector are a refusal ([`STATUSES_UNAVAILABLE_EXIT`])
+    /// rather than the §6.7 fail-soft. Valid only for a run set that reads
+    /// them ([`run_set_reads_tasks_db`]).
     require_tasks_db: bool,
+}
+
+/// The one axis task facts come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaskSource {
+    /// The fused-memory MCP endpoint: `get_task`/`get_tasks` for the corpus,
+    /// one paged `get_statuses` for the statuses. The default, at
+    /// `--fused-memory-url`, else `$FUSED_MEMORY_URL`, else localhost.
+    Live { url: String },
+    /// Test fixtures: `--tasks-file` for the corpus and, optionally,
+    /// `--statuses-file` for the statuses. The endpoint is never contacted, so
+    /// without a statuses file the statuses are unavailable.
+    Fixtures {
+        tasks_file: String,
+        statuses_file: Option<String>,
+    },
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut task_id = None;
     let mut pre_done = false;
-    let mut since = None;
-    let mut pattern = None;
+    let mut run_set = RunSet::DefaultSweep;
     let mut tasks_file: Option<String> = None;
-    // Default uses `/mcp` (no trailing slash) — `/mcp/` triggers a 307
-    // redirect that drops the `mcp-session-id` header and breaks the
-    // MCP handshake. The smoke script (`scripts/smoke-predone-hook.sh`)
-    // pins `/mcp` for the same reason.
-    let mut fused_memory_url = std::env::var("FUSED_MEMORY_URL")
-        .unwrap_or_else(|_| "http://localhost:8002/mcp".to_string());
-    let mut runs_db = "data/orchestrator/runs.db".to_string();
+    let mut statuses_file: Option<String> = None;
+    let mut fused_memory_url = fused_memory_client::default_url();
+    let mut runs_db: Option<String> = None;
     let mut project_root = ".".to_string();
-    // Default uses `/mcp` (no trailing slash) — same redirect-avoidance
-    // rationale as fused_memory_url above.
+    // Default uses `/mcp` (no trailing slash): `/mcp/` triggers a 307
+    // redirect that drops the `mcp-session-id` header and breaks the MCP
+    // handshake.
     let mut jcodemunch_url = std::env::var("JCODEMUNCH_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8901/mcp".to_string());
     // No default: `None` means derive per §4.2 from the project root. See the
@@ -388,8 +566,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 
     // NOTE: Last-wins semantics for duplicate flags.
     // When a flag appears more than once (e.g. the pre-done hook wrapper passes
-    // its own --tasks-file, --runs-db, and --project-root before forwarding $@
-    // which may include caller-supplied overrides), the last occurrence wins.
+    // its own --runs-db and --project-root before forwarding $@, which may
+    // include caller-supplied overrides), the last occurrence wins.
     // The wrapper relies on this contract: it prepends its defaults so that
     // any flag in the caller's $@ implicitly overrides the wrapper-supplied
     // value without requiring the wrapper to parse and strip $@.
@@ -409,41 +587,23 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--pre-done" => {
                 pre_done = true;
             }
-            "--since" => {
-                i += 1;
-                since = Some(
-                    argv.get(i)
-                        .ok_or("--since requires a value")?
-                        .clone(),
-                );
-            }
             "--pattern" => {
                 i += 1;
-                let p = argv.get(i).ok_or("--pattern requires a value")?.as_str();
-                // Validate each comma-separated token individually.
-                for tok in p.split(',') {
-                    let tok = tok.trim();
-                    if tok.is_empty() {
-                        return Err(
-                            "empty --pattern token; remove the stray comma \
-                             (e.g. use 'P1,P2' not 'P1,P2,')"
-                                .to_string(),
-                        );
-                    }
-                    if !pattern_flag::TOKENS.contains(&tok) {
-                        return Err(format!(
-                            "unknown --pattern value '{tok}'; expected one of: {}",
-                            pattern_flag::TOKENS.join(", ")
-                        ));
-                    }
-                }
-                pattern = Some(p.to_string());
+                run_set = RunSet::from_pattern(argv.get(i).ok_or("--pattern requires a value")?)?;
             }
             "--tasks-file" => {
                 i += 1;
                 tasks_file = Some(
                     argv.get(i)
                         .ok_or("--tasks-file requires a value")?
+                        .clone(),
+                );
+            }
+            "--statuses-file" => {
+                i += 1;
+                statuses_file = Some(
+                    argv.get(i)
+                        .ok_or("--statuses-file requires a value")?
                         .clone(),
                 );
             }
@@ -456,10 +616,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             "--runs-db" => {
                 i += 1;
-                runs_db = argv
-                    .get(i)
-                    .ok_or("--runs-db requires a value")?
-                    .clone();
+                runs_db = Some(
+                    argv.get(i)
+                        .ok_or("--runs-db requires a value")?
+                        .clone(),
+                );
             }
             "--project-root" => {
                 i += 1;
@@ -506,13 +667,26 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 1;
     }
 
+    let task_source = match (tasks_file, statuses_file) {
+        (Some(tasks_file), statuses_file) => TaskSource::Fixtures {
+            tasks_file,
+            statuses_file,
+        },
+        (None, None) => TaskSource::Live {
+            url: fused_memory_url,
+        },
+        (None, Some(_)) => {
+            return Err("--statuses-file is the fixtures-only partner of --tasks-file \
+                        and cannot be used without it"
+                .to_string());
+        }
+    };
+
     Ok(Args {
         task_id,
         pre_done,
-        since,
-        pattern,
-        tasks_file,
-        fused_memory_url,
+        run_set,
+        task_source,
         runs_db,
         project_root,
         jcodemunch_url,
@@ -537,7 +711,10 @@ fn print_summary(findings: &[Finding]) {
     for f in findings {
         println!(
             "  [{:?}] {:?} task={}: {}",
-            f.severity, f.pattern, f.task_id, f.summary
+            f.severity(),
+            f.pattern(),
+            f.subject_key(),
+            f.summary()
         );
     }
 }
@@ -560,23 +737,31 @@ fn load_tasks_from_json_file(path: &str) -> Result<HashMap<String, TaskMetadata>
         .collect())
 }
 
+/// The whole `--pre-done` fused-memory fetch (handshake plus `get_task`) must
+/// finish within this. dark-factory's `pre_done_hook.py` kills the hook at
+/// 30 s while it holds the project's task-mutation write lock. This share
+/// leaves the rest of that 30 s for the freshness guard and P5's git legs, and
+/// turns a hung fused-memory into this binary's own diagnosable 125 rather
+/// than a `pre_done_hook_timeout` kill. See f-infra-design §11.1.2.
+const PRE_DONE_FUSED_MEMORY_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Live fused-memory MCP loader (production path).
 ///
 /// `pre_done_task_id` is `Some(id)` on the pre-done hook hot path — only
-/// that one task is fetched (`get_task`). On the sweep path it is `None`
-/// and the whole task corpus is pulled (`get_tasks`).
+/// that one task is fetched (`get_task`), within
+/// [`PRE_DONE_FUSED_MEMORY_BUDGET`]. On the sweep path it is `None` and the
+/// whole task corpus is pulled (`get_tasks`).
 fn load_tasks_from_fused_memory(
     url: &str,
     project_root: &str,
     pre_done_task_id: Option<&str>,
 ) -> Result<HashMap<String, TaskMetadata>, String> {
-    let client = FusedMemoryClient::new(url)
-        .map_err(|e| format!("error connecting to fused-memory at '{}': {}", url, e))?;
-    // Canonicalize project_root so `.` (the hook's inherited cwd) becomes
-    // the absolute path fused-memory keys its DB on.
-    let project_root_abs = std::fs::canonicalize(project_root)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| project_root.to_string());
+    let client = match pre_done_task_id {
+        Some(_) => FusedMemoryClient::with_budget(url, PRE_DONE_FUSED_MEMORY_BUDGET),
+        None => FusedMemoryClient::new(url),
+    }
+    .map_err(|e| format!("error connecting to fused-memory at '{}': {}", url, e))?;
+    let project_root_abs = fused_memory_client::project_key(Path::new(project_root));
 
     if let Some(task_id) = pre_done_task_id {
         let tm = client
@@ -600,21 +785,30 @@ fn load_tasks_from_fused_memory(
 // Dispatch helpers
 // -----------------------------------------------------------------------
 
-/// Return true when the validated comma-separated `pattern` value selects `token`.
-///
-/// `pattern` is the raw stored value (e.g. `"P1,P2,P5"`); callers pass
-/// `args.pattern.as_deref()` and handle `None` (no restriction) themselves.
-fn pattern_selects(pattern: &str, token: &str) -> bool {
-    pattern.split(',').map(str::trim).any(|t| t == token)
-}
-
 /// Return true when at least one selected detector queries jcodemunch, so the
 /// run needs a live client. `--pre-done` never connects: it runs inside
 /// fused-memory's write lock under a hard timeout, and at hook time H2 has no
 /// persisted provenance to query anyway.
 fn needs_jcodemunch(args: &Args) -> bool {
     !args.pre_done
-        && selected_detectors(args.pattern.as_deref()).any(|detector| detector.jcodemunch.queries())
+        && args
+            .run_set
+            .detectors()
+            .into_iter()
+            .any(|detector| detector.jcodemunch.queries())
+}
+
+/// The branch whose history [`RealGitOps`] snapshots for this run, or `None`
+/// to fork one git call per question.
+///
+/// Only a sweep repays the snapshot: it asks ancestry, grep and changed-path
+/// questions for thousands of tasks, while a `--task` spot-check asks a
+/// handful, fewer than one whole-history dump costs. `--pre-done` runs inside
+/// fused-memory's per-project write lock under a 30 s budget and must never
+/// pay a dump. `main` is the base both P5 and P2 query; a snapshot of any
+/// other branch would never be consulted.
+fn history_snapshot_branch(args: &Args) -> Option<&'static str> {
+    (!args.pre_done && args.task_id.is_none()).then_some("main")
 }
 
 /// Return true when EVERY detector selected by `--pattern` requires
@@ -640,9 +834,12 @@ fn needs_jcodemunch(args: &Args) -> bool {
 ///
 /// `false` for a pattern-less run: the default sweep is mixed by definition.
 fn jcodemunch_only_run_set(args: &Args) -> bool {
-    args.pattern.is_some()
-        && selected_detectors(args.pattern.as_deref())
-            .all(|detector| matches!(detector.jcodemunch, JcodemunchUse::Required { .. }))
+    match &args.run_set {
+        RunSet::DefaultSweep => false,
+        RunSet::Named(rows) => rows
+            .iter()
+            .all(|detector| matches!(detector.jcodemunch, JcodemunchUse::Required { .. })),
+    }
 }
 
 /// Return true when EVERY detector selected by `--pattern` refuses an empty
@@ -652,15 +849,24 @@ fn jcodemunch_only_run_set(args: &Args) -> bool {
 ///
 /// `false` for a pattern-less run: the default sweep is mixed by definition.
 fn task_corpus_only_run_set(args: &Args) -> bool {
-    args.pattern.is_some()
-        && selected_detectors(args.pattern.as_deref())
-            .all(|detector| detector.refuses_empty_task_corpus)
+    match &args.run_set {
+        RunSet::DefaultSweep => false,
+        RunSet::Named(rows) => rows
+            .iter()
+            .all(|detector| detector.refuses_empty_task_corpus),
+    }
 }
 
-/// Return true when the run set includes a detector that reads the task DB,
-/// so `--require-tasks-db` has a lane to guard. `--pre-done` runs P5 alone.
+/// Return true when the run set includes a detector that reads task statuses,
+/// so `--require-tasks-db` has a lane to guard and the run opens a status
+/// source. `--pre-done` runs P5 alone.
 fn run_set_reads_tasks_db(args: &Args) -> bool {
-    !args.pre_done && selected_detectors(args.pattern.as_deref()).any(Detector::reads_tasks_db)
+    !args.pre_done
+        && args
+            .run_set
+            .detectors()
+            .into_iter()
+            .any(Detector::reads_tasks_db)
 }
 
 /// One detector a sweep can dispatch. Every fact the binary knows about a
@@ -682,21 +888,28 @@ struct Detector {
     /// mixed run [`run_detector`] skips it with a "skipped" breadcrumb. Either
     /// way no caller can read the unchecked detector as clean.
     refuses_empty_task_corpus: bool,
+    /// Whether it reads the run's task statuses, and so reports in
+    /// [`DetectorOutput::tasks_db`] whether its status lanes read them.
+    reads_tasks_db: bool,
+    /// Whether it reads the run's runs.db, and so reports in
+    /// [`DetectorOutput::runs_db`] whether its runs.db lanes read it.
+    reads_runs_db: bool,
     check: Check,
     /// Whether it queries jcodemunch, and how a run whose seam was unavailable
     /// records it.
     jcodemunch: JcodemunchUse,
 }
 
-/// How a [`Detector`] runs. Whether it reads the task DB and how it reports
-/// that its DB-backed lanes ran are one fact, so they are one variant.
+/// How a [`Detector`] runs: whether it needs the tracked tree, which
+/// [`dispatch`] enumerates for it.
 #[derive(Clone, Copy)]
 enum Check {
-    /// Reads no task DB.
-    Plain(fn(&AuditContext<'_>) -> Vec<Finding>),
-    /// Reads the task DB, and reports in [`ptodo::ScanStats::tasks_db`]
-    /// whether its DB-backed lanes ran or degraded.
-    TasksDbBacked(fn(&AuditContext<'_>) -> (Vec<Finding>, ptodo::ScanStats)),
+    /// Reads the task corpus and the seams, never the tracked tree.
+    Corpus(fn(&AuditContext<'_>) -> DetectorOutput),
+    /// Scans the tracked tree it is handed. When the tree cannot be
+    /// enumerated it does not run, and the run records it unexamined under
+    /// this [`Pattern`].
+    Tree(Pattern, fn(&AuditContext<'_>, &TrackedFiles) -> DetectorOutput),
 }
 
 /// How a [`Detector`] uses jcodemunch. Whether it queries the seam and how it
@@ -732,11 +945,6 @@ impl JcodemunchUse {
 }
 
 impl Detector {
-    /// `None` is the pattern-less default sweep.
-    fn selected_by(&self, pattern: Option<&str>) -> bool {
-        pattern.map_or(self.in_default_sweep, |p| pattern_selects(p, self.token))
-    }
-
     /// The run-level finding that records this detector as unexamined in a
     /// run whose jcodemunch seam was unavailable for `reason`, if it records
     /// one.
@@ -751,7 +959,11 @@ impl Detector {
     }
 
     fn reads_tasks_db(&self) -> bool {
-        matches!(self.check, Check::TasksDbBacked(_))
+        self.reads_tasks_db
+    }
+
+    fn reads_runs_db(&self) -> bool {
+        self.reads_runs_db
     }
 }
 
@@ -760,64 +972,224 @@ impl Detector {
 /// emitted in.
 #[rustfmt::skip]
 const DETECTORS: &[Detector] = &[
-    Detector { token: pattern_flag::P1,          in_default_sweep: true,  refuses_empty_task_corpus: false, check: Check::Plain(p1_producer_orphan::check),       jcodemunch: JcodemunchUse::Required { unexamined: Some(p1_producer_orphan::run_unexamined) } },
-    Detector { token: pattern_flag::P2,          in_default_sweep: true,  refuses_empty_task_corpus: false, check: Check::Plain(p2_consumer_stub::check),         jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::P5,          in_default_sweep: true,  refuses_empty_task_corpus: false, check: Check::Plain(p5_phantom_done::check),          jcodemunch: JcodemunchUse::InSomePasses { unexamined: p5_phantom_done::live_path_run_unexamined } },
-    Detector { token: pattern_flag::PDEAD,       in_default_sweep: false, refuses_empty_task_corpus: false, check: Check::Plain(pdead_dead_code::check),          jcodemunch: JcodemunchUse::Required { unexamined: None } },
-    Detector { token: pattern_flag::PUNTESTED,   in_default_sweep: false, refuses_empty_task_corpus: false, check: Check::Plain(puntested::check),                jcodemunch: JcodemunchUse::Required { unexamined: None } },
-    Detector { token: pattern_flag::PLAYER,      in_default_sweep: false, refuses_empty_task_corpus: false, check: Check::Plain(player::check),                   jcodemunch: JcodemunchUse::Required { unexamined: None } },
-    Detector { token: pattern_flag::PTODO,       in_default_sweep: true,  refuses_empty_task_corpus: false, check: Check::TasksDbBacked(ptodo::check_with_stats), jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PDSSENTINEL, in_default_sweep: true,  refuses_empty_task_corpus: false, check: Check::Plain(pdssentinel::check),              jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PDIAG,       in_default_sweep: false, refuses_empty_task_corpus: false, check: Check::Plain(pdiag::check),                    jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PDOCCOVER,   in_default_sweep: false, refuses_empty_task_corpus: false, check: Check::Plain(pdoccover::check),                jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PDCHECK,     in_default_sweep: false, refuses_empty_task_corpus: false, check: Check::Plain(pdcheck::check),                  jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PCITE,       in_default_sweep: false, refuses_empty_task_corpus: false, check: Check::Plain(pcite::check),                    jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PPRDSTATUS,  in_default_sweep: false, refuses_empty_task_corpus: true,  check: Check::Plain(pprdstatus::check),               jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::P1,          in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| p1_producer_orphan::check(ctx).into()),                         jcodemunch: JcodemunchUse::Required { unexamined: Some(p1_producer_orphan::run_unexamined) } },
+    Detector { token: pattern_flag::P2,          in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| p2_consumer_stub::check(ctx).into()),                           jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::P5,          in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: true,  check: Check::Corpus(p5_sweep),                                                            jcodemunch: JcodemunchUse::InSomePasses { unexamined: p5_phantom_done::live_path_run_unexamined } },
+    Detector { token: pattern_flag::PDEAD,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| pdead_dead_code::check(ctx).into()),                            jcodemunch: JcodemunchUse::Required { unexamined: None } },
+    Detector { token: pattern_flag::PUNTESTED,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| puntested::check(ctx).into()),                                  jcodemunch: JcodemunchUse::Required { unexamined: None } },
+    Detector { token: pattern_flag::PTODO,       in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PTodo, |ctx, tracked| ptodo::check_with_stats(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PDSSENTINEL, in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PDsSentinel, |ctx, tracked| pdssentinel::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PDIAG,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PDiag, |ctx, tracked| pdiag::check(ctx, tracked).into()),           jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PDOCCOVER,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PDocCover, |ctx, tracked| pdoccover::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PDCHECK,     in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PDeliveredCheckPath, |ctx, tracked| DetectorOutput::reading_task_statuses(pdcheck::check(ctx, tracked))), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PCITE,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PManifestCite, |ctx, tracked| pcite::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PPRDSTATUS,  in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PPrdStatus, |ctx, tracked| pprdstatus::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PLINECITE,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PLineCite, |ctx, tracked| plinecite::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::POLDCORE,    in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| poldcore::check(ctx).into()),                                   jcodemunch: JcodemunchUse::Never },
 ];
 
-/// What one detector run produced.
-struct DetectorRun {
-    findings: Vec<Finding>,
-    /// Whether a [`Check::TasksDbBacked`] detector's DB-backed lanes ran;
-    /// `None` for one that reads no task DB or was not run.
-    tasks_db: Option<ptodo::TasksDbMode>,
+/// The [`DETECTORS`] rows a run dispatches, resolved from `--pattern` once, in
+/// [`parse_args`].
+enum RunSet {
+    /// No `--pattern`: the rows with [`Detector::in_default_sweep`].
+    DefaultSweep,
+    /// The rows `--pattern` named, in [`DETECTORS`] order, each once. Never
+    /// empty.
+    Named(Vec<&'static Detector>),
 }
 
-/// Run one detector. A detector that refuses an empty task corpus is not run
-/// on one: the breadcrumb marks its zero findings as unchecked.
-fn run_detector(detector: &Detector, ctx: &AuditContext<'_>) -> DetectorRun {
-    if detector.refuses_empty_task_corpus && ctx.task_metadata.is_empty() {
+impl RunSet {
+    /// Resolve a `--pattern` value: comma-separated [`pattern_flag::TOKENS`]
+    /// members, each trimmed. `Err` is the message `parse_args` reports.
+    fn from_pattern(value: &str) -> Result<RunSet, String> {
+        let mut row_indices = BTreeSet::new();
+        for tok in value.split(',') {
+            let tok = tok.trim();
+            if tok.is_empty() {
+                return Err("empty --pattern token; remove the stray comma \
+                            (e.g. use 'P1,P2' not 'P1,P2,')"
+                    .to_string());
+            }
+            let Some(row_index) = DETECTORS.iter().position(|row| row.token == tok) else {
+                return Err(format!(
+                    "unknown --pattern value '{tok}'; expected one of: {}",
+                    pattern_flag::TOKENS.join(", ")
+                ));
+            };
+            row_indices.insert(row_index);
+        }
+        let rows: Vec<&'static Detector> = row_indices.into_iter().map(|i| &DETECTORS[i]).collect();
+        debug_assert!(
+            !rows.is_empty(),
+            "--pattern {value:?} resolved to no rows; an empty RunSet::Named dispatches nothing"
+        );
+        Ok(RunSet::Named(rows))
+    }
+
+    /// The rows this run dispatches, in [`DETECTORS`] order.
+    fn detectors(&self) -> Vec<&'static Detector> {
+        match self {
+            RunSet::DefaultSweep => DETECTORS
+                .iter()
+                .filter(|detector| detector.in_default_sweep)
+                .collect(),
+            RunSet::Named(rows) => rows.clone(),
+        }
+    }
+}
+
+/// What one detector run produced.
+struct DetectorOutput {
+    findings: Vec<Finding>,
+    /// Whether the detector's status lanes read the run's task statuses;
+    /// [`DbUse::NotRead`] for one that reads none or was not run. On a
+    /// status-reading row with an open census, `NotRead` is
+    /// [`Degradation::LanesNotRun`]: breadcrumbed, never refused.
+    tasks_db: DbUse,
+    /// Whether the detector's runs.db lanes read the run's runs.db;
+    /// [`DbUse::NotRead`] for one that reads none or was not run. Every
+    /// runs.db degradation is breadcrumbed, never refused.
+    runs_db: DbUse,
+}
+
+impl From<Vec<Finding>> for DetectorOutput {
+    fn from(findings: Vec<Finding>) -> Self {
+        DetectorOutput {
+            findings,
+            tasks_db: DbUse::NotRead,
+            runs_db: DbUse::NotRead,
+        }
+    }
+}
+
+impl From<(Vec<Finding>, ptodo::ScanStats)> for DetectorOutput {
+    fn from((findings, stats): (Vec<Finding>, ptodo::ScanStats)) -> Self {
+        DetectorOutput {
+            findings,
+            tasks_db: stats.tasks_db,
+            runs_db: DbUse::NotRead,
+        }
+    }
+}
+
+/// A bare `(findings, DbUse)` names no source, so each source a detector can
+/// read has its own constructor rather than a tuple `From` that would pick one.
+impl DetectorOutput {
+    /// A status-reading detector's output: its [`DbUse`] is the task statuses'.
+    fn reading_task_statuses((findings, tasks_db): (Vec<Finding>, DbUse)) -> Self {
+        DetectorOutput {
+            findings,
+            tasks_db,
+            runs_db: DbUse::NotRead,
+        }
+    }
+
+    /// A runs.db-reading detector's output: its [`DbUse`] is runs.db's.
+    fn reading_runs_db((findings, runs_db): (Vec<Finding>, DbUse)) -> Self {
+        DetectorOutput {
+            findings,
+            tasks_db: DbUse::NotRead,
+            runs_db,
+        }
+    }
+}
+
+/// The P5 row's check: the sweep, reporting how it used runs.db.
+fn p5_sweep(ctx: &AuditContext<'_>) -> DetectorOutput {
+    DetectorOutput::reading_runs_db(p5_phantom_done::check_with_runs_db_use(ctx))
+}
+
+/// The `--pre-done` run: P5's single-task check of `task_id`, its runs.db
+/// degradation reported as the P5 row's.
+fn pre_done(
+    ctx: &AuditContext<'_>,
+    task_id: &str,
+    require_tasks_db: bool,
+) -> Result<Vec<Finding>, String> {
+    let p5 = DETECTORS
+        .iter()
+        .find(|detector| detector.token == pattern_flag::P5)
+        .expect("DETECTORS holds the P5 row");
+    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done_with_runs_db_use(
+        ctx, task_id,
+    ));
+    report_degradations(p5, ctx, &output, require_tasks_db)?;
+    Ok(output.findings)
+}
+
+/// The run's one enumeration of the tracked tree, made on first need.
+type Enumeration = OnceCell<Result<TrackedFiles, EnumerationError>>;
+
+/// Run `detectors` over `ctx` in order and collect their findings, each
+/// followed by its jcodemunch-unexamined record when `seam_unavailable`.
+///
+/// The tracked tree is enumerated once, when the first [`Check::Tree`] row
+/// actually runs, and every Tree row reads that one listing. A row that is
+/// not backed by a run-level source it reads is handled by
+/// [`report_degradations`]: a missing census is refused under
+/// `--require-tasks-db`, as the rendered `Err` returned before any findings
+/// are reported; anything else gets one stderr breadcrumb.
+fn dispatch<'d>(
+    detectors: impl IntoIterator<Item = &'d Detector>,
+    ctx: &AuditContext<'_>,
+    require_tasks_db: bool,
+    seam_unavailable: Option<&SeamUnavailable>,
+) -> Result<Vec<Finding>, String> {
+    let enumeration = Enumeration::new();
+    let mut findings = Vec::new();
+    for detector in detectors {
+        let output = run_detector(detector, ctx, &enumeration);
+        report_degradations(detector, ctx, &output, require_tasks_db)?;
+        findings.extend(output.findings);
+        if let Some(reason) = seam_unavailable
+            && let Some(unexamined) = detector.unexamined(ctx, &reason.to_string())
+        {
+            findings.push(unexamined);
+        }
+    }
+    Ok(findings)
+}
+
+/// Run one detector. In order:
+/// 1. A detector that refuses an empty task corpus is not run on one: the
+///    breadcrumb marks its zero findings as unchecked.
+/// 2. A [`Check::Tree`] detector is not run when the tree cannot be
+///    enumerated: one High run-level [`Kind::Unexamined`] finding records it.
+/// 3. Otherwise its check runs.
+fn run_detector(
+    detector: &Detector,
+    ctx: &AuditContext<'_>,
+    enumeration: &Enumeration,
+) -> DetectorOutput {
+    if detector.refuses_empty_task_corpus && ctx.task_metadata().is_empty() {
         eprintln!(
             "reify-audit: {} skipped — the task corpus is empty; \
              this is NOT a clean bill of health",
             detector.token
         );
-        return DetectorRun {
-            findings: Vec::new(),
-            tasks_db: None,
-        };
+        return Vec::new().into();
     }
     match detector.check {
-        Check::Plain(check) => DetectorRun {
-            findings: check(ctx),
-            tasks_db: None,
+        Check::Corpus(check) => check(ctx),
+        Check::Tree(pattern, check) => match enumeration.get_or_init(|| ctx.git().ls_files()) {
+            Ok(tracked) => check(ctx, tracked),
+            Err(cause) => vec![tree_unexamined(detector.token, pattern, cause)].into(),
         },
-        Check::TasksDbBacked(check) => {
-            let (findings, stats) = check(ctx);
-            DetectorRun {
-                findings,
-                tasks_db: Some(stats.tasks_db),
-            }
-        }
     }
 }
 
-/// The [`DETECTORS`] rows a run with this `--pattern` value dispatches, in
-/// row order.
-fn selected_detectors(pattern: Option<&str>) -> impl Iterator<Item = &'static Detector> {
-    DETECTORS
-        .iter()
-        .filter(move |detector| detector.selected_by(pattern))
+/// The record that the `token` detector, of `pattern`, examined nothing
+/// because the tree could not be enumerated.
+fn tree_unexamined(token: &str, pattern: Pattern, cause: &EnumerationError) -> Finding {
+    Finding::run_level(
+        Kind::Unexamined { pattern },
+        Severity::High,
+        format!(
+            "{token} examined nothing this run: {cause}; zero {token} findings are not \
+             a clean result — run it inside a git worktree whose `git ls-files` lists \
+             the tree"
+        ),
+    )
 }
 
 /// The jcodemunch repo identity this invocation acts on: `--jcodemunch-repo`
@@ -873,8 +1245,10 @@ fn bind_jcodemunch(args: &Args, git: &RealGitOps, repo_id: &str) -> Result<Seam,
 
 /// The one stderr line for a run whose seam is unavailable: why, which of the
 /// selected detectors ran without jcodemunch, and the remedy for that cause.
-fn seam_unavailable_breadcrumb(reason: &SeamUnavailable, pattern: Option<&str>) -> String {
-    let degraded: Vec<&str> = selected_detectors(pattern)
+fn seam_unavailable_breadcrumb(reason: &SeamUnavailable, run_set: &RunSet) -> String {
+    let degraded: Vec<&str> = run_set
+        .detectors()
+        .into_iter()
         .filter(|detector| detector.jcodemunch.queries())
         .map(|detector| detector.token)
         .collect();
@@ -938,45 +1312,44 @@ fn main() -> ExitCode {
         eprintln!("reify-audit: error: --pre-done requires --task");
         return ExitCode::from(ERROR_EXIT);
     }
-    // --pre-done cannot be combined with --pattern or --since.
-    if args.pre_done && args.pattern.is_some() {
+    // --pre-done cannot be combined with --pattern.
+    if args.pre_done && matches!(args.run_set, RunSet::Named(_)) {
         eprintln!("reify-audit: error: --pre-done cannot be combined with --pattern");
         return ExitCode::from(ERROR_EXIT);
     }
-    if args.pre_done && args.since.is_some() {
-        eprintln!("reify-audit: error: --pre-done cannot be combined with --since");
-        return ExitCode::from(ERROR_EXIT);
-    }
 
-    // A flag with no lane to guard would read as "the DB requirement held".
+    // A flag with no lane to guard would read as "the requirement held".
     if args.require_tasks_db && !run_set_reads_tasks_db(&args) {
         eprintln!(
-            "reify-audit: error: --require-tasks-db guards the PTODO task-DB lanes, \
-             and this run set does not include PTODO"
+            "reify-audit: error: --require-tasks-db guards the detectors that read \
+             task statuses ({}), and this run set includes none of them",
+            status_reading_tokens()
         );
         return ExitCode::from(ERROR_EXIT);
     }
 
-    // Before any task load, runs.db open, git op, jcodemunch connect or
-    // detector, so a refusal costs milliseconds and emits no findings JSON.
+    // Opened once, before any task load, runs.db open, git op, jcodemunch
+    // connect or detector, so a refusal costs milliseconds and emits no
+    // findings JSON.
+    let status_source = open_status_source(&args);
     if args.require_tasks_db
-        && let Err(msg) = enforce_tasks_db_opens(Path::new(&args.project_root))
+        && let Some(cause) = status_source.unavailable_cause()
     {
-        eprintln!("reify-audit: {msg}");
-        return ExitCode::from(TASKS_DB_ABSENT_EXIT);
+        eprintln!("reify-audit: {}", tasks_db_refusal(cause));
+        return ExitCode::from(STATUSES_UNAVAILABLE_EXIT);
     }
 
     // Load tasks: JSON-file fixture (tests) OR live fused-memory MCP (prod).
-    let task_metadata: HashMap<String, TaskMetadata> = match &args.tasks_file {
-        Some(path) => match load_tasks_from_json_file(path) {
+    let task_metadata: HashMap<String, TaskMetadata> = match &args.task_source {
+        TaskSource::Fixtures { tasks_file, .. } => match load_tasks_from_json_file(tasks_file) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!("reify-audit: {}", e);
                 return ExitCode::from(ERROR_EXIT);
             }
         },
-        None => match load_tasks_from_fused_memory(
-            &args.fused_memory_url,
+        TaskSource::Live { url } => match load_tasks_from_fused_memory(
+            url,
             &args.project_root,
             args.task_id.as_deref().filter(|_| args.pre_done),
         ) {
@@ -989,8 +1362,8 @@ fn main() -> ExitCode {
     };
 
     // Returns before any findings array is serialized, so the refusal emits no
-    // parseable JSON on stderr: the /audit skill's exit-125 disambiguator and
-    // scripts/pprdstatus-escalate.py both read that as "nothing was checked".
+    // parseable JSON on stderr: scripts/pprdstatus-escalate.py reads that as
+    // "nothing was checked".
     if task_metadata.is_empty() && task_corpus_only_run_set(&args) {
         eprintln!(
             "reify-audit: the task corpus is empty and every selected detector \
@@ -1000,17 +1373,19 @@ fn main() -> ExitCode {
         return ExitCode::from(ERROR_EXIT);
     }
 
-    // Open runs.db.
-    let conn = match rusqlite::Connection::open(&args.runs_db) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("reify-audit: error opening runs-db '{}': {}", args.runs_db, e);
-            return ExitCode::from(ERROR_EXIT);
-        }
-    };
+    // Opened read-only, once, whatever the run set. An unusable runs.db is
+    // never a setup error: a row reading it reports the degradation.
+    let runs_db = RunsDb::open(
+        Path::new(&args.project_root),
+        args.runs_db.as_deref().map(Path::new),
+    );
 
     // Construct seam impls.
     let git = RealGitOps::new(PathBuf::from(&args.project_root));
+    let git = match history_snapshot_branch(&args) {
+        Some(branch) => git.with_history_snapshot(branch),
+        None => git,
+    };
 
     // Resolve the jcodemunch repo identity ONCE, before the seam is
     // constructed, so the identity queried and the identity gated cannot
@@ -1025,57 +1400,38 @@ fn main() -> ExitCode {
         }
     };
     if let Some(reason) = seam.unavailable() {
-        eprintln!(
-            "{}",
-            seam_unavailable_breadcrumb(reason, args.pattern.as_deref())
-        );
+        eprintln!("{}", seam_unavailable_breadcrumb(reason, &args.run_set));
     }
 
-    // Build window (for --since).
-    let window = args.since.as_ref().map(|s| TimeWindow {
-        since: Some(s.clone()),
-        until: None,
-    });
-
-    let ctx = AuditContext {
-        project_root: PathBuf::from(&args.project_root),
-        conn: &conn,
-        git: &git,
-        jcodemunch: seam.ops(),
-        task_metadata,
-        target_task_id: args.task_id.clone(),
-        window,
-        now: None,
-        producer_branch: None,
+    let ctx = AuditContext::new(PathBuf::from(&args.project_root), &git, seam.ops())
+        .with_runs_db(runs_db)
+        .with_tasks(task_metadata)
+        .with_status_source(status_source);
+    let ctx = match args.task_id.as_deref() {
+        Some(id) => ctx.targeting(id),
+        None => ctx,
     };
 
-    // Dispatch.
-    let findings: Vec<Finding> = if args.pre_done {
-        // --task <id> --pre-done: P5 only via check_pre_done.
+    // Dispatch: --task <id> --pre-done runs P5 alone; a spot-check or sweep
+    // runs every detector this run selects. A refusal returns before any
+    // findings array is serialized, like the fast path.
+    let dispatched = if args.pre_done {
         let task_id = args.task_id.as_deref().expect("pre_done requires task_id");
-        reify_audit::p5_phantom_done::check_pre_done(&ctx, task_id)
+        pre_done(&ctx, task_id, args.require_tasks_db)
     } else {
-        // Spot-check or window sweep: every detector this run selects.
-        let mut findings = Vec::new();
-        for detector in selected_detectors(args.pattern.as_deref()) {
-            let run = run_detector(detector, &ctx);
-            // Before any findings array is serialized, like the fast path.
-            if tasks_db_requirement_unmet(&args, &run) {
-                let path = ptodo::tasks_db_path(&ctx.project_root);
-                eprintln!(
-                    "reify-audit: {}",
-                    tasks_db_refusal(&path, "it opened, but the lanes degraded on it")
-                );
-                return ExitCode::from(TASKS_DB_ABSENT_EXIT);
-            }
-            findings.extend(run.findings);
-            if let Some(reason) = seam.unavailable()
-                && let Some(unexamined) = detector.unexamined(&ctx, &reason.to_string())
-            {
-                findings.push(unexamined);
-            }
+        dispatch(
+            args.run_set.detectors(),
+            &ctx,
+            args.require_tasks_db,
+            seam.unavailable(),
+        )
+    };
+    let findings = match dispatched {
+        Ok(findings) => findings,
+        Err(refusal) => {
+            eprintln!("reify-audit: {refusal}");
+            return ExitCode::from(STATUSES_UNAVAILABLE_EXIT);
         }
-        findings
     };
 
     // Emit JSON findings on stderr. Scope the lock so it's dropped before any
@@ -1098,7 +1454,6 @@ fn main() -> ExitCode {
     // Emit human-readable summary on stdout.
     print_summary(&findings);
 
-    // Exit code = high-severity count, capped at 254 (125 reserved for errors).
     let code = high_severity_exit_code(&findings);
     ExitCode::from(code)
 }
@@ -1110,50 +1465,76 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_audit::{Pattern, Severity};
 
     fn make_high() -> Finding {
-        Finding {
-            pattern: Pattern::P5PhantomDone,
-            severity: Severity::High,
-            task_id: "t".to_string(),
-            summary: "s".to_string(),
-            evidence: vec![],
-        }
+        Finding::for_task(Kind::P5PhantomDone, Severity::High, "t", "s")
     }
 
     fn make_medium() -> Finding {
-        Finding {
-            pattern: Pattern::P2ConsumerStub,
-            severity: Severity::Medium,
-            task_id: "t".to_string(),
-            summary: "s".to_string(),
-            evidence: vec![],
-        }
+        Finding::for_task(Kind::P2ConsumerStub, Severity::Medium, "t", "s")
     }
 
     fn make_low() -> Finding {
-        Finding {
-            pattern: Pattern::P1ProducerOrphan,
-            severity: Severity::Low,
-            task_id: "t".to_string(),
-            summary: "s".to_string(),
-            evidence: vec![],
-        }
+        Finding::for_task(Kind::P1ProducerOrphan, Severity::Low, "t", "s")
+    }
+
+    fn highs(n: usize) -> Vec<Finding> {
+        (0..n).map(|_| make_high()).collect()
     }
 
     #[test]
-    fn exit_code_caps_high_severity_at_254() {
-        // (a) empty slice → 0
-        assert_eq!(high_severity_exit_code(&[]), 0);
+    fn exit_code_saturates_high_count_at_124() {
+        for (count, expected) in [
+            (0, 0),
+            (1, 1),
+            (123, 123),
+            (124, 124),
+            (125, 124),
+            (254, 124),
+            (255, 124),
+            (300, 124),
+        ] {
+            assert_eq!(
+                high_severity_exit_code(&highs(count)),
+                expected,
+                "{count} High findings"
+            );
+        }
 
-        // (b) one High + two Medium + one Low → 1
         let mixed = vec![make_high(), make_medium(), make_medium(), make_low()];
-        assert_eq!(high_severity_exit_code(&mixed), 1);
+        assert_eq!(high_severity_exit_code(&mixed), 1, "only High counts");
+    }
 
-        // (c) 300 High findings → 254 (the cap; 125 is reserved for errors)
-        let many_high: Vec<Finding> = (0..300).map(|_| make_high()).collect();
-        assert_eq!(high_severity_exit_code(&many_high), 254);
+    #[test]
+    fn no_high_count_reaches_a_reserved_exit_code() {
+        for count in 0..=300 {
+            let code = high_severity_exit_code(&highs(count));
+            assert_ne!(code, ERROR_EXIT, "{count} High findings");
+            assert_ne!(code, STATUSES_UNAVAILABLE_EXIT, "{count} High findings");
+        }
+    }
+
+    /// A `--tasks-file` entry written before the corpus carried
+    /// `do_not_complete` and `delivered_checks` still loads, with both at
+    /// their defaults.
+    #[test]
+    fn tasks_file_entry_without_the_status_lane_fields_loads_with_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tasks.json");
+        std::fs::write(
+            &path,
+            r#"[{"task_id": "4444", "status": "pending", "files": [],
+                "done_provenance": null, "title": "t", "prd": null,
+                "consumer_ref": null, "audit_foundation": null, "done_at": null}]"#,
+        )
+        .expect("write tasks.json");
+
+        let tasks = load_tasks_from_json_file(path.to_str().expect("utf-8 path"))
+            .expect("a legacy entry loads");
+
+        let task = &tasks["4444"];
+        assert!(!task.do_not_complete);
+        assert!(task.delivered_checks.is_empty());
     }
 
     // -------------------------------------------------------------------
@@ -1177,10 +1558,9 @@ mod tests {
         let args = parse_args(&[]).unwrap_or_else(|e| panic!("empty argv must parse: {e}"));
         assert!(args.task_id.is_none());
         assert!(!args.pre_done);
-        assert!(args.since.is_none());
-        assert!(args.pattern.is_none());
-        assert!(args.tasks_file.is_none());
-        assert_eq!(args.runs_db, "data/orchestrator/runs.db");
+        assert!(matches!(args.run_set, RunSet::DefaultSweep));
+        assert!(matches!(args.task_source, TaskSource::Live { .. }));
+        assert_eq!(args.runs_db, None, "no --runs-db: the default under --project-root");
         assert_eq!(args.project_root, ".");
         // New jcodemunch flags: no_jcodemunch has a deterministic default;
         // jcodemunch_url and jcodemunch_index_dir are env-dependent
@@ -1210,13 +1590,26 @@ mod tests {
         );
     }
 
+    /// `--since` never narrowed any detector and is gone: the catch-all arm
+    /// rejects it like any other unknown token.
+    #[test]
+    fn parse_args_rejects_since_as_an_unknown_flag() {
+        let err = unwrap_err(parse_args(&[
+            "--since".to_string(),
+            "2026-01-01".to_string(),
+        ]));
+        assert!(
+            err.contains("unknown flag '--since'"),
+            "--since must be rejected as an unknown flag; got: {err}"
+        );
+    }
+
     #[test]
     fn parse_args_missing_value_after_each_flag_returns_err() {
         // Every flag that takes a value must report its name in the error
         // when the value is missing (final-position bare flag).
         for flag in [
             "--task",
-            "--since",
             "--pattern",
             "--tasks-file",
             "--runs-db",
@@ -1259,9 +1652,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDEAD".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDEAD must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDEAD"),
-            "parsed pattern must be Some(\"PDEAD\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDEAD],
+            "parsed run set must be exactly PDEAD"
         );
     }
 
@@ -1270,9 +1663,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PUNTESTED".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PUNTESTED must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PUNTESTED"),
-            "parsed pattern must be Some(\"PUNTESTED\")"
+            tokens(&args.run_set),
+            [pattern_flag::PUNTESTED],
+            "parsed run set must be exactly PUNTESTED"
         );
     }
 
@@ -1282,8 +1675,6 @@ mod tests {
             "--task",
             "3242",
             "--pre-done",
-            "--since",
-            "2026-05-01",
             "--pattern",
             "P5",
             "--tasks-file",
@@ -1304,10 +1695,15 @@ mod tests {
         let args = parse_args(&argv).unwrap_or_else(|e| panic!("happy-path argv must parse: {e}"));
         assert_eq!(args.task_id.as_deref(), Some("3242"));
         assert!(args.pre_done);
-        assert_eq!(args.since.as_deref(), Some("2026-05-01"));
-        assert_eq!(args.pattern.as_deref(), Some("P5"));
-        assert_eq!(args.tasks_file.as_deref(), Some("/tmp/tasks.json"));
-        assert_eq!(args.runs_db, "/tmp/runs.db");
+        assert_eq!(tokens(&args.run_set), [pattern_flag::P5]);
+        assert_eq!(
+            args.task_source,
+            TaskSource::Fixtures {
+                tasks_file: "/tmp/tasks.json".to_string(),
+                statuses_file: None,
+            }
+        );
+        assert_eq!(args.runs_db, Some("/tmp/runs.db".to_string()));
         assert_eq!(args.project_root, "/tmp/repo");
         assert_eq!(args.jcodemunch_url, "http://127.0.0.1:9/mcp");
         // The --jcodemunch-repo OVERRIDE is retained; only the hardcoded
@@ -1354,17 +1750,23 @@ mod tests {
     }
 
     #[test]
-    fn require_tasks_db_needs_ptodo_in_the_run_set() {
-        for pattern in [None, Some("PTODO"), Some("P1,PTODO")] {
+    fn require_tasks_db_needs_a_status_reader_in_the_run_set() {
+        for pattern in [
+            None,
+            Some("PTODO"),
+            Some("P1,PTODO"),
+            Some("PDCHECK"),
+            Some("P2,PDCHECK"),
+        ] {
             assert!(
                 run_set_reads_tasks_db(&make_args(false, pattern)),
-                "{pattern:?} selects PTODO, the task-DB reader"
+                "{pattern:?} selects a task-status reader (PTODO or PDCHECK)"
             );
         }
         for pattern in [Some("P1"), Some("P2,P5,PDSSENTINEL")] {
             assert!(
                 !run_set_reads_tasks_db(&make_args(false, pattern)),
-                "{pattern:?} selects no task-DB reader"
+                "{pattern:?} selects no task-status reader"
             );
         }
         assert!(
@@ -1377,16 +1779,33 @@ mod tests {
     // needs_jcodemunch
     // -------------------------------------------------------------------
 
+    /// The run set a `--pattern` value resolves to; `None` is the pattern-less
+    /// default sweep.
+    fn run_set(pattern: Option<&str>) -> RunSet {
+        match pattern {
+            None => RunSet::DefaultSweep,
+            Some(p) => RunSet::from_pattern(p)
+                .unwrap_or_else(|e| panic!("--pattern {p:?} must resolve: {e}")),
+        }
+    }
+
+    /// The token of each detector a run set dispatches, in dispatch order.
+    fn tokens(run_set: &RunSet) -> Vec<&'static str> {
+        run_set
+            .detectors()
+            .into_iter()
+            .map(|detector| detector.token)
+            .collect()
+    }
+
     /// Build a minimal `Args` for needs_jcodemunch tests.
     fn make_args(pre_done: bool, pattern: Option<&str>) -> Args {
         Args {
             task_id: None,
             pre_done,
-            since: None,
-            pattern: pattern.map(|s| s.to_string()),
-            tasks_file: None,
-            fused_memory_url: String::new(),
-            runs_db: String::new(),
+            run_set: run_set(pattern),
+            task_source: TaskSource::Live { url: String::new() },
+            runs_db: None,
             project_root: String::new(),
             jcodemunch_url: String::new(),
             jcodemunch_repo: None,
@@ -1399,7 +1818,37 @@ mod tests {
 
     /// Whether a run with this `--pattern` value dispatches `token`'s detector.
     fn selects(token: &str, pattern: Option<&str>) -> bool {
-        selected_detectors(pattern).any(|detector| detector.token == token)
+        tokens(&run_set(pattern)).contains(&token)
+    }
+
+    /// The history snapshot is bound for sweeps only: a `--task` spot-check
+    /// asks too few questions to repay a whole-history dump, and `--pre-done`
+    /// runs inside fused-memory's write lock under a hard timeout.
+    #[test]
+    fn history_snapshot_binds_for_sweeps_only() {
+        assert_eq!(
+            history_snapshot_branch(&make_args(false, None)),
+            Some("main")
+        );
+        assert_eq!(
+            history_snapshot_branch(&make_args(false, Some("P5"))),
+            Some("main")
+        );
+        assert_eq!(
+            history_snapshot_branch(&make_args(false, Some("P2"))),
+            Some("main")
+        );
+
+        let spot_check = Args {
+            task_id: Some("1".to_string()),
+            ..make_args(false, None)
+        };
+        assert_eq!(history_snapshot_branch(&spot_check), None);
+        let pre_done = Args {
+            task_id: Some("1".to_string()),
+            ..make_args(true, None)
+        };
+        assert_eq!(history_snapshot_branch(&pre_done), None);
     }
 
     #[test]
@@ -1456,85 +1905,62 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // PLAYER CLI-wiring tests (step-3 RED / step-4 GREEN)
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn parse_args_accepts_player_pattern() {
-        let args = parse_args(&["--pattern".to_string(), "PLAYER".to_string()])
-            .unwrap_or_else(|e| panic!("--pattern PLAYER must parse successfully; got: {e}"));
-        assert_eq!(
-            args.pattern.as_deref(),
-            Some("PLAYER"),
-            "parsed pattern must be Some(\"PLAYER\")"
-        );
-    }
-
-    #[test]
-    fn needs_jcodemunch_player_routes_true() {
-        // PLAYER explicitly → true (needs live jcodemunch server)
-        assert!(
-            needs_jcodemunch(&make_args(false, Some("PLAYER"))),
-            "PLAYER must require jcodemunch (needs live server)"
-        );
-    }
-
-    /// Guard: PLAYER is opt-in only — must not run in the default (no --pattern)
-    /// all-detector sweep.
-    #[test]
-    fn player_not_in_default_sweep() {
-        assert!(
-            !selects(pattern_flag::PLAYER, None),
-            "PLAYER must be opt-in only (not part of the default sweep)"
-        );
-        assert!(
-            selects(pattern_flag::PLAYER, Some("PLAYER")),
-            "PLAYER must activate when --pattern PLAYER is given"
-        );
-    }
-
-    // -------------------------------------------------------------------
     // comma-separated --pattern tests (step-1 RED, step-2 GREEN)
     // -------------------------------------------------------------------
 
-    /// `--pattern P1,P2,P5` must be accepted; the stored value must contain
-    /// all three tokens when split on ','.
+    /// `--pattern P1,P2,P5` must be accepted and select all three detectors.
     #[test]
     fn parse_args_pattern_accepts_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,P2,P5".to_string()])
             .expect("--pattern P1,P2,P5 must parse successfully");
-        let val = args.pattern.as_deref().expect("pattern must be Some");
-        let tokens: Vec<&str> = val.split(',').map(str::trim).collect();
-        assert!(tokens.contains(&"P1"), "tokens must contain P1; got: {tokens:?}");
-        assert!(tokens.contains(&"P2"), "tokens must contain P2; got: {tokens:?}");
-        assert!(tokens.contains(&"P5"), "tokens must contain P5; got: {tokens:?}");
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::P2, pattern_flag::P5]
+        );
     }
 
     /// `--pattern P1, P2 , P5` (with spaces around commas) must be accepted —
-    /// per-token whitespace trimming during validation must not reject valid tokens.
+    /// per-token whitespace trimming during validation must not reject valid
+    /// tokens. The real reason trimming matters: the whitespace-padded tokens
+    /// must still select their detectors. Without trimming, " P2 " would not
+    /// name P2 and the detector would silently not run.
     #[test]
     fn parse_args_pattern_trims_whitespace_around_tokens() {
         let args = parse_args(&["--pattern".to_string(), "P1, P2 , P5".to_string()])
             .expect("--pattern with spaces around commas must parse successfully");
-        let pattern = args
-            .pattern
-            .as_deref()
-            .expect("pattern must be Some; whitespace-padded comma list must be accepted");
-        // The real reason trimming matters: the whitespace-padded tokens must be
-        // selectable at the dispatch layer. Without trimming, " P2 " would not
-        // match "P2" and the detector would silently not run.
-        assert!(
-            pattern_selects(pattern, "P1"),
-            "padded token P1 must be selectable; got stored pattern {pattern:?}"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::P2, pattern_flag::P5],
+            "padded tokens must trim and select P1, P2 and P5"
         );
-        assert!(
-            pattern_selects(pattern, "P2"),
-            "padded token ' P2 ' must trim and be selectable as P2; got stored pattern {pattern:?}"
+    }
+
+    /// A `--pattern` value resolves once, in `parse_args`, to the detector rows
+    /// it names: trimmed, each once, in row order rather than the order the
+    /// operator typed them.
+    #[test]
+    fn a_pattern_resolves_once_to_its_rows_in_detector_order() {
+        let args = parse_args(&["--pattern".to_string(), " P5 ,P1,P5".to_string()])
+            .expect("padded, duplicated, unordered tokens must parse");
+        assert!(matches!(args.run_set, RunSet::Named(_)));
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::P5],
+            "rows must be trimmed, de-duplicated and in DETECTORS order"
         );
-        assert!(
-            pattern_selects(pattern, "P5"),
-            "padded token P5 must be selectable; got stored pattern {pattern:?}"
-        );
+    }
+
+    /// A repeated `--pattern` flag is last-wins, like every other flag.
+    #[test]
+    fn the_last_pattern_flag_wins() {
+        let args = parse_args(&[
+            "--pattern".to_string(),
+            "P1".to_string(),
+            "--pattern".to_string(),
+            "P2".to_string(),
+        ])
+        .expect("a repeated --pattern must parse");
+        assert_eq!(tokens(&args.run_set), [pattern_flag::P2]);
     }
 
     /// `--pattern P1,BOGUS` must fail with an error that names `BOGUS` (the
@@ -1566,29 +1992,29 @@ mod tests {
     /// nothing outside it.
     #[test]
     fn parse_args_accepts_exactly_the_pattern_flag_vocabulary() {
-        let tokens = pattern_flag::TOKENS;
+        let vocabulary = pattern_flag::TOKENS;
         assert!(
-            !tokens.is_empty(),
+            !vocabulary.is_empty(),
             "the --pattern vocabulary must not be empty"
         );
-        let distinct: std::collections::HashSet<&str> = tokens.iter().copied().collect();
+        let distinct: std::collections::HashSet<&str> = vocabulary.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            tokens.len(),
-            "the --pattern vocabulary must not repeat a token; got {tokens:?}"
+            vocabulary.len(),
+            "the --pattern vocabulary must not repeat a token; got {vocabulary:?}"
         );
 
-        for &tok in tokens {
+        for &tok in vocabulary {
             let args = parse_args(&["--pattern".to_string(), tok.to_string()])
                 .unwrap_or_else(|e| panic!("--pattern {tok} must parse; got: {e}"));
             assert_eq!(
-                args.pattern.as_deref(),
-                Some(tok),
-                "--pattern {tok} must be stored as given"
+                tokens(&args.run_set),
+                [tok],
+                "--pattern {tok} must resolve to its own row"
             );
         }
 
-        let union = tokens.join(",");
+        let union = vocabulary.join(",");
         if let Err(e) = parse_args(&["--pattern".to_string(), union.clone()]) {
             panic!("the full union --pattern {union} must parse; got: {e}");
         }
@@ -1612,11 +2038,8 @@ mod tests {
             "DETECTORS must hold one row per --pattern token, in --help order"
         );
         for &token in pattern_flag::TOKENS {
-            let selected: Vec<&str> = selected_detectors(Some(token))
-                .map(|detector| detector.token)
-                .collect();
             assert_eq!(
-                selected,
+                tokens(&run_set(Some(token))),
                 [token],
                 "--pattern {token} must select exactly its own row"
             );
@@ -1627,11 +2050,8 @@ mod tests {
     /// the /audit skill, runs. The skill documents exactly these five.
     #[test]
     fn default_sweep_is_exactly_p1_p2_p5_ptodo_pdssentinel() {
-        let swept: Vec<&str> = selected_detectors(None)
-            .map(|detector| detector.token)
-            .collect();
         assert_eq!(
-            swept,
+            tokens(&RunSet::DefaultSweep),
             [
                 pattern_flag::P1,
                 pattern_flag::P2,
@@ -1658,6 +2078,19 @@ mod tests {
             err2.contains("empty --pattern token"),
             "leading comma must produce empty-token diagnostic; got: {err2}"
         );
+    }
+
+    /// A `--pattern` that names nothing is rejected, never resolved to an
+    /// empty `RunSet::Named` (which would dispatch no detector and exit 0).
+    #[test]
+    fn parse_args_pattern_naming_no_token_is_rejected() {
+        for blank in ["", " ", ",", " , "] {
+            let err = unwrap_err(parse_args(&["--pattern".to_string(), blank.to_string()]));
+            assert!(
+                err.contains("empty --pattern token"),
+                "--pattern {blank:?} must be rejected as an empty token; got: {err}"
+            );
+        }
     }
 
     /// needs_jcodemunch must route comma-separated patterns correctly:
@@ -1711,9 +2144,8 @@ mod tests {
     /// The opt-in detectors PDEAD/PUNTESTED must be enabled when their token
     /// appears anywhere in a comma-separated `--pattern`, and stay off when
     /// absent or when no `--pattern` is given (they are not part of the default
-    /// sweep). This directly exercises the `is_some_and(pattern_selects(..))`
-    /// routing that replaced the old `== Some("PDEAD")` exact-equality, which a
-    /// whole-string comparison would have broken for any multi-token list.
+    /// sweep). Selection is by named row, not by comparing the whole value to
+    /// one token, which would break for any multi-token list.
     #[test]
     fn opt_in_detectors_selected_via_comma_list() {
         // PDEAD reached as a non-leading token in a comma list.
@@ -1752,7 +2184,7 @@ mod tests {
     // PTODO CLI-wiring tests (step-13 RED / step-14 GREEN)
     //
     // PTODO is the structural TODO-tracking lane (PRD task α). Unlike
-    // PDEAD/PUNTESTED/PLAYER it is *structural* — it reads the working tree
+    // PDEAD/PUNTESTED it is *structural* — it reads the working tree
     // via ls_files + fs and never contacts jcodemunch — so needs_jcodemunch
     // must stay false for it. Like the other non-default detectors it is
     // opt-in only (excluded from the default all-detector sweep; ε owns
@@ -1764,9 +2196,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PTODO".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PTODO must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PTODO"),
-            "parsed pattern must be Some(\"PTODO\")"
+            tokens(&args.run_set),
+            [pattern_flag::PTODO],
+            "parsed run set must be exactly PTODO"
         );
     }
 
@@ -1814,7 +2246,7 @@ mod tests {
     //
     // PDSSENTINEL is the ds-sentinel reintroduction guard (task #4650).
     // Like PTODO it is *structural* — reads the working tree via ls_files + fs,
-    // never contacts jcodemunch. Unlike opt-in PDEAD/PUNTESTED/PLAYER, it
+    // never contacts jcodemunch. Unlike opt-in PDEAD/PUNTESTED, it
     // is part of the default all-detector sweep, like PTODO.
     // -------------------------------------------------------------------
 
@@ -1824,9 +2256,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDSSENTINEL".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDSSENTINEL must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDSSENTINEL"),
-            "parsed pattern must be Some(\"PDSSENTINEL\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDSSENTINEL],
+            "parsed run set must be exactly PDSSENTINEL"
         );
     }
 
@@ -1896,9 +2328,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDOCCOVER".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDOCCOVER must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDOCCOVER"),
-            "parsed pattern must be Some(\"PDOCCOVER\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDOCCOVER],
+            "parsed run set must be exactly PDOCCOVER"
         );
     }
 
@@ -1974,7 +2406,7 @@ mod tests {
     //
     // PDIAG is the INV-SF-6 codes-mandatory ratchet. Like PTODO/PDSSENTINEL/
     // PDOCCOVER it is *structural* — `ls_files` enumeration plus working-tree
-    // reads, no jcodemunch and no task DB. Like PDEAD/PUNTESTED/PLAYER/
+    // reads, no jcodemunch and no task DB. Like PDEAD/PUNTESTED/
     // PDOCCOVER it is opt-in (its verdicts are High and feed the exit code);
     // that half is covered end-to-end by `tests/cli.rs::
     // pdiag_does_not_join_the_default_all_detector_sweep`. What is pinned HERE
@@ -1982,23 +2414,23 @@ mod tests {
     // the arg token, and the offline posture.
     // -------------------------------------------------------------------
 
-    /// `--pattern PDIAG` must be accepted and stored — including as a
-    /// NON-LEADING comma token, which is the shape `pattern_selects` exists to
-    /// handle and the one a naive `starts_with` would get wrong.
+    /// `--pattern PDIAG` must be accepted and resolved — including as a
+    /// NON-LEADING comma token, the shape a naive `starts_with` would get
+    /// wrong.
     #[test]
     fn parse_args_accepts_pdiag_pattern() {
         let args = parse_args(&["--pattern".to_string(), "PDIAG".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDIAG must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDIAG"),
-            "parsed pattern must be Some(\"PDIAG\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDIAG],
+            "parsed run set must be exactly PDIAG"
         );
 
         let unioned = parse_args(&["--pattern".to_string(), "P1,PDIAG".to_string()])
             .unwrap_or_else(|e| panic!("--pattern P1,PDIAG must parse successfully; got: {e}"));
         assert!(
-            selects(pattern_flag::PDIAG, unioned.pattern.as_deref()),
+            tokens(&unioned.run_set).contains(&pattern_flag::PDIAG),
             "PDIAG must activate as a trailing comma token in a union pattern"
         );
         assert!(
@@ -2039,9 +2471,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDCHECK".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDCHECK must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDCHECK"),
-            "parsed pattern must be Some(\"PDCHECK\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDCHECK],
+            "parsed run set must be exactly PDCHECK"
         );
     }
 
@@ -2051,12 +2483,9 @@ mod tests {
     fn parse_args_accepts_pdcheck_in_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,PDCHECK".to_string()])
             .expect("--pattern P1,PDCHECK must parse successfully");
-        let val = args.pattern.as_deref().expect("pattern must be Some");
-        let tokens: Vec<&str> = val.split(',').map(str::trim).collect();
-        assert!(tokens.contains(&"PDCHECK"), "tokens must contain PDCHECK; got: {tokens:?}");
-        assert!(
-            selects(pattern_flag::PDCHECK, Some("P1,PDCHECK")),
-            "P1,PDCHECK must enable PDCHECK"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::PDCHECK]
         );
     }
 
@@ -2084,6 +2513,23 @@ mod tests {
         );
     }
 
+    /// PDCHECK reads task statuses (PRD B8), so `--require-tasks-db` has a
+    /// lane to guard in a PDCHECK-only run and is not an argument conflict.
+    #[test]
+    fn require_tasks_db_with_pattern_pdcheck_is_not_an_arg_conflict() {
+        let args = parse_args(&[
+            "--pattern".to_string(),
+            "PDCHECK".to_string(),
+            "--require-tasks-db".to_string(),
+        ])
+        .expect("--pattern PDCHECK --require-tasks-db must parse");
+        assert!(args.require_tasks_db);
+        assert!(
+            run_set_reads_tasks_db(&args),
+            "a PDCHECK-only run set reads task statuses, so the flag guards it"
+        );
+    }
+
     /// PDCHECK is OPT-IN. The no-`--pattern` case being FALSE is the
     /// load-bearing assertion: `delivered-check-unsatisfiable-path` is High by
     /// design and the exit code is the High-severity count, so joining the
@@ -2107,13 +2553,13 @@ mod tests {
         );
     }
 
-    /// PDCHECK is `ls_files` plus a read-only sqlite open — never the
+    /// PDCHECK is `ls_files` plus the run's task statuses — never the
     /// jcodemunch serve, so it must not force a connect.
     #[test]
     fn needs_jcodemunch_pdcheck_routes_false() {
         assert!(
             !needs_jcodemunch(&make_args(false, Some("PDCHECK"))),
-            "PDCHECK reads the tracked-file list and .taskmaster/tasks/tasks.db; \
+            "PDCHECK reads the tracked-file list and the run's task statuses; \
              it must not open a jcodemunch connection"
         );
         assert!(
@@ -2132,9 +2578,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PCITE".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PCITE must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PCITE"),
-            "parsed pattern must be Some(\"PCITE\")"
+            tokens(&args.run_set),
+            [pattern_flag::PCITE],
+            "parsed run set must be exactly PCITE"
         );
     }
 
@@ -2142,12 +2588,9 @@ mod tests {
     fn parse_args_accepts_pcite_in_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,PCITE".to_string()])
             .expect("--pattern P1,PCITE must parse successfully");
-        let val = args.pattern.as_deref().expect("pattern must be Some");
-        let tokens: Vec<&str> = val.split(',').map(str::trim).collect();
-        assert!(tokens.contains(&"PCITE"), "tokens must contain PCITE; got: {tokens:?}");
-        assert!(
-            selects(pattern_flag::PCITE, Some("P1,PCITE")),
-            "P1,PCITE must enable PCITE"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::PCITE]
         );
     }
 
@@ -2214,14 +2657,13 @@ mod tests {
     fn parse_args_accepts_pprdstatus_pattern() {
         let args = parse_args(&["--pattern".to_string(), "PPRDSTATUS".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PPRDSTATUS must parse successfully; got: {e}"));
-        assert_eq!(args.pattern.as_deref(), Some(pattern_flag::PPRDSTATUS));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::PPRDSTATUS]);
 
         let args = parse_args(&["--pattern".to_string(), "P1,PPRDSTATUS".to_string()])
             .unwrap_or_else(|e| panic!("--pattern P1,PPRDSTATUS must parse successfully; got: {e}"));
-        assert_eq!(args.pattern.as_deref(), Some("P1,PPRDSTATUS"));
-        assert!(
-            selects(pattern_flag::PPRDSTATUS, Some("P1,PPRDSTATUS")),
-            "P1,PPRDSTATUS must enable PPRDSTATUS"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::PPRDSTATUS]
         );
     }
 
@@ -2276,6 +2718,111 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
+    // PLINECITE (task #6935) — hard line cites in source comments
+    // -------------------------------------------------------------------
+
+    /// PLINECITE is OPT-IN although it cannot move the exit code (Medium
+    /// only): new cites accrue weekly, so a pattern-less sweep would turn
+    /// every bare run into follow-up traffic.
+    #[test]
+    fn plinecite_is_opt_in_not_in_default_sweep() {
+        assert!(
+            !selects(pattern_flag::PLINECITE, None),
+            "PLINECITE must NOT run in the no-`--pattern` default sweep"
+        );
+        assert!(
+            selects(pattern_flag::PLINECITE, Some("PLINECITE")),
+            "PLINECITE must activate when --pattern PLINECITE is given"
+        );
+        assert!(
+            !selects(pattern_flag::PLINECITE, Some("P2")),
+            "PLINECITE must be excluded when a named non-PLINECITE pattern is given"
+        );
+    }
+
+    #[test]
+    fn needs_jcodemunch_plinecite_routes_false() {
+        assert!(
+            !needs_jcodemunch(&make_args(false, Some("PLINECITE"))),
+            "PLINECITE reads the tracked tree only; it must not open a jcodemunch \
+             connection"
+        );
+        assert!(
+            !jcodemunch_only_run_set(&make_args(false, Some("PLINECITE"))),
+            "a PLINECITE-only run must not reach jcodemunch_only_run_set's \
+             stale-index refusal (exit 125)"
+        );
+    }
+
+    // -------------------------------------------------------------------
+    // POLDCORE (task #10536) — the old-core hold
+    // -------------------------------------------------------------------
+
+    /// Accepted alone, and as a NON-LEADING member of a comma-separated union.
+    #[test]
+    fn parse_args_accepts_poldcore_pattern() {
+        let args = parse_args(&["--pattern".to_string(), "POLDCORE".to_string()])
+            .unwrap_or_else(|e| panic!("--pattern POLDCORE must parse successfully; got: {e}"));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::POLDCORE]);
+
+        let args = parse_args(&["--pattern".to_string(), "P1,POLDCORE".to_string()])
+            .unwrap_or_else(|e| panic!("--pattern P1,POLDCORE must parse successfully; got: {e}"));
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::POLDCORE]
+        );
+    }
+
+    /// POLDCORE is OPT-IN: each High awaits a hold-or-release ruling, and the
+    /// exit code is the High count.
+    #[test]
+    fn poldcore_is_opt_in_not_in_default_sweep() {
+        assert!(
+            !selects(pattern_flag::POLDCORE, None),
+            "POLDCORE must NOT run in the no-`--pattern` default sweep"
+        );
+        assert!(
+            selects(pattern_flag::POLDCORE, Some("POLDCORE")),
+            "POLDCORE must activate when --pattern POLDCORE is given"
+        );
+        assert!(
+            !selects(pattern_flag::POLDCORE, Some("P2")),
+            "POLDCORE must be excluded when a named non-POLDCORE pattern is given"
+        );
+    }
+
+    /// POLDCORE reads the loaded task corpus and one tracked file, never the
+    /// jcodemunch serve.
+    #[test]
+    fn needs_jcodemunch_poldcore_routes_false() {
+        assert!(
+            !needs_jcodemunch(&make_args(false, Some("POLDCORE"))),
+            "POLDCORE must not open a jcodemunch connection"
+        );
+        assert!(
+            !jcodemunch_only_run_set(&make_args(false, Some("POLDCORE"))),
+            "a POLDCORE-only run must not reach jcodemunch_only_run_set's \
+             stale-index refusal (exit 125)"
+        );
+    }
+
+    /// An empty task corpus refuses a run whose every detector needs the
+    /// corpus, and nothing wider.
+    #[test]
+    fn empty_task_corpus_refusal_covers_poldcore_only_runs() {
+        for pattern in ["POLDCORE", "PPRDSTATUS,POLDCORE"] {
+            assert!(
+                task_corpus_only_run_set(&make_args(false, Some(pattern))),
+                "--pattern {pattern} must refuse an empty task corpus"
+            );
+        }
+        assert!(
+            !task_corpus_only_run_set(&make_args(false, Some("P5,POLDCORE"))),
+            "--pattern P5,POLDCORE must not refuse an empty task corpus"
+        );
+    }
+
+    // -------------------------------------------------------------------
     // --print-repo-id (task #6459)
     // -------------------------------------------------------------------
 
@@ -2303,5 +2850,231 @@ mod tests {
             usage.contains("--print-repo-id"),
             "--help must list --print-repo-id; got:\n{usage}"
         );
+    }
+
+    // -------------------------------------------------------------------
+    // The dispatcher owns the tree enumeration (task #8810, PRD B7)
+    // -------------------------------------------------------------------
+
+    mod dispatch_enumeration {
+        use super::*;
+        use reify_audit::{
+            ChangedSymbol, DeclSuppression, DoneProvenance, GitMethod, MockGitOps,
+            MockJCodemunchOps,
+        };
+        use std::collections::BTreeSet;
+
+        const NOW: i64 = 1_700_000_000;
+        const DAY: i64 = 86_400;
+        const ROOT: &str = "/nonexistent/reify-audit-dispatch";
+
+        /// A task done 15 days ago, past P1's grace window.
+        fn done_task(id: &str) -> TaskMetadata {
+            TaskMetadata {
+                task_id: id.to_string(),
+                status: "done".to_string(),
+                files: vec![],
+                done_provenance: Some(DoneProvenance {
+                    kind: Some("merged".to_string()),
+                    commit: Some(format!("sha_{id}")),
+                    note: None,
+                }),
+                title: "Wire foo into bar".to_string(),
+                prd: Some("docs/x.md".to_string()),
+                consumer_ref: None,
+                audit_foundation: None,
+                done_at: Some(NOW - 15 * DAY),
+                dependencies: vec![],
+                has_old_core_release: false,
+                has_deferred_watch: false,
+                trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
+            }
+        }
+
+        /// A jcodemunch seam on which task `id` introduced one public symbol
+        /// nothing references: a P1 producer-orphan.
+        fn orphan_producer(id: &str) -> MockJCodemunchOps {
+            let sha = format!("sha_{id}");
+            let mut jc = MockJCodemunchOps::new();
+            jc.set_changed_symbols(
+                &format!("{sha}^1"),
+                &sha,
+                vec![ChangedSymbol {
+                    name: "new_widget".to_string(),
+                    file: "crates/reify-x/src/widget.rs".to_string(),
+                    line: 42,
+                    suppression: Some(DeclSuppression::default()),
+                }],
+            );
+            jc.set_find_references("crates/reify-x/src/widget.rs", "new_widget", vec![]);
+            jc
+        }
+
+        fn run(pattern: &str, ctx: &AuditContext<'_>) -> Vec<Finding> {
+            dispatch(run_set(Some(pattern)).detectors(), ctx, false, None)
+                .expect("no --require-tasks-db refusal")
+        }
+
+        fn unexamined(findings: &[Finding]) -> Vec<&Finding> {
+            findings
+                .iter()
+                .filter(|f| matches!(f.kind(), Kind::Unexamined { .. }))
+                .collect()
+        }
+
+        #[test]
+        fn a_failed_enumeration_records_each_tree_row_unexamined_and_runs_the_rest() {
+            let mut git = MockGitOps::new();
+            git.fail(GitMethod::LsFiles);
+            let jc = orphan_producer("7001");
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc)
+                .with_tasks(HashMap::from([("7001".to_string(), done_task("7001"))]))
+                .at_time(NOW);
+
+            let findings = run("P1,PTODO,PCITE,PPRDSTATUS", &ctx);
+
+            let records = unexamined(&findings);
+            let patterns: BTreeSet<Pattern> = records.iter().map(|f| f.pattern()).collect();
+            assert_eq!(records.len(), 3, "{findings:#?}");
+            assert_eq!(
+                patterns,
+                BTreeSet::from([Pattern::PTodo, Pattern::PManifestCite, Pattern::PPrdStatus]),
+            );
+            for (record, token) in records.iter().zip(["PTODO", "PCITE", "PPRDSTATUS"]) {
+                assert_eq!(record.severity(), Severity::High, "{record:?}");
+                assert_eq!(record.subject(), &reify_audit::Subject::Run, "{record:?}");
+                // The mock's injected stderr is text only the cause carries:
+                // `tree_unexamined`'s fixed suffix names `git ls-files` too.
+                assert!(
+                    record.detail().contains(token) && record.detail().contains("injected failure"),
+                    "the detail must name the detector and the enumeration's cause: {record:?}"
+                );
+            }
+            assert!(
+                findings.iter().any(|f| f.kind() == Kind::P1ProducerOrphan),
+                "P1 needs no enumeration, so it must still run: {findings:#?}"
+            );
+            assert_eq!(high_severity_exit_code(&findings), 3);
+        }
+
+        #[test]
+        fn an_empty_enumeration_names_its_cause() {
+            let git = MockGitOps::new();
+            let jc = MockJCodemunchOps::new();
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
+
+            let findings = run("PCITE", &ctx);
+
+            let records = unexamined(&findings);
+            assert_eq!(records.len(), 1, "{findings:#?}");
+            assert!(
+                records[0]
+                    .detail()
+                    .contains(&EnumerationError::Empty.to_string()),
+                "the detail must carry the empty enumeration's cause: {:?}",
+                records[0]
+            );
+        }
+
+        #[test]
+        fn the_empty_corpus_skip_precedes_the_enumeration_rule() {
+            let mut git = MockGitOps::new();
+            git.fail(GitMethod::LsFiles);
+            let jc = MockJCodemunchOps::new();
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
+
+            let findings = run("PCITE,PPRDSTATUS", &ctx);
+
+            let patterns: Vec<Pattern> = unexamined(&findings).iter().map(|f| f.pattern()).collect();
+            assert_eq!(patterns, [Pattern::PManifestCite], "{findings:#?}");
+        }
+
+        #[test]
+        fn a_run_set_without_a_tree_row_never_enumerates() {
+            let mut git = MockGitOps::new();
+            git.fail(GitMethod::LsFiles);
+            let jc = MockJCodemunchOps::new();
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
+
+            let findings = run("P1,P5", &ctx);
+
+            assert!(unexamined(&findings).is_empty(), "{findings:#?}");
+            assert_eq!(git.ls_files_calls(), 0);
+        }
+
+        #[test]
+        fn tree_rows_share_one_enumeration() {
+            let mut git = MockGitOps::new();
+            git.set_ls_files(vec!["a.rs".to_string()]);
+            let jc = MockJCodemunchOps::new();
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
+
+            let findings = run("PTODO,PCITE,PDSSENTINEL", &ctx);
+
+            assert!(unexamined(&findings).is_empty(), "{findings:#?}");
+            assert_eq!(git.ls_files_calls(), 1);
+        }
+
+        /// `Detector::reads_tasks_db` decides whether the run opens a status
+        /// source and which rows [`tasks_db_degraded`] judges, while the `From`
+        /// impl a row's check converts through reports whether it read the
+        /// statuses. Nothing in the row's type ties the two together, so a row
+        /// whose check stopped reading them would be reported degraded on every
+        /// run, and a row that reads them undeclared would never be judged;
+        /// this pins them to agree on every row under an open source.
+        #[test]
+        fn every_row_reports_tasks_db_iff_it_declares_reading_it() {
+            let mut git = MockGitOps::new();
+            git.set_ls_files(vec!["a.rs".to_string()]);
+            let jc = MockJCodemunchOps::new();
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc)
+                .with_tasks(HashMap::from([("7001".to_string(), done_task("7001"))]))
+                .with_status_source(StatusSource::Open(
+                    [("7001".to_string(), "done".to_string())].into_iter().collect(),
+                ))
+                .at_time(NOW);
+
+            assert!(DETECTORS.iter().any(Detector::reads_tasks_db));
+            for detector in DETECTORS {
+                let output = run_detector(detector, &ctx, &Enumeration::new());
+                assert_eq!(
+                    detector.reads_tasks_db(),
+                    output.tasks_db == DbUse::Read,
+                    "{}: `reads_tasks_db` must match whether its check reads the statuses",
+                    detector.token
+                );
+            }
+        }
+
+        /// `Detector::reads_runs_db` decides which rows [`runs_db_degraded`]
+        /// judges, while a row's check reports whether it read runs.db. This
+        /// pins them to agree on every row under an open runs.db.
+        #[test]
+        fn every_row_reports_runs_db_iff_it_declares_reading_it() {
+            let seeded = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+            seeded
+                .execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT);")
+                .expect("create events table");
+            let mut git = MockGitOps::new();
+            git.set_ls_files(vec!["a.rs".to_string()]);
+            let jc = MockJCodemunchOps::new();
+            let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc)
+                .with_runs_db(RunsDb::from_connection(":memory:", seeded))
+                .with_tasks(HashMap::from([("7001".to_string(), done_task("7001"))]))
+                .at_time(NOW);
+
+            assert!(DETECTORS.iter().any(Detector::reads_runs_db));
+            for detector in DETECTORS {
+                let output = run_detector(detector, &ctx, &Enumeration::new());
+                assert_eq!(
+                    detector.reads_runs_db(),
+                    output.runs_db == DbUse::Read,
+                    "{}: `reads_runs_db` must match whether its check reads runs.db",
+                    detector.token
+                );
+            }
+        }
     }
 }

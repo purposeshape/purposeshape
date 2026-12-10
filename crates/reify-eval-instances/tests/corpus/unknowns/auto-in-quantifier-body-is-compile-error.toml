@@ -1,0 +1,9 @@
+tests = "`auto` in a constructor argument inside a quantifier's body is a compile error that says to use `where` or a collection."
+rule = "Part 6.3 rule 2; decision 5"
+provenance = "design Part 6.3 table (a quantifier's body, by the rule of a lambda or function body)."
+needs = ["compile-error", "unknown"]
+answer_basis = "stated: Part 6.3."
+
+[[expect]]
+compile_error = "`auto` inside a quantifier's body; put the member under `where`, or use a collection"
+code = "AutoNotEvaluatedOnce"

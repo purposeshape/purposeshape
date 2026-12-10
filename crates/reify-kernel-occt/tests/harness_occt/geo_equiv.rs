@@ -28,11 +28,9 @@
 //! - box(10,10,10) vs cylinder(5,10), tol=1e-6 → Ok(false) [topology
 //!   mismatch: 6 faces vs 3 faces].
 //! - Unknown handle → `Err(QueryError::InvalidHandle)`.
-//! - Negative tolerance → `Err(QueryError::QueryFailed)`.
+//! - Negative tolerance → `Err(QueryError::Kernel(ContractViolation))`.
 
-#![cfg(has_occt)]
-
-use reify_ir::{GeometryHandleId, GeometryOp, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, KernelFault, QueryError, Value};
 use reify_kernel_occt::OcctKernel;
 
 // ---------------------------------------------------------------------------
@@ -42,13 +40,13 @@ use reify_kernel_occt::OcctKernel;
 /// Build a kernel with a single box primitive.
 ///
 /// Returns `(kernel, handle_id)`.
-fn box_kernel(width: f64, height: f64, depth: f64) -> (OcctKernel, GeometryHandleId) {
+fn box_kernel(size_x: f64, size_y: f64, size_z: f64) -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(width),
-            height: Value::Real(height),
-            depth: Value::Real(depth),
+            size_x: Value::Real(size_x),
+            size_y: Value::Real(size_y),
+            size_z: Value::Real(size_z),
         })
         .expect("box creation should succeed");
     (kernel, handle.id)
@@ -61,9 +59,9 @@ fn box_and_cylinder_kernel() -> (OcctKernel, GeometryHandleId, GeometryHandleId)
     let mut kernel = OcctKernel::new();
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("box creation should succeed");
     let cyl_handle = kernel
@@ -86,9 +84,9 @@ fn geo_equiv_identical_boxes_returns_true() {
     let (mut kernel, a) = box_kernel(10.0, 10.0, 10.0);
     let b = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("second box creation should succeed")
         .id;
@@ -108,9 +106,9 @@ fn geo_equiv_within_tol_boxes_returns_true() {
     let (mut kernel, a) = box_kernel(10.0, 10.0, 10.0);
     let b = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0 + 2e-7),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0 + 2e-7),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("slightly-wider box creation should succeed")
         .id;
@@ -134,9 +132,9 @@ fn geo_equiv_gross_displacement_boxes_returns_false() {
     let (mut kernel, a) = box_kernel(10.0, 10.0, 10.0);
     let b = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.02),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.02),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("wider box creation should succeed")
         .id;
@@ -183,20 +181,20 @@ fn geo_equiv_invalid_handle_returns_err() {
     }
 }
 
-/// Negative tolerance → `Err(QueryError::QueryFailed)` (tolerance precondition).
+/// Negative tolerance → `Err(QueryError::Kernel(ContractViolation))` (tolerance precondition).
 #[test]
 fn geo_equiv_negative_tolerance_returns_err() {
     let (kernel, box_id, cyl_id) = box_and_cylinder_kernel();
     match kernel.geo_equiv(box_id, cyl_id, -1e-6) {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         other => panic!(
-            "expected Err(QueryFailed) for negative tolerance, got {:?}",
+            "expected the C++ guard's Kernel(ContractViolation) for negative tolerance, got {:?}",
             other
         ),
     }
 }
 
-/// NaN tolerance → `Err(QueryError::QueryFailed)` (isfinite precondition).
+/// NaN tolerance → `Err(QueryError::Kernel(ContractViolation))` (isfinite precondition).
 ///
 /// Pins the `std::isfinite` half of the precondition guard alongside the
 /// existing negative-tolerance test.
@@ -204,15 +202,15 @@ fn geo_equiv_negative_tolerance_returns_err() {
 fn geo_equiv_nan_tolerance_returns_err() {
     let (kernel, box_id, cyl_id) = box_and_cylinder_kernel();
     match kernel.geo_equiv(box_id, cyl_id, f64::NAN) {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         other => panic!(
-            "expected Err(QueryFailed) for NaN tolerance, got {:?}",
+            "expected the C++ guard's Kernel(ContractViolation) for NaN tolerance, got {:?}",
             other
         ),
     }
 }
 
-/// Zero tolerance → `Err(QueryError::QueryFailed)` (must be strictly positive).
+/// Zero tolerance → `Err(QueryError::Kernel(ContractViolation))` (must be strictly positive).
 ///
 /// With tol_sq == 0 the comparison `pa.SquareDistance(pb) >= tol_sq` would always
 /// be true (0 >= 0), so even identical shapes would return false.  The precondition
@@ -221,9 +219,9 @@ fn geo_equiv_nan_tolerance_returns_err() {
 fn geo_equiv_zero_tolerance_returns_err() {
     let (kernel, box_id, cyl_id) = box_and_cylinder_kernel();
     match kernel.geo_equiv(box_id, cyl_id, 0.0) {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         other => panic!(
-            "expected Err(QueryFailed) for zero tolerance, got {:?}",
+            "expected the C++ guard's Kernel(ContractViolation) for zero tolerance, got {:?}",
             other
         ),
     }

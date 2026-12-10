@@ -1,0 +1,531 @@
+//! End-to-end tests for coordinate-addressed `PointSupport`s (task 7189):
+//! the static and modal solves constrain exactly the nodes the points name.
+//!
+//! Every bound is relational and first-principles (Euler–Bernoulli), with
+//! both members of each comparison taken from one solve or one mesh; the
+//! derivations live beside each assertion. Diagnostics are identified by
+//! code first; message text is a secondary check. Semantics:
+//! docs/notes/fea-point-supports.md.
+
+use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
+use reify_eval::EvalResult;
+use reify_ir::{FieldSourceKind, SampledField, Value};
+use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+
+// ── harness ──────────────────────────────────────────────────────────────────
+
+fn eval_source(source: &str) -> EvalResult {
+    let compiled = parse_and_compile_with_stdlib(source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    // The shell route inserts an upstream shell-extract node (shell_solve_e2e.rs).
+    reify_eval::register_shell_extract_compute_fns(&mut engine);
+    engine.eval(&compiled)
+}
+
+fn cell<'a>(eval: &'a EvalResult, structure: &str, name: &str) -> &'a Value {
+    eval.values
+        .get(&ValueCellId::new(structure, name))
+        .unwrap_or_else(|| panic!("cell {structure}.{name} not found"))
+}
+
+fn result_field<'a>(result: &'a Value, field: &str) -> Option<&'a Value> {
+    match result {
+        Value::StructureInstance(data) => data.fields.get(&field.to_string()),
+        _ => None,
+    }
+}
+
+fn errors(eval: &EvalResult) -> Vec<&Diagnostic> {
+    eval.diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect()
+}
+
+fn assert_no_errors(eval: &EvalResult) {
+    assert!(
+        errors(eval).is_empty(),
+        "no Error expected: {:#?}",
+        errors(eval)
+    );
+}
+
+fn assert_converged(label: &str, result: &Value) {
+    assert_eq!(
+        result_field(result, "converged"),
+        Some(&Value::Bool(true)),
+        "{label}: the solve must converge"
+    );
+}
+
+/// The resampled displacement of a static result. The grid nodes coincide
+/// with the FE nodes; data is x-outer / z-inner with 3 contiguous components.
+struct Displacement<'a>(&'a SampledField);
+
+impl<'a> Displacement<'a> {
+    fn of(result: &'a Value) -> Self {
+        match result_field(result, "displacement") {
+            Some(Value::Field {
+                source: FieldSourceKind::Sampled,
+                lambda,
+                ..
+            }) => match lambda.as_ref() {
+                Value::SampledField(sf) => Displacement(sf),
+                other => panic!("displacement lambda must be a SampledField, got {other:?}"),
+            },
+            other => panic!("result must carry a Sampled displacement Field, got {other:?}"),
+        }
+    }
+
+    fn grid_index(&self, axis: usize, coordinate: f64) -> usize {
+        let grid = &self.0.axis_grids[axis];
+        let i = ((coordinate - self.0.bounds_min[axis]) / self.0.spacing[axis]).round() as usize;
+        assert!(
+            i < grid.len() && (grid[i] - coordinate).abs() < 1e-9,
+            "coordinate {coordinate} on axis {axis} is not a grid node"
+        );
+        i
+    }
+
+    /// uz at the grid node `p` (SI metres).
+    fn uz_at(&self, p: [f64; 3]) -> f64 {
+        let [ix, iy, iz] = [0, 1, 2].map(|axis| self.grid_index(axis, p[axis]));
+        let ny = self.0.axis_grids[1].len();
+        let nz = self.0.axis_grids[2].len();
+        self.0.data[((ix * ny + iy) * nz + iz) * 3 + 2]
+    }
+
+    fn max_abs_uz(&self) -> f64 {
+        self.0
+            .data
+            .iter()
+            .skip(2)
+            .step_by(3)
+            .fold(0.0, |m, uz| m.max(uz.abs()))
+    }
+
+    fn assert_pinned(&self, label: &str, points: &[[f64; 3]]) {
+        let scale = self.max_abs_uz();
+        assert!(scale > 0.0, "{label}: the beam must deflect");
+        for &p in points {
+            let uz = self.uz_at(p);
+            assert!(
+                uz.abs() < 1e-9 * scale,
+                "{label}: uz at support {p:?} must be 0, got {uz:e} (max |uz| {scale:e})"
+            );
+        }
+    }
+}
+
+// ── static: point-only and mixed support layouts ─────────────────────────────
+
+const L: f64 = 0.2;
+const W: f64 = 0.02;
+const MID_Z: f64 = 0.005;
+const BEAM: &str = "PointSupportBeamStatic";
+
+fn neutral(x: f64) -> [f64; 3] {
+    [x, 0.0, MID_Z]
+}
+
+fn both_edges(x: f64) -> [[f64; 3]; 2] {
+    [[x, 0.0, MID_Z], [x, W, MID_Z]]
+}
+
+fn beam_static() -> EvalResult {
+    eval_source(include_str!("fixtures/point_support_beam_static.ri"))
+}
+
+/// The named static result of the beam fixture, checked converged.
+fn beam_result<'a>(eval: &'a EvalResult, name: &str) -> &'a Value {
+    let result = cell(eval, BEAM, name);
+    assert_converged(name, result);
+    result
+}
+
+#[test]
+fn static_point_supports_solve_cleanly_without_under_constrained_advisories() {
+    let eval = beam_static();
+    assert_no_errors(&eval);
+    let under_constrained: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaUnderConstrained))
+        .collect();
+    assert!(
+        under_constrained.is_empty(),
+        "point supports are honoured, so no UnderConstrained advisory: {under_constrained:#?}"
+    );
+    for name in ["result_inboard", "result_outboard", "result_propped"] {
+        beam_result(&eval, name);
+    }
+}
+
+/// Euler–Bernoulli, UDL w, supports at aL from each end (span s = L(1−2a),
+/// overhang c = aL): δ_mid = w s²(5s² − 24c²)/384EI and
+/// tip_down = −c·w(s³/24 − c²s/4)/EI + w c⁴/8EI. In units of wL⁴/EI:
+/// a = 0.05 ⇒ mid sags 8.4e-3 while the tip RISES 1.5e-3;
+/// a = 0.40 ⇒ the tip sags 6.3e-3 while mid RISES 3.8e-4.
+/// The ×2 margins below leave ×2.8 and ×8 headroom for P1/shear error.
+#[test]
+fn static_point_supports_place_the_sag_where_beam_theory_puts_it() {
+    let eval = beam_static();
+    let inboard = Displacement::of(beam_result(&eval, "result_inboard"));
+    let outboard = Displacement::of(beam_result(&eval, "result_outboard"));
+
+    let mid = inboard.uz_at(neutral(L / 2.0));
+    let tip = inboard.uz_at(neutral(L));
+    assert!(
+        mid < 0.0,
+        "inboard (a=0.05) span must sag, uz(L/2) = {mid:e}"
+    );
+    assert!(
+        mid.abs() > 2.0 * tip.abs(),
+        "inboard: span sag {mid:e} must dominate the overhang end {tip:e}"
+    );
+
+    let mid = outboard.uz_at(neutral(L / 2.0));
+    let tip = outboard.uz_at(neutral(L));
+    assert!(
+        tip < 0.0,
+        "outboard (a=0.40) overhang must sag, uz(L) = {tip:e}"
+    );
+    assert!(
+        tip.abs() > 2.0 * mid.abs(),
+        "outboard: overhang sag {tip:e} must dominate the span {mid:e}"
+    );
+}
+
+#[test]
+fn static_point_only_models_get_no_root_clamp() {
+    let eval = beam_static();
+    let outboard = Displacement::of(beam_result(&eval, "result_outboard"));
+    let root = outboard.uz_at(neutral(0.0));
+    let tip = outboard.uz_at(neutral(L));
+    assert!(
+        root < 0.0,
+        "the x=0 overhang must sag (a root clamp pins it at 0): {root:e}"
+    );
+    assert!(
+        root.abs() > 0.5 * tip.abs(),
+        "the symmetric overhangs must sag alike: uz(0) = {root:e}, uz(L) = {tip:e}"
+    );
+}
+
+#[test]
+fn static_point_supports_pin_their_nodes() {
+    let eval = beam_static();
+    let inboard = Displacement::of(beam_result(&eval, "result_inboard"));
+    let outboard = Displacement::of(beam_result(&eval, "result_outboard"));
+    inboard.assert_pinned("inboard", &[both_edges(0.01), both_edges(0.19)].concat());
+    outboard.assert_pinned("outboard", &[both_edges(0.08), both_edges(0.12)].concat());
+}
+
+#[test]
+fn static_face_and_point_supports_add_into_a_propped_cantilever() {
+    let eval = beam_static();
+    let propped = Displacement::of(beam_result(&eval, "result_propped"));
+    propped.assert_pinned(
+        "propped",
+        &[
+            both_edges(0.0),
+            [[0.0, 0.0, 0.0], [0.0, W, 0.01]],
+            both_edges(L),
+        ]
+        .concat(),
+    );
+    let mid = propped.uz_at(neutral(L / 2.0));
+    assert!(
+        mid < 0.0,
+        "propped cantilever span must sag, uz(L/2) = {mid:e}"
+    );
+}
+
+// ── static: failure modes are coded Errors, never silent snaps or panics ────
+
+/// `eval` holds an Error carrying `code` whose message names every one of
+/// `needles`, and `structure`'s `result` cell carries no displacement Field.
+fn assert_failed_with(eval: &EvalResult, structure: &str, code: DiagnosticCode, needles: &[&str]) {
+    let coded: Vec<_> = errors(eval)
+        .into_iter()
+        .filter(|d| d.code == Some(code))
+        .collect();
+    assert!(
+        !coded.is_empty(),
+        "{structure}: expected an Error with code {code:?}, got {:#?}",
+        eval.diagnostics
+    );
+    for needle in needles {
+        assert!(
+            coded.iter().any(|d| d.message.contains(needle)),
+            "{structure}: the {code:?} Error must name {needle:?}: {coded:#?}"
+        );
+    }
+    let result = eval.values.get(&ValueCellId::new(structure, "result"));
+    assert!(
+        !matches!(
+            result.and_then(|r| result_field(r, "displacement")),
+            Some(Value::Field { .. })
+        ),
+        "{structure}: a failed solve must not yield a displacement Field"
+    );
+}
+
+#[test]
+fn static_off_body_point_support_is_an_error() {
+    let eval = eval_source(include_str!("fixtures/point_support_off_body.ri"));
+    assert_failed_with(
+        &eval,
+        "PointSupportOffBody",
+        DiagnosticCode::FeaPointOffBody,
+        &["PointSupport", "[0.1, 0.01, 0.5]", "0.490102"],
+    );
+}
+
+#[test]
+fn static_collinear_point_supports_are_an_error() {
+    let eval = eval_source(include_str!("fixtures/point_support_collinear.ri"));
+    assert_failed_with(
+        &eval,
+        "PointSupportCollinear",
+        DiagnosticCode::FeaPointSupportsUnderRestrained,
+        &["1 rigid-body"],
+    );
+}
+
+// ── static: the shell route never silently drops point supports ──────────────
+
+/// A thin steel plate (H / min(L, W) = 0.02 < shell_threshold 0.2, so `Auto`
+/// routes it to the MITC3 shell path, which realizes only a root-edge clamp)
+/// resting on four mid-thickness points that sit on synthetic grid nodes.
+fn plate_on_points_source(options: &str) -> String {
+    format!(
+        r#"
+structure PlateOnPoints {{
+    param length : Length = 200mm
+    let width  = 200mm
+    let height = 4mm
+    let supports = [
+        PointSupport(at: point3(20mm, 0mm, 2mm)),
+        PointSupport(at: point3(20mm, 200mm, 2mm)),
+        PointSupport(at: point3(180mm, 0mm, 2mm)),
+        PointSupport(at: point3(180mm, 200mm, 2mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports, {options}
+    )
+}}
+"#
+    )
+}
+
+#[test]
+fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
+    let eval = eval_source(&plate_on_points_source("ElasticOptions()"));
+    assert_no_errors(&eval);
+    let fallbacks: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaPointTargetShellFallback))
+        .collect();
+    assert_eq!(
+        fallbacks.len(),
+        1,
+        "the shell→tet fallback must be one visible Warning: {:#?}",
+        eval.diagnostics
+    );
+    assert_eq!(fallbacks[0].severity, Severity::Warning);
+    let result = cell(&eval, "PlateOnPoints", "result");
+    assert_converged("plate", result);
+    Displacement::of(result).assert_pinned("plate", &[[0.02, 0.0, 0.002], [0.18, 0.2, 0.002]]);
+}
+
+#[test]
+fn static_point_supports_on_a_forced_shell_route_are_an_error() {
+    let eval = eval_source(&plate_on_points_source(
+        "ElasticOptions(shell_force: ShellForce.On)",
+    ));
+    assert!(
+        errors(&eval)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::FeaPointTargetRequiresTet)),
+        "a forced shell solve cannot honour PointSupports: {:#?}",
+        eval.diagnostics
+    );
+    assert!(
+        !matches!(
+            eval.values
+                .get(&ValueCellId::new("PlateOnPoints", "result")),
+            Some(Value::StructureInstance(_))
+        ),
+        "a failed solve must not yield an ElasticResult"
+    );
+}
+
+/// A forced shell route on a body too thick for shells (H / min(L, W) =
+/// 60 / 200 = 0.3 ≥ shell_threshold 0.2) fails for two reasons, and both
+/// reach the user: the point supports need tets, and the body is too thick.
+#[test]
+fn static_point_supports_on_a_forced_shell_route_of_a_thick_body_report_both_errors() {
+    let source = r#"
+structure ThickBlockOnPoints {
+    param length : Length = 200mm
+    let width  = 200mm
+    let height = 60mm
+    let supports = [
+        PointSupport(at: point3(20mm, 0mm, 30mm)),
+        PointSupport(at: point3(20mm, 200mm, 30mm)),
+        PointSupport(at: point3(180mm, 100mm, 30mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports,
+        ElasticOptions(shell_force: ShellForce.On)
+    )
+}
+"#;
+    let eval = eval_source(source);
+    let error_codes: Vec<_> = errors(&eval).iter().map(|d| d.code).collect();
+    for code in [
+        DiagnosticCode::FeaPointTargetRequiresTet,
+        DiagnosticCode::ShellTooThick,
+    ] {
+        assert!(
+            error_codes.contains(&Some(code)),
+            "{code:?} must reach the user: {:#?}",
+            eval.diagnostics
+        );
+    }
+    assert!(
+        !matches!(
+            eval.values
+                .get(&ValueCellId::new("ThickBlockOnPoints", "result")),
+            Some(Value::StructureInstance(_))
+        ),
+        "a failed solve must not yield an ElasticResult"
+    );
+}
+
+// ── static: adaptive refinement declines visibly instead of re-clamping ──────
+
+/// The `outboard` beam of point_support_beam_static.ri with `adaptive: true`.
+/// `max_refinement_iterations: 0` only bounds the cost should the refinement
+/// lanes run (they re-solve a root-clamped box); declining them is the subject.
+const ADAPTIVE_OUTBOARD_SOURCE: &str = r#"
+structure AdaptiveOutboard {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+    let supports = [
+        PointSupport(at: point3(80mm, 0mm, 5mm)),
+        PointSupport(at: point3(80mm, 20mm, 5mm)),
+        PointSupport(at: point3(120mm, 0mm, 5mm)),
+        PointSupport(at: point3(120mm, 20mm, 5mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports,
+        ElasticOptions(adaptive: true, max_refinement_iterations: 0)
+    )
+}
+"#;
+
+#[test]
+fn static_point_supports_decline_adaptive_refinement_with_a_warning() {
+    let eval = eval_source(ADAPTIVE_OUTBOARD_SOURCE);
+    assert_no_errors(&eval);
+    let declined: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaAdaptiveDeclinedPointTarget))
+        .collect();
+    assert_eq!(
+        declined.len(),
+        1,
+        "declining adaptive refinement must be one visible Warning: {:#?}",
+        eval.diagnostics
+    );
+    assert_eq!(declined[0].severity, Severity::Warning);
+    let outboard = Displacement::of(cell(&eval, "AdaptiveOutboard", "result"));
+    let root = outboard.uz_at(neutral(0.0));
+    assert!(
+        root < 0.0,
+        "a point-only model has no root clamp: uz(0) = {root:e}"
+    );
+}
+
+// ── modal: point supports realize the same end conditions as faces ───────────
+
+fn frequency(eval: &EvalResult, structure: &str, name: &str) -> f64 {
+    match cell(eval, structure, name) {
+        Value::Scalar { si_value, .. } => *si_value,
+        Value::Real(r) => *r,
+        other => panic!("{structure}.{name} must be a frequency, got {other:?}"),
+    }
+}
+
+/// Both members of each pair pin transverse displacement on the neutral axis
+/// and leave the bending rotation free, so Euler–Bernoulli gives them one f1;
+/// the residual is local support compliance, ≈ (H/L)³ ≈ 1e-3 of bending at
+/// L/H = 20, far inside 5%. Both share one P1 mesh, so locking cancels.
+/// Propped / pinned = 15.418 / 9.870 = 1.56; a demoted clamp would read ≈ 1.
+#[cfg_attr(debug_assertions, ignore = "heavy modal solve; release-only")]
+#[test]
+fn modal_point_supports_match_their_face_realizations() {
+    let eval = eval_source(include_str!("fixtures/point_support_beam_modes.ri"));
+    assert_no_errors(&eval);
+    let f1 = |name: &str| frequency(&eval, "PointSupportBeamModes", name);
+    let (face_pinned, point_pinned) = (f1("f1_face_pinned"), f1("f1_point_pinned"));
+    let (face_propped, point_propped) = (f1("f1_face_propped"), f1("f1_point_propped"));
+    assert!(
+        (point_pinned / face_pinned - 1.0).abs() < 0.05,
+        "pinned: point {point_pinned} Hz vs face {face_pinned} Hz"
+    );
+    assert!(
+        (point_propped / face_propped - 1.0).abs() < 0.05,
+        "propped: point {point_propped} Hz vs face {face_propped} Hz"
+    );
+    assert!(
+        point_propped / point_pinned > 1.3,
+        "the clamp must survive beside points: propped {point_propped} Hz vs pinned \
+         {point_pinned} Hz"
+    );
+}
+
+#[test]
+fn modal_off_body_point_support_is_an_error() {
+    let eval = eval_source(
+        r#"
+structure ModalOffBody {
+    param span : Length = 40mm
+    let width  = 20mm
+    let height = 10mm
+    let mi = FEAMaterialInput(material: Steel_AISI_1045())
+    let opts = ModalOptions(
+        n_modes: 2,
+        boundary_conditions: [
+            FixedSupport(target: face(beam, "x_min")),
+            PointSupport(at: point3(20mm, 10mm, 500mm))
+        ],
+        damping: NoDamping(),
+        reference_direction: dir(0.0, 0.0, 1.0)
+    )
+    let result = modal_analysis(mi.material, span, width, height, opts)
+    let beam = box(span, width, height)
+}
+"#,
+    );
+    assert!(
+        errors(&eval)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::FeaPointOffBody)),
+        "an off-body PointSupport must fail the modal solve: {:#?}",
+        eval.diagnostics
+    );
+    assert!(
+        !matches!(
+            eval.values.get(&ValueCellId::new("ModalOffBody", "result")),
+            Some(Value::StructureInstance(_))
+        ),
+        "a failed modal solve must not yield a ModalResult"
+    );
+}

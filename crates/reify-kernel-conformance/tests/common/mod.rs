@@ -1,37 +1,33 @@
 //! Shared test harness for the kernel-pair conformance matrix (kernel-seam ε,
 //! INV-GEO-2). Each integration-test binary in this crate `mod common;`s
-//! this file and consumes a cfg-dependent subset of its items (e.g. the
-//! gmsh-only helpers are absent from a has_occt-only build) — allowed
-//! crate-wide for this module since no single binary uses everything.
+//! this file and consumes a subset of its items (e.g. only the OCCT→gmsh
+//! arms call the volume-mesh helpers) — allowed crate-wide for this module
+//! since no single binary uses everything.
 #![allow(dead_code)]
 
-#[cfg(has_occt)]
 use reify_ir::{GeometryHandleId, GeometryOp, Value};
-#[cfg(has_occt)]
 use reify_kernel_occt::OcctKernel;
 
 // ── OCCT fixture builders ───────────────────────────────────────────────────
 //
 // Every fixture is a REAL OCCT-tessellated `reify_ir::Mesh` (dimensions in SI
 // metres — mirrors `tessellation_winding_integration.rs`'s scale, which
-// proves real OCCT box tessellation satisfies `validate(0.0)` post-#4336).
+// proves real OCCT box tessellation satisfies `check_mesh_contract(0.0)` post-#4336).
 //
 // `OCCT_TESS_TOL` is the `BRepMesh_IncrementalMesh` linear-deflection
 // parameter passed to `OcctKernel::tessellate` — NOT the same tolerance as
-// `Mesh::validate(0.0)`'s `NonDegenerate` epsilon used downstream. OCCT
+// `Mesh::check_mesh_contract(0.0)`'s `NonDegenerate` epsilon used downstream. OCCT
 // rejects a deflection of exactly `0.0` outright
 // (`BRepMesh_IncrementalMesh::initParameters: invalid parameter value`), so
 // the producer step needs a small positive deflection (0.1 mm, well under
-// the 2 mm fillet radius); the *separate* `validate(0.0)` call each test
+// the 2 mm fillet radius); the *separate* `check_mesh_contract(0.0)` call each test
 // makes afterward is the real, non-tolerant mesh-contract check (§5).
-#[cfg(has_occt)]
 const OCCT_TESS_TOL: f64 = 1.0e-4;
 
 /// 10×20×30 mm box.
 ///
 /// Tessellates the same solid `occt_box_solid()` (below) builds, so the
 /// canonical box dimensions live in exactly one place.
-#[cfg(has_occt)]
 pub fn occt_box() -> reify_ir::Mesh {
     let (kernel, box_id) = occt_box_solid();
     kernel
@@ -47,12 +43,11 @@ pub fn occt_box() -> reify_ir::Mesh {
 /// (`crates/reify-kernel-occt/cpp/occt_wrapper.cpp`): the per-face
 /// index-emission loop now drops any triangle whose corners are coincident
 /// (exactly zero `(b-a) × (c-a)` cross product), so real OCCT sphere
-/// tessellation now satisfies `Mesh::validate`'s `NonDegenerate` producer
+/// tessellation now satisfies `Mesh::check_mesh_contract`'s `NonDegenerate` producer
 /// obligation. Exercised on its own by the dedicated arm in
 /// `occt_manifold_ingest_conformance.rs`
 /// (`occt_sphere_ingests_and_revalidates_through_manifold`, no longer
 /// `#[ignore]`d).
-#[cfg(has_occt)]
 pub fn occt_sphere() -> reify_ir::Mesh {
     let mut kernel = OcctKernel::new();
     let h = kernel
@@ -66,7 +61,6 @@ pub fn occt_sphere() -> reify_ir::Mesh {
 }
 
 /// 5 mm-radius × 15 mm-height cylinder.
-#[cfg(has_occt)]
 pub fn occt_cylinder() -> reify_ir::Mesh {
     let mut kernel = OcctKernel::new();
     let h = kernel
@@ -86,21 +80,20 @@ pub fn occt_cylinder() -> reify_ir::Mesh {
 /// `BRepPrimAPI_MakeBox` assigns some faces `TopAbs_REVERSED`, and the
 /// boolean union's result shell carries that mixed orientation forward,
 /// making this the REVERSED-faces fixture in the producer×fixture matrix.
-#[cfg(has_occt)]
 pub fn occt_boolean_reversed() -> reify_ir::Mesh {
     let mut kernel = OcctKernel::new();
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0e-3),
-            height: Value::Real(10.0e-3),
-            depth: Value::Real(10.0e-3),
+            size_x: Value::Real(10.0e-3),
+            size_y: Value::Real(10.0e-3),
+            size_z: Value::Real(10.0e-3),
         })
         .expect("box_a creation should succeed");
     let box_b_raw = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0e-3),
-            height: Value::Real(10.0e-3),
-            depth: Value::Real(10.0e-3),
+            size_x: Value::Real(10.0e-3),
+            size_y: Value::Real(10.0e-3),
+            size_z: Value::Real(10.0e-3),
         })
         .expect("box_b_raw creation should succeed");
     let box_b = kernel
@@ -123,14 +116,13 @@ pub fn occt_boolean_reversed() -> reify_ir::Mesh {
 }
 
 /// 10 mm cube with a single edge filleted (2 mm radius).
-#[cfg(has_occt)]
 pub fn occt_fillet() -> reify_ir::Mesh {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0e-3),
-            height: Value::Real(10.0e-3),
-            depth: Value::Real(10.0e-3),
+            size_x: Value::Real(10.0e-3),
+            size_y: Value::Real(10.0e-3),
+            size_z: Value::Real(10.0e-3),
         })
         .expect("box creation should succeed");
     let edges = kernel
@@ -150,16 +142,13 @@ pub fn occt_fillet() -> reify_ir::Mesh {
 }
 
 /// A fixture builder: produces one real OCCT-tessellated `Mesh` per call.
-#[cfg(has_occt)]
 pub type FixtureFn = fn() -> reify_ir::Mesh;
 
-/// Enumerate the four validate(0.0)-clean real fixtures for the
-/// producer×fixture matrix — every non-sphere arm in this crate iterates
-/// this same set. `sphere` is deliberately excluded (see `occt_sphere`'s
-/// doc comment: real OCCT sphere tessellation fails `NonDegenerate`,
-/// tracked by #5164) and is instead exercised only by its own dedicated
-/// `#[ignore]`d arm.
-#[cfg(has_occt)]
+/// Enumerate the four real fixtures for the producer×fixture matrix — every
+/// non-sphere arm in this crate iterates this same set. `sphere` is not in
+/// it: it is exercised only by its own dedicated arm,
+/// `occt_sphere_ingests_and_revalidates_through_manifold` (see `occt_sphere`'s
+/// doc comment).
 pub fn fixtures() -> Vec<(&'static str, FixtureFn)> {
     vec![
         ("box", occt_box as FixtureFn),
@@ -180,14 +169,13 @@ pub fn fixtures() -> Vec<(&'static str, FixtureFn)> {
 /// a BRep solid handle, which none of the `fixtures()` builders expose (they
 /// return only the tessellated `Mesh`). Mirrors the `box_kernel` helper in
 /// `reify-kernel-occt/tests/harness_occt_measurement/topology_extract_integration.rs`.
-#[cfg(has_occt)]
 pub fn occt_box_solid() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0e-3),
-            height: Value::Real(20.0e-3),
-            depth: Value::Real(30.0e-3),
+            size_x: Value::Real(10.0e-3),
+            size_y: Value::Real(20.0e-3),
+            size_z: Value::Real(30.0e-3),
         })
         .expect("box creation should succeed");
     (kernel, h.id)
@@ -203,7 +191,6 @@ pub fn occt_box_solid() -> (OcctKernel, GeometryHandleId) {
 /// the structural-assertion set in
 /// `reify-kernel-gmsh/tests/mesh_to_volume_tests.rs:63-110` (no
 /// numeric-accuracy bound).
-#[cfg(all(has_occt, has_gmsh))]
 pub fn assert_valid_volume_mesh(vm: &reify_ir::VolumeMesh) {
     assert_eq!(
         vm.element_order(),
@@ -249,11 +236,12 @@ pub fn assert_valid_volume_mesh(vm: &reify_ir::VolumeMesh) {
 /// `GeometryQuery::Centroid` and parse the kernel's `{"x":..,"y":..,"z":..}`
 /// JSON payload into `[f64; 3]`. Mirrors the realization edge's own
 /// `build_face_anchors` (`reify-eval/src/compute_targets/bc_resolve.rs:97-127`,
-/// referenced from `reify-ir/src/geometry.rs:4389-4393`), simplified for test
+/// referenced from the `GeometryKernel::mesh_surface_to_volume_attributed`
+/// doc in `reify-ir/src/geometry/kernel.rs`), simplified for test
 /// use: panics instead of collecting diagnostics (there is no honest-
 /// degradation contract to exercise here — a query failure means the fixture
 /// itself is broken).
-#[cfg(all(has_occt, has_gmsh, feature = "mesh-morph"))]
+#[cfg(feature = "mesh-morph")]
 pub fn occt_face_anchors(
     kernel: &mut OcctKernel,
     solid: reify_ir::GeometryHandleId,
@@ -278,7 +266,7 @@ pub fn occt_face_anchors(
 /// Duplicates (rather than calls) `reify_eval`'s own
 /// `topology_selectors::parse_xyz_json` — that helper is `pub(crate)` to
 /// reify-eval and therefore unreachable from this crate.
-#[cfg(all(has_occt, has_gmsh, feature = "mesh-morph"))]
+#[cfg(feature = "mesh-morph")]
 fn parse_centroid_json(value: &reify_ir::Value) -> [f64; 3] {
     let s = match value {
         reify_ir::Value::String(s) => s,

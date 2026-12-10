@@ -25,6 +25,7 @@ use reify_eval::{BuildResult, BuildScheduler, Engine};
 use reify_ir::{
     CapabilityDescriptor, ExportFormat, GeometryHandleId, KernelHandle, Operation, ReprKind,
 };
+use reify_test_support::kernel_doubles::ObservingKernel;
 use reify_test_support::mocks::{MockGeometryKernel, minimal_valid_mesh};
 use reify_test_support::{compile_source, manufacturing_purpose, mm};
 
@@ -32,40 +33,12 @@ type Tessellated = Arc<Mutex<Vec<GeometryHandleId>>>;
 
 /// The BRep kernel: builds solids and records every handle it tessellates
 /// for a conversion.
-struct BrepKernel {
-    inner: MockGeometryKernel,
-    tessellated: Tessellated,
-}
-
-impl reify_ir::GeometryKernel for BrepKernel {
-    fn execute(
-        &mut self,
-        op: &reify_ir::GeometryOp,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.execute(op)
-    }
-
-    fn query(&self, q: &reify_ir::GeometryQuery) -> Result<reify_ir::Value, reify_ir::QueryError> {
-        self.inner.query(q)
-    }
-
-    fn export(
-        &self,
-        handle: GeometryHandleId,
-        format: ExportFormat,
-        writer: &mut dyn std::io::Write,
-    ) -> Result<(), reify_ir::ExportError> {
-        self.inner.export(handle, format, writer)
-    }
-
-    fn tessellate(
-        &self,
-        handle: GeometryHandleId,
-        _tolerance: f64,
-    ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-        self.tessellated.lock().unwrap().push(handle);
-        Ok(minimal_valid_mesh(false))
-    }
+fn brep_kernel(tessellated: &Tessellated) -> ObservingKernel<MockGeometryKernel> {
+    let tessellated = Arc::clone(tessellated);
+    ObservingKernel::new(Box::new(
+        MockGeometryKernel::new().with_tessellation_output(minimal_valid_mesh(false)),
+    ))
+    .on_tessellate(move |_, handle, _, _| tessellated.lock().unwrap().push(handle))
 }
 
 /// The Mesh kernel: accepts ingested meshes under fresh ids and runs the
@@ -125,13 +98,7 @@ impl reify_ir::GeometryKernel for MeshKernel {
 
 fn engine_over_brep_and_mesh_kernels(tessellated: &Tessellated) -> Engine {
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
-    kernels.insert(
-        "occt".to_string(),
-        Box::new(BrepKernel {
-            inner: MockGeometryKernel::new(),
-            tessellated: Arc::clone(tessellated),
-        }),
-    );
+    kernels.insert("occt".to_string(), Box::new(brep_kernel(tessellated)));
     kernels.insert(
         "manifold".to_string(),
         Box::new(MeshKernel {
@@ -161,6 +128,7 @@ fn engine_over_brep_and_mesh_kernels(tessellated: &Tessellated) -> Engine {
         },
     );
     let mut engine = Engine::with_test_kernels_and_registry(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         kernels,
         registry,

@@ -64,7 +64,7 @@ fn nested_fault_in_fn_body_is_diagnosed() {
 /// quietly lost the malformed binding.
 ///
 /// INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md), task #5392.
-/// This is the property `lower_function_checked` introduced: the fn arms were the sole member
+/// This is the property the fn arms' fault guard introduced: they were the sole member
 /// kind lowered UNGUARDED, so a nested MISSING node evaporated the `let` and left behind a
 /// `Declaration::Function` whose body no longer corresponded to its source. Its sibling above
 /// pins the DIAGNOSTIC half; stating this half as a disjunction with that one ("a diagnostic
@@ -421,8 +421,12 @@ fn t9_t20_sibling_fns_each_get_their_own_error() {
 ///
 /// Scoped to the fn-body sources deliberately. The acceptance criteria scope the general
 /// parse-error-quality cleanup to "at least for this class"; the remaining ERROR arms
-/// (constraint / port / connect / guarded-block bodies) and `check_and_lower!` were moved onto
+/// (constraint / port / connect / guarded-block bodies) and the leaf refusal were moved onto
 /// one-line, bounded, fault-located diagnostics separately, by task #6156.
+///
+/// The header-echo check exempts the leaf guard's own refusal, `invalid function definition: `
+/// plus a bounded excerpt of the declaration (docs/prds/v0_6/syntax-lowering-contract.md D4):
+/// it echoes the header by design, and the one-line and length checks still bound it.
 #[test]
 fn fn_body_parse_error_messages_do_not_echo_source_blocks() {
     for (label, src) in MALFORMED_FN_BODY_SOURCES {
@@ -447,7 +451,8 @@ fn fn_body_parse_error_messages_do_not_echo_source_blocks() {
                 e.message,
             );
             assert!(
-                !e.message.contains("fn f("),
+                e.message.starts_with("invalid function definition: ")
+                    || !e.message.contains("fn f("),
                 "{label}: diagnostic message contains the declaration header it is reporting \
                  about, i.e. it echoes `node_text`.\nmessage: {:?}",
                 e.message,

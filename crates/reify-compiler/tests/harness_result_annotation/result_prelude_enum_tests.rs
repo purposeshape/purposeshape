@@ -25,21 +25,10 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_ir::{CompiledExpr, CompiledExprKind, Value};
-use reify_test_support::compile_source_with_stdlib;
+use reify_ir::{CompiledExprKind, Value};
+use reify_test_support::{compile_source_with_stdlib, error_codes, get_let_expr_in};
 
 // ── helpers (mirror enum_generic_construction_inference_tests.rs) ──────────
-
-/// Collect the codes of `module`'s Error-severity diagnostics (used to render
-/// a helpful message when a `has_error_code` assertion fails).
-fn error_codes(module: &CompiledModule) -> Vec<Option<DiagnosticCode>> {
-    module
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .map(|d| d.code)
-        .collect()
-}
 
 /// True if `module` carries at least one Error-severity diagnostic carrying
 /// `code`.
@@ -48,24 +37,6 @@ fn has_error_code(module: &CompiledModule, code: DiagnosticCode) -> bool {
         .diagnostics
         .iter()
         .any(|d| d.severity == Severity::Error && d.code == Some(code))
-}
-
-/// Locate the compiled default/init expr of the named value cell (`param` or
-/// `let`) on the `Widget` structure's `TopologyTemplate`.
-fn widget_value_cell<'a>(module: &'a CompiledModule, member: &str) -> &'a CompiledExpr {
-    let widget = module
-        .templates
-        .iter()
-        .find(|t| t.name == "Widget")
-        .expect("Widget template should be present in module.templates");
-    let cell = widget
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("Widget should declare a '{member}' value cell"));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("'{member}' value cell should carry a compiled default_expr"))
 }
 
 /// Build a `structure def` source whose single param `r : <annotation>`
@@ -134,7 +105,7 @@ fn prelude_ok_construction_infers_cleanly_and_builds_enum_value() {
         error_codes(&module)
     );
 
-    let expr = widget_value_cell(&module, "r");
+    let expr = get_let_expr_in(&module, "Widget", "r");
     assert_eq!(
         expr.result_type,
         Type::Enum("Result".to_string()),
@@ -202,7 +173,7 @@ fn prelude_err_construction_checks_clean_and_builds_enum_value() {
         error_codes(&module)
     );
 
-    let expr = widget_value_cell(&module, "e");
+    let expr = get_let_expr_in(&module, "Widget", "e");
     assert_eq!(
         expr.result_type,
         Type::Enum("Result".to_string()),
@@ -311,12 +282,10 @@ fn pinned_annotation_mismatch_against_prelude_result_emits_variant_payload_type_
 
 // ── (g) a LOCAL `enum Result` shadows the PRELUDE Result ───────────────────
 
-/// NS-P1 (docs/prds/v0_6/stdlib-namespace.md §3.1, task #8879): a local
-/// `enum Result<T, E>` shadows the prelude's. `resolution_enums` holds the
-/// module-local enums ahead of the prelude's
-/// (`enums_phase::build_resolution_enums_from_cache`), so variant-name
-/// resolution in `compile_variant_construct` — a first-match scan — reaches
-/// the local `Ok`.
+/// NS-P1 (stdlib-namespace §3.1, task #5493): a local `enum Result<T, E>`
+/// shadows the prelude's ENTIRELY. `resolution_enums` holds one definition per
+/// name, local first (`name_env`), so variant-name resolution in
+/// `compile_variant_construct` — a first-match scan — reaches the local `Ok`.
 ///
 /// The local `Result` gives its `Ok`/`Err` variants DIFFERENT field names
 /// (`payload`/`failure` instead of `value`/`error`) so the two enums are
@@ -335,7 +304,7 @@ fn local_result_enum_shadows_prelude_result() {
         error_codes(&module)
     );
 
-    let expr = widget_value_cell(&module, "r");
+    let expr = get_let_expr_in(&module, "Widget", "r");
     match &expr.kind {
         CompiledExprKind::Literal(Value::Enum { payload, .. }) => {
             assert_eq!(

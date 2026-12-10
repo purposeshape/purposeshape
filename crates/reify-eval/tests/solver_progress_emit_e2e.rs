@@ -115,35 +115,52 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
     }
 
     // ── Cadence hardening (task 4366 step-5) ─────────────────────────────────
+    // The throttle stride is observed through the sink: emits must run
+    // 1, s, 2s, 3s, … for some stride s > 1.
 
-    // Reference the real PROGRESS_STRIDE constant from reify-eval (re-exported
-    // via #[doc(hidden)] pub use in lib.rs for test use) so this value has a
-    // single source of truth and cannot silently drift.
-    const STRIDE: u32 = reify_eval::PROGRESS_STRIDE as u32;
+    let iters: Vec<u32> = recorded.iter().map(|u| u.1).collect();
 
-    // (1) Cadence: every emitted iter must be 1 or a multiple of STRIDE.
-    for (_kind, iter, _residual) in recorded.iter() {
+    // (a) Stride exercised: the ~2520-DOF cantilever solve runs hundreds of CG
+    // iterations, so at least one stride emit must follow iter 1.  Failing
+    // here means the fixture shrank below one stride, making the cadence
+    // check vacuous.
+    assert!(
+        iters.len() >= 2,
+        "expected ≥2 progress updates (iter=1 + at least one stride emit), got {iters:?}; \
+         either the fixture runs fewer CG iters than one stride or the stride throttle \
+         is broken"
+    );
+
+    // (b) The first emit is iteration 1.
+    assert_eq!(
+        iters[0], 1,
+        "the first progress emit must be iter 1, got iters {iters:?}"
+    );
+
+    // (c) The sink is throttled rather than called every iteration.  The stride
+    // is the first emit other than 1, so a re-solve that restarts at iter 1
+    // before its first stride emit cannot pass for a stride of 1.
+    let stride = *iters.iter().find(|&&i| i != 1).unwrap_or_else(|| {
+        panic!("no emit past iter 1, so no stride to derive; got iters {iters:?}")
+    });
+    assert!(
+        stride > 1,
+        "derived stride {stride} must be > 1 (throttled emit), got iters {iters:?}"
+    );
+
+    // (d) Emits are contiguous multiples of the stride: no off-cadence emit and
+    // no skipped multiple.  A restart at iter 1 is tolerated (engine re-solve).
+    for pair in iters.windows(2) {
+        let (prev, next) = (pair[0], pair[1]);
+        let expected_next = if prev == 1 { stride } else { prev + stride };
         assert!(
-            *iter == 1 || *iter % STRIDE == 0,
-            "emitted iter {iter} is not in {{1}} ∪ multiples of STRIDE ({STRIDE}); \
-             progress throttle may be broken"
+            next == 1 || next == expected_next,
+            "emit iter {next} after {prev} is off-cadence for derived stride {stride} \
+             (expected {expected_next} or a restart at 1); iters {iters:?}"
         );
     }
 
-    // (2) Stride exercised: the ~2520-DOF cantilever solve runs hundreds of CG
-    // iterations, so iter==10 (first stride emit) must occur — len ≥ 2 ⟺ a
-    // stride emit happened.  Failing here means the fixture shrank below STRIDE
-    // iterations, making the cadence check vacuous.
-    assert!(
-        recorded.len() >= 2,
-        "expected ≥2 progress updates (iter=1 + at least one stride emit at iter={}), \
-         got {}; either the fixture runs <{} CG iters or the stride throttle is broken",
-        STRIDE,
-        recorded.len(),
-        STRIDE
-    );
-
-    // (3) Net residual decrease (guarded on len ≥ 2 above).
+    // (e) Net residual decrease (guarded by (a) above).
     // CG's unpreconditioned ‖r‖₂ is provably monotonic only in the A-norm of
     // the error, not in ‖r‖₂, so strict pairwise non-increasing is not
     // asserted.  Net decrease (first > last) still catches an emit wired to a

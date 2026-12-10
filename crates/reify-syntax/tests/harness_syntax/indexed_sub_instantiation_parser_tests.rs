@@ -20,7 +20,7 @@ use reify_core::ModulePath;
 /// The α target surface: the committed PRD fixture whose only parse blocker was
 /// the indexer clause.
 const SURFACE_FIXTURE: &str =
-    include_str!("../../../../docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri");
+    include_str!("../../../../tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri");
 
 /// Canonical indexed-sub source shared by the lowering assertions.
 const INDEXED_SUB_SOURCE: &str = "structure S { sub idlers[i in 0..4] = Pulley(od: 30mm + i * 2mm) at transform3(orient_identity(), vec3(0mm, 0mm, 0mm)) }";
@@ -88,7 +88,7 @@ fn all_subs(source: &str) -> Vec<SubDecl> {
 /// Filtering on the task cite rather than on the full message keeps the
 /// assertions robust to wording edits while staying exact about *which*
 /// diagnostic is meant: `#5482` is the canonical, greppable marker β deletes.
-fn interim_diagnostics(source: &str) -> Vec<reify_ast::decl::ParseError> {
+fn interim_diagnostics(source: &str) -> Vec<reify_ast::ParseError> {
     reify_syntax::parse(source, ModulePath::single("test"))
         .errors
         .iter()
@@ -109,12 +109,12 @@ fn first_sub(members: &[MemberDecl]) -> SubDecl {
 }
 
 /// α headline signal, library-level: the committed target-surface fixture no
-/// longer trips the `check_and_lower!` "invalid sub" parse diagnostic.
+/// longer trips the leaf refusal's "invalid sub" parse diagnostic.
 ///
 /// The CLI renders this as `Parse error: invalid sub …`
-/// (`reify-cli/src/main.rs`), and the message itself is minted by the
-/// `check_and_lower!` macro in `ts_parser.rs` whenever the dispatched
-/// `sub_declaration` child `is_error()` or `has_error()`. Running
+/// (`reify-cli/src/main.rs`), and the message itself is minted by the leaf
+/// guard `lower_guarded` in `ts_parser.rs` when the dispatched `sub_declaration`
+/// child carries a CST fault its own lowering did not report. Running
 /// `reify_syntax::parse` directly gives the same signal without a binary build.
 ///
 /// Deliberately asserts only the ABSENCE of that one message — **not**
@@ -168,8 +168,8 @@ fn surface_fixture_no_longer_emits_invalid_sub_parse_error() {
 /// populated `SubDecl`), but **no compiler pass reads it yet** — so left
 /// unguarded the source would elaborate to exactly ONE instance instead of one
 /// per index, silently. The rejection is emitted over the parse-error channel,
-/// which every consumer already hard-aborts on (`reify-cli/src/main.rs`,
-/// `mcp_context.rs`, and the `parse_or_panic` family in reify-test-support).
+/// which every consumer already hard-aborts on (`reify-cli/src/main.rs` and
+/// the `parse_or_panic` family in reify-test-support).
 ///
 /// The message must carry the `#5482` cite so β's deletion of the line is
 /// greppable and the cite is canonical per CLAUDE.md's TODO-citation
@@ -202,7 +202,7 @@ fn indexed_sub_emits_interim_unelaborated_diagnostic() {
     );
     assert!(
         !diag.message.contains("invalid sub"),
-        "the rejection must NOT reuse the `check_and_lower!` `invalid sub` \
+        "the rejection must NOT reuse the leaf refusal's `invalid sub` \
          wording — that string is the α headline signal asserted absent by \
          `surface_fixture_no_longer_emits_invalid_sub_parse_error`; got {:?}",
         diag.message
@@ -443,8 +443,8 @@ fn index_binder_and_domain_are_always_both_some_or_both_none() {
 /// see [`MALFORMED_DOMAIN_SOURCE`] for why `a.(b)` is the reproducer.
 ///
 /// The absence of `invalid sub` is asserted deliberately — that message is
-/// minted by `check_and_lower!` whenever the `sub_declaration` CST node
-/// `is_error()`/`has_error()`, so its absence is the in-crate proof that this
+/// minted by the leaf guard `lower_guarded` only when the `sub_declaration` CST
+/// node carries a fault, so its absence is the in-crate proof that this
 /// case is a genuine lowering failure over a clean CST rather than a
 /// parse-error artifact.
 #[test]
@@ -508,7 +508,8 @@ fn non_indexed_subs_lower_to_none_binder_and_domain() {
 ///
 /// Every other test in this file goes through `reify_syntax::parse`, i.e. the
 /// full CST→AST lowering. That makes them exquisitely sensitive to a stale
-/// `tree-sitter-reify/src/parser.c` and completely silent about *why*: a parser
+/// linked parser (generated into tree-sitter-reify's `$OUT_DIR/src`) and
+/// completely silent about *why*: a parser
 /// built from a grammar that predates the indexer clause turns
 /// `sub idlers[i in 0..4] = …` into an ERROR node, and what the reader is
 /// handed is eight lowering assertions failing on absent
@@ -518,7 +519,7 @@ fn non_indexed_subs_lower_to_none_binder_and_domain() {
 ///
 /// So this probes the parser DIRECTLY rather than through lowering. It is the
 /// one test here that can distinguish "the grammar's contract changed" from
-/// "the compiled parser on disk is not the one grammar.js describes", and it is
+/// "the linked parser is not the one grammar.js describes", and it is
 /// deliberately not a restatement of `indexed_sub_lowers_binder_and_domain`:
 /// that pins where the fields LAND in `SubDecl`, this pins that the linked
 /// parser emits them at all.
@@ -540,13 +541,14 @@ fn non_indexed_subs_lower_to_none_binder_and_domain() {
 fn linked_parser_exposes_the_indexer_clause_fields() {
     /// Appended to every failure here: the diagnosis a bare assertion cannot give.
     const STALE_PARSER: &str = "\n\n\
-        This is the `#6992` signature: tree-sitter-reify/src/parser.c is a \
-        GENERATED, gitignored artifact, and nothing in this crate can tell a \
-        grammar regression from a parser.c that was never regenerated for the \
-        grammar.js on disk. If grammar.js still declares the optional \
-        `[binder in domain]` clause on `sub_declaration`, the parser is stale — \
-        run `scripts/tree-sitter-generate.sh --force` and re-run this test \
-        before looking anywhere else.";
+        This is the `#6992` signature: the linked parser is generated into \
+        tree-sitter-reify's OUT_DIR by its build script, and nothing in this \
+        crate can tell a grammar regression from an archive that was never \
+        rebuilt for the grammar.js on disk. If grammar.js still declares the \
+        optional `[binder in domain]` clause on `sub_declaration`, run \
+        `scripts/tree-sitter-freshness.sh check`; if it reports STALE, run \
+        `scripts/tree-sitter-freshness.sh ensure`, rebuild, and re-run this \
+        test before looking anywhere else.";
 
     // (1) The cheap signal: the field NAMES exist in the linked language.
     //

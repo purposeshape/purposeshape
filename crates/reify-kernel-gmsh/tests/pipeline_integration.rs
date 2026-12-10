@@ -1,11 +1,11 @@
 //! Integration tests for the `mesh_volume` pipeline wrapper and its helpers.
 //!
-//! This file tests both the pure-Rust helpers (no `cfg(has_gmsh)` gate) and
-//! the FFI-backed orchestrating wrapper (`#[cfg(has_gmsh)]` module).
+//! This file tests both the pure-Rust helpers and the FFI-backed
+//! orchestrating wrapper.
 //!
-//! Pure-Rust helper tests run on every host — no libgmsh required.
-//! Integration tests that call `mesh_surface_to_volume_with_diagnostics` are
-//! inside the `with_libgmsh` module, gated with `#[cfg(has_gmsh)]`.
+//! The pure-Rust helper tests do not drive libgmsh. Integration tests that
+//! call `mesh_surface_to_volume_with_diagnostics` are inside the
+//! `with_libgmsh` module.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -254,21 +254,8 @@ fn resolve_mesh_size_propagates_auto_size_error_and_suppresses_debug_event() {
 // ---------------------------------------------------------------------------
 
 /// Surface mesh of an axis-aligned 10×10×0.5 slab.
-/// Inline duplicate of `through_thickness_tests.rs::slab_surface_mesh`.
 fn slab_surface_mesh() -> Mesh {
-    let v = vec![
-        0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.5, 10.0, 0.0,
-        0.5, 10.0, 10.0, 0.5, 0.0, 10.0, 0.5,
-    ];
-    let i = vec![
-        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6,
-        3, 0, 4, 3, 4, 7,
-    ];
-    Mesh {
-        vertices: v,
-        indices: i,
-        normals: None,
-    }
+    reify_test_support::mesh_fixtures::prismatic_box_mesh(10.0, 10.0, 0.5)
 }
 
 /// Single-tet volume mesh that spans the slab thickness (mirrors the
@@ -478,10 +465,9 @@ fn resolve_mesh_size_emits_debug_event_recording_source_and_value() {
 }
 
 // ---------------------------------------------------------------------------
-// mesh_surface_to_volume_with_diagnostics — cfg(has_gmsh) wrapper tests
+// mesh_surface_to_volume_with_diagnostics — wrapper tests
 // ---------------------------------------------------------------------------
 
-#[cfg(has_gmsh)]
 mod with_libgmsh {
     use super::{slab_surface_mesh, unit_cube_mesh};
 

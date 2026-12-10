@@ -11,10 +11,10 @@
 - **Channel:** `solver-progress`
 - **Rust payload type:** `gui/src-tauri/src/types.rs` — `SolverProgress`
 - **Rust kernel callback seam:** `crates/reify-solver-elastic/src/solver.rs` — `cg_loop` (iteration-end
-  callback via `solve_cg_with_progress`). The actual `app.emit` call site is wired by the
-  engine-boundary follow-on task; both pointers are cited here for traceability.
-- **Rust emit wrapper:** `gui/src-tauri/src/event_bus.rs` — `emit_typed` (used by engine-boundary
-  emit-call wiring when it lands; follow-on task).
+  callback via `solve_cg_with_progress`).
+- **Rust emit wrapper:** `gui/src-tauri/src/event_bus.rs` — `emit_typed`.
+- **Rust emit site:** `gui/src-tauri/src/main.rs` — `TauriSolverProgressEmitter::on_iteration`, which
+  calls `emit_typed(&app, "solver-progress", &payload)`.
 - **TS listen site:** `gui/src/bridge.ts` — `onSolverProgress(callback): Promise<UnlistenFn>`
 - **TS cancel command:** `gui/src/bridge.ts` — `cancelSolve(): Promise<void>`
 - **Tauri cancel command impl:** `gui/src-tauri/src/commands.rs` — `cancel_solve_impl`
@@ -29,8 +29,6 @@ Field names match exactly (§3.2 — no `#[serde(rename_all)]`).
 /// IPC payload for the `solver-progress` Tauri event channel (GR-016 ζ).
 ///
 /// Field names match the TS interface exactly (no `serde(rename_all)` per PRD §3.2).
-/// `eta_ms` is omitted from the wire payload when unknown (first iteration, or when
-/// convergence history is insufficient for estimation).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolverProgress {
     /// Solver kind identifier (e.g. `"cg"` for Conjugate Gradient).
@@ -39,9 +37,6 @@ pub struct SolverProgress {
     pub iter: u32,
     /// L2 residual norm at end of this iteration.
     pub residual: f64,
-    /// Estimated time to convergence in milliseconds; omitted when unknown.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eta_ms: Option<u64>,
 }
 ```
 
@@ -53,42 +48,75 @@ export interface SolverProgress {
   iter: number;
   /** L2 residual norm at end of this iteration. */
   residual: number;
-  /** Estimated time to convergence in milliseconds; absent when unknown. */
-  eta_ms?: number;
 }
 ```
+
+The payload has exactly these three keys. An earlier `eta_ms` field was never populated by any
+producer and was removed (PRD §13 Q3).
 
 ---
 
 ## 3. Producer site(s) and emission triggers
 
+### FEA conjugate gradient (`solver_kind: "cg"`) — live
+
 - **Kernel callback seam:** `crates/reify-solver-elastic/src/solver.rs` — end of each CG iteration
   inside `cg_loop`, after the residual-norm update and convergence check. The callback is injected
   via `solve_cg_with_progress(&k, &f, initial_guess, opts, mode, &mut |iter, residual| { … })`.
-- **Engine-boundary emit site:** follow-on task (engine-boundary dispatch wiring). When that task
-  lands, it will call `event_bus::emit_typed(&app, "solver-progress", &SolverProgress { … })` from
-  within the `solve_elastic_static` dispatch path.
-- **Trigger:** at the end of every CG iteration during a `solve_elastic_static` dispatch — one
-  event per iteration, starting at `iter = 1`.
-- **Frequency:** ~10–100 events per typical solve (depends on mesh DOF count, convergence
-  tolerance, and preconditioning).
-- **Cooperative-cancellation seam:** the iteration callback returns `CgIterationControl::Cancel`
-  when `AppState::pending_solve_cancel.is_cancelled()`. The `cancel_solve` Tauri command (§1 above)
-  publishes a flag via `pending_solve_cancel`; the engine-boundary wiring translates that flag into
-  a `Cancel` return on the next iteration callback invocation (PRD §11 Q2 /
-  compute-node-contract §2 SLA).
+- **Engine-side producer:** `crates/reify-eval/src/compute_targets/elastic_static.rs` —
+  `solve_elastic_static_trampoline` reads `solver_progress::current_solve_dispatch_context()`. That
+  context is installed by `run_compute_dispatch` in `crates/reify-eval/src/engine_compute.rs`
+  through `solver_progress::install_solve_dispatch_context`. When the context carries a sink, the
+  trampoline's iteration closure emits `SolverProgressUpdate { solver_kind: "cg", iter, residual }`.
+- **GUI emit site:** `EngineSession::set_solver_progress_sink` (`gui/src-tauri/src/engine.rs`)
+  installs `TauriSolverProgressEmitter` (`gui/src-tauri/src/main.rs`) during Tauri setup. The emitter
+  maps each `SolverProgressUpdate` to `types::SolverProgress` and emits it on this channel via
+  `event_bus::emit_typed`.
+- **Trigger:** on CG iteration 1 and every `PROGRESS_STRIDE` (10) iterations after it, during a
+  `solve_elastic_static` dispatch. A non-converging 2000-iteration solve emits about 200 events.
+- **Cooperative-cancellation seam:** the `cancel_solve` Tauri command (§1 above) calls `.cancel()`
+  on the `CancellationHandle` that `EngineSession::with_solve_slot` published into
+  `AppState::pending_solve_cancel`. The same dispatch context carries that handle, and the
+  trampoline's iteration closure polls it on every iteration (not throttled), returning
+  `CgIterationControl::Cancel` once it is set. The adaptive-refinement solves poll it the same way
+  through `ambient_cg_cancel_poll` in `elastic_static.rs`. PRD §11 Q2 / compute-node-contract §2 SLA.
+
+### Constraint solver (Nelder-Mead) — producer only, no production caller
+
+- **Producer:** `crates/reify-constraints/src/progress.rs`, reached through
+  `DimensionalSolver::solve_with_progress` / `DimensionalSolver::solve_ranked_with_progress`. The
+  caller hands the solve an `Arc<dyn SolveProgressSink>`. The solver reports a `SolveProgress` with
+  kind tag `"nelder-mead"` (`SolverKind::NelderMead.tag()`), the running Nelder-Mead iteration count
+  of the whole solve call (every multistart start and re-solve), and the best Nelder-Mead penalty
+  cost of the current run. It reports once per `ITERATIONS_PER_REPORT` (100) iterations.
+- **Not yet on this channel:** no production path hands the constraint solver a callback today.
+  The solve kind of the new evaluation engine (#10610) will hand it one, and the hop from the core
+  to this channel belongs to the session layer (#10551). How `best_cost` maps onto the wire's
+  `residual` is that adapter's decision.
 
 ---
 
 ## 4. Consumer site(s) and unlisten lifecycle owner
 
 - **bridge.ts wrapper:** `gui/src/bridge.ts` — `onSolverProgress(callback): Promise<UnlistenFn>`
-- **Subscribing component:** `gui/src/panels/SolverProgressOverlay.tsx` (props-driven; does not
-  subscribe internally — subscription lifecycle is owned by the consuming store or parent component).
-- **Future engineStore subscription:** a follow-on task will wire `onSolverProgress` into
-  `engineStore` (or a dedicated `feaProgressStore`) to drive the overlay's `progress` prop.
-  When that lands, `unlisten` cleanup belongs to the store's teardown path.
-- **Subscription pattern:** panel-local (pure-render component; props-driven per the
+- **Subscribing store:** `gui/src/stores/engineStore.ts` — `subscribeToEvents` registers
+  `onSolverProgress(applySolverProgress)` and releases the listener in that function's returned
+  cleanup, which also resets the solver-progress state.
+- **Rendering component:** `gui/src/panels/SolverProgressOverlay.tsx` (props-driven; does not
+  subscribe internally). `gui/src/App.tsx` mounts it under `engineStore.state.solverProgress.visible`
+  and passes `latest`, `trace` and `coarseReached` as props.
+- **Reveal rule:** the overlay becomes visible when a tick arrives at least 1 s after the current
+  solve window's first tick, which proves the solve is still running. The window resets when an
+  evaluation starts (a transition into `evaluating` / `resolving`) and when it goes idle, and on
+  cancel and teardown. No timer is involved, so nothing can reveal the overlay after idle.
+- **Reveal latency:** the overlay, and its Cancel button, appear at the first tick at least 1 s
+  into the window, so the reveal can lag 1 s by up to one producer report interval. The CG producer
+  ticks on iterations 1, 10, 20, … (§3), so the first tick able to reveal is iteration 10's. On a
+  model where one CG iteration takes 0.5–1 s, that tick comes about 4.5–9 s into the window. The
+  constraint producer reports every `ITERATIONS_PER_REPORT` (100) iterations and lags in the same
+  way. This is the cost of revealing on a tick. A timer would reveal sooner, but it cannot tell a
+  running solve from a finished one.
+- **Subscription pattern:** store-owned subscription, props-driven panel (the
   `FeaCasePickerDropdown` precedent — PRD §7 convention).
 
 ---
@@ -119,14 +147,25 @@ Default per PRD §5 with one channel-specific deviation:
   `solve_cg_with_progress_cancel_terminates_iteration_within_one_step`.
 - **Rust IPC roundtrip test (step-5):**
   `gui/src-tauri/src/tests/types_tests.rs` —
-  `solver_progress_serializes_to_expected_json_shape` (full payload + eta_ms-None + round-trip).
+  `solver_progress_serializes_to_expected_json_shape` (exactly 3 keys + round-trip).
 - **TS bridge shape test (step-7):**
   `gui/src/__tests__/bridge/solver_progress.test.ts` —
-  happy-path (eta_ms present + absent) and 3 malformed-drop cases.
+  one happy-path case and 3 malformed-drop cases.
+- **Constraint-solver producer tests:**
+  `crates/reify-constraints/tests/nelder_mead_progress.rs` — one report per interval with a
+  non-increasing best cost, one running count across every multistart start, and a reporting solve
+  returning what a silent solve returns.
+- **engineStore subscription and reveal-rule tests:**
+  `gui/src/__tests__/engineStore.solverProgress.test.ts` — trace/coarse state, the tick-driven
+  reveal, resets on idle / evaluation start / cancel / teardown, and the subscription lifecycle.
+- **App overlay mount tests:**
+  `gui/src/__tests__/App.analysis.test.tsx` — the overlay renders outside the side-panel grid,
+  appears after ticks spanning 1 s, and its Cancel invokes `bridge.cancelSolve`.
 - **Rust cancel_solve_impl tests (step-9):**
   `gui/src-tauri/src/tests/commands_tests.rs` —
   `cancel_solve_impl_fires_published_handle_and_clears_slot` and
   `cancel_solve_impl_returns_ok_when_slot_empty`.
 - **SolverProgressOverlay panel tests (step-11):**
   `gui/src/__tests__/SolverProgressOverlay.test.tsx` —
-  null-progress → empty render; non-null → content assertions; Cancel click → onCancel invoked.
+  null-progress → empty render; non-null → content assertions and no ETA row; Cancel click →
+  onCancel invoked.

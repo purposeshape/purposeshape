@@ -107,9 +107,10 @@ only via `RemoteRunner` (`verify_runner.py`; ships the spec over `git push` +
 (`is_local = True`) covers the workstation's own in-process verify and wraps
 `run_scoped_verification` directly; it never calls `cli.py` at all, so the
 workstation itself never takes this fifth acquirer's lock. In this deployment
-the dispatch target is runner `laptop` (ssh_host `leo-laptop`,
-`dark-factory-orchestrator.yaml` `verify_runners`) — a second, physically
-distinct host. `verify-merge` gates
+the dispatch target is the remote verify runner (the laptop), declared in
+dark-factory's private roster file outside this repo (dark-factory SETUP.md §12;
+this repo's `dark-factory-orchestrator.yaml` no longer carries `verify_runners`
+since dark_factory gate 11738) — a second, physically distinct host. `verify-merge` gates
 dispatch onto *that host's own* `_merge-verify.lock` before it ever touches the
 tree: same name and `lane_lock_path()` derivation as the four rows above, but
 that host's own inode on that host's own disk, not literally the workstation's
@@ -296,8 +297,8 @@ untouched by it: 3003 fixed a *raise*-based timeout on the reset path, and
 this is a *return*-based classification on a different acquirer entirely,
 never in that task's scope.
 
-Scoped fact, not a generalisation: this is runner `laptop`'s (ssh_host
-`leo-laptop`) own lane lock, not the workstation's four rows above — see the
+Scoped fact, not a generalisation: this is the remote verify runner's
+(the laptop's) own lane lock, not the workstation's four rows above — see the
 fifth-acquirer paragraph above for the host and inode scoping, and for why an
 observed `flock_contention` does not by itself discriminate which of that
 host's two locks was held. No fix is proposed here — this document records

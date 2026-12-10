@@ -1,0 +1,2036 @@
+//! The executor: works out the paths a request demands and runs every body
+//! that is ready, on the thread that calls it. What one answer sets off is
+//! worked through a queue, never by recursion. At rest, with no body ready
+//! and no section running, every node in progress awaits another, so a
+//! request still waiting waits on a ring; each ring is broken by the rule of
+//! `cycle` (contract 7.7), and the work goes on.
+
+mod openers;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::mem;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::task::Poll;
+
+use crate::answer::Answer;
+use crate::budget::Budget;
+use crate::confirm::Change;
+use crate::confirming::{Confirming, Stepped, WalkOn};
+use crate::content::Content;
+use crate::core_id::CoreId;
+use crate::counters::Counters;
+use crate::cycle;
+use crate::declaration::Declaration;
+use crate::declared_children::{Conflict, RunDeclarers};
+use crate::demand::Demand;
+use crate::dependence::Dependence;
+use crate::event::{Event, RequestError, RequestId};
+use crate::failure::{Failure, OutsideFailure, panic_message};
+use crate::finish;
+use crate::in_progress::InProgress;
+use crate::index::{self, Declared, Entry, Indexes, NodeKey, StateId};
+use crate::input::{Input, InputKey};
+use crate::job::Report;
+use crate::kept::{self, Source};
+use crate::key::Key;
+use crate::kinds::Kinds;
+use crate::limit_check;
+use crate::lookup::{CheckStep, Lookup};
+use crate::mailbox::{Ask, Posted};
+use crate::outcome::{Erased, Outcome};
+use crate::path_table::{PathId, PathTable};
+use crate::produced::Produced;
+use crate::ready::ReadyQueue;
+use crate::recipe::Recipe;
+use crate::record::{Answers, Reading};
+use crate::recorder;
+use crate::rederive::{self, Verdict};
+use crate::requests::{Request, Requests};
+use crate::resolve::{
+    self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
+};
+use crate::resource::Resources;
+use crate::rested_on::{Read, RestedOn};
+use crate::serve;
+use crate::serve::section::{Delivery, InFlight};
+use crate::serve::view_read::{Opener, Opens};
+use crate::snapshot::{Edited, Snapshot, SnapshotId, SnapshotTokens};
+use crate::store::{Store, Stored, StoredResult};
+use crate::substitution::Substitution;
+use crate::task::Task;
+use crate::waits::Waits;
+use crate::wanted::Wanted;
+use openers::Openers;
+
+/// What is left after a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    Idle,
+    SectionsRunning(usize),
+}
+
+/// What is left to do after a node's answer, worked in order.
+enum Work {
+    /// The node at the key has its final answer.
+    Answered(NodeKey, Entry),
+    /// The entry inherited at the key is confirmed: what it read is as it
+    /// was (contract 4.4).
+    Confirmed(NodeKey, Entry),
+    /// The path at the key can now be worked out: it is a root, or its
+    /// parent has its final answer.
+    Resolve(NodeKey),
+}
+
+impl Work {
+    fn key(&self) -> NodeKey {
+        match self {
+            Work::Answered(key, _) | Work::Confirmed(key, _) | Work::Resolve(key) => *key,
+        }
+    }
+}
+
+pub(crate) struct Executor {
+    core: CoreId,
+    kinds: Kinds,
+    paths: PathTable,
+    snapshots: Arc<SnapshotTokens>,
+    indexes: Indexes,
+    store: Store,
+    /// How many records of what a view-opener's trials rested on the store
+    /// keeps for the same earlier reads; unset, every one.
+    rested_on_alternatives: Option<usize>,
+    /// Whether each final answer told is re-derived (`Builder::debug_mode`).
+    debug_mode: bool,
+    /// The nodes following the store for a result filed for them.
+    lookups: BTreeMap<NodeKey, Lookup>,
+    /// The confirmations going on (contract 4.4).
+    confirming: Confirming,
+    tasks: BTreeMap<NodeKey, Task>,
+    /// The paths waiting to be worked out: each on its parent's answer,
+    /// or, at a view's opener's own path under that view or a view inside
+    /// it, on the opener's own node (contract 7.7).
+    resolving: BTreeSet<NodeKey>,
+    /// The nodes under a view whose body opened a view having taken in
+    /// nothing that depended on that view's own substitution: each waits on
+    /// its path in the state the view was opened in, and answers as it does
+    /// there. With each, the level of the deepest substitution it had
+    /// depended on.
+    deferring: BTreeMap<NodeKey, Dependence>,
+    waits: Waits,
+    /// The nodes `break_rings` last started again, which by O2 wait again
+    /// on what they waited on before: work live requests wait on
+    /// (`awaited_work`) until the next drop pass, though nothing may wait
+    /// on them yet.
+    restarted: Vec<NodeKey>,
+    /// The runs in flight, where each stands and what it asked on the way,
+    /// and the lookups joined to each (contract 10).
+    in_progress: InProgress,
+    /// The read each body or lookup waiting on its reads has outstanding,
+    /// kept until every node it awaits is answered and dropped with it.
+    readings: BTreeMap<NodeKey, Reading>,
+    ready: ReadyQueue<NodeKey>,
+    requests: Requests,
+    counters: Counters,
+    events: Vec<Event>,
+    in_flight: InFlight,
+    resources: Resources,
+}
+
+impl Executor {
+    pub fn new(
+        kinds: Kinds,
+        store: Store,
+        rested_on_alternatives: Option<usize>,
+        debug_mode: bool,
+    ) -> Self {
+        let core = CoreId::fresh();
+        Self {
+            core,
+            kinds,
+            paths: PathTable::default(),
+            snapshots: Arc::default(),
+            indexes: Indexes::default(),
+            store,
+            rested_on_alternatives,
+            debug_mode,
+            lookups: BTreeMap::new(),
+            confirming: Confirming::default(),
+            tasks: BTreeMap::new(),
+            resolving: BTreeSet::new(),
+            deferring: BTreeMap::new(),
+            waits: Waits::default(),
+            restarted: Vec::new(),
+            in_progress: InProgress::default(),
+            readings: BTreeMap::new(),
+            ready: ReadyQueue::default(),
+            requests: Requests::new(core),
+            counters: Counters::default(),
+            events: Vec::new(),
+            in_flight: InFlight::default(),
+            resources: Resources::new(),
+        }
+    }
+
+    pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
+        self.resources.add(make);
+    }
+
+    pub fn snapshot(&mut self, inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Snapshot {
+        Snapshot::new(self.core, &self.snapshots, inputs)
+    }
+
+    /// Opens a request on `snapshot` for `demand`. At the first request on
+    /// a snapshot an edit made, its index inherits what is kept then on the
+    /// snapshot it was edited from, where `kept::inherits` allows, and the
+    /// inherited entries are confirmed outward from what changed (contract
+    /// 4.4); otherwise its index starts empty.
+    pub fn evaluate(&mut self, snapshot: &Snapshot, demand: Demand, budget: Budget) -> Request {
+        self.core.refuse_foreign(snapshot.id().core, "a snapshot");
+        self.prune();
+        let state = StateId::of(snapshot.id());
+        let inheriting = self.inheriting(snapshot);
+        match &inheriting {
+            Some(edited) => self.indexes.inherit(snapshot, edited.from),
+            None => self.indexes.open(snapshot),
+        }
+        let request = self.requests.open(snapshot.id(), budget);
+        let demanded = self.node_keys(state, demand);
+        for key in &demanded {
+            if self.requests.demand(request.id(), *key) {
+                self.indexes.keep_demand(*key, &self.paths);
+            }
+        }
+        if inheriting.is_some() {
+            self.confirming.start(
+                snapshot,
+                &self.requests,
+                &mut self.indexes,
+                &self.paths,
+                &self.kinds,
+                &mut self.counters,
+            );
+        }
+        for key in demanded {
+            self.demand(request.id(), key);
+        }
+        request
+    }
+
+    /// The node at each path `demand` names, in `state`.
+    fn node_keys(&mut self, state: StateId, demand: Demand) -> Vec<NodeKey> {
+        let paths = &mut self.paths;
+        demand
+            .into_paths()
+            .map(|path| NodeKey {
+                state,
+                path: paths.intern(&path),
+            })
+            .collect()
+    }
+
+    /// What `snapshot`, which has no index yet, inherits from: the snapshot
+    /// it was edited from, if an edit made it and `kept::inherits` allows.
+    fn inheriting(&self, snapshot: &Snapshot) -> Option<Edited> {
+        if self.indexes.is_open(StateId::of(snapshot.id())) {
+            return None;
+        }
+        let edited = snapshot.edited()?;
+        let from = StateId::of(edited.from);
+        let source = Source {
+            index: self.indexes.is_open(from).then(|| self.indexes.of(from)),
+            live: self.requests.any_on(edited.from),
+        };
+        kept::inherits(&source).then(|| edited.clone())
+    }
+
+    /// Ends `request`, letting go of what only its demand kept, then drops
+    /// every node in progress that no live request still waits on, directly or through what it reads (contract
+    /// 10). A running section such a body started is told through
+    /// `cancelled`; what it makes is released when it is delivered.
+    pub fn end(&mut self, request: Request) {
+        self.core.refuse_foreign(request.id().core, "a request");
+        let demanded = self.requests.end(request);
+        self.release(demanded);
+        self.drop_unwanted_work();
+        self.prune();
+    }
+
+    /// Replaces what `request` demands with `demand` (contract 2.4). Each
+    /// node newly demanded gains a keeper before each node no longer
+    /// demanded loses the keeper the request's demand was, so what both
+    /// demands keep stays kept throughout, and what only the dropped nodes
+    /// kept is no longer inherited by a later snapshot (contract 4.4, sixth
+    /// bullet). Each node newly demanded is then told or wanted as
+    /// `evaluate` does; one still demanded is not told again. Last, the
+    /// work no live request still waits on is dropped, as `end` drops it
+    /// (contract 4.1). A request the core has ended is left as it is.
+    pub fn replace_demand(&mut self, request: &Request, demand: Demand) {
+        self.core.refuse_foreign(request.id().core, "a request");
+        let id = request.id();
+        let Some(snapshot) = self.requests.snapshot_of(id) else {
+            return;
+        };
+        let demanded = self.node_keys(StateId::of(snapshot), demand);
+        let replaced = self
+            .requests
+            .replace_demand(id, demanded.into_iter().collect())
+            .expect("the request is live");
+        for key in &replaced.added {
+            self.indexes.keep_demand(*key, &self.paths);
+        }
+        self.release(replaced.dropped);
+        for key in replaced.added {
+            self.demand(id, key);
+        }
+        self.drop_unwanted_work();
+        self.prune();
+    }
+
+    /// Takes the keeper a request's demand was from each node in
+    /// `demanded`, which it no longer demands (contract 4.4).
+    fn release(&mut self, demanded: BTreeSet<NodeKey>) {
+        for key in demanded {
+            let removed = self.indexes.release_keeper(key, &self.paths);
+            self.counters.count_index_entries_touched(removed);
+        }
+    }
+
+    pub fn take_events(&mut self) -> Vec<Event> {
+        mem::take(&mut self.events)
+    }
+
+    /// Takes in what resource threads have reported, without blocking, then
+    /// runs every ready body until none is ready. If then no section is
+    /// running, breaks the rings of waits and runs what that makes ready,
+    /// until no ring is left. A finished section is delivered only by
+    /// `wait` or `drain`, so what a turn does to bodies depends on the order
+    /// of the host's calls alone.
+    pub fn turn(&mut self) -> Turn {
+        self.prune();
+        while let Some(report) = self.resources.try_receive() {
+            self.take_in(report);
+        }
+        loop {
+            while let Some(key) = self.ready.pop() {
+                self.advance(key);
+            }
+            if self.walk_on() {
+                continue;
+            }
+            let running = self.in_flight.running();
+            if running > 0 {
+                return Turn::SectionsRunning(running);
+            }
+            if !self.break_rings() {
+                break;
+            }
+        }
+        self.refuse_stuck();
+        Turn::Idle
+    }
+
+    /// Blocks until one running section is delivered, then takes a turn.
+    pub fn wait(&mut self) -> Turn {
+        self.deliver_one();
+        self.turn()
+    }
+
+    pub fn run(&mut self) {
+        let mut turn = self.turn();
+        while turn != Turn::Idle {
+            turn = self.wait();
+        }
+    }
+
+    /// Runs until no section is running, nothing a section produced is
+    /// waiting to be delivered, and no release is waiting to run.
+    pub fn drain(&mut self) {
+        self.turn();
+        loop {
+            if self.deliver_one() {
+                self.turn();
+            } else if self.resources.pending_releases() > 0 {
+                let report = self.resources.receive();
+                self.take_in(report);
+            } else {
+                return;
+            }
+        }
+    }
+
+    pub fn counters(&self) -> &Counters {
+        &self.counters
+    }
+
+    /// The store, taken out before the rest of the executor is dropped.
+    pub fn into_store(mut self) -> Store {
+        mem::take(&mut self.store)
+    }
+
+    pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
+        self.store.selected(keep)
+    }
+
+    /// Drops each snapshot that is no longer live, with its index: the host
+    /// holds it in no value and no live request is on it (contract 4.4),
+    /// and no node of the work live requests wait on (`awaited_work`) is on
+    /// it, since that work is not dropped (contract 10) and a lookup may
+    /// join a run on a snapshot the host has let go of. A confirmation of a
+    /// dropped snapshot's entries, paused, goes with its index, so that it
+    /// never outlives the index it confirms.
+    ///
+    /// # Panics
+    ///
+    /// If a node in progress is still on a dropped snapshot: every place
+    /// where a node loses a waiter runs a drop pass, which keeps only
+    /// `awaited_work`, so work on a snapshot keeps its index.
+    fn prune(&mut self) {
+        let (requests, snapshots) = (&self.requests, &self.snapshots);
+        snapshots.forget_unheld();
+        let unused = self
+            .indexes
+            .not_live(|snapshot| snapshots.is_held(snapshot) || requests.any_on(snapshot));
+        if unused.is_empty() {
+            return;
+        }
+        let awaited = self.awaited_work();
+        let awaited_on: BTreeSet<_> = awaited.iter().map(|key| key.state.snapshot).collect();
+        let unwanted: BTreeSet<_> = unused.difference(&awaited_on).copied().collect();
+        let dropped = self.indexes.prune(|snapshot| !unwanted.contains(&snapshot));
+        if let Some(key) = self
+            .nodes_in_progress()
+            .find(|key| dropped.contains(&key.state.snapshot))
+        {
+            index::lost(key.state);
+        }
+        self.confirming.forget(&dropped);
+    }
+
+    /// Tells the request the answer at `key`, which it demands, at once
+    /// where it is already answered in the snapshot; otherwise the request
+    /// wants it until it is answered. A path inherited and not yet
+    /// confirmed waits for the end of the confirmation, which confirms it
+    /// with the rest or leaves it to be worked out (contract 4.4). A
+    /// request its budget has ended is told nothing more.
+    fn demand(&mut self, request: RequestId, key: NodeKey) {
+        if !self.requests.is_live(request) {
+            return;
+        }
+        if let Some(entry) = self.indexes.of(key.state).entry(key.path) {
+            let answer = Answer::Final(entry.outcome.clone());
+            return self.tell(request, key, answer);
+        }
+        self.requests.want(request, key);
+        if !self.confirming.is_unconfirmed(key, &self.indexes) {
+            self.ensure(key);
+        }
+    }
+
+    /// The nodes the core works for: each node a live request wants, and
+    /// the entry each confirmation is working on, while a live request is
+    /// on its snapshot.
+    fn needed(&self) -> Vec<NodeKey> {
+        let current = self.confirming.current(&self.requests);
+        self.requests.wanted().chain(current).collect()
+    }
+
+    /// The work live requests wait on: each node `needed`, each node
+    /// `restarted` still in progress, and every node they wait on, directly
+    /// or through other waits. A drop pass keeps no other node in progress
+    /// (`drop_work_not_awaited`), and `prune` keeps the index of each
+    /// snapshot one of them is on, so the two cannot disagree.
+    fn awaited_work(&self) -> BTreeSet<NodeKey> {
+        let restarted = self.restarted.iter().copied();
+        let restarted = restarted.filter(|key| self.in_progress(*key));
+        self.waits.reach(self.needed().into_iter().chain(restarted))
+    }
+
+    /// Every node in progress: a lookup, a body, a path waiting on its
+    /// parent's answer, or a node deferring to its path in another state.
+    fn nodes_in_progress(&self) -> impl Iterator<Item = &NodeKey> {
+        self.lookups
+            .keys()
+            .chain(self.confirming.rechecks())
+            .chain(self.tasks.keys())
+            .chain(&self.resolving)
+            .chain(self.deferring.keys())
+    }
+
+    /// Whether `key` is among `nodes_in_progress`, found without walking
+    /// them.
+    fn in_progress(&self, key: NodeKey) -> bool {
+        self.is_reader(key) || self.resolving.contains(&key) || self.deferring.contains_key(&key)
+    }
+
+    /// Whether `key` is a lookup, a re-check of an inherited entry or a
+    /// body: a node in progress that reads.
+    fn is_reader(&self, key: NodeKey) -> bool {
+        self.lookups.contains_key(&key)
+            || self.confirming.is_rechecking(key)
+            || self.tasks.contains_key(&key)
+    }
+
+    fn answered(&self, key: NodeKey) -> bool {
+        self.indexes.of(key.state).entry(key.path).is_some()
+    }
+
+    /// Sees that `key` will be answered: walks up to the nearest ancestor
+    /// that is answered or in progress, each path on the way waiting on its
+    /// parent, and works out the topmost path that can be worked out now.
+    /// An inherited entry not yet confirmed on the way is re-checked for
+    /// whoever needs it (contract 4.4), and the walk stops there.
+    fn ensure(&mut self, key: NodeKey) {
+        if self.answered(key) || self.in_progress(key) {
+            return;
+        }
+        if self.confirming.is_unconfirmed(key, &self.indexes) {
+            return self.recheck(key, false);
+        }
+        let mut at = key;
+        while let Some((parent, _)) = self.paths.parent(at.path) {
+            let parent = NodeKey {
+                state: key.state,
+                path: parent,
+            };
+            if self.answered(parent) {
+                break;
+            }
+            self.resolving.insert(at);
+            self.waits.add(at, parent);
+            if self.in_progress(parent) {
+                return;
+            }
+            if self.confirming.is_unconfirmed(parent, &self.indexes) {
+                return self.recheck(parent, false);
+            }
+            at = parent;
+        }
+        self.work(Work::Resolve(at));
+    }
+
+    /// Works through what `first` sets off, in order. Work on a view that
+    /// has closed, as its opener's run ended or dropped it, is dropped.
+    fn work(&mut self, first: Work) {
+        let mut queue = VecDeque::from([first]);
+        while let Some(work) = queue.pop_front() {
+            if !self.indexes.is_open(work.key().state) {
+                continue;
+            }
+            match work {
+                Work::Answered(key, entry) => {
+                    let limits = self.indexes.of(key.state).limits();
+                    let entry = limit_check::children(entry, limits, &self.kinds);
+                    let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
+                    let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+                    recorder::answered(key, &entry, kinds, indexes, paths, openers);
+                    let answer = Answer::Final(entry.outcome.clone());
+                    self.counters.count_index_entry_touched();
+                    let change = self.confirming.change(key, &entry, &self.indexes);
+                    let waiting = finish::Waiting {
+                        resolving: &mut self.resolving,
+                        deferring: &mut self.deferring,
+                        paths: &self.paths,
+                    };
+                    let answered = finish::answered(
+                        key,
+                        entry,
+                        &mut self.indexes,
+                        &mut self.waits,
+                        &mut self.requests,
+                        waiting,
+                    );
+                    self.counters.count_index_entries_touched(answered.touched);
+                    self.confirming
+                        .settled(key, &change, &self.indexes, &mut self.paths);
+                    self.pass_on(key, answer, answered, &mut queue);
+                }
+                Work::Confirmed(key, entry) => {
+                    let answer = Answer::Final(entry.outcome.clone());
+                    let touched = self.indexes.confirm(key, entry, &self.paths);
+                    self.counters.count_index_entries_touched(touched);
+                    let waiting = finish::Waiting {
+                        resolving: &mut self.resolving,
+                        deferring: &mut self.deferring,
+                        paths: &self.paths,
+                    };
+                    let answered =
+                        finish::released(key, &mut self.waits, &mut self.requests, waiting);
+                    self.confirming
+                        .settled(key, &Change::NONE, &self.indexes, &mut self.paths);
+                    self.pass_on(key, answer, answered, &mut queue);
+                }
+                Work::Resolve(key) if self.unwanted(key) => {}
+                Work::Resolve(key) => queue.extend(self.resolve(key)),
+            }
+        }
+    }
+
+    /// Acts on `answered`, what the final answer `answer`, now counting as
+    /// answered at `key`, concerns: tells each request, queues on `queue`
+    /// each path now to be worked out and each node that deferred to it,
+    /// and resumes each reader it was the last to answer.
+    fn pass_on(
+        &mut self,
+        key: NodeKey,
+        answer: Answer<Erased>,
+        answered: finish::Answered,
+        queue: &mut VecDeque<Work>,
+    ) {
+        for request in answered.tell {
+            self.tell(request, key, answer.clone());
+        }
+        queue.extend(answered.resolve.into_iter().map(Work::Resolve));
+        for follower in answered.follow {
+            let entry = self.indexes.of(key.state).entry(key.path);
+            let entry = entry
+                .expect("an answer is filed before it is followed")
+                .clone();
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(follower, entry.content, &self.indexes, openers);
+            queue.push_back(Work::Answered(follower, entry));
+        }
+        for reader in answered.resume {
+            self.resume_reader(reader);
+        }
+    }
+
+    /// Whether no live request wants `key`, nothing awaits it and no
+    /// confirmation is working on it: a path its parent's answer released
+    /// after the reader that awaited it was dropped, a reader whose last
+    /// waiter was a path it has just taken over by declaring it, or a run
+    /// whose last waiters were the lookups released at its request.
+    fn unwanted(&self, key: NodeKey) -> bool {
+        self.requests.wanting(&key).next().is_none()
+            && !self.waits.is_awaited(key)
+            && !self.confirming.is_current(key)
+    }
+
+    /// Works out what the path at `key` is: a root from its snapshot input,
+    /// read with the typed read a body uses (decision D11); any other path
+    /// as `declared_below` gives it, a child a running body or lookup
+    /// declared just as `declare` works it out.
+    fn resolve(&mut self, key: NodeKey) -> Option<Work> {
+        let index = self.indexes.of(key.state);
+        let declared = match self.paths.parent(key.path) {
+            None => {
+                let root = self
+                    .paths
+                    .as_root(key.path)
+                    .expect("a path with no parent is a root");
+                let declaration = root_declaration(root, index);
+                Declared {
+                    read: declared_content(&declaration),
+                    declaration,
+                    dependence: Dependence::NONE,
+                    run_declarers: RunDeclarers::default(),
+                }
+            }
+            Some((parent, step)) => {
+                match declared_below(key.path, parent, step, index, &self.kinds) {
+                    Some(DeclaredBelow::ByRun(declared)) => {
+                        return self.work_out_declared_by_run(key, declared);
+                    }
+                    Some(DeclaredBelow::ByParent(declared)) => declared,
+                    None => unreachable!(
+                        "a path no run declared is worked out once its parent is answered"
+                    ),
+                }
+            }
+        };
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::resolved(key, &self.indexes, &self.paths, openers);
+        self.work_out(key, declared)
+    }
+
+    /// Works out the child at `key` as a running body or lookup declared
+    /// it, `declared`, telling the record of the opener of its view where
+    /// that run is not known to depend on the view's substitution.
+    fn work_out_declared_by_run(&mut self, key: NodeKey, declared: Declared) -> Option<Work> {
+        if !declared
+            .dependence
+            .is_own(self.indexes.of(key.state).level())
+        {
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::declared_by_independent_run(key, &self.indexes, openers);
+        }
+        self.work_out(key, declared.map_declaration(Outcome::Value))
+    }
+
+    /// Works out the path at `key`, which resolved to `declared`, or which
+    /// a body declared so (contract 7.1). A declaration of a node too deep
+    /// for the snapshot's depth setting answers that failure; one at its
+    /// view's opener's own path is the opener's, which awaits it; one at a
+    /// path its view supposes answers the supposed outcome; any other
+    /// declaration starts a lookup; any other outcome is the path's answer.
+    /// A path no live request needs once its resolution is charged is not
+    /// worked out.
+    fn work_out(&mut self, key: NodeKey, declared: Declared<Outcome<Declaration>>) -> Option<Work> {
+        if !self.charge_resolution(key) {
+            return None;
+        }
+        self.counters.count_path_resolved();
+        let declared = declared.map_declaration(|declaration| match declaration {
+            Outcome::Value(_) => {
+                let depth = self.paths.depth(key.path);
+                let limits = self.indexes.of(key.state).limits();
+                limit_check::depth(depth, limits).map_or(declaration, Outcome::Failure)
+            }
+            other => other,
+        });
+        let (content, outcome) = match &declared.declaration {
+            Outcome::Value(_) if let Some(runs_in) = self.opener_runs_in(key) => {
+                self.await_opener(key, runs_in);
+                return None;
+            }
+            Outcome::Value(declaration) => {
+                let declaration = Arc::clone(declaration);
+                if let Some((supposed, level)) = self.indexes.of(key.state).supposed(key.path) {
+                    let entry = Entry::supposed(supposed, level, declaration);
+                    return Some(Work::Answered(key, entry));
+                }
+                self.look_up(key, declared.map_declaration(|_| declaration));
+                return None;
+            }
+            Outcome::Failure(failure) => (
+                Content::of_failure(failure),
+                Outcome::Failure(failure.clone()),
+            ),
+            Outcome::Absent => (Content::absent(), Outcome::Absent),
+        };
+        let entry = Entry {
+            reads: index::own_declaration(declared.read),
+            run_declarers: declared.run_declarers,
+            ..Entry::settled(outcome, content, declared.dependence)
+        };
+        Some(Work::Answered(key, entry))
+    }
+
+    /// The state the run of the opener at `key`'s path is in, where that
+    /// path, under `key`'s state, is the opener of its view or of a view
+    /// its view was opened inside.
+    fn opener_runs_in(&self, key: NodeKey) -> Option<StateId> {
+        self.indexes.opener_runs_in(key.state, key.path)
+    }
+
+    /// Makes the node at `key`, the own path of the opener of its view or
+    /// of a view its view was opened inside, which the view's structure
+    /// declares a node, wait on the opener's own node, which is running in
+    /// `runs_in`: so a node under the view that needs it waits on the
+    /// running opener, a ring (contract 7.7). What is above it under the
+    /// view has been worked out there, so where the view gives it no node,
+    /// it answers that instead (contract 6, structure follows). It waits,
+    /// as a path waiting to be worked out, until the view closes.
+    fn await_opener(&mut self, key: NodeKey, runs_in: StateId) {
+        let opener = NodeKey {
+            state: runs_in,
+            path: key.path,
+        };
+        self.resolving.insert(key);
+        self.waits.add(key, opener);
+    }
+
+    /// Works out the child at `path`, which the reader at `reader`, its
+    /// parent, declared `declaration` and awaits, a child a running body
+    /// declared; the declaration depends on each substitution what the
+    /// reader read so far did. The reader's own declaration, `declarer`, is
+    /// filed first, so that the child's passed bindings can be read through
+    /// it while the reader runs, and after it is dropped; then what the
+    /// child is declared as, so that `resolve` works it out so if it is
+    /// asked for once the reader's run has ended (contract 7.1). A path
+    /// already answered, or already a lookup, a body or deferring, is left
+    /// as it is; an inherited entry not yet confirmed is re-checked against
+    /// it (`recheck_as_declared`); a path waiting on its parent is taken
+    /// over, its wait on the parent ended, since the parent's run is what
+    /// declares it. Taking it over can leave the reader with nothing
+    /// waiting on it: the reader is then dropped with whatever only it
+    /// kept (contract 10), before the child is worked out for whoever needs
+    /// it.
+    fn declare(
+        &mut self,
+        reader: NodeKey,
+        declarer: &Arc<Declaration>,
+        path: PathId,
+        declaration: Arc<Declaration>,
+    ) {
+        self.indexes
+            .file_declarer(reader.state, reader.path, declarer);
+        let key = NodeKey {
+            state: reader.state,
+            path,
+        };
+        let declared = Declared {
+            read: Content::of_declaration(&declaration),
+            declaration,
+            dependence: self.dependence_so_far(reader),
+            run_declarers: self.run_declarers_of(reader).with_declarer(reader.path),
+        };
+        self.indexes
+            .file_declared_by_run(key.state, key.path, &declared);
+        self.take_up_declared(reader, key, declared);
+    }
+
+    /// Declares the child at `child` again as the inherited entry of its
+    /// declarer at `declarer`, not yet confirmed, records it (O2), filing
+    /// as `declare` does; what it was declared as.
+    fn redeclare(&mut self, declarer: NodeKey, child: PathId) -> Declared {
+        let entry = self.indexes.of(declarer.state).unconfirmed(declarer.path);
+        let entry = entry.expect("a child is declared again from its declarer's inherited entry");
+        let (_, step) = self.paths.parent(child).expect("a child has a parent");
+        let declared = resolve::recorded(declarer.path, step, entry);
+        let declared = declared.expect("a child declared again is one its declarer records");
+        let declaration = entry.declaration.clone();
+        let declaration = declaration.expect("a node whose run declared a child has a declaration");
+        let state = declarer.state;
+        self.indexes
+            .file_declarer(state, declarer.path, &declaration);
+        self.indexes.file_declared_by_run(state, child, &declared);
+        declared
+    }
+
+    /// Takes up the child at `key`, which the reader at `reader` has just
+    /// declared `declared`, as `declare` says.
+    fn take_up_declared(&mut self, reader: NodeKey, key: NodeKey, declared: Declared) {
+        let running = self.lookups.contains_key(&key) || self.tasks.contains_key(&key);
+        if self.answered(key) || running || self.deferring.contains_key(&key) {
+            return;
+        }
+        if self.confirming.is_unconfirmed(key, &self.indexes) && !self.resolving.contains(&key) {
+            return self.recheck_as_declared(key, reader);
+        }
+        let rechecking = self.confirming.end_recheck(key);
+        let took_over = self.resolving.remove(&key) || rechecking;
+        if took_over {
+            self.waits.forget(key);
+            self.drop_work_if_unwanted(reader);
+        }
+        if let Some(work) = self.work_out_declared_by_run(key, declared) {
+            self.work(work);
+        }
+    }
+
+    /// The level of the deepest substitution the answer of the node in
+    /// progress at `key` depends on by what it has read so far: a lookup's
+    /// or a body's, or what a deferring node had reached; a path waiting on
+    /// its parent has read nothing.
+    fn dependence_so_far(&self, key: NodeKey) -> Dependence {
+        match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.dependence(),
+            (None, Some(task)) => task.dependence(),
+            (None, None) => self
+                .deferring
+                .get(&key)
+                .copied()
+                .unwrap_or(Dependence::NONE),
+        }
+    }
+
+    /// The recipe of the kind of the lookup or body working out the node in
+    /// progress at `key`; a deferring node, or a path waiting on its
+    /// parent, has none.
+    fn recipe_so_far(&self, key: NodeKey) -> Option<Recipe> {
+        let declaration = match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.declaration(),
+            (None, Some(task)) => task.declaration(),
+            (None, None) => return None,
+        };
+        self.kinds.recipe_of(declaration)
+    }
+
+    /// Re-checks the inherited entry at `key`, not yet confirmed, against
+    /// the declaration its declarer at `declarer` has just filed, rather
+    /// than looking it up afresh: a re-check of it that waits on the
+    /// declarer stops waiting and is queued again, which can leave the
+    /// declarer with nothing waiting on it (contract 10); otherwise one
+    /// starts.
+    fn recheck_as_declared(&mut self, key: NodeKey, declarer: NodeKey) {
+        if !self.confirming.is_rechecking(key) {
+            return self.recheck(key, false);
+        }
+        if self.waits.awaits(key).any(|awaited| awaited == declarer) {
+            self.waits.forget(key);
+            self.queue(key);
+            self.drop_work_if_unwanted(declarer);
+        }
+    }
+
+    /// Drops the work no live request still waits on if the node at `key`,
+    /// which has just lost a waiter, is now among it (contract 10: a body
+    /// whose last waiter goes while it runs is dropped too); whether it
+    /// was.
+    fn drop_work_if_unwanted(&mut self, key: NodeKey) -> bool {
+        let unwanted = self.unwanted(key);
+        if unwanted {
+            self.drop_unwanted_work();
+        }
+        unwanted
+    }
+
+    /// The ancestors whose runs declared the way down to the path of the
+    /// lookup or body at `key`; none for any other node.
+    fn run_declarers_of(&self, key: NodeKey) -> RunDeclarers {
+        match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.run_declarers().clone(),
+            (None, Some(task)) => task.run_declarers().clone(),
+            (None, None) => RunDeclarers::default(),
+        }
+    }
+
+    /// Charges the resolution of `key` to every live request that needs it:
+    /// each that wants a node waiting on `key`, directly or through other
+    /// waits. Each whose budget allows no more is ended instead, by the
+    /// route `end` takes; whether `key` is still needed. Nothing is charged
+    /// while no live request on the snapshot has a bounded budget. Finding
+    /// the requests walks every node waiting on `key`, so under a bounded
+    /// budget a chain of n waiting bodies costs on the order of n² steps.
+    fn charge_resolution(&mut self, key: NodeKey) -> bool {
+        if !self.requests.any_bounded_on(key.state.snapshot) {
+            return true;
+        }
+        let needing: BTreeSet<RequestId> = self
+            .waits
+            .reach_waiters(key)
+            .iter()
+            .flat_map(|node| self.requests.wanting(node))
+            .collect();
+        let exhausted = self.requests.charge(&needing);
+        if exhausted.is_empty() {
+            return true;
+        }
+        for (request, snapshot, budget) in exhausted {
+            self.events.push(Event::Ended {
+                request,
+                snapshot,
+                error: RequestError::PathsBudgetExhausted { budget },
+            });
+            let demanded = self.requests.end_id(request);
+            self.release(demanded);
+        }
+        self.drop_unwanted_work();
+        !self.unwanted(key)
+    }
+
+    /// Removes the lookup or body at `key`, with the read it waits on, if
+    /// any, returning the body. The view a lookup checks a record in, and
+    /// the views the body's run opened and still holds, close. A body's run
+    /// has ended, however it ended: each lookup joined to it is released
+    /// (`release_joined`).
+    fn remove_reader(&mut self, key: NodeKey) -> Option<Task> {
+        self.readings.remove(&key);
+        self.confirming.end_recheck(key);
+        if let Some(view) = self
+            .remove_lookup(key)
+            .and_then(|lookup| lookup.check_view())
+        {
+            self.close(view);
+        }
+        let task = self.tasks.remove(&key)?;
+        let joiners = self.in_progress.ended(key);
+        self.release_joined(joiners);
+        for view in task.views() {
+            self.close(view);
+        }
+        Some(task)
+    }
+
+    /// Makes each lookup in `joiners`, which waited on a run that has made
+    /// a request or ended, stop waiting on it and resume its own lookup.
+    fn release_joined(&mut self, joiners: Vec<NodeKey>) {
+        for joiner in joiners {
+            self.waits.forget(joiner);
+            self.queue(joiner);
+        }
+    }
+
+    /// Takes the lookup at `key` out, if there is one, and out of the run
+    /// it was joined to, if any.
+    fn remove_lookup(&mut self, key: NodeKey) -> Option<Lookup> {
+        let lookup = self.lookups.remove(&key)?;
+        self.in_progress.left(key);
+        Some(lookup)
+    }
+
+    /// Closes `view`, whose opener's run has ended or dropped its handle:
+    /// every node in progress on it is withdrawn, each body abandoned, and
+    /// its index dropped.
+    fn close(&mut self, view: StateId) {
+        for key in self.nodes_on(view) {
+            if let Some(task) = self.withdraw(key) {
+                task.abandon();
+            }
+        }
+        self.indexes.close(view);
+    }
+
+    /// Every node in progress on `view`. Keys order by state first, so
+    /// each collection's keys of the view are found by ranging out both
+    /// ways from the view's key at its opener's path, at the cost of what
+    /// the view holds.
+    fn nodes_on(&self, view: StateId) -> Vec<NodeKey> {
+        let opener = self.indexes.of(view).opener();
+        let pivot = NodeKey {
+            state: view,
+            path: opener.expect("a view's index names its opener"),
+        };
+        let resolving = around(
+            self.resolving.range(pivot..),
+            self.resolving.range(..pivot).rev(),
+            view,
+        );
+        keys_around(&self.lookups, pivot)
+            .chain(keys_around(&self.tasks, pivot))
+            .chain(resolving)
+            .chain(keys_around(&self.deferring, pivot))
+            .collect()
+    }
+
+    /// Takes the node at `key` out of the nodes in progress: the lookup or
+    /// body there with the read it waits on, the path waiting on its
+    /// parent, or the node deferring; and ends every wait of its own. What
+    /// it read under a view is noted in its opener's record as a drop
+    /// (contract 6). Returns the body, for the caller to discard or
+    /// abandon.
+    fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
+        let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
+        let (indexes, paths) = (&self.indexes, &self.paths);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::dropped(key, dependence, recipe, indexes, paths, openers);
+        self.resolving.remove(&key);
+        self.deferring.remove(&key);
+        self.waits.forget(key);
+        let task = self.remove_reader(key);
+        self.confirming.dropped(key, &self.indexes);
+        task
+    }
+
+    /// Queues a lookup for the node at `key`, `declared` so, which starts
+    /// at its recipe's key; a kind the core was not built with fails
+    /// outside the inputs.
+    fn look_up(&mut self, key: NodeKey, declared: Declared) {
+        let kind_id = declared.declaration.kind();
+        let Some(kind) = self.kinds.get(kind_id) else {
+            let unknown = OutsideFailure::UnknownKind { kind: kind_id.0 };
+            return self.end_outside(key, unknown);
+        };
+        let start = Key::of_recipe(kind.recipe());
+        let lookup = Lookup::new(declared, start);
+        self.lookups.insert(key, lookup);
+        self.queue(key);
+    }
+
+    /// Drops the lookup at `key`, with the read it waits on, its waits and
+    /// the view it checks a record in, and starts the body of its node from
+    /// the beginning; whatever waits on the node waits on that body.
+    fn miss(&mut self, key: NodeKey) {
+        self.readings.remove(&key);
+        self.waits.forget(key);
+        let lookup = self
+            .remove_lookup(key)
+            .expect("a lookup that misses is in progress");
+        if let Some(view) = lookup.check_view() {
+            self.close(view);
+        }
+        let reached = lookup.key();
+        self.start(key, lookup.miss(), reached);
+    }
+
+    /// Starts the body of the node at `key`, `declared` so, whose lookup
+    /// found nothing at `reached`, where the run stands from its start
+    /// (`InProgress`).
+    fn start(&mut self, key: NodeKey, declared: Declared, reached: Key) {
+        let kind_id = declared.declaration.kind();
+        let kind = self
+            .kinds
+            .get(kind_id)
+            .expect("a lookup is made only for a kind the core was built with");
+        self.counters.count_body_run(kind_id);
+        self.in_progress.stands(key, reached);
+        self.tasks.insert(key, Task::start(kind, declared));
+        self.queue(key);
+    }
+
+    /// Starts the re-check at `key` (`Confirming::recheck`) and queues it.
+    fn recheck(&mut self, key: NodeKey, current: bool) {
+        self.confirming
+            .recheck(key, current, &self.indexes, &mut self.counters);
+        self.queue(key);
+    }
+
+    /// Steps the re-check at `key` if it is queued: a read that awaits a
+    /// node waits on it, as a lookup's does; every read as it was confirms
+    /// the entry; a read that differs answers the node again.
+    fn step_confirmer(&mut self, key: NodeKey) {
+        let (indexes, paths, kinds) = (&self.indexes, &self.paths, &self.kinds);
+        let Some(stepped) = self.confirming.step(key, indexes, paths, kinds) else {
+            return;
+        };
+        match stepped {
+            Stepped::Confirmed(entry) => self.work(Work::Confirmed(key, *entry)),
+            Stepped::Differs => self.answer_again(key),
+            Stepped::Declares(child) => {
+                let declared = self.redeclare(key, child);
+                let child = NodeKey {
+                    state: key.state,
+                    path: child,
+                };
+                self.take_up_declared(key, child, declared);
+                self.queue(key);
+            }
+            Stepped::Awaits(path) => {
+                let node = NodeKey {
+                    state: key.state,
+                    path,
+                };
+                self.waits.add(key, node);
+                self.ensure(node);
+            }
+        }
+    }
+
+    /// Ends the re-check at `key`, and answers its node again by the
+    /// routine (contract 4.2): once its parent is answered, if it is not
+    /// and no run or lookup in this state declared the path, whose run
+    /// may be the one waiting on it. A re-check on a ring of waits ends so
+    /// too, as a lookup there misses.
+    fn answer_again(&mut self, key: NodeKey) {
+        self.confirming.end_recheck(key);
+        self.waits.forget(key);
+        let parent = self.paths.parent(key.path).map(|(parent, _)| NodeKey {
+            state: key.state,
+            path: parent,
+        });
+        let index = self.indexes.of(key.state);
+        let declared_by_run = index.declared_by_run(key.path).is_some();
+        match parent {
+            Some(parent) if !self.answered(parent) && !declared_by_run => {
+                self.resolving.insert(key);
+                self.waits.add(key, parent);
+                self.ensure(parent);
+            }
+            _ => self.work(Work::Resolve(key)),
+        }
+    }
+
+    /// Takes each confirmation on as far as it goes now; whether any moved.
+    fn walk_on(&mut self) -> bool {
+        let mut moved = false;
+        for snapshot in self.confirming.snapshots() {
+            moved |= self.walk_on_snapshot(snapshot);
+        }
+        moved
+    }
+
+    /// Takes the confirmation of `snapshot`'s inherited entries on as far
+    /// as it goes now (`Confirming::walk_on`), each entry it was working on
+    /// that is no longer in progress being stalled; whether it moved. A
+    /// paused walk does not move. Once it ends, the requests on the
+    /// snapshot are served.
+    fn walk_on_snapshot(&mut self, snapshot: SnapshotId) -> bool {
+        if self.confirming.is_paused(snapshot, &self.requests) {
+            return false;
+        }
+        let stalled: Vec<_> = self
+            .confirming
+            .working(snapshot)
+            .filter(|key| !self.in_progress(*key))
+            .collect();
+        let walked = self.confirming.walk_on(
+            snapshot,
+            &stalled,
+            &self.requests,
+            &mut self.indexes,
+            &self.paths,
+            &mut self.counters,
+        );
+        match walked {
+            WalkOn::Waiting { moved } => moved,
+            WalkOn::Rechecking(key) => {
+                self.queue(key);
+                true
+            }
+            WalkOn::RecheckingDeclared { declarer, key } => {
+                self.redeclare(declarer, key.path);
+                self.recheck(key, true);
+                true
+            }
+            WalkOn::Ended => {
+                self.walk_ended(StateId::of(snapshot));
+                true
+            }
+        }
+    }
+
+    /// Serves the requests on `state`, whose confirmation has ended: each
+    /// node a live request on it wants is told, where it is answered, or
+    /// worked out.
+    fn walk_ended(&mut self, state: StateId) {
+        let wanted: Vec<_> = self
+            .requests
+            .wanted()
+            .filter(|key| key.state == state)
+            .collect();
+        for key in wanted {
+            let Some(entry) = self.indexes.of(state).entry(key.path) else {
+                self.ensure(key);
+                continue;
+            };
+            let answer = Answer::Final(entry.outcome.clone());
+            for request in self.requests.settle(&key) {
+                self.tell(request, key, answer.clone());
+            }
+        }
+    }
+
+    /// Queues the lookup or body at `key` to be stepped, once however often
+    /// it is queued before its step.
+    fn queue(&mut self, key: NodeKey) {
+        let owed = match (self.lookups.get_mut(&key), self.tasks.get_mut(&key)) {
+            (Some(lookup), _) => lookup.queue(),
+            (None, Some(task)) => task.owe_poll(),
+            (None, None) => self.confirming.queue(key),
+        };
+        if owed {
+            self.ready.push(key);
+        }
+    }
+
+    /// Drops every node in progress that no live request still waits on,
+    /// directly or through the wait relation (contract 10): once a request
+    /// ends, a paths budget runs out, a failure outside the inputs releases
+    /// a wait, a reader loses its last waiter by declaring the child that
+    /// waiter waited through, or a run loses its last waiter as the lookups
+    /// joined to it are released at its request. The nodes `break_rings`
+    /// last started again are kept no longer unless something waits on
+    /// them.
+    fn drop_unwanted_work(&mut self) {
+        self.restarted.clear();
+        self.drop_work_not_awaited();
+    }
+
+    /// Drops every node in progress outside `awaited_work`, in key order. A
+    /// dropped body is abandoned, so a running section it started is told
+    /// through `cancelled`.
+    fn drop_work_not_awaited(&mut self) {
+        let kept = self.awaited_work();
+        let unwanted: BTreeSet<_> = self
+            .nodes_in_progress()
+            .filter(|key| !kept.contains(key))
+            .copied()
+            .collect();
+        for key in unwanted {
+            if let Some(task) = self.withdraw(key) {
+                task.abandon();
+            }
+        }
+    }
+
+    /// At rest, breaks every ring of waits a live request needs (contract
+    /// 7.7): each lookup on a ring that holds one misses and its body
+    /// starts; each node of a ring that holds none answers "cycle". Then
+    /// drops the work no live request still waits on, but for the nodes
+    /// started again (`restarted`), which wait on nothing yet; whether it
+    /// broke any.
+    /// Every node that answers leaves the nodes in progress before any
+    /// answers, so no answer on a ring resumes a node on it or works out a
+    /// path on it. Withdrawing a view's opener closes the view, whose nodes
+    /// then answer nothing. A ring's nodes depended on each substitution any
+    /// node on the ring had read an answer that depended on, as deep as
+    /// their own state sees; in a snapshot on none.
+    fn break_rings(&mut self) -> bool {
+        let (lookups, confirming) = (&self.lookups, &self.confirming);
+        let broken = cycle::broken(&self.waits, self.needed(), |key| {
+            lookups.contains_key(key) || confirming.is_rechecking(*key)
+        });
+        if broken.is_empty() {
+            return false;
+        }
+        let restarted = broken.missed.clone();
+        for key in broken.missed {
+            if self.lookups.contains_key(&key) {
+                self.miss(key);
+            } else if self.confirming.is_rechecking(key) {
+                self.answer_again(key);
+            }
+        }
+        let mut cycles = Vec::new();
+        for ring in broken.answered {
+            let reached = ring.iter().map(|key| self.dependence_so_far(*key)).max();
+            let reached = reached.unwrap_or(Dependence::NONE);
+            for key in ring {
+                let level = self.indexes.of(key.state).level();
+                cycles.push((key, cycle::entry(reached.min(level))));
+            }
+        }
+        for (key, _) in &cycles {
+            if let Some(task) = self.withdraw(*key) {
+                task.discard();
+            }
+        }
+        for (key, entry) in cycles {
+            self.work(Work::Answered(key, entry));
+        }
+        self.restarted = restarted;
+        self.drop_work_not_awaited();
+        true
+    }
+
+    /// # Panics
+    ///
+    /// If a live request still wants a node at rest with every ring broken:
+    /// every node in progress then awaits another, so the nodes a request
+    /// waits on would hold a ring.
+    fn refuse_stuck(&self) {
+        let stuck: Vec<_> = self
+            .requests
+            .wanting_any()
+            .into_iter()
+            .map(|(request, _, wanted)| {
+                let paths: Vec<_> = wanted.iter().map(|key| self.paths.path(key.path)).collect();
+                (request, paths)
+            })
+            .collect();
+        assert!(
+            stuck.is_empty(),
+            "at rest with no ring of waits left, live requests still want {stuck:?}"
+        );
+    }
+
+    /// Steps the lookup at `key` if it is queued, or polls the body there
+    /// if it is owed a poll and serves what it asks. A body that opened a
+    /// view reads only through its views from then on (O9): a read of a
+    /// ref or a child ends its run with that failure, while a section,
+    /// which reads nothing, is served.
+    fn advance(&mut self, key: NodeKey) {
+        if self.lookups.contains_key(&key) {
+            return self.step_lookup(key);
+        }
+        if self.confirming.is_rechecking(key) {
+            return self.step_confirmer(key);
+        }
+        let Some(task) = self.tasks.get_mut(&key) else {
+            return;
+        };
+        if !task.take_poll() {
+            return;
+        }
+        let posted = match catch_unwind(AssertUnwindSafe(|| task.poll())) {
+            Ok(Poll::Ready(Produced::Outcome(outcome))) => return self.finish(key, outcome),
+            Ok(Poll::Ready(Produced::Outside(failure))) => return self.end_outside(key, failure),
+            Ok(Poll::Pending) => task.take_posted(),
+            Err(payload) => {
+                let message = panic_message(&*payload);
+                return self.end_outside(key, OutsideFailure::BodyPanicked { message });
+            }
+        };
+        for view in task.take_dropped_views() {
+            self.close(view);
+        }
+        let task = self
+            .tasks
+            .get_mut(&key)
+            .expect("closing a body's views leaves the body");
+        match posted {
+            Posted::Ask(Ask::Read(_)) if task.has_opened_view() => {
+                task.recording().refuse();
+                self.finish(key, Outcome::Failure(Failure::ReadOutsideView));
+            }
+            Posted::Ask(Ask::Read(wanted)) => {
+                let wanted: Arc<[Wanted]> = wanted.into();
+                let (at, asked) = (task.filed_at(), Arc::clone(&wanted));
+                let joiners = self.in_progress.asks(key, at, asked);
+                let released = !joiners.is_empty();
+                self.release_joined(joiners);
+                if released && self.drop_work_if_unwanted(key) {
+                    return;
+                }
+                let task = self
+                    .tasks
+                    .get(&key)
+                    .expect("releasing joiners leaves the body");
+                let index = self.indexes.of(key.state);
+                let declaration = task.declaration();
+                let children = task.children();
+                let served = serve::read::serve(
+                    key.path,
+                    key.state,
+                    declaration,
+                    wanted,
+                    children,
+                    &mut self.paths,
+                    index,
+                );
+                let reading = match served {
+                    Ok(reading) => reading,
+                    Err(Conflict { step }) => {
+                        let conflict = Failure::ConflictingChild { step };
+                        return self.finish(key, Outcome::Failure(conflict));
+                    }
+                };
+                let awaited = reading.awaited();
+                if awaited.is_empty() {
+                    let answers = reading.reply(index);
+                    return self.reply_to_body(key, answers);
+                }
+                let declaration = Arc::clone(declaration);
+                self.await_reading(key, reading, awaited, &declaration);
+            }
+            Posted::Ask(Ask::ViewRead {
+                ordinal,
+                substitution,
+                wanted,
+            }) => self.read_through_view(key, ordinal, &substitution, wanted),
+            Posted::Ask(Ask::Exclusive(ask)) => {
+                let cancel = task.cancel_flag();
+                match self.in_flight.start(&key, ask, cancel, &mut self.resources) {
+                    Ok(serial) => {
+                        task.begin_section(serial);
+                        self.counters.count_section();
+                    }
+                    Err(failure) => self.end_outside(key, failure),
+                }
+            }
+            Posted::TwoRequestsAtOnce => {
+                self.finish(key, Outcome::Failure(Failure::TwoRequestsAtOnce))
+            }
+            Posted::Nothing => self.end_outside(key, OutsideFailure::WaitedOutsideCore),
+        }
+    }
+
+    /// Serves the read of `wanted` that the body at `key` made through its
+    /// run's view `ordinal`, which supposes `substitution`, opening the view
+    /// on its first read.
+    fn read_through_view(
+        &mut self,
+        key: NodeKey,
+        ordinal: u32,
+        substitution: &Substitution,
+        wanted: Arc<[Wanted]>,
+    ) {
+        let task = self.tasks.get(&key).expect("a body that asked is held");
+        let opened = task.view(ordinal);
+        let Some(view) = opened.or_else(|| self.open_view(key, ordinal, substitution)) else {
+            return;
+        };
+        let task = &self.tasks[&key];
+        let opener = Opener {
+            path: key.path,
+            declaration: task.declaration(),
+            index: self.indexes.of(key.state),
+        };
+        let (paths, view_index) = (&mut self.paths, self.indexes.of(view));
+        let reading =
+            serve::view_read::serve(&opener, substitution, wanted, paths, view, view_index);
+        let awaited = reading.awaited();
+        if awaited.is_empty() {
+            let answers = reading.reply(self.indexes.of(view));
+            return self.reply_to_body(key, answers);
+        }
+        let declaration = Arc::clone(task.declaration());
+        self.await_reading(key, reading, awaited, &declaration);
+    }
+
+    /// Opens the view `ordinal` of the run of the body at `key`, which
+    /// supposes `substitution`, on the run's first read through it, and
+    /// returns its state; none where the body ends or defers instead.
+    /// Opening it notes in the body's record what the view supposes and the
+    /// declaration of each declarer its refs walked through, before anything
+    /// is read through it, so those members come first. A body under a view
+    /// opens its view inside that view, or defers, by the rule of
+    /// `serve::view_read::opens`; a substitution that names no place of its
+    /// own is the body's answer. A view opened inside a view leaves the
+    /// records of the enclosing openers unfileable.
+    fn open_view(
+        &mut self,
+        key: NodeKey,
+        ordinal: u32,
+        substitution: &Substitution,
+    ) -> Option<StateId> {
+        let task = self.tasks.get_mut(&key).expect("a body that asked is held");
+        let index = self.indexes.of(key.state);
+        if let Opens::Defers(parent) = serve::view_read::opens(index, task.dependence()) {
+            self.defer(key, parent);
+            return None;
+        }
+        let opener = Opener {
+            path: key.path,
+            declaration: task.declaration(),
+            index,
+        };
+        let opened = match serve::view_read::open(&opener, substitution, &mut self.paths) {
+            Ok(opened) => opened,
+            Err(failure) => {
+                task.recording().refuse();
+                self.finish(key, Outcome::Failure(failure));
+                return None;
+            }
+        };
+        let view = self.indexes.open_view(key.state, key.path, opened.supposed);
+        task.opened(ordinal, view);
+        task.recording().supposes(substitution);
+        let index = self.indexes.of(key.state);
+        recorder::walked(task.recording(), &opened.through, index);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::opened_inside(key.state, &self.indexes, openers);
+        Some(view)
+    }
+
+    /// Discards the body or lookup at `key`, which would open a view under
+    /// its state's view having taken in nothing that depended on that
+    /// view's own substitution, and makes its node answer as its path does
+    /// in `parent`, the state its state's view was opened in: at once where
+    /// that is answered, otherwise once it is, waiting on it meanwhile.
+    /// What the run or lookup declared stays declared.
+    fn defer(&mut self, key: NodeKey, parent: StateId) {
+        assert!(
+            self.lookups.contains_key(&key) || self.tasks.contains_key(&key),
+            "a node defers only from its lookup or its body, and neither is held at {key:?}"
+        );
+        let reached = self.dependence_so_far(key);
+        if let Some(task) = self.remove_reader(key) {
+            task.discard();
+        }
+        if let Some(entry) = self.indexes.of(parent).entry(key.path) {
+            let entry = entry.clone();
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(key, entry.content, &self.indexes, openers);
+            return self.work(Work::Answered(key, entry));
+        }
+        let there = NodeKey {
+            state: parent,
+            path: key.path,
+        };
+        self.deferring.insert(key, reached);
+        self.waits.add(key, there);
+        self.ensure(there);
+    }
+
+    /// Follows the store for the lookup at `key` if it is queued: first
+    /// past the request it awaited, if any, then from key to key while
+    /// each request stored can be answered at once. A result found is the
+    /// node's answer, with the node's own declaration, and no body runs; a
+    /// request that awaits a node makes the lookup wait as a body would;
+    /// a request that declares a child declares it at the lookup's own path
+    /// and awaits it; a key where nothing is filed starts the body from its
+    /// beginning, and so would a request in conflict with the children the
+    /// lookup declared. Only keys that collide could file one: a key hashes
+    /// every child item of the requests on the way to it, so those requests
+    /// are one run's, and that run met no conflict among them. Where nothing
+    /// is filed, a request a run in flight made there is followed as if it
+    /// were filed, and a run in flight that stands there is joined
+    /// (`join_or_miss`, contract 10); only with neither does the lookup
+    /// miss. At records of what a view-opener's trials rested on it checks
+    /// them (`step_check`). A lookup in a view decides there what its body
+    /// would on opening its first view, which the filing run opened at that
+    /// key (`serve::view_read::opens`, contract 6): where nothing it took in
+    /// depended on that view's own substitution it defers to its node in
+    /// the state the view was opened in, and otherwise misses. A lookup
+    /// checking a record resumes with the member it awaited, answered in
+    /// the view that checks it.
+    fn step_lookup(&mut self, key: NodeKey) {
+        let Some(lookup) = self.lookups.get_mut(&key) else {
+            return;
+        };
+        if !lookup.take_queued() {
+            return;
+        }
+        if let Some(reading) = self.readings.remove(&key) {
+            let state = reading.state();
+            let answers = reading.reply(self.indexes.of(state));
+            if lookup.is_checking() {
+                return self.step_check(key, Some(answers));
+            }
+            self.advance_lookup(key, answers);
+        }
+        self.follow(key);
+    }
+
+    /// Notes what the lookup at `key` read, as `answers` give it, in the
+    /// record of the opener of its view, if any, then moves it past the
+    /// request it read.
+    fn advance_lookup(&mut self, key: NodeKey, answers: Answers) {
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::reads(key, &answers, &self.indexes, &self.paths, openers);
+        self.lookups
+            .get_mut(&key)
+            .expect("a lookup advanced is held")
+            .advance(answers, self.indexes.of(key.state));
+    }
+
+    /// Follows the store for the lookup at `key` from where it stands.
+    fn follow(&mut self, key: NodeKey) {
+        loop {
+            let index = self.indexes.of(key.state);
+            let lookup = self
+                .lookups
+                .get_mut(&key)
+                .expect("a lookup followed is held");
+            self.counters.count_store_lookup();
+            let wanted = match self.store.probe(lookup.key()) {
+                Some(Stored::Next(wanted)) => Arc::clone(wanted),
+                Some(Stored::RestedOn(_)) if key.state.view.is_some() => {
+                    return match serve::view_read::opens(index, lookup.dependence()) {
+                        Opens::Defers(parent) => self.defer(key, parent),
+                        Opens::Here => self.miss(key),
+                    };
+                }
+                Some(Stored::RestedOn(records)) => {
+                    lookup.check(records.clone());
+                    return self.step_check(key, None);
+                }
+                Some(Stored::Result(result)) => {
+                    let (outcome, content) = (result.outcome.clone(), result.content);
+                    return self.found(key, outcome, content);
+                }
+                None => match self.in_progress.asked(lookup.key()) {
+                    Some(wanted) => wanted,
+                    None => return self.join_or_miss(key),
+                },
+            };
+            let served = serve::read::serve(
+                key.path,
+                key.state,
+                lookup.declaration(),
+                wanted,
+                lookup.children(),
+                &mut self.paths,
+                index,
+            );
+            let Ok(reading) = served else {
+                return self.miss(key);
+            };
+            let awaited = reading.awaited();
+            if !awaited.is_empty() {
+                let declaration = Arc::clone(lookup.declaration());
+                return self.await_reading(key, reading, awaited, &declaration);
+            }
+            let answers = reading.reply(index);
+            self.advance_lookup(key, answers);
+        }
+    }
+
+    /// Makes the lookup at `key`, at a key where nothing it can follow or
+    /// apply is filed, wait on a run in flight that stands there and that
+    /// it may join (`InProgress::joinable`): once that run makes its
+    /// request there or ends, it resumes its own lookup from its own key.
+    /// With no such run, it misses.
+    fn join_or_miss(&mut self, key: NodeKey) {
+        let at = self.lookups[&key].key();
+        let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
+            return self.miss(key);
+        };
+        self.waits.add(key, run);
+        self.in_progress.join(key, run);
+    }
+
+    /// Answers the node of the lookup at `key` with the result it found,
+    /// `outcome` of `content`, with the node's own declaration; no body
+    /// runs. The view it checked a record in closes.
+    fn found(&mut self, key: NodeKey, outcome: Outcome<Erased>, content: Content) {
+        let lookup = self
+            .remove_lookup(key)
+            .expect("a lookup that finds is held");
+        if let Some(view) = lookup.check_view() {
+            self.close(view);
+        }
+        let entry = lookup.found(outcome, content, key.path, &mut self.paths);
+        self.work(Work::Answered(key, entry));
+    }
+
+    /// Goes on with the lookup at `key`'s check of the records of what a
+    /// view-opener's trials rested on, `answered` being the answer to the
+    /// member it awaited, if any. A record applies if it frames the
+    /// lookup's node, a view at the node's path supposing what the trials
+    /// supposed opens, and each member, answered there in turn, did not
+    /// depend on the substitution and has the content recorded, a
+    /// declaration member being compared at once with the declaration the
+    /// lookup's own snapshot holds for its node; the check stops at the
+    /// first that differs. The result after a record that applies is the
+    /// node's answer; nothing filed there is a miss, and no record that
+    /// applies joins a run in flight or misses (`join_or_miss`).
+    fn step_check(&mut self, key: NodeKey, mut answered: Option<Answers>) {
+        loop {
+            let lookup = self
+                .lookups
+                .get_mut(&key)
+                .expect("a lookup checked is held");
+            let step = lookup.check_step().expect("a lookup checked is checking");
+            if let Some(answers) = answered.take() {
+                let CheckStep::Member(record, member, _) = &step else {
+                    unreachable!("a check awaits only a member");
+                };
+                let recorded = record.members()[*member].1;
+                let held = answers
+                    .items()
+                    .all(|item| !item.depended && item.content == recorded);
+                if held {
+                    lookup.member_held();
+                } else {
+                    self.next_record(key);
+                }
+                continue;
+            }
+            match step {
+                CheckStep::Exhausted => return self.join_or_miss(key),
+                CheckStep::Held(after) => {
+                    self.counters.count_store_lookup();
+                    let Some(Stored::Result(result)) = self.store.probe(after) else {
+                        return self.miss(key);
+                    };
+                    let (outcome, content) = (result.outcome.clone(), result.content);
+                    return self.found(key, outcome, content);
+                }
+                CheckStep::Open(record) => {
+                    if !self.open_check(key, &record) {
+                        self.next_record(key);
+                    }
+                }
+                CheckStep::Member(record, member, view) => {
+                    let (recorded, content) = &record.members()[member];
+                    let read = recorded.read_from(key.path, &mut self.paths);
+                    let place = match read {
+                        Some(Read::Input(input)) => Target::Input(input),
+                        Some(Read::Node(path)) => Target::Node(path),
+                        Some(Read::Declaration(path)) => {
+                            let declaration = if path == key.path {
+                                Some(&**lookup.declaration())
+                            } else {
+                                self.indexes.of(key.state).declaration(path)
+                            };
+                            if declaration.map(Content::of_declaration) == Some(*content) {
+                                lookup.member_held();
+                            } else {
+                                self.next_record(key);
+                            }
+                            continue;
+                        }
+                        None => {
+                            self.next_record(key);
+                            continue;
+                        }
+                    };
+                    let mut reading = Reading::check(view);
+                    serve::read::settle(place, Vec::new(), &mut reading, self.indexes.of(view));
+                    let awaited = reading.awaited();
+                    if awaited.is_empty() {
+                        answered = Some(reading.reply(self.indexes.of(view)));
+                        continue;
+                    }
+                    let declaration = Arc::clone(lookup.declaration());
+                    return self.await_reading(key, reading, awaited, &declaration);
+                }
+            }
+        }
+    }
+
+    /// Opens the view in which the lookup at `key` checks `record`, if the
+    /// record frames its node: at the node's path, supposing what the
+    /// record's trials supposed at the places its refs name from there, as
+    /// the lookup's own snapshot resolves them. The record's first members
+    /// are the declarations those refs walked through, so a substitution
+    /// resolved to other places misses before anything is evaluated in the
+    /// view. Whether it opened.
+    fn open_check(&mut self, key: NodeKey, record: &RestedOn) -> bool {
+        let lookup = &self.lookups[&key];
+        let index = self.indexes.of(key.state);
+        let declaration = lookup.declaration();
+        let depth = self.paths.depth(key.path);
+        if !record.frames(declaration.content(), index.limits(), depth, &self.kinds) {
+            return false;
+        }
+        let opener = Opener {
+            path: key.path,
+            declaration,
+            index,
+        };
+        let opened = serve::view_read::open(&opener, record.substitution(), &mut self.paths);
+        let Ok(opened) = opened else {
+            return false;
+        };
+        let view = self.indexes.open_view(key.state, key.path, opened.supposed);
+        self.lookups
+            .get_mut(&key)
+            .expect("a lookup checked is held")
+            .opened_check(view);
+        true
+    }
+
+    /// Moves the lookup at `key` on to its next record, closing the view
+    /// that checked the one that did not apply.
+    fn next_record(&mut self, key: NodeKey) {
+        let lookup = self
+            .lookups
+            .get_mut(&key)
+            .expect("a lookup checked is held");
+        if let Some(view) = lookup.next_record() {
+            self.close(view);
+        }
+    }
+
+    /// Keeps the reading of the reader at `key`, declared `declaration`,
+    /// until each node in `awaited`, of the reading's state, is answered,
+    /// and makes the reader wait on them, declaring the children the
+    /// reading lists.
+    fn await_reading(
+        &mut self,
+        key: NodeKey,
+        mut reading: Reading,
+        awaited: BTreeSet<PathId>,
+        declaration: &Arc<Declaration>,
+    ) {
+        let to_declare = reading.take_to_declare();
+        let state = reading.state();
+        self.readings.insert(key, reading);
+        let nodes = awaited.into_iter().map(|path| NodeKey { state, path });
+        self.await_nodes(key, nodes.collect(), to_declare, declaration);
+    }
+
+    /// Makes the reader at `key`, declared `declaration`, wait on each of
+    /// `nodes` before any of them is worked out, so that none can answer
+    /// the reading early; then declares each child in `to_declare`, and
+    /// sees that each other node will be answered. Stops once the reader is
+    /// dropped: a node that fails outside the inputs as it is worked out
+    /// drops it at once.
+    fn await_nodes(
+        &mut self,
+        key: NodeKey,
+        nodes: Vec<NodeKey>,
+        to_declare: Vec<(PathId, Arc<Declaration>)>,
+        declaration: &Arc<Declaration>,
+    ) {
+        for node in &nodes {
+            self.waits.add(key, *node);
+        }
+        for (path, child) in to_declare {
+            if !self.is_reader(key) {
+                return;
+            }
+            self.declare(key, declaration, path, child);
+        }
+        for node in nodes {
+            if !self.is_reader(key) {
+                return;
+            }
+            self.ensure(node);
+        }
+    }
+
+    /// Queues the lookup at `key`, whose reading awaits nothing more, to
+    /// move on when it is next stepped; or replies to the body there and
+    /// queues it.
+    fn resume_reader(&mut self, key: NodeKey) {
+        if self.lookups.contains_key(&key) || self.confirming.is_rechecking(key) {
+            return self.queue(key);
+        }
+        if !self.tasks.contains_key(&key) {
+            return;
+        }
+        if let Some(reading) = self.readings.remove(&key) {
+            let state = reading.state();
+            let answers = reading.reply(self.indexes.of(state));
+            self.reply_to_body(key, answers);
+        }
+    }
+
+    /// Replies `answers` to the body at `key`, noting what it read in the
+    /// record of the opener of its view, if any, or in its own record where
+    /// it read through a view it opened, and queues it.
+    fn reply_to_body(&mut self, key: NodeKey, answers: Answers) {
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::replied(key, &answers, &self.indexes, &self.paths, openers);
+        let task = self.tasks.get_mut(&key).expect("a body replied to is held");
+        task.answer_read(answers, self.indexes.of(key.state));
+        self.in_progress.stands(key, task.filed_at());
+        self.queue(key);
+    }
+
+    /// Ends a node whose body produced `outcome`, filing it in the store.
+    fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>) {
+        let Some(task) = self.remove_reader(key) else {
+            return;
+        };
+        let place = finish::Place {
+            path: key.path,
+            paths: &self.paths,
+            limits: self.indexes.of(key.state).limits(),
+            alternatives: self.rested_on_alternatives,
+        };
+        let entry = finish::filed(task.finish(), outcome, &self.kinds, &mut self.store, place);
+        self.work(Work::Answered(key, entry));
+    }
+
+    /// Ends a node with a failure outside the inputs, stored nowhere, and
+    /// with it every node that waited on it, in turn: each is dropped and
+    /// pending to every live request that wanted it. Then, if any of them
+    /// awaited something, drops the work no live request still waits on; a
+    /// node that awaits nothing keeps no other work. A lookup joined to the
+    /// failing run is released as the run is withdrawn, before the nodes
+    /// that waited on it are read, so it is not dropped with it: it resumes
+    /// its own lookup and, finding nothing, runs its own body, since
+    /// joining never changes an answer.
+    fn end_outside(&mut self, key: NodeKey, failure: OutsideFailure) {
+        let mut released_a_wait = self.waits.awaits(key).next().is_some();
+        let mut queue = VecDeque::from([key]);
+        while let Some(key) = queue.pop_front() {
+            if let Some(task) = self.withdraw(key) {
+                task.discard();
+            }
+            let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
+            for request in failed.tell {
+                self.tell(request, key, Answer::Pending(failure.clone()));
+            }
+            released_a_wait |= !failed.dropped.is_empty();
+            queue.extend(failed.dropped);
+        }
+        if released_a_wait {
+            self.drop_unwanted_work();
+        }
+    }
+
+    /// Tells `request` the answer at `key`. In the debug mode a final
+    /// answer is re-derived from its snapshot's index (contract 4.4), and a
+    /// disagreement is told after it.
+    fn tell(&mut self, request: RequestId, key: NodeKey, answer: Answer<Erased>) {
+        let verdict = match answer {
+            Answer::Final(_) if self.debug_mode => self.rederive(key),
+            _ => Verdict::Unchecked,
+        };
+        let (snapshot, path) = (key.state.snapshot, self.paths.path(key.path));
+        self.events.push(Event::Answered {
+            request,
+            snapshot,
+            path: path.clone(),
+            answer,
+        });
+        match verdict {
+            Verdict::Unchecked => {}
+            Verdict::Agrees => self.counters.count_answer_rederived(),
+            Verdict::Disagrees(rederived) => {
+                self.counters.count_answer_rederived();
+                self.events.push(Event::Disagreed {
+                    request,
+                    snapshot,
+                    path,
+                    rederived,
+                });
+            }
+        }
+    }
+
+    /// Re-derives the final answer filed at `key` from its index.
+    fn rederive(&mut self, key: NodeKey) -> Verdict {
+        let index = self.indexes.of(key.state);
+        let Some(entry) = index.entry(key.path) else {
+            return Verdict::Unchecked;
+        };
+        rederive::rederive(key, entry, &self.kinds, &self.store, index, &mut self.paths)
+    }
+
+    /// Delivers the earliest finished section, blocking until one has
+    /// finished; `false` if no section is running.
+    fn deliver_one(&mut self) -> bool {
+        if self.in_flight.running() == 0 {
+            return false;
+        }
+        loop {
+            if let Some(delivery) = self.in_flight.deliver(&mut self.resources) {
+                self.hand_over(delivery);
+                return true;
+            }
+            let report = self.resources.receive();
+            self.take_in(report);
+        }
+    }
+
+    /// Gives a finished section's product to the task still waiting on it,
+    /// or ends that task's node with the section's failure. With no task
+    /// waiting, the product is dropped here, which releases what it holds.
+    fn hand_over(&mut self, delivery: Delivery) {
+        let Delivery {
+            key,
+            serial,
+            product,
+        } = delivery;
+        let Some(task) = self
+            .tasks
+            .get_mut(&key)
+            .filter(|task| task.waits_on(serial))
+        else {
+            return;
+        };
+        match product {
+            Ok(product) => {
+                task.resume(product);
+                self.queue(key);
+            }
+            Err(failure) => self.end_outside(key, failure),
+        }
+    }
+
+    /// The task still waiting on section `serial`: the one that started it
+    /// may have been dropped, and another started in its place.
+    fn waiting_on(&self, serial: u64) -> Option<NodeKey> {
+        let key = self.in_flight.starter(serial)?;
+        let task = self.tasks.get(key)?;
+        task.waits_on(serial).then_some(*key)
+    }
+
+    fn take_in(&mut self, report: Report) {
+        match report {
+            Report::Progress { serial, note } => {
+                let Some(key) = self.waiting_on(serial) else {
+                    return;
+                };
+                let path = self.paths.path(key.path);
+                for request in self.requests.wanting(&key) {
+                    let note = Arc::clone(&note);
+                    self.events.push(Event::Progress {
+                        request,
+                        snapshot: key.state.snapshot,
+                        path: path.clone(),
+                        note,
+                    });
+                }
+            }
+            Report::Finished { serial, product } => self.in_flight.arrived(serial, product),
+            Report::Released => self.resources.acknowledge_release(),
+        }
+    }
+}
+
+/// The keys of `map` of `pivot`'s state, found by ranging out both ways
+/// from `pivot`.
+fn keys_around<V>(map: &BTreeMap<NodeKey, V>, pivot: NodeKey) -> impl Iterator<Item = NodeKey> {
+    let up = map.range(pivot..).map(|(key, _)| key);
+    let down = map.range(..pivot).rev().map(|(key, _)| key);
+    around(up, down, pivot.state)
+}
+
+/// The keys of `state` among `up`, the keys from one of `state`'s upward,
+/// and `down`, the keys below it downward.
+fn around<'a>(
+    up: impl Iterator<Item = &'a NodeKey>,
+    down: impl Iterator<Item = &'a NodeKey>,
+    state: StateId,
+) -> impl Iterator<Item = NodeKey> {
+    let on_state = move |key: &&NodeKey| key.state == state;
+    up.take_while(on_state)
+        .chain(down.take_while(on_state))
+        .copied()
+}
+
+impl Drop for Executor {
+    /// Bodies, lookups, the reads they wait on, indexes, the store and
+    /// untaken answers go before the resources, so what they hold is queued
+    /// for release before each resource thread stops.
+    fn drop(&mut self) {
+        for (_, task) in mem::take(&mut self.tasks) {
+            task.discard();
+        }
+        self.lookups.clear();
+        self.confirming = Confirming::default();
+        self.readings.clear();
+        self.indexes.clear();
+        self.store.clear();
+        self.events.clear();
+    }
+}

@@ -1,11 +1,15 @@
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::watcher::{ChangeKind, Debouncer, FileEvent, FileWatcher};
+use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind};
+use notify::{Event, EventKind};
+
+use crate::tests::test_helpers::is_watch_resource_exhaustion;
+use crate::watcher::{ChangeKind, Clock, Debouncer, EventSink, FileEvent, FileWatcher};
 
 /// Clock seam for the `wait_*` helpers below, so their retry/poll contract
 /// can be pinned deterministically instead of against the host scheduler.
@@ -79,19 +83,19 @@ fn wait_until(timeout: Duration, condition: impl Fn() -> bool) -> bool {
     wait_until_on(&mut WallClock, timeout, condition)
 }
 
-/// Poll `sink` until `predicate` holds or `timeout` elapses.
+/// Poll `recorded` until `predicate` holds or `timeout` elapses.
 ///
 /// The lock is dropped before each sleep so a concurrent producer (e.g. the
-/// watcher's callback thread) can still push into `sink` while we wait: the
+/// watcher's callback thread) can still push into `recorded` while we wait: the
 /// `MutexGuard` created inside the closure below is a temporary, scoped to
-/// the single `predicate(&sink.lock().unwrap())` call, so it's released
+/// the single `predicate(&recorded.lock().unwrap())` call, so it's released
 /// before `wait_until` ever reaches its deadline check or sleep.
 fn wait_for<T>(
-    sink: &Arc<Mutex<Vec<T>>>,
+    recorded: &Arc<Mutex<Vec<T>>>,
     timeout: Duration,
     predicate: impl Fn(&[T]) -> bool,
 ) -> bool {
-    wait_until(timeout, || predicate(&sink.lock().unwrap()))
+    wait_until(timeout, || predicate(&recorded.lock().unwrap()))
 }
 
 /// Like [`wait_until_on`], but also invokes `attempt` before each poll window,
@@ -167,20 +171,11 @@ fn wait_until_with_retry(
 /// Try to create a FileWatcher, returning None if OS resources (e.g. inotify
 /// instances) are exhausted. Tests should skip rather than fail in that case.
 ///
-/// Most callers below make a single attempt and silently `return` on `None`
-/// (the `let Some(_watcher) = try_watcher(...) else { return; };` idiom) --
-/// in an environment where that exhaustion is genuine and sustained, such a
-/// test passes vacuously without exercising anything.
-/// `watcher_construct_and_drop_in_a_loop_never_hangs` guards against total,
-/// sustained inotify unavailability as a suite-wide canary (it fails
-/// loudly, rather than skipping, if EVERY one of 20 quick attempts fails).
-/// `watcher_rereads_final_content_after_nonatomic_truncate_then_append`
-/// additionally retries a bounded number of times against transient
-/// contention (concurrent tests racing for a limited number of inotify
-/// instances/watches), since it's the load-bearing regression test for this
-/// file's bug (papercut #11). The remaining single-attempt tests accept the
-/// residual, suggestion-level vacuous-skip risk rather than each carrying
-/// their own retry/canary logic.
+/// A caller that silently `return`s on `None` passes vacuously in an
+/// environment where that exhaustion is genuine and sustained.
+/// `watcher_construct_and_drop_in_a_loop_never_hangs` guards against that as a
+/// suite-wide canary: it fails loudly, rather than skipping, if EVERY one of
+/// 20 quick attempts fails.
 fn try_watcher<F>(
     dir: &std::path::Path,
     target_file: Option<PathBuf>,
@@ -191,12 +186,7 @@ where
 {
     match FileWatcher::new(dir, target_file, callback) {
         Ok(w) => Some(w),
-        Err(e)
-            if e.contains("Too many open files")
-                || e.contains("OS file watch limit reached")
-                || e.contains("watch limit reached")
-                || e.contains("No space left on device") =>
-        {
+        Err(e) if is_watch_resource_exhaustion(&e) => {
             eprintln!("SKIP: inotify resources exhausted: {e}");
             None
         }
@@ -204,29 +194,25 @@ where
     }
 }
 
-/// Shared implementation behind [`wait_for_watch_registration`] and
-/// [`wait_for_watch_registration_via_removal`]: repeatedly (re)writes a
-/// sibling `probe.ri` file inside `dir` -- removing it again immediately
-/// when `remove_after_write` is set -- until `probe_seen` reports true,
+/// Registration barrier for a directory watch: repeatedly (re)writes a
+/// sibling `probe.ri` file inside `dir` until `probe_seen` reports true,
 /// positively confirming the directory watch is live before the caller
-/// issues a write it can't afford to lose. See `wait_until_with_retry`'s
-/// doc comment for why re-issuing -- not just polling harder -- is
-/// required: a write issued before the watch is live produces no inotify
-/// event at all, not a late one.
+/// issues a write it can't afford to lose. See `wait_until_with_retry`'s doc
+/// comment for why re-issuing -- not just polling harder -- is required: a
+/// write issued before the watch is live produces no inotify event at all,
+/// not a late one.
+///
+/// The caller must construct its `FileWatcher` BEFORE calling this, with no
+/// `target_file` filter (it would drop the probe's `Changed` events) and with
+/// a callback that sets `probe_seen` on a `Changed` event whose path ends with
+/// `"probe.ri"`, returning early so probe content never reaches the caller's
+/// own checks.
 ///
 /// `retry_every` is fixed at 150ms, which exceeds the production debounce
-/// window (`DEBOUNCE_DURATION` in `watcher.rs`, 100ms) so each retry gets
-/// its own trailing-edge quiet window instead of perpetually resetting one
-/// pending entry -- see `wait_until_with_retry`'s doc comment. `timeout` is
-/// a parameter, rather than a fixed budget like the two wrappers below use,
-/// so a caller that needs to positively confirm the ABSENCE of registration
-/// within a short window can call this directly.
-fn wait_for_watch_registration_inner(
-    dir: &std::path::Path,
-    probe_seen: &Arc<AtomicBool>,
-    remove_after_write: bool,
-    timeout: Duration,
-) -> bool {
+/// window (`DEBOUNCE_DURATION` in `watcher.rs`, 100ms) so each retry gets its
+/// own trailing-edge quiet window instead of perpetually resetting one pending
+/// entry -- see `wait_until_with_retry`'s doc comment.
+fn wait_for_watch_registration(dir: &std::path::Path, probe_seen: &Arc<AtomicBool>) -> bool {
     let probe_file = dir.join("probe.ri");
     let mut probe_attempt = 0u32;
     wait_until_with_retry(
@@ -237,220 +223,11 @@ fn wait_for_watch_registration_inner(
                 format!("structure Probe {{ param n = {probe_attempt} }}"),
             )
             .unwrap();
-            if remove_after_write {
-                match std::fs::remove_file(&probe_file) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => panic!("failed to remove probe file: {e}"),
-                }
-            }
         },
         Duration::from_millis(150),
-        timeout,
+        Duration::from_secs(10),
         || probe_seen.load(Ordering::SeqCst),
     )
-}
-
-/// Registration barrier for a directory watch: repeatedly (re)writes a
-/// sibling `probe.ri` file inside `dir` until `probe_seen` reports true,
-/// positively confirming the directory watch is live before the caller
-/// issues a write it can't afford to lose.
-///
-/// The caller must construct its `FileWatcher` (with a callback that sets
-/// `probe_seen`, e.g. on any `Changed` event whose path ends with
-/// `"probe.ri"`, returning early so probe content can never reach the
-/// caller's own content-gated branches) BEFORE calling this. `probe.ri`
-/// itself is created lazily by the first attempt below rather than
-/// pre-created by the caller: the notify wiring in `watcher.rs` treats a
-/// path's initial `Create` the same as a later `Modify` (both collapse to
-/// `FileEvent::Changed`), so there's nothing to gain from pre-creating it.
-///
-/// Use [`wait_for_watch_registration_via_removal`] instead whenever the
-/// watcher under test was constructed with `target_file: Some(_)` -- see
-/// that function's doc comment for why.
-fn wait_for_watch_registration(dir: &std::path::Path, probe_seen: &Arc<AtomicBool>) -> bool {
-    wait_for_watch_registration_inner(dir, probe_seen, false, Duration::from_secs(10))
-}
-
-/// Registration barrier for a directory watch guarded by a `target_file`
-/// filter: repeatedly (re)writes then immediately removes a sibling
-/// `probe.ri` file inside `dir` until `probe_seen` reports true, positively
-/// confirming the directory watch is live before the caller issues a write
-/// it can't afford to lose.
-///
-/// Use this instead of its Changed-probe sibling
-/// [`wait_for_watch_registration`] whenever the watcher under test was
-/// constructed with `target_file: Some(_)`; keep using the sibling for
-/// `target_file: None` watchers. The `target_file` guard in
-/// `FileWatcher::new`'s notify closure applies to **`Changed`** events
-/// only, so a watcher filtering out `probe.ri` would never deliver the
-/// sibling's `Changed("probe.ri")` probe event -- the sibling would spin
-/// its full budget and return `false`, even though the watch is genuinely
-/// live. A delivered `Removed` event bypasses that filter (by the same
-/// design -- see `watcher.rs`'s module doc), so it can confirm liveness
-/// here.
-///
-/// A delivered `Removed` still proves the watch is live for `Changed`
-/// events too: both event kinds ride the same underlying inotify directory
-/// watch, and the `target_file` filter is applied downstream, inside our
-/// own notify closure -- not by the kernel. The only thing a `Removed`
-/// delivery leaves unproven is our own filter logic, which is exactly what
-/// the tests using this barrier are testing, and must not be assumed away
-/// by the barrier itself.
-///
-/// The caller must construct its `FileWatcher` (with a callback that sets
-/// `probe_seen` on a `FileEvent::Removed(path)` whose path ends with
-/// `"probe.ri"`, returning early so probe content can never reach the
-/// caller's own content-gated branches) BEFORE calling this.
-///
-/// Assumes an inotify-style backend that reports a create and a later
-/// delete as two separate events -- true of `notify`'s Linux backend,
-/// which is the only one this workspace builds against (native deps and CI
-/// both pin `x86_64-unknown-linux-gnu`). A coalescing backend (e.g.
-/// `notify`'s FSEvents backend on macOS, which can merge a create+delete
-/// inside its latency window into a single Create/Modify event) could drop
-/// the synthesized `Removed` entirely under a `target_file` filter, and
-/// every test relying on this barrier would spin its full budget and fail.
-fn wait_for_watch_registration_via_removal(
-    dir: &std::path::Path,
-    probe_seen: &Arc<AtomicBool>,
-) -> bool {
-    wait_for_watch_registration_inner(dir, probe_seen, true, Duration::from_secs(10))
-}
-
-/// A positive-progress barrier (added by #6462): waits for TWO deliveries
-/// of a control path -- one whose callback the filter under test is
-/// expected to PASS -- in `sink`, calling `write_control` before each wait.
-/// Delivery of a control event is positive evidence that an EARLIER write
-/// the filter is expected to DROP has already been through the notify
-/// closure, replacing a fixed sleep, which only ever proved that time
-/// passed.
-///
-/// WHY TWO deliveries and not one: the debouncer is keyed by path, so one
-/// batch holds at most one entry per path -- two deliveries of the same
-/// control path are therefore necessarily two DISTINCT batches.
-/// `drain_ready` (watcher.rs:98-124) is a `HashMap::retain`, so intra-batch
-/// order is unspecified, and a one-delivery barrier could snapshot between
-/// a same-batch straggler and the control (see
-/// `wait_for_control_drain_does_not_return_until_a_same_batch_straggler_has_landed`
-/// above for the discriminating case). The single worker thread runs a
-/// batch to completion before draining the next (watcher.rs:307-332), so
-/// observing the second delivery proves every callback of the first
-/// delivery's batch has already returned. A filtered write issued BEFORE
-/// the first control write can never land in a later batch than it
-/// (recorded earlier => earlier debounce deadline), so it is visible by
-/// then either way.
-///
-/// WHY this is not subject to the retry-cadence constraint documented on
-/// `wait_until_with_retry` (:110-119): the second write is gated on the
-/// FIRST DELIVERY, which can only have happened after that entry was
-/// drained out of `pending`, so `Debouncer::record`'s insert-or-update can
-/// never perpetually reset a pending entry here. There is no cadence to
-/// tune -- which is why this is built on `wait_for` rather than on
-/// `wait_until_with_retry`.
-///
-/// PRECONDITION: the caller must already have confirmed the watch is live
-/// (`wait_for_watch_registration` / `wait_for_watch_registration_via_removal`);
-/// this helper assumes a write produces an event and cannot recover a
-/// write issued before registration.
-///
-/// `timeout` bounds EACH of the two waits, not the pair. `write_control`
-/// should vary the bytes it writes across calls (mirroring
-/// `wait_for_watch_registration_inner`'s `probe_attempt` counter, above),
-/// so successive control writes differ on disk instead of relying on a
-/// write of byte-identical content emitting its own Modify.
-fn wait_for_control_drain(
-    sink: &Arc<Mutex<Vec<PathBuf>>>,
-    control_name: &str,
-    mut write_control: impl FnMut(),
-    timeout: Duration,
-) -> bool {
-    let count = |paths: &[PathBuf]| paths.iter().filter(|p| p.ends_with(control_name)).count();
-    write_control();
-    if !wait_for(sink, timeout, |paths| count(paths) >= 1) {
-        return false;
-    }
-    write_control();
-    wait_for(sink, timeout, |paths| count(paths) >= 2)
-}
-
-/// Discriminating test for the constraint that motivates
-/// `wait_for_watch_registration_via_removal` (defined above its
-/// Changed-probe sibling): a watcher constructed with `Some(target_file)`
-/// filters `Changed` events by filename (the guard in `FileWatcher::new`'s
-/// notify closure), so the Changed-probe `wait_for_watch_registration`
-/// could never confirm registration here -- it would spin its full budget
-/// and return `false`. `Removed` events bypass that filter by design, so a
-/// removal probe can. Both halves are asserted below: that the removal
-/// probe succeeds, and that the Changed probe (run with a short budget
-/// against the very same watcher) fails.
-#[test]
-fn wait_for_watch_registration_via_removal_confirms_a_watch_behind_a_target_file_filter() {
-    let dir = tempfile::tempdir().unwrap();
-
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
-    let changed_probe_seen = Arc::new(AtomicBool::new(false));
-    let changed_probe_seen_clone = changed_probe_seen.clone();
-
-    // A target_file filter that EXCLUDES probe.ri: only Changed("target.ri")
-    // would ever pass the filter, so this watcher can only be confirmed
-    // live via a Removed probe. The Changed arm below exists purely to make
-    // the negative assertion further down discriminating: it WOULD flip
-    // `changed_probe_seen` if a Changed("probe.ri") event ever reached this
-    // closure, so that flag staying false is evidence the event never
-    // arrived (filtered upstream in watcher.rs) rather than evidence this
-    // closure merely doesn't look for it.
-    let Some(_watcher) =
-        try_watcher(
-            dir.path(),
-            Some(PathBuf::from("target.ri")),
-            move |event| match event {
-                FileEvent::Removed(path) if path.ends_with("probe.ri") => {
-                    probe_seen_clone.store(true, Ordering::SeqCst);
-                }
-                FileEvent::Changed(path) if path.ends_with("probe.ri") => {
-                    changed_probe_seen_clone.store(true, Ordering::SeqCst);
-                }
-                _ => {}
-            },
-        )
-    else {
-        return;
-    };
-
-    let registered = wait_for_watch_registration_via_removal(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "wait_for_watch_registration_via_removal should confirm the watch \
-         is live via a Removed probe even though target_file=\"target.ri\" \
-         would filter out the probe's Changed events"
-    );
-    assert!(
-        !dir.path().join("probe.ri").exists(),
-        "the removal probe should leave no probe.ri behind on disk"
-    );
-
-    // Discriminating half: the Changed-probe barrier, run against this same
-    // target_file-filtered watcher with a short budget, must fail to
-    // confirm registration. Not because this closure can't detect a
-    // Changed("probe.ri") -- the arm above proves it can -- but because
-    // watcher.rs's target_file filtering drops that event before it ever
-    // reaches any callback. Without this assertion, this test would still
-    // pass even if target_file filtering of Changed events were deleted
-    // from watcher.rs entirely.
-    let changed_probe_registered = wait_for_watch_registration_inner(
-        dir.path(),
-        &changed_probe_seen,
-        false,
-        Duration::from_secs(1),
-    );
-    assert!(
-        !changed_probe_registered,
-        "the Changed-probe barrier should NOT have been able to confirm \
-         this target_file-filtered watch -- if it did, target_file \
-         filtering of Changed events has regressed"
-    );
 }
 
 // --- Debouncer unit tests (deterministic, clock-injected, no filesystem/threads) ---
@@ -605,23 +382,11 @@ fn debouncer_paths_are_coalesced_and_drained_independently() {
     assert_eq!(deb.next_wait(t0 + Duration::from_millis(160)), None);
 }
 
-/// PREMISE PIN for the far-future-stamp idiom that
-/// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` below
-/// rests on: it injects via `FileWatcher::record_pending_for_test` at the
-/// stamp from `far_future_stamp()`, then asserts the entry is STILL pending.
-///
-/// The identity that makes a future-stamped entry structurally un-drainable
-/// -- how `Instant::duration_since` saturates, and what that does to
-/// `drain_ready` and `next_wait` -- is stated ONCE, at the seam it belongs
-/// to: `FileWatcher::record_pending_for_test` in `watcher.rs`. This test is
-/// the EXECUTABLE half of that statement (#6438 review: the argument had been
-/// written out in four places, so a change to `drain_ready` would have needed
-/// four prose edits while only this test went red).
-///
-/// So a change that breaks the identity -- `checked_duration_since`,
-/// reordered comparison operands, signed deltas -- turns THIS test red at the
-/// identity, instead of silently converting the discard test back into the
-/// wall-clock flake it was.
+/// Pins how `Debouncer` treats a record stamped after `now`: never ready, and
+/// `next_wait` reports the whole window rather than zero, because
+/// `Instant::duration_since` saturates to zero for a later argument. A change
+/// that broke the saturation (`checked_duration_since`, reordered comparison
+/// operands, signed deltas) goes red here.
 #[test]
 fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window() {
     let t0 = Instant::now();
@@ -655,7 +420,7 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
     );
 
     // And the worker's park budget stays a FULL window rather than
-    // collapsing to zero, so an injected entry costs no spin.
+    // collapsing to zero, so such an entry costs the worker no spin.
     assert_eq!(
         deb.next_wait(t0),
         Some(Duration::from_millis(100)),
@@ -676,20 +441,19 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // REAL-CLOCK LEDGER for this file. EXTENDS the invariant above; does not
 // restate it.
 //
-// This file has now produced FOUR separate merge-blocking flakes of one
-// class (#5143, #5422, #5709, #6438). Each earlier round fixed the line
-// that happened to fail and left every other real-clock site implicit,
-// which is exactly how instances two, three and four each survived the
-// round before them. So this ledger enumerates the real-clock sites in
-// the file, including -- especially -- the ones judged safe, with the
-// reason, and names them by test function so it survives line drift.
-// Every cited name is kept on ONE physical line for that reason: a name
-// wrapped across a comment break is invisible to `grep <test_name>`, which
-// is the only mechanism by which a rename or deletion can surface a stale
-// row here at all. If a name no longer fits the prose, reflow the PROSE.
+// The watcher behaviour tests run on an injected clock and event source
+// (`ManualClock`, `scripted_watcher`) since #9285; earlier rounds #5143,
+// #5422, #5709, #6438 and #6462 fixed real-clock flakes in this file, each
+// one only after it had blocked a merge. This ledger enumerates the
+// real-clock sites that remain, including -- especially -- the ones judged
+// safe, with the reason, and names them by test function so it survives
+// line drift. Every cited name is kept on ONE physical line for that reason:
+// a name wrapped across a comment break is invisible to `grep <test_name>`,
+// which is the only mechanism by which a rename or deletion can surface a
+// stale row here at all. If a name no longer fits the prose, reflow the PROSE.
 //
 // READ THIS AS A SNAPSHOT, NOT AS A CHECKED INVARIANT. It was accurate
-// when written (#6438) and nothing verifies it since; the enforced half
+// when written (#9285) and nothing verifies it since; the enforced half
 // is the guard named at the bottom of this block. Where the two ever
 // disagree, the guard is right. Deliberately count-free: a ledger that
 // says "the six barriered polls" is wrong the first time a test is added
@@ -698,109 +462,47 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // add a real-clock site, add its row -- and if a row here no longer
 // matches the code, fix the row rather than trusting it.
 //
-// FIXED BY #6438 (all three deleted, none widened). These rows are
-// anchored to deletions, so they cannot drift:
-//   * watcher_drop_discards_a_pending_event_rather_than_delivering_it --
-//     a hand-rolled 5s deadline off the raw clock, polled every 2ms,
-//     hunting for a pending entry that is only observable during its
-//     100ms debounce window. Descheduling past that window hard-failed a
-//     watcher that had behaved perfectly. Now injects the entry via
-//     `FileWatcher::record_pending_for_test` at `far_future_stamp()`.
-//   * watcher_drop_wakes_and_joins_a_worker_parked_indefinitely (landed as
-//     `watcher_drop_joins_worker_without_hanging_even_with_a_pending_event`,
-//     renamed and rewritten in the #6438 review pass) -- an upper bound on
-//     real elapsed time around `drop`, plus a `sleep(10ms)` that was its only
-//     (and never-confirmed) "an entry is pending" precondition. The bound is
-//     gone; see the tombstone in its body. The precondition is now a
-//     confirmed delivery, which parks the worker INDEFINITELY -- the one park
-//     shape in which `Drop`'s notify is load-bearing, and the reason this
-//     test is no longer a subset of the discard test below it.
-//   * wait_for_returns_true_when_the_condition_is_already_satisfied
-//     (renamed here off `..._returns_true_promptly_...`, so the name cited
-//     resolves to a live symbol) -- an upper bound on `start.elapsed()`;
-//     see the tombstone just below.
-//
-// FIXED BY #6462 (both deleted; replaced by a two-delivery
-// `wait_for_control_drain` barrier, not widened):
-//   * watcher_ignores_non_ri_file_changes -- a fixed 500ms sleep gating the
-//     `paths.is_empty()` NEGATIVE assertion on wall-clock separation alone.
-//     Now: two deliveries of a dedicated control.ri write. Two deliveries
-//     of the SAME path are necessarily two distinct debouncer batches (the
-//     debouncer is keyed by path), and the single worker thread completes
-//     batch N's callbacks before draining batch N+1, so observing the
-//     second delivery proves every callback of the first batch -- including
-//     any filtered write issued before it, whose earlier record implies an
-//     earlier debounce deadline -- has already run. Race-free by
-//     construction, not by timeout.
-//   * watcher_with_target_file_only_fires_for_that_file -- the same fixed
-//     500ms sleep and the same fix, using the test's own project.ri write
-//     as the control: it's the only path the target_file filter ever
-//     passes for a Changed event, so it doubles as its own barrier.
-//
 // JUDGED SAFE, and why:
-//   * The sub-debounce-window sleep in
-//     watcher_rereads_final_content_after_nonatomic_truncate_then_append.
-//     If load stretches it past DEBOUNCE_DURATION the two writes merely
-//     split into separate debounce cycles; the ASSERTED claim (terminal
-//     content) holds either way, and the coalescing-fidelity claim is
-//     `eprintln!`-downgraded rather than asserted, precisely so this
-//     cannot fail on load.
-//   * The sleep in that same test's bounded watcher-construction retry
-//     loop: retry-with-cap terminating in an environment skip, with no
-//     timing assertion riding on it at all.
+//   * The positive `wait_for` / `wait_until` budgets over scripted
+//     deliveries, in every test built on `scripted_watcher` and in
+//     `drop_once_delivered`. The worker parks with a real `wait_timeout` of
+//     at most one debounce window, so it sees a `ManualClock::advance` within
+//     about one window of real time; a generous budget over a hard POSITIVE
+//     assert is slack, not a claim, and descheduling only delays a delivery
+//     the budget then still waits for.
+//   * The `wait_until` budgets of the clock-reading barriers, in
+//     `wait_until_parked` and in
+//     watcher_does_not_deliver_a_change_before_its_quiet_window_elapses.
+//     Also a generous budget over a hard POSITIVE assert: the worker reads
+//     its clock at the top of every pass, at once after a delivery and
+//     within about one window while anything is pending, so every reading
+//     waited for is already due. They wait for an event, not for time to
+//     pass, so what those tests catch does not depend on how long the host
+//     takes to schedule the worker.
+//   * The registration barrier `wait_for_watch_registration` (its retry
+//     cadence and budget, reached through `live_watcher`) and the positive
+//     polls behind it in watcher_detects_ri_file_modification and
+//     watcher_detects_ri_file_removal, the two tests left on the real
+//     notify backend. This IS the shape #5143 blessed: a condition-poll
+//     standing behind a positively confirmed live watch, so the budget is
+//     slack rather than a claim. The cadence exceeding DEBOUNCE_DURATION is
+//     deliberate -- see that helper's doc.
+//   * `wait_until_on`'s poll interval (clamped to `remaining`), driven
+//     through the `WaitClock` seam.
 //   * The LOWER bounds on `start.elapsed()` in
 //     wait_for_returns_false_after_timeout_when_never_satisfied and
 //     wait_until_with_retry_returns_false_after_the_timeout_when_never_satisfied.
 //     Monotone under descheduling, i.e. the safe direction, by the invariant
 //     above -- and load-bearing in the other: they are what proves
 //     `WallClock::sleep` really blocks.
-//   * The budget in
-//     wait_for_watch_registration_via_removal_confirms_a_watch_behind_a_target_file_filter,
-//     spent on a NEGATIVE claim (no Changed event behind the filter) --
-//     safe direction, as above.
 //   * The budget over an in-process producer thread in
 //     wait_for_detects_value_set_by_another_thread: two orders of
 //     magnitude of margin, no filesystem and no inotify involved.
-//   * The two budgets, and the settle sleep between them, in
-//     watcher_delivers_an_injected_pending_entry_whose_window_has_already_elapsed
-//     -- generous `wait_for` budgets over hard POSITIVE asserts, on entries
-//     stamped in the PAST and therefore already ready when they land.
-//     Descheduling only makes such an entry READIER, so there is no window
-//     to miss -- which is the precise property the pre-#6438 form of
-//     watcher_drop_discards_a_pending_event_rather_than_delivering_it
-//     lacked. The settle sleep is not a budget and nothing is asserted
-//     about it: it only makes the worker more certainly parked, so load
-//     STRENGTHENS what that phase catches instead of inverting it. Added
-//     by the #6438 review pass to pin the notify wiring the discard test
-//     below silently depends on -- see its doc comment for the measurement
-//     that showed a one-phase version could not.
-//   * The delivery budget and the settle sleep in
-//     watcher_drop_wakes_and_joins_a_worker_parked_indefinitely, which are
-//     the same two constructs in the same two safe directions, used there to
-//     establish an indefinite park rather than to observe a second delivery.
-//   * The registration-barriered condition-polls that pair a generous
-//     `wait_for` / `wait_until_with_retry` budget with a hard POSITIVE
-//     assert (the watcher_detects_*, watcher_emits_*, watcher_rereads_*,
-//     watcher_survives_* and watcher_with_target_file_* tests). This IS
-//     the shape #5143 blessed: a condition-poll standing behind a
-//     positively confirmed live watch, so the budget is slack rather
-//     than a claim. Kept as-is.
-//   * The shared helpers those polls run on: `wait_until_on`'s poll
-//     interval (clamped to `remaining`) and
-//     `wait_for_watch_registration_inner`'s retry cadence and budget.
-//     Both are driven through the `WaitClock` seam, and the cadence
-//     exceeding DEBOUNCE_DURATION is deliberate -- see that helper's doc.
-//   * `wait_for_control_drain`'s two `wait_for` budgets (added by #6462,
-//     used at both converted sites above). Each is a generous `wait_for`
-//     budget over a hard POSITIVE claim -- that a control delivery
-//     arrived -- the same shape the registration-barriered condition-polls
-//     row above already blesses: slack, not a claim, and monotone under
-//     descheduling.
-//   * The debouncer_* / VirtualClock tests. `Instant::now()` there is
-//     only a seed for synthetic arithmetic; no real time is consumed and
-//     none is asserted on.
-//   * watcher_construct_and_drop_in_a_loop_never_hangs -- no timing
-//     construct of any kind.
+//   * The debouncer_* / VirtualClock tests and `ManualClock::new`.
+//     `Instant::now()` there is only a seed for synthetic arithmetic; no
+//     real time is consumed and none is asserted on.
+//   * watcher_construct_and_drop_in_a_loop_never_hangs and the repoint
+//     tests -- no timing construct of any kind.
 //
 // MACHINE-CHECKED HALF -- the part that does NOT rot, and the reason
 // this prose can stay a snapshot. Two mechanical rules are enforced over
@@ -815,9 +517,9 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // fixes to try before reaching for an escape. Do not restate them here
 // -- read them there, so there is one copy to keep true.
 //
-// Exactly ONE escape exists in tree: `far_future_stamp()` below, argued
-// at the site. A second one is a deliberate, reviewable act rather than
-// pre-existing noise.
+// This file carries NO escape: the last one in tree, `far_future_stamp()`,
+// was removed by #9285. Adding one is a deliberate, reviewable act rather
+// than pre-existing noise.
 // ---------------------------------------------------------------------
 
 // The upper-bound half of the test below -- `start.elapsed()` compared
@@ -845,8 +547,10 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // "promptly" to match.
 #[test]
 fn wait_for_returns_true_when_the_condition_is_already_satisfied() {
-    let sink: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![42]));
-    let found = wait_for(&sink, Duration::from_secs(10), |v: &[u32]| v.contains(&42));
+    let recorded: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![42]));
+    let found = wait_for(&recorded, Duration::from_secs(10), |v: &[u32]| {
+        v.contains(&42)
+    });
     assert!(found, "predicate should be satisfied on the first check");
 }
 
@@ -856,16 +560,18 @@ fn wait_for_detects_value_set_by_another_thread() {
     // this must keep passing even on hosts where every watcher test below
     // skips (e.g. "OS file watch limit reached"), since that skip would
     // otherwise remove all exercise of a producer thread pushing into the
-    // same kind of sink wait_for polls.
-    let sink: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
-    let producer_sink = sink.clone();
+    // same kind of recorder wait_for polls.
+    let recorded: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
+    let producer_recorded = recorded.clone();
 
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));
-        producer_sink.lock().unwrap().push(7);
+        producer_recorded.lock().unwrap().push(7);
     });
 
-    let found = wait_for(&sink, Duration::from_secs(5), |v: &[u32]| v.contains(&7));
+    let found = wait_for(&recorded, Duration::from_secs(5), |v: &[u32]| {
+        v.contains(&7)
+    });
 
     assert!(
         found,
@@ -875,9 +581,9 @@ fn wait_for_detects_value_set_by_another_thread() {
 
 #[test]
 fn wait_for_returns_false_after_timeout_when_never_satisfied() {
-    let sink: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
+    let recorded: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
     let start = Instant::now();
-    let found = wait_for(&sink, Duration::from_millis(150), |v: &[u32]| {
+    let found = wait_for(&recorded, Duration::from_millis(150), |v: &[u32]| {
         v.contains(&99)
     });
     assert!(!found, "predicate is never satisfied, should time out");
@@ -885,107 +591,6 @@ fn wait_for_returns_false_after_timeout_when_never_satisfied() {
         start.elapsed() >= Duration::from_millis(150),
         "should wait out the full timeout, took {:?}",
         start.elapsed()
-    );
-}
-
-// Synthetic-sink, inotify-free meta-tests pinning the contract of
-// `wait_for_control_drain` (added by #6462; the helper itself is defined
-// beside the other `wait_*` helpers above). No FileWatcher, no tempdir, no
-// inotify -- these keep passing even on hosts where every watcher test in
-// this file skips. `write_control` here plays the role the debouncer's
-// worker thread plays in production: each of these tests drives it
-// directly rather than through a real watch, so the barrier's two-delivery
-// contract is pinned deterministically.
-
-#[test]
-fn wait_for_control_drain_does_not_return_until_a_same_batch_straggler_has_landed() {
-    // THE DISCRIMINATING TEST. write_control simulates a worker draining
-    // two debouncer batches: call 1 pushes ONLY control.ri (a batch whose
-    // control was pushed first and whose straggler has not been pushed yet
-    // -- exactly the window a one-delivery barrier would snapshot in);
-    // call 2 pushes straggler.ri THEN control.ri (batch 1's callbacks all
-    // returned before batch 2's push, because one worker thread runs a
-    // batch to completion before draining the next). A barrier that
-    // returns as soon as it observes the FIRST control delivery would
-    // return before straggler.ri ever lands, leaving a negative assertion
-    // gated on it vacuous -- a one-delivery implementation fails this test.
-    let sink: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let write_sink = sink.clone();
-    let call = Rc::new(Cell::new(0u32));
-    let call_counter = call.clone();
-
-    let drained = wait_for_control_drain(
-        &sink,
-        "control.ri",
-        move || {
-            let n = call_counter.get() + 1;
-            call_counter.set(n);
-            let mut guard = write_sink.lock().unwrap();
-            if n == 1 {
-                guard.push(PathBuf::from("control.ri"));
-            } else {
-                guard.push(PathBuf::from("straggler.ri"));
-                guard.push(PathBuf::from("control.ri"));
-            }
-        },
-        Duration::from_secs(10),
-    );
-
-    assert!(drained, "two control deliveries should satisfy the barrier");
-    let paths = sink.lock().unwrap();
-    assert!(
-        paths.iter().any(|p| p.ends_with("straggler.ri")),
-        "the barrier returned before the same-batch straggler landed -- a \
-         negative assertion gated on this barrier would be vacuous, got: {:?}",
-        *paths
-    );
-}
-
-#[test]
-fn wait_for_control_drain_returns_false_when_the_control_is_never_delivered() {
-    // write_control is a no-op: the FIRST wait (count >= 1) never
-    // succeeds, so the barrier must time out and return false after that
-    // one wait -- it must not block on a second window once the first has
-    // already failed.
-    let sink: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-
-    let drained = wait_for_control_drain(&sink, "control.ri", || {}, Duration::from_millis(150));
-
-    assert!(
-        !drained,
-        "control is never delivered, barrier should time out"
-    );
-}
-
-#[test]
-fn wait_for_control_drain_returns_false_when_only_the_first_delivery_ever_lands() {
-    // write_control pushes control.ri on the FIRST call only; a second
-    // call (if the implementation makes one) is a no-op. Pins that the
-    // SECOND wait is load-bearing: a one-delivery implementation that
-    // returns as soon as the first wait succeeds would return true here --
-    // exactly the vacuity risk this helper exists to close.
-    let sink: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let write_sink = sink.clone();
-    let call = Rc::new(Cell::new(0u32));
-    let call_counter = call.clone();
-
-    let drained = wait_for_control_drain(
-        &sink,
-        "control.ri",
-        move || {
-            let n = call_counter.get() + 1;
-            call_counter.set(n);
-            if n == 1 {
-                write_sink.lock().unwrap().push(PathBuf::from("control.ri"));
-            }
-        },
-        Duration::from_millis(150),
-    );
-
-    assert!(
-        !drained,
-        "only one control delivery ever lands, barrier should time out \
-         waiting for the second"
     );
 }
 
@@ -1257,1063 +862,561 @@ fn wait_until_on_does_not_advance_the_clock_when_the_condition_already_holds() {
     );
 }
 
-#[test]
-fn watcher_detects_ri_file_modification() {
-    let dir = tempfile::tempdir().unwrap();
-    let ri_file = dir.path().join("test.ri");
-    std::fs::write(&ri_file, "structure Bracket {}").unwrap();
+// --- Scripted-source harness: FileWatcher driven with no filesystem and no real clock ---
+//
+// `FileWatcher::with_source` takes the event producer and the clock as
+// arguments. These tests hand it a starter that simply passes the
+// `EventSink` back, and a `ManualClock` that moves only when the test
+// advances it, so every delivery below is caused by an event and an advance
+// the test itself chose.
 
-    let changed_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let changed_clone = changed_paths.clone();
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
+/// The debounce window `watcher.rs` measures quiet time against.
+const DEBOUNCE: Duration = Duration::from_millis(100);
 
-    let Some(_watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            if path.ends_with("probe.ri") {
-                probe_seen_clone.store(true, Ordering::SeqCst);
-                return;
-            }
-            changed_clone.lock().unwrap().push(path);
-        }
-    }) else {
-        return;
-    };
-
-    let registered = wait_for_watch_registration(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- the test.ri write below could have \
-         been lost outright and this run could not exercise change \
-         detection"
-    );
-
-    // Modify the .ri file
-    std::fs::write(&ri_file, "structure Bracket { param width = 80mm }").unwrap();
-
-    // Wait for the event to propagate (with debounce). Bind the result so a
-    // genuine regression fails via the assert below with a clear message,
-    // rather than the boolean being silently discarded.
-    let found = wait_for(&changed_paths, Duration::from_secs(10), |paths| {
-        paths.iter().any(|p| p.ends_with("test.ri"))
-    });
-
-    let paths = changed_paths.lock().unwrap();
-    assert!(
-        found,
-        "should have detected test.ri change, got: {:?}",
-        *paths
-    );
-}
-
-#[test]
-fn watcher_ignores_non_ri_file_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let txt_file = dir.path().join("notes.txt");
-    std::fs::write(&txt_file, "initial content").unwrap();
-    // Created lazily by the first control write below, same as probe.ri --
-    // the notify wiring collapses an initial Create and a later Modify to
-    // the same `FileEvent::Changed`, so there is nothing to gain from
-    // pre-creating it.
-    let control_file = dir.path().join("control.ri");
-
-    let changed_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let changed_clone = changed_paths.clone();
-    let control_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let control_clone = control_paths.clone();
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
-
-    let Some(_watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            // MANDATORY, not just hygiene: probe.ri IS a .ri file, and this
-            // test asserts `paths.is_empty()` below. Without this early
-            // return, the probe's own Changed event would land in
-            // `changed_paths` and fail the test outright.
-            if path.ends_with("probe.ri") {
-                probe_seen_clone.store(true, Ordering::SeqCst);
-                return;
-            }
-            // MANDATORY for the same reason as the probe.ri arm above:
-            // control.ri IS a .ri file, and this test asserts
-            // `paths.is_empty()` below. Routing it into its own sink
-            // (rather than `changed_paths`) is what lets control.ri serve
-            // as a positive-progress barrier (#6462) while keeping that
-            // assertion meaning "no event of any kind reached the
-            // callback for a filtered file" instead of weakening it to a
-            // `.txt`-specific check.
-            if path.ends_with("control.ri") {
-                control_clone.lock().unwrap().push(path);
-                return;
-            }
-            changed_clone.lock().unwrap().push(path);
-        }
-    }) else {
-        return;
-    };
-
-    let registered = wait_for_watch_registration(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- this test's absence assertion below \
-         would otherwise be a false PASS (a sleep that expired before \
-         registration proves nothing about filtering)"
-    );
-
-    // Modify a .txt file (should be ignored)
-    std::fs::write(&txt_file, "updated content").unwrap();
-
-    // #6462: a fixed 500ms sleep stood here, gating the absence assertion
-    // below on wall-clock separation alone. Replaced with a
-    // positive-progress barrier: two deliveries of control.ri (which the
-    // extension filter passes) prove, by construction rather than by
-    // timeout, that the .txt write above has already been through the
-    // notify closure and dropped -- see `wait_for_control_drain`'s doc
-    // comment for why two deliveries, not one, are required.
-    let mut control_attempt = 0u32;
-    let drained = wait_for_control_drain(
-        &control_paths,
-        "control.ri",
-        || {
-            control_attempt += 1;
-            std::fs::write(
-                &control_file,
-                format!("structure Control {{ param n = {control_attempt} }}"),
-            )
-            .unwrap();
-        },
-        Duration::from_secs(10),
-    );
-    assert!(
-        drained,
-        "control.ri should have been delivered twice -- without that, the \
-         absence assertion below proves nothing about the extension filter"
-    );
-
-    let paths = changed_paths.lock().unwrap();
-    assert!(
-        paths.is_empty(),
-        "should NOT have detected .txt file change, but got: {:?}",
-        *paths
-    );
-}
-
-#[test]
-fn watcher_with_target_file_only_fires_for_that_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("project.ri");
-    let other_file = dir.path().join("other.ri");
-    std::fs::write(&project_file, "structure Project {}").unwrap();
-    std::fs::write(&other_file, "structure Other {}").unwrap();
-
-    let changed_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let changed_clone = changed_paths.clone();
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
-
-    // The existing Changed arm is untouched: probe.ri's Changed events are
-    // filtered out by the watcher itself (target_file = "project.ri"), so
-    // they can never reach this arm and pollute changed_paths.
-    let Some(_watcher) = try_watcher(
-        dir.path(),
-        Some(PathBuf::from("project.ri")),
-        move |event| match event {
-            FileEvent::Changed(path) => {
-                changed_clone.lock().unwrap().push(path);
-            }
-            FileEvent::Removed(path) => {
-                if path.ends_with("probe.ri") {
-                    probe_seen_clone.store(true, Ordering::SeqCst);
-                }
-            }
-        },
-    ) else {
-        return;
-    };
-
-    // Watcher is target_file-filtered, so the Changed-probe barrier's
-    // Changed("probe.ri") event would itself be filtered out and the
-    // barrier would spin its full budget and return false -- use the
-    // removal-probe variant instead, which bypasses the filter by the same
-    // design this test exists to pin.
-    let registered = wait_for_watch_registration_via_removal(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- the writes below could have been lost \
-         outright and this run could not exercise the target_file filter"
-    );
-
-    // Modify the other .ri file (should be ignored due to target_file
-    // filter). This write must stay strictly BEFORE the project.ri control
-    // writes below: the batch argument in the comment further down depends
-    // on other.ri having been recorded first, so its debounce deadline is
-    // no later than the first control write's.
-    std::fs::write(&other_file, "structure Other { param x = 10mm }").unwrap();
-
-    // #6462: a fixed 500ms sleep stood here, separating the other.ri write
-    // above from the project.ri write below by 5x the debounce window.
-    // Replaced with a positive-progress barrier -- project.ri (the target
-    // file) doubles as its own control, since it's the only path the
-    // target_file filter passes for Changed events. Bind the result so a
-    // genuine regression fails via the assert below with a clear message,
-    // rather than the boolean being silently discarded.
-    let mut project_attempt = 0u32;
-    let found = wait_for_control_drain(
-        &changed_paths,
-        "project.ri",
-        || {
-            project_attempt += 1;
-            std::fs::write(
-                &project_file,
-                format!("structure Project {{ param y = {project_attempt}mm }}"),
-            )
-            .unwrap();
-        },
-        Duration::from_secs(10),
-    );
-
-    // The negative check below is an immediate snapshot, not a poll:
-    // asserting an event's absence can only ever false-PASS under a
-    // condition-poll (there's no positive condition to wait for), so
-    // polling here would just add latency on every green run for no
-    // correctness benefit. It is race-free by CONSTRUCTION now, not by
-    // wall-clock separation: the debouncer is keyed by path, so the two
-    // project.ri deliveries `found` waits for above are necessarily two
-    // distinct debouncer batches, and the single worker thread completes
-    // batch N's callbacks before draining batch N+1 (see
-    // `wait_for_control_drain`'s doc comment). other.ri was recorded
-    // before the FIRST project.ri write, so a broken target_file filter's
-    // other.ri entry has a debounce deadline no later than that first
-    // write's, and is therefore pushed in a batch no later than the first
-    // project.ri delivery's -- which has necessarily already run by the
-    // time the SECOND delivery (what `found` actually observes) lands. No
-    // wall-clock separation is assumed anywhere, which is why the 500ms
-    // sleep could go.
-    let paths = changed_paths.lock().unwrap();
-    assert!(
-        found,
-        "should have detected project.ri change, got: {:?}",
-        *paths
-    );
-    assert!(
-        !paths.iter().any(|p| p.ends_with("other.ri")),
-        "should NOT have detected other.ri change, got: {:?}",
-        *paths
-    );
-}
-
-/// Watcher emits a `FileEvent::Removed` event when a `.ri` file is deleted
-/// from the watched directory (no target_file filter on Remove events).
-#[test]
-fn watcher_detects_ri_file_removal() {
-    let dir = tempfile::tempdir().unwrap();
-    let ri_file = dir.path().join("scratch.ri");
-    std::fs::write(&ri_file, "structure Scratch {}").unwrap();
-
-    let removed_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let removed_clone = removed_paths.clone();
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
-
-    // Watch with no target_file so all .ri events reach the callback. A
-    // single `match` (rather than two sequential `if let`s) is required
-    // here since `event` is owned and non-Copy: a second `if let` on the
-    // same `event` after the first has already bound a variant's field by
-    // value would not compile ("use of moved value").
-    let Some(_watcher) = try_watcher(dir.path(), None, move |event| match event {
-        FileEvent::Changed(path) => {
-            if path.ends_with("probe.ri") {
-                probe_seen_clone.store(true, Ordering::SeqCst);
-            }
-        }
-        FileEvent::Removed(path) => {
-            // Defensive: a Removed for probe.ri should never happen (the
-            // registration barrier only ever writes/rewrites probe.ri,
-            // never removes it), but guard anyway so a future change to
-            // the probe mechanism can't silently pollute removed_paths.
-            if path.ends_with("probe.ri") {
-                return;
-            }
-            removed_clone.lock().unwrap().push(path);
-        }
-    }) else {
-        return;
-    };
-
-    let registered = wait_for_watch_registration(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- the remove below could have been \
-         lost outright and this run could not exercise removal detection"
-    );
-
-    // Delete the .ri file
-    std::fs::remove_file(&ri_file).unwrap();
-
-    // Wait for the Remove event to propagate (with debounce). Bind the
-    // result so a genuine regression fails via the assert below with a
-    // clear message, rather than the boolean being silently discarded.
-    let found = wait_for(&removed_paths, Duration::from_secs(10), |paths| {
-        paths.iter().any(|p| p.ends_with("scratch.ri"))
-    });
-
-    let paths = removed_paths.lock().unwrap();
-    assert!(
-        found,
-        "should have received FileEvent::Removed for scratch.ri, got: {:?}",
-        *paths
-    );
-}
-
-/// Even when `target_file` is set (Changed-only filter), Remove events for
-/// OTHER .ri files in the watched directory are still emitted.
-#[test]
-fn watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let target_file = dir.path().join("target.ri");
-    let scratch_file = dir.path().join("scratch.ri");
-    std::fs::write(&target_file, "structure Target {}").unwrap();
-    std::fs::write(&scratch_file, "structure Scratch {}").unwrap();
-
-    let events: Arc<Mutex<Vec<FileEvent>>> = Arc::new(Mutex::new(vec![]));
-    let events_clone = events.clone();
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
-
-    // Watch with target_file="target.ri" — Changed for non-target should be filtered,
-    // but Removed should still fire for any .ri file.
-    let Some(_watcher) = try_watcher(
-        dir.path(),
-        Some(PathBuf::from("target.ri")),
-        move |event| {
-            // Leading guard: this callback pushes EVERY event into
-            // `events`, so probe traffic of EITHER kind must be caught and
-            // returned early here, before it can pollute the sink (and
-            // this test's failure-dump formatting below).
-            let path = match &event {
-                FileEvent::Changed(p) | FileEvent::Removed(p) => p,
-            };
-            if path.ends_with("probe.ri") {
-                probe_seen_clone.store(true, Ordering::SeqCst);
-                return;
-            }
-            events_clone.lock().unwrap().push(event);
-        },
-    ) else {
-        return;
-    };
-
-    // Watcher is target_file-filtered, so this relies on the very
-    // Removed-bypasses-target_file contract that THIS test exists to pin.
-    // That gives the barrier and the test's own assertion below a shared
-    // point of failure -- see the barrier's assert message for how a
-    // regression here is disambiguated from ordinary inotify flakiness.
-    let registered = wait_for_watch_registration_via_removal(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- the remove below could have been \
-         lost outright and this run could not exercise the \
-         Removed-bypasses-target_file contract. NOTE: this barrier probes \
-         via a Removed event, so a regression in the \
-         Removed-bypasses-target_file contract (the very thing this test \
-         pins) presents HERE rather than at the FileEvent::Removed \
-         assertion below -- check the target_file guard in \
-         FileWatcher::new's notify closure before suspecting inotify \
-         registration flakiness"
-    );
-
-    // Delete the scratch file (not the target) — should produce Removed event
-    std::fs::remove_file(&scratch_file).unwrap();
-
-    // Wait for event propagation. Bind the result so a genuine regression
-    // fails via the assert below with a clear message, rather than the
-    // boolean being silently discarded.
-    let found = wait_for(&events, Duration::from_secs(10), |evts| {
-        evts.iter()
-            .any(|e| matches!(e, FileEvent::Removed(p) if p.ends_with("scratch.ri")))
-    });
-
-    let evts = events.lock().unwrap();
-    assert!(
-        found,
-        "FileEvent::Removed for scratch.ri should fire even with target_file filter, got: {:?}",
-        evts.iter()
-            .map(|e| format!("{:?}", e))
-            .collect::<Vec<_>>()
-    );
-}
-
-/// Reproduces the non-atomic-write papercut: a writer that truncates a file
-/// and then appends to it in two separate syscalls (e.g.
-/// `printf 'module bottom_deck\n\n' > f && cat other.ri >> f`) must not
-/// leave the watcher stuck on the partially-written (truncated) content.
-/// The callback re-reads the file from disk on every fire, so once
-/// debouncing correctly coalesces the truncate+append into a single
-/// trailing-edge emission, that re-read observes the FINAL on-disk content
-/// rather than the transient partial buffer.
+/// A `Clock` that stands still until the test advances it. Seeded once from
+/// the real clock; every later reading is that seed plus what `advance` added.
 ///
-/// This is a best-effort, real-filesystem SMOKE TEST, not the authoritative
-/// coalescing guarantee. It depends on the OS delivering both writes' notify
-/// events within the same real-time debounce window; a sufficiently
-/// slow/loaded host could in principle violate that (e.g. if the test
-/// thread's `sleep` between the two writes gets descheduled long enough to
-/// blow past `DEBOUNCE_DURATION`, the two writes legitimately become two
-/// separate debounce cycles rather than one coalesced cycle, and the
-/// "never delivers the partial content" assertion below could fail on a
-/// correct implementation). The exact, deterministic trailing-edge +
-/// per-path coalescing contract is pinned with synthetic `Instant`s --
-/// immune to scheduling jitter -- by the `debouncer_*` unit tests above;
-/// this test only adds end-to-end confirmation that the production wiring
-/// (notify closure + worker thread) actually exercises that contract on a
-/// real filesystem.
-#[test]
-fn watcher_rereads_final_content_after_nonatomic_truncate_then_append() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("bottom_deck.ri");
-    std::fs::write(&target, "module bottom_deck\n\nvalue a = 0\n").unwrap();
+/// It also counts its readings, so a test can wait for the watcher to read it.
+/// The worker reads the clock at the top of every pass while holding the
+/// debouncer lock, which `EventSink::observe` and `Drop` also take, so a
+/// reading marks a point in the worker's loop.
+#[derive(Clone)]
+struct ManualClock(Arc<Mutex<ManualClockState>>);
 
-    let contents: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
-    let probe_seen = Arc::new(AtomicBool::new(false));
+struct ManualClockState {
+    now: Instant,
+    reads: usize,
+}
 
-    // Unlike the single-attempt `try_watcher` tests elsewhere in this file,
-    // this one retries construction a bounded number of times against
-    // transient OS resource contention (tests run concurrently by default,
-    // so a single attempt can lose a narrow race against sibling tests'
-    // watchers even when the environment is perfectly capable of running
-    // this test) before conceding a skip -- see the note on `try_watcher`
-    // above for how this fits with the other tests' residual vacuous-skip
-    // risk. Genuine, sustained exhaustion still skips gracefully once the
-    // retries are exhausted, exactly like every other test here; this only
-    // shrinks the window, it doesn't change the skip-on-exhaustion
-    // contract.
-    const MAX_ATTEMPTS: u32 = 10;
-    let mut attempts = 0;
-    let watcher = loop {
-        attempts += 1;
-        let contents_clone = contents.clone();
-        // Cloned fresh per attempt, same as `contents_clone` above: the
-        // callback closure is rebuilt on each of the (up to MAX_ATTEMPTS)
-        // iterations, so each attempt's watcher needs its own clone of the
-        // shared flag.
-        let probe_seen_clone = probe_seen.clone();
-        let attempt = try_watcher(
-            dir.path(),
-            Some(PathBuf::from("bottom_deck.ri")),
-            move |event| match event {
-                // Existing Changed + read-back arm, untouched: probe.ri's
-                // Changed events are filtered out by the watcher itself
-                // (target_file = "bottom_deck.ri"), so `contents` can never
-                // see probe text.
-                FileEvent::Changed(path) => {
-                    if let Ok(text) = std::fs::read_to_string(&path) {
-                        contents_clone.lock().unwrap().push(text);
-                    }
-                }
-                FileEvent::Removed(path) => {
-                    if path.ends_with("probe.ri") {
-                        probe_seen_clone.store(true, Ordering::SeqCst);
-                    }
-                }
-            },
-        );
-        match attempt {
-            Some(w) => break Some(w),
-            None if attempts < MAX_ATTEMPTS => std::thread::sleep(Duration::from_millis(25)),
-            None => break None,
-        }
-    };
-    let Some(_watcher) = watcher else {
-        eprintln!(
-            "SKIP: watcher_rereads_final_content_after_nonatomic_truncate_then_append \
-             gave up after {attempts} attempts -- see SKIP reason(s) above"
-        );
-        return;
-    };
+impl ManualClock {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(ManualClockState {
+            now: Instant::now(),
+            reads: 0,
+        })))
+    }
 
-    // Watcher is target_file-filtered, so this MUST use the removal-probe
-    // barrier -- see wait_for_watch_registration_via_removal's doc comment.
-    let registered = wait_for_watch_registration_via_removal(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- the writes below could have been lost \
-         outright and this run could not exercise the non-atomic \
-         truncate-then-append coalescing behavior"
-    );
+    fn advance(&self, by: Duration) {
+        self.0.lock().unwrap().now += by;
+    }
 
-    // Simulate a non-atomic write: truncate first, then append moments
-    // later in a SEPARATE syscall -- e.g. `printf '...' > f && cat other >> f`.
-    std::fs::write(&target, "module bottom_deck\n\n").unwrap();
-
-    // Sub-window pause: 40ms is comfortably less than the production 100ms
-    // debounce window (`DEBOUNCE_DURATION` in watcher.rs), so the append
-    // below lands inside the SAME quiet-window cycle as the truncation
-    // rather than starting a fresh one -- exercising per-path coalescing,
-    // not two independent debounce cycles. It's also ample separation for
-    // the two writes to land as two distinct filesystem events rather than
-    // merging into one at the OS level.
-    std::thread::sleep(Duration::from_millis(40));
-
-    let partial_content = "module bottom_deck\n\n";
-    let full_content = "module bottom_deck\n\nvalue a = 1\n";
-    std::fs::write(&target, full_content).unwrap();
-
-    // Poll for the sink's TERMINAL entry to equal the full (post-append)
-    // content -- i.e. the watcher's emission re-read the file after both
-    // writes settled, rather than firing early on the truncation and
-    // getting suppressed for the trailing append.
-    let found = wait_for(&contents, Duration::from_secs(10), |texts| {
-        texts.last().is_some_and(|t| t == full_content)
-    });
-
-    let texts = contents.lock().unwrap();
-    assert!(
-        found,
-        "expected the watcher's terminal read to equal the fully-appended \
-         content {:?}, got: {:?}",
-        full_content, *texts
-    );
-
-    // The terminal-read check above would also pass for a watcher that
-    // fires on EVERY event (no coalescing) as long as the second read
-    // happens to observe the settled file -- it doesn't actually pin
-    // coalescing. Ideally we'd also confirm the transient partial
-    // (truncated) content was never delivered, since that's only possible
-    // if the truncate and append events coalesced into a single
-    // trailing-edge emission rather than the truncation getting its own
-    // early callback firing. But per the doc comment above, a descheduled
-    // test thread that blows past DEBOUNCE_DURATION between the two writes
-    // would legitimately split them into two debounce cycles and deliver
-    // the partial content on a CORRECT implementation -- so this is a
-    // best-effort, logged observation rather than a hard gate. The
-    // terminal-content assertion above stays the hard gate for this test;
-    // the deterministic `debouncer_*` unit tests are the hard gate for the
-    // coalescing contract itself.
-    if texts.iter().any(|t| t == partial_content) {
-        eprintln!(
-            "NOTE: watcher_rereads_final_content_after_nonatomic_truncate_then_append \
-             observed the transient partial content {:?} (emissions: {:?}). This is \
-             logged rather than asserted because a scheduling stall between the two \
-             writes can legitimately produce this on a correct implementation -- see \
-             the doc comment above. If this fires routinely (not just occasionally), \
-             it likely indicates a real coalescing regression.",
-            partial_content, *texts
-        );
+    /// How many times the clock has been read so far.
+    fn reads(&self) -> usize {
+        self.0.lock().unwrap().reads
     }
 }
 
-/// A callback that panics on its first invocation must not permanently kill
-/// event delivery: the worker thread catches the unwind and keeps draining
-/// the debouncer, so a later filesystem event still reaches the callback.
-///
-/// The panic is gated on the FIRST write's distinct content (read back
-/// inside the callback) rather than a call counter, and the survival
-/// assertion checks for the SECOND write's distinct content specifically.
-/// This means the test cannot be satisfied by a double-fire of the first
-/// write alone: if the worker (incorrectly) delivered the first write's
-/// event twice, both deliveries would observe the first-write content and
-/// panic, and `received` would still end up empty. Only a genuine delivery
-/// of the second write proves the worker kept draining after the panic.
-///
-/// Two `wait_until_with_retry` barriers stand in for what used to be fixed
-/// sleeps, because a fixed sleep can only wait for a stimulus -- it can't
-/// recover one that was already lost:
-///
-/// - **Registration barrier**: a fixed "give the watcher time to register"
-///   sleep can still expire before the directory watch is actually live
-///   under load -- this is exactly what flaked. A write issued before that
-///   happens produces no inotify event AT ALL, not a late one, so once
-///   lost, `first_write_content` below could never be recovered by polling
-///   harder. Instead, a sibling `probe.ri` is repeatedly rewritten with
-///   distinct content until the callback positively reports having seen a
-///   probe event, proving the directory watch is live before the write
-///   that actually matters is ever issued.
-/// - **First-event barrier**: replaces the old "let the debounce window
-///   elapse" sleep. `first_write_content` is re-written on each attempt
-///   (identical content still yields a fresh `IN_MODIFY`) until the shared
-///   `panicked` flag confirms the callback actually observed it and hit
-///   the panic branch, recovering the write the same way the registration
-///   probe's write is recovered.
-///
-/// The shared `panicked` flag is what the first-event barrier polls, so its
-/// assertion is the single gate on "the panic branch was actually reached"
-/// -- without it, a run where the first write's `Changed` event is dropped
-/// or coalesced away before ever reaching the callback (e.g. the notify
-/// layer only delivers the second, latest content on a slow host) would
-/// still pass off the second write's delivery alone: green, but without
-/// ever exercising panic survival at all.
-#[test]
-fn watcher_survives_a_panicking_callback_and_keeps_delivering_later_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let ri_file = dir.path().join("flaky.ri");
-    std::fs::write(&ri_file, "structure Flaky {}").unwrap();
-
-    let first_write_content = "structure Flaky { param x = 1mm }";
-    let second_write_content = "structure Flaky { param x = 2mm }";
-
-    let received: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
-    let received_clone = received.clone();
-    let panicked = Arc::new(AtomicBool::new(false));
-    let panicked_clone = panicked.clone();
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
-
-    let Some(_watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            if path.ends_with("probe.ri") {
-                probe_seen_clone.store(true, Ordering::SeqCst);
-                return;
-            }
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                // Simulate a callback bug specifically on the first write's
-                // content -- see the doc comment above for why gating on
-                // content (not a call counter) matters here.
-                if text == first_write_content {
-                    panicked_clone.store(true, Ordering::SeqCst);
-                    panic!("simulated callback panic on first-write content");
-                }
-                if text == second_write_content {
-                    received_clone.lock().unwrap().push(text);
-                }
-            }
-        }
-    }) else {
-        return;
-    };
-
-    // Registration barrier -- see the doc comment above for why this
-    // replaces a fixed "give the watcher time to register" sleep.
-    let registered = wait_for_watch_registration(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- this run could not exercise panic \
-         survival"
-    );
-
-    // First-event barrier -- see the doc comment above for why this
-    // replaces a fixed "let the debounce window elapse" sleep. If the
-    // worker thread didn't catch the panic's unwind, it would terminate
-    // here and no further event would ever be delivered. `retry_every`
-    // (300ms) exceeds the production debounce window (100ms) for the same
-    // reason as the registration barrier's above: a faster cadence would
-    // perpetually reset the pending entry instead of letting it drain --
-    // see `wait_until_with_retry`'s doc comment.
-    let panic_observed = wait_until_with_retry(
-        || std::fs::write(&ri_file, first_write_content).unwrap(),
-        Duration::from_millis(300),
-        Duration::from_secs(10),
-        || panicked.load(Ordering::SeqCst),
-    );
-    assert!(
-        panic_observed,
-        "the callback never observed first_write_content and so never hit \
-         the panic branch -- this run wouldn't have exercised panic \
-         survival at all"
-    );
-
-    // Second modification, with content DISTINCT from the first: only
-    // observable if the worker survived the first callback's panic and is
-    // still draining the debouncer.
-    std::fs::write(&ri_file, second_write_content).unwrap();
-
-    let found = wait_for(&received, Duration::from_secs(10), |texts| {
-        texts.iter().any(|t| t == second_write_content)
-    });
-
-    let texts = received.lock().unwrap();
-    assert!(
-        found,
-        "watcher should keep delivering events after a callback panic, got: {:?}",
-        *texts
-    );
+impl Clock for ManualClock {
+    fn now(&self) -> Instant {
+        let mut state = self.0.lock().unwrap();
+        state.reads += 1;
+        state.now
+    }
 }
 
-/// An `Instant` far enough past the present that a `Debouncer` entry stamped
-/// with it can never become ready, for as long as any test could plausibly
-/// run. The single seam that takes real time out of
-/// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` below.
-///
-/// WHY an entry stamped here is structurally un-drainable, rather than merely
-/// unlikely to be drained: stated once, at the seam, in
-/// `FileWatcher::record_pending_for_test` in `watcher.rs`. Pinned executably
-/// by `debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window`
-/// above, which goes red at the identity if it ever stops holding.
-///
-/// THIS FILE'S ONE ESCAPE, and why it is argued rather than dodged (#6438
-/// review). The line below is the only real-`Instant` offset in the file, and
-/// `tests/infra/test_no_new_wallclock_rust_deadlines.sh` (Rule A) matches it:
-/// a deadline built off the raw clock instead of taken through the
-/// `WaitClock` seam. Being matched is the CORRECT outcome -- the rule keys on
-/// the shape, and this line genuinely has that shape. What makes the site
-/// legitimate is its DIRECTION, which no lexical rule can see: the offset
-/// exists to take real time OUT of the discard test below, not to hand it a
-/// budget a loaded host can blow. Nothing here can expire; a LARGER
-/// offset is strictly more un-drainable, never flakier. So the site carries
-/// the guard's same-line escape annotation, with that reason attached. (The
-/// token itself is written only on the line it annotates: a second contiguous
-/// copy in prose would silently mark THAT line escaped too, and would inflate
-/// any "count the escapes in tree" audit.)
-///
-/// `checked_add` is kept for stating the no-overflow intent outright, NOT as a
-/// way around the rule: an earlier draft of this task spelled it that way
-/// precisely because Rule A then keyed on `+` alone, which hid this site and
-/// advertised an undetectable spelling to every future author of a real
-/// deadline. Rule A now matches both spellings, and the escape does the
-/// arguing.
-fn far_future_stamp() -> Instant {
-    // The offset is bound on one line so the escape sits on the matched line:
-    // both of the guard's rules are single-physical-line by design.
-    let stamp = Instant::now().checked_add(Duration::from_secs(3600)); // wallclock:allow -- see above
-    stamp.expect("an hour past now is representable as an Instant")
+/// A watcher whose only event source is the returned `EventSink`, timed by `clock`.
+fn scripted_watcher(
+    target_file: Option<&str>,
+    clock: &ManualClock,
+    callback: impl Fn(FileEvent) + Send + 'static,
+) -> (FileWatcher, EventSink) {
+    let mut handed = None;
+    let watcher = FileWatcher::with_source(
+        |sink| {
+            handed = Some(sink);
+            Ok(())
+        },
+        target_file.map(PathBuf::from),
+        clock.clone(),
+        callback,
+    )
+    .expect("a scripted source cannot fail to start");
+    let sink = handed.expect("with_source hands the sink to the source starter");
+    (watcher, sink)
 }
 
-/// An `Instant` far enough BEFORE the present that a `Debouncer` entry
-/// stamped with it is ALREADY ready to drain -- the mirror of
-/// [`far_future_stamp`], and the seam the drive-half test just below rests
-/// on.
-///
-/// No escape is needed here and none is taken: subtracting from the raw clock
-/// is not a deadline. `Debouncer::drain_ready` asks
-/// `now.duration_since(last_seen) >= window`, so moving `last_seen` FURTHER
-/// into the past only makes that hold sooner. The direction is monotone under
-/// descheduling -- the safe one -- exactly like the lower bounds
-/// `tests/infra/test_no_new_wallclock_rust_deadlines.sh` deliberately does
-/// not match, and unlike the future offset above, which has to argue its case
-/// with an escape.
-///
-/// ONE SECOND, not the hour an earlier draft used, and the fallback is LOUD
-/// (#6438 review). On Linux an `Instant` is CLOCK_MONOTONIC -- time since boot
-/// -- so an offset larger than the host's uptime is not representable, and an
-/// hour is a realistic uptime for a freshly booted CI VM or container. With a
-/// silent `unwrap_or(now)` the stamp there was not already-elapsed at all: the
-/// caller quietly degraded into an ordinary 100ms-debounce delivery test,
-/// still green, testing something other than its name -- the same silent
-/// vacuity this task exists to remove elsewhere in this file. A second is an
-/// order of magnitude past DEBOUNCE_DURATION, which is all the callers need,
-/// and is representable on any host that has been up long enough to run a
-/// test at all; `expect` rather than a fallback so that if it somehow is not,
-/// the run says so instead of quietly testing less.
-///
-/// `checked_sub` rather than `-` for the same reason: `Instant - Duration`
-/// panics on underflow with no message worth reading.
-fn already_elapsed_stamp() -> Instant {
-    let now = Instant::now();
-    now.checked_sub(Duration::from_secs(1))
-        .expect("a second before now is representable as an Instant (host uptime < 1s?)")
+/// A content write to `path`, as the notify backend reports one.
+fn modified(path: &str) -> Event {
+    Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content))).add_path(path.into())
 }
 
-/// THE DRIVE HALF of `FileWatcher::record_pending_for_test` -- the half
-/// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` below
-/// depends on and cannot exercise (#6438 review).
-///
-/// That test injects a future-stamped, structurally un-drainable entry and
-/// then asserts NON-delivery, and `pending_paths()` only proves the entry
-/// landed in the shared map. So the hook's documented claim to record
-/// "exactly as if the notify closure had observed a change ... same lock,
-/// same `Debouncer::record` call, same `notify_one` afterwards" was untested
-/// on its second half: delete the `cvar.notify_one()`, or wire the hook to a
-/// different `Condvar`, and every test in this file still passed green --
-/// while the equivalence that test's vacuity argument rests on had quietly
-/// stopped holding.
-///
-/// This test closes that by injecting an ALREADY-ELAPSED stamp and asserting
-/// the callback fires with that path.
-///
-/// WHY THERE ARE TWO PHASES, and why the first one alone is not enough. The
-/// notify only matters when the worker is ALREADY blocked in `cvar.wait`: if
-/// it has not reached its park yet, its next `drain_ready` finds the injected
-/// entry regardless and delivers it. A freshly constructed watcher is exactly
-/// that case -- the worker thread has just been spawned and, on a loaded
-/// host, may not have run a single iteration by the time the test injects. So
-/// a one-phase version of this test passes with `cvar.notify_one()` DELETED
-/// from the hook, which was measured, not assumed (#6438 review: the deleted
-/// -notify build passed the one-phase form in 0.02s).
-///
-/// The second phase closes it. Once the first delivery has been observed the
-/// worker has drained the map and is on its way back to an INDEFINITE park --
-/// `next_wait` returns `None` on an empty debouncer, so that park has no
-/// timeout that could paper over a missing wire. The settle delay before the
-/// second injection is not a budget and nothing is asserted about it: a
-/// LONGER delay only makes the worker more certainly parked, so the mutation
-/// -catching power of this test grows under load rather than inverting, and
-/// the delivery assertion itself passes either way while the hook is correct.
-/// With `notify_one()` removed the second phase hangs and fails on its
-/// budget, which is what makes this test the drive half's real pin.
-///
-/// LOAD DIRECTION, per this file's REAL-CLOCK LEDGER: this is the blessed
-/// shape -- a generous budget paired with a hard POSITIVE assert, with no
-/// upper bound on elapsed time anywhere. Descheduling only makes an
-/// already-elapsed entry MORE ready, never less, so there is no window to
-/// miss here (which is exactly what made the pre-#6438 form of the test below
-/// flaky) and nothing that inverts under load.
-#[test]
-fn watcher_delivers_an_injected_pending_entry_whose_window_has_already_elapsed() {
-    let dir = tempfile::tempdir().unwrap();
+/// A file creation, as the notify backend reports one.
+fn created(path: &str) -> Event {
+    Event::new(EventKind::Create(CreateKind::File)).add_path(path.into())
+}
 
+/// A file removal, as the notify backend reports one.
+fn removed(path: &str) -> Event {
+    Event::new(EventKind::Remove(RemoveKind::File)).add_path(path.into())
+}
+
+/// A read, which the notify backend reports but the watcher ignores.
+fn accessed(path: &str) -> Event {
+    Event::new(EventKind::Access(AccessKind::Read)).add_path(path.into())
+}
+
+/// A recorder of every `Changed` path the watcher delivers.
+fn changed_paths_recorder() -> (
+    Arc<Mutex<Vec<PathBuf>>>,
+    impl Fn(FileEvent) + Send + 'static,
+) {
     let received: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let received_clone = received.clone();
-
-    // Nothing is written to disk in this test either, so -- as in the discard
-    // test below -- the notify closure cannot produce an event of its own and
-    // every path that reaches `received` came through the injection hook.
-    let Some(watcher) = try_watcher(dir.path(), None, move |event| {
+    let pushed = received.clone();
+    let callback = move |event| {
         if let FileEvent::Changed(path) = event {
-            received_clone.lock().unwrap().push(path);
+            pushed.lock().unwrap().push(path);
         }
-    }) else {
-        return;
     };
+    (received, callback)
+}
 
-    // PHASE 1: the record -> drain -> callback path itself. The worker may
-    // still be starting up here, so this phase does not depend on the notify.
-    watcher.record_pending_for_test(
-        dir.path().join("first.ri"),
-        ChangeKind::Changed,
-        already_elapsed_stamp(),
+/// A recorder of every event the watcher delivers, in delivery order.
+fn events_recorder() -> (
+    Arc<Mutex<Vec<FileEvent>>>,
+    impl Fn(FileEvent) + Send + 'static,
+) {
+    let received: Arc<Mutex<Vec<FileEvent>>> = Arc::new(Mutex::new(vec![]));
+    let pushed = received.clone();
+    let callback = move |event: FileEvent| pushed.lock().unwrap().push(event);
+    (received, callback)
+}
+
+/// The path `event` reports a change to.
+fn path_of(event: &FileEvent) -> &Path {
+    match event {
+        FileEvent::Changed(path) | FileEvent::Removed(path) => path,
+    }
+}
+
+/// Whether `events` holds a delivery of `path`, of either kind.
+fn has_delivery_of(events: &[FileEvent], path: &str) -> bool {
+    events.iter().any(|event| path_of(event) == Path::new(path))
+}
+
+/// Wait until `events` holds a delivery of the control `path`, then drop
+/// `watcher`, so `events` can be checked for what is ABSENT.
+///
+/// After this returns, every change observed before the control has been
+/// delivered or discarded for good: `Drop` joins the worker only once it has
+/// finished the batch holding the control, and a change observed earlier was
+/// stamped no later, so it was ready no later and fell in that batch or an
+/// earlier one.
+fn drop_once_delivered(watcher: FileWatcher, events: &Arc<Mutex<Vec<FileEvent>>>, path: &str) {
+    let arrived = wait_for(events, Duration::from_secs(10), |events| {
+        has_delivery_of(events, path)
+    });
+    assert!(
+        arrived,
+        "the control change to {path} was never delivered, so nothing can be \
+         concluded about the changes observed before it; got: {:?}",
+        *events.lock().unwrap()
     );
+    drop(watcher);
+}
+
+/// Wrap `callback` so each delivery first notes how many times `clock` had
+/// been read by then, for [`wait_until_parked`].
+fn noting_reads_at_delivery(
+    clock: &ManualClock,
+    callback: impl Fn(FileEvent) + Send + 'static,
+) -> (Arc<AtomicUsize>, impl Fn(FileEvent) + Send + 'static) {
+    let reads_at_delivery = Arc::new(AtomicUsize::new(0));
+    let noted = reads_at_delivery.clone();
+    let clock = clock.clone();
+    let callback = move |event: FileEvent| {
+        noted.store(clock.reads(), Ordering::SeqCst);
+        callback(event);
+    };
+    (reads_at_delivery, callback)
+}
+
+/// Wait until the worker, after a delivery that left nothing pending, has read
+/// the clock again at the top of its loop.
+///
+/// It holds the debouncer lock from that reading until it waits on its condvar
+/// with no timeout, which releases the lock. So an `observe` or a `drop` that
+/// follows takes the lock only once the worker is in that wait, and only its
+/// notify can wake it.
+fn wait_until_parked(clock: &ManualClock, reads_at_delivery: &AtomicUsize) {
+    let seen = reads_at_delivery.load(Ordering::SeqCst);
+    let returned = wait_until(Duration::from_secs(10), || clock.reads() > seen);
+    assert!(
+        returned,
+        "the worker never read its clock again after its latest delivery, so \
+         it never came back to wait for the next change"
+    );
+}
+
+/// A change is delivered once its quiet window has elapsed on the watcher's
+/// clock, and a second one is delivered after the worker has gone back to
+/// sleep with nothing pending.
+///
+/// Phase 2 is what fails if `EventSink::observe` stops waking the worker: with
+/// an empty debouncer the worker waits on its condvar with no timeout, so only
+/// that wake can bring it back. `wait_until_parked` puts the worker in that
+/// wait before the second change is observed.
+#[test]
+fn watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks() {
+    let clock = ManualClock::new();
+    let (received, callback) = changed_paths_recorder();
+    let (reads_at_delivery, callback) = noting_reads_at_delivery(&clock, callback);
+    let (_watcher, sink) = scripted_watcher(None, &clock, callback);
+
+    sink.observe(modified("/scripted/first.ri"));
+    clock.advance(DEBOUNCE);
     let first_delivered = wait_for(&received, Duration::from_secs(10), |paths| {
         paths.iter().any(|p| p.ends_with("first.ri"))
     });
     assert!(
         first_delivered,
-        "an injected entry whose debounce window has already elapsed should be \
-         drained and delivered to the callback; got: {:?}",
+        "a change whose quiet window has elapsed on the watcher's clock should \
+         be delivered; got: {:?}",
         *received.lock().unwrap()
     );
 
-    // PHASE 2: the notify. The first delivery is proof the worker drained the
-    // map, so it is now heading for an indefinite `cvar.wait` -- see the doc
-    // comment for why this phase, and not the first, is what fails when
-    // `record_pending_for_test` stops waking the worker.
-    std::thread::sleep(Duration::from_millis(50));
-    watcher.record_pending_for_test(
-        dir.path().join("second.ri"),
-        ChangeKind::Changed,
-        already_elapsed_stamp(),
-    );
+    wait_until_parked(&clock, &reads_at_delivery);
+    sink.observe(modified("/scripted/second.ri"));
+    clock.advance(DEBOUNCE);
     let second_delivered = wait_for(&received, Duration::from_secs(10), |paths| {
         paths.iter().any(|p| p.ends_with("second.ri"))
     });
     assert!(
         second_delivered,
-        "an entry injected once the worker had already parked was never \
-         delivered -- the injection hook recorded into the debouncer without \
-         waking the worker (or woke a different condvar), which would also let \
-         the discard test below pass vacuously; got: {:?}",
+        "a change observed after the worker went idle was never delivered -- \
+         observing an event must wake the worker; got: {:?}",
         *received.lock().unwrap()
     );
 }
 
-/// `Drop` must WAKE and join a worker that is parked INDEFINITELY -- the one
-/// park shape in which `Drop`'s `notify_all` is load-bearing, and the only
-/// failure mode this test can have is a hang.
-///
-/// WHY THE PARK SHAPE IS THE WHOLE POINT (#6438 review). This test landed as
-/// `watcher_drop_joins_worker_without_hanging_even_with_a_pending_event`,
-/// which injected a future-stamped entry and dropped. That made it a strict
-/// subset of `watcher_drop_discards_a_pending_event_rather_than_delivering_it`
-/// just below -- same construction, same injection, same drop, and no
-/// assertion of its own -- so every failure it could see, that test saw first.
-/// Worse, its stated lost-wakeup rationale held in NEITHER test: with an entry
-/// pending, the worker parks in `wait_timeout` with a full debounce window as
-/// its budget, so a `Drop` that never notified would still be joined about a
-/// window later and nothing would notice.
-///
-/// A worker with an EMPTY debouncer parks in `Condvar::wait` with no timeout
-/// at all (`next_wait` returns `None`), so there is no timeout to paper over a
-/// missing wire: delete `notify_all` from `Drop` and this test hangs. Getting
-/// the worker there is what the first half does -- an already-elapsed entry is
-/// injected and its delivery awaited, and that delivery is the proof the
-/// worker ran, drained the map, and is on its way back to the indefinite park.
-///
-/// WHAT THIS OWNS THAT NOTHING ELSE DOES: the attribution. The scope-exit drop
-/// ending `watcher_delivers_an_injected_pending_entry_whose_window_has_already_elapsed`
-/// leaves a worker parked the same way and so would hang too -- but
-/// incidentally, as a side effect of a test about delivery, and one edit to
-/// that test's ending would remove the coverage with nothing to say so. Here
-/// the contract is named, the precondition is established deliberately, and a
-/// hang reads as what it is.
-///
-/// RETURNING AT ALL IS THE ASSERTION -- the honest statement of "`Drop` must
-/// not hang", and what the deleted `elapsed` upper bound was really guarding
-/// (see the tombstone in the body).
-///
-/// LOAD DIRECTION, per this file's REAL-CLOCK LEDGER: the delivery budget is
-/// the blessed shape (generous budget, hard POSITIVE assert, on an
-/// already-elapsed entry that descheduling only makes readier), and the settle
-/// delay is not a budget -- a longer one only makes the worker more certainly
-/// parked, so load strengthens this test rather than inverting it.
-#[test]
-fn watcher_drop_wakes_and_joins_a_worker_parked_indefinitely() {
-    let dir = tempfile::tempdir().unwrap();
-
-    let delivered: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let delivered_clone = delivered.clone();
-
-    let Some(watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            delivered_clone.lock().unwrap().push(path);
+/// A watcher on the real notify backend over `dir`, recording every event it
+/// delivers except the probe's, returned once a probe write has confirmed its
+/// watch is live. `None` when the host's inotify resources are exhausted.
+fn live_watcher(dir: &Path) -> Option<(FileWatcher, Arc<Mutex<Vec<FileEvent>>>)> {
+    let (events, record) = events_recorder();
+    let probe_seen = Arc::new(AtomicBool::new(false));
+    let probe_seen_clone = probe_seen.clone();
+    let watcher = try_watcher(dir, None, move |event| {
+        if matches!(&event, FileEvent::Changed(path) if path.ends_with("probe.ri")) {
+            probe_seen_clone.store(true, Ordering::SeqCst);
+            return;
         }
-    }) else {
+        record(event);
+    })?;
+
+    let registered = wait_for_watch_registration(dir, &probe_seen);
+    assert!(
+        registered,
+        "the watcher never delivered a probe event, so the directory watch \
+         was never confirmed live -- a change made next could have been \
+         lost outright and this run could not exercise its detection"
+    );
+    Some((watcher, events))
+}
+
+/// End to end through `FileWatcher::new`'s notify wiring: a real write in a
+/// real directory is delivered as `Changed`.
+#[test]
+fn watcher_detects_ri_file_modification() {
+    let dir = tempfile::tempdir().unwrap();
+    let ri_file = dir.path().join("test.ri");
+    std::fs::write(&ri_file, "structure Bracket {}").unwrap();
+    let Some((_watcher, events)) = live_watcher(dir.path()) else {
         return;
     };
 
-    // Drive one full record -> drain -> deliver cycle. The delivery is this
-    // test's precondition: it proves the worker emptied the debouncer, which
-    // is what sends it into an indefinite park rather than a timed one.
-    watcher.record_pending_for_test(
-        dir.path().join("parked.ri"),
-        ChangeKind::Changed,
-        already_elapsed_stamp(),
+    std::fs::write(&ri_file, "structure Bracket { param width = 80mm }").unwrap();
+
+    let found = wait_for(&events, Duration::from_secs(10), |events| {
+        events
+            .iter()
+            .any(|event| matches!(event, FileEvent::Changed(path) if path.ends_with("test.ri")))
+    });
+    assert!(
+        found,
+        "the write to test.ri should be delivered as Changed, got: {:?}",
+        *events.lock().unwrap()
     );
+}
+
+/// End to end through `FileWatcher::new`'s notify wiring: a real deletion in a
+/// real directory is delivered as `Removed`. The scripted tests take for
+/// granted that the notify backend reports a deletion as a Remove event; this
+/// is the test that checks it.
+#[test]
+fn watcher_detects_ri_file_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let ri_file = dir.path().join("test.ri");
+    std::fs::write(&ri_file, "structure Bracket {}").unwrap();
+    let Some((_watcher, events)) = live_watcher(dir.path()) else {
+        return;
+    };
+
+    std::fs::remove_file(&ri_file).unwrap();
+
+    let found = wait_for(&events, Duration::from_secs(10), |events| {
+        events
+            .iter()
+            .any(|event| matches!(event, FileEvent::Removed(path) if path.ends_with("test.ri")))
+    });
+    assert!(
+        found,
+        "the deletion of test.ri should be delivered as Removed, got: {:?}",
+        *events.lock().unwrap()
+    );
+}
+
+#[test]
+fn watcher_ignores_non_ri_file_changes() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
+
+    sink.observe(modified("/scripted/notes.txt"));
+    sink.observe(modified("/scripted/control.ri"));
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/control.ri");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![FileEvent::Changed(PathBuf::from("/scripted/control.ri"))],
+        "a change to a file that is not .ri should never be delivered"
+    );
+}
+
+#[test]
+fn watcher_with_target_file_only_fires_for_that_file() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let (watcher, sink) = scripted_watcher(Some("project.ri"), &clock, callback);
+
+    sink.observe(modified("/scripted/other.ri"));
+    sink.observe(modified("/scripted/project.ri"));
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/project.ri");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![FileEvent::Changed(PathBuf::from("/scripted/project.ri"))],
+        "with target_file set, a change to any other .ri file should never be delivered"
+    );
+}
+
+/// The `target_file` filter applies to `Changed` only: the removal of another
+/// `.ri` file is still delivered.
+#[test]
+fn watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let (_watcher, sink) = scripted_watcher(Some("target.ri"), &clock, callback);
+
+    sink.observe(removed("/scripted/scratch.ri"));
+    clock.advance(DEBOUNCE);
+    let expected = FileEvent::Removed(PathBuf::from("/scripted/scratch.ri"));
+    let found = wait_for(&events, Duration::from_secs(10), |events| {
+        events.contains(&expected)
+    });
+
+    assert!(
+        found,
+        "the removal of scratch.ri should be delivered even though \
+         target_file names target.ri; got: {:?}",
+        *events.lock().unwrap()
+    );
+}
+
+#[test]
+fn watcher_maps_create_and_modify_to_changed_and_remove_to_removed_and_ignores_other_kinds() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
+
+    sink.observe(accessed("/scripted/d.ri"));
+    sink.observe(created("/scripted/a.ri"));
+    sink.observe(modified("/scripted/b.ri"));
+    sink.observe(removed("/scripted/c.ri"));
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/c.ri");
+
+    let mut delivered = events.lock().unwrap().clone();
+    delivered.sort_by(|x, y| path_of(x).cmp(path_of(y)));
+    assert_eq!(
+        delivered,
+        vec![
+            FileEvent::Changed(PathBuf::from("/scripted/a.ri")),
+            FileEvent::Changed(PathBuf::from("/scripted/b.ri")),
+            FileEvent::Removed(PathBuf::from("/scripted/c.ri")),
+        ],
+        "create and modify should be delivered as Changed, remove as Removed, \
+         and a read not at all"
+    );
+}
+
+/// The watcher fires on the trailing edge: a change is held until its quiet
+/// window has elapsed. `late.ri` is observed half a window before the clock
+/// stops, so it must still be pending when the watcher is dropped, and
+/// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` pins that
+/// a pending change is then discarded.
+///
+/// Before the clock moves on, the test waits for the worker to read it once
+/// after `late.ri` was observed. The worker drains the debouncer on that
+/// reading, with `late.ri` pending and inside its window, so a watcher that
+/// delivered early would deliver it then, and `Drop` waits for a delivery in
+/// progress to finish. Such a watcher may instead have delivered `late.ri`
+/// and gone to sleep before the count was taken, so a delivery of `late.ri`
+/// also ends the wait, and the assertion at the end reports it.
+#[test]
+fn watcher_does_not_deliver_a_change_before_its_quiet_window_elapses() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
+
+    sink.observe(modified("/scripted/control.ri"));
+    clock.advance(DEBOUNCE / 2);
+    sink.observe(modified("/scripted/late.ri"));
+    let reads_after_late = clock.reads();
+    let drained_with_late_pending = wait_until(Duration::from_secs(10), || {
+        clock.reads() > reads_after_late
+            || has_delivery_of(&events.lock().unwrap(), "/scripted/late.ri")
+    });
+    assert!(
+        drained_with_late_pending,
+        "the worker never read its clock after late.ri was observed, so this \
+         run never gave it the chance to deliver late.ri early"
+    );
+    clock.advance(DEBOUNCE / 2);
+    drop_once_delivered(watcher, &events, "/scripted/control.ri");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![FileEvent::Changed(PathBuf::from("/scripted/control.ri"))],
+        "late.ri's quiet window had not elapsed, so it should not have been delivered"
+    );
+}
+
+/// Papercut #11: a non-atomic write (e.g. a truncate, then an append in a
+/// separate syscall) reaches the watcher as several events on one path. They
+/// coalesce into ONE delivery, fired after the path goes quiet and carrying
+/// the latest kind, so the callback reads the file once, in its final state.
+#[test]
+fn watcher_coalesces_a_burst_on_one_path_into_one_delivery_of_the_latest_kind() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
+
+    sink.observe(modified("/scripted/deck.ri"));
+    clock.advance(Duration::from_millis(40));
+    sink.observe(removed("/scripted/deck.ri"));
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/deck.ri");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![FileEvent::Removed(PathBuf::from("/scripted/deck.ri"))],
+        "a burst of events on one path should be delivered once, as its latest kind"
+    );
+}
+
+/// A callback that panics must not stop delivery: the worker catches the
+/// unwind and keeps draining the debouncer.
+#[test]
+fn watcher_survives_a_panicking_callback_and_keeps_delivering_later_events() {
+    let clock = ManualClock::new();
+    let received: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
+    let received_clone = received.clone();
+    let panicked = Arc::new(AtomicBool::new(false));
+    let panicked_clone = panicked.clone();
+    let (_watcher, sink) = scripted_watcher(None, &clock, move |event| {
+        if let FileEvent::Changed(path) = event {
+            if path.ends_with("first.ri") {
+                panicked_clone.store(true, Ordering::SeqCst);
+                panic!("simulated callback panic on first.ri");
+            }
+            received_clone.lock().unwrap().push(path);
+        }
+    });
+
+    sink.observe(modified("/scripted/first.ri"));
+    clock.advance(DEBOUNCE);
+    assert!(
+        wait_until(Duration::from_secs(10), || panicked.load(Ordering::SeqCst)),
+        "the callback never received first.ri, so this run did not exercise a panicking callback"
+    );
+
+    sink.observe(modified("/scripted/second.ri"));
+    clock.advance(DEBOUNCE);
+    let found = wait_for(&received, Duration::from_secs(10), |paths| {
+        paths.iter().any(|p| p.ends_with("second.ri"))
+    });
+    assert!(
+        found,
+        "the watcher should keep delivering after a callback panic; got: {:?}",
+        *received.lock().unwrap()
+    );
+}
+
+/// `Drop` must wake and join a worker that is waiting with nothing pending --
+/// the one wait with no timeout, so the only one in which `Drop`'s
+/// `notify_all` is load-bearing. Returning at all is the assertion.
+///
+/// The delivery empties the debouncer, which sends the worker into that
+/// untimed wait, and `wait_until_parked` puts it there before the drop.
+#[test]
+fn watcher_drop_wakes_and_joins_a_worker_parked_indefinitely() {
+    let clock = ManualClock::new();
+    let (delivered, callback) = changed_paths_recorder();
+    let (reads_at_delivery, callback) = noting_reads_at_delivery(&clock, callback);
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
+
+    sink.observe(modified("/scripted/parked.ri"));
+    clock.advance(DEBOUNCE);
     let drained = wait_for(&delivered, Duration::from_secs(10), |paths| {
         paths.iter().any(|p| p.ends_with("parked.ri"))
     });
     assert!(
         drained,
-        "the injected entry should be delivered, leaving the debouncer empty \
-         and the worker heading for an indefinite park; got: {:?}",
+        "the change should be delivered, leaving the debouncer empty and the \
+         worker heading for an untimed wait; got: {:?}",
         *delivered.lock().unwrap()
     );
 
-    // Settle, so the worker has reached that park before the drop below.
-    // Nothing is asserted about this delay; see the doc comment.
-    std::thread::sleep(Duration::from_millis(50));
-
+    wait_until_parked(&clock, &reads_at_delivery);
     drop(watcher);
 
-    // A real-clock upper bound around the `drop` above -- `elapsed` compared
-    // against a two-second `Duration` -- was removed here (#6438). It
-    // contradicted this file's own
-    // monotone-under-descheduling invariant stated above the `wait_*` tests:
-    // an upper bound on elapsed time INVERTS under load -- a host that
-    // deschedules this thread for two seconds fails a correct `Drop` -- which
-    // is precisely the shape already deleted in the
-    // `wait_until_with_retry_returns_true_without_waiting_when_already_satisfied`
-    // tombstone. Widening it would only have traded a flake for a
-    // non-discriminating bound.
-    //
-    // Nothing is lost: the assertion's only real job was catching a
-    // lost-wakeup HANG, and a hang is still caught loudly, by the harness
-    // rather than by this thread. .config/nextest.toml sets
-    // `slow-timeout = { period = "120s", terminate-after = 10 }`, so a `drop`
-    // that never returns is reported as a slow test and then terminated,
-    // instead of silently passing. Please do not "restore" the bound.
+    // No upper bound on the time `drop` takes is asserted here: one would
+    // invert under load and fail a correct `Drop` (#6438 removed it). A `drop`
+    // that never returns is reported and then terminated by nextest's
+    // `slow-timeout` / `terminate-after` in .config/nextest.toml. Please do
+    // not "restore" the bound.
 }
 
-/// Pins the "pending-on-shutdown is dropped, not flushed" contract
-/// documented on `FileWatcher::new`: a change still sitting in the
-/// `Debouncer` when `Drop` runs (its quiet window hasn't elapsed yet) is
-/// silently discarded rather than delivered to the callback. This is a
-/// deliberate design choice, not an oversight -- this test pins it
-/// explicitly so a future change that decided to flush pending events on
-/// shutdown instead would fail here rather than silently altering
-/// observable behavior with nothing to catch it.
+/// A change still inside its quiet window when the watcher is dropped is
+/// discarded, not delivered: `Drop` stops the worker without flushing.
 ///
-/// HOW THE PENDING ENTRY GETS THERE, and why that is no longer a race
-/// (#6438). This test used to write a real file, wait for the directory
-/// watch to be confirmed live, then poll `pending_paths()` on a 2ms cadence
-/// trying to catch the entry inside its 100ms debounce window. That window
-/// is the ONLY interval in which the entry is observable, so a loaded host
-/// that descheduled the polling thread straight past it made the test
-/// hard-fail on its 5s deadline even though the watcher had behaved
-/// perfectly and the event had been delivered normally. Nothing was lost and
-/// nothing was wrong; the test simply lost a 100ms real-time race. Widening
-/// the deadline could never have helped -- the thing being polled for was
-/// already gone. That is the flake this task exists to kill, and the fourth
-/// instance of the class in this file.
+/// The clock never advances, so the change cannot become ready however long
+/// the test runs, and `observe` records it before returning, so it is pending
+/// when `drop` runs. Its partner
+/// `watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks`
+/// shows the same change IS delivered once the clock moves past its window.
 ///
-/// The pending entry is now injected directly, through
-/// `FileWatcher::record_pending_for_test`, stamped at `far_future_stamp()`.
-/// A future-stamped entry is structurally un-drainable, so "an entry is
-/// pending when `Drop` runs" is an invariant rather than a race, and the
-/// discard assertion below is UNCONDITIONAL.
-///
-/// WHAT THAT IS, AND IS NOT, STRONGER THAN (#6438 review). On the axis that
-/// produced the flake it is strictly stronger: the precondition is checked
-/// rather than raced, and the assertion can no longer degrade to the pre-fix
-/// form's `eprintln!` skip when its re-snapshot went stale. On REGRESSION
-/// COVERAGE it is narrower, and saying otherwise would mislead the next
-/// reader into thinking this test owns more than it does:
-///   * A `Drop` that delivered pending entries unconditionally, ignoring the
-///     debounce window, still fails here. That is the shape the contract
-///     forbids most directly, and it is the shape this test owns.
-///   * A `Drop` that flushed via `drain_ready(Instant::now())` before joining
-///     would find a future-stamped entry NOT ready, deliver nothing, and pass
-///     this test unchanged. The load-bearing half of that shape does have an
-///     owner, just not here:
-///     `debouncer_lone_record_becomes_ready_only_after_the_window_elapses`
-///     pins that a drain at a `now` inside the quiet window returns nothing,
-///     so a `drain_ready` that began handing back not-yet-ready entries goes
-///     red there, deterministically. What is genuinely uncovered is only the
-///     WIRING -- a shutdown path that calls a flush at all -- and no test in
-///     this file can cover that without re-introducing the 100ms real-time
-///     race this task exists to remove.
-///   * A `Drop` that WAITED for the debouncer to drain would hang rather than
-///     fail with the message below. That is reported by the harness, not by
-///     this thread: `.config/nextest.toml` sets `slow-timeout` with
-///     `terminate-after`, the same backstop the two tombstones in this file
-///     rely on in place of their deleted upper bounds.
-///
-/// The contract exercised is still exactly the real one: `Drop` never reads
-/// `last_seen`. It sets `shutdown` under the mutex, notifies the condvar and
-/// joins; the worker returns at the top of its loop without draining. The
-/// future stamp changes only how the entry got into the map, never what
-/// `Drop` does with it.
-///
-/// Nothing is lost by dropping the real write either -- the full
-/// inotify -> debouncer -> callback path stays covered end to end by
-/// `watcher_detects_ri_file_modification`, `watcher_detects_ri_file_removal`,
-/// `watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files`,
-/// `watcher_rereads_final_content_after_nonatomic_truncate_then_append` and
-/// `watcher_survives_a_panicking_callback_and_keeps_delivering_later_events`.
+/// Not caught here: a `Drop` that flushed through `drain_ready(now)` would
+/// find nothing ready and pass. That a drain inside the window returns
+/// nothing is pinned by
+/// `debouncer_lone_record_becomes_ready_only_after_the_window_elapses`.
 #[test]
 fn watcher_drop_discards_a_pending_event_rather_than_delivering_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new();
+    let (received, callback) = changed_paths_recorder();
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
-    let received: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let received_clone = received.clone();
-
-    // No probe filter and no registration barrier any more: this test writes
-    // NOTHING to disk, so the notify closure cannot produce an event at all.
-    // Any path that reaches `received` is therefore a real violation of the
-    // discard contract rather than incidental probe traffic to be screened
-    // out -- which is why the callback can now push unconditionally.
-    let Some(watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            received_clone.lock().unwrap().push(path);
-        }
-    }) else {
-        return;
-    };
-
-    let ri_file = dir.path().join("abandoned.ri");
-    watcher.record_pending_for_test(ri_file.clone(), ChangeKind::Changed, far_future_stamp());
-    assert!(
-        watcher
-            .pending_paths()
-            .iter()
-            .any(|p| p.ends_with("abandoned.ri")),
-        "the injected entry should be pending before Drop -- otherwise this \
-         run does not exercise the discard-on-drop contract at all"
-    );
-
-    // `Drop` joins the worker thread before returning, so once this call is
-    // back the worker has already exited -- there's no race to poll for
-    // below; a direct snapshot is enough.
+    sink.observe(modified("/scripted/abandoned.ri"));
+    // `Drop` joins the worker before returning, so a snapshot after it is final.
     drop(watcher);
 
     let paths = received.lock().unwrap();
     assert!(
         paths.is_empty(),
-        "a change still pending in the Debouncer when Drop runs should be \
-         discarded, not delivered -- got: {:?}",
+        "a change still pending when Drop runs should be discarded, not \
+         delivered -- got: {:?}",
         *paths
     );
 }
@@ -2321,8 +1424,8 @@ fn watcher_drop_discards_a_pending_event_rather_than_delivering_it() {
 /// Constructing and immediately dropping a `FileWatcher` in a loop must
 /// always return -- a smoke test that `Drop` never hangs or leaks its
 /// worker thread across repeated rapid create/destroy cycles, as happens
-/// in the GUI when the user switches files and `create_watcher` runs again
-/// (main.rs re-creates the watcher on `open_file`).
+/// in the GUI when the user switches files and `repoint_watcher` runs again
+/// (main.rs re-creates the watcher on every open).
 ///
 /// `try_watcher` returning `None` mid-loop (OS inotify resources exhausted)
 /// is a legitimate environment skip, same as every other test in this
@@ -2351,5 +1454,98 @@ fn watcher_construct_and_drop_in_a_loop_never_hangs() {
          cycle could run -- this test would otherwise pass vacuously \
          without exercising Drop at all (see the SKIP message above for \
          the underlying try_watcher error)"
+    );
+}
+
+// ── Task 10940: repoint_watcher swaps which file the slot's watcher reports ──
+
+/// Write an empty `.ri` file named `name` into `dir` and return its canonical path.
+fn written_and_canonical(dir: &std::path::Path, name: &str) -> PathBuf {
+    let file = dir.join(name);
+    std::fs::write(&file, "").unwrap();
+    std::fs::canonicalize(&file).unwrap()
+}
+
+/// Re-point `slot` at `file`. Returns false, after a SKIP line, when the host's
+/// inotify resources are exhausted.
+fn repoint_or_skip(slot: &Mutex<Option<FileWatcher>>, file: &std::path::Path) -> bool {
+    match crate::watcher::repoint_watcher(slot, file, |_| {}) {
+        Ok(()) => true,
+        Err(e) if is_watch_resource_exhaustion(&e) => {
+            eprintln!("SKIP: inotify resources exhausted: {e}");
+            false
+        }
+        Err(e) => panic!("re-pointing the watcher at {} failed: {e}", file.display()),
+    }
+}
+
+fn slot_watched_file(slot: &Mutex<Option<FileWatcher>>) -> Option<PathBuf> {
+    slot.lock()
+        .unwrap()
+        .as_ref()
+        .and_then(FileWatcher::watched_file)
+}
+
+#[test]
+fn repoint_watcher_points_the_slot_at_the_new_file_and_off_the_old_one() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let a = written_and_canonical(dir_a.path(), "a.ri");
+    let b = written_and_canonical(dir_b.path(), "b.ri");
+    let slot = Mutex::new(None::<FileWatcher>);
+
+    if !repoint_or_skip(&slot, &a) {
+        return;
+    }
+    assert_eq!(slot_watched_file(&slot), Some(a.clone()));
+
+    if !repoint_or_skip(&slot, &b) {
+        return;
+    }
+    let watched = slot_watched_file(&slot);
+    assert_eq!(watched, Some(b));
+    assert_ne!(watched, Some(a));
+}
+
+#[test]
+fn a_failed_repoint_leaves_the_slot_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = written_and_canonical(dir.path(), "a.ri");
+    let slot = Mutex::new(None::<FileWatcher>);
+
+    if !repoint_or_skip(&slot, &a) {
+        return;
+    }
+    let missing = dir.path().join("missing_dir").join("c.ri");
+    let result = crate::watcher::repoint_watcher(&slot, &missing, |_| {});
+
+    assert!(
+        result.is_err(),
+        "watching a file in a directory that does not exist must fail"
+    );
+    assert!(
+        slot.lock().unwrap().is_none(),
+        "a failed re-point must leave the slot empty, so the previous file is no longer watched"
+    );
+}
+
+#[test]
+fn a_repoint_at_a_path_naming_no_file_leaves_the_slot_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = written_and_canonical(dir.path(), "a.ri");
+    let slot = Mutex::new(None::<FileWatcher>);
+
+    if !repoint_or_skip(&slot, &a) {
+        return;
+    }
+    let result = crate::watcher::repoint_watcher(&slot, std::path::Path::new("/"), |_| {});
+
+    assert!(
+        result.is_err(),
+        "a path with no parent directory and no file name names nothing to watch"
+    );
+    assert!(
+        slot.lock().unwrap().is_none(),
+        "a re-point at a path naming no file must leave the slot empty, so the previous file is no longer watched"
     );
 }

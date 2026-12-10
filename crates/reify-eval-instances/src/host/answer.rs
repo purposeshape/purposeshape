@@ -1,0 +1,326 @@
+//! What the host answers at a typed path, in this crate's own terms: no
+//! engine type leaks into these.
+
+use std::any::Any;
+
+use reify_core::{DefinitionName, PathKey, PathName, PathStep};
+use reify_eval_core::{Erased, Value};
+use reify_eval_source::{Argument, MemberTable, Sense};
+
+use crate::cause::Class;
+use crate::cell_result::CellResult;
+use crate::elements::Elements;
+use crate::failure::InstanceFailure;
+use crate::forall_block::BlockElements;
+use crate::forall_values::BlockValues;
+use crate::instance::PresentInstance;
+use crate::problem::{
+    ChildInstances, GuardAt, OutsideReads, Problem, ProblemChild, ProblemUnknown, UnknownAt,
+};
+use crate::step_map;
+use crate::summary_result::{Group, SummaryResult};
+use crate::verdict::{Verdict, VerdictState};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostAnswer {
+    Absent,
+    /// An instance, a collection of instances, or a forall block.
+    Present,
+    /// A cell's value.
+    Value(reify_ir::Value),
+    /// A verdict: a constraint's, or the built-in one on arguments.
+    Verdict(VerdictAnswer),
+    /// An instance's summary.
+    Summary(SummaryAnswer),
+    /// What an instance tells a solve.
+    Problem(ProblemAnswer),
+    Failed(AnswerFailure),
+    /// No answer follows from the inputs: a failure outside them, as text.
+    Pending(String),
+    /// A value of a type no answer classifies yet, by its type's name.
+    Internal(&'static str),
+}
+
+/// A verdict's state, and when it is undetermined, the class of why. Its
+/// refs are not here: an explanation by path is the session layer's
+/// (#10551).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerdictAnswer {
+    Satisfied,
+    Violated,
+    Undetermined(Class),
+}
+
+/// A summary's counts in each of its four groups. What is counted is not
+/// here, for the same reason as a verdict's refs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummaryAnswer {
+    pub constraints: GroupCounts,
+    /// Everything at or below a purpose instance.
+    pub purposes: GroupCounts,
+    /// The built-in verdicts on arguments.
+    pub arguments: GroupCounts,
+    /// The members that failed.
+    pub members: GroupCounts,
+}
+
+/// What one group of a summary counts, the undetermined by class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupCounts {
+    pub violated: u32,
+    pub undetermined_partial: u32,
+    pub undetermined_other: u32,
+    pub failed: u32,
+}
+
+/// A summary's counts summed over its groups, the undetermined of both
+/// classes together: what a summary expectation states (PRD 5.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub violated: u32,
+    pub undetermined: u32,
+    pub failed: u32,
+}
+
+impl SummaryAnswer {
+    /// The summary's counts, summed over the groups.
+    // G-allow: an expectation's three counts (PRD 5.4); the corpus runner reads it, and the session layer's `check` (#10551) will
+    pub fn totals(&self) -> Totals {
+        [
+            self.constraints,
+            self.purposes,
+            self.arguments,
+            self.members,
+        ]
+        .iter()
+        .fold(Totals::default(), |totals, group| Totals {
+            violated: totals.violated + group.violated,
+            undetermined: totals.undetermined
+                + group.undetermined_partial
+                + group.undetermined_other,
+            failed: totals.failed + group.failed,
+        })
+    }
+}
+
+/// What an instance tells a solve (PRD 5.6 item 5), each step typed and
+/// relative to the instance: its unknowns, constraints and objectives with
+/// the guard cells each is under, what its constraints read from outside,
+/// and its children as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProblemAnswer {
+    pub unknowns: Vec<UnknownAnswer>,
+    pub constraints: Vec<ConstraintAnswer>,
+    pub objectives: Vec<ObjectiveAnswer>,
+    pub outside: OutsideReadsAnswer,
+    pub children: Vec<ChildAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownAnswer {
+    /// A named unknown's member, or an argument's `auto` site.
+    pub at: Vec<PathStep>,
+    pub guards: Vec<Vec<PathStep>>,
+    /// The guard an `auto` parameter is given under by its declarer.
+    pub given_under: Option<Vec<PathStep>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstraintAnswer {
+    pub at: Vec<PathStep>,
+    pub guards: Vec<Vec<PathStep>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectiveAnswer {
+    pub sense: Sense,
+    pub guards: Vec<Vec<PathStep>>,
+}
+
+/// The parameters whose arguments, and the names of the braces' writer,
+/// the instance's constraints can read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideReadsAnswer {
+    pub arguments: Vec<PathName>,
+    pub writer: Vec<PathName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildAnswer {
+    pub member: PathName,
+    pub definition: DefinitionName,
+    pub guards: Vec<Vec<PathStep>>,
+    pub instances: ChildInstancesAnswer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildInstancesAnswer {
+    One {
+        arguments: Vec<Argument>,
+        braces: Option<MemberTable>,
+    },
+    /// A list collection, as many as the count cell at `count` holds.
+    Counted {
+        count: Vec<PathStep>,
+    },
+    Keyed(Vec<KeyedChildAnswer>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedChildAnswer {
+    pub key: PathKey,
+    pub arguments: Vec<Argument>,
+    pub braces: Option<MemberTable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerFailure {
+    Cycle,
+    /// A depth or children limit of the snapshot.
+    Limit,
+    /// What the node read failed.
+    Blocked,
+    /// This crate's own failure.
+    Instance(InstanceFailure),
+    /// Whether the node is there is undetermined: a guard it is under is
+    /// undefined, of this class.
+    PresenceUndetermined(Class),
+    /// Any other failure of the core's, as text: a fault, not an outcome a
+    /// corpus row expects.
+    Fault(String),
+}
+
+/// The answer a value gives.
+pub(crate) fn of_value(value: &Erased) -> HostAnswer {
+    let any: &dyn Any = value;
+    if any.is::<PresentInstance>()
+        || any.is::<Elements>()
+        || any.is::<BlockElements>()
+        || any.is::<BlockValues>()
+    {
+        HostAnswer::Present
+    } else if let Some(cell) = any.downcast_ref::<CellResult>() {
+        HostAnswer::Value(cell.value.clone())
+    } else if let Some(verdict) = any.downcast_ref::<Verdict>() {
+        HostAnswer::Verdict(verdict_answer(verdict))
+    } else if let Some(summary) = any.downcast_ref::<SummaryResult>() {
+        HostAnswer::Summary(summary_answer(summary))
+    } else if let Some(problem) = any.downcast_ref::<Problem>() {
+        HostAnswer::Problem(problem_answer(problem))
+    } else {
+        HostAnswer::Internal(<Erased as Value>::type_name(value))
+    }
+}
+
+fn verdict_answer(verdict: &Verdict) -> VerdictAnswer {
+    match &verdict.state {
+        VerdictState::Satisfied => VerdictAnswer::Satisfied,
+        VerdictState::Violated => VerdictAnswer::Violated,
+        VerdictState::Undetermined(undefined) => VerdictAnswer::Undetermined(undefined.class()),
+    }
+}
+
+fn summary_answer(summary: &SummaryResult) -> SummaryAnswer {
+    SummaryAnswer {
+        constraints: group_counts(&summary.constraints),
+        purposes: group_counts(&summary.purposes),
+        arguments: group_counts(&summary.arguments),
+        members: group_counts(&summary.members),
+    }
+}
+
+fn group_counts(group: &Group) -> GroupCounts {
+    let count = |n: usize| u32::try_from(n).expect("a summary counts fewer than u32::MAX entries");
+    let of_class = |class| {
+        count(
+            group
+                .undetermined
+                .iter()
+                .filter(|(_, of)| *of == class)
+                .count(),
+        )
+    };
+    GroupCounts {
+        violated: count(group.violated.len()),
+        undetermined_partial: of_class(Class::Partial),
+        undetermined_other: of_class(Class::Other),
+        failed: count(group.failed.len()),
+    }
+}
+
+fn problem_answer(problem: &Problem) -> ProblemAnswer {
+    ProblemAnswer {
+        unknowns: problem.unknowns.iter().map(unknown_answer).collect(),
+        constraints: problem
+            .constraints
+            .iter()
+            .map(|constraint| ConstraintAnswer {
+                at: step_map::typed(&constraint.at),
+                guards: typed_guards(&constraint.guards),
+            })
+            .collect(),
+        objectives: problem
+            .objectives
+            .iter()
+            .map(|objective| ObjectiveAnswer {
+                sense: objective.sense,
+                guards: typed_guards(&objective.guards),
+            })
+            .collect(),
+        outside: outside_answer(&problem.outside),
+        children: problem.children.iter().map(child_answer).collect(),
+    }
+}
+
+fn unknown_answer(unknown: &ProblemUnknown) -> UnknownAnswer {
+    UnknownAnswer {
+        at: match &unknown.at {
+            UnknownAt::Member(step) => step_map::typed(step),
+            UnknownAt::Argument(site) => vec![PathStep::Auto(site.clone())],
+        },
+        guards: typed_guards(&unknown.guards),
+        given_under: unknown.given_under.as_ref().map(typed_guard),
+    }
+}
+
+fn outside_answer(outside: &OutsideReads) -> OutsideReadsAnswer {
+    OutsideReadsAnswer {
+        arguments: outside.arguments.clone(),
+        writer: outside.writer.clone(),
+    }
+}
+
+fn child_answer(child: &ProblemChild) -> ChildAnswer {
+    ChildAnswer {
+        member: child.member.clone(),
+        definition: child.definition.clone(),
+        guards: typed_guards(&child.guards),
+        instances: match &child.instances {
+            ChildInstances::One { arguments, braces } => ChildInstancesAnswer::One {
+                arguments: arguments.clone(),
+                braces: braces.clone(),
+            },
+            ChildInstances::Counted { count } => ChildInstancesAnswer::Counted {
+                count: step_map::typed(count),
+            },
+            ChildInstances::Keyed(entries) => ChildInstancesAnswer::Keyed(
+                entries
+                    .iter()
+                    .map(|entry| KeyedChildAnswer {
+                        key: entry.key.clone(),
+                        arguments: entry.arguments.clone(),
+                        braces: entry.braces.clone(),
+                    })
+                    .collect(),
+            ),
+        },
+    }
+}
+
+fn typed_guards(guards: &[GuardAt]) -> Vec<Vec<PathStep>> {
+    guards.iter().map(typed_guard).collect()
+}
+
+fn typed_guard(guard: &GuardAt) -> Vec<PathStep> {
+    guard.steps.iter().flat_map(step_map::typed).collect()
+}

@@ -33,13 +33,6 @@
 //! under observation across the gaps, and cargo runs one binary's tests on
 //! parallel threads — so without it a sibling's in-flight mesh-size clamp can
 //! land inside another's measurement window.
-//!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On stub
-//! builds this file is empty and the test binary contains zero tests —
-//! preserving the all-OK posture of `cargo test -p reify-kernel-gmsh` on
-//! hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 // The clamp probe and its serialising mutex, shared verbatim with
 // `tests/refine_volume_tests.rs` and `tests/mesh_size_option_hermeticity.rs`.
@@ -114,7 +107,7 @@ fn two_disjoint_unit_cubes() -> Mesh {
 ///
 /// The `ierr=` is load-bearing, which is why it is asserted in ONE place: the
 /// FFI layer formats a real failure as `<symbol>: ierr=<n> (<msg>)`, whereas
-/// the zero-tet backstop in `init::read_tet_connectivity` opens
+/// the zero-tet backstop in `tet_readback::read_tet_connectivity` opens
 /// `gmshModelMeshGenerate reported success but …`. Matching the bare symbol
 /// name would let a test pass having poisoned nothing and exercised no
 /// recovery — and a per-test copy of this assertion is exactly what drifts

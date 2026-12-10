@@ -35,7 +35,7 @@
 
 use reify_core::Severity;
 use reify_ir::Value;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib, scalar_si};
 
 /// Cantilever smoke source (compile-time include for binary/source sync).
 fn cantilever_source() -> &'static str {
@@ -46,12 +46,12 @@ fn cantilever_source() -> &'static str {
 /// `Value::StructureInstance`.
 fn extract_max_von_mises(result: &Value) -> f64 {
     match result {
-        Value::StructureInstance(data) => {
-            match data.fields.get(&"max_von_mises".to_string()) {
-                Some(Value::Scalar { si_value, .. }) => *si_value,
-                other => panic!("max_von_mises must be Scalar, got: {:?}", other),
-            }
-        }
+        Value::StructureInstance(data) => scalar_si(
+            data.fields
+                .get("max_von_mises")
+                .expect("ElasticResult has no `max_von_mises` field"),
+            "max_von_mises",
+        ),
         other => panic!("result must be StructureInstance, got: {:?}", other),
     }
 }
@@ -181,15 +181,16 @@ fn persistent_cache_cross_restart_round_trip() {
          key did not match",
     );
 
-    // (B4) result.max_von_mises must match Engine A's — value_from_elastic_result
-    //      must reconstruct faithfully from the on-disk entry.
+    // (B4) result.max_von_mises must match Engine A's — the persisted-record
+    //      rebuild must reconstruct faithfully from the on-disk entry.
     let result_val_b = find_elastic_result(&engine_b);
     let max_vm_b = extract_max_von_mises(&result_val_b);
     let rel_err = (max_vm_b - max_vm_a).abs() / max_vm_a.abs().max(f64::EPSILON);
     assert!(
         rel_err < 1e-10,
         "Engine B max_von_mises {:.6e} must match Engine A {:.6e} (rel_err={:.2e}); \
-         value_from_elastic_result must faithfully reconstruct the result",
+         build_elastic_result(&elastic_result_parts_from_persisted(..)) must faithfully \
+         reconstruct the result",
         max_vm_b,
         max_vm_a,
         rel_err,

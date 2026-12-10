@@ -27,7 +27,7 @@
 //! so the `const` was wrapped onto two lines.
 //!
 //! Whole-unit size (this root plus every `harness_tolerance/*.rs` module below) is
-//! measured and capped by `tests/infra/test_harness_kloc_cap.sh` rule (a).
+//! measured and capped by rule (a) of `docs/contributor/harness-layout-contract.md`.
 #[path = "harness_tolerance/result_carried_topology.rs"]
 mod result_carried_topology;
 #[path = "harness_tolerance/result_fallback_e2e.rs"]
@@ -38,6 +38,8 @@ mod result_fallback_orthogonality_boundary;
 mod result_match_e2e;
 #[path = "harness_tolerance/result_recovery_e2e.rs"]
 mod result_recovery_e2e;
+#[path = "harness_tolerance/tolerance_attribution.rs"]
+mod tolerance_attribution;
 #[path = "harness_tolerance/tolerance_combine.rs"]
 mod tolerance_combine;
 #[path = "harness_tolerance/tolerance_dispatch_budget.rs"]

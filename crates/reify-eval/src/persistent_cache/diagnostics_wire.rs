@@ -9,8 +9,7 @@
 
 use std::io;
 
-use reify_compute_contract::StructuredComputeDetail;
-use reify_solver_elastic::{DofDirection, ElementId, FeaDiagnosticDetail};
+use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode, StructuredComputeDetail};
 use serde::{Deserialize, Serialize};
 
 /// On-disk wire mirror of [`reify_core::Diagnostic`].
@@ -176,11 +175,11 @@ enum PersistedStructuredDetail {
     Fea(PersistedFeaDetail),
 }
 
-/// On-disk wire mirror of [`FeaDiagnosticDetail`]. Declaration order is the
+/// On-disk wire mirror of [`FeaDetail`]. Declaration order is the
 /// wire tag, exactly as for [`PersistedStructuredDetail`].
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 enum PersistedFeaDetail {
-    /// Each mode encoded by [`dof_direction_to_u8`].
+    /// Each mode encoded by [`rigid_body_mode_to_u8`].
     Unconstrained {
         rigid_body_modes: Vec<u8>,
     },
@@ -193,48 +192,50 @@ enum PersistedFeaDetail {
     },
 }
 
-/// Encode a [`DofDirection`] as its on-disk `u8` code: 0..=5 in
-/// [`DofDirection::all_rigid_body_modes`] order.
-fn dof_direction_to_u8(d: DofDirection) -> u8 {
-    match d {
-        DofDirection::TranslationX => 0,
-        DofDirection::TranslationY => 1,
-        DofDirection::TranslationZ => 2,
-        DofDirection::RotationX => 3,
-        DofDirection::RotationY => 4,
-        DofDirection::RotationZ => 5,
+/// Encode a [`RigidBodyMode`] as its on-disk `u8` code: 0..=5 in
+/// [`RigidBodyMode::ALL`] order. Explicit per variant, so the wire codes do
+/// not depend on the enum's declaration order.
+fn rigid_body_mode_to_u8(m: RigidBodyMode) -> u8 {
+    match m {
+        RigidBodyMode::TranslationX => 0,
+        RigidBodyMode::TranslationY => 1,
+        RigidBodyMode::TranslationZ => 2,
+        RigidBodyMode::RotationX => 3,
+        RigidBodyMode::RotationY => 4,
+        RigidBodyMode::RotationZ => 5,
     }
 }
 
-/// Decode an on-disk DOF code, rejecting unknown values with `InvalidData` so
-/// a corrupt or tampered entry surfaces as a cache miss rather than as a
-/// silently-wrong direction.
-fn dof_direction_from_u8(b: u8) -> io::Result<DofDirection> {
+/// Decode an on-disk rigid-body-mode code, rejecting unknown values with
+/// `InvalidData` so a corrupt or tampered entry surfaces as a cache miss
+/// rather than as a silently-wrong mode.
+fn rigid_body_mode_from_u8(b: u8) -> io::Result<RigidBodyMode> {
     match b {
-        0 => Ok(DofDirection::TranslationX),
-        1 => Ok(DofDirection::TranslationY),
-        2 => Ok(DofDirection::TranslationZ),
-        3 => Ok(DofDirection::RotationX),
-        4 => Ok(DofDirection::RotationY),
-        5 => Ok(DofDirection::RotationZ),
+        0 => Ok(RigidBodyMode::TranslationX),
+        1 => Ok(RigidBodyMode::TranslationY),
+        2 => Ok(RigidBodyMode::TranslationZ),
+        3 => Ok(RigidBodyMode::RotationX),
+        4 => Ok(RigidBodyMode::RotationY),
+        5 => Ok(RigidBodyMode::RotationZ),
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "PersistedFeaDetail unknown DofDirection code {other} \
+                "PersistedFeaDetail unknown RigidBodyMode code {other} \
                  (corrupted or tampered cache entry?)"
             ),
         )),
     }
 }
 
-/// Decode an on-disk element id, rejecting one this platform's `usize` cannot
-/// hold rather than truncating it into a different element.
+/// Decode an on-disk element id, rejecting one the contract's u32
+/// [`ElementId`] cannot hold rather than truncating it into a different
+/// element.
 fn element_id_from_u64(id: u64) -> io::Result<ElementId> {
-    usize::try_from(id).map(ElementId).map_err(|_| {
+    u32::try_from(id).map(ElementId).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "PersistedFeaDetail element id {id} does not fit in usize \
+                "PersistedFeaDetail element id {id} does not fit in u32 \
                  (corrupted or tampered cache entry?)"
             ),
         )
@@ -255,25 +256,21 @@ fn structured_detail_to_persisted(d: &StructuredComputeDetail) -> PersistedStruc
     }
 }
 
-fn fea_detail_to_persisted(d: &FeaDiagnosticDetail) -> PersistedFeaDetail {
+fn fea_detail_to_persisted(d: &FeaDetail) -> PersistedFeaDetail {
     match d {
-        FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => {
-            PersistedFeaDetail::Unconstrained {
-                rigid_body_modes: rigid_body_modes
-                    .iter()
-                    .copied()
-                    .map(dof_direction_to_u8)
-                    .collect(),
-            }
-        }
-        FeaDiagnosticDetail::ProblemElements { ids } => PersistedFeaDetail::ProblemElements {
-            element_ids: ids.iter().map(|id| id.0 as u64).collect(),
+        FeaDetail::Unconstrained { rigid_body_modes } => PersistedFeaDetail::Unconstrained {
+            rigid_body_modes: rigid_body_modes
+                .iter()
+                .copied()
+                .map(rigid_body_mode_to_u8)
+                .collect(),
         },
-        FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
-            PersistedFeaDetail::UnresolvedSelector {
-                selector_path: selector_path.clone(),
-            }
-        }
+        FeaDetail::ProblemElements { ids } => PersistedFeaDetail::ProblemElements {
+            element_ids: ids.iter().map(|id| u64::from(id.0)).collect(),
+        },
+        FeaDetail::UnresolvedSelector { selector_path } => PersistedFeaDetail::UnresolvedSelector {
+            selector_path: selector_path.clone(),
+        },
     }
 }
 
@@ -288,31 +285,25 @@ fn structured_detail_from_persisted(
     }
 }
 
-fn fea_detail_from_persisted(p: &PersistedFeaDetail) -> io::Result<FeaDiagnosticDetail> {
+fn fea_detail_from_persisted(p: &PersistedFeaDetail) -> io::Result<FeaDetail> {
     Ok(match p {
-        PersistedFeaDetail::Unconstrained { rigid_body_modes } => {
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: rigid_body_modes
-                    .iter()
-                    .copied()
-                    .map(dof_direction_from_u8)
-                    .collect::<io::Result<_>>()?,
-            }
-        }
-        PersistedFeaDetail::ProblemElements { element_ids } => {
-            FeaDiagnosticDetail::ProblemElements {
-                ids: element_ids
-                    .iter()
-                    .copied()
-                    .map(element_id_from_u64)
-                    .collect::<io::Result<_>>()?,
-            }
-        }
-        PersistedFeaDetail::UnresolvedSelector { selector_path } => {
-            FeaDiagnosticDetail::UnresolvedSelector {
-                selector_path: selector_path.clone(),
-            }
-        }
+        PersistedFeaDetail::Unconstrained { rigid_body_modes } => FeaDetail::Unconstrained {
+            rigid_body_modes: rigid_body_modes
+                .iter()
+                .copied()
+                .map(rigid_body_mode_from_u8)
+                .collect::<io::Result<_>>()?,
+        },
+        PersistedFeaDetail::ProblemElements { element_ids } => FeaDetail::ProblemElements {
+            ids: element_ids
+                .iter()
+                .copied()
+                .map(element_id_from_u64)
+                .collect::<io::Result<_>>()?,
+        },
+        PersistedFeaDetail::UnresolvedSelector { selector_path } => FeaDetail::UnresolvedSelector {
+            selector_path: selector_path.clone(),
+        },
     })
 }
 

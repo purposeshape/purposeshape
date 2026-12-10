@@ -16,7 +16,7 @@
 //!
 //! Serial and parallel builds produce bit-identical topology, sub-shape order
 //! and history, which is what persistent naming consumes; proven by
-//! `tests/harness_occt/boolean_parallel_determinism.rs`.
+//! `tests/harness_occt_boolean/boolean_parallel_determinism.rs`.
 //!
 //! In parallel mode OCCT runs the BOP loops on the process's single TBB runtime,
 //! shared with gmsh's OCCT, OpenVDB and Manifold, so they share one worker pool.

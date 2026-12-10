@@ -13,8 +13,6 @@
 //! These tests exercise a REAL OCCT-tessellated box (not a synthetic mesh) to
 //! catch exactly the gap that masked this bug before task-4336.
 
-#![cfg(has_occt)]
-
 use crate::common;
 use reify_ir::{GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
@@ -23,13 +21,13 @@ use reify_kernel_occt::OcctKernel;
 // Shared helper — build + tessellate a box solid
 // ---------------------------------------------------------------------------
 
-fn tessellate_box(width_mm: f64, height_mm: f64, depth_mm: f64, tol: f64) -> reify_ir::Mesh {
+fn tessellate_box(x_mm: f64, y_mm: f64, z_mm: f64, tol: f64) -> reify_ir::Mesh {
     let mut kernel = OcctKernel::new();
     let h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(width_mm * 1e-3),
-            height: Value::Real(height_mm * 1e-3),
-            depth: Value::Real(depth_mm * 1e-3),
+            size_x: Value::Real(x_mm * 1e-3),
+            size_y: Value::Real(y_mm * 1e-3),
+            size_z: Value::Real(z_mm * 1e-3),
         })
         .expect("Box creation should succeed");
     kernel
@@ -70,13 +68,12 @@ fn tessellated_box_welded_winding_is_closed_orientable_manifold() {
     // produces a shell with mixed-orientation faces).
 
     // Closed-orientable-manifold winding invariant, checked on the
-    // position-welded quotient topology via `Mesh::validate`'s Closed +
+    // position-welded quotient topology via `Mesh::check_mesh_contract`'s Closed +
     // ConsistentWinding obligations (INV-GEO-1) — the same directed-edge
     // invariant this test used to check by hand.  `tol=0.0`: this asserts
     // real OCCT tessellation output, not a distance-tolerant approximation.
-    let _validated = mesh.validate(0.0).expect(
-        "real OCCT box tessellation must satisfy the mesh contract after internal welding",
-    );
+    mesh.check_mesh_contract(0.0)
+        .expect("real OCCT box tessellation must satisfy the mesh contract after internal welding");
 
     common::assert_outward_wound(&mesh, "10x20x30 mm box");
 }

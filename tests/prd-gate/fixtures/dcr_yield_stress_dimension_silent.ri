@@ -1,5 +1,7 @@
 module dcr_yield_stress_dimension_silent
 
+import std.materials.fea
+
 // D3 decompose-phase RED before-image for PRD `docs/prds/v0_6/dimension-checked-readers.md`
 // leaf β, boundary row B5 — AMENDED at decompose.
 //
@@ -26,9 +28,8 @@ module dcr_yield_stress_dimension_silent
 //     where Scalar[kg·m^-1·s^-2] is declared (the walk sees through the
 //     Option).
 //   CHOKEPOINT: compile-time struct-ctor field conformance. This exit 1 is NOT
-//   β's signal. Machine pin: the gate-resident
-//   `ctor_conformance_corpus_residual_entries_are_all_live` (reify-compiler,
-//   harness_ctor_conformance_survey/disposition.rs).
+//   β's signal. Machine pin: the per-site `check`
+//   probes named in PERMANENT COMPILE-TIME REJECTION FIXTURE below.
 //   The whole file fails to compile, so the positive half (`correct` / `j_ok`)
 //   is no longer evaluated here either.
 //   How β (#6941) reads B5 instead: docs/notes/ctor-conformance-flip-leaf-signals.md.
@@ -40,11 +41,27 @@ module dcr_yield_stress_dimension_silent
 // WITHOUT adding Option-unwrapping would regress every `yield_stress` read to a
 // rejection, because `scalar_si`/`material_field_si` deliberately recurse into
 // `Option(Some(_))` (documented at common.rs:117-125).
+//
+// PERMANENT COMPILE-TIME REJECTION FIXTURE (reclassified by #8008, 2026-12):
+//   This file is now a permanent negative test. The `wrong` binding's ctor
+//   ArgTypeMismatch (yield_stress)
+//   is an IntendedRejection entry in CTOR_CONFORMANCE_REJECTION_FIXTURES
+//   (crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs),
+//   asserted per site by a `check` probe in
+//   tests/prd-gate/struct-ctor-conformance-probe-set.json, run by
+//   tests/infra/test_prd_gate_struct_ctor_conformance.sh.
+//   Do NOT dimension `wrong`: that turns the file into its positive twin
+//   and erases the defect it pins (rule 2 of
+//   docs/notes/ctor-conformance-flip-leaf-signals.md).
+//   The leaf's silent-unit RED is carried below the compiler by:
+//   * β, row B5:
+//       crates/reify-eval-fea-tests/tests/flexure_e2e.rs
+//         ::dimension_checked_readers::b5_a_length_yield_stress_is_refused_and_named
 
 structure def DcrYieldStressDimensionSilent {
     let wrong   = Steel_AISI_1045(yield_stress: some(310mm))
     let correct = Steel_AISI_1045()
 
-    let j_wrong = prb_cantilever_beam(20mm, 5mm, 0.5mm, wrong, point3(0mm, 0mm, 0mm), vec3(0.0, 1.0, 0.0))
-    let j_ok    = prb_cantilever_beam(20mm, 5mm, 0.5mm, correct, point3(0mm, 0mm, 0mm), vec3(0.0, 1.0, 0.0))
+    let j_wrong = prb_cantilever_beam(20mm, 5mm, 0.5mm, wrong, point3(0mm, 0mm, 0mm), dir(0.0, 1.0, 0.0))
+    let j_ok    = prb_cantilever_beam(20mm, 5mm, 0.5mm, correct, point3(0mm, 0mm, 0mm), dir(0.0, 1.0, 0.0))
 }
