@@ -1,0 +1,34 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod diagnostics_cache_replay_migration;
+mod edit_param_cell_commit_migration;
+mod engine_eval_commit_migration;
+mod joint_drive_cluster_formation;
+mod reset_per_build_state_classification;
+mod stock_extents_e2e;
+mod topology_diagnostic_denoise_e2e;
+mod nested_sub_derived_let_e2e;
+mod dimensioned_ctor_migration_si_values;
+mod export_unit_regime_e2e;
+mod underdetermined_support;
+mod let_tracing_transitive_e2e;
+mod instance_path_underdetermined_e2e;
+mod eval_cached_guarded_groups;
+mod redispatch_template_order_regression;
+mod fn_body_separator_value_faithfulness;
+mod polymorphic_zero_trait_eval;
+mod instance_scope_param_default_order;
+mod ctor_instance_support;
+mod ctor_instance_member_order;
+mod ctor_instance_geometry_selector;
+mod instance_scope_guarded_template_let;
+mod discrete_default_on_e2e;
+mod discrete_mixed_e2e;
+mod solver_posture_construction;
+mod viewport_unmeasured_attribution;
+mod first_class_frame_datum_eval;
+mod stdlib_material_preset_density_e2e;
+mod stdlib_fn_in_user_fn_body_e2e;
+mod def_env;
+mod engine_load;
+mod instance_scope_symbolic_mint;

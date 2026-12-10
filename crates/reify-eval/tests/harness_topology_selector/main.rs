@@ -1,0 +1,35 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod rounded_box_curated_fillet_e2e;
+mod selector_boundary_gate;
+mod selector_coercion_golden;
+mod selector_vocabulary_v2_e2e;
+mod selector_vocabulary_v2_leaf_wiring_e2e;
+mod selector_vocabulary_v2_mock;
+mod shell_channels_mapping;
+mod shell_channels_surfacing_e2e;
+mod shell_extract_compute_integration;
+mod shell_extract_gui_accessor;
+mod shell_extract_persistent_cache_round_trip;
+mod shell_mixed_region_validation;
+mod shell_too_thick_at_auto_falls_back;
+mod shell_too_thick_at_shell_annotation_errors;
+mod structural_query_bom;
+mod structural_query_descendants;
+mod structural_query_eval;
+mod structural_query_filter;
+mod topology_attribute_boolean_e2e;
+mod topology_attribute_e2e;
+mod topology_attribute_extrude_revolve_e2e;
+mod topology_attribute_local_features_e2e;
+mod topology_attribute_primitives_direct;
+mod topology_attribute_primitives_e2e;
+mod topology_attribute_resolver_e2e;
+mod topology_attribute_sweep_loft_e2e;
+mod topology_attribute_vertex_seeding;
+mod topology_correspondence_drop_diagnostic_e2e;
+mod topology_filtered_selectors;
+mod topology_filtered_selectors_mock;
+mod topology_selector_runtime;
+mod topology_selector_smoke_tests;
+mod topology_selectors_tests;
