@@ -1082,3 +1082,84 @@ fn a_constraint_not_typed_bool_answers_a_failure_never_a_panic() {
         "a constraint with no unit answers a failure, not {answer:?}"
     );
 }
+
+/// A purpose's declaration rejections (PRD 5.7, D13 items 22 and 23), each
+/// reported exactly once. The corpus matches a code by containment, so it
+/// cannot tell one report from several.
+mod purpose_declarations {
+    use super::*;
+
+    const ROBUST: &str = "purpose robust(subject : Structure) { constraint subject.t >= 3mm }\n";
+
+    #[test]
+    fn an_objective_in_a_purpose_is_reported_once() {
+        compiled_with(
+            "purpose lean(subject : Structure) { minimize subject.t }\n",
+            &[DiagnosticCode::ObjectiveInPurpose],
+        );
+    }
+
+    #[test]
+    fn an_auto_in_a_purposes_where_block_is_reported_once() {
+        compiled_with(
+            "purpose snug(subject : Structure) {\n\
+             \x20   where subject.t > 1mm {\n\
+             \x20       let gap : Length = auto\n\
+             \x20       constraint gap > 0mm\n\
+             \x20   }\n\
+             }\n",
+            &[DiagnosticCode::AutoInPurpose],
+        );
+    }
+
+    #[test]
+    fn a_parameter_of_kind_constraint_is_reported_once() {
+        compiled_with(
+            "purpose tight(c : Constraint) { constraint true }\n",
+            &[DiagnosticCode::PurposeParameterKindRefused],
+        );
+    }
+
+    #[test]
+    fn a_parameter_of_kind_field_is_reported_once() {
+        compiled_with(
+            "purpose smooth(f : Field) { constraint true }\n",
+            &[DiagnosticCode::PurposeParameterKindRefused],
+        );
+    }
+
+    /// One report per line, a line nested in a `where` block included, and
+    /// never also UnknownPurpose: a misplaced line is not resolved.
+    #[test]
+    fn a_purpose_line_in_a_purpose_body_is_reported_once_per_line() {
+        compiled_with(
+            &format!(
+                "{ROBUST}purpose strict(subject : Structure) {{\n\
+                 \x20   purpose robust(subject)\n\
+                 \x20   where subject.t > 1mm {{ purpose nowhere(subject) }}\n\
+                 }}\n"
+            ),
+            &[
+                DiagnosticCode::PurposeApplicationMisplaced,
+                DiagnosticCode::PurposeApplicationMisplaced,
+            ],
+        );
+    }
+
+    /// Reported once, at the trait, and not again in each conformer's
+    /// inherited members.
+    #[test]
+    fn a_purpose_line_in_a_trait_is_reported_once() {
+        compiled_with(
+            &format!(
+                "{ROBUST}trait Sturdy {{\n\
+                 \x20   param t : Length\n\
+                 \x20   purpose robust(self)\n\
+                 }}\n\
+                 structure def A : Sturdy {{ param t : Length = 3mm }}\n\
+                 structure def B : Sturdy {{ param t : Length = 4mm }}\n"
+            ),
+            &[DiagnosticCode::PurposeApplicationMisplaced],
+        );
+    }
+}
