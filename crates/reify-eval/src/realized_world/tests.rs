@@ -4,7 +4,8 @@ use reify_core::identity::RealizationNodeId;
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_expr::{RealizedAnswer, RealizedQueries};
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind, SelectorCoercion};
+use reify_ir::datum_projection::FeatureDatumMember;
+use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{
     GeometryHandleId, KernelHandle, KernelId, QueryCapability, ReprKind, TopologyAttributeTable,
@@ -17,7 +18,7 @@ use super::*;
 use crate::sweep_classifier::{SweptKind, SweptKindTable};
 
 const HASH: [u8; 32] = [7u8; 32];
-const AXIS: RealizedQueryKind = RealizedQueryKind::FeatureDatum(DatumMember::Axis);
+const AXIS: RealizedQueryKind = RealizedQueryKind::FeatureDatum(FeatureDatumMember::Axis);
 
 fn unit_dir(v: [f64; 3]) -> Value {
     Value::Direction(UnitVec3::from_vector(v).expect("test direction is non-degenerate"))

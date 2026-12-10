@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::Diagnostic;
 use reify_expr::RealizedAnswer;
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind};
+use reify_ir::datum_projection::{DatumMember, FeatureDatumMember, feature_member};
+use reify_ir::realized_query::RealizedQueryKind;
 use reify_ir::{
     GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, ValueMap, decode_direction,
 };
@@ -7370,16 +7371,18 @@ pub(crate) fn try_eval_resolve_selector(
 
 /// Feature → datum projection member names (geometric-relations ε): the four
 /// projections a realized feature's trait bundle carries, spelled once by
-/// [`DatumMember`]. LOCKSTEP with the compiler typing table
+/// [`FeatureDatumMember`]. LOCKSTEP with the compiler typing table
 /// (`datum_projection.rs` `Type::Geometry`/`Selector` arm) — these are exactly
 /// the members `datum_projection_result_type` resolves for a feature receiver.
 /// Used by [`is_feature_datum_projection_call`] to recognise feature→datum
 /// projection `MethodCall`s, leaving β's pure datum→datum projections (and any
 /// other method call) to the pure eval path.
-const FEATURE_DATUM_PROJECTION_MEMBERS: [&str; 4] = {
-    let [axis, plane, point, dir] = DatumMember::ALL;
-    [axis.as_str(), plane.as_str(), point.as_str(), dir.as_str()]
-};
+const FEATURE_DATUM_PROJECTION_MEMBERS: [&str; 4] = [
+    FeatureDatumMember::Axis.as_str(),
+    FeatureDatumMember::Plane.as_str(),
+    FeatureDatumMember::Point.as_str(),
+    FeatureDatumMember::Dir.as_str(),
+];
 
 /// `true` iff `expr` is a feature→datum projection `MethodCall` — the
 /// geometric-relations ε `feature.axis`/`.plane`/`.point`/`.dir` family that
@@ -7456,7 +7459,10 @@ pub(crate) fn try_eval_feature_datum_projection(
             object,
             method,
             args,
-        } if args.is_empty() => (object.as_ref(), DatumMember::from_method(method)?),
+        } if args.is_empty() => (
+            object.as_ref(),
+            DatumMember::from_name(method).and_then(feature_member)?,
+        ),
         _ => return None,
     };
 
@@ -7522,7 +7528,7 @@ pub(crate) fn try_eval_feature_datum_projection(
 /// `world`'s answer to the datum `member` of `receiver`, `Undef` when it has
 /// none, with what the world reported moved into `diagnostics`.
 fn ask_feature_datum(
-    member: DatumMember,
+    member: FeatureDatumMember,
     receiver: reify_ir::Value,
     world: &RealizedWorld<'_>,
     diagnostics: &mut Vec<Diagnostic>,
