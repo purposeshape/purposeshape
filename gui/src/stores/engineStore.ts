@@ -448,7 +448,7 @@ export function createEngineStore(options?: EngineStoreOptions) {
         s.solverProgress.coarseReached = true;
       }
     }));
-    const now = Date.now();
+    const now = performance.now();
     if (solveWindowStartedAt === null) {
       solveWindowStartedAt = now;
     } else if (
