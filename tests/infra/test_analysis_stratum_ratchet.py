@@ -4,121 +4,26 @@
 PRD docs/prds/v0_6/analysis-stratum.md §10 "Ratchet rows". The discovered
 member is the sibling wrapper tests/infra/test_analysis_stratum_ratchet.sh.
 This file names only the `wire-codec-copy` row; later S5 leaves add their rows
-to ROWS. Run this file directly to print each row's measured count.
-
-A row counts pattern matches in each scanned file's production text: the file
-cut at its first top-level `#[cfg(test)]`, read as a column-0 `#[cfg(test)]`
-attributing an inline `mod NAME {` block. A column-0 `#[cfg(test)]` on an
-out-of-line `mod NAME;` or on any other item does not cut, so an early
-`#[cfg(test)] mod test_support;` cannot hide the rest of its file.
+to ROWS. The row engine, with the production-text rule every row counts over,
+is tests/infra/analysis_stratum_ratchet_engine.py; the RowEngine cases pin it.
+Run this file directly to print each row's measured count.
 """
 
 import re
+import sys
 import tempfile
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+INFRA_DIR = Path(__file__).resolve().parent
+REPO_ROOT = INFRA_DIR.parents[1]
+sys.path.insert(0, str(INFRA_DIR))
+
+from analysis_stratum_ratchet_engine import Row, RowResult, evaluate, production_text  # noqa: E402
 
 RUST_SOURCES = "crates/*/src/**/*.rs"
 GUI_SOURCES = "gui/src-tauri/src/**/*.rs"
-
-
-@dataclass(frozen=True)
-class Row:
-    row_id: str
-    pattern: re.Pattern
-    scan: tuple[str, ...]
-    excluded: tuple[str, ...]
-    baseline: int
-    lowered_by: str
-
-    def __post_init__(self):
-        if not self.row_id:
-            raise ValueError("ratchet row has an empty row_id")
-        if not self.scan:
-            raise ValueError(f"ratchet row {self.row_id}: empty scan")
-        if not self.lowered_by:
-            raise ValueError(f"ratchet row {self.row_id}: empty lowered_by")
-        if self.baseline < 0:
-            raise ValueError(f"ratchet row {self.row_id}: negative baseline {self.baseline}")
-
-
-@dataclass(frozen=True)
-class RowResult:
-    row: Row
-    vacuous_globs: tuple[str, ...]
-    hits: tuple[str, ...]
-
-    @property
-    def count(self) -> int:
-        return len(self.hits)
-
-    @property
-    def violation(self) -> str | None:
-        row = self.row
-        prefix = f"analysis-stratum ratchet: row {row.row_id} (lowered by {row.lowered_by})"
-        parts = [f"{prefix}: scan '{glob}' matches no file" for glob in self.vacuous_globs]
-        measured = f"{prefix}: {self.count} occurrence(s)"
-        if self.count > row.baseline:
-            parts.append(f"{measured}, baseline {row.baseline}: {', '.join(self.hits)}")
-        elif self.count < row.baseline:
-            parts.append(f"{measured}, below baseline {row.baseline}; stale baseline: "
-                         f"lower `{row.row_id}` to {self.count} in the same diff")
-        return "\n".join(parts) or None
-
-    @property
-    def summary(self) -> str:
-        row = self.row
-        return f"{row.row_id} {self.count}/{row.baseline} (lowered by {row.lowered_by})"
-
-
-CFG_TEST_LINE = re.compile(r"#\[cfg\(test\)\][ \t]*")
-ATTRIBUTE_LINE = re.compile(r"[ \t]*#!?\[")
-INLINE_MOD_LINE = re.compile(r"[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+\w+[ \t]*\{")
-
-
-def production_text(text: str) -> str:
-    """`text` cut at its first column-0 `#[cfg(test)]` whose attributed item
-    (the next non-blank, non-attribute line) opens an inline `mod NAME {`."""
-    lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if not CFG_TEST_LINE.fullmatch(line.rstrip("\r\n")):
-            continue
-        item = next((later for later in lines[index + 1:]
-                     if later.strip() and not ATTRIBUTE_LINE.match(later)), "")
-        if INLINE_MOD_LINE.match(item):
-            return "".join(lines[:index])
-    return text
-
-
-def is_excluded(path: str, excluded: tuple[str, ...]) -> bool:
-    return any(path.startswith(entry) if entry.endswith("/") else path == entry
-               for entry in excluded)
-
-
-def glob_files(root: Path, glob: str, excluded: tuple[str, ...]) -> set[str]:
-    return {path.relative_to(root).as_posix() for path in root.glob(glob)
-            if path.is_file() and not is_excluded(path.relative_to(root).as_posix(), excluded)}
-
-
-def evaluate_row(row: Row, root: Path) -> RowResult:
-    per_glob = {glob: glob_files(root, glob, row.excluded) for glob in row.scan}
-    files = sorted(set().union(*per_glob.values()))
-    hits = []
-    for rel in files:
-        text = production_text((root / rel).read_text(encoding="utf-8"))
-        hits.extend(f"{rel}:{text.count(chr(10), 0, match.start()) + 1}"
-                    for match in row.pattern.finditer(text))
-    return RowResult(row=row,
-                     vacuous_globs=tuple(glob for glob in row.scan if not per_glob[glob]),
-                     hits=tuple(hits))
-
-
-def evaluate(rows, root) -> tuple[RowResult, ...]:
-    return tuple(evaluate_row(row, Path(root)) for row in rows)
-
 
 VISIBILITY = r"(?:pub(?:\([^)]*\))?[ \t]+)?"
 WIRE_CODEC_FNS = ("read_f64_slab", "write_f64_slab", "severity_to_u8", "severity_from_u8")
@@ -184,6 +89,23 @@ SEEDED_DEFINITIONS = (
     "pub const MAX_F64_ELEMENTS: u64 = 1 << 24;\n"
 )
 SEEDED_FILE = "crates/x/src/lib.rs"
+TEST_MODULE_WITH_LEXICAL_BRACES = r"""#[cfg(test)]
+mod tests {
+    // }
+    /* } /* nested } */ } */
+    const S: &str = "}\"}";
+    const R: &str = r#"
+"}
+"#;
+    const B: &[u8] = br"}";
+    const C: char = '}';
+    const E: char = '\'';
+    const U: char = '\u{7D}';
+    fn f<'a>(x: &'a str) -> &'a str { x }
+    fn severity_to_u8() {}
+}
+fn severity_from_u8() {}
+"""
 GUI_PLACEHOLDER = "gui/src-tauri/src/main.rs"
 
 
@@ -223,12 +145,12 @@ class RowEngine(unittest.TestCase):
                                 "    fn read_f64_slab() {}\n}\n")
         self.assertEqual(self.evaluate().count, 0)
 
-    def test_attributes_between_cfg_test_and_inline_module_still_cut(self):
+    def test_attributes_between_cfg_test_and_inline_module_still_blank_it(self):
         self.write(SEEDED_FILE, "#[cfg(test)]\n#[allow(dead_code)]\n\npub(crate) mod tests {\n"
                                 "    fn read_f64_slab() {}\n}\n")
         self.assertEqual(self.evaluate().count, 0)
 
-    def test_cfg_test_on_out_of_line_module_or_indented_does_not_cut(self):
+    def test_cfg_test_on_out_of_line_module_or_indented_does_not_blank(self):
         for prelude in ("#[cfg(test)]\nmod tests;\n", "    #[cfg(test)]\nmod tests {\n}\n",
                         "#[cfg(test)]\nfn helper() {}\n"):
             with self.subTest(prelude=prelude):
@@ -237,6 +159,33 @@ class RowEngine(unittest.TestCase):
                 self.assertEqual(result.count, 1)
                 line = prelude.count("\n") + 1
                 self.assertEqual(result.hits, (f"{SEEDED_FILE}:{line}",))
+
+    def test_items_after_each_inline_cfg_test_module_count_at_their_own_line(self):
+        self.write(SEEDED_FILE, "#[cfg(test)]\n#[allow(clippy::items_after_test_module)]\n"
+                                "mod a {\n    fn read_f64_slab() {}\n}\n"
+                                "pub fn write_f64_slab() {}\n"
+                                "#[cfg(test)]\nmod b {\n    fn severity_to_u8() {}\n}\n"
+                                "fn severity_from_u8() {}\n")
+        self.assertEqual(self.evaluate().hits, (f"{SEEDED_FILE}:6", f"{SEEDED_FILE}:11"))
+
+    def test_braces_in_comments_and_literals_do_not_close_a_test_module(self):
+        self.write(SEEDED_FILE, TEST_MODULE_WITH_LEXICAL_BRACES)
+        self.assertEqual(self.evaluate().hits, (f"{SEEDED_FILE}:16",))
+
+    def test_unclosed_inline_cfg_test_module_blanks_to_end_of_file(self):
+        self.write(SEEDED_FILE, "#[cfg(test)]\nmod tests {\n    fn read_f64_slab() {}\n"
+                                "fn write_f64_slab() {}\n")
+        self.assertEqual(self.evaluate().count, 0)
+
+    def test_file_of_a_cfg_test_out_of_line_module_is_not_scanned(self):
+        self.write(SEEDED_FILE, "#[cfg(test)]\nmod test_support;\nmod helpers;\n"
+                                "#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod pathed;\n")
+        self.write("crates/x/src/test_support.rs", "pub fn read_f64_slab() {}\n")
+        self.write("crates/x/src/test_support/deep.rs", "fn write_f64_slab() {}\n")
+        self.write("crates/x/src/helpers.rs", "fn severity_to_u8() {}\n")
+        self.write("crates/x/src/elsewhere.rs", "fn severity_from_u8() {}\n")
+        self.assertEqual(self.evaluate().hits,
+                         ("crates/x/src/elsewhere.rs:1", "crates/x/src/helpers.rs:1"))
 
     def test_non_definitions_are_not_counted(self):
         self.write(SEEDED_FILE,
