@@ -87,7 +87,8 @@ pub enum Unbuilt {
     /// parameter read into its instance's value included (#10611).
     SelectorOrGeometry,
     /// A purpose's reflective query on its subject, or the reflective list
-    /// of cells the old engine expands one to (#10657).
+    /// of cells the old engine expands one to: what either means on this
+    /// core, where a subject is a place, is not designed yet.
     PurposeReflection,
     /// A meta access, which the evaluator cannot answer without the meta
     /// blocks no cell is given (#10865).
