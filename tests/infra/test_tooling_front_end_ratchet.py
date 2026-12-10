@@ -80,12 +80,14 @@ def rows(root):
 MODULE_PATH_FROM_URI = "let p = ModulePath::single(module_name_from_uri(uri));"
 STDLIB_ROOT_JOIN = 'let s = root.join("crates/reify-compiler/stdlib");'
 IMPORT_RESOLVE = "let path = resolver.resolve_import_path(import_path).ok()?;"
+HOVER_ARM = '"textDocument/hover" => handle(params),'
 
 FIXTURE_LINES = {
     "front-end-module-path-lsp": "    " + MODULE_PATH_FROM_URI,
     "front-end-module-path-cli": "    " + MODULE_PATH_FROM_URI,
     "stdlib-root-literal": "    " + STDLIB_ROOT_JOIN,
     "stdlib-import-resolver": "    " + IMPORT_RESOLVE,
+    "lsp-method-literal": "            " + HOVER_ARM,
 }
 
 LSP_SRC = "crates/reify-lsp/src/"
@@ -101,7 +103,8 @@ def sample_file(row_id):
     return {"front-end-module-path-lsp": LSP_FILE,
             "front-end-module-path-cli": CLI_FILE,
             "stdlib-root-literal": LSP_FILE,
-            "stdlib-import-resolver": LSP_FILE}[row_id]
+            "stdlib-import-resolver": LSP_FILE,
+            "lsp-method-literal": LSP_FILE}[row_id]
 
 
 def write_twin(root, short_by=0):
@@ -209,6 +212,17 @@ NOT_COUNTED = {
         Case(rust_fn("    " + IMPORT_RESOLVE), rel=LSP_SRC + "references/rename/tests.rs"),
         Case(rust_fn("    " + IMPORT_RESOLVE), rel=CLI_FILE),
     ),
+    "lsp-method-literal": (
+        Case(rust_fn("    // " + HOVER_ARM)),
+        Case(rust_fn(r'    let s = "\"textDocument/hover\"";')),
+        Case(rust_fn('    let s = r#"method: "textDocument/hover""#;')),
+        Case(rust_fn('    let a = ("initializeParams", "shutdownRequested");')),
+        Case(cfg_test_module(HOVER_ARM)),
+        Case(rust_fn("    " + HOVER_ARM), rel=LSP_METHOD_HOME),
+        Case(rust_fn("    " + HOVER_ARM), rel="gui/src-tauri/src/tests/lsp_lane_routing_tests.rs"),
+        Case(rust_fn("    " + HOVER_ARM), rel=LSP_SRC + "diagnostics/tests.rs"),
+        Case(rust_fn("    " + HOVER_ARM), rel=CLI_FILE),
+    ),
 }
 
 MODULE_PATH_COUNTED = (
@@ -233,6 +247,12 @@ COUNTED = {
         (1, Case(rust_fn("    let path = resolver",
                          "        .resolve_import_path(import_path)",
                          "        .ok()?;"))),
+    ),
+    "lsp-method-literal": (
+        (4, Case(rust_fn('    let all = ["initialize", "initialized", "shutdown", '
+                         '"textDocument/didOpen"];'))),
+        (1, Case(rust_fn("    " + HOVER_ARM), rel="gui/src-tauri/src/lsp_bridge.rs")),
+        (1, Case(rust_fn('    let is_document = method.starts_with("textDocument/");'))),
     ),
 }
 
