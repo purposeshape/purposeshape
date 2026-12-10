@@ -548,8 +548,10 @@ impl GeometryKernel for ManifoldKernel {
             // string. A sub-shape (face/edge) bounds its stored points; a
             // whole mesh delegates to Manifold::bounding_box() (None =>
             // empty/degenerate => QueryError). For a planar face, the bbox
-            // spans all corners of all its coplanar triangles.
-            GeometryQuery::BoundingBox(id) => {
+            // spans all corners of all its coplanar triangles. A mesh's
+            // vertex box encloses it exactly, so the conservative box and the
+            // tight box coincide.
+            GeometryQuery::BoundingBox(id) | GeometryQuery::ConservativeBoundingBox(id) => {
                 if let Some(sub) = self.sub_shapes.get(&id.0) {
                     let (min, max) = match sub {
                         SubShape::Face(tris) => crate::queries::face_points_bbox(tris),

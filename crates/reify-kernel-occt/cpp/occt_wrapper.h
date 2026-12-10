@@ -1027,6 +1027,12 @@ Point3 query_face_centroid(const OcctShape& shape);
 
 BBox query_bbox(const OcctShape& shape);
 
+/// Axis-aligned box guaranteed to enclose `shape`, enlarged by every
+/// sub-shape tolerance (`BRepBndLib::Add`). Cheap on curved faces, so the
+/// topology selectors filter with it (`GeometryQuery::ConservativeBoundingBox`);
+/// never a user-visible measurement.
+BBox query_bbox_conservative(const OcctShape& shape);
+
 double query_distance(const OcctShape& shape1, const OcctShape& shape2);
 
 /// Minimum BREP distance between `a` and `b` via BRepExtrema_DistShapeShape.

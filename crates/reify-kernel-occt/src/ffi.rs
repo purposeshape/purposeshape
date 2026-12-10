@@ -1302,6 +1302,9 @@ pub mod ffi {
         /// the origin for isolated faces with zero enclosed volume.
         fn query_face_centroid(shape: &OcctShape) -> Result<Point3>;
         fn query_bbox(shape: &OcctShape) -> Result<BBox>;
+        /// Tolerance-enlarged enclosing box (`BRepBndLib::Add`): the
+        /// topology selectors' `GeometryQuery::ConservativeBoundingBox`.
+        fn query_bbox_conservative(shape: &OcctShape) -> Result<BBox>;
 
         fn query_distance(shape1: &OcctShape, shape2: &OcctShape) -> Result<f64>;
 

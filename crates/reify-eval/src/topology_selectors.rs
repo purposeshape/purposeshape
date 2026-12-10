@@ -1865,6 +1865,7 @@ mod tests {
                 | GeometryQuery::FaceNormal(id)
                 | GeometryQuery::SurfaceArea(id)
                 | GeometryQuery::BoundingBox(id)
+                | GeometryQuery::ConservativeBoundingBox(id)
                 // Task 3523: v2 leaf-predicate query variants — Centroid
                 // (extremal_by_centroid), FaceSurfaceKind (faces_by_surface_kind),
                 // EdgeCurveKind (edges_by_curve_kind). Each carries a single

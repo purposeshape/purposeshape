@@ -5119,14 +5119,27 @@ Point3 query_face_centroid(const OcctShape& shape) {
     });
 }
 
+static BBox bbox_corners(const Bnd_Box& box) {
+    double xmin, ymin, zmin, xmax, ymax, zmax;
+    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    return BBox{xmin, ymin, zmin, xmax, ymax, zmax};
+}
+
 BBox query_bbox(const OcctShape& shape) {
     return wrap_occt_call("query_bbox", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
         Bnd_Box box;
         BRepBndLib::Add(s, box);
-        double xmin, ymin, zmin, xmax, ymax, zmax;
-        box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
-        return BBox{xmin, ymin, zmin, xmax, ymax, zmax};
+        return bbox_corners(box);
+    });
+}
+
+BBox query_bbox_conservative(const OcctShape& shape) {
+    return wrap_occt_call("query_bbox_conservative", [&]() {
+        const TopoDS_Shape& s = live_topology(shape);
+        Bnd_Box box;
+        BRepBndLib::Add(s, box);
+        return bbox_corners(box);
     });
 }
 

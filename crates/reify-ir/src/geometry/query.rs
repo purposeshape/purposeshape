@@ -57,6 +57,13 @@ pub enum GeometryQuery {
     Centroid(GeometryHandleId),
     /// Compute bounding box.
     BoundingBox(GeometryHandleId),
+    /// An axis-aligned box guaranteed to ENCLOSE the shape, possibly
+    /// enlarged by sub-shape tolerances or tessellation, and cheaper than
+    /// [`GeometryQuery::BoundingBox`] on curved faces. Meant for filtering
+    /// inside topology selectors, never for user-visible measurement. Same
+    /// JSON wire format as `BoundingBox`. PRD
+    /// `docs/prds/v0_6/material-waste-cost-minimisation.md` §11 Q7.
+    ConservativeBoundingBox(GeometryHandleId),
     /// Compute minimum distance between two shapes.
     ///
     /// Dual-use: backs both the geometry-level `min_clearance` / `Distance`
@@ -555,6 +562,7 @@ impl GeometryQuery {
             GeometryQuery::SurfaceArea(_) => "SurfaceArea",
             GeometryQuery::Centroid(_) => "Centroid",
             GeometryQuery::BoundingBox(_) => "BoundingBox",
+            GeometryQuery::ConservativeBoundingBox(_) => "ConservativeBoundingBox",
             GeometryQuery::Distance { .. } => "Distance",
             GeometryQuery::MomentOfInertia { .. } => "MomentOfInertia",
             GeometryQuery::AdjacentFaces { .. } => "AdjacentFaces",
@@ -598,6 +606,7 @@ impl GeometryQuery {
             GeometryQuery::SurfaceArea(id) => *id,
             GeometryQuery::Centroid(id) => *id,
             GeometryQuery::BoundingBox(id) => *id,
+            GeometryQuery::ConservativeBoundingBox(id) => *id,
             GeometryQuery::Distance { from, .. } => *from,
             GeometryQuery::MomentOfInertia { handle, .. } => *handle,
             GeometryQuery::AdjacentFaces { shape, .. } => *shape,
@@ -708,6 +717,7 @@ impl GeometryQuery {
             GeometryQuery::SurfaceArea(_) => QueryCapability::BRepAndMesh,
             GeometryQuery::Centroid(_) => QueryCapability::BRepAndMesh,
             GeometryQuery::BoundingBox(_) => QueryCapability::BRepAndMesh,
+            GeometryQuery::ConservativeBoundingBox(_) => QueryCapability::BRepAndMesh,
             GeometryQuery::Distance { .. } => QueryCapability::BRepAndMesh,
             GeometryQuery::MomentOfInertia { .. } => QueryCapability::BRepAndMesh,
             GeometryQuery::AdjacentFaces { .. } => QueryCapability::BRepAndMesh,
