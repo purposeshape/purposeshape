@@ -306,6 +306,10 @@ pub fn min_wall_thickness(
     sdf: &SampledField,
     h: f64,
 ) -> Result<MinWallThickness, MedialError> {
+    // Validate before the spacing reads below; compute_medial_mask validates
+    // again inside medial_min_scalar, which keeps it self-guarding.
+    validate_regular3d(sdf)?;
+
     // Walk parameters via shared walk_params() helper — guaranteed to stay
     // in sync with compute_medial_mask (eliminates the hand-copy drift risk).
     let options = MedialOptions::default();
