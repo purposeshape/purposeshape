@@ -91,7 +91,9 @@
 #      binary is fresh, so either signal means the deploy did not achieve its
 #      purpose.  Fail-open is the right policy for the unattended done-flip hot
 #      path; it is the wrong answer for an attended deploy that just claimed to
-#      have installed a fresh binary.
+#      have installed a fresh binary.  A passing probe then quotes each knob's
+#      effective-posture line (REIFY_AUDIT_FRESHNESS_STRICT,
+#      REIFY_AUDIT_PREDONE_WARN_ONLY) from its stderr, or says none was printed.
 #
 # USAGE
 # -----
@@ -155,7 +157,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib_portable.sh
 source "$REPO_ROOT/scripts/lib_portable.sh"
 # reify_audit_is_stale() — the wrapper guard's own predicate (step 3) — and the
-# guard's REIFY_AUDIT_E_* token variables (step 6).
+# guard's REIFY_AUDIT_E_* token and freshness-posture prefix variables (step 6).
 # shellcheck source=scripts/reify-audit-freshness.sh
 source "$REPO_ROOT/scripts/reify-audit-freshness.sh"
 
@@ -174,11 +176,26 @@ DROPIN="${DROPIN_DIR}/predone-hook-${PROJECT_ID}.conf"
 DRY_RUN=0
 PROBE_TASK_ID=""
 
+# The prefix of the posture line every `reify-audit --pre-done` run prints
+# (src/bin/reify-audit.rs pre_done()). A Rust literal bash cannot import.
+PREDONE_POSTURE_PREFIX="reify-audit: pre-done posture: "
+
 # ── Output helpers ───────────────────────────────────────────────────────────
 die()  { echo "deploy-reify-audit-predone-hook.sh: FATAL: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
 note() { echo "    $*"; }
 plan() { echo "    [dry-run] would run: $*"; }
+
+# note_probe_posture <knob> <line-prefix> <probe-stderr-file>: quote verbatim
+# the probe's first line carrying <line-prefix>, or report that there was none.
+note_probe_posture() {
+    local line
+    if line=$(grep -m1 -F -- "$2" "$3"); then
+        note "$1: $line"
+    else
+        note "$1: the probe printed no '$2' line"
+    fi
+}
 
 usage() {
     cat <<EOF
@@ -457,11 +474,13 @@ else
             continue
         fi
 
-        rm -f "$probe_err"
         # 0 = no High findings; 1..124 = High-finding COUNT (saturating).
         # Both mean the wrapper got past the freshness guard and actually ran
         # the detector, which is what this step asserts.
         note "probe exit $probe_rc — freshness guard passed, detector ran"
+        note_probe_posture REIFY_AUDIT_FRESHNESS_STRICT "$REIFY_AUDIT_FRESHNESS_POSTURE_PREFIX" "$probe_err"
+        note_probe_posture REIFY_AUDIT_PREDONE_WARN_ONLY "$PREDONE_POSTURE_PREFIX" "$probe_err"
+        rm -f "$probe_err"
         probe_ok=1
         break
     done
