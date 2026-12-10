@@ -1050,6 +1050,9 @@ pub struct MockGeometryKernel {
     /// default-Err (drives the honest-degradation projection path). Mirrors
     /// the configurable-output pattern of the query-result builders above.
     volume_mesh_output: Option<VolumeMesh>,
+    /// Optional canned [`Mesh`] returned from `tessellate(handle, tol)`, set by
+    /// [`Self::with_tessellation_output`]; `None` keeps `minimal_valid_mesh(true)`.
+    tessellation_output: Option<Mesh>,
     /// Number of `GeometryKernel::reset()` calls received (task 5212). Held
     /// behind an `Arc<Mutex<…>>` — like the `operations` recorder — so a test
     /// can observe the count across the engine ownership boundary after the
@@ -1071,6 +1074,7 @@ impl MockGeometryKernel {
             extracted_faces: HashMap::new(),
             extracted_vertices: HashMap::new(),
             volume_mesh_output: None,
+            tessellation_output: None,
             reset_calls: Arc::new(Mutex::new(0)),
         }
     }
@@ -1156,6 +1160,13 @@ impl MockGeometryKernel {
     /// default-Err (the honest-degradation path).
     pub fn with_volume_mesh_output(mut self, volume_mesh: VolumeMesh) -> Self {
         self.volume_mesh_output = Some(volume_mesh);
+        self
+    }
+
+    /// Every `tessellate` call on a live handle returns a clone of `mesh`
+    /// instead of `minimal_valid_mesh(true)`, whatever the tolerance.
+    pub fn with_tessellation_output(mut self, mesh: Mesh) -> Self {
+        self.tessellation_output = Some(mesh);
         self
     }
 
@@ -2227,7 +2238,10 @@ impl GeometryKernel for MockGeometryKernel {
         // tolerance through to the kernel rather than the module-level
         // `effective_tessellation_tolerance` default.
         self.tessellate_tolerances.lock().unwrap().push(tolerance);
-        Ok(minimal_valid_mesh(true))
+        Ok(self
+            .tessellation_output
+            .clone()
+            .unwrap_or_else(|| minimal_valid_mesh(true)))
     }
 
     /// Realization-read VolumeMesh accessor (task γ): return a clone of the

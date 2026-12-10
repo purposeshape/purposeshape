@@ -114,72 +114,12 @@ mod tests {
     use reify_core::Diagnostic;
     use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
     use reify_ir::{
-        BoundaryAssociation, ExportError, ExportFormat, GeometryError, GeometryHandle,
-        GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh,
-        NodeAttachment, QueryError, TessError, Value,
+        BoundaryAssociation, GeometryHandleId, KernelFault, NodeAttachment, QueryError, Value,
     };
-    use std::collections::HashMap;
+    use reify_test_support::mocks::MockGeometryKernel;
 
     fn h(n: u64) -> GeometryHandleId {
         GeometryHandleId(n)
-    }
-
-    /// Minimal in-test `GeometryKernel`: `extract_faces` returns a fixed list,
-    /// `query` replies from a staged `(id → Value)` map (for `FaceNormal` /
-    /// `Centroid`), and an id absent from the map yields `InvalidHandle` so a
-    /// per-face Centroid failure is exercisable. A staged `extract_faces_fault`
-    /// or per-id `query_faults` entry is returned instead, so a typed kernel
-    /// error can be driven through each site. All other trait methods that
-    /// have no default body are stubbed.
-    #[derive(Default)]
-    struct FakeKernel {
-        faces: Vec<GeometryHandleId>,
-        responses: HashMap<GeometryHandleId, Value>,
-        extract_faces_fault: Option<QueryError>,
-        query_faults: HashMap<GeometryHandleId, QueryError>,
-    }
-
-    impl FakeKernel {
-        fn id_of(query: &GeometryQuery) -> Option<GeometryHandleId> {
-            match query {
-                GeometryQuery::FaceNormal(id) | GeometryQuery::Centroid(id) => Some(*id),
-                _ => None,
-            }
-        }
-    }
-
-    impl GeometryKernel for FakeKernel {
-        fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-            Err(GeometryError::OperationFailed("FakeKernel: execute unsupported".into()))
-        }
-        fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-            let id = Self::id_of(query)
-                .ok_or_else(|| QueryError::QueryFailed("FakeKernel: unsupported query".into()))?;
-            if let Some(fault) = self.query_faults.get(&id) {
-                return Err(fault.clone());
-            }
-            self.responses.get(&id).cloned().ok_or(QueryError::InvalidHandle(id))
-        }
-        fn export(
-            &self,
-            _handle: GeometryHandleId,
-            _format: ExportFormat,
-            _writer: &mut dyn std::io::Write,
-        ) -> Result<(), ExportError> {
-            Err(ExportError::FormatError("FakeKernel: export unsupported".into()))
-        }
-        fn tessellate(&self, _handle: GeometryHandleId, _tol: f64) -> Result<Mesh, TessError> {
-            Err(TessError::TessellationFailed("FakeKernel: tessellate unsupported".into()))
-        }
-        fn extract_faces(
-            &mut self,
-            _handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            match &self.extract_faces_fault {
-                Some(fault) => Err(fault.clone()),
-                None => Ok(self.faces.clone()),
-            }
-        }
     }
 
     fn xyz(x: f64, y: f64, z: f64) -> Value {
@@ -224,14 +164,10 @@ mod tests {
     #[test]
     fn resolve_then_node_set_yields_nonempty_set() {
         let body = h(100);
-        let mut responses = HashMap::new();
-        responses.insert(h(1), xyz(0.0, 0.0, 1.0));
-        responses.insert(h(2), xyz(0.0, 0.0, 1.0));
-        let mut kernel = FakeKernel {
-            faces: vec![h(1), h(2)],
-            responses,
-            ..Default::default()
-        };
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(body, vec![h(1), h(2)])
+            .with_face_normal_result(h(1), xyz(0.0, 0.0, 1.0))
+            .with_face_normal_result(h(2), xyz(0.0, 0.0, 1.0));
 
         let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
         let mut diags: Vec<Diagnostic> = Vec::new();
@@ -252,16 +188,13 @@ mod tests {
     #[test]
     fn build_face_anchors_pairs_faces_with_centroids_and_skips_query_failures() {
         let body = h(100);
-        let mut responses = HashMap::new();
-        responses.insert(h(1), xyz(1.0, 2.0, 3.0));
-        responses.insert(h(2), xyz(-4.0, 5.0, -6.0));
-        // h(3) has NO staged Centroid reply → its query errors (InvalidHandle)
-        // and the face must be skipped with a diagnostic (never a panic).
-        let mut kernel = FakeKernel {
-            faces: vec![h(1), h(2), h(3)],
-            responses,
-            ..Default::default()
-        };
+        // h(3) has NO staged Centroid reply → its query errors (the mock's
+        // QueryFailed) and the face must be skipped with a diagnostic (never a
+        // panic).
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(body, vec![h(1), h(2), h(3)])
+            .with_centroid_result(h(1), xyz(1.0, 2.0, 3.0))
+            .with_centroid_result(h(2), xyz(-4.0, 5.0, -6.0));
 
         let mut diags: Vec<Diagnostic> = Vec::new();
         let anchors = super::build_face_anchors(&mut kernel, body, &mut diags);
@@ -309,10 +242,8 @@ mod tests {
 
     #[test]
     fn build_face_anchors_extract_faces_kernel_failure_warns_with_detail_not_op() {
-        let mut kernel = FakeKernel {
-            extract_faces_fault: Some(kernel_failure()),
-            ..Default::default()
-        };
+        let mut kernel =
+            MockGeometryKernel::new().with_extract_faces_error(h(100), kernel_failure());
 
         let mut diags: Vec<Diagnostic> = Vec::new();
         let anchors = super::build_face_anchors(&mut kernel, h(100), &mut diags);
@@ -326,12 +257,10 @@ mod tests {
 
     #[test]
     fn build_face_anchors_centroid_kernel_failure_warns_with_detail_not_op() {
-        let mut kernel = FakeKernel {
-            faces: vec![h(1), h(2)],
-            responses: HashMap::from([(h(1), xyz(1.0, 2.0, 3.0))]),
-            query_faults: HashMap::from([(h(2), kernel_failure())]),
-            ..Default::default()
-        };
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(h(100), vec![h(1), h(2)])
+            .with_centroid_result(h(1), xyz(1.0, 2.0, 3.0))
+            .with_centroid_error(h(2), kernel_failure());
 
         let mut diags: Vec<Diagnostic> = Vec::new();
         let anchors = super::build_face_anchors(&mut kernel, h(100), &mut diags);

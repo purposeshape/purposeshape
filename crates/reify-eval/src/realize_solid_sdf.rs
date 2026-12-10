@@ -268,6 +268,7 @@ mod tests {
     use reify_core::RealizationNodeId;
     use reify_ir::GeometryHandleId;
     use reify_ir::value::GeometryHandleRef;
+    use reify_test_support::kernel_doubles::ObservingKernel;
     use reify_test_support::mocks::{
         FailingMockGeometryKernel, MockConstraintChecker, MockGeometryKernel,
     };
@@ -348,16 +349,17 @@ mod tests {
     //     full tessellate→ingest→densify recipe.
 
     /// Closed box mesh (±1.0 mm on each axis, 12 triangles). Defined without a
-    /// `cfg(has_openvdb)` gate so TessellatingBoxKernel can be used in both
+    /// `cfg(has_openvdb)` gate so `tessellating_box_kernel()` can be used in both
     /// the cfg(has_openvdb) success test and the cfg-independent densify-Err test.
     fn box_2mm() -> reify_ir::Mesh {
         reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0)
     }
 
-    /// The `GeometryKernel` methods no fake in this module may be asked for:
-    /// the recipe only tessellates and ingests, so reaching `execute`, `query`
-    /// or `export` is a bug that must fail loudly. Invoke it inside the fake's
-    /// `impl GeometryKernel` block.
+    /// The `GeometryKernel` methods no hand-written fake in this module may be
+    /// asked for: the recipe only tessellates and ingests, so reaching
+    /// `execute`, `query` or `export` is a bug that must fail loudly. Invoke it
+    /// inside the fake's `impl GeometryKernel` block. The Mock source kernel
+    /// is guarded by [`tessellating_box_kernel_with_log`] instead.
     macro_rules! unreachable_kernel_stubs {
         () => {
             fn execute(
@@ -383,19 +385,29 @@ mod tests {
         };
     }
 
-    /// Mock kernel whose `tessellate` returns the closed `box_2mm()` mesh.
-    /// Other required methods are unreachable stubs.
-    struct TessellatingBoxKernel;
-    impl reify_ir::GeometryKernel for TessellatingBoxKernel {
-        unreachable_kernel_stubs!();
-        fn tessellate(
-            &self,
-            _handle: reify_ir::GeometryHandleId,
-            _tolerance: f64,
-        ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-            Ok(box_2mm())
-        }
-        // ingest_mesh: inherits default → Err (not used; openvdb kernel does ingest)
+    /// Source kernel whose `tessellate` returns the closed `box_2mm()` mesh;
+    /// the voxelizer kernel, not this one, ingests it.
+    fn tessellating_box_kernel() -> ObservingKernel<MockGeometryKernel> {
+        tessellating_box_kernel_with_log().0
+    }
+
+    /// [`tessellating_box_kernel`], with the log of the tolerances it was
+    /// asked to tessellate at.
+    ///
+    /// The recipe asks its source kernel only to tessellate, so `execute` and
+    /// `export` panic here. `query` has no observer hook, but the Mock refuses
+    /// every query, so a recipe that queried it would stop before
+    /// tessellating; a test whose `None` must come from a later stage asserts
+    /// that this log is not empty.
+    fn tessellating_box_kernel_with_log() -> (ObservingKernel<MockGeometryKernel>, ToleranceLog) {
+        let mock = MockGeometryKernel::new().with_tessellation_output(box_2mm());
+        let tolerances = mock.tessellate_tolerances_ref();
+        let kernel = ObservingKernel::new(Box::new(mock))
+            .on_execute(|_, op, _| panic!("the recipe executed {op:?} on its source kernel"))
+            .on_export(|_, handle, _, _| {
+                panic!("the recipe exported {handle:?} from its source kernel")
+            });
+        (kernel, tolerances)
     }
 
     /// Mock kernel: `ingest_mesh` returns Ok(handle) so the chain reaches
@@ -424,7 +436,7 @@ mod tests {
         // Err(QueryError::QueryFailed("densify_grid_to_sampled not supported by this kernel"))
     }
 
-    /// (a) SUCCESS: TessellatingBoxKernel (BRep→Mesh) + real OpenVdbKernel
+    /// (a) SUCCESS: `tessellating_box_kernel()` (BRep→Mesh) + real OpenVdbKernel
     /// (Mesh→Voxel→SampledField) → Some(field) with structural + φ<0 interior.
     ///
     /// RED under step-2: the placeholder returns None; step-4 wires the full chain.
@@ -436,10 +448,10 @@ mod tests {
 
         let mut engine = make_engine();
 
-        // Source kernel: TessellatingBoxKernel handles BRep→Mesh stage.
+        // Source kernel: tessellating_box_kernel() handles BRep→Mesh stage.
         engine
             .geometry_kernels
-            .insert("occt".to_string(), Box::new(TessellatingBoxKernel));
+            .insert("occt".to_string(), Box::new(tessellating_box_kernel()));
         engine.default_kernel_name = Some("occt".to_string());
 
         // OpenVDB kernel (real): Mesh→Voxel→SampledField stage.
@@ -519,17 +531,18 @@ mod tests {
         );
     }
 
-    /// (b) DENSIFY-ERR: TessellatingBoxKernel + IngestOkDensifyFailKernel
+    /// (b) DENSIFY-ERR: `tessellating_box_kernel()` + IngestOkDensifyFailKernel
     /// under openvdb_kernel_name() → chain reaches densify, gets Err → None.
     /// No panic; cfg-independent.
     #[test]
     fn realize_solid_sdf_densify_err_returns_none_no_panic() {
         let mut engine = make_engine();
 
-        // Source kernel: TessellatingBoxKernel returns box_2mm() from tessellate.
+        // Source kernel: tessellating_box_kernel() returns box_2mm() from tessellate.
+        let (source, tolerances) = tessellating_box_kernel_with_log();
         engine
             .geometry_kernels
-            .insert("occt".to_string(), Box::new(TessellatingBoxKernel));
+            .insert("occt".to_string(), Box::new(source));
         engine.default_kernel_name = Some("occt".to_string());
 
         // "OpenVDB" stub: ingest_mesh → Ok(handle), densify → Err.
@@ -553,6 +566,10 @@ mod tests {
         assert!(
             engine.realize_solid_sdf(subject).is_none(),
             "densify Err path must return None (no panic)"
+        );
+        assert!(
+            !tolerances.lock().unwrap().is_empty(),
+            "the recipe must tessellate on its source kernel before densify fails"
         );
     }
 
@@ -666,7 +683,7 @@ mod tests {
     fn realize_solid_sdf_at_forwards_the_requested_resolution() {
         let log: IngestLog = Default::default();
         let (mut engine, subject) = engine_with(
-            Box::new(TessellatingBoxKernel),
+            Box::new(tessellating_box_kernel()),
             Box::new(RecordingVoxelizerKernel {
                 log: log.clone(),
                 fail_ingest: false,
@@ -693,7 +710,7 @@ mod tests {
     fn realize_solid_sdf_forwards_honest_floor() {
         let log: IngestLog = Default::default();
         let (mut engine, subject) = engine_with(
-            Box::new(TessellatingBoxKernel),
+            Box::new(tessellating_box_kernel()),
             Box::new(RecordingVoxelizerKernel {
                 log: log.clone(),
                 fail_ingest: false,
@@ -716,7 +733,7 @@ mod tests {
     fn realize_solid_sdf_at_unresolvable_subject_returns_none() {
         let log: IngestLog = Default::default();
         let (mut engine, _) = engine_with(
-            Box::new(TessellatingBoxKernel),
+            Box::new(tessellating_box_kernel()),
             Box::new(RecordingVoxelizerKernel {
                 log: log.clone(),
                 fail_ingest: false,
@@ -745,7 +762,7 @@ mod tests {
     #[test]
     fn realize_solid_sdf_at_no_default_kernel_returns_none() {
         let (mut engine, subject) = engine_with(
-            Box::new(TessellatingBoxKernel),
+            Box::new(tessellating_box_kernel()),
             Box::new(RecordingVoxelizerKernel {
                 log: Default::default(),
                 fail_ingest: false,
@@ -766,7 +783,7 @@ mod tests {
     #[test]
     fn realize_solid_sdf_at_no_openvdb_kernel_returns_none() {
         let (mut engine, subject) = engine_with(
-            Box::new(TessellatingBoxKernel),
+            Box::new(tessellating_box_kernel()),
             Box::new(RecordingVoxelizerKernel {
                 log: Default::default(),
                 fail_ingest: false,
@@ -820,7 +837,7 @@ mod tests {
     fn realize_solid_sdf_at_ingest_err_returns_none() {
         let log: IngestLog = Default::default();
         let (mut engine, subject) = engine_with(
-            Box::new(TessellatingBoxKernel),
+            Box::new(tessellating_box_kernel()),
             Box::new(RecordingVoxelizerKernel {
                 log: log.clone(),
                 fail_ingest: true,
@@ -852,8 +869,9 @@ mod tests {
     fn realize_solid_sdf_at_over_budget_resolution_returns_none() {
         use reify_kernel_openvdb::kernel_real::OpenVdbKernel;
 
+        let (source, tolerances) = tessellating_box_kernel_with_log();
         let (mut engine, subject) = engine_with(
-            Box::new(TessellatingBoxKernel),
+            Box::new(source),
             Box::new(OpenVdbKernel::new()),
             "gamma-at-over-budget",
         );
@@ -863,6 +881,10 @@ mod tests {
                 .realize_solid_sdf_at(subject, reify_ir::VoxelResolution::TargetVoxelSize(0.001))
                 .is_none(),
             "an over-budget resolution must degrade to None, not panic"
+        );
+        assert!(
+            !tolerances.lock().unwrap().is_empty(),
+            "the recipe must tessellate on its source kernel before the voxelizer rejects the budget"
         );
     }
 
