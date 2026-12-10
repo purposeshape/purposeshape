@@ -546,11 +546,11 @@ fn guarded_block_body_leading_operator_continuation_is_rejected() {
 }
 
 /// `guarded_block` is the only container with TWO brace pairs (the `where`
-/// body and the `else` body), and `members_of` slices between the FIRST `{`
-/// and the LAST `}` — so both bodies' members fall out of one slice, and the
-/// intervening `}`, `else`, `{` are anonymous and filtered away. That is the
-/// subtlest line in `members_of`; this test pins it by putting the join in the
-/// `else` body, which the no-`else` fixtures above never reach.
+/// body and the `else` body), and `member_bodies` yields one body per pair —
+/// so the `else` body is checked as a body of its own, not as a tail of the
+/// `where` body. This test pins that the second body is visited at all by
+/// putting the join in the `else` body, which the no-`else` fixtures above
+/// never reach.
 #[test]
 fn guarded_block_else_body_leading_operator_continuation_is_rejected() {
     let source = concat!(
@@ -704,7 +704,7 @@ fn sketch_block_body_leading_operator_continuation_is_rejected() {
 /// (grammar.js:799-802), the same item `relate_block` uses — so it carries the
 /// same join. Worth its own fixture rather than reasoning by analogy: the rule
 /// has a brace-less alternative (`field('result', $._expression)`), and
-/// `members_of` returns nothing for a body with no `{`/`}` children, so this is
+/// `member_bodies` yields no body for a node with no `{` child, so this is
 /// exactly the kind of entry that could sit in `MEMBER_LIST_CONTAINERS` doing
 /// nothing while every other test stayed green.
 #[test]
@@ -1248,8 +1248,8 @@ fn assert_top_keeps_its_bare_value(source: &str) {
     );
 }
 
-/// With no following member, `lower_members` would drop the annotation with
-/// no diagnostic at all — the case that most needs the report.
+/// With no following member the annotation has nothing to attach to; clause 6
+/// still reports the detachment — the case that most needs the report.
 #[test]
 fn an_indented_trailing_annotation_is_reported() {
     let source = "structure S {\n    let top = body\n        @face(\"top\")\n}\n";
