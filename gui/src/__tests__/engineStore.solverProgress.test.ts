@@ -38,29 +38,6 @@ describe('engineStore solverProgress', () => {
     });
   });
 
-  it('(step-1c) visible stays false before debounce timer fires', () => {
-    createRoot((dispose) => {
-      const { state, applySolverProgress } = createEngineStore();
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-      expect(state.solverProgress.visible).toBe(false);
-      dispose();
-    });
-  });
-
-  it('(step-3a) visible becomes true on a tick at least 1s after the first tick', () => {
-    vi.useFakeTimers();
-    createRoot((dispose) => {
-      const { state, applySolverProgress } = createEngineStore();
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-      expect(state.solverProgress.visible).toBe(false);
-      vi.advanceTimersByTime(1000);
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
-      expect(state.solverProgress.visible).toBe(true);
-      dispose();
-    });
-    vi.useRealTimers();
-  });
-
   it('(step-3b) subsequent ticks keep visible true once revealed', () => {
     vi.useFakeTimers();
     createRoot((dispose) => {
@@ -83,6 +60,7 @@ describe('engineStore solverProgress', () => {
       createRoot((dispose) => {
         const { state, applySolverProgress } = createEngineStore();
         applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        expect(state.solverProgress.visible).toBe(false);
         vi.advanceTimersByTime(5000);
         expect(state.solverProgress.visible).toBe(false);
         dispose();
@@ -92,15 +70,17 @@ describe('engineStore solverProgress', () => {
     }
   });
 
-  it("a tick arriving at least 1 s after the window's first tick reveals the overlay", () => {
+  it("only a tick at least 1 s after the window's first tick reveals the overlay", () => {
     vi.useFakeTimers();
     try {
       createRoot((dispose) => {
         const { state, applySolverProgress } = createEngineStore();
         applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-        vi.advanceTimersByTime(1000);
-        expect(state.solverProgress.visible).toBe(false);
+        vi.advanceTimersByTime(999);
         applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+        expect(state.solverProgress.visible).toBe(false);
+        vi.advanceTimersByTime(1);
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 3, residual: 0.3 });
         expect(state.solverProgress.visible).toBe(true);
         dispose();
       });
@@ -179,19 +159,22 @@ describe('engineStore solverProgress', () => {
     vi.useRealTimers();
   });
 
-  it('(step-7b) fast-solve: timer cleared when idle arrives before 1s, visible stays false', () => {
+  it('idle closes the solve window', () => {
     vi.useFakeTimers();
-    createRoot((dispose) => {
-      const { state, applySolverProgress, setEvalStatus } = createEngineStore();
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-      expect(state.solverProgress.visible).toBe(false);
-      setEvalStatus({ phase: 'idle' });
-      vi.advanceTimersByTime(1000);
-      // Timer must have been cleared — visible stays false after reset
-      expect(state.solverProgress.visible).toBe(false);
-      dispose();
-    });
-    vi.useRealTimers();
+    try {
+      createRoot((dispose) => {
+        const { state, applySolverProgress, setEvalStatus } = createEngineStore();
+        setEvalStatus({ phase: 'evaluating' });
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        setEvalStatus({ phase: 'idle' });
+        vi.advanceTimersByTime(1000);
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+        expect(state.solverProgress.visible).toBe(false);
+        dispose();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('(step-7c) resetSolverProgress() directly resets state', () => {
