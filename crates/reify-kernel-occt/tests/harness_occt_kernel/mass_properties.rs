@@ -1001,7 +1001,7 @@ fn volume_measurement_reports_exact_for_real_solids() {
 ///
 /// It is not the only one: any face-less compound reaches the same arm (see
 /// the canonical note on `make_empty_compound_for_test` in
-/// occt_wrapper.cpp). The empty compound is chosen because it is the
+/// occt_fixtures.cpp). The empty compound is chosen because it is the
 /// cheapest member to build, and every member answers identically — both
 /// arms sum zero faces.
 ///

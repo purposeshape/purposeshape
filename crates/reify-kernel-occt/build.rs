@@ -34,9 +34,25 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_fixtures.h");
+    println!("cargo:rerun-if-changed=cpp/occt_fixtures.cpp");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.h");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
+
+    // `test-fixtures` gates the bridge's test-only block (src/ffi.rs) and the
+    // fixtures TU below. cxx-build 1.0.194 evaluates a bridge's
+    // `feature = "..."` cfg against the CARGO_FEATURE_* names, where Cargo has
+    // spelled this feature TEST_FIXTURES; its lookup folds case but not `-`
+    // to `_`, so it would never generate the block. Re-export the same fact
+    // under the feature's own spelling before the bridge is expanded. (Later
+    // cxx-build releases read CARGO_CFG_FEATURE instead, keeping the hyphen.)
+    let test_fixtures = env::var_os("CARGO_FEATURE_TEST_FIXTURES").is_some();
+    if test_fixtures {
+        // SAFETY: nothing else runs in this build script yet; it is
+        // single-threaded until `build.compile` below.
+        unsafe { env::set_var("CARGO_FEATURE_test-fixtures", "1") };
+    }
 
     // Build the cxx bridge + C++ wrapper
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -71,6 +87,9 @@ fn main() {
         // on this build-wide flag.
         .flag("-ffp-contract=off");
 
+    if test_fixtures {
+        build.file("cpp/occt_fixtures.cpp");
+    }
     build.compile("reify_occt_wrapper");
 
     // Link OCCT libraries
