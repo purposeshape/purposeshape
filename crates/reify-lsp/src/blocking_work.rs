@@ -163,7 +163,23 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::BlockingWorkPlacement;
-    use super::test_support::{IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, poll_once};
+    use super::test_support::{
+        IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
+    };
+    use crate::lsp_method::LspMethod;
+
+    #[test]
+    fn blocking_work_requests_cover_exactly_the_methods_that_run_blocking_work() {
+        let requested: Vec<LspMethod> = blocking_work_requests("file:///x.ri")
+            .into_iter()
+            .map(|(method, _)| method)
+            .collect();
+        let classified: Vec<LspMethod> = LspMethod::ALL
+            .into_iter()
+            .filter(|method| method.runs_blocking_work())
+            .collect();
+        assert_eq!(requested, classified);
+    }
 
     #[tokio::test]
     async fn calling_thread_runs_the_work_on_the_polling_thread() {

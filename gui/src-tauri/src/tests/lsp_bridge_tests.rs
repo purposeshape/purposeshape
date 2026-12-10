@@ -480,7 +480,7 @@ fn lsp_bridge_answers_the_blocking_work_methods_with_the_blocking_pool_saturated
             for (method, params) in &requests {
                 let answer = tokio::time::timeout(
                     HANG_BOUND,
-                    lsp_request_impl(&bridge, method, params.to_string()),
+                    lsp_request_impl(&bridge, method.as_str(), params.to_string()),
                 )
                 .await
                 .unwrap_or_else(|_| {
@@ -526,7 +526,7 @@ fn blocking_work_methods_route_to_the_query_pool() {
 
     for (method, _) in blocking_work_requests("file:///routing.ri") {
         assert_eq!(
-            lane_for_method(method).map(std::ptr::from_ref),
+            lane_for_method(method.as_str()).map(std::ptr::from_ref),
             pool,
             "{method} is a query whose work runs on the thread that drives it, \
              so it must travel the query pool; on the ordered lane that work \

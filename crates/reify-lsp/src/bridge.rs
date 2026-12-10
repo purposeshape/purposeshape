@@ -625,8 +625,9 @@ structure Bracket {
             let lsp = calling_thread_lsp();
             initialized_with_bracket_open(&lsp).await;
             for (method, params) in blocking_work_requests(PLACEMENT_URI) {
-                let answer = tokio::time::timeout(HANG_BOUND, lsp.handle_request(method, params))
-                    .await
+                let answer =
+                    tokio::time::timeout(HANG_BOUND, lsp.handle_request(method.as_str(), params))
+                        .await
                     .unwrap_or_else(|_| panic!("{method} waited on the blocking pool"))
                     .unwrap_or_else(|e| panic!("{method} failed: {e}"));
                 assert!(
@@ -645,9 +646,11 @@ structure Bracket {
         initialized_with_bracket_open(&calling_thread).await;
         for (method, params) in blocking_work_requests(PLACEMENT_URI) {
             let expected = default_placement
-                .handle_request(method, params.clone())
+                .handle_request(method.as_str(), params.clone())
                 .await;
-            let actual = calling_thread.handle_request(method, params).await;
+            let actual = calling_thread
+                .handle_request(method.as_str(), params)
+                .await;
             assert_eq!(actual, expected, "{method}");
         }
     }
