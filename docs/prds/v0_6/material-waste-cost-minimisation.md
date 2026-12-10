@@ -597,7 +597,7 @@ otherwise it records `SweepState::NotRun{reason}` and returns.
   (selectors call it). `is_bounded`'s own `Add` is out of scope (a predicate, not a measurement).
 - **Stdlib `stock.ri`** (new module beside `standard_stock.ri`, registered in
   `crates/reify-compiler/src/stdlib_loader.rs` **before** `std.determinacy.purposes`, which must stay
-  last):
+  last; it ships as `std.stock.sheet` (file `stock.ri`), because `std.stock` is `standard_stock.ri`):
   - `structure def SheetStock { param material : String; param thickness : Length; param width :
     Length; param length : Length; param price : Money }` — a priced sheet; `material` matches
     `Material.name`.
@@ -1025,3 +1025,21 @@ dep-gated on instantiation-value-flow.
 7. **`AddOptimal` cost** on BSpline-heavy shapes — ε records the ratio; if a topology selector becomes
    materially slower, ε keeps `Add` for that selector's internal use and `AddOptimal` for the
    user-visible query. Decide in ε.
+
+   **Resolved (ε #8492).** Ratios measured 2026-10-12 with scratch C++ against system OCCT 7.8.1
+   (mean ms per call, not inside reify; whole shape, then per face and per edge as the selectors
+   query, Add → AddOptimal):
+   - box 40×30×10 mm: whole 1.1×; per face 1.1×; per edge 1.0×.
+   - pocketed block (box − cylinder r5 h4): whole 0.6×; per face 0.8×; per edge 0.6×.
+   - torus R10 r2: whole 6018×; per face 3406×; per edge 0.8×.
+   - box with all 12 edges filleted r2: whole 249×; per face 166×; per edge 1.0×.
+   - loft through 5 ellipses (B-spline): whole 2715×; per face 2294×; per edge 94×.
+   - NurbsConvert'd filleted box: whole 443×; per face 435×; per edge 11×.
+
+   The cost is material for selector-internal reads on non-analytic faces and B-spline edges, so
+   the query splits. The user-visible `GeometryQuery::BoundingBox` is
+   `AddOptimal(shape, box, false, false)`. A new `GeometryQuery::ConservativeBoundingBox` keeps the
+   legacy `BRepBndLib::Add(shape, box)`, an enclosing box enlarged by sub-shape tolerances, and the
+   three selector-internal readers use it: `edges_at_height`, `extremal_by_bbox` and `point_on_edge`.
+   Exactness scope: the tight box is exact on analytic faces and keeps a ≈1e-7 m residual on torus
+   and B-spline faces; θ1 documents that scope for authors.
