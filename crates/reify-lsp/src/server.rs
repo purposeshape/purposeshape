@@ -225,19 +225,39 @@ impl ReifyLanguageServer {
     /// [`BlockingWorkPlacement`]. `None` means no such document is open, or
     /// the work panicked.
     ///
-    /// The [`ServerState`] read lock is held for the lookup only. `work`
-    /// receives the document itself, so its parse (the per-document cache,
-    /// filled by the first request after an edit; see
+    /// The [`ServerState`] read lock is held for the lookup only, and `read`
+    /// runs under that same lock: whatever it takes from the state (workspace
+    /// roots, open buffers, document versions) describes the same instant as
+    /// the document text. `work` receives the document itself, so its parse
+    /// (the per-document cache, filled by the first request after an edit; see
     /// [`DocumentState::parsed_module`]) and everything computed from it run
     /// inside the placement, never inline on the async executor.
+    async fn on_document_with<E: Send + 'static, T: Send + 'static>(
+        &self,
+        uri: &Url,
+        method: LspMethod,
+        read: impl FnOnce(&ServerState) -> E + Send,
+        work: impl FnOnce(Arc<DocumentState>, E) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (doc, extra) = {
+            let state = self.state.read().await;
+            let doc = state.documents.get(uri)?;
+            (doc, read(&state))
+        };
+        self.blocking_work
+            .run(method, move || work(doc, extra))
+            .await
+    }
+
+    /// [`Self::on_document_with`] for work that needs only the document.
     async fn on_document<T: Send + 'static>(
         &self,
         uri: &Url,
         method: LspMethod,
         work: impl FnOnce(Arc<DocumentState>) -> T + Send + 'static,
     ) -> Option<T> {
-        let doc = self.state.read().await.documents.get(uri)?;
-        self.blocking_work.run(method, move || work(doc)).await
+        self.on_document_with(uri, method, |_| (), move |doc, ()| work(doc))
+            .await
     }
 
     /// Lock `eval_state`, recovering from a poisoned mutex and reporting the
@@ -628,45 +648,37 @@ impl LanguageServer for ReifyLanguageServer {
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
 
-        let state = self.state.read().await;
-        let doc = match state.documents.get(&uri) {
-            Some(doc) => doc,
-            None => return Ok(None),
-        };
-        let workspace = state.workspace_snapshot();
-        drop(state);
-
-        // CPU-bound parsing and blocking filesystem I/O
+        // Import resolution does blocking filesystem I/O
         // (ModuleResolver::resolve_import_path calls .exists(), and
-        // std::fs::read_to_string) run per the server's BlockingWorkPlacement
-        // (see crate::blocking_work). The primary document's parse comes from
-        // its per-document cache (one parse per edit): the Arc<DocumentState>
-        // moves into the work and the parse — cache-filling on the first
-        // request after an edit — runs there.
+        // std::fs::read_to_string), so it runs inside the work too.
         let location = self
-            .blocking_work
-            .run(LspMethod::Definition, move || {
-                let parsed = doc.parsed_module();
-                let primary_source = doc.text.as_str();
-                match workspace {
-                    Some(workspace) => {
-                        crate::goto_def::compute_goto_definition_cross_file_with_parsed(
+            .on_document_with(
+                &uri.clone(),
+                LspMethod::Definition,
+                ServerState::workspace_snapshot,
+                move |doc, workspace| {
+                    let parsed = doc.parsed_module();
+                    let primary_source = doc.text.as_str();
+                    match workspace {
+                        Some(workspace) => {
+                            crate::goto_def::compute_goto_definition_cross_file_with_parsed(
+                                &parsed,
+                                primary_source,
+                                &uri,
+                                position,
+                                &workspace.import_resolver(),
+                            )
+                        }
+                        // No workspace root — fall back to single-file resolution.
+                        None => crate::goto_def::compute_goto_definition_with_parsed(
                             &parsed,
                             primary_source,
                             &uri,
                             position,
-                            &workspace.import_resolver(),
-                        )
+                        ),
                     }
-                    // No workspace root — fall back to single-file resolution.
-                    None => crate::goto_def::compute_goto_definition_with_parsed(
-                        &parsed,
-                        primary_source,
-                        &uri,
-                        position,
-                    ),
-                }
-            })
+                },
+            )
             .await
             .flatten();
         Ok(location.map(GotoDefinitionResponse::Scalar))
@@ -739,30 +751,28 @@ impl LanguageServer for ReifyLanguageServer {
         // types/declaration names); the cross-file producer lifts the refusal ONLY
         // for structures reachable through the import graph. None passes through so
         // the editor refuses the rename.
-        let state = self.state.read().await;
-        let doc = match state.documents.get(&uri) {
-            Some(doc) => doc,
-            None => return Ok(None),
-        };
-        let workspace = state.workspace_snapshot();
-        drop(state);
-
         let target = self
-            .blocking_work
-            .run(LspMethod::PrepareRename, move || {
-                let parsed = doc.parsed_module();
-                let primary_source = doc.text.as_str();
-                match workspace {
-                    Some(workspace) => crate::references::prepare_rename_cross_file(
-                        primary_source,
-                        &parsed,
-                        &uri,
-                        position,
-                        &workspace.import_resolver(),
-                    ),
-                    None => crate::references::prepare_rename(primary_source, &parsed, position),
-                }
-            })
+            .on_document_with(
+                &uri.clone(),
+                LspMethod::PrepareRename,
+                ServerState::workspace_snapshot,
+                move |doc, workspace| {
+                    let parsed = doc.parsed_module();
+                    let primary_source = doc.text.as_str();
+                    match workspace {
+                        Some(workspace) => crate::references::prepare_rename_cross_file(
+                            primary_source,
+                            &parsed,
+                            &uri,
+                            position,
+                            &workspace.import_resolver(),
+                        ),
+                        None => {
+                            crate::references::prepare_rename(primary_source, &parsed, position)
+                        }
+                    }
+                },
+            )
             .await
             .flatten();
 
@@ -784,56 +794,51 @@ impl LanguageServer for ReifyLanguageServer {
         // guarantee (Invariant 5) live in the producers, so the handler stays a thin
         // forwarder; Ok(None) is preserved for unknown uri / non-renameable cursor /
         // invalid new_name.
-        let state = self.state.read().await;
-        let doc = match state.documents.get(&uri) {
-            Some(doc) => doc,
-            None => return Ok(None),
-        };
-        // The workspace's documents are walked inside the blocking work, since
-        // closed importers are read from disk.
-        let workspace = state.workspace_snapshot();
-        // Task 7118: the version snapshot is taken HERE, under the same lock
-        // acquisition as the text above, so the two provably describe one
-        // instant. Re-reading versions after the join below would stamp a fresh
-        // version onto an edit computed from stale text — the client's guard
-        // would then pass on precisely the skewed edit it exists to reject.
-        let versions = state.documents.snapshot_versions();
-        let stamp_versions = state.client_supports_document_changes;
-        drop(state);
-
         let edit = self
-            .blocking_work
-            .run(LspMethod::Rename, move || {
-                let parsed = doc.parsed_module();
-                let primary_source = doc.text.as_str();
-                match workspace {
-                    Some(workspace) => crate::references::compute_rename_cross_file(
-                        primary_source,
-                        &parsed,
-                        &uri,
-                        position,
-                        &new_name,
-                        &workspace.documents(),
-                        &workspace.import_resolver(),
-                    ),
-                    None => crate::references::compute_rename(
-                        primary_source,
-                        &parsed,
-                        &uri,
-                        position,
-                        &new_name,
-                    ),
-                }
-            })
+            .on_document_with(
+                &uri.clone(),
+                LspMethod::Rename,
+                // Task 7118: the version snapshot is read HERE, under the same lock
+                // acquisition as the document text, so the two provably describe one
+                // instant. Re-reading versions after the work would stamp a fresh
+                // version onto an edit computed from stale text — the client's guard
+                // would then pass on precisely the skewed edit it exists to reject.
+                |state| {
+                    let versions = state
+                        .client_supports_document_changes
+                        .then(|| state.documents.snapshot_versions());
+                    (state.workspace_snapshot(), versions)
+                },
+                move |doc, (workspace, versions)| {
+                    let parsed = doc.parsed_module();
+                    let primary_source = doc.text.as_str();
+                    let edit = match workspace {
+                        Some(workspace) => crate::references::compute_rename_cross_file(
+                            primary_source,
+                            &parsed,
+                            &uri,
+                            position,
+                            &new_name,
+                            &workspace.documents(),
+                            &workspace.import_resolver(),
+                        ),
+                        None => crate::references::compute_rename(
+                            primary_source,
+                            &parsed,
+                            &uri,
+                            position,
+                            &new_name,
+                        ),
+                    }?;
+                    Some(match versions {
+                        Some(versions) => version_stamped_workspace_edit(edit, &versions),
+                        None => edit,
+                    })
+                },
+            )
             .await
             .flatten();
-        Ok(edit.map(|edit| {
-            if stamp_versions {
-                version_stamped_workspace_edit(edit, &versions)
-            } else {
-                edit
-            }
-        }))
+        Ok(edit)
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
@@ -844,43 +849,38 @@ impl LanguageServer for ReifyLanguageServer {
         // κ (task 4210): references follow the import graph through the same
         // [`WorkspaceSnapshot`] as goto_definition, running the parsing + blocking
         // filesystem I/O per the server's BlockingWorkPlacement (see
-        // crate::blocking_work).
-        let state = self.state.read().await;
-        let doc = match state.documents.get(&uri) {
-            Some(doc) => doc,
-            None => return Ok(None),
-        };
-        // The workspace's documents are walked inside the blocking work, since
-        // closed importers are read from disk.
-        let workspace = state.workspace_snapshot();
-        drop(state);
-
+        // crate::blocking_work). The workspace's documents are walked inside
+        // the work, since closed importers are read from disk.
         let locations = self
-            .blocking_work
-            .run(LspMethod::References, move || {
-                let parsed = doc.parsed_module();
-                let primary_source = doc.text.as_str();
-                match workspace {
-                    Some(workspace) => crate::references::compute_references_cross_file(
-                        primary_source,
-                        &parsed,
-                        &uri,
-                        position,
-                        include_declaration,
-                        &workspace.documents(),
-                        &workspace.import_resolver(),
-                    ),
-                    // No workspace root — single-file references (cross-module symbols
-                    // remain refused, as before κ).
-                    None => crate::references::compute_references(
-                        primary_source,
-                        &parsed,
-                        &uri,
-                        position,
-                        include_declaration,
-                    ),
-                }
-            })
+            .on_document_with(
+                &uri.clone(),
+                LspMethod::References,
+                ServerState::workspace_snapshot,
+                move |doc, workspace| {
+                    let parsed = doc.parsed_module();
+                    let primary_source = doc.text.as_str();
+                    match workspace {
+                        Some(workspace) => crate::references::compute_references_cross_file(
+                            primary_source,
+                            &parsed,
+                            &uri,
+                            position,
+                            include_declaration,
+                            &workspace.documents(),
+                            &workspace.import_resolver(),
+                        ),
+                        // No workspace root — single-file references (cross-module symbols
+                        // remain refused, as before κ).
+                        None => crate::references::compute_references(
+                            primary_source,
+                            &parsed,
+                            &uri,
+                            position,
+                            include_declaration,
+                        ),
+                    }
+                },
+            )
             .await
             .flatten();
         Ok(locations)
