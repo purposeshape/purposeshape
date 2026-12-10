@@ -4928,9 +4928,8 @@
         ),
     ];
 
-    /// The single step handle backing a Modify `target = GeomRef::Step(0)`.
-    /// `modify_draft` also derives its neutral plane from `step_handles.last()`,
-    /// so this same handle serves both roles (mirrors `modify_step_handles` in
+    /// The single step handle backing a Modify `target = GeomRef::Step(0)`
+    /// (mirrors `modify_step_handles` in
     /// `tests/compile_geometry_op_characterization.rs`).
     fn gamma_modify_step_handles() -> Vec<GeometryHandleId> {
         vec![GeometryHandleId(50)]
@@ -5253,7 +5252,10 @@
             &CompiledGeometryOp::Modify {
                 kind: reify_compiler::ModifyKind::Draft,
                 target: reify_compiler::GeomRef::Step(0),
-                args: vec![("angle".to_string(), literal_f64(0.1))],
+                args: vec![
+                    ("angle".to_string(), literal_f64(0.1)),
+                    ("plane".to_string(), plane_xy_literal(-0.01)),
+                ],
             },
             &values,
             &step_handles,
@@ -5279,7 +5281,10 @@
             &CompiledGeometryOp::Modify {
                 kind: reify_compiler::ModifyKind::Draft,
                 target: reify_compiler::GeomRef::Step(0),
-                args: vec![("angle".to_string(), literal_angle(0.1))],
+                args: vec![
+                    ("angle".to_string(), literal_angle(0.1)),
+                    ("plane".to_string(), plane_xy_literal(-0.01)),
+                ],
             },
             &values,
             &step_handles,
@@ -5305,30 +5310,18 @@
         );
     }
 
-    /// δ RED — `draft.angle` is the R7 raw-`Value` passthrough, and it rejects
+    /// δ — `draft.angle` is the R7 raw-`Value` passthrough, and it rejects
     /// a bare angle at BOTH arities.
     ///
-    /// ASSERT THE DIAGNOSTIC STRING, NEVER THE EXIT CODE. This input ALREADY
-    /// fails today with "no valid plane handle available for Draft", so `Err`
-    /// is the outcome both before and after δ and only the TEXT distinguishes
-    /// them. The rejection is observable precisely because the angle is read
-    /// ABOVE the plane resolution, so it short-circuits and REPLACES the plane
-    /// error.
-    ///
     /// BOTH ARITIES, which is the point: PRD §11 Q4 asked δ to gate "both
-    /// modify_draft arms". That premise was REFUTED at decompose — the single
-    /// `angle` binding sits above the `match faces_expr` split, and the 3-arg
-    /// (no faces) and 4-arg (curated faces) forms are mutually-exclusive
-    /// consumers of it. One gate covers both, and this test is what proves it
-    /// rather than asserting it.
+    /// modify_draft arms". The single `angle` binding sits above the
+    /// `match faces_expr` split, and the 3-arg (no faces) and 4-arg (curated
+    /// faces) forms are mutually-exclusive consumers of it. One gate covers
+    /// both, and this test is what proves it rather than asserting it.
     #[test]
     fn compile_geometry_op_draft_bare_angle_is_rejected_at_both_arities() {
         let values = ValueMap::new();
-        // Step(0) resolves (a valid TARGET) but `.last()` is INVALID, so plane
-        // resolution fails. That is what makes the substitution observable:
-        // with this same handle list a DIMENSIONED angle yields the plane
-        // error, and a bare one must REPLACE it.
-        let step_handles = vec![GeometryHandleId(50), GeometryHandleId::INVALID];
+        let step_handles = vec![GeometryHandleId(50)];
 
         for (arity, extra_args) in [
             ("3-arg (no faces)", vec![]),
@@ -5353,7 +5346,10 @@
                     ),
                 ),
             ] {
-                let mut args = vec![("angle".to_string(), angle_expr)];
+                let mut args = vec![
+                    ("angle".to_string(), angle_expr),
+                    ("plane".to_string(), plane_xy_literal(-0.01)),
+                ];
                 args.extend(extra_args.iter().cloned());
                 let op = CompiledGeometryOp::Modify {
                     kind: reify_compiler::ModifyKind::Draft,
@@ -5402,56 +5398,37 @@
                         rej.message
                     );
                 }
-
-                // The angle error REPLACES the plane error — that substitution
-                // is the whole observable signal, since both states are Err.
-                assert!(
-                    !diagnostics
-                        .iter()
-                        .any(|d| d.message.contains("no valid plane handle")),
-                    "{arity} {label}: the angle gate must short-circuit ABOVE the \
-                     plane resolution; got: {diagnostics:?}"
-                );
             }
         }
     }
 
-    /// δ CONTROL — with a DIMENSIONED angle, no angle diagnostic appears and
-    /// only the pre-existing plane-handle error remains.
-    ///
-    /// This is the achievable form of the PRD's "`5deg` builds" control, which
-    /// is UNACHIEVABLE as written: `draft` is not eval-reachable from `.ri`
-    /// source at all, because `modify_draft` resolves its plane as
-    /// `step_handles.last()` — its own comment calls that a pre-existing
-    /// approximation — and the `.ri` corpus has ZERO `draft(` call sites. That
-    /// defect belongs to `docs/prds/geometry-modify-sweep-completion.md`, NOT
-    /// to this leaf, and δ deliberately does not expand scope to fix it.
+    /// δ CONTROL — the PRD's "`5deg` builds" control: a DIMENSIONED angle
+    /// with a valid plane compiles, with no angle diagnostic. Same inputs as
+    /// the rejection test above except the angle's dimension.
     #[test]
-    fn compile_geometry_op_draft_dimensioned_angle_leaves_only_the_plane_error() {
+    fn compile_geometry_op_draft_dimensioned_angle_with_a_valid_plane_compiles() {
         let values = ValueMap::new();
         let op = CompiledGeometryOp::Modify {
             kind: reify_compiler::ModifyKind::Draft,
             target: reify_compiler::GeomRef::Step(0),
-            args: vec![("angle".to_string(), literal_angle(0.1))],
+            args: vec![
+                ("angle".to_string(), literal_angle(0.1)),
+                ("plane".to_string(), plane_xy_literal(-0.01)),
+            ],
         };
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let result = compile_geometry_op(
             &op,
             &values,
-            // Same handle list as the rejection test above: valid target, no
-            // valid plane. The ONLY difference is the angle's dimension.
-            &[GeometryHandleId(50), GeometryHandleId::INVALID],
+            &[GeometryHandleId(50)],
             &[],
             &HashMap::new(),
             &HashMap::new(),
             &mut diagnostics,
         );
-        let err =
-            result.expect_err("no valid plane handle — the pre-existing failure δ leaves alone");
-        assert_eq!(
-            err, "no valid plane handle available for Draft",
-            "a dimensioned angle must fall through to the PRE-EXISTING plane \
-             error, untouched by δ"
+        assert!(
+            matches!(result, Ok(reify_ir::GeometryOp::Draft { .. })),
+            "a dimensioned angle with a valid plane must compile; got: {result:?}"
         );
         assert!(
             angle_rejections(&diagnostics).is_empty(),
@@ -7976,8 +7953,7 @@
     /// the canonical-sort is observable (h7 < h42 → sorted [7, 42]).
     #[test]
     fn compile_geometry_op_draft_4arg_faces_threads_canonical_handles() {
-        // step_handles[0] = target solid; step_handles.last() = plane
-        // (the Draft eval arm resolves the plane via step_handles.last()).
+        // step_handles[0] = target solid.
         let step_handles = vec![GeometryHandleId(10), GeometryHandleId(20)];
         let values = ValueMap::new();
 
@@ -7991,7 +7967,7 @@
                     geometry_handle_list_literal(vec![GeometryHandleId(42), GeometryHandleId(7)]),
                 ),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8053,7 +8029,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), empty_list_literal()),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8101,7 +8077,7 @@
             args: vec![
                 ("target".into(), literal_length(0.0)),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8166,7 +8142,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), malformed_selector),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8224,7 +8200,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), unresolved_selector),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -27728,7 +27704,7 @@
     fn compile_geometry_op_draft_symbolic_face_declines_gracefully() {
         use reify_core::identity::RealizationNodeId;
 
-        // step_handles needs ≥2 entries: [0] = solid target, [1] = plane.
+        // step_handles[0] = solid target.
         let step_handles = vec![GeometryHandleId(10), GeometryHandleId(20)];
         let values = ValueMap::new();
 
@@ -27749,7 +27725,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), symbolic_selector),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 

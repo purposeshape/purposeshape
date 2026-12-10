@@ -338,20 +338,13 @@ fn draft_angle_on_box() {
             size_z: Value::Real(20.0),
         })
         .unwrap();
-    // Create a plane reference (small flat box at z=0)
-    let plane_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(100.0),
-            size_z: Value::Real(0.1),
-        })
-        .unwrap();
-    // Apply Draft with angle ~5.7 degrees (0.1 rad)
+    // Apply Draft with angle ~5.7 degrees (0.1 rad) about the box's base plane
     let draft_h = kernel.execute(&GeometryOp::Draft {
         target: box_h.id,
         faces: vec![],
         angle: Value::angle(0.1),
-        plane: plane_h.id,
+        plane_origin: BASE_PLANE.origin,
+        plane_normal: BASE_PLANE.normal,
     });
     // Draft is complex and may fail for certain shapes - we just verify it
     // either succeeds with a positive volume or returns an expected error
@@ -385,10 +378,22 @@ fn volume_of(kernel: &mut OcctKernel, handle: &GeometryHandle) -> f64 {
     }
 }
 
-/// Build the shared draft fixture: a 20×20×20 box target and a
-/// 100×100×0.1 flat box as the neutral plane (same pattern as
-/// `draft_angle_on_box`). Returns (target_handle, plane_handle).
-fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHandle) {
+/// A draft neutral plane: a datum, as `GeometryOp::Draft` carries it.
+#[derive(Clone, Copy)]
+struct DraftPlane {
+    origin: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// The base plane of a centred 20×20×20 box, pulling +Z.
+const BASE_PLANE: DraftPlane = DraftPlane {
+    origin: [0.0, 0.0, -10.0],
+    normal: [0.0, 0.0, 1.0],
+};
+
+/// Build the shared draft fixture: a 20×20×20 box target and its base plane
+/// as the neutral plane (same pattern as `draft_angle_on_box`).
+fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, DraftPlane) {
     let target_h = kernel
         .execute(&GeometryOp::Box {
             size_x: Value::Real(20.0),
@@ -396,14 +401,7 @@ fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHand
             size_z: Value::Real(20.0),
         })
         .unwrap();
-    let plane_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(100.0),
-            size_z: Value::Real(0.1),
-        })
-        .unwrap();
-    (target_h, plane_h)
+    (target_h, BASE_PLANE)
 }
 
 /// Dimensioning a Draft fixture's angle does not change the geometry OCCT
@@ -458,7 +456,8 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             // both arms into one and deletes the comparison. δ (5780) owns
             // `draft`, but not this site.
             angle: Value::Real(angle_rad),
-            plane: plane.id,
+            plane_origin: plane.origin,
+            plane_normal: plane.normal,
         };
         assert_ungated_fields_are_bare(&draft_bare);
         let bare = kernel.execute(&draft_bare);
@@ -466,7 +465,8 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             target: target.id,
             faces: vec![face],
             angle: Value::angle(angle_rad),
-            plane: plane.id,
+            plane_origin: plane.origin,
+            plane_normal: plane.normal,
         });
 
         match (bare, dimensioned) {
@@ -573,7 +573,7 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
 #[test]
 fn execute_draft_curated_faces_honored() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
 
     let undrafted_vol = volume_of(&mut kernel, &target_h);
 
@@ -587,7 +587,8 @@ fn execute_draft_curated_faces_honored() {
         target: target_h.id,
         faces: vec![faces[0]],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     // Draft with just the LAST face (a different face → different result if
@@ -596,7 +597,8 @@ fn execute_draft_curated_faces_honored() {
         target: target_h.id,
         faces: vec![*faces.last().unwrap()],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     // At least one draft must succeed.
@@ -641,14 +643,15 @@ fn execute_draft_curated_faces_honored() {
 #[test]
 fn execute_draft_empty_faces_is_all_faces_back_compat() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
     let undrafted_vol = volume_of(&mut kernel, &target_h);
 
     let result = kernel.execute(&GeometryOp::Draft {
         target: target_h.id,
         faces: vec![],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     match result {
@@ -672,7 +675,7 @@ fn execute_draft_empty_faces_is_all_faces_back_compat() {
 #[test]
 fn execute_draft_foreign_face_handle_returns_error() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
 
     // Build a second box and extract its faces — these are foreign to `target`.
     let second_box = kernel
@@ -691,7 +694,8 @@ fn execute_draft_foreign_face_handle_returns_error() {
         target: target_h.id,
         faces: vec![foreign_face],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -707,79 +711,18 @@ fn execute_draft_foreign_face_handle_returns_error() {
 #[test]
 fn draft_faces_empty_selection_returns_error() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
     // Calling draft_faces directly with &[] must be rejected.
     let result = kernel.draft_faces(
         target_h.id,
         std::f64::consts::PI / 60.0,
-        plane_h.id,
+        plane.origin,
+        plane.normal,
         &[],
     );
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
         Err(other) => panic!("expected OperationFailed for empty selection, got {:?}", other),
         Ok(_) => panic!("draft_faces with empty selection must be rejected"),
-    }
-}
-
-#[test]
-fn draft_uses_plane_shape_not_hardcoded_z() {
-    // Verify that draft_shape extracts the neutral plane from plane_shape
-    // rather than using a hardcoded Z-up direction. We test this by
-    // drafting with a non-planar shape as plane — after the fix, this
-    // should error with "does not contain a planar face" because the
-    // code actually tries to extract the plane from the shape.
-    // Currently FAILS because draft_shape ignores plane_shape, so a
-    // sphere (non-planar) is accepted and draft proceeds with Z-up.
-    let mut kernel = OcctKernel::new();
-
-    // Target box
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(20.0),
-        })
-        .unwrap();
-
-    // Use a sphere as the "plane" — a sphere has no planar faces.
-    // After fix: should get an explicit error about non-planar face.
-    // Before fix: plane_shape is ignored, so draft either succeeds
-    // with Z-up or fails for unrelated reasons.
-    let sphere_h = kernel
-        .execute(&GeometryOp::Sphere {
-            radius: Value::Real(10.0),
-        })
-        .unwrap();
-
-    let result = kernel.execute(&GeometryOp::Draft {
-        target: box_h.id,
-        faces: vec![],
-        angle: Value::angle(0.05),
-        plane: sphere_h.id,
-    });
-
-    // After the fix, we expect a KernelFailure whose detail mentions
-    // "planar" — the code should detect that the sphere's face is not
-    // planar and throw an explicit error.
-    match result {
-        Err(GeometryError::KernelFailure { detail, .. }) => {
-            assert!(
-                detail.contains("planar"),
-                "expected error about non-planar face, got: {detail}"
-            );
-        }
-        Ok(_) => {
-            panic!(
-                "draft with sphere as plane should fail \
-                 (sphere has no planar faces), but succeeded"
-            );
-        }
-        Err(other) => {
-            panic!(
-                "expected KernelFailure with a 'planar' detail, got: {:?}",
-                other
-            );
-        }
     }
 }
