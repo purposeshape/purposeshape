@@ -154,10 +154,19 @@ impl SampledField {
 
     /// A field named `name` holding `data` on this field's grid, with a fresh
     /// out-of-bounds warning flag. `data` may hold a different number of
-    /// components per node than `self.data` does.
+    /// components per node than `self.data` does, but on a grid with nodes it
+    /// must hold a whole number of them (a debug assertion).
     pub fn with_data(&self, name: impl Into<String>, data: Vec<f64>) -> SampledField {
+        let name = name.into();
+        let node_count: usize = self.axis_grids.iter().map(Vec::len).product();
+        debug_assert!(
+            node_count == 0 || data.len().is_multiple_of(node_count),
+            "SampledField::with_data({name:?}): {} values are not a whole number of \
+             components for each of {node_count} grid nodes",
+            data.len(),
+        );
         SampledField {
-            name: name.into(),
+            name,
             kind: self.kind,
             bounds_min: self.bounds_min.clone(),
             bounds_max: self.bounds_max.clone(),
@@ -649,5 +658,21 @@ mod grid_identity_tests {
 
         assert_eq!(source, before);
         assert!(source.oob_emitted.load(Ordering::Acquire));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(
+        expected = "25 values are not a whole number of components for each of 24 grid nodes"
+    )]
+    fn with_data_rejects_a_payload_that_is_not_whole_components_per_node() {
+        grid_field("tensor").with_data("von_mises", vec![0.0; 25]);
+    }
+
+    #[test]
+    fn with_data_accepts_any_payload_on_a_grid_with_no_nodes() {
+        let mut empty = grid_field("f");
+        empty.axis_grids[1].clear();
+        assert_eq!(empty.with_data("g", vec![1.0, 2.0]).data, vec![1.0, 2.0]);
     }
 }
