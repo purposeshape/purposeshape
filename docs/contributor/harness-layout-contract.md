@@ -123,7 +123,7 @@ reify-eval's units are chosen by subsystem, never by filename stem; nothing enfo
 | `harness_tolerance` | value semantics: `value_` (what a cell's value is), `undef_` (what it degrades to), `result_` (recovery and matching), `tolerance_` (the tolerance algebra). |
 | `harness_topology_selector` | topology attributes, selectors and their vocabulary, structural queries, shells. |
 
-Six rules sit beside the table:
+Rules beside the table:
 
 - These units include a helper from outside their directory, and each holds every harness consumer of it: `harness_cache` (`common/differential.rs`, plus `common/kernel_recording.rs` through its `unified_dag_geometry_executors` member), `harness_corpus_gates` (`common/eval_gate_support.rs`), `harness_fea_solver_e2e` (`common/mod.rs`, i.e. `common::as_printed`, plus `common/failed_diagnostics.rs`) and `harness_mechanism` (`common/numeric_cell.rs`). A test needing one of these helpers joins that unit, because a second including unit compiles a second copy, charged under rule (a). `harness_engine` includes nothing from outside its directory.
 - Two kinds of constraint-report test stay in `harness_engine`: one that uses its `underdetermined_support` module, which a module in another binary cannot reach, and one that pins how a single `Engine` entry point attributes reports, as `viewport_unmeasured_attribution` does for `Engine::tessellate_snapshot`.
