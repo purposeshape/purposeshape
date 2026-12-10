@@ -36,6 +36,7 @@ pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
 pub mod indeterminate;
+pub mod joint_kind;
 pub mod kernel_validation;
 pub mod node_traits;
 pub mod persistent;
