@@ -39,6 +39,7 @@ impl JointKind {
     }
 
     /// The kinematic.ri structure that models this kind, e.g. `"Prismatic"`.
+    // G-allow: C1 kind→structure name; consumer is δ #8831's compiler test pinning kinematic.ri DrivingJoint conformance to is_driving
     pub const fn nominal_type_name(self) -> &'static str {
         match self {
             JointKind::Prismatic => "Prismatic",
@@ -52,6 +53,7 @@ impl JointKind {
     }
 
     /// The builtin constructors that build a joint of this kind.
+    // G-allow: C1 constructor table; consumers are δ #8831's joint_ctor_result_type / JOINT_TYPED_FN_NAMES and ι #8836's eval_joints constructor arms
     pub const fn ctor_names(self) -> &'static [&'static str] {
         match self {
             JointKind::Prismatic => &["prismatic"],
@@ -100,6 +102,7 @@ impl JointKind {
     }
 
     /// The position variant that carries a driving joint's bound position.
+    // G-allow: C1 → C4 variant name; consumer is ι #8836's JointPosition codec
     pub const fn position_variant_name(self) -> Option<&'static str> {
         match self {
             JointKind::Prismatic => Some("PrismaticPosition"),
@@ -112,6 +115,7 @@ impl JointKind {
     }
 
     /// Whether a joint of this kind may mount a relate between two bodies.
+    // G-allow: consumer is δ #8831's is_motion_joint_cell_type (with from_nominal_type_name)
     pub const fn accepts_relate_mount(self) -> bool {
         match self {
             JointKind::Prismatic
@@ -131,6 +135,7 @@ impl JointKind {
     }
 
     /// The kind whose [`nominal_type_name`](Self::nominal_type_name) is `name`.
+    // G-allow: consumer is δ #8831's is_motion_joint_cell_type
     pub fn from_nominal_type_name(name: &str) -> Option<JointKind> {
         Self::ALL
             .into_iter()
@@ -138,6 +143,7 @@ impl JointKind {
     }
 
     /// The kind built by the builtin constructor `name`.
+    // G-allow: consumers are δ #8831's joint_ctor_result_type and ι #8836's eval_joints constructor arms
     pub fn from_ctor_name(name: &str) -> Option<JointKind> {
         Self::ALL
             .into_iter()
