@@ -25,9 +25,7 @@ pub(crate) fn datum_vec3(v: &Value) -> Option<[f64; 3]> {
 /// classified before the member name is parsed, so a method call on a
 /// non-datum value costs one match.
 pub(crate) fn eval_datum_projection(obj: &Value, method: &str) -> Option<Value> {
-    if ReceiverKind::of_value(obj).is_none() {
-        return None;
-    }
+    ReceiverKind::of_value(obj)?;
     project_value(obj, DatumMember::from_name(method)?)
 }
 
