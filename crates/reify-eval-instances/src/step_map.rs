@@ -35,8 +35,10 @@
 //! typed step names. Whether a member is constrained, `/constrained[name]`,
 //! is in space `constrained`, keyed by the member's name, apart from the
 //! member; no typed step names it, so a host cannot ask for one, and the
-//! reader reaches it only through a `constrained` state test. There is no
-//! `/braces` node: a typed `/braces` and the step after it are one core
+//! reader reaches it only through a `constrained` state test. A purpose
+//! instance an instance applies is in space `purpose`, keyed by its
+//! position `k` among the instance's applications, apart from its
+//! constraints. There is no `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
 //! `definition:Name`. A kind reads a core step back to a typed name here,
@@ -70,6 +72,7 @@ const MADE: Space = Space::Named("made");
 const OPEN: Space = Space::Named("open");
 const AUTO: Space = Space::Named("auto");
 const CONSTRAINED: Space = Space::Named("constrained");
+const PURPOSE: Space = Space::Named("purpose");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -321,6 +324,20 @@ pub(crate) fn constraint_index(step: &Step) -> Option<u64> {
     }
 }
 
+/// The purpose instance at position `k` among an instance's applications.
+pub(crate) fn purpose(k: u64) -> Step {
+    Step::new(PURPOSE, StepKey::Index(k))
+}
+
+/// The position of the purpose instance `step` is the step of; none for a
+/// step of another space.
+pub(crate) fn purpose_index(step: &Step) -> Option<u64> {
+    match (step.space(), step.key()) {
+        (PURPOSE, StepKey::Index(k)) => Some(*k),
+        _ => None,
+    }
+}
+
 /// The guard cell `k` of an instance.
 pub(crate) fn guard(k: u64) -> Step {
     Step::new(GUARD, StepKey::Index(k))
@@ -484,7 +501,8 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Open(Some(chain)) => Some(vec![open_chain(chain.indices())]),
         PathStep::Solves => Some(vec![solves()]),
         PathStep::Auto(site) => Some(vec![auto(site)]),
-        PathStep::Braces | PathStep::Purpose(_) | PathStep::At(_) => None,
+        PathStep::Purpose(k) => Some(vec![purpose(*k)]),
+        PathStep::Braces | PathStep::At(_) => None,
     }
 }
 
@@ -519,7 +537,7 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
-    use reify_eval_core::{Link, StepKey};
+    use reify_eval_core::{Link, Space, StepKey};
 
     use reify_core::{
         AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath, ModuleName,
@@ -531,7 +549,8 @@ mod tests {
         braces_guard, braces_guard_index, braces_member, braces_member_name, constrained,
         constrained_name, constraint, constraint_index, core_steps, count, count_name, definition,
         definition_name, defs, element, element_of, guard, guard_index, made, made_by, made_list,
-        member, member_name, open, open_chain, problem, root, solves, summary, typed,
+        member, member_name, open, open_chain, problem, purpose, purpose_index, root, solves,
+        summary, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -822,8 +841,42 @@ mod tests {
             );
         }
         assert_eq!(
-            core_steps(&[PathStep::Purpose(0), PathStep::Member(t)]),
-            Err(&PathStep::Purpose(0))
+            core_steps(&[PathStep::Braces, PathStep::Purpose(0)]),
+            Err(&PathStep::Braces)
+        );
+        let at = PathStep::At(t.clone());
+        assert_eq!(core_steps(&[at.clone(), PathStep::Member(t)]), Err(&at));
+    }
+
+    /// A purpose instance is in a space of its own, keyed by its `k`, so
+    /// `/purpose[0]` is no constraint, guard or element of position 0.
+    #[test]
+    fn a_purpose_step_reads_back_as_its_k_in_a_space_of_its_own() {
+        for k in POSITIONS {
+            let step = purpose(k);
+            assert_eq!(step.space(), Space::Named("purpose"), "{k}");
+            assert_eq!(purpose_index(&step), Some(k));
+            assert_eq!(core_steps(&[PathStep::Purpose(k)]), Ok(vec![step.clone()]));
+            for other in [
+                constraint(k),
+                guard(k),
+                braces_constraint(k),
+                braces_guard(k),
+                element(&PathElement::Index(k)),
+            ] {
+                assert_ne!(other, step, "{other:?}");
+                assert_eq!(purpose_index(&other), None, "{other:?}");
+            }
+            assert_eq!(constraint_index(&step), None, "{k}");
+            assert_eq!(guard_index(&step), None, "{k}");
+            assert_eq!(element_of(&step), None, "{k}");
+        }
+        for n in member_names() {
+            assert_eq!(purpose_index(&member(&n)), None, "{n:?}");
+        }
+        assert_eq!(
+            core_steps(&[PathStep::Purpose(0), PathStep::Constraint(0)]),
+            Ok(vec![purpose(0), constraint(0)])
         );
     }
 

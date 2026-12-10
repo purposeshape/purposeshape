@@ -65,6 +65,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         constructor_autos,
         objective,
         arguments,
+        applied,
         collection,
         branches,
         braces,
@@ -82,6 +83,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     constructor_autos.hash(state);
     hash_objective(*objective, state);
     hash_arguments(arguments, state);
+    applied.hash(state);
     hash_collection(collection.as_ref(), state);
     state.write_usize(branches.len());
     for branch in branches {

@@ -1,0 +1,1 @@
+purpose smooth(f : Field) { constraint true }

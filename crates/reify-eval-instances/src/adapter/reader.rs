@@ -56,6 +56,7 @@ use crate::cause::Class;
 use crate::declarations::{ELEMENT, INSTANCE, WRITER};
 use crate::failure::Unbuilt;
 use crate::step_map;
+use crate::subject_bindings;
 
 pub(super) struct Reader<'r> {
     references: &'r ReferenceTable,
@@ -369,12 +370,12 @@ fn node_ref(subject: &Reference) -> Ref {
 /// The core ref `steps` reach from `root`'s binding, one core step per path
 /// step, a `let` written in a sub's braces being `/braces` and its name.
 fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
-    let binding = match root {
-        ReferenceRoot::Instance => INSTANCE,
-        ReferenceRoot::Writer => WRITER,
-        ReferenceRoot::Element => ELEMENT,
+    let mut at = match root {
+        ReferenceRoot::Instance => Ref::binding(INSTANCE),
+        ReferenceRoot::Writer => Ref::binding(WRITER),
+        ReferenceRoot::Element => Ref::binding(ELEMENT),
+        ReferenceRoot::Subject(subject) => Ref::binding(subject_bindings::binding(subject)),
     };
-    let mut at = Ref::binding(binding);
     let mut rest = steps;
     while let Some((step, after)) = rest.split_first() {
         rest = after;

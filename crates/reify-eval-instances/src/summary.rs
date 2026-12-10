@@ -8,12 +8,17 @@
 //! the block's step, or the block failed, in the constraints group; and
 //! every other member, counted failed where it failed, whether or not a
 //! verdict reads it (D13 item 1), with each cell that is no member, a guard
-//! cell or a count cell, counted only where it failed. It never reads
-//! `defs`, `as-value`, `problem` or `solves`.
+//! cell or a count cell, counted only where it failed. In one more batch
+//! it reads the summary of each purpose instance, every entry of it merged
+//! into the purposes group below the purpose instance's step, or that
+//! purpose instance failed, in the purposes group. It never reads `defs`,
+//! `as-value`, `problem` or `solves`.
 //!
 //! A node whose presence is undetermined is counted once, as undetermined
 //! of its class, in the group its failure would be counted in, and nothing
-//! inside it is (PRD 5.4, appendix B item 4); it is never counted failed. A
+//! inside it is (PRD 5.4, appendix B item 4); it is never counted failed.
+//! An absent node, a purpose instance under a false guard among them,
+//! counts nothing. A
 //! guard or count cell of undetermined presence is not counted: the member
 //! that reads it is.
 //!
@@ -41,7 +46,7 @@ pub(crate) struct SummaryKind;
 impl Kind for SummaryKind {
     type Out = SummaryResult;
     const ID: KindId = kind_ids::SUMMARY;
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
 
     async fn run(cx: &Cx) -> Produced<SummaryResult> {
         let reads = match core_seam::need::<SummaryReads, _>(cx, &Ref::binding(READS)).await {
@@ -51,6 +56,7 @@ impl Kind for SummaryKind {
         let mut summary = SummaryResult::default();
         let mut makers = count_verdicts(cx, &reads.constraints, &mut summary).await;
         count_instances(cx, &reads.instances, &mut summary).await;
+        count_purposes(cx, &reads.purposes, &mut summary).await;
         makers.extend(count_blocks(cx, &reads.blocks, &mut summary).await);
         makers.extend(
             count_others(
@@ -133,6 +139,26 @@ async fn count_instances(cx: &Cx, instances: &[Step], summary: &mut SummaryResul
                 .undetermined
                 .push((Below::at(step.clone()), class)),
             Read::Failed => summary.members.failed.push(Below::at(step.clone())),
+            Read::Absent => {}
+        }
+    }
+}
+
+/// Reads the summary of each of `purposes`, the instance's purpose
+/// instances, in one batch, into the purposes group: every entry of a
+/// purpose instance's summary is merged below its step; one that failed,
+/// or whose presence is undetermined, is counted once.
+async fn count_purposes(cx: &Cx, purposes: &[Step], summary: &mut SummaryResult) {
+    let at = of_instance(purposes, &[step_map::summary()]);
+    let read = core_seam::read_each::<SummaryResult>(cx, &at).await;
+    for (step, read) in purposes.iter().zip(read) {
+        match read {
+            Read::Value(purpose) => summary.with_purpose(step, &purpose),
+            Read::PresenceUndetermined(class) => summary
+                .purposes
+                .undetermined
+                .push((Below::at(step.clone()), class)),
+            Read::Failed => summary.purposes.failed.push(Below::at(step.clone())),
             Read::Absent => {}
         }
     }

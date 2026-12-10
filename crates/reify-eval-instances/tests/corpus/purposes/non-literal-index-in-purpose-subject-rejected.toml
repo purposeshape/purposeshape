@@ -1,0 +1,10 @@
+tests = "an element of a collection named as a purpose's subject with an index that is not a literal is a compile error."
+rule = "PRD decision D2; readings C18; PRD section 5.7."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; PRD D2; readings C18."
+needs = ["compile-error", "purpose", "grammar-purpose"]
+answer_basis = "stated (readings C18: a subject names a sub or an element below it with a literal index or key; `i` is a parameter, not a literal)."
+note = "the member line `purpose wide(self.vents[i])` needs grammar-purpose (readings E33)."
+
+[[expect]]
+compile_error = "a purpose's subject names an element of `vents` by an index that is not a literal; write a literal index or key"
+code = "PurposeSubjectNotAnInstance"
