@@ -49,8 +49,9 @@ pub(crate) fn read_tet_connectivity(
 /// while validating against a 4-node stride would mis-slice the connectivity
 /// into plausible nonsense. [`read_tet_connectivity`] reads both from the same
 /// `element_order`, the code here and the stride from
-/// [`ElementOrderTag::nodes_per_tet`], so they cannot diverge per call. The
-/// code is the one element-order table local to this crate.
+/// [`ElementOrderTag::nodes_per_tet`], so they cannot diverge per call. This
+/// is the crate's one gmsh element-type table; `cache_key.rs`'s 0/1 byte is a
+/// separate, frozen serialization discriminant.
 fn gmsh_tet_element_type(element_order: ElementOrderTag) -> i32 {
     match element_order {
         ElementOrderTag::P1 => 4,
