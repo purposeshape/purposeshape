@@ -102,6 +102,17 @@ pub enum OfTheFillings {
     TheSmallest,
 }
 
+impl OfTheFillings {
+    /// Whether a line over these plays a filling, the family's smallest
+    /// where `smallest`.
+    fn plays(self, smallest: bool) -> bool {
+        match self {
+            OfTheFillings::Every => true,
+            OfTheFillings::TheSmallest => smallest,
+        }
+    }
+}
+
 /// One line of an extent: over the fillings `fillings` names, with each
 /// set of slots on trial `sets` names, for each deciding list `deciding`
 /// names, each of `plays` by `opener`.
@@ -117,6 +128,17 @@ pub struct Line {
 pub struct Extent {
     pub fillings: Fillings,
     pub lines: Vec<Line>,
+}
+
+/// The domain of the slots `on_trial` of `family` as `kind`: the cross
+/// product of the outcomes of each.
+fn domain_on_trial(family: &Family, kind: KindOfFamily, on_trial: &OnTrial) -> Vec<Candidate> {
+    let outcomes: Vec<Vec<Part>> = on_trial
+        .iter()
+        .map(|at| kind.outcomes(&family.slots[*at]))
+        .collect();
+    let outcomes: Vec<&[Part]> = outcomes.iter().map(Vec::as_slice).collect();
+    domain(&outcomes)
 }
 
 /// One case of a walk.
@@ -391,7 +413,7 @@ impl Walk<'_> {
         let mut oracles: BTreeMap<Opener, Oracles> = BTreeMap::new();
         let smallest = (family.smallest)(filling);
         for line in &extent.lines {
-            if line.fillings == OfTheFillings::TheSmallest && !smallest {
+            if !line.fillings.plays(smallest) {
                 continue;
             }
             let opener = line.opener;
@@ -407,12 +429,7 @@ impl Walk<'_> {
     fn line(&mut self, filling: &Filling, line: &Line, oracles: &mut Oracles) {
         let family = self.family;
         for on_trial in line.sets.of(&family.slots_put_on_trial(self.kind)) {
-            let outcomes: Vec<Vec<Part>> = on_trial
-                .iter()
-                .map(|at| self.kind.outcomes(&family.slots[*at]))
-                .collect();
-            let outcomes: Vec<&[Part]> = outcomes.iter().map(Vec::as_slice).collect();
-            let domain = domain(&outcomes);
+            let domain = domain_on_trial(family, self.kind, &on_trial);
             for deciding in line.deciding.lists(family) {
                 let mut bodies = BTreeMap::new();
                 for play in &line.plays {
@@ -478,6 +495,29 @@ pub fn walk(
         walk.filling(filling, extent);
     }
     walk.failures.or_reached(walk.reached)
+}
+
+/// How many cases `walk` plays of `family` as `kind` over `extent`,
+/// counted without playing them.
+pub fn cases(family: &Family, kind: KindOfFamily, extent: &Extent) -> usize {
+    let slots = family.slots_put_on_trial(kind);
+    let mut cases = 0;
+    for filling in &family.fillings(extent.fillings) {
+        let smallest = (family.smallest)(filling);
+        for line in &extent.lines {
+            if !line.fillings.plays(smallest) {
+                continue;
+            }
+            let lists = line.deciding.lists(family).len();
+            for on_trial in line.sets.of(&slots) {
+                let domain = domain_on_trial(family, kind, &on_trial);
+                let plays = line.plays.iter();
+                let problems: usize = plays.map(|play| play.problems.of(&domain).len()).sum();
+                cases += lists * problems;
+            }
+        }
+    }
+    cases
 }
 
 mod tests {
@@ -555,7 +595,12 @@ mod tests {
             let counted = cases(&family, kind, &extent) as u64;
             let played = played(&family, kind, &extent);
             assert!(played > 0, "{}: the walk played no case", kind.in_words());
-            assert_eq!(counted, played, "{}: counted against played", kind.in_words());
+            assert_eq!(
+                counted,
+                played,
+                "{}: counted against played",
+                kind.in_words()
+            );
         }
     }
 }
