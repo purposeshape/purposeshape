@@ -78,6 +78,8 @@ mod kernel_version_enforcement;
 mod medial_alignment_invariance_e2e;
 #[path = "harness_kernel_realization/occt_repr_policy_fixtures_e2e.rs"]
 mod occt_repr_policy_fixtures_e2e;
+#[path = "harness_kernel_realization/realization_boolean_operand_preservation.rs"]
+mod realization_boolean_operand_preservation;
 #[path = "harness_kernel_realization/realization_input_cone_hash_pinning.rs"]
 mod realization_input_cone_hash_pinning;
 #[path = "harness_kernel_realization/realization_kernel_provenance.rs"]

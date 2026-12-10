@@ -89,7 +89,11 @@ reify-test-support = { workspace = true, features = ["eval-helpers"] }
 # dev-dep — not a normal dep — prevents OCCT from being pulled into every
 # transitive test compile of crates that dev-depend on `reify-test-support`
 # with the `eval-helpers` feature, preserving `scripts/occt-touching-crates.txt`.
-reify-kernel-occt.workspace = true
+# `test-fixtures` (task 7441) exposes `OcctKernelHandle::tolerance_and_pcurve_census_for_test`
+# to `tests/harness_kernel_realization/realization_boolean_operand_preservation.rs`;
+# a pure compile-gate feature, so no crate enters the graph. Mirrors the
+# reify-kernel-manifold and reify-kernel-openvdb `test-fixtures` entries below.
+reify-kernel-occt = { workspace = true, features = ["test-fixtures"] }
 # reify-constraints promoted to a normal [dependencies] entry (task 4386 ζ); it
 # remains available to the integration tests here.
 reify-geometry.workspace = true
