@@ -23,36 +23,20 @@ use std::path::Path;
 use std::process::Command;
 
 /// The #5485 shape: a fixture cited under the deprecated PRD-fixtures
-/// directory, never committed there.
-const DEPRECATED: &str = "docs/prds/v0_6/fixtures/indexed_sub_self_member_misrouted.ri";
+/// directory, never committed there. The basename is a probe no real fixture
+/// has, because a `.rs` line naming a real one couples it to the Rust suite
+/// (`scripts/reify_verify/scope.py`).
+const DEPRECATED: &str = "docs/prds/v0_6/fixtures/deprecated_dir_probe.ri";
 /// The same fixture at its sanctioned home, which the repo tracks.
-const SANCTIONED: &str = "tests/prd-gate/fixtures/indexed_sub_self_member_misrouted.ri";
+const SANCTIONED: &str = "tests/prd-gate/fixtures/deprecated_dir_probe.ri";
 
 /// `git init` a repo at `dir` with one commit holding [`SANCTIONED`].
 fn repo_with_sanctioned_fixture(dir: &Path) {
-    let run = |args: &[&str]| {
-        let status = common::git_env::git_cmd(dir)
-            .args(args)
-            .status()
-            .expect("git command failed to spawn");
-        assert!(
-            status.success(),
-            "git {:?} exited {:?}",
-            args,
-            status.code()
-        );
-    };
     let path = dir.join(SANCTIONED);
     std::fs::create_dir_all(path.parent().expect("path has a parent"))
         .expect("create fixture dirs");
     std::fs::write(&path, "part p {}\n").expect("write fixture");
-
-    run(&["init", "--initial-branch=main"]);
-    run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["config", "commit.gpgsign", "false"]);
-    run(&["add", "."]);
-    run(&["commit", "-m", "seed the sanctioned fixture"]);
+    common::index_fixture::init_git_repo_with_one_commit(dir);
 }
 
 /// Run the §19(b) sweep invocation over a fresh repo, with pending task #5485

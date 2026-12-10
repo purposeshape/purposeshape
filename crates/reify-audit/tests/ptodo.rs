@@ -982,7 +982,7 @@ mod tests {
     /// directory, and return its `task-cites-deprecated-dir` findings.
     /// `source` is the run's status source; `None` leaves none at all.
     fn deprecated_dir_findings(source: Option<StatusSource>) -> Vec<Finding> {
-        const SANCTIONED: &str = "tests/prd-gate/fixtures/indexed_sub_self_member_misrouted.ri";
+        const SANCTIONED: &str = "tests/prd-gate/fixtures/deprecated_dir_probe.ri";
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         write_file(root, SANCTIONED, "part p {}\n");
@@ -992,7 +992,7 @@ mod tests {
             task_store::corpus([task_with_files(
                 "5485",
                 "pending",
-                &["docs/prds/v0_6/fixtures/indexed_sub_self_member_misrouted.ri"],
+                &["docs/prds/v0_6/fixtures/deprecated_dir_probe.ri"],
             )]),
         );
         if let Some(source) = source {
@@ -2025,9 +2025,11 @@ mod inverse {
     // ── task-cites-deprecated-dir (task #6933, PRD §22) ──────────────────────
 
     /// The #5485 shape: a fixture cited under the deprecated PRD-fixtures
-    /// directory, whose real home is [`SANCTIONED`].
-    const DEPRECATED: &str = "docs/prds/v0_6/fixtures/indexed_sub_self_member_misrouted.ri";
-    const SANCTIONED: &str = "tests/prd-gate/fixtures/indexed_sub_self_member_misrouted.ri";
+    /// directory, whose real home is [`SANCTIONED`]. The basename is a probe no
+    /// real fixture has, because a `.rs` line naming a real one couples it to
+    /// the Rust suite (`scripts/reify_verify/scope.py`).
+    const DEPRECATED: &str = "docs/prds/v0_6/fixtures/deprecated_dir_probe.ri";
+    const SANCTIONED: &str = "tests/prd-gate/fixtures/deprecated_dir_probe.ri";
 
     /// Each finding's kind and the `metadata.files` entry it cites, in order.
     fn kinds_and_cited_paths(findings: &[reify_audit::Finding]) -> Vec<(Kind, String)> {

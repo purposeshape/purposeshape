@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn paths_outside_every_deprecated_directory_are_not() {
         for path in [
-            "tests/prd-gate/fixtures/indexed_sub_self_member_misrouted.ri",
+            "tests/prd-gate/fixtures/deprecated_dir_probe.ri",
             "docs/prds/v0_6/fixtures.md",
             "docs/prds/v0_6/fixtures_old/x.ri",
             "docs/prds/v0_6/x.md",
