@@ -13,6 +13,8 @@ Machine-readable twin: `doc-chunk-truth-enforcement.capability-manifest.yaml`.
 | Absorption target 2 upstream | producer: **#5347** (in-progress 2026-07-25; adds `stdlib_chunk_geometry_ops_smoke.rs` + fixture per its metadata.files) — hard `add_dependency` edge 5477→5347 wired | PASS (producer-upstream, dep wired) |
 | Merge gate runs the harness | consumer wired on main: the verify pipeline runs reify-compiler integration tests (`examples_smoke.rs` precedent) + `test_harness_kloc_cap.sh` (run-all classified `pool`) on every merge_request | PASS |
 
+Delivered check `harness-root-consolidates` (grep `mod geometry_chunk_smoke`, expect present) names both `crates/reify-compiler/tests/harness_doc_chunks.rs` and `crates/reify-compiler/tests/harness_doc_chunks/main.rs`, and matches either. Widened by #9400 (cargo-native-harness-layout β₄ root move).
+
 ## β — #5479 Fence gate + one-time retag sweep
 
 | Capability | Evidence binding | Verdict |
@@ -23,6 +25,8 @@ Machine-readable twin: `doc-chunk-truth-enforcement.capability-manifest.yaml`.
 | Reachability-check substrate | `crates/reify-mcp/src/tools/language_chunks.rs` holds one `include_str!` per chunk + the `TOPICS` list (read 2026-07-25) — text-scannable | PASS |
 | RED-first signal producible | phantom `rotate(geo, axis, angle)` is compiler-rejected ("rotate() expects 2 or 5 arguments", per #5347's probe evidence) — planting it in a `reify` fence must fail the gate | PASS |
 | In-flight content not trapped | hard edges 5479→{5477, #5389} — retag of geometry.md waits for #5389's content (the #5364 trap class) | PASS |
+
+Delivered check `fence-gate-module-wired` (grep `mod fence_gate`, expect present) names both `crates/reify-compiler/tests/harness_doc_chunks.rs` and `crates/reify-compiler/tests/harness_doc_chunks/main.rs`, and matches either. Widened by #9400 (cargo-native-harness-layout β₄ root move).
 
 ## γ — #5478 PDOCCOVER detector + brittle-parse guard
 

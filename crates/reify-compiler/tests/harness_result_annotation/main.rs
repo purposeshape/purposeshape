@@ -1,0 +1,24 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod annotation_compile_tests;
+mod annotation_materialization_args_tests;
+mod annotation_schema_registry_parity;
+mod cross_module_alias_propagation_tests;
+mod cross_sub_geometry_diagnostic_tests;
+mod cross_sub_geometry_lowering_tests;
+mod ds_sentinel_l0_poison_tests;
+mod ds_sentinel_l1_poison_tests;
+mod ds_sentinel_l5_boundary_tests;
+mod expected_type_arg_pushdown_tests;
+mod expected_type_pushdown_integration;
+mod expected_type_pushdown_let_tests;
+mod m11_annotations_solver_hint_tests;
+mod objective_conflict;
+mod objective_dimension_coherence;
+mod objective_set_lowering;
+mod result_combinator_overload_tests;
+mod result_combinator_resolution_tests;
+mod result_fallback_resolution_tests;
+mod result_match_binder_tests;
+mod result_prelude_enum_tests;
+mod user_module_alias_import_tests;
