@@ -17,6 +17,7 @@ below its baseline row is a violation.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,10 +100,6 @@ class CfgTestModule:
     directory: Path
     declared_at: Site
 
-    def covers(self, file: Path) -> bool:
-        own_file = self.directory.with_name(f"{self.directory.name}.rs")
-        return file == own_file or self.directory in file.parents
-
 
 def relative(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
@@ -159,12 +156,23 @@ def cfg_test_modules(root: Path, path: Path, text: str) -> Iterator[CfgTestModul
         yield CfgTestModule(moddir(path) / name, Site(relative(root, path), line))
 
 
+def covering_directories(file: Path) -> Iterator[Path]:
+    """Every module directory whose cfg(test) declaration covers `file`: the
+    module `file` is the own file of, then each ancestor directory."""
+    if file.suffix == ".rs":
+        yield file.with_suffix("")
+    yield from file.parents
+
+
 def cfg_test_children(root: Path, texts: Mapping[Path, str]) -> tuple[CfgTestChild, ...]:
-    modules = [module for path, text in texts.items()
-               for module in cfg_test_modules(root, path, text)]
+    by_directory: dict[Path, list[CfgTestModule]] = defaultdict(list)
+    for path, text in texts.items():
+        for module in cfg_test_modules(root, path, text):
+            by_directory[module.directory].append(module)
     children = []
     for file in texts:
-        covering = [module for module in modules if module.covers(file)]
+        covering = [module for directory in covering_directories(file)
+                    for module in by_directory.get(directory, ())]
         if covering:
             outermost = min(covering, key=lambda module: len(module.directory.parts))
             children.append(CfgTestChild(relative(root, file), outermost.declared_at))
