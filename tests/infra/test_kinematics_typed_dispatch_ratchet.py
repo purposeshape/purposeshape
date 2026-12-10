@@ -345,7 +345,7 @@ RECORD_KEY_INDICES = frozenset(NEEDLE_INDEX[key] for key in RECORD_KEYS)
 FN_HEAD_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
 VALUE_ITEM_HEAD_RE = re.compile(r"(?<!')\b(const|static)\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:(?!:)")
 SIGNATURE_TOKEN_RE = re.compile(r"[()\[\]{};]")
-VALUE_ITEM_TOKEN_RE = re.compile(r"[()\[\]{}<>,;=]")
+VALUE_ITEM_TOKEN_RE = re.compile(r"->|[()\[\]{}<>,;=]")
 
 
 def fn_item(text, head):
@@ -370,6 +370,8 @@ def value_item(text, head):
     depth, initialised = 0, False
     for token in VALUE_ITEM_TOKEN_RE.finditer(text, head.end()):
         char = token.group()
+        if char == "->":
+            continue
         if char in "([{" or (char == "<" and not initialised):
             if char == "{" and depth == 0 and not initialised:
                 return None
@@ -404,9 +406,13 @@ def innermost(spans, offset):
     return max(containing, default=None)
 
 
+MODULE_SCOPE = (None, "<module scope>")
+
+
 def joint_kind_dispatch_items(source, view):
     """One hit per innermost fn/const/static item holding >= 2 distinct joint
-    kinds (case-folded); literals outside any item form one pseudo-item."""
+    kinds (case-folded), at the item's start; literals outside any item form
+    one pseudo-item, at its first literal."""
     text = source.text(view)
     kinds = [(match.start(), NEEDLES[int(match.group(1))].lower())
              for match in TAGGED_RE.finditer(text) if int(match.group(1)) < JOINT_KIND_COUNT]
@@ -415,10 +421,16 @@ def joint_kind_dispatch_items(source, view):
     spans = rust_items(text)
     held = {}
     for offset, kind in kinds:
-        owner = innermost(spans, offset) or (kinds[0][0], None, "<module scope>")
-        held.setdefault((owner[0], owner[2]), set()).add(kind)
-    return [(start, f"{label} {{{', '.join(sorted(found))}}}")
-            for (start, label), found in sorted(held.items()) if len(found) >= 2]
+        owner = innermost(spans, offset)
+        held.setdefault(MODULE_SCOPE if owner is None else (owner[0], owner[2]),
+                        []).append((offset, kind))
+    hits = []
+    for (start, label), literals in held.items():
+        found = sorted({kind for _, kind in literals})
+        if len(found) >= 2:
+            at = min(offset for offset, _ in literals) if start is None else start
+            hits.append((at, f"{label} {{{', '.join(found)}}}"))
+    return hits
 
 
 JOINT_KIND_SET_RE = re.compile(r"\b(JOINT_KINDS|DRIVING_JOINT_KINDS|MULTI_DOF_KINDS)\b")
@@ -897,8 +909,11 @@ class SeededFixtures(unittest.TestCase):
             write_file(root, rel, text)
         return scan_tree(root)
 
+    def hits(self, row_id, files):
+        return measure(row(row_id), self.scan_files(files)).hits
+
     def count(self, row_id, files):
-        return len(measure(row(row_id), self.scan_files(files)).hits)
+        return len(self.hits(row_id, files))
 
     def assert_seeded(self, row_id, rel, text, line):
         tree = self.scan_files({rel: text})
@@ -926,6 +941,19 @@ class SeededFixtures(unittest.TestCase):
             self.assertEqual(self.count(row_id, {
                 "crates/reify-stdlib/src/fixture.rs":
                     'const KINDS: [&str; 2] = ["planar", "spherical"];\n'}), 1)
+        rel = "crates/reify-stdlib/src/fixture.rs"
+        with self.subTest(seed="module scope, reported at its own line"):
+            self.assertEqual(self.hits(row_id, {rel:
+                'fn a() -> &\'static str { "prismatic" }\n'
+                'macro_rules! k { () => { ["revolute", "planar"] } }\n'}),
+                (f"{rel}:2 <module scope> {{planar, revolute}}",))
+        with self.subTest(seed="const of fn-pointer type"):
+            self.assertEqual(self.hits(row_id, {rel:
+                'fn a() -> &\'static str { "fixed" }\n'
+                'const F: fn(&str) -> bool = |t| t == "prismatic" || t == "revolute";\n'
+                'static G: &[(&str, fn() -> u8)] = &[("planar", one), ("spherical", one)];\n'}),
+                (f"{rel}:2 const F {{prismatic, revolute}}",
+                 f"{rel}:3 static G {{planar, spherical}}"))
         self.assert_clear(row_id, {
             "one kind, two spellings": {
                 "crates/reify-stdlib/src/fixture.rs":
