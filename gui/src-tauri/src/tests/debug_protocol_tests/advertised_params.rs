@@ -5,16 +5,14 @@
 //! guard, since both halves compile and the parity tests compare tool NAMES
 //! only. So each test here reads the property names FROM the advertised schema
 //! and feeds them through the parser the handler calls, the way
-//! `write_tools::reify_write_tool_params_match_their_advertised_schemas` does
-//! for the write tools.
-//!
-//! A child of `debug_server::tests` because `tool_defs()` is private.
+//! `debug_server_tests::reify_write_tool_params_match_their_advertised_schemas`
+//! does for the write tools.
 
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::debug_server::tool_defs;
+use crate::debug_protocol::tool_defs;
 use crate::engine_activity::SettleRequest;
 use crate::engine_state_view::EngineStateView;
 use crate::screenshot_save::take_save_path;

@@ -389,13 +389,13 @@ expect_unscrubbed "$PLAN_DUMP"      'cargo build --release -p reify-cli'   'merg
 # at worst the status quo ante.
 #
 # Needled on the CARGO half, not on 'ensure-gui-sidecar-placeholder.sh': task
-# 5076 added a second line running that same helper (the gui-feature TEST pass
-# at verify.sh:2312, alongside the long-standing compile check at :2565), so the
-# bare helper name now matches TWO plan lines. _none_scrubbed still passed, but
+# 5076 added a second line running that same helper (the gui-feature TEST pass,
+# alongside the long-standing gui-feature lint pass, a clippy pass since task
+# 6964), so the bare helper name now matches TWO plan lines. _none_scrubbed still passed, but
 # the needle no longer isolated the line this comment describes, and a future
 # scrub of either would surface as a baffling 1/2 failure.
-expect_unscrubbed "$PLAN_ALL" 'cargo check -p reify-gui' \
-    'all+infra / MIXED shell+cargo compile check, untouched by design'
+expect_unscrubbed "$PLAN_ALL" 'cargo clippy -p reify-gui --features gui' \
+    'all+infra / MIXED shell+cargo gui-feature clippy pass, untouched by design'
 expect_unscrubbed "$PLAN_ALL" 'nextest run -p reify-gui' \
     'all+infra / MIXED shell+cargo gui-feature test pass (task 5076), untouched by design'
 

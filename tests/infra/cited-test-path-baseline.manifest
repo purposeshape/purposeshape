@@ -255,7 +255,6 @@ examples/trait_assoc_type_qualified.ri :: crates/reify-compiler/tests/trait_asso
 examples/trajectory/tots_optimal_ptp.ri :: crates/reify-compiler/tests/tots_optimal_ptp_example_tests.rs
 examples/trajectory/zv_shaped_ramp.ri :: crates/reify-compiler/tests/zv_shaped_ramp_example_tests.rs
 examples/type_hygiene/type_hygiene_surface.ri :: crates/reify-compiler/tests/type_hygiene_integration_gate.rs
-gui/src-tauri/src/debug_server.rs :: crates/reify-eval/tests/harness_selective_demand/selective_demand_epsilon.rs
 gui/src-tauri/src/tests/engine_tests.rs :: crates/reify-compiler/tests/port_compile_tests.rs
 gui/src/editor/reify.grammar :: crates/reify-syntax/tests/sub_decl_specialization_body_parser_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_check.rs

@@ -563,7 +563,7 @@ describe("F1 VALUE_SCENARIOS (task-4303)", () => {
 });
 
 // task-5934: KNOWN_DEBUG_TOOL_NAMES must be a superset of every tool
-// advertised by tool_defs() in debug_server.rs — any advertised debug tool
+// advertised by tool_defs() in debug_protocol.rs — any advertised debug tool
 // may legitimately appear as a VALUE_SCENARIOS setup step, so an
 // under-populated set would silently reject a valid setup tool (case (a)).
 // Case (b) closes the reverse direction: every KNOWN_DEBUG_TOOL_NAMES entry
@@ -574,7 +574,7 @@ describe("F1 VALUE_SCENARIOS (task-4303)", () => {
 // neither touches KNOWN_DEBUG_TOOL_NAMES — it is a hand-written superset, not a
 // derived set, so nothing else in the suite checks it.)
 describe("KNOWN_DEBUG_TOOL_NAMES ↔ tool_defs() parity (task-5934)", () => {
-  // The debug_server.rs read and the extraction regex live in
+  // The debug-MCP source read and the extraction regex live in
   // gui/src/__tests__/toolDefNames.ts (task 6065), shared with debugParity.test.ts.
   // Extraction sanity (exact count vs raw `ToolDef {` literals, no duplicates) is
   // asserted once there, by debugParity.test.ts case (b).

@@ -1,6 +1,6 @@
 /**
  * Cross-language parity guard (task-4348):
- * tool_defs() in debug_server.rs ↔ buildHandlers() in bridge.ts
+ * tool_defs() in debug_protocol.rs ↔ buildHandlers() in bridge.ts
  *
  * Invariant: every frontend-mediated tool_def has a handler (no runtime
  * "unknown command"), and every handler is either advertised in tool_defs()
@@ -38,9 +38,10 @@ const extraction = analyzeToolDefs(debugServerSource);
 const toolDefNames = extraction.names;
 
 /**
- * Every tool name appearing as a LITERAL match arm in debug_server.rs's two
- * dispatchers — `dispatch_tool` and the `dispatch_stateless_tool` delegate it
- * consults first.
+ * Every tool name appearing as a LITERAL match arm in the two dispatchers —
+ * `dispatch_tool` (debug_server.rs) and the `dispatch_stateless_tool` delegate
+ * it consults first (debug_protocol.rs).  `readDebugServerSource` hands both
+ * files over as one string.
  *
  * WHY (task 5097 δ amendment, review finding). PURE_ENGINE_SIDE tools are
  * exempted from (c)'s handler check by construction: they resolve in Rust, so
@@ -131,7 +132,7 @@ const PURE_ENGINE_SIDE = [
 
 /**
  * Handlers reachable via the REST endpoint that are intentionally NOT
- * advertised in tools/list, so they have no tool_def in debug_server.rs.
+ * advertised in tools/list, so they have no tool_def in tool_defs().
  *
  * Also includes `apply_gui_state`: the landing point for the Rust
  * `query_frontend("apply_gui_state", ...)` push from `handle_set_fea_case`.
@@ -167,7 +168,7 @@ describe('debug MCP parity: tool_defs() ↔ buildHandlers()', () => {
     // expectedNameCount discounts the `struct ToolDef {` declaration(s) that
     // analyzeToolDefs counts in the source — not a hardcoded -1.
     expect(extraction.names.length).toBe(extraction.expectedNameCount);
-    // No duplicate tool_def names in debug_server.rs — a failure names the
+    // No duplicate tool_def names in tool_defs() — a failure names the
     // offending tool rather than reporting a bare count mismatch.
     expect(extraction.duplicates).toStrictEqual([]);
   });

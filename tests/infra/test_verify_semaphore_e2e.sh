@@ -1337,8 +1337,9 @@ capture_plans() {
 #       REIFY_OCCT_GIB_PER_THREAD so all derivation overrides are absent):
 #       workstation-class NPROC=32/MEM=128 -> min(24,32,64)=24, and laptop-class
 #       NPROC=16/MEM=32 -> min(24,16,16)=16. Does NOT read the real runner's nproc/RAM.
-#   (c) Using `all --scope all --print-plan` (full plan), cargo clippy and
-#       cargo check -p reify-gui appear BEFORE the ACQUIRE marker, and every
+#   (c) Using `all --scope all --print-plan` (full plan), cargo clippy and the
+#       gui-feature cargo clippy -p reify-gui --features gui appear BEFORE the
+#       ACQUIRE marker, and every
 #       cargo nextest run line appears strictly BETWEEN the ACQUIRE and RELEASE
 #       markers (re-verifies β gated-region oracle + γ cap as single gate).
 # Intentionally re-consolidates β's gated-region oracle and γ's cap=24 here.
@@ -1364,10 +1365,10 @@ assert "all plan: cargo clippy ordered BEFORE acquire marker (outside gated regi
         CLIP=$(printf "%s\n" "$1" | grep -n "cargo clippy" | head -1 | cut -d: -f1)
         [ -n "$ACQ" ] && [ -n "$CLIP" ] && [ "$CLIP" -lt "$ACQ" ]
     ' _ "$PLAN_ALL_FULL"
-assert "all plan: cargo check -p reify-gui ordered BEFORE acquire marker (outside gated region)" \
+assert "all plan: gui-feature cargo clippy -p reify-gui ordered BEFORE acquire marker (outside gated region)" \
     bash -c '
         ACQ=$(printf "%s\n" "$1" | grep -n "test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
-        CHK=$(printf "%s\n" "$1" | grep -n "cargo check -p reify-gui" | head -1 | cut -d: -f1)
+        CHK=$(printf "%s\n" "$1" | grep -n "cargo clippy -p reify-gui --features gui" | head -1 | cut -d: -f1)
         [ -n "$ACQ" ] && [ -n "$CHK" ] && [ "$CHK" -lt "$ACQ" ]
     ' _ "$PLAN_ALL_FULL"
 assert "all plan: every test run line BETWEEN acquire and release markers (task 4862 revert: build inside slot)" \

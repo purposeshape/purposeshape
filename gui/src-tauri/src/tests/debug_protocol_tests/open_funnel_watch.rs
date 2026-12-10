@@ -4,8 +4,6 @@
 //! The open funnel's headless core, `open_source_into_engine_and_refresh_baseline`,
 //! is driven with a capability backed by the real `watcher::repoint_watcher`, and
 //! the watched file is read back by construction: no filesystem event, no wait.
-//! Paths are spelled `std::path::Path` because the parent imports
-//! `axum::extract::Path`.
 
 use super::*;
 
