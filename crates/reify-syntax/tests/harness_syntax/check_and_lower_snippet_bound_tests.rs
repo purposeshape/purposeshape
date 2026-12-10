@@ -7,11 +7,16 @@
 //! leaving the prefix — and any excerpt already inside the bound — untouched.
 //!
 //! SCOPE is the leaf refusal alone. The sibling `syntax error in <context>: ` arms in
-//! `ts_parser.rs` no longer interpolate raw `node_text` (task #6156), and a faulty connect
-//! parameter or port mapping is now reported by the connect leaf's refusal, but
-//! `lower_connect_body`'s clean-CST fallbacks (`connect parameter missing name`, `incomplete
-//! port mapping`) still do (task #7756), so nothing here says the diagnostic-excerpt class is
-//! closed across the parser.
+//! `ts_parser.rs` excerpt through the same bound (task #6156), and a faulty connect parameter
+//! or port mapping is reported by the connect leaf's refusal. `lower_connect_body`'s
+//! field-absent fallbacks (`connect parameter missing name`, `incomplete port mapping`)
+//! excerpt through the bound too (task #7756), and tree-sitter never reaches them: a dropped
+//! trailing token stays in its field as a MISSING node, which makes the entry faulty, and a
+//! dropped leading token recovers as an ERROR with no entry node.
+//! `connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback` pins that.
+//! Nothing here says the diagnostic-excerpt class is closed across the parser: the
+//! diagnostics for a `match` discriminant or arm, or an `fn` parameter default, that fails
+//! to lower still interpolate raw `node_text`.
 //!
 //! Asserted through the public `reify_syntax::parse` API on the messages it actually emits,
 //! not against the private `snippet` helper: the contract is the user-visible diagnostic.

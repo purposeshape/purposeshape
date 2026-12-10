@@ -3991,7 +3991,7 @@ impl<'a> Lowering<'a> {
                     }
                     let Some(name_node) = child.child_by_field_name("name") else {
                         self.push_error(
-                            format!("connect parameter missing name: {}", self.node_text(child)),
+                            format!("connect parameter missing name: {}", self.snippet(child)),
                             self.span(child),
                         );
                         continue;
@@ -4028,7 +4028,7 @@ impl<'a> Lowering<'a> {
                         }
                         _ => {
                             self.push_error(
-                                format!("incomplete port mapping: {}", self.node_text(child)),
+                                format!("incomplete port mapping: {}", self.snippet(child)),
                                 self.span(child),
                             );
                         }
