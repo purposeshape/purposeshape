@@ -247,6 +247,20 @@ What the 32 caught do not show: a variant that changes only how many index entri
     - `Requests::any_bounded_on` always false (1 failed: the budgets walk).
     - `Requests::charge` charging nothing (1 failed: the budgets walk).
 
+The task branch was then rebased onto main `4347062fe5`. The crate source did not change, but that main brought `eval-core-no-extra-work`'s run checks (R0 to R7) into the gate walks, and eight walks of its own families (`gate_runs.rs`). So `snapshot.rs`, `limit_check.rs` and the runs after them were measured against that gate: 48 tests, which passed cargo-mutants' own baseline in 217 s, with a 1800 s test timeout. The whole-binary screen re-runs every mutant the earlier runs missed against that binary, its gate included.
+
+- `snapshot.rs`: 38 mutants: 5 caught, 10 missed, 23 unviable, 0 timed out. Sixteen of the unviable replace `SnapshotTokens::lock` with a `MutexGuard` built from nothing.
+  - Missed:
+    - `SnapshotTokens::token`: a new token for each value, shared with no other value of the snapshot.
+    - `SnapshotTokens::is_held`: always true; always false; `==`, `>=` or `<` in place of `>`.
+    - `SnapshotTokens::forget_unheld`: doing nothing; `==`, `>=` or `<` in place of `>`.
+- `limit_check.rs`: 33 mutants: 12 caught, 17 missed, 4 unviable, 0 timed out. No family has a children setting: the depth family edits only the depth setting. With the depth setting alone changed, `depth_changed` is always true and `children_changed` always false. Several of the missed mutants cannot change anything under that condition.
+  - Missed:
+    - `children`: `!` deleted before `declares_more_than`; the failure's `content` field not set, or its `outcome` field not set (left as the entry's own).
+    - `declares_more_than`: always true; always false; `!` deleted before `kind.is_out` and before `by_run.contains`.
+    - `changed_by_settings`: `*=` in place of `+=` on `looked`, which only the index-entries-touched count reads.
+    - `comes_out_otherwise`: always true; `==` in place of `!=` in `children_changed`; `||` in place of `&&` in `deep_now`; `||` in place of `&&` between `depth_changed` and its failures; `||` in place of `&&`, and `&&` in place of `||`, in the children arm; in the view-opener arm, `&&` in place of the `||` that joins it, `&&` in place of `||` between the two settings, and `||` in place of `&&` before `opened_view`.
+
 To apply a variant again: make the edit, run the command under "Run it", read the printed session against the row, and `git checkout -- crates/reify-eval-core/src`.
 
 ## Reading a failure
