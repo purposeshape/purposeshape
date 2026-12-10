@@ -12,10 +12,13 @@
 #
 # <duration_s> 0 means no time limit: each worker burns until the fixture is
 # stopped with TERM, so an observer of the burn is never racing a clock. With 0,
-# every process of the burn carries a parent-death signal (TERM), so the burn
-# cannot outlive its launcher, SIGKILL included. A parent-death signal only fires
-# for a death AFTER it is armed, so each process, once armed, checks that its
-# parent is still the one that started it and refuses to burn when it is not.
+# every process of the burn, each worker's spinner included, carries a
+# parent-death signal (TERM), so the burn cannot outlive its launcher, SIGKILL
+# included, nor a worker handle that dies without forwarding TERM. A parent-death
+# signal only fires for a death AFTER it is armed, so each process, once armed,
+# checks that its parent is still the one that started it and refuses to burn
+# when it is not: a handle compares against the fixture, a spinner against its
+# handle.
 # The fixture's check compares against the parent its shell saw at startup: a
 # launcher already gone by then is not detected. That needs setpriv(1); without
 # it duration 0 exits 69, because an unbounded burn is never run unanchored.
@@ -266,11 +269,16 @@ fi
 # fixture killed before the arming sends no signal).  All of them exec, so $! is
 # still the worker handle (timeout) that _cleanup reaps, the spinner is still its
 # child and inherits the single-CPU mask.  GNU timeout treats 0 as no limit.
+# The same prefix anchors the spinner to its handle: each level publishes its pid
+# in CPU_LOAD_FIXTURE_EXPECTED_PARENT for the level below to check.  The spinner
+# cannot rely on timeout forwarding TERM, which GNU timeout skips when the TERM
+# lands between its fork and its record of the child's pid.
 # ---------------------------------------------------------------------------
 _LIFETIME_PREFIX=()
 if [ "$DURATION_S" -eq 0 ]; then
+    export CPU_LOAD_FIXTURE_EXPECTED_PARENT=$$
     _LIFETIME_PREFIX=(setpriv --pdeathsig TERM
-        sh -c '[ "$PPID" = "$1" ] || exit 75; shift; exec "$@"' _ "$$")
+        sh -c '[ "$PPID" = "$CPU_LOAD_FIXTURE_EXPECTED_PARENT" ] || exit 75; CPU_LOAD_FIXTURE_EXPECTED_PARENT=$$; export CPU_LOAD_FIXTURE_EXPECTED_PARENT; exec "$@"' _)
 fi
 _i=0
 while [ "$_i" -lt "$NWORKERS" ]; do
@@ -280,7 +288,7 @@ while [ "$_i" -lt "$NWORKERS" ]; do
         _pin_prefix=(taskset -c "$_cpu")
     fi
     # The subshell exits automatically when timeout terminates it.
-    "${_LIFETIME_PREFIX[@]}" "${_pin_prefix[@]}" timeout "$DURATION_S" sh -c 'while true; do :; done' &
+    "${_LIFETIME_PREFIX[@]}" "${_pin_prefix[@]}" timeout "$DURATION_S" "${_LIFETIME_PREFIX[@]}" sh -c 'while true; do :; done' &
     _pid=$!
     _WORKER_PIDS="${_WORKER_PIDS}${_WORKER_PIDS:+ }${_pid}"
     if [ -n "$PIN_CPUS" ]; then
