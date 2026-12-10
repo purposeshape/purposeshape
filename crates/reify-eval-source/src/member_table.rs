@@ -1109,7 +1109,9 @@ impl<'l> Lowering<'l> {
     /// (follow-up ticket tkt_0RXKX0G9N84TZGTR6B82TDJZJS). The instance's
     /// definition is the one it instantiates, a specialisation's included;
     /// one whose type argument gives no definition has none to read them
-    /// against.
+    /// against. An instance written with no braces and no assignments has
+    /// nothing to read against its definition's names, so its definition's
+    /// subs are not resolved for it.
     fn written_instance(
         &mut self,
         instance: &WrittenInstance<'_>,
@@ -1130,8 +1132,10 @@ impl<'l> Lowering<'l> {
                 .and_then(|template| template_cell_type(template, parameter))
                 .filter(|ty| **ty != Type::Error)
         };
+        let writes_braces = instance.members.is_some() || !instance.assignments.is_empty();
         let target_subs = target
             .as_ref()
+            .filter(|_| writes_braces)
             .and_then(|target| ResolvedSubs::of_target(target, written.names, self.modules));
         let declaring = target
             .as_ref()
