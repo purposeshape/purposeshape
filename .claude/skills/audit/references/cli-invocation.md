@@ -327,7 +327,10 @@ on a non-zero exit. Rollout sequence:
 `docs/architecture-audit/f-infra-design.md` §11.1.4. (The freshness guard's own
 rc-0 advisory escapes that silence by ALSO going to the journal and a sentinel
 file — see the table below. `REIFY_AUDIT_PREDONE_WARN_ONLY`'s downgraded
-finding does not; it is still stderr-only.)
+finding does not; it is still stderr-only.) Every `--pre-done` run prints the
+effective value as `reify-audit: pre-done posture: refusal=<refuse|warn-only>`,
+resolved once by the binary from `REIFY_AUDIT_PREDONE_WARN_ONLY` (only `1`
+selects `warn-only`).
 
 **A blocked done-flip is not always a finding.** Since task 7139 the predone
 wrapper's BINARY FRESHNESS guard no longer blocks on staleness. If you are
@@ -384,7 +387,15 @@ refusal exits `125` and leads with one of the tokens above.
 `REIFY_AUDIT_FRESHNESS_STRICT` and `REIFY_AUDIT_PREDONE_WARN_ONLY` gate
 DIFFERENT things and are not substitutes: the former is binary-freshness
 policy (fall open vs refuse), the latter is a FINDING's severity
-(`High` → advisory `Low`). Neither affects the other.
+(`High` → advisory `Low`). Neither affects the other. Each run states both
+effective values on stderr, ahead of the findings array: the binary's
+`reify-audit: pre-done posture: refusal=<refuse|warn-only>` line, and
+`reify-audit: freshness posture: freshness=<strict|fail-open>`, printed once
+per run by the predone wrapper through the freshness library from
+`REIFY_AUDIT_FRESHNESS_STRICT`. Both survive the hook's 2000-char head clip in
+a refusal's echo; like any rc-0 stderr, neither reaches the MCP caller on a
+passing flip. `scripts/deploy-reify-audit-predone-hook.sh`'s step-6 probe
+reports both values.
 
 **Never refuses on incomplete evidence.** Every git leg fail-safes to
 `false`/empty, which on this path would converge on a blocking `High`, so four
