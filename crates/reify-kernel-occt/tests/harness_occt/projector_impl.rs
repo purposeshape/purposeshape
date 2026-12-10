@@ -7,7 +7,7 @@
 //! by `closest_point_on_shape_integration.rs`; these tests verify that the
 //! Projector trait methods are wired through to those primitives correctly.
 
-#![cfg(all(has_occt, feature = "mesh-morph"))]
+#![cfg(feature = "mesh-morph")]
 
 use reify_kernel_occt::{OcctKernel, OcctProjector};
 use reify_mesh_morph::Projector;
@@ -23,9 +23,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("box creation should succeed");
     (kernel, handle.id)

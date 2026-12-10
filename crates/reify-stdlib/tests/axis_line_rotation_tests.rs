@@ -31,6 +31,17 @@ fn real_vec(x: f64, y: f64, z: f64) -> Value {
     Value::Vector(vec![Value::Real(x), Value::Real(y), Value::Real(z)])
 }
 
+/// The user's `dir(x, y, z)`: the axis argument is a Direction (direction-typing
+/// D1), normalised by `dir` itself.
+fn direction(x: f64, y: f64, z: f64) -> Value {
+    let d = eval_builtin("dir", &[Value::Real(x), Value::Real(y), Value::Real(z)]);
+    assert!(
+        matches!(d, Value::Direction(_)),
+        "dir({x}, {y}, {z}) must be a Direction, got {d:?}"
+    );
+    d
+}
+
 fn deg(degrees: f64) -> Value {
     Value::angle(degrees.to_radians())
 }
@@ -136,7 +147,7 @@ fn rotation_about_is_bit_identical_to_the_hand_conjugated_composition() {
         ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], -45.0),
     ];
     for (p, d, degrees) in cases {
-        let (dir, angle) = (real_vec(d[0], d[1], d[2]), deg(degrees));
+        let (dir, angle) = (direction(d[0], d[1], d[2]), deg(degrees));
         let built = rotation_about(&len_point(p[0], p[1], p[2]), &dir, &angle);
         let what = format!("rotation_about({p:?} m, {d:?}, {degrees}deg)");
         assert_is_transform(&built, &what);
@@ -150,7 +161,7 @@ fn rotation_about_fixes_every_point_on_its_axis_line() {
     let unit_dir = [1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0];
     let t = rotation_about(
         &len_point(p[0], p[1], p[2]),
-        &real_vec(1.0, 2.0, 2.0),
+        &direction(1.0, 2.0, 2.0),
         &deg(37.0),
     );
     for s in [0.0, 0.004, -0.0125] {
@@ -163,7 +174,7 @@ fn rotation_about_fixes_every_point_on_its_axis_line() {
 fn rotation_about_quarter_turn_maps_off_axis_points_to_their_known_images() {
     let t = rotation_about(
         &len_point(0.01, 0.0, 0.0),
-        &real_vec(0.0, 0.0, 1.0),
+        &direction(0.0, 0.0, 1.0),
         &deg(90.0),
     );
     assert_close(
@@ -180,7 +191,7 @@ fn rotation_about_quarter_turn_maps_off_axis_points_to_their_known_images() {
 
 #[test]
 fn rotation_about_rotation_part_is_orient_axis_angle() {
-    let dir = real_vec(1.0, 2.0, 2.0);
+    let dir = direction(1.0, 2.0, 2.0);
     let angle = deg(37.0);
     let t = rotation_about(&len_point(0.003, -0.007, 0.011), &dir, &angle);
     assert_is_transform(&t, "rotation_about");
@@ -197,7 +208,7 @@ fn c2_about_is_rotation_about_at_180_degrees() {
         ([0.003, -0.007, 0.011], [1.0, 2.0, 2.0]),
     ];
     for (p, d) in cases {
-        let (point, dir) = (len_point(p[0], p[1], p[2]), real_vec(d[0], d[1], d[2]));
+        let (point, dir) = (len_point(p[0], p[1], p[2]), direction(d[0], d[1], d[2]));
         let c2 = c2_about(&point, &dir);
         let what = format!("c2_about({p:?} m, {d:?})");
         assert_is_transform(&c2, &what);
@@ -211,7 +222,7 @@ fn c2_about_is_rotation_about_at_180_degrees() {
 
 #[test]
 fn c2_about_is_an_involution_about_its_line() {
-    let c = c2_about(&len_point(0.01, 0.0, 0.0), &real_vec(0.0, 0.0, 1.0));
+    let c = c2_about(&len_point(0.01, 0.0, 0.0), &direction(0.0, 0.0, 1.0));
     assert_close(image(&c, [0.02, 0.0, 0.0]), [0.0, 0.0, 0.0], "(0.02, 0, 0)");
     assert_close(
         image(&c, [0.01, 0.0, 0.004]),
@@ -234,7 +245,7 @@ fn c2_about_is_an_involution_about_its_line() {
 #[test]
 fn malformed_arguments_evaluate_to_undef() {
     let pivot = len_point(0.01, 0.0, 0.0);
-    let z = real_vec(0.0, 0.0, 1.0);
+    let z = direction(0.0, 0.0, 1.0);
     let quarter = deg(90.0);
     let cases: Vec<(&str, &str, Vec<Value>)> = vec![
         ("rotation_about", "no args", vec![]),
@@ -281,8 +292,8 @@ fn malformed_arguments_evaluate_to_undef() {
         ),
         (
             "rotation_about",
-            "zero dir",
-            vec![pivot.clone(), real_vec(0.0, 0.0, 0.0), quarter.clone()],
+            "dir is a Vector, not a Direction",
+            vec![pivot.clone(), real_vec(0.0, 0.0, 1.0), quarter.clone()],
         ),
         (
             "rotation_about",
@@ -300,8 +311,8 @@ fn malformed_arguments_evaluate_to_undef() {
         ),
         (
             "c2_about",
-            "zero dir",
-            vec![pivot.clone(), real_vec(0.0, 0.0, 0.0)],
+            "dir is a Vector, not a Direction",
+            vec![pivot.clone(), real_vec(0.0, 0.0, 1.0)],
         ),
         (
             "c2_about",

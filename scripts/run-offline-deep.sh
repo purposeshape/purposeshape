@@ -23,7 +23,7 @@
 #
 #   Trailing args are forwarded verbatim to `verify.sh test`. With zero
 #   args, this runs the full offline heavy set (SCOPE defaults to 'all',
-#   PROFILE defaults to 'release' under the offline role). Pass
+#   PROFILE defaults to 'both' under the offline role). Pass
 #   `--print-plan` for a hermetic dry run.
 #
 # Reports pass/fail via BOTH the process exit code (for the DF worker

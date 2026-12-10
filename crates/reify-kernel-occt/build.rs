@@ -11,41 +11,10 @@ use reify_build_utils::{LibLoc, NativeDep, read_soname_version};
 mod floor_constants;
 
 fn main() {
-    // Declare has_occt as a known cfg so rustc doesn't warn about it.
-    println!("cargo::rustc-check-cfg=cfg(has_occt)");
-    println!("cargo:rerun-if-env-changed=OCCT_INCLUDE_DIR");
-    println!("cargo:rerun-if-env-changed=OCCT_LIB_DIR");
-
-    // Auto-detect OCCT availability.
-    let LibLoc { include_dir, lib_dir } = match reify_build_utils::find(NativeDep::Occt) {
-        Some(loc) => loc,
-        None => {
-            // OCCT not found — emit a warning and exit gracefully.
-            // The crate will compile with stub types instead of FFI bindings.
-            //
-            // Deliberately fail-OPEN: OCCT-free stub builds are sanctioned and
-            // `src/stubs.rs` carries a real `#[cfg(all(test, not(has_occt)))]`
-            // contract suite for them, so hard-failing here would break a
-            // supported configuration. The GATE lives outside the build, in
-            // the OCCT arm of `scripts/check-manifold-deps.sh` — see the
-            // warning text below.
-            println!(
-                "cargo:warning=OCCT libraries not found. \
-                 Building without OCCT support (stub types only). \
-                 Set OCCT_INCLUDE_DIR / OCCT_LIB_DIR or install libocct-*-dev. \
-                 NOTE: this also removes every #[cfg(all(test, has_occt))] module and \
-                 #![cfg(has_occt)] integration binary in this crate — zero tests \
-                 REPORTED, not zero tests failed. scripts/check-manifold-deps.sh's \
-                 OCCT arm is the gate that should have caught this before the build \
-                 started; seeing this warning under a GREEN verify is itself a bug \
-                 worth reporting (task 6343)."
-            );
-            return;
-        }
-    };
-
-    // OCCT found — enable the has_occt cfg flag.
-    println!("cargo:rustc-cfg=has_occt");
+    let LibLoc {
+        include_dir,
+        lib_dir,
+    } = reify_build_utils::require(NativeDep::Occt);
 
     // Emit the generated C++ header so occt_wrapper.cpp can include it.
     println!("cargo:rerun-if-changed=src/floor_constants.rs");
@@ -63,13 +32,35 @@ fn main() {
 
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_common.h");
+    println!("cargo:rerun-if-changed=cpp/step_io.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_fixtures.h");
+    println!("cargo:rerun-if-changed=cpp/occt_fixtures.cpp");
+    println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.h");
+    println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
+
+    // `test-fixtures` gates the bridge's test-only block (src/ffi.rs) and the
+    // fixtures TU below. cxx-build 1.0.194 evaluates a bridge's
+    // `feature = "..."` cfg against the CARGO_FEATURE_* names, where Cargo has
+    // spelled this feature TEST_FIXTURES; its lookup folds case but not `-`
+    // to `_`, so it would never generate the block. Re-export the same fact
+    // under the feature's own spelling before the bridge is expanded. (Later
+    // cxx-build releases read CARGO_CFG_FEATURE instead, keeping the hyphen.)
+    let test_fixtures = env::var_os("CARGO_FEATURE_TEST_FIXTURES").is_some();
+    if test_fixtures {
+        // SAFETY: nothing else runs in this build script yet; it is
+        // single-threaded until `build.compile` below.
+        unsafe { env::set_var("CARGO_FEATURE_test-fixtures", "1") };
+    }
 
     // Build the cxx bridge + C++ wrapper
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut build = cxx_build::bridge("src/ffi.rs");
     build
         .file("cpp/occt_wrapper.cpp")
+        .file("cpp/step_io.cpp")
+        .file("cpp/boolean_safe_frame.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
         .include(&out_dir)
@@ -87,15 +78,18 @@ fn main() {
         // `flag_if_supported` drop would quietly reopen the divergence
         // risk this pin exists to close. Task #5241, follow-up to #5164.
         //
-        // This pins contraction off for the whole ~6000-line TU, but that's
-        // currently free: occt_wrapper.cpp is FFI marshalling glue and the
-        // heavy numeric work lives in the linked OCCT libraries, which this
-        // flag doesn't touch. If a hot numeric loop is ever added directly
-        // to this TU and FMA loss there matters, prefer narrowing the pin
-        // to just that block with `#pragma STDC FP_CONTRACT OFF` instead of
-        // relying on this TU-wide flag.
+        // This pins contraction off for every TU of this build, but that's
+        // currently free: the TUs are FFI marshalling glue and the heavy
+        // numeric work lives in the linked OCCT libraries, which this flag
+        // doesn't touch. If a hot numeric loop is ever added directly to a
+        // TU and FMA loss there matters, prefer narrowing the pin to just
+        // that block with `#pragma STDC FP_CONTRACT OFF` instead of relying
+        // on this build-wide flag.
         .flag("-ffp-contract=off");
 
+    if test_fixtures {
+        build.file("cpp/occt_fixtures.cpp");
+    }
     build.compile("reify_occt_wrapper");
 
     // Link OCCT libraries
@@ -120,10 +114,6 @@ fn main() {
         "TKShHealing",
         "TKBool",
         "TKOffset",
-        // BEGIN occt-xde-toolkits
-        "TKXCAF",
-        "TKLCAF",
-        // END occt-xde-toolkits
     ];
 
     // Pin OCCT linkage to the exact SONAME filename in `lib_dir` instead of
@@ -133,7 +123,8 @@ fn main() {
     // `/opt/reify-deps/lib` to the link search path. The conda env ships OCCT
     // 7.9 there as a transitive of gmsh=4.15.2, so ld would otherwise resolve
     // OCCT against 7.9 and the resulting binary would NEED `libTKernel.so.7.9`
-    // — which only exists under `/etc/ld.so.conf.d/reify-deps.conf`. Pinning
+    // — whose SONAME lives only in the `/opt/reify-deps/lib` conda prefix, on
+    // no default loader path (docs/notes/native-dep-loader-path.md). Pinning
     // to the OCCT-detected lib_dir's exact filename (e.g. `:libTKernel.so.7.8`
     // on the system path) makes the link impervious to the gmsh-induced `-L`.
     //
@@ -158,7 +149,10 @@ fn main() {
         );
         "7.8".to_string()
     });
-    for lib in &occt_libs {
+    // The one record of the linked SONAME for Rust code: `occt_soname()`.
+    println!("cargo:rustc-env=REIFY_OCCT_SONAME={so_version}");
+    let xde_toolkits = NativeDep::Occt.xde_toolkits().iter().map(String::as_str);
+    for lib in occt_libs.into_iter().chain(xde_toolkits) {
         // `dylib:+verbatim` passes the literal name to the linker without the
         // usual `lib<NAME>` / `.so` rewrites — ld then accepts the exact
         // filename match. Without `+verbatim`, rustc rejects the leading `:`

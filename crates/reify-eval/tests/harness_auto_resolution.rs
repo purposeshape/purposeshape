@@ -16,16 +16,16 @@
 //!
 //! WHY THIS IS A SEPARATE ROOT FROM `harness_engine`. EVAL-3 originally folded these
 //! seven files in with the `engine_`/`m8_`/`m9_` clusters. Measured on the merged tree
-//! that put `harness_engine` at 20363 lines, 363 over `tests/infra/test_harness_kloc_cap.sh`'s
-//! 20000-line rule (a) cap, with `module_lines` dominating the breakdown. §7 of the PRD
-//! resolves an over-cap harness by SPLIT, never by raising the cap (precedent task #5620,
-//! where `harness_topology_selector` at 21470 was split into 16786 + 4709), and the
-//! breakdown's `module_lines`-dominant remedy is exactly "split the module dir into a
-//! second `harness_<subsystem2>.rs`". The auto-binding cluster is the natural seam: all
-//! seven files exercise one subsystem, none of them is referenced by `use crate::…` from
-//! any module that stays behind, and none of them consumes the `common/differential.rs`
-//! include, so the split duplicated none of that include's external lines into this
-//! second unit. (The include's one `harness_engine` consumer,
+//! that put `harness_engine` at 20363 lines, 363 over the 20000-line rule (a) cap of
+//! `docs/contributor/harness-layout-contract.md`, with `module_lines` dominating the
+//! breakdown. §7 of the PRD resolves an over-cap harness by SPLIT, never by raising the
+//! cap (precedent task #5620, where `harness_topology_selector` at 21470 was split into
+//! 16786 + 4709), and the breakdown's `module_lines`-dominant remedy is exactly "split
+//! the module dir into a second `harness_<subsystem2>.rs`". The auto-binding cluster is
+//! the natural seam: all seven files exercise one subsystem, none of them is referenced
+//! by `use crate::…` from any module that stays behind, and none of them consumes the
+//! `common/differential.rs` include, so the split duplicated none of that include's
+//! external lines into this second unit. (The include's one `harness_engine` consumer,
 //! `flat_sort_kahn_core_delegation`, has since moved to `harness_cache`, #7654.)
 //!
 //! Layout-only — no `#[test]` fn is added or removed. Each former file is included as a
@@ -42,12 +42,16 @@
 //!
 //! Whole-unit size — this root plus every `harness_auto_resolution/*.rs` module below; this
 //! unit includes nothing from outside its own module directory — is measured and capped
-//! by `tests/infra/test_harness_kloc_cap.sh` rule (a).
+//! by rule (a) of `docs/contributor/harness-layout-contract.md`.
 //!
 //! The two `cost_robustness_tradeoff_*` modules (task #6465) were authored here directly
 //! rather than moved: they assert the γ tradeoff form's auto-resolution OUTCOME — the
 //! resolved boundary value, and the strict-auto `ConstraintNonUnique` verdict that two of
 //! the modules above already substring-match.
+//!
+//! `one_sided_auto_refusal_e2e` (task #6692) was likewise authored here. It embeds its
+//! three prd-gate fixtures with `include_str!`, whose path is relative to the module
+//! file rather than the crate root.
 //!
 //! Module order: alphabetical by stem. No module here carries a rationale comment whose
 //! ordering matters, and no module here is used by another, so there is no accretion
@@ -70,3 +74,5 @@ mod auto_type_param_value_population_e2e;
 mod cost_robustness_tradeoff_boundary_e2e;
 #[path = "harness_auto_resolution/cost_robustness_tradeoff_underdetermined_diagnostic.rs"]
 mod cost_robustness_tradeoff_underdetermined_diagnostic;
+#[path = "harness_auto_resolution/one_sided_auto_refusal_e2e.rs"]
+mod one_sided_auto_refusal_e2e;

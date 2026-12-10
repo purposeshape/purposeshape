@@ -3,8 +3,6 @@
 //! Task 4479 ζ / PRD contract C4 — promotes `measure_mesh_deviation` (built
 //! tess-QA-only by done 4198) into a repr-gated `GeometryQuery::MaxDeviation`.
 //!
-//! All tests require a real OCCT build (`cfg(has_occt)`).
-//!
 //! # Signal test (S1)
 //!
 //! Build a unit-box nominal and an `actual` = Translate(box, dx=0.5mm).
@@ -28,18 +26,16 @@
 //! - Unknown actual handle → `Err`
 //! - Unknown nominal handle → `Err`
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-fn box_op(w: f64, h: f64, d: f64) -> GeometryOp {
+fn box_op(size_x: f64, size_y: f64, size_z: f64) -> GeometryOp {
     GeometryOp::Box {
-        width: Value::Real(w),
-        height: Value::Real(h),
-        depth: Value::Real(d),
+        size_x: Value::Real(size_x),
+        size_y: Value::Real(size_y),
+        size_z: Value::Real(size_z),
     }
 }
 

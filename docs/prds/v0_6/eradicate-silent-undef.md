@@ -38,7 +38,7 @@ Three user-observable guarantees, one per leg:
 All probes re-verified this session against the 2026-07-22 debug binary and
 current main (`0d70ef1d5b`):
 
-- `reify eval` on `docs/prds/v0_6/fixtures/silent_undef_generate_geometry.ri`
+- `reify eval` on `tests/prd-gate/fixtures/silent_undef_generate_geometry.ri`
   prints `P.holes = [undef, undef, undef, undef]` with **no note** and exit 0;
   `reify check` on the same file prints `All constraints satisfied.` (green
   check, zero undef information). Two stacked gaps: (a) the undef-notes loop
@@ -46,7 +46,7 @@ current main (`0d70ef1d5b`):
   cells whose `trace_undef_causes` result is empty — the silent class is
   exactly what gets skipped; (b) a `List` whose *elements* are undef is not
   itself `is_undef()`, so such cells never even enter the notes census.
-- `reify eval` on `fixtures/silent_undef_unbound_param.ri` prints
+- `reify eval` on `tests/prd-gate/fixtures/silent_undef_unbound_param.ri` prints
   `note: P.d is undef (because: P.w unbound)` — the tracer half works where a
   cause was recorded. `reify check` on the same file reports nothing: only
   eval (`main.rs:1570/1588`), the GUI, and the LSP
@@ -145,8 +145,14 @@ current main (`0d70ef1d5b`):
    corollary — kernel-less check is a healthy path, so Error severity is
    wrong there) is **already owned by #5311** (filed 2026-07-20 against
    cmd_check's own documented deferral); the seed entry cites it, and the
-   burn-down task depends on it. End state: empty allowlist pinned by the
-   ratchet; the mechanism remains as the guard against re-additions.
+   burn-down task depends on it. End state: empty allowlist, reached by
+   #5404. **[Amended 2026-11-19 by #10201, per Leo's ruling of 2026-11-18,
+   esc-10174-1]** The row machinery and its ratchet are deleted. The guard
+   against re-additions is now a behavioural pin,
+   `check_gating_error(d).is_some() == has_error_diagnostic(d)` over the gate
+   fixtures
+   (`crates/reify-cli/src/check_verdict/check_error_gate_tests.rs::check_gating_error_agrees_with_has_error_diagnostic`),
+   so a row-shaped excuse reds that pin.
 
 ### Leg C — diagnostic hygiene
 

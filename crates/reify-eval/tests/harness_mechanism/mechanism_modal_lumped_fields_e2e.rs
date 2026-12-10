@@ -10,10 +10,8 @@
 //! which the lumped model does have, as the solve's own `‖M‖` / `‖K‖` rather
 //! than the `0` they used to be.
 //!
-//! The source is inlined rather than committed as a fixture for the reason
-//! `mechanism_modal_damping_e2e.rs` gives: a committed `.ri` read by a Rust
-//! test must be registered in `_RUST_COUPLED_RI_FIXTURES` in
-//! `scripts/verify.sh`.
+//! The source is inlined rather than committed as a fixture, following
+//! `mechanism_modal_damping_e2e.rs`'s choice.
 
 use std::sync::OnceLock;
 
@@ -31,14 +29,15 @@ const SOURCE: &str = r#"
 structure def MechanismLumpedFieldsProbe {
     let steel = Steel_AISI_1045()
     let z_carriage_mass = 0.5kg
-    let z_flexure = prb_parallelogram_flexure(20mm, 5mm, 0.5mm, 10mm, steel, vec3(0, 0, 1), point3(0mm, 0mm, 0mm))
+    let z_flexure = prb_parallelogram_flexure(20mm, 5mm, 0.5mm, 10mm, steel, dir(0, 0, 1), point3(0mm, 0mm, 0mm))
     let z_effective_stiffness = flexure_compliance(z_flexure).effective_stiffness
     let m0 = mechanism()
     let carriage = body(m0, point_mass(z_carriage_mass), z_flexure)
-    let base = FixedSupport(target: "base")
+    let ground = box(20mm, 10mm, 5mm)
+    let base = FixedSupport(target: face(ground, "base"))
     let opts = ModalOptions(n_modes: 1, boundary_conditions: [base], damping: NoDamping(),
         shift_frequency: 0Hz, tol: 0.000000001, max_iters: 200,
-        reference_direction: vec3(1.0, 0.0, 0.0), element_order: ElementOrder.P1)
+        reference_direction: dir(1.0, 0.0, 0.0), element_order: ElementOrder.P1)
     let z_modal = mechanism_modal_analysis(carriage, opts)
     let z_first_mode_hz = first_frequency(z_modal)
     let pm = z_modal.modes[0].participation_mass

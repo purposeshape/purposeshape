@@ -28,7 +28,6 @@ use std::task::{Context, Poll};
 use serde::{Deserialize, Serialize};
 
 use crate::diff::{StateDelta, advance_baseline};
-use crate::large_stack::panic_payload_message;
 use crate::types::GuiState;
 
 /// Where the frontend stamped an edit: `seq` increases with every edit of one
@@ -169,11 +168,24 @@ pub struct EvalProgress {
     pub outstanding: usize,
 }
 
-/// Whether the queue has edits or evaluations in hand.
+/// Whether evaluation work is in hand. The queue reports it for its own edits
+/// and evaluations; [`crate::engine_activity::EngineActivity::eval_activity`]
+/// reads it for the whole engine lane, engine-lock holders outside the queue
+/// included, so `Evaluating` does not imply anything is outstanding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalActivity {
     Evaluating,
     Idle,
+}
+
+impl EvalActivity {
+    /// The `phase` the frontend's `EvaluationStatus` and `reify_get_eval_status` carry.
+    pub fn phase(self) -> &'static str {
+        match self {
+            EvalActivity::Evaluating => "evaluating",
+            EvalActivity::Idle => "idle",
+        }
+    }
 }
 
 /// What the frontend is told about evaluation.
@@ -382,8 +394,12 @@ fn deliver<T>(sender: ReplySender<T>, reply: Result<T, String>) {
 
 /// Run `job`, turning its panic into the `Err` message its reply carries.
 fn run_catching_panic<R>(job: impl FnOnce() -> R) -> Result<R, String> {
-    std::panic::catch_unwind(AssertUnwindSafe(job))
-        .map_err(|payload| format!("panic in evaluation: {}", panic_payload_message(&*payload)))
+    std::panic::catch_unwind(AssertUnwindSafe(job)).map_err(|payload| {
+        format!(
+            "panic in evaluation: {}",
+            reify_core::panic_payload_to_string(&*payload)
+        )
+    })
 }
 
 /// A request's job and its ticket's sender, with the reply type erased so one
@@ -731,7 +747,7 @@ impl EvalQueue {
         if let Err(payload) = ran {
             tracing::warn!(
                 "publishing an evaluation panicked: {}",
-                panic_payload_message(&*payload)
+                reify_core::panic_payload_to_string(&*payload)
             );
         }
         if generation.is_some() {
@@ -760,7 +776,10 @@ impl EvalQueue {
     fn notify(&self, what: &str, call: impl FnOnce(&dyn EvalObserver)) {
         let notified = std::panic::catch_unwind(AssertUnwindSafe(|| call(&*self.observer)));
         if let Err(payload) = notified {
-            tracing::warn!("{what} panicked: {}", panic_payload_message(&*payload));
+            tracing::warn!(
+                "{what} panicked: {}",
+                reify_core::panic_payload_to_string(&*payload)
+            );
         }
     }
 

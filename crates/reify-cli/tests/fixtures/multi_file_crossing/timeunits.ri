@@ -1,0 +1,3 @@
+module timeunits
+
+pub unit fortnight : Time = 1209600.0

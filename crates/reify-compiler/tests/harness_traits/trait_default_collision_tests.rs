@@ -82,9 +82,9 @@ fn scalar_override_of_tensor_defaulted_trait_param_errors() {
     let source = r#"
 trait LocalRigid {
     param moi : Tensor<2,3,MomentOfInertia> = matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ])
 }
 structure def ScalarOverride : LocalRigid {
@@ -145,9 +145,9 @@ fn tensor_typed_override_of_tensor_defaulted_param_conforms() {
     let source = r#"
 trait LocalRigid {
     param moi : Tensor<2,3,MomentOfInertia> = matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ])
 }
 structure def TensorOverride : LocalRigid {

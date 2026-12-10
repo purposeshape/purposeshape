@@ -1,0 +1,7 @@
+module hidden_value_main
+
+import hidden
+
+structure def Entry {
+    let p = Pick.Left
+}

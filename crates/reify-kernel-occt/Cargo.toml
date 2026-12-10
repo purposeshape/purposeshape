@@ -7,6 +7,7 @@ description = "OpenCASCADE geometry kernel implementation"
 build = "build.rs"
 
 [dependencies]
+workspace-feature-union.workspace = true
 reify-core.workspace = true
 reify-ir.workspace = true
 cxx = "1"
@@ -16,7 +17,7 @@ tokio = { workspace = true }
 # Optional dep behind the `mesh-morph` feature flag — gates the `OcctProjector`
 # impl of `reify_mesh_morph::Projector` in `src/projector_impl.rs`. Kept
 # optional (default-off) to preserve the adapter→eval dep-direction inversion
-# documented at `crates/reify-kernel-gmsh/Cargo.toml:28-43`:
+# documented above `[dev-dependencies]` in `crates/reify-kernel-gmsh/Cargo.toml`:
 # adapter crates (occt/gmsh/manifold/fidget/openvdb) deliberately exclude
 # `reify-eval` from normal deps so `reify-eval` can depend on adapter crates
 # without a cycle. `reify-mesh-morph` deps `reify-eval` normally, so a
@@ -55,8 +56,8 @@ reify-build-utils.workspace = true
 reify-eval.workspace = true
 # Self-dev-dep enables `test-fixtures`-gated helpers (the `store_*_for_test`
 # methods, plus `revolve_synthesis_post_sort_for_test`) in integration tests;
-# see src/lib.rs. The gate hides the Rust wrapper only — the underlying
-# cxx-bridge symbols and C++ implementations are built unconditionally.
+# see src/lib.rs. The feature also gates the cxx bridge's test-only block
+# (src/ffi.rs) and compiles cpp/occt_fixtures.cpp (build.rs).
 reify-kernel-occt = { path = ".", features = ["test-fixtures", "mesh-morph"] }
 reify-test-support.workspace = true
 serde_json = { workspace = true }

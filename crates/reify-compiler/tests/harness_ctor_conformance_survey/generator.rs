@@ -1,9 +1,82 @@
 //! The survey's entry point — writes the artifact — and the gate-resident
 //! tripwires on the committed copy.
 //!
-//! What the survey is for, why its corpus walk is `#[ignore]`d while every
-//! decision is gate-resident, and how to retire it are stated once, in the
-//! harness root `crates/reify-compiler/tests/harness_ctor_conformance_survey.rs`.
+//! Struct-ctor field-type conformance — corpus survey (task #5304).
+//! PRD `docs/prds/struct-ctor-field-type-conformance.md`, task β (§8): run the
+//! α(+ε) conformance-checking compiler over **all tracked `.ri`** and commit
+//! `docs/prds/struct-ctor-field-type-conformance.survey.md` — every
+//! conformance site, classified per D9, with the regeneration command. The signal is
+//! "mechanized, not a hand audit": every row and every count in that artifact
+//! is produced by the code in this unit, with zero hand-derived entries.
+//!
+//! Task #7543 added the corpus's SECOND half: the Reify snippets embedded as
+//! raw-string literals in tracked `.rs` under `crates/`, which
+//! `git ls-files -- '*.ri'` cannot reach. Both halves come from one git-index
+//! primitive ([`crate::corpus::scan_tracked_corpus`]) and are swept by one pipeline,
+//! so they cannot disagree about what a ctor-conformance site is;
+//! [`crate::corpus::corpus_parity`] is what makes a narrowed walker fail loudly
+//! instead of writing a falsely-thin artifact.
+//!
+//! # Why the expensive walk is `#[ignore]`d and the decisions are not
+//!
+//! Compiling the ~261 `examples/` files is documented as "the single most
+//! expensive thing this binary does" by `harness_compilation_surface`'s
+//! `examples_smoke.rs`; the ~700 tracked `.ri` are ~2.5× that. The sweep has a
+//! SECOND half on top of it (task #7543): the Reify snippets embedded as
+//! raw-string literals in the ~1,870 tracked `.rs` under `crates/`, which yield
+//! ~3,300 admitted snippets to compile —
+//! measured by the generator itself, which prints both halves' counts on every
+//! run. Paying any of that on every merge gate would directly fight the
+//! merge-gate-compile-cost PRD. So both walks live behind ONE `#[ignore]`d
+//! generator, run on demand — while everything they *decide* (corpus
+//! enumeration for both halves and the parity gate between them, raw-string
+//! extraction and snippet admission, span→line and snippet→host line mapping,
+//! ctor-name recovery, field/expected/found extraction, D9 classification,
+//! disposition resolution, markdown rendering) is factored into pure helpers
+//! that ARE gate-resident and unit-tested in this unit against synthetic inputs,
+//! plus two cheap end-to-end sweeps — a 3-file synthetic `.ri` corpus and a
+//! synthetic Rust host — and a handful of pinned live files per half.
+//! The pipeline is therefore regression-guarded on every gate run at near-zero
+//! cost, without either walk ever running there.
+//!
+//! # Retiring this unit
+//!
+//! This is a CENSUS, not a permanent gate. Its product is one document in two
+//! halves, and both named consumers have landed: task #5305 (γ, corpus
+//! fix-forward) consumed the tracked-`.ri` sites, and task #5306 (δ, the
+//! severity flip) fixed the inline sites its flip exposed and kept the rest as
+//! deliberate Error pins. What remains is a standing two-half census that a
+//! future change to `CTOR_FIELD_CONFORMANCE_SEVERITY`, or to the walker's scope,
+//! consults. Its machinery — corpus enumeration for both halves, the parity
+//! gate, span→line, D9 classification, the markdown renderer, the stamp guard —
+//! stays compiled, linked and run on every merge gate: a real standing cost
+//! under `docs/prds/merge-gate-compile-cost.md`.
+//!
+//! Retirement removes, together:
+//!
+//! 1. the whole `harness_ctor_conformance_survey/` directory, its `main.rs`
+//!    root included;
+//! 2. the artifact `docs/prds/struct-ctor-field-type-conformance.survey.md`;
+//! 3. `crates/reify-test-support/src/rust_fixture_scan.rs` plus its `pub mod`
+//!    line — but ONLY if nothing else has picked it up by then. It is a
+//!    library-crate module with no dependency on this survey, written to be
+//!    reusable, so check `cargo tree`/callers before deleting rather than
+//!    assuming this was its only consumer.
+//!
+//! Then sweep the prose citations of this unit;
+//! `tests/infra/test_cited_test_paths_resolve.sh` catches the full-path ones.
+//!
+//! The ctor-conformance admission set this survey filters through does not
+//! live here: it is `reify_test_support::ctor_conformance`, read by every
+//! consumer, so deleting this survey costs nothing that outlives it.
+//!
+//! Nothing here fails when the artifact is deleted on its own:
+//! [`committed_survey_stamps_a_commit_that_is_an_ancestor_of_head`] SKIPS on an
+//! absent artifact by design, so a partial retirement degrades to dead weight
+//! rather than a merge-gate red.
+//!
+//! The root lists the modules in layer order: each module imports only from
+//! modules listed above it, and this module is the top layer.
 
 use std::path::PathBuf;
 
@@ -12,7 +85,8 @@ use crate::disposition::{Disposition, assert_no_unwaived_ctor_conformance_sites}
 use crate::render::{REGEN_COMMAND, parse_stamped_base_commit, render_survey};
 use crate::stamp::{FULL_SHA_LEN, survey_stamp};
 use crate::sweep::{survey_corpus, survey_inline_corpus};
-use crate::workspace_git::{WORKSPACE_ROOT, git_is_available, git_read, git_succeeds};
+use crate::workspace_git::{git_is_available, git_read, git_succeeds};
+use reify_test_support::workspace_root::workspace_root;
 
 // ─── step 13/14: output path + the generator entry point ─────────────────────
 
@@ -31,7 +105,7 @@ const ARTIFACT_REL: &str = "docs/prds/struct-ctor-field-type-conformance.survey.
 fn survey_output_path_for(override_value: Option<String>) -> PathBuf {
     match override_value {
         Some(v) if !v.trim().is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(WORKSPACE_ROOT).join(ARTIFACT_REL),
+        _ => workspace_root().join(ARTIFACT_REL),
     }
 }
 
@@ -67,7 +141,7 @@ fn survey_output_path() -> PathBuf {
 #[test]
 #[ignore = "corpus survey generator over BOTH halves — every tracked .ri (~700 files) plus the Reify snippets embedded in every tracked .rs under crates/ (~1,870 files, ~3,300 admitted snippets), so several times the cost of the .ri walk alone; run explicitly with --ignored — see docs/prds/struct-ctor-field-type-conformance.survey.md"]
 fn generate_ctor_conformance_corpus_survey() {
-    let root = std::path::Path::new(WORKSPACE_ROOT);
+    let root = workspace_root();
     let corpus = tracked_ri_corpus();
     let hosts = tracked_rust_hosts();
 
@@ -129,7 +203,7 @@ fn survey_output_path_defaults_to_the_committed_artifact_location() {
     // gate-resident test that reads it reds for an operator doing exactly what
     // the artifact documents — no defect, pure false alarm.
     let path = survey_output_path_for(None);
-    let expected = std::path::Path::new(WORKSPACE_ROOT)
+    let expected = workspace_root()
         .join("docs/prds/struct-ctor-field-type-conformance.survey.md");
     assert_eq!(
         path, expected,
@@ -156,7 +230,7 @@ fn survey_output_path_honours_the_scratch_override() {
     // Both fallbacks are compared against the DEFAULT PATH ITSELF rather than
     // against `survey_output_path()`, so nothing here depends on the ambient
     // value of `REIFY_CTOR_SURVEY_OUT`.
-    let default_path = std::path::Path::new(WORKSPACE_ROOT).join(ARTIFACT_REL);
+    let default_path = workspace_root().join(ARTIFACT_REL);
     assert_eq!(
         survey_output_path_for(None),
         default_path,
@@ -214,7 +288,7 @@ fn survey_output_path_honours_the_scratch_override() {
 /// deleting a consumed census is its documented end of life, not a defect.
 #[test]
 fn committed_survey_renders_the_current_disposition_vocabulary() {
-    let artifact = std::path::Path::new(WORKSPACE_ROOT).join(ARTIFACT_REL);
+    let artifact = workspace_root().join(ARTIFACT_REL);
     if !artifact.is_file() {
         println!(
             "skipped: {ARTIFACT_REL} is not present — the survey snapshot has been \
@@ -265,10 +339,10 @@ fn committed_survey_stamps_a_commit_that_is_an_ancestor_of_head() {
 
     // SKIP, not fail, when the artifact is ABSENT.
     //
-    // The harness root's header states the artifact is a point-in-time snapshot, not
-    // a freshness-gated golden file, and γ (task #5305) will legitimately
-    // invalidate it. The natural end of life for a consumed census is DELETION —
-    // see "Retiring this unit" in the header. Panicking on absence would make
+    // The artifact's own header declares it a point-in-time snapshot, not a
+    // freshness-gated golden file, and γ (task #5305) has since consumed it.
+    // The natural end of life for a consumed census is DELETION —
+    // see "Retiring this unit" in this module's header. Panicking on absence would make
     // that one-file deletion red the whole `reify-compiler` merge gate with a
     // message that reads like a compiler defect, and whoever deletes a document
     // under `docs/prds/` has no reason to look inside a compiler test binary for
@@ -277,7 +351,7 @@ fn committed_survey_stamps_a_commit_that_is_an_ancestor_of_head() {
     // What is NOT relaxed: if the file IS present, every assertion below is
     // hard. An artifact that exists while naming an unresolvable or orphaned
     // anchor is a real defect, and that is the case this guard was written for.
-    let artifact = std::path::Path::new(WORKSPACE_ROOT).join(ARTIFACT_REL);
+    let artifact = workspace_root().join(ARTIFACT_REL);
     if !artifact.is_file() {
         println!(
             "skipped: {ARTIFACT_REL} is not present — the survey snapshot has been \

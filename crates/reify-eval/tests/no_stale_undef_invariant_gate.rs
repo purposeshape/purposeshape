@@ -595,10 +595,10 @@ fn seeded_composition_over_unresolved_cross_cell_operand_is_exempted_by_dependen
 fn seeded_kind_mismatch_composition_undef_is_unexempted_without_caller_discipline() {
     use reify_core::diagnostics::DiagnosticCode;
 
-    let source = std::fs::read_to_string(format!(
-        "{}/tests/fixtures/selectors/bt1_wrong_kind_union.ri",
-        env!("CARGO_MANIFEST_DIR")
-    ))
+    let source = std::fs::read_to_string(
+        reify_test_support::test_package::manifest_dir()
+            .join("tests/fixtures/selectors/bt1_wrong_kind_union.ri"),
+    )
     .expect("fixture bt1_wrong_kind_union.ri must exist");
     let compiled = reify_test_support::compile_source_with_stdlib(&source);
 
@@ -620,6 +620,7 @@ fn seeded_kind_mismatch_composition_undef_is_unexempted_without_caller_disciplin
     // discipline every real caller follows — to empirically settle whether
     // the checker itself would exempt the resulting cell.
     let mut engine = reify_eval::Engine::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(reify_constraints::SimpleConstraintChecker),
         None,
     );
@@ -665,12 +666,10 @@ const DELIBERATELY_UNDEF_FIXTURES: &[&str] = &[
 #[test]
 fn deliberately_undef_fixtures_report_zero_violations() {
     for name in DELIBERATELY_UNDEF_FIXTURES {
-        let path = format!(
-            "{}/tests/fixtures/{name}.ri",
-            env!("CARGO_MANIFEST_DIR")
-        );
+        let path = reify_test_support::test_package::manifest_dir()
+            .join(format!("tests/fixtures/{name}.ri"));
         let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("reading fixture {name}.ri at {path}: {e}"));
+            .unwrap_or_else(|e| panic!("reading fixture {name}.ri at {}: {e}", path.display()));
 
         let compiled = reify_test_support::compile_source_with_stdlib(&source);
         let errors = reify_test_support::collect_errors(&compiled.diagnostics);
@@ -913,13 +912,13 @@ fn build_surface_probe_is_clean_when_registered() {
 // Selection method, stated so bounded coverage never reads as full coverage:
 //
 //   1. Find every `examples/**/*.ri` that CALLS an `@optimized`-annotated stdlib
-//      fn — RECURSIVELY. `examples/` holds 147 top-level `.ri` files but 260 in
-//      all, and 13 of the callers live in subdirectories (dynamics/, flexures/,
-//      modal/, shells/, trajectory/), so a top-level-only grep sees barely half
-//      the surface. 31 caller files today, between them reaching 15 of the
-//      stdlib's 16 `@optimized` targets. The fn names are NOT listed here: they
-//      are read from the compiled stdlib at test time (see step 5), so this
-//      comment cannot fall behind a newly-annotated fn.
+//      fn — RECURSIVELY. Callers live in subdirectories too (dynamics/,
+//      flexures/, modal/, shells/, trajectory/), and a top-level-only grep misses
+//      every one of them. Neither the fn names nor the counts (files scanned,
+//      caller files, distinct `@optimized` targets) are written here: they are
+//      read from the tree and the compiled stdlib at test time and printed by
+//      `build_surface_survey_is_exhaustive` on every run (see step 5), so this
+//      comment cannot fall behind a newly-annotated fn or a new example.
 //   2. Reduce to a DISTINCT-TARGET covering set — one file per `@optimized`
 //      dispatch target, choosing the cheapest measured file for each. That is
 //      the cost trim the sweep's own purpose licenses: it guards the dispatch
@@ -931,6 +930,8 @@ fn build_surface_probe_is_clean_when_registered() {
 //      `run_build_surface_sweep` proves the probe still dispatches that exact
 //      target, so a substitution can never quietly become zero coverage. Two
 //      targets needed this (`solver::buckling_multi_case`, `trajectory::simulate`).
+//      A target with NO example caller but a committed `tests/prd-gate/fixtures`
+//      caller is probed with that fixture instead (`solver::tensegrity_load`).
 //   4. All four lists, and which `#[test]` runs which case, are PRINTED once by
 //      `build_surface_selection_is_reported_and_consistent` — deliberately in
 //      ONE place rather than by each sweep, so no run ever reports a covering
@@ -953,6 +954,8 @@ fn build_surface_probe_is_clean_when_registered() {
 // costs 26.4s end-to-end at `--test-threads=1`: 11.54s for the nine cheap files,
 // 10.08s for the buckling-multi-case probe (standing in for a 78.35s example) and
 // 4.73s for the trajectory-simulate probe (standing in for a 303.26s example).
+// The s5_tensegrity_load_eval fixture probe, added later, builds in 61ms inside
+// the cheap sweep.
 // Each probe keeps its own `#[test]` so it schedules as an independent process
 // with its own PASS/SLOW line — the same reasoning that shards the eval sweep in
 // `harness_corpus_gates::eval_invariant_corpus_sweep`. Per-case costs below are
@@ -961,12 +964,13 @@ fn build_surface_probe_is_clean_when_registered() {
 // runs); they are recorded to justify a RANKING — cheapest caller per target —
 // not as a budget anything asserts against.
 //
-// Exactly one target is genuinely uncovered here — `fdm::slice`, the only one of
-// the 16 that no `examples/**/*.ri` calls. It is listed with its reason, and with
-// where it IS guarded instead, in `BUILD_SURFACE_UNCOVERED_TARGETS`; the survey
-// requires every target the covering set does not credit to be accounted for
-// there, so "uncovered" is now a written, checked disposition rather than an
-// omission.
+// Targets with no `examples/**/*.ri` caller: `solver::tensegrity_load` is
+// covered by a probe built from the committed BT12 prd-gate fixture that calls
+// it. `fdm::slice` is genuinely uncovered here: it is listed with
+// its reason, and with where it IS guarded instead, in
+// `BUILD_SURFACE_UNCOVERED_TARGETS`; the survey requires every target the
+// covering set does not credit to be accounted for there, so "uncovered" is now
+// a written, checked disposition rather than an omission.
 
 /// One member of the bounded build()-surface sweep.
 struct BuildSurfaceCase {
@@ -993,11 +997,14 @@ struct BuildSurfaceCase {
     why: &'static str,
     /// `None` — build `examples/<name>.ri`, the default and the honest one.
     ///
-    /// `Some(src)` — build this hand-written minimal source instead, for a
-    /// target whose only real example is disproportionately expensive. Allowed
-    /// ONLY because assertion (3) proves the substitute still dispatches the
-    /// credited target; a probe that drifted into not dispatching fails rather
-    /// than silently covering nothing. `name` then labels the probe, not a file.
+    /// `Some(src)` — build this source instead of an example. Admitted for two
+    /// kinds of target only: one whose only real example is disproportionately
+    /// expensive (a hand-written minimal stand-in), and one whose only `.ri`
+    /// caller is a committed `tests/prd-gate/fixtures` file (that fixture,
+    /// `include_str!`-ed). Allowed ONLY because assertion (3) proves the source
+    /// still dispatches the credited target; a probe that drifted into not
+    /// dispatching fails rather than silently covering nothing. `name` then
+    /// labels the probe, not an `examples/` file.
     probe: Option<&'static str>,
 }
 
@@ -1043,6 +1050,17 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
         why: "48.5ms — the only membrane_load caller, and a form_find_free \
               caller in the same file",
         probe: None,
+    },
+    BuildSurfaceCase {
+        name: "s5_tensegrity_load_eval",
+        targets: &["solver::tensegrity_load"],
+        why: "61ms — the only .ri caller of tensegrity_load — no examples/**/*.ri calls \
+              it — so the probe is the committed BT12 prd-gate fixture, a \
+              form-found T-prism under load (it also dispatches \
+              solver::form_find_free as scaffolding, not credited here)",
+        probe: Some(include_str!(
+            "../../../tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri"
+        )),
     },
     BuildSurfaceCase {
         name: "flexures/printer_z_compliant_mount",
@@ -1093,19 +1111,20 @@ const BUCKLING_MULTI_CASE_PROBE_SRC: &str = r#"structure BucklingMultiCaseProbe 
 
     let lc1 = LoadCase(
         name:     "operating",
-        loads:    [PointLoad(point: "top", force: 1000.0)],
-        supports: [FixedSupport(target: "base")],
+        loads:    [PointLoad(point: vertex(body, "top"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "base"))],
     )
     let lc2 = LoadCase(
         name:     "overload",
-        loads:    [PointLoad(point: "top", force: 2000.0)],
-        supports: [FixedSupport(target: "base")],
+        loads:    [PointLoad(point: vertex(body, "top"), force: 2000.0N)],
+        supports: [FixedSupport(target: face(body, "base"))],
     )
 
     let mcbr = solve_buckling_load_cases(
         material, length, width, height, [lc1, lc2], BucklingOptions(n_modes: 1)
     )
     let worst = worst_buckling_case(mcbr)
+    let body = box(length, width, height)
 }"#;
 
 /// The single covering-set member heavy enough to warrant its own `#[test]`.
@@ -1150,7 +1169,7 @@ const TRAJECTORY_SIMULATE_PROBE_SRC: &str = r#"structure TrajectorySimulateProbe
 
     let material = Steel_AISI_1045()
     let mi = FEAMaterialInput(material: material)
-    let root = FixedSupport(target: "x_min")
+    let root = FixedSupport(target: face(beam, "x_min"))
 
     let modal_opts = ModalOptions(
         n_modes: 1,
@@ -1159,7 +1178,7 @@ const TRAJECTORY_SIMULATE_PROBE_SRC: &str = r#"structure TrajectorySimulateProbe
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P1
     )
     let modal = modal_analysis(mi.material, length, width, height, modal_opts)
@@ -1175,6 +1194,7 @@ const TRAJECTORY_SIMULATE_PROBE_SRC: &str = r#"structure TrajectorySimulateProbe
 
     let track = simulate_trajectory(profile, 1.0, modal)
     let samples = track.t_samples
+    let beam = box(length, width, height)
 }"#;
 
 /// The second heavy covering-set member, in its own `#[test]` for the same
@@ -1366,9 +1386,8 @@ const BUILD_SURFACE_KNOWN_RESIDUALS: &[(&str, &str, &str)] = &[(
 /// NON-recursive grep).
 const BUILD_SURFACE_UNCOVERED_TARGETS: &[(&str, &str)] = &[(
     "fdm::slice",
-    "no `examples/**/*.ri` calls `fdm_slice(` — the ONLY one of the stdlib's 16 \
-     @optimized targets for which that is true, and the only survivor of the \
-     eight targets the section comment once claimed had no example caller. Not a \
+    "no `examples/**/*.ri` calls `fdm_slice(` — the only survivor of the eight \
+     targets the section comment once claimed had no example caller. Not a \
      cost drop: there is nothing here to admit, and `build_surface_survey_is_exhaustive` \
      re-checks it recursively on every run (printing this target's caller list, so \
      the entry stops excusing anything the moment an example calls it). The target \
@@ -1812,7 +1831,7 @@ fn build_surface_survey_is_exhaustive() {
 /// solver call would stay green while the covering set kept crediting it with a
 /// target it no longer reaches.
 fn run_build_surface_sweep(label: &str, cases: &[BuildSurfaceCase]) {
-    let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let examples_dir = reify_test_support::examples_corpus::examples_dir();
 
     eprintln!(
         "{label}: building {} case(s) — see \

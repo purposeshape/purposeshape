@@ -35,9 +35,8 @@
 //! audit by a spurious `cfg(test)` mask.  Reasoning: `git log --grep
 //! capability_kind`.
 //!
-//! Graceful skip: if `python3`, `git`, or the audit script are absent
-//! from PATH/disk the test prints a note to stderr and returns without
-//! failing.  The shared helper is `reify_test_support::run_orphan_audit`.
+//! The skip policy (and its failure under `REIFY_REQUIRE_ORPHAN_AUDIT`, which
+//! verify sets) is `reify_test_support::run_orphan_audit`'s.
 //!
 //! Review batch: review_id 20260516T112551.
 
@@ -49,10 +48,6 @@ use reify_test_support::run_orphan_audit;
 /// (repo-relative path from the workspace root).
 const PINS: &[(&str, &str)] = &[
     (
-        "crates/reify-compiler/src/lib.rs",
-        "__validate_annotations_for_parity_test",
-    ),
-    (
         "crates/reify-eval/src/engine_admin.rs",
         "drain_and_record_warm_pool_events",
     ),
@@ -61,11 +56,11 @@ const PINS: &[(&str, &str)] = &[
         "cap_kind_translation",
     ),
     (
-        "crates/reify-eval/src/persistent_cache.rs",
+        "crates/reify-eval/src/persistent_cache/sweep.rs",
         "sweep_stale_tempfiles",
     ),
     (
-        "crates/reify-eval/src/persistent_cache.rs",
+        "crates/reify-eval/src/persistent_cache/sweep.rs",
         "prune_orphan_engine_version_dirs",
     ),
     (

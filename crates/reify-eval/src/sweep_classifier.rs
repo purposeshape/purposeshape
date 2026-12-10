@@ -22,7 +22,8 @@
 //!
 //! Recognised:
 //! - Last op = [`GeometryOp::Extrude`] / [`GeometryOp::ExtrudeSymmetric`]
-//!   → [`SweptKind::Extrude`] (axis = +Z, length = `distance`).
+//!   → [`SweptKind::Extrude`] (axis = +Z, length = `distance`, span =
+//!   [`ExtrudeSpan::OneSided`] / [`ExtrudeSpan::Symmetric`]).
 //! - Last op = [`GeometryOp::Revolve`] with non-degenerate axis and angle
 //!   → [`SweptKind::Revolve`].
 //! - Last op = [`GeometryOp::Sweep`] whose `path` handle resolves to a
@@ -87,6 +88,32 @@ const PROFILE_ARC_OVERSAMPLE: usize = 16;
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
+/// Where an extruded prism sits along its axis relative to the profile plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtrudeSpan {
+    /// Spans `[0, length]` along `axis` from the profile plane
+    /// ([`GeometryOp::Extrude`]).
+    OneSided,
+    /// Spans `[-length/2, length/2]` along `axis`, centred on the profile
+    /// plane ([`GeometryOp::ExtrudeSymmetric`], per its reify-ir contract).
+    Symmetric,
+}
+
+impl ExtrudeSpan {
+    /// Signed distance along the extrude axis from the profile plane to the
+    /// prism's start face, for a prism of total `length`.
+    ///
+    /// `Symmetric` gives `-length / 2.0`: reify-ir documents
+    /// [`GeometryOp::ExtrudeSymmetric`] as a `[0, length]` prism translated by
+    /// `-length / 2` along the axis.
+    fn start_offset(self, length: f64) -> f64 {
+        match self {
+            ExtrudeSpan::OneSided => 0.0,
+            ExtrudeSpan::Symmetric => -length / 2.0,
+        }
+    }
+}
+
 /// Recognised swept-body kinds produced by [`classify_swept_body`].
 ///
 /// `#[non_exhaustive]` so Phase B (axial-finishing recognition, PRD task #14)
@@ -98,11 +125,9 @@ const PROFILE_ARC_OVERSAMPLE: usize = 16;
 pub enum SweptKind {
     /// Linear sweep along a constant axis.
     ///
-    /// Produced by [`GeometryOp::Extrude`] and [`GeometryOp::ExtrudeSymmetric`]
-    /// — both extrude along +Z by `distance` (the symmetric variant centres the
-    /// resulting prism around the profile's plane, but the swept axis and
-    /// total length are identical to the asymmetric form for classification
-    /// purposes).
+    /// Produced by [`GeometryOp::Extrude`] and [`GeometryOp::ExtrudeSymmetric`].
+    /// Both share the +Z axis and the `distance` length; they differ in where
+    /// the prism sits relative to the profile plane, which `span` records.
     Extrude {
         /// Unit-length sweep axis in the realization frame. Currently always
         /// `[0.0, 0.0, 1.0]` because both source ops fix +Z; left as an
@@ -113,6 +138,8 @@ pub enum SweptKind {
         /// Total swept length, dimension-tagged as `Type::length()`. Cloned
         /// directly from the source op's `distance` field.
         length: Value,
+        /// Where the prism sits along `axis` relative to the profile plane.
+        span: ExtrudeSpan,
         /// Handle of the 2-D profile op the sweep extrudes. Captured from the
         /// source [`GeometryOp::Extrude`] / [`GeometryOp::ExtrudeSymmetric`]
         /// `profile` field so the cross-section producer
@@ -171,7 +198,9 @@ pub enum SweptKind {
 /// realization completes (keyed by the realization's final handle — i.e. the
 /// last entry in `step_handles[handle_start..]`). Cleared and repopulated on
 /// every `build()` / `build_snapshot()` / `tessellate_realizations()` /
-/// `tessellate_snapshot()` call (per-build, not per-realization). Mirrors the
+/// `tessellate_snapshot()` call (per-build, not per-realization); a
+/// realization-cache hit restores the cached terminal's entry via
+/// `Engine::probe_realization_cache`. Mirrors the
 /// `TopologyAttributeTable` shape — same four-method API (`record` / `lookup`
 /// / `len` / `is_empty`) and the same last-write-wins semantics on
 /// duplicate-id `record` calls.
@@ -247,10 +276,16 @@ pub fn classify_swept_body(ops: &[GeometryOp], handles: &[GeometryHandleId]) -> 
         "classify_swept_body: ops and handles must be parallel arrays of equal length"
     );
     match ops.last()? {
-        GeometryOp::Extrude { profile, distance }
-        | GeometryOp::ExtrudeSymmetric { profile, distance } => Some(SweptKind::Extrude {
+        GeometryOp::Extrude { profile, distance } => Some(SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: distance.clone(),
+            span: ExtrudeSpan::OneSided,
+            profile: *profile,
+        }),
+        GeometryOp::ExtrudeSymmetric { profile, distance } => Some(SweptKind::Extrude {
+            axis: [0.0, 0.0, 1.0],
+            length: distance.clone(),
+            span: ExtrudeSpan::Symmetric,
             profile: *profile,
         }),
         GeometryOp::Revolve {
@@ -345,13 +380,15 @@ pub fn swept_kind_to_sweep_params(
 ) -> Option<reify_solver_elastic::SweepParams> {
     use reify_solver_elastic::SweepParams;
     match kind {
-        // Step-16: Extrude — forward axis verbatim, extract length as f64.
-        SweptKind::Extrude { axis, length, .. } => {
-            length.as_f64().map(|len| SweepParams::Extrude {
-                axis: *axis,
-                length: len,
-            })
-        }
+        // Step-16: Extrude — forward axis verbatim, extract length as f64, and
+        // place layer 0 where the span puts the prism's start.
+        SweptKind::Extrude {
+            axis, length, span, ..
+        } => length.as_f64().map(|len| SweepParams::Extrude {
+            axis: *axis,
+            length: len,
+            start_offset: span.start_offset(len),
+        }),
         // Step-18: Revolve — forward fields; rename angle_rad → angle.
         // SweepParams::Revolve.angle must be > 0 (validate_sweep_inputs rejects
         // angle <= 0.0 with DegenerateMagnitude).  SweptKind::Revolve.angle_rad
@@ -831,6 +868,7 @@ mod tests {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            span: ExtrudeSpan::OneSided,
             profile: FIXTURE_PROFILE_HANDLE,
         };
         (ops, handles, kind)
@@ -877,6 +915,7 @@ mod tests {
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
                 length: Value::length(0.01),
+                span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(0),
             }),
             "single Extrude op must classify as SweptKind::Extrude with axis=+Z"
@@ -884,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_swept_body_extrude_symmetric_classifies_as_extrude() {
+    fn classify_swept_body_extrude_symmetric_classifies_as_symmetric_span() {
         let ops = vec![GeometryOp::ExtrudeSymmetric {
             profile: GeometryHandleId(0),
             distance: Value::length(0.01),
@@ -895,9 +934,11 @@ mod tests {
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
                 length: Value::length(0.01),
+                span: ExtrudeSpan::Symmetric,
                 profile: GeometryHandleId(0),
             }),
-            "single ExtrudeSymmetric op must classify as SweptKind::Extrude with axis=+Z"
+            "ExtrudeSymmetric must not classify as a one-sided extrude: its body is \
+             centred on the profile plane"
         );
     }
 
@@ -919,6 +960,7 @@ mod tests {
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
                 length: Value::length(0.01),
+                span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(7),
             }),
             "Extrude must capture its source op's profile handle for the producer"
@@ -1530,19 +1572,52 @@ mod tests {
     // ── Steps 15-20: swept_kind_to_sweep_params ───────────────────────────
 
     #[test]
-    fn swept_kind_to_sweep_params_extrude_converts_with_axis_z_and_length() {
+    fn swept_kind_to_sweep_params_one_sided_extrude_starts_at_profile_plane() {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: Value::length(0.01),
+            span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
         let result = swept_kind_to_sweep_params(&kind, &[], &[]);
         match result {
-            Some(reify_solver_elastic::SweepParams::Extrude { axis, length }) => {
+            Some(reify_solver_elastic::SweepParams::Extrude {
+                axis,
+                length,
+                start_offset,
+            }) => {
                 assert_eq!(axis, [0.0, 0.0, 1.0], "axis must be forwarded verbatim");
                 assert!(
                     (length - 0.01).abs() < 1e-12,
                     "length must be 0.01; got {length}"
+                );
+                assert_eq!(
+                    start_offset, 0.0,
+                    "a one-sided extrude's first layer sits on the profile plane"
+                );
+            }
+            other => panic!("expected Some(SweepParams::Extrude {{ ... }}), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn swept_kind_to_sweep_params_symmetric_extrude_starts_half_length_below_profile_plane() {
+        let kind = SweptKind::Extrude {
+            axis: [0.0, 0.0, 1.0],
+            length: Value::length(0.01),
+            span: ExtrudeSpan::Symmetric,
+            profile: GeometryHandleId(0),
+        };
+        match swept_kind_to_sweep_params(&kind, &[], &[]) {
+            Some(reify_solver_elastic::SweepParams::Extrude {
+                length,
+                start_offset,
+                ..
+            }) => {
+                assert_eq!(length, 0.01, "length must be the full extrude distance");
+                assert_eq!(
+                    start_offset, -0.005,
+                    "a symmetric extrude's first layer sits length/2 below the profile plane"
                 );
             }
             other => panic!("expected Some(SweepParams::Extrude {{ ... }}), got {other:?}"),
@@ -1742,6 +1817,7 @@ mod tests {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: Value::length(0.01),
+            span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
         table.record(GeometryHandleId(7), kind.clone());
@@ -1777,6 +1853,7 @@ mod tests {
             SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
                 length: Value::length(0.005),
+                span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(0),
             },
         );
@@ -1794,6 +1871,7 @@ mod tests {
         let first = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: Value::length(0.005),
+            span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
         let second = SweptKind::Revolve {
@@ -1884,6 +1962,7 @@ mod tests {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(99),
         };
         assert_eq!(
@@ -1899,9 +1978,9 @@ mod tests {
         // The profile handle resolves to a Box (a solid primitive, not a 2-D
         // profile op) → the sampler rejects it.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::Box {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
-            depth: Value::length(0.03),
+            size_x: Value::length(0.04),
+            size_y: Value::length(0.02),
+            size_z: Value::length(0.03),
         });
         assert_eq!(
             swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
@@ -2278,9 +2357,9 @@ mod tests {
     // DegenerateBoundary guard. That claim was documented but never exercised
     // through the producer, so nothing pinned that the producer leaves a
     // degenerate ring alone on its way to the mesher. Both cases short-circuit
-    // in `validate_boundary`, before any Gmsh call, so they are deterministic
-    // in libgmsh and stub builds alike — and both must be DegenerateBoundary,
-    // NOT EmptyBoundary (the producer DID resolve and sample a profile).
+    // in `validate_boundary`, before any Gmsh call — and both must be
+    // DegenerateBoundary, NOT EmptyBoundary (the producer DID resolve and
+    // sample a profile).
 
     #[test]
     fn build_swept_2d_mesh_zero_width_rectangle_is_degenerate_boundary() {
@@ -2340,15 +2419,14 @@ mod tests {
     // short-circuits to Err(ProfileUnresolvable(reason)) before any Gmsh call —
     // deliberately NOT EmptyBoundary, which would misreport "no boundary could
     // be produced" as "a boundary was produced and its outer ring was empty".
-    // A valid boundary validates and is forwarded (Ok in a libgmsh build,
-    // Err(GmshUnavailable) in a stub build). Mesh2dError has no PartialEq →
-    // assert via matches!(&result, …).
+    // A valid boundary validates, is forwarded and meshes to Ok. Mesh2dError
+    // has no PartialEq → assert via matches!(&result, …).
 
     #[test]
     fn build_swept_2d_mesh_unresolvable_profile_is_profile_unresolvable() {
         // Profile handle 99 is absent from `handles` → producer
-        // Err(UnresolvableHandle) → Err(ProfileUnresolvable), deterministic in
-        // libgmsh and stub builds alike.
+        // Err(UnresolvableHandle) → Err(ProfileUnresolvable), before any Gmsh
+        // call.
         let (ops, handles, _) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(0.04),
             height: Value::length(0.02),
@@ -2357,6 +2435,7 @@ mod tests {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(99),
         };
         let result = build_fixture_mesh(&kind, &ops, &handles);
@@ -2377,9 +2456,9 @@ mod tests {
         // Profile handle resolves to a Box (non-profile op) → producer
         // Err(NotAProfileOp) → Err(ProfileUnresolvable), before any Gmsh call.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::Box {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
-            depth: Value::length(0.03),
+            size_x: Value::length(0.04),
+            size_y: Value::length(0.02),
+            size_z: Value::length(0.03),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
@@ -2396,27 +2475,19 @@ mod tests {
     #[test]
     fn build_swept_2d_mesh_valid_rectangle_forwards_past_validation() {
         // A valid RectangleProfile extrude: the producer builds a
-        // non-degenerate boundary that validates and is forwarded to
-        // mesh_swept_profile_2d. The outcome is Ok in a libgmsh build and
-        // Err(GmshUnavailable) in a stub build — but NEVER
-        // ProfileUnresolvable (the producer DID resolve and sample a profile)
-        // and never EmptyBoundary/DegenerateBoundary. Asserted gmsh-agnostically
-        // so it is deterministic in both build configs.
+        // non-degenerate boundary that validates, is forwarded to
+        // mesh_swept_profile_2d, and meshes — so the outcome is Ok, never
+        // ProfileUnresolvable (the producer DID resolve and sample a profile),
+        // EmptyBoundary/DegenerateBoundary, or GmshFailed.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(0.04),
             height: Value::length(0.02),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
-            !matches!(
-                &result,
-                Err(reify_solver_elastic::Mesh2dError::EmptyBoundary)
-                    | Err(reify_solver_elastic::Mesh2dError::DegenerateBoundary)
-                    | Err(reify_solver_elastic::Mesh2dError::ProfileUnresolvable(_))
-            ),
-            "a valid rectangle extrude must validate and forward to mesh_swept_profile_2d \
-             (Ok in libgmsh, Err(GmshUnavailable) in stub) — never \
-             ProfileUnresolvable/EmptyBoundary/DegenerateBoundary; got {result:?}"
+            result.is_ok(),
+            "a valid rectangle extrude must validate, forward to mesh_swept_profile_2d \
+             and mesh; got {result:?}"
         );
     }
 
@@ -2509,7 +2580,7 @@ mod tests {
         // End-to-end shape of the rejection: the sampler's NonFiniteExtent is
         // reported as Err(ProfileUnresolvable) — matching the existing
         // "unresolvable profile" rejection — and short-circuits before any Gmsh
-        // call, so this is deterministic in libgmsh and stub builds alike.
+        // call.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(f64::NAN),
             height: Value::length(0.02),

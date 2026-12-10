@@ -1,0 +1,186 @@
+//! Reports the ways a lexed file falls outside what the lexer and the item
+//! tracker can follow.
+
+use super::items::TEST_ITEMS;
+use super::lexer::{Lexed, Line, bracket_step, is_ident_char, nesting_after};
+
+/// A way a file can be shown to be one the matcher cannot follow: compilable
+/// Rust ends outside every literal and comment with ()[]{} nested to zero, and
+/// the item tracker models one test gate only, the bare `#[cfg(test)]`. A test
+/// module declared out of line is no defect of its declaring file: the crate
+/// tree resolves it to the file holding its body and reads that file as test code.
+#[derive(Debug, PartialEq)]
+pub(super) enum LexDefect {
+    EndsInsideLiteralOrComment,
+    UnbalancedBrackets,
+    UnsupportedTestCfg { line: usize },
+}
+
+pub(super) fn lex_defect(lexed: &Lexed) -> Option<LexDefect> {
+    if !lexed.ends_in_code {
+        return Some(LexDefect::EndsInsideLiteralOrComment);
+    }
+    let lines = &lexed.lines;
+    let mut depth: isize = 0;
+    for c in lines.iter().flat_map(|line| line.code.chars()) {
+        depth += bracket_step(c);
+        if depth < 0 {
+            break;
+        }
+    }
+    if depth != 0 {
+        return Some(LexDefect::UnbalancedBrackets);
+    }
+    unsupported_test_cfg_line(lines).map(|line| LexDefect::UnsupportedTestCfg { line })
+}
+
+/// The 1-based line of the first `cfg(..)` attribute naming `test` that is not
+/// one of the `TEST_ITEMS` gates. The tracker cannot evaluate `all(test, ..)`,
+/// `any(test, ..)` or `not(test)`, and an inner `#![cfg(test)]` gates a whole file.
+fn unsupported_test_cfg_line(lines: &[Line]) -> Option<usize> {
+    let joined = lines
+        .iter()
+        .map(|line| line.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let code = TEST_ITEMS
+        .iter()
+        .fold(joined, |code, gate| code.replace(gate, ""));
+    code.match_indices("cfg")
+        .filter(|&(at, _)| opens_cfg_attribute(&code, at))
+        .find(|&(at, _)| arguments_name_test(&code[at + "cfg".len()..]))
+        .map(|(at, _)| code[..at].matches('\n').count() + 1)
+}
+
+/// Whether the `cfg` at `at` is the whole name of an attribute: `#[cfg`, `#![cfg`.
+fn opens_cfg_attribute(code: &str, at: usize) -> bool {
+    let before = code[..at].trim_end();
+    let name_continues = code[at + "cfg".len()..]
+        .chars()
+        .next()
+        .is_some_and(is_ident_char);
+    (before.ends_with("#[") || before.ends_with("#![")) && !name_continues
+}
+
+/// Whether the parenthesised arguments that open `after_name` contain the word `test`.
+fn arguments_name_test(after_name: &str) -> bool {
+    let Some(inside) = after_name.trim_start().strip_prefix('(') else {
+        return false;
+    };
+    group_body(inside)
+        .split(|c| !is_ident_char(c))
+        .any(|word| word == "test")
+}
+
+/// The text up to the bracket that closes the group whose opener was just consumed.
+fn group_body(after_opener: &str) -> &str {
+    let mut depth = 1;
+    for (offset, c) in after_opener.char_indices() {
+        depth = nesting_after(depth, c);
+        if depth == 0 {
+            return &after_opener[..offset];
+        }
+    }
+    after_opener
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::lexer::lex;
+    use super::*;
+
+    #[test]
+    fn a_file_the_lexer_cannot_follow_is_reported_as_defective() {
+        let defect_of = |text: &str| lex_defect(&lex(text));
+        assert_eq!(
+            defect_of("let s = \"never closed;\nfn f() {}"),
+            Some(LexDefect::EndsInsideLiteralOrComment)
+        );
+        assert_eq!(
+            defect_of("fn f() {}\n/* never closed"),
+            Some(LexDefect::EndsInsideLiteralOrComment)
+        );
+        assert_eq!(
+            defect_of("fn f() {\n    let x = (1;\n}"),
+            Some(LexDefect::UnbalancedBrackets)
+        );
+        assert_eq!(
+            defect_of("fn f() {}\n}"),
+            Some(LexDefect::UnbalancedBrackets)
+        );
+        assert_eq!(
+            defect_of("fn f() { let s = \"}\"; let c = '{'; /* ) */ }"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_test_gate_the_item_tracker_does_not_model_is_reported_as_defective() {
+        let defect_of = |text: &str| lex_defect(&lex(text));
+        let unsupported_gates = [
+            "#[cfg(all(test, unix))]",
+            "#[cfg(any(test, unix))]",
+            "#[cfg(not(test))]",
+            "#![cfg(test)]",
+            "#[cfg( test )]",
+            "#[cfg (test)]",
+            "#[cfg(\n    test\n)]",
+        ];
+        for gate in unsupported_gates {
+            let text = format!("fn before() {{}}\n{gate}\nmod gated {{}}");
+            assert_eq!(
+                defect_of(&text),
+                Some(LexDefect::UnsupportedTestCfg { line: 2 }),
+                "gate: {gate:?}"
+            );
+        }
+        let supported_or_unrelated = [
+            "#[cfg(test)]\nmod tests {}",
+            "#[cfg(test)]\n#[allow(dead_code)]\nfn helper() {}",
+            "#[cfg(feature = \"test\")]\nfn f() {}",
+            "#[cfg(test_support)]\nfn f() {}",
+            "#[cfg(unix)]\nfn f() {}",
+            "#[cfg_attr(test, derive(Debug))]\nstruct S;",
+            "fn f() -> bool { cfg!(test) }",
+            "fn cfg(test: u32) {}",
+            "// #[cfg(not(test))]\nfn f() {}",
+            "const S: &str = \"#[cfg(not(test))]\";",
+        ];
+        for text in supported_or_unrelated {
+            assert_eq!(defect_of(text), None, "text: {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_module_declared_out_of_line_inside_a_test_item_is_no_per_file_defect() {
+        let defect_of = |text: &str| lex_defect(&lex(text));
+        let out_of_line_modules = [
+            "#[cfg(test)]\nmod tests;",
+            "#[cfg(test)] mod tests;",
+            "#[cfg(test)]\npub(crate) mod tests;",
+            "#[cfg(test)]\n#[path = \"other.rs\"]\nmod tests;",
+            "#[cfg(test)]\n/// documented\nmod tests;",
+            "#[allow(dead_code)] #[cfg(test)] mod tests;",
+            "mod outer {\n    #[cfg(test)]\n    mod tests;\n}",
+            "#[cfg(test)]\nmod tests {\n    mod nested;\n}",
+        ];
+        for module in out_of_line_modules {
+            let text = format!("fn before() {{}}\n{module}");
+            assert_eq!(defect_of(&text), None, "module: {module:?}");
+        }
+        let followable = [
+            "#[cfg(test)]\nmod tests {}",
+            "#[cfg(test)]\nmod tests {\n    mod inline {}\n}",
+            "#[cfg(test)]\nuse crate::tests;",
+            "#[cfg(test)]\nconst TESTS: u32 = 1;",
+            "#[cfg(test)]\nfn tests() {}\nmod ungated;",
+            "mod ungated;",
+            "#[cfg(unix)]\nmod unix_only;",
+            "// #[cfg(test)]\n// mod tests;",
+            "const S: &str = \"#[cfg(test)] mod tests;\";",
+        ];
+        for text in followable {
+            assert_eq!(defect_of(text), None, "text: {text:?}");
+        }
+    }
+}

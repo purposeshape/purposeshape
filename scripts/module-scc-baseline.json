@@ -48,14 +48,12 @@
     ],
     "reify-ir": [
       [
-        "boundary_attachment",
-        "expr",
-        "geometry",
-        "value"
-      ],
-      [
         "completeness",
         "ranked"
+      ],
+      [
+        "expr",
+        "value"
       ]
     ],
     "reify-kernel-gmsh": [
@@ -64,17 +62,10 @@
         "log_capture"
       ]
     ],
-    "reify-shell-extract": [
-      [
-        "medial",
-        "walk_direction"
-      ]
-    ],
     "reify-solver-elastic": [
       [
         "assembly",
         "elements",
-        "shell_assembly",
         "shell_kinematics"
       ]
     ],

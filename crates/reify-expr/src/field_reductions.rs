@@ -17,8 +17,8 @@
 //!   the lambda slot, each 9-float window is projected to a scalar via
 //!   `reify_stdlib::compute_von_mises_3x3`, and the resulting stride-1
 //!   scalar buffer is delegated to the existing Sampled reduction path.
-//!   This mirrors `reify_stdlib::fea::envelope_tensor_projection` (the
-//!   proven two-pass pattern in this codebase).
+//!   This mirrors `reify_stdlib::fea::envelope::envelope_tensor_projection`
+//!   (the proven two-pass pattern in this codebase).
 //! - **MaxShear** — same two-pass pattern via `reify_stdlib::compute_max_shear_3x3`
 //!   ((σ₁−σ₃)/2). Lambda slot = the original Sampled tensor `Value::Field`.
 //!   NaN windows (out-of-solid sentinel) yield NaN and are skipped.
@@ -85,8 +85,6 @@
 //! project to NaN or +∞ (hydrostatic SafetyFactor) and are then skipped
 //! by the existing `is_finite()` reduction, matching
 //! `solve_elastic_static_e2e.rs`'s window-skip logic.
-
-use std::sync::atomic::AtomicBool;
 
 use reify_core::Type;
 use reify_ir::{FieldSourceKind, SampledField, Value};
@@ -672,7 +670,8 @@ fn compute_extremum(field_val: &Value, find_min: bool) -> Value {
         },
         // VonMises: project each 9-float tensor window in the backing Sampled
         // field to a scalar via `compute_von_mises_3x3`, then delegate to the
-        // existing Sampled reduction path. Mirrors fea.rs::envelope_tensor_projection.
+        // existing Sampled reduction path. Mirrors
+        // `reify_stdlib::fea::envelope::envelope_tensor_projection`.
         // NaN windows (out-of-solid sentinel) project to NaN and are skipped
         // by the is_finite() gate in argmax_argmin_index.
         FieldSourceKind::VonMises => match project_von_mises_sampled(lambda.as_ref()) {
@@ -757,8 +756,8 @@ fn compute_extremum(field_val: &Value, find_min: bool) -> Value {
 ///
 /// # Result
 ///
-/// Returns a fresh `SampledField` copying `sf`'s grid metadata with
-/// `data = projected_scalars` and `oob_emitted: AtomicBool::new(false)`.
+/// Returns `sf.with_data(sf.name, projected_scalars)`: a fresh stride-1
+/// `SampledField` on `sf`'s grid (see [`SampledField::with_data`]).
 fn project_sampled_windows(
     sf: &SampledField,
     stride: usize,
@@ -775,17 +774,7 @@ fn project_sampled_windows(
         projected.push(project_fn(&sf.data[i * stride..i * stride + stride]));
     }
 
-    Some(SampledField {
-        name: sf.name.clone(),
-        kind: sf.kind,
-        bounds_min: sf.bounds_min.clone(),
-        bounds_max: sf.bounds_max.clone(),
-        spacing: sf.spacing.clone(),
-        axis_grids: sf.axis_grids.clone(),
-        interpolation: sf.interpolation,
-        data: projected,
-        oob_emitted: AtomicBool::new(false),
-    })
+    Some(sf.with_data(sf.name.clone(), projected))
 }
 
 /// Generic: project a Sampled tensor field's 9-float windows to a stride-1
@@ -816,8 +805,8 @@ fn project_sampled_windows(
 ///
 /// # Result
 ///
-/// Returns a fresh `SampledField` copying `sf`'s grid metadata with
-/// `data = projected_scalars` and `oob_emitted: AtomicBool::new(false)`.
+/// Returns `sf.with_data(sf.name, projected_scalars)`: a fresh stride-1
+/// `SampledField` on `sf`'s grid (see [`SampledField::with_data`]).
 fn project_sampled_tensor_windows(
     tensor_field: &Value,
     project_fn: impl Fn(&[f64]) -> f64,

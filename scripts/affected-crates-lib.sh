@@ -7,8 +7,12 @@
 #     §3  C3 — Reverse-closure completeness
 #         C4 — Global changes force ALL
 #         C5 — Fail safe, fail wide
-#         File→crate mapping precedence (_file_to_crate is the mapping's SPOT)
+#         File→crate mapping precedence (affected_crates' order over the facts)
 #         Reverse-closure definition (the algorithm)
+#
+# The per-path facts (global, seed crates, unioned crates, inert, tree) and the
+# compile closure have ONE home, scripts/reify_path_attribution.py. This lib
+# owns only affected_crates' precedence over those facts and its closure call.
 #
 # Designed to be sourced, not executed directly:
 #   source "$(dirname "${BASH_SOURCE[0]}")/affected-crates-lib.sh"
@@ -23,23 +27,25 @@
 #                              header. A per-crate manifest touch additionally
 #                              contributes the crate-DAG gate's host crate.
 #                              Always returns 0.
-#   reify_is_inert_path <path> true iff the path is documentation or
-#                              configuration (docs/**, *.md, *.yaml, *.yml).
-#                              The shared definition of that class; verify.sh's
-#                              decide_scope is its second consumer.
+#   affected_crates_closure <crate>...
+#                              prints the affected workspace crates for seed
+#                              crate NAMES: the seeds plus every member whose
+#                              test-compile closure reaches one, sorted, one
+#                              per line; or the literal ALL (C5) when cargo
+#                              fails or a seed names no workspace package.
+#                              No seeds: prints nothing. Always returns 0.
 #
 # Unprefixed names are the declared interface. A leading underscore means
-# private to affected_crates — do not add a consumer outside this file without
-# promoting the helper here first.
+# private to this file — do not add a consumer outside it without promoting
+# the helper here first.
 #
 # Sourced by:
-#   scripts/verify.sh           (Phase 2 narrowing)
-#   tests/infra/test_affected_crates_lib.sh  (drift catcher, and the Python
-#                               mirror's parity guard)
+#   scripts/verify.py's BashCalls (scripts/reify_verify/narrowing.py's
+#                               AFFECTED_CRATES; build.py's load-time libs)
+#   tests/infra/test_affected_crates_lib.sh  (drift catcher)
 #
-# Mirrored by scripts/reify_path_attribution.py (its docstring lists the rules
-# it mirrors); OVERLAP-MIRROR-PARITY in test_affected_crates_lib.sh reds a
-# one-sided edit.
+# Requires scripts/reify_path_attribution.py and scripts/occt-scope-lib.sh next
+# to this file; sourcing fails without either, naming it.
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_AFFECTED_CRATES_LIB_SOURCED:-}" = "1" ]; then
@@ -48,172 +54,83 @@ fi
 _REIFY_AFFECTED_CRATES_LIB_SOURCED=1
 
 _AFFECTED_CRATES_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_AFFECTED_CRATES_ATTRIBUTION="$_AFFECTED_CRATES_LIB_DIR/reify_path_attribution.py"
+[ -f "$_AFFECTED_CRATES_ATTRIBUTION" ] || { echo "affected-crates-lib.sh: ERROR — scripts/reify_path_attribution.py not found next to affected-crates-lib.sh" >&2; return 1; }
 
-# The crate hosting tests/crate_dag_assertion.rs, the workspace-wide crate-DAG
-# gate, which _is_crate_manifest below pulls into an otherwise narrowed
-# affected set. Rule and rationale: docs/prds/verify-scope-contract.md §3,
-# "Per-crate manifest touches also contribute the crate-DAG gate".
-# Nothing downstream validates this name — it is appended outside the closure,
-# so cargo never sees it until verify.sh expands it into `-p <crate>`. Instead
-# tests/infra/test_affected_crates_lib.sh pins it to a real workspace member
-# that hosts the gate, so relocating the gate reds that suite rather than
-# silently disarming this rule (or emitting a bogus package selector).
-_REIFY_DAG_GATE_CRATE="reify-build-utils"
-
-# Shared compile-closure primitive (_reify_compile_closure): _reverse_closure
-# below delegates to it instead of carrying its own copy of the
-# adj_normal/adj_dev + normal_closure model. occt-scope-lib.sh's own source
-# guard makes this a no-op if verify.sh (or another caller) already sourced
-# it first.
+# The compile closure's entry point (_reify_compile_closure), which
+# affected_crates_closure below calls. occt-scope-lib.sh's own source guard
+# makes this a no-op if a caller already sourced it first.
 [ -f "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh" ] || { echo "affected-crates-lib.sh: ERROR — scripts/occt-scope-lib.sh not found next to affected-crates-lib.sh" >&2; return 1; }
 # shellcheck source=scripts/occt-scope-lib.sh
-source "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh"
+source "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh" || return 1
 
-# _is_global <path> — returns 0 (true) if the path is a C4 workspace-global file.
-# Matches: root Cargo.toml, Cargo.lock, .cargo/**, tree-sitter-reify/**,
-#          rust-toolchain and rust-toolchain.toml.
-_is_global() {
-    local path="$1"
-    case "$path" in
-        Cargo.toml|Cargo.lock) return 0 ;;
-        .cargo/*)              return 0 ;;
-        tree-sitter-reify/*)   return 0 ;;
-        rust-toolchain*)       return 0 ;;
-    esac
-    return 1
+# _load_attribution_records <array-name> <path>... — fill <array-name> with
+# the module's `attribute` TSV record for each path, in argv order, from ONE
+# process. Returns non-zero if the CLI fails or the record count is not one
+# per path. stdin is always the piped path list, never the caller's, so a
+# caller reading its own stdin keeps it.
+_load_attribution_records() {
+    local -n _lar_records="$1"
+    shift
+    local out
+    _lar_records=()
+    out="$(printf '%s\n' "$@" | python3 -S "$_AFFECTED_CRATES_ATTRIBUTION" attribute --format tsv)" || return 1
+    if [ -n "$out" ]; then
+        mapfile -t _lar_records <<<"$out"
+    fi
+    [ "${#_lar_records[@]}" -eq "$#" ]
 }
 
-# reify_is_inert_path <path> — returns 0 (true) if the path is documentation or
-# configuration: it needs no heavy checks and belongs to no crate of its own.
-# Matches: docs/**, *.md, *.yaml, *.yml. Contract: §3 "Inert paths are ONE
-# list" in docs/prds/verify-scope-contract.md.
-#
-# SPOT (task 7427): the single definition of that class, for the two consumers
-# that used to carry their own drifting copies — _is_noncrate below (crate
-# attribution) and scripts/verify.sh's decide_scope (heavy-check selection).
-# tests/infra/test_affected_crates_lib.sh's INERT-SPOT battery pins them
-# together.
-#
-# The suffix patterns are DELIBERATELY NOT ANCHORED, which is safe only because
-# both consumers place crate ATTRIBUTION ahead of this predicate — decide_scope
-# through its `crates/*)` arm, affected_crates through _file_to_crate in its
-# accumulation loop — so a crate-OWNED *.md never reaches here and keeps mapping
-# to its owning crate. That shared attribute-first precedence is the load-bearing
-# half of the SPOT, and is recorded here rather than at each call site; the
-# contract's "File→crate mapping precedence" paragraph (§3) records what it
-# protects.
-reify_is_inert_path() {
-    local path="$1"
-    case "$path" in
-        docs/*)                 return 0 ;;
-        *.md|*.yaml|*.yml)      return 0 ;;
-    esac
-    return 1
+# _routed_record <record> <route-var> <facts-var> — the one reader of an
+# `attribute` TSV record. Fills the associative array <facts-var> with the
+# record's fields: global, inert, tree, seeds, unioned and path. The two crate
+# sets are sorted, comma-joined, and `-` when empty. It also sets <route-var>
+# to affected_crates' route for the record: ALL, SEEDS or NONE. The first
+# matching rule wins (contract §3, "File→crate mapping precedence"):
+#   global                                  -> ALL   (C4)
+#   any seed crate                          -> SEEDS (attribution outranks inert)
+#   inert, or tree gui_src / tests_infra    -> NONE  (a known non-crate path)
+#   anything else                           -> ALL   (C5: unmappable)
+# Fork-free, so callers run it once per record.
+_routed_record() {
+    local -n _rr_route="$2" _rr_facts="$3"
+    local global inert tree seeds unioned path
+    IFS=$'\t' read -r global inert tree seeds unioned path <<<"$1"
+    _rr_facts=([global]="$global" [inert]="$inert" [tree]="$tree"
+               [seeds]="$seeds" [unioned]="$unioned" [path]="$path")
+    if [ "$global" = 1 ]; then
+        _rr_route=ALL
+    elif [ "$seeds" != - ]; then
+        _rr_route=SEEDS
+    elif [ "$inert" = 1 ] || [ "$tree" = gui_src ] || [ "$tree" = tests_infra ]; then
+        _rr_route=NONE
+    else
+        _rr_route=ALL
+    fi
 }
 
-# _is_noncrate <path> — returns 0 (true) if the path is a non-crate file that
-# contributes no crates and must NOT force ALL.
-# Matches: everything reify_is_inert_path covers (documentation/configuration),
-# plus gui/src/** (frontend-only) and tests/infra/** (shell/python infra test
-# scripts — these run as their own verify step and never affect Rust crate
-# compilation or test outcomes, so a tests/infra-only diff must narrow to no
-# crates rather than hitting the C5 fail-wide-to-ALL path via an unmappable
-# path).
-_is_noncrate() {
-    local path="$1"
-    reify_is_inert_path "$path" && return 0
-    case "$path" in
-        gui/src/*)     return 0 ;;
-        tests/infra/*) return 0 ;;
-    esac
-    return 1
-}
-
-# _RI_CORPUS_CRATES — the crates whose COMPILED tests read the examples/ .ri
-# corpus, as SEED crates for the reverse closure (task 7427). Contract: §3
-# "Corpus mapping" in docs/prds/verify-scope-contract.md.
-#
-# HOW MEMBERSHIP IS KEPT HONEST: not by hand. RI-CORPUS-DRIFT in
-# tests/infra/test_affected_crates_lib.sh sweeps every workspace member's Rust
-# sources and asserts DERIVED ⊆ DECLARED; that block owns the reader shapes it
-# recognises and why the subset direction is the safe one. Re-run it rather than
-# editing this line from memory. Each crate is declared in its own right, never
-# left to arrive transitively through another seed's dep edge.
-_RI_CORPUS_CRATES="reify-cli reify-compiler reify-eval reify-eval-fea-tests reify-gui reify-test-support"
-
-# _is_crate_manifest <path> — returns 0 (true) if the path is a per-crate
-# Cargo manifest, i.e. a file whose edit can restructure the workspace crate
-# DAG. Matches the two per-crate manifest locations in this workspace:
-# crates/<name>/Cargo.toml and gui/src-tauri/Cargo.toml.
-# The crates/*/Cargo.toml glob crosses `/`, so it would also match a nested
-# manifest. There are none today, and matching more only ever WIDENS the
-# affected set — the safe direction under C5 — so no depth pinning.
-_is_crate_manifest() {
-    local path="$1"
-    case "$path" in
-        crates/*/Cargo.toml)      return 0 ;;
-        gui/src-tauri/Cargo.toml) return 0 ;;
-    esac
-    return 1
-}
-
-# _file_to_crate <path> — map a crate-owned path to its crate name, or print
-# nothing if the path is not under a known crate location.
-# Mapping rules (this case statement is their single source of truth):
-#   crates/<name>/**  -> <name>
-#   gui/src-tauri/**  -> reify-gui
-#   examples/**/*.ri  -> _RI_CORPUS_CRATES (corpus seeds)
-# Python mirror: scripts/reify_path_attribution.py (see this file's header).
-_file_to_crate() {
-    local path="$1"
-    case "$path" in
-        crates/*/*)
-            # Extract the crate name: crates/<name>/...
-            local rest="${path#crates/}"
-            echo "${rest%%/*}"
-            ;;
-        gui/src-tauri/*)
-            echo "reify-gui"
-            ;;
-        examples/*.ri)
-            # A corpus leaf: emit the declared reader crates as ordinary seeds,
-            # fed through _reverse_closure like any other direct crate. A bash
-            # `case` glob's `*` spans `/`, so nested corpus dirs land here too;
-            # scoped to .ri LEAVES, so non-.ri content under examples/ (a
-            # .gcode datum, a .gitkeep) keeps falling to the C5 fail-wide arm.
-            # Word-split is the point (one seed per line) and is safe: the
-            # declared value is a literal here with no glob metacharacter.
-            # shellcheck disable=SC2086
-            printf '%s\n' $_RI_CORPUS_CRATES
-            ;;
-        *)
-            # No mapping found.
-            ;;
-    esac
-}
-
-# _reverse_closure — read seed crate names from stdin (one per line), emit the
-# cargo-accurate affected workspace-crate set (seeds plus every workspace
-# crate whose test-compile-closure pulls in a seed), sorted-unique, one per
-# line.
+# affected_crates_closure <crate>... — emit the cargo-accurate affected
+# workspace-crate set for the seed crate NAMES on argv (seeds plus every
+# workspace crate whose test-compile-closure pulls in a seed), sorted-unique,
+# one per line. No seeds: prints nothing and never runs cargo.
 #
 # Delegates to _reify_compile_closure (scripts/occt-scope-lib.sh, sourced
-# above) — the single shared implementation of the adj_normal/adj_dev +
-# normal_closure compile-closure model, also used by occt_touching_set. This
-# is the reverse ("which crates pull in a seed") framing of that same model,
-# reached here by passing the stdin seed names as the helper's argv instead
-# of occt_touching_set's hardcoded seed.
+# above) — the entry point to compile_closure in
+# scripts/reify_path_attribution.py, the one implementation of the
+# normal/build vs dev-edge compile-closure model, also used by
+# occt_touching_set. This is the reverse ("which crates pull in a seed")
+# framing of that same model, reached here by passing this function's seed
+# names as the helper's argv instead of occt_touching_set's hardcoded seed.
 #
-# tests/infra/test_affected_crates_lib.sh asserts affected_crates(occt-seed)
-# == occt_touching_set as a regression guard: since both now delegate to the
-# same helper, this fails loudly if either caller's seed handling regresses.
+# tests/infra/test_affected_crates_lib.sh asserts
+# affected_crates_closure(reify-kernel-occt) == occt_touching_set as a
+# regression guard: since both delegate to the same helper, this fails loudly
+# if either caller's seed handling regresses.
 #
 # On any cargo failure or malformed-metadata error from the shared helper,
-# prints ALL (C5).
-_reverse_closure() {
-    local seeds
-    seeds="$(cat)"
-    [ -n "$seeds" ] || return 0
+# prints ALL (C5). Always returns 0.
+affected_crates_closure() {
+    [ "$#" -gt 0 ] || return 0
 
     # Collect metadata once; guard failure -> ALL.
     #
@@ -254,14 +171,6 @@ _reverse_closure() {
     }
     [ -n "$meta" ] || { echo ALL; return 0; }
 
-    # Convert the newline-separated seeds into a bash array for safe argv
-    # expansion into _reify_compile_closure.
-    local seed_args=()
-    local s
-    while IFS= read -r s; do
-        [ -n "$s" ] && seed_args+=("$s")
-    done <<< "$seeds"
-
     # SEEDS IN, NOTHING OUT is a FAILURE to attribute, not an answer — so it is
     # C5, not an empty print. _reify_compile_closure resolves seed NAMES through
     # the metadata's name->id map and silently skips a name that maps to no
@@ -275,11 +184,12 @@ _reverse_closure() {
     #
     # This is what keeps affected_crates()' empty print SINGLE-SOURCED at the
     # `${#direct[@]} -eq 0` early return — the property its header claims and
-    # verify.sh's computed-empty arm relies on. Without it a crate-attributed
+    # the planner's computed-empty arm (scripts/reify_verify/narrowing.py::
+    # parse_closure) relies on. Without it a crate-attributed
     # path whose crate did not resolve would arrive at that consumer wearing the
     # from-diff licence and be read as "provably zero crates".
     local closure
-    closure="$(printf '%s\n' "$meta" | _reify_compile_closure "${seed_args[@]}" 2>/dev/null)" || { echo ALL; return 0; }
+    closure="$(printf '%s\n' "$meta" | _reify_compile_closure "$@" 2>/dev/null)" || { echo ALL; return 0; }
     if [ -z "$closure" ]; then
         echo "affected-crates-lib.sh: seed crate(s) resolved to no workspace package — falling back to ALL" >&2
         echo ALL
@@ -299,52 +209,56 @@ _emit_affected() {
 # affected_crates <file>... — print the affected workspace crate set, one name
 # per line, sorted; or print the literal ALL if any C4/C5 condition fires; or
 # print NOTHING if every path is crate-unmappable-but-known (the non-crate
-# classes: docs/**, *.md, *.yaml/yml, gui/src/**, tests/infra/**).
+# classes: inert docs/**, *.md, *.yaml/yml, gui/src/**, tests/infra/**).
 # Always returns 0 so callers are safe under set -e and inside $() capture.
 #
 # THE EMPTY PRINT IS AN ANSWER, NOT A SHRUG (task 6268). Its meaning is exact:
 # every path was classified, none mapped to a crate, and an unmappable path
 # would have gone wide via C5 instead. It has exactly ONE producer — the
 # `${#direct[@]} -eq 0` early return below, which short-circuits BEFORE
-# _reverse_closure, so it never shells out to `cargo metadata` and is
-# reproducible in a workspace-less fixture. _reverse_closure holds up the other
-# half of that single-sourcing: a non-empty seed list that yields no closure is
-# C5, never an empty print (see its own header).
+# affected_crates_closure, so it never shells out to `cargo metadata` and is
+# reproducible in a workspace-less fixture. affected_crates_closure holds up
+# the other half of that single-sourcing: a non-empty seed list that yields no
+# closure is C5, never an empty print (see its own header).
+#
+# ONE module call classifies the whole list (PRD D10: never one per path); a
+# failed call, or one that does not return a record per path, cannot vouch for
+# any narrowing, so it is C5 too.
 #
 # A caller that must distinguish this from "affected_crates was never called"
-# carries that bit itself: see AFFECTED_CLOSURE_FROM_DIFF in scripts/verify.sh.
+# carries that bit itself: see from_diff in scripts/reify_verify/narrowing.py.
 affected_crates() {
-    # C4: if any arg is a global file, immediately emit ALL.
-    local arg
-    for arg in "$@"; do
-        if _is_global "$arg"; then
-            _emit_affected ALL
-            return 0
-        fi
-    done
+    [ "$#" -gt 0 ] || return 0
 
-    # Accumulate the direct crate set from crate-mappable paths.
-    # ATTRIBUTION FIRST, then the non-crate classes (see reify_is_inert_path's
-    # header for why that order is the contract on both sides of the SPOT).
-    local direct=()
-    local crate
-    local manifest_touched=0
-    for arg in "$@"; do
-        # Independent of attribution: a manifest path is also attributed to
-        # its own crate just below, like any other file that crate owns.
-        if _is_crate_manifest "$arg"; then
-            manifest_touched=1
-        fi
-        crate="$(_file_to_crate "$arg")"
-        if [ -n "$crate" ]; then
-            direct+=("$crate")
-        elif _is_noncrate "$arg"; then
-            # Non-crate path: skip, contributes nothing.
-            continue
-        else
-            # C5: unmappable path — fail wide.
-            _emit_affected ALL
-            return 0
+    local -a records
+    if ! _load_attribution_records records "$@"; then
+        echo "affected-crates-lib.sh: reify_path_attribution.py attribute failed or returned a record count other than $# — falling back to ALL" >&2
+        _emit_affected ALL
+        return 0
+    fi
+
+    # Accumulate the direct crate set and the unioned crates. Any ALL route
+    # (C4 global, C5 unmappable) settles the answer.
+    local -a direct=() unioned_crates=() crates
+    local -A facts=()
+    local rec route
+    for rec in "${records[@]}"; do
+        _routed_record "$rec" route facts
+        case "$route" in
+            ALL)
+                _emit_affected ALL
+                return 0
+                ;;
+            SEEDS)
+                IFS=, read -r -a crates <<<"${facts[seeds]}"
+                direct+=("${crates[@]}")
+                ;;
+        esac
+        # Independent of the route: a manifest is also attributed to its own
+        # crate, like any other file that crate owns.
+        if [ "${facts[unioned]}" != - ]; then
+            IFS=, read -r -a crates <<<"${facts[unioned]}"
+            unioned_crates+=("${crates[@]}")
         fi
     done
 
@@ -357,14 +271,14 @@ affected_crates() {
     # Expand the direct crate set through the reverse-dependency closure, then
     # emit sorted-unique (one crate per line).
     local closure
-    closure="$(printf '%s\n' "${direct[@]}" | _reverse_closure)"
+    closure="$(affected_crates_closure "${direct[@]}")"
 
     # ALL is a sentinel, not a crate name, so a fail-wide closure is emitted
     # unchanged and never reaches the union below. The empty test is a
     # DELIBERATE second enforcement of the header's one-empty-print-producer
-    # invariant, unreachable while _reverse_closure keeps its own C5 rule (see
-    # its header). Not dead code: it stops a regression there from reaching
-    # verify.sh as "provably zero crates".
+    # invariant, unreachable while affected_crates_closure keeps its own C5
+    # rule (see its header). Not dead code: it stops a regression there from
+    # reaching the planner as "provably zero crates".
     if [ -z "$closure" ] || [ "$closure" = "ALL" ]; then
         _emit_affected ALL
         return 0
@@ -374,11 +288,6 @@ affected_crates() {
     # crate, unioned into the RESULT of the closure rather than seeded into it.
     # Rule and rationale: docs/prds/verify-scope-contract.md §3, "Per-crate
     # manifest touches also contribute the crate-DAG gate".
-    local -a emit=("$closure")
-    if [ "$manifest_touched" -eq 1 ]; then
-        emit+=("$_REIFY_DAG_GATE_CRATE")
-    fi
-
-    _emit_affected "${emit[@]}"
+    _emit_affected "$closure" "${unioned_crates[@]}"
     return 0
 }

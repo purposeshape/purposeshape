@@ -14,14 +14,21 @@ use reify_core::ValueCellId;
 use reify_ir::{AutoParam, CompiledExpr, CompiledExprKind};
 use std::collections::{HashMap, HashSet};
 
-/// Collect all ValueCellIds referenced in an expression tree.
+/// Collect the `ValueRef` ids that occur anywhere in an expression tree.
 ///
-/// `ValueRef` ids ONLY. Not `CompiledExpr::collect_value_refs`, which also
-/// collects `CrossSubGeometryRef` ids and would change which refs count.
+/// Two rules, stated here once:
+/// - `ValueRef` ids ONLY: a `CrossSubGeometryRef` id is not collected.
+/// - It DESCENDS into `Lambda` bodies (via `CompiledExpr::walk`), so a lambda
+///   contributes the refs its body reads, not just its captures.
 ///
-/// Delegates child traversal to `CompiledExpr::walk` — when new
-/// `CompiledExprKind` variants are added, only `walk()` needs updating.
-pub(crate) fn collect_value_refs(expr: &CompiledExpr, out: &mut HashSet<ValueCellId>) {
+/// `CompiledExpr::collect_value_refs` is not a drop-in substitute: it uses
+/// dependency semantics, defined once on reify-ir's
+/// `CompiledExpr::try_for_each_value_ref`, which disagree with these rules on
+/// more than one variant.
+///
+/// Child traversal is `CompiledExpr::walk`'s — when new `CompiledExprKind`
+/// variants are added, only `walk()` needs updating.
+pub(crate) fn value_ref_ids_through_lambdas(expr: &CompiledExpr, out: &mut HashSet<ValueCellId>) {
     expr.walk(&mut |node| {
         if let CompiledExprKind::ValueRef(id) = &node.kind {
             out.insert(id.clone());
@@ -76,16 +83,17 @@ impl DependentCellReads {
 ///
 /// # Why this exists (task #5720)
 ///
-/// [`crate::decompose_into_components`] unions the auto params an objective
-/// references SYNTACTICALLY. The canonical joint-drive shape (task #5189 β) is
-/// an objective that reads a bare DERIVED cell and no auto at all, so that
-/// union step sees an empty set and two autos coupled only through the derived
-/// cell land in SEPARATE components. `SolverRegistry`'s decomposition prelude
-/// expands the objective's refs through this map before decomposing, so
-/// decomposition follows `dependent_cells` and the coupled autos are solved
-/// jointly. It also uses the map as the per-component fold filter: a component
-/// folds a cell only when it OWNS every auto that cell transitively reads,
-/// which is what makes a cross-component `Undef` fold structurally impossible.
+/// [`crate::decompose::decompose_into_components`] unions the auto params
+/// among the objective refs it is given. The canonical joint-drive shape (task
+/// #5189 β) is an objective that reads a bare DERIVED cell and no auto at all,
+/// so its SYNTACTIC refs give that union step an empty set, and two autos
+/// coupled only through the derived cell would land in SEPARATE components.
+/// `SolverRegistry`'s decomposition prelude expands the objective's refs
+/// through this map before decomposing, so decomposition follows
+/// `dependent_cells` and the coupled autos are solved jointly. It also uses the
+/// map as the per-component fold filter: a component folds a cell only when it
+/// OWNS every auto that cell transitively reads, which is what makes a
+/// cross-component `Undef` fold structurally impossible.
 ///
 /// # Why a reachability DFS, not a single forward pass
 ///
@@ -151,7 +159,7 @@ pub(crate) fn dependent_cell_auto_reads(
     let mut child_cells: Vec<Vec<usize>> = Vec::with_capacity(n);
     for (_id, expr) in dependent_cells {
         let mut refs = HashSet::new();
-        collect_value_refs(expr, &mut refs);
+        value_ref_ids_through_lambdas(expr, &mut refs);
 
         let mut autos = HashSet::new();
         let mut children = Vec::new();
@@ -249,13 +257,21 @@ pub(crate) fn dependent_cell_auto_reads(
             autos: HashSet::new(),
             foldable: true,
         });
+        let reach = memo[i].take().unwrap_or_else(|| unfilled_memo_slot(i));
         // UNION across every occurrence of a duplicated id, matching the
         // all-occurrences child edges above; ANY unfoldable occurrence makes
         // the id unfoldable.
-        entry.autos.extend(memo[i].take().unwrap_or_default());
+        entry.autos.extend(reach);
         entry.foldable &= !incomplete[i];
     }
     DependentCellReads { cells }
+}
+
+/// Every memo slot is `Some` once the DFS outer loop has finished. A missing
+/// slot must stay noisy rather than degrade to "reads no autos": the fold
+/// filter would keep the cell and the bound guard would treat it as constant.
+fn unfilled_memo_slot(cell: usize) -> ! {
+    unreachable!("memo slot filled by the DFS: dependent cell {cell} has no memoised reach")
 }
 
 /// The exact transitive auto set of `start`, a cell the DFS left `incomplete`:
@@ -275,7 +291,10 @@ fn exact_reach(
     let mut stack = vec![start];
     while let Some(node) = stack.pop() {
         if !incomplete[node] {
-            reach.extend(memo[node].iter().flatten().cloned());
+            let memoised = memo[node]
+                .as_ref()
+                .unwrap_or_else(|| unfilled_memo_slot(node));
+            reach.extend(memoised.iter().cloned());
             continue;
         }
         reach.extend(direct_autos[node].iter().cloned());
@@ -348,7 +367,7 @@ mod tests {
     fn collect_refs_from_value_ref() {
         let expr = CompiledExpr::value_ref(ValueCellId::new("Part", "x"), Type::length());
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert_eq!(refs.len(), 1);
         assert!(refs.contains(&ValueCellId::new("Part", "x")));
     }
@@ -359,7 +378,7 @@ mod tests {
         let right = CompiledExpr::value_ref(ValueCellId::new("P", "b"), Type::length());
         let expr = CompiledExpr::binop(BinOp::Gt, left, right, Type::Bool);
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert_eq!(refs.len(), 2);
     }
 
@@ -367,15 +386,48 @@ mod tests {
     fn collect_refs_from_literal_is_empty() {
         let expr = CompiledExpr::literal(Value::Int(42), Type::Int);
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert!(refs.is_empty());
+    }
+
+    #[test]
+    fn collect_refs_descends_into_a_lambda_body() {
+        let inner = ValueCellId::new("P", "inner");
+        let lambda = CompiledExpr::lambda(
+            vec![],
+            vec![],
+            CompiledExpr::value_ref(inner.clone(), Type::length()),
+            vec![],
+            Type::length(),
+        );
+        let mut refs = HashSet::new();
+        value_ref_ids_through_lambdas(&lambda, &mut refs);
+        assert_eq!(
+            refs,
+            HashSet::from([inner]),
+            "a ref the lambda body reads is collected even when it is not \
+             among the lambda's captures"
+        );
+    }
+
+    #[test]
+    fn collect_refs_skips_a_cross_sub_geometry_ref() {
+        let expr = CompiledExpr::cross_sub_geometry_ref(
+            ValueCellId::new("Asm.child", "shape"),
+            Type::Geometry,
+        );
+        let mut refs = HashSet::new();
+        value_ref_ids_through_lambdas(&expr, &mut refs);
+        assert!(
+            refs.is_empty(),
+            "only `ValueRef` ids are collected, never a `CrossSubGeometryRef` id"
+        );
     }
 
     fn auto(name: &str) -> AutoParam {
         AutoParam {
             id: ValueCellId::new("P", name),
             param_type: Type::length(),
-            bounds: Some((0.0, 1.0)),
             free: true,
         }
     }

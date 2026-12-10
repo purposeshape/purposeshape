@@ -9,8 +9,8 @@
 
 use std::io;
 
-use reify_compute_contract::StructuredComputeDetail;
-use reify_solver_elastic::{DofDirection, ElementId, FeaDiagnosticDetail};
+use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode, StructuredComputeDetail};
+use reify_core::persistent_cache::{severity_from_u8, severity_to_u8};
 use serde::{Deserialize, Serialize};
 
 /// On-disk wire mirror of [`reify_core::Diagnostic`].
@@ -50,40 +50,14 @@ use serde::{Deserialize, Serialize};
 /// insertion a non-event and degrades a rename or removal to `None`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 struct PersistedDiagnostic {
-    /// Encoded by [`severity_to_u8`]; an unknown byte is rejected loudly by
-    /// [`severity_from_u8`] rather than deserialised into a default.
+    /// Encoded by [`reify_core::persistent_cache::severity_to_u8`]; an unknown
+    /// byte is rejected loudly by [`reify_core::persistent_cache::severity_from_u8`]
+    /// rather than deserialised into a default.
     severity: u8,
     message: String,
     /// The stable serde variant name, never the positional index.
     code: Option<String>,
     candidates: Vec<String>,
-}
-
-/// Encode a [`reify_core::Severity`] as its on-disk `u8` discriminant.
-fn severity_to_u8(s: reify_core::Severity) -> u8 {
-    match s {
-        reify_core::Severity::Info => 0,
-        reify_core::Severity::Warning => 1,
-        reify_core::Severity::Error => 2,
-    }
-}
-
-/// Decode an on-disk severity discriminant, rejecting unknown values with
-/// `InvalidData` so a corrupt or tampered entry surfaces as a cache miss
-/// rather than as a silently-wrong severity.
-fn severity_from_u8(b: u8) -> io::Result<reify_core::Severity> {
-    match b {
-        0 => Ok(reify_core::Severity::Info),
-        1 => Ok(reify_core::Severity::Warning),
-        2 => Ok(reify_core::Severity::Error),
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "PersistedDiagnostic unknown Severity discriminant {other} \
-                 (corrupted or tampered cache entry?)"
-            ),
-        )),
-    }
 }
 
 /// Encode a [`reify_core::DiagnosticCode`] as its stable on-disk name.
@@ -113,10 +87,10 @@ fn code_to_wire_name(c: reify_core::DiagnosticCode) -> Option<String> {
 /// Decode an on-disk code name, degrading to `None` when this build does not
 /// know it.
 ///
-/// Unlike [`severity_from_u8`], an unrecognised name is NOT `InvalidData`:
-/// dropping one code is a bounded, safe degradation, whereas rejecting the
-/// entry would throw away a still-valid cached solve. The `tracing::warn!`
-/// keeps that degradation observable.
+/// Unlike [`reify_core::persistent_cache::severity_from_u8`], an unrecognised
+/// name is NOT `InvalidData`: dropping one code is a bounded, safe
+/// degradation, whereas rejecting the entry would throw away a still-valid
+/// cached solve. The `tracing::warn!` keeps that degradation observable.
 fn code_from_wire_name(name: &str) -> Option<reify_core::DiagnosticCode> {
     match serde_json::from_value(serde_json::Value::String(name.to_owned())) {
         Ok(code) => Some(code),
@@ -147,7 +121,7 @@ fn diagnostic_to_persisted(d: &reify_core::Diagnostic) -> PersistedDiagnostic {
 /// `Diagnostic` is `#[non_exhaustive]`, so a literal would not compile from
 /// outside reify-core and would silently need updating on every new field.
 fn diagnostic_from_persisted(p: &PersistedDiagnostic) -> io::Result<reify_core::Diagnostic> {
-    let mut out = match severity_from_u8(p.severity)? {
+    let mut out = match severity_from_u8("PersistedDiagnostic.severity", p.severity)? {
         reify_core::Severity::Info => reify_core::Diagnostic::info(p.message.clone()),
         reify_core::Severity::Warning => reify_core::Diagnostic::warning(p.message.clone()),
         reify_core::Severity::Error => reify_core::Diagnostic::error(p.message.clone()),
@@ -176,11 +150,11 @@ enum PersistedStructuredDetail {
     Fea(PersistedFeaDetail),
 }
 
-/// On-disk wire mirror of [`FeaDiagnosticDetail`]. Declaration order is the
+/// On-disk wire mirror of [`FeaDetail`]. Declaration order is the
 /// wire tag, exactly as for [`PersistedStructuredDetail`].
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 enum PersistedFeaDetail {
-    /// Each mode encoded by [`dof_direction_to_u8`].
+    /// Each mode encoded by [`rigid_body_mode_to_u8`].
     Unconstrained {
         rigid_body_modes: Vec<u8>,
     },
@@ -193,48 +167,50 @@ enum PersistedFeaDetail {
     },
 }
 
-/// Encode a [`DofDirection`] as its on-disk `u8` code: 0..=5 in
-/// [`DofDirection::all_rigid_body_modes`] order.
-fn dof_direction_to_u8(d: DofDirection) -> u8 {
-    match d {
-        DofDirection::TranslationX => 0,
-        DofDirection::TranslationY => 1,
-        DofDirection::TranslationZ => 2,
-        DofDirection::RotationX => 3,
-        DofDirection::RotationY => 4,
-        DofDirection::RotationZ => 5,
+/// Encode a [`RigidBodyMode`] as its on-disk `u8` code: 0..=5 in
+/// [`RigidBodyMode::ALL`] order. Explicit per variant, so the wire codes do
+/// not depend on the enum's declaration order.
+fn rigid_body_mode_to_u8(m: RigidBodyMode) -> u8 {
+    match m {
+        RigidBodyMode::TranslationX => 0,
+        RigidBodyMode::TranslationY => 1,
+        RigidBodyMode::TranslationZ => 2,
+        RigidBodyMode::RotationX => 3,
+        RigidBodyMode::RotationY => 4,
+        RigidBodyMode::RotationZ => 5,
     }
 }
 
-/// Decode an on-disk DOF code, rejecting unknown values with `InvalidData` so
-/// a corrupt or tampered entry surfaces as a cache miss rather than as a
-/// silently-wrong direction.
-fn dof_direction_from_u8(b: u8) -> io::Result<DofDirection> {
+/// Decode an on-disk rigid-body-mode code, rejecting unknown values with
+/// `InvalidData` so a corrupt or tampered entry surfaces as a cache miss
+/// rather than as a silently-wrong mode.
+fn rigid_body_mode_from_u8(b: u8) -> io::Result<RigidBodyMode> {
     match b {
-        0 => Ok(DofDirection::TranslationX),
-        1 => Ok(DofDirection::TranslationY),
-        2 => Ok(DofDirection::TranslationZ),
-        3 => Ok(DofDirection::RotationX),
-        4 => Ok(DofDirection::RotationY),
-        5 => Ok(DofDirection::RotationZ),
+        0 => Ok(RigidBodyMode::TranslationX),
+        1 => Ok(RigidBodyMode::TranslationY),
+        2 => Ok(RigidBodyMode::TranslationZ),
+        3 => Ok(RigidBodyMode::RotationX),
+        4 => Ok(RigidBodyMode::RotationY),
+        5 => Ok(RigidBodyMode::RotationZ),
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "PersistedFeaDetail unknown DofDirection code {other} \
+                "PersistedFeaDetail unknown RigidBodyMode code {other} \
                  (corrupted or tampered cache entry?)"
             ),
         )),
     }
 }
 
-/// Decode an on-disk element id, rejecting one this platform's `usize` cannot
-/// hold rather than truncating it into a different element.
+/// Decode an on-disk element id, rejecting one the contract's u32
+/// [`ElementId`] cannot hold rather than truncating it into a different
+/// element.
 fn element_id_from_u64(id: u64) -> io::Result<ElementId> {
-    usize::try_from(id).map(ElementId).map_err(|_| {
+    u32::try_from(id).map(ElementId).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "PersistedFeaDetail element id {id} does not fit in usize \
+                "PersistedFeaDetail element id {id} does not fit in u32 \
                  (corrupted or tampered cache entry?)"
             ),
         )
@@ -255,25 +231,21 @@ fn structured_detail_to_persisted(d: &StructuredComputeDetail) -> PersistedStruc
     }
 }
 
-fn fea_detail_to_persisted(d: &FeaDiagnosticDetail) -> PersistedFeaDetail {
+fn fea_detail_to_persisted(d: &FeaDetail) -> PersistedFeaDetail {
     match d {
-        FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => {
-            PersistedFeaDetail::Unconstrained {
-                rigid_body_modes: rigid_body_modes
-                    .iter()
-                    .copied()
-                    .map(dof_direction_to_u8)
-                    .collect(),
-            }
-        }
-        FeaDiagnosticDetail::ProblemElements { ids } => PersistedFeaDetail::ProblemElements {
-            element_ids: ids.iter().map(|id| id.0 as u64).collect(),
+        FeaDetail::Unconstrained { rigid_body_modes } => PersistedFeaDetail::Unconstrained {
+            rigid_body_modes: rigid_body_modes
+                .iter()
+                .copied()
+                .map(rigid_body_mode_to_u8)
+                .collect(),
         },
-        FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
-            PersistedFeaDetail::UnresolvedSelector {
-                selector_path: selector_path.clone(),
-            }
-        }
+        FeaDetail::ProblemElements { ids } => PersistedFeaDetail::ProblemElements {
+            element_ids: ids.iter().map(|id| u64::from(id.0)).collect(),
+        },
+        FeaDetail::UnresolvedSelector { selector_path } => PersistedFeaDetail::UnresolvedSelector {
+            selector_path: selector_path.clone(),
+        },
     }
 }
 
@@ -288,31 +260,25 @@ fn structured_detail_from_persisted(
     }
 }
 
-fn fea_detail_from_persisted(p: &PersistedFeaDetail) -> io::Result<FeaDiagnosticDetail> {
+fn fea_detail_from_persisted(p: &PersistedFeaDetail) -> io::Result<FeaDetail> {
     Ok(match p {
-        PersistedFeaDetail::Unconstrained { rigid_body_modes } => {
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: rigid_body_modes
-                    .iter()
-                    .copied()
-                    .map(dof_direction_from_u8)
-                    .collect::<io::Result<_>>()?,
-            }
-        }
-        PersistedFeaDetail::ProblemElements { element_ids } => {
-            FeaDiagnosticDetail::ProblemElements {
-                ids: element_ids
-                    .iter()
-                    .copied()
-                    .map(element_id_from_u64)
-                    .collect::<io::Result<_>>()?,
-            }
-        }
-        PersistedFeaDetail::UnresolvedSelector { selector_path } => {
-            FeaDiagnosticDetail::UnresolvedSelector {
-                selector_path: selector_path.clone(),
-            }
-        }
+        PersistedFeaDetail::Unconstrained { rigid_body_modes } => FeaDetail::Unconstrained {
+            rigid_body_modes: rigid_body_modes
+                .iter()
+                .copied()
+                .map(rigid_body_mode_from_u8)
+                .collect::<io::Result<_>>()?,
+        },
+        PersistedFeaDetail::ProblemElements { element_ids } => FeaDetail::ProblemElements {
+            ids: element_ids
+                .iter()
+                .copied()
+                .map(element_id_from_u64)
+                .collect::<io::Result<_>>()?,
+        },
+        PersistedFeaDetail::UnresolvedSelector { selector_path } => FeaDetail::UnresolvedSelector {
+            selector_path: selector_path.clone(),
+        },
     })
 }
 
@@ -410,8 +376,8 @@ mod tests {
     #[test]
     fn persisted_diagnostic_rejects_out_of_range_severity_discriminant() {
         // A corrupted or tampered entry must be rejected loudly rather than
-        // silently defaulting to Info — the same posture as
-        // `severity_from_u8` in reify-shell-extract.
+        // silently defaulting to Info — the posture of
+        // `reify_core::persistent_cache::severity_from_u8`.
         let corrupt = PersistedDiagnostic {
             severity: 7,
             message: "corrupt".to_string(),
@@ -426,8 +392,9 @@ mod tests {
             "expected InvalidData, got {err:?}"
         );
         assert!(
-            err.to_string().contains('7'),
-            "the rejection must name the offending discriminant, got: {err}"
+            err.to_string()
+                .starts_with("PersistedDiagnostic.severity unknown Severity discriminant 7"),
+            "the rejection must name the field and the offending discriminant, got: {err}"
         );
     }
 

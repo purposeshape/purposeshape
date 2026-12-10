@@ -12,6 +12,7 @@ use reify_ir::{
 };
 
 use crate::ffi::ffi;
+use crate::ffi_fault::FfiFault;
 
 /// Why a STEP file could not be read into a [`StepDocument`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +122,7 @@ impl StepDocument {
             detail,
         };
         let native = ffi::read_step_document(path_text)
-            .map_err(|exception| transfer_failed(exception.what().to_string()))?;
+            .map_err(|exception| transfer_failed(FfiFault::from(exception).to_string()))?;
         let records = ffi::step_document_tree(&native);
         match records.status {
             ffi::StepReadStatus::Read => {}
@@ -187,7 +188,7 @@ impl StepDocument {
             StepBodyError::Native {
                 product: product.clone(),
                 index: body_index,
-                detail: exception.what().to_string(),
+                detail: FfiFault::from(exception).to_string(),
             }
         })
     }

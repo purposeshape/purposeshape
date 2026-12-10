@@ -8,7 +8,7 @@
 //! See `log_message_is_never_called_while_the_state_write_lock_is_held`.
 
 use reify_lsp::bridge::InProcessLsp;
-use reify_lsp::bridge::error_prefix;
+use reify_lsp::lsp_method::{LspMethod, UnsupportedLspMethod};
 use reify_lsp::server::{LogLine, NotificationSink, ReifyLanguageServer, ServerState};
 use reify_test_support::assert_warn_count;
 use reify_test_support::warn_counting_guard;
@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::RwLock;
 use tower_lsp::lsp_types::{
-    Diagnostic, DidChangeTextDocumentParams, MessageType, TextDocumentContentChangeEvent, Url,
-    VersionedTextDocumentIdentifier,
+    Diagnostic, DidChangeTextDocumentParams, InitializeParams, MessageType,
+    TextDocumentContentChangeEvent, Url, VersionedTextDocumentIdentifier,
 };
 use tower_lsp::{LanguageServer, LspService};
 
@@ -39,6 +39,13 @@ async fn assert_malformed_params_returns_error(lsp: &InProcessLsp, method: &str,
         err.contains(fragment),
         "error message should contain '{fragment}', got: {err}"
     );
+}
+
+/// `method`'s params-error prefix, for a method the caller knows reads params.
+fn params_error_prefix(method: LspMethod) -> &'static str {
+    method
+        .params_error_prefix()
+        .unwrap_or_else(|| panic!("{method} reads no params, so it has no params-error prefix"))
 }
 
 /// Assert that calling `handle_request("shutdown", params)` returns exactly `Ok(Value::Null)`.
@@ -465,13 +472,17 @@ async fn diagnostics_captured_after_did_open_with_syntax_error() {
 }
 
 /// Malformed (non-object) params should return an Err containing
-/// [`error_prefix::INITIALIZE_PARAMS`].
+/// `LspMethod::Initialize`'s params-error prefix.
 #[tokio::test]
 async fn initialize_with_malformed_params_returns_error() {
     hang_guard!(async {
         let lsp = InProcessLsp::new();
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
+        assert_malformed_params_returns_error(
+            &lsp,
+            "initialize",
+            params_error_prefix(LspMethod::Initialize),
+        )
+        .await;
     });
 }
 
@@ -487,34 +498,30 @@ async fn notification_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
+            params_error_prefix(LspMethod::DidOpen),
         )
         .await;
     });
 }
 
-/// An unknown/unsupported method name should return Err, not panic or silently succeed.
-///
-/// This documents the `other => Err(...)` arm of `handle_request`'s match expression.
+/// An unknown/unsupported method name returns Err with today's exact text, not a
+/// panic or a silent success.
 #[tokio::test]
 async fn unsupported_method_returns_error() {
     hang_guard!(async {
         let lsp = InProcessLsp::new();
 
-        let result = lsp.handle_request("textDocument/foobar", json!({})).await;
+        let err = lsp
+            .handle_request("textDocument/foobar", json!({}))
+            .await
+            .expect_err("an unsupported method must return Err");
+        assert_eq!(err, "unsupported LSP method: textDocument/foobar");
 
-        assert!(
-            result.is_err(),
-            "unsupported method should return Err, got: {:?}",
-            result
-        );
-        let err = result.unwrap_err();
-        // The constant covers the prefix; the method name appears as a suffix after the colon.
-        assert!(
-            err.contains(error_prefix::UNSUPPORTED_METHOD),
-            "error message should contain '{}', got: {err}",
-            error_prefix::UNSUPPORTED_METHOD
-        );
+        let err = lsp
+            .handle_request("", json!({}))
+            .await
+            .expect_err("an empty method name must return Err");
+        assert_eq!(err, "unsupported LSP method: ");
     });
 }
 
@@ -537,15 +544,15 @@ async fn initialize_with_invalid_field_type_returns_error() {
         );
         let err = result.unwrap_err();
         assert!(
-            err.contains(error_prefix::INITIALIZE_PARAMS),
+            err.contains(params_error_prefix(LspMethod::Initialize)),
             "error message should contain '{}', got: {err}",
-            error_prefix::INITIALIZE_PARAMS
+            params_error_prefix(LspMethod::Initialize)
         );
     });
 }
 
 /// Missing required `capabilities` field should return Err containing
-/// [`error_prefix::INITIALIZE_PARAMS`].
+/// `LspMethod::Initialize`'s params-error prefix.
 ///
 /// `json!({})` is a valid JSON object, but `InitializeParams` requires a `capabilities`
 /// field. This tests that strict serde deserialization surfaces the missing-field error
@@ -563,9 +570,9 @@ async fn initialize_with_missing_capabilities_returns_error() {
         );
         let err = result.unwrap_err();
         assert!(
-            err.contains(error_prefix::INITIALIZE_PARAMS),
+            err.contains(params_error_prefix(LspMethod::Initialize)),
             "error message should contain '{}', got: {err}",
-            error_prefix::INITIALIZE_PARAMS
+            params_error_prefix(LspMethod::Initialize)
         );
     });
 }
@@ -667,7 +674,7 @@ async fn initialized_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "initialized",
-            error_prefix::INITIALIZED_PARAMS,
+            params_error_prefix(LspMethod::Initialized),
         )
         .await;
     });
@@ -713,7 +720,7 @@ async fn did_open_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
+            params_error_prefix(LspMethod::DidOpen),
         )
         .await;
     });
@@ -731,7 +738,7 @@ async fn did_change_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didChange",
-            error_prefix::DID_CHANGE_PARAMS,
+            params_error_prefix(LspMethod::DidChange),
         )
         .await;
     });
@@ -783,7 +790,7 @@ async fn did_close_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didClose",
-            error_prefix::DID_CLOSE_PARAMS,
+            params_error_prefix(LspMethod::DidClose),
         )
         .await;
     });
@@ -835,7 +842,7 @@ async fn completion_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/completion",
-            error_prefix::COMPLETION_PARAMS,
+            params_error_prefix(LspMethod::Completion),
         )
         .await;
     });
@@ -853,7 +860,7 @@ async fn hover_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/hover",
-            error_prefix::HOVER_PARAMS,
+            params_error_prefix(LspMethod::Hover),
         )
         .await;
     });
@@ -871,7 +878,7 @@ async fn definition_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/definition",
-            error_prefix::DEFINITION_PARAMS,
+            params_error_prefix(LspMethod::Definition),
         )
         .await;
     });
@@ -1056,72 +1063,41 @@ mod completion_items_tests {
     }
 }
 
-/// Each `error_prefix` constant must actually appear in the error message
-/// returned when the corresponding method receives malformed params.
-///
-/// This test serves as a compile-time anchor: if a format-string prefix in
-/// bridge.rs is renamed, the constant definition must be updated too —
-/// otherwise this test will fail at runtime, catching the drift immediately.
+/// Every method with a `params_error_prefix` reports a malformed payload
+/// under that prefix. The converse, a method without one never being parsed,
+/// is the bridge's `parse_params` panic, which
+/// `every_lsp_method_dispatches_without_unsupported` reaches for every method.
 #[tokio::test]
-async fn error_prefix_constants_match_actual_errors() {
+async fn every_params_reading_method_reports_its_own_params_error_prefix() {
     hang_guard!(async {
         let lsp = InProcessLsp::new();
+        for method in LspMethod::ALL {
+            if let Some(prefix) = method.params_error_prefix() {
+                assert_malformed_params_returns_error(&lsp, method.as_str(), prefix).await;
+            }
+        }
+    });
+}
 
-        // Verify each constant is contained in the error for its matching method.
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "initialized",
-            error_prefix::INITIALIZED_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didChange",
-            error_prefix::DID_CHANGE_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didClose",
-            error_prefix::DID_CLOSE_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/completion",
-            error_prefix::COMPLETION_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/hover",
-            error_prefix::HOVER_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/definition",
-            error_prefix::DEFINITION_PARAMS,
-        )
-        .await;
-
-        // The unsupported-method constant covers the prefix portion of the error.
-        let result = lsp.handle_request("textDocument/foobar", json!({})).await;
-        assert!(result.is_err(), "unsupported method should return Err");
-        let err = result.unwrap_err();
-        assert!(
-            err.contains(error_prefix::UNSUPPORTED_METHOD),
-            "error should contain '{}', got: {err}",
-            error_prefix::UNSUPPORTED_METHOD
-        );
+/// B4: every member of the method set reaches a dispatch arm. Null params are
+/// enough to tell an arm (Ok, or its params error) from the unsupported-method
+/// fallthrough; each method gets a fresh server so `shutdown` cannot change a
+/// later answer.
+#[tokio::test]
+async fn every_lsp_method_dispatches_without_unsupported() {
+    hang_guard!(async {
+        for method in LspMethod::ALL {
+            let lsp = InProcessLsp::new();
+            if let Err(e) = lsp
+                .handle_request(method.as_str(), serde_json::Value::Null)
+                .await
+            {
+                assert!(
+                    !e.starts_with(UnsupportedLspMethod::MESSAGE_PREFIX),
+                    "{method} fell through to the unsupported-method error: {e}"
+                );
+            }
+        }
     });
 }
 
@@ -1155,8 +1131,12 @@ async fn downstream_ops_after_malformed_initialize_without_initialized() {
         // Uses json!(42) — the canonical malformed payload in this file — to guarantee
         // serde rejects it before server.initialize() is ever called, so workspace_root
         // and stdlib_path remain at their defaults.
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
+        assert_malformed_params_returns_error(
+            &lsp,
+            "initialize",
+            params_error_prefix(LspMethod::Initialize),
+        )
+        .await;
 
         // Step 2: intentionally skip the `initialized` notification.
         // The `initialized()` handler is a no-op, so skipping it produces no server-side
@@ -1280,6 +1260,10 @@ impl NotificationSink for LockProbeSink {
 /// store mutation. No `NotificationSink::log_message` call may run while it
 /// is held.
 ///
+/// The same probe covers `initialize`'s warning for a malformed
+/// `initializationOptions.cfg` (task #6802), which must likewise be sent
+/// after `initialize`'s own `state` write-lock block.
+///
 /// Task #6162 narrowed that lock scope and its own comment admitted the
 /// narrowing had no dedicated regression test — both e2e guards would pass
 /// unchanged if a future edit moved the call back inside the lock. This test
@@ -1309,6 +1293,15 @@ async fn log_message_is_never_called_while_the_state_write_lock_is_held() {
             "LockProbeSink::state must be injected exactly once, before any request"
         );
 
+        // A cfg option that is not a list fires initialize's cfg log site.
+        server
+            .initialize(InitializeParams {
+                initialization_options: Some(json!({"cfg": "not-a-list"})),
+                ..InitializeParams::default()
+            })
+            .await
+            .expect("a malformed cfg option must not fail initialize");
+
         // Never opened, so DocumentStore::update returns false and the
         // unknown-URI log site fires.
         server
@@ -1336,6 +1329,13 @@ async fn log_message_is_never_called_while_the_state_write_lock_is_held() {
             "expected did_change to emit the unknown-URI WARNING through the sink — without it \
              the ordering assertion below is vacuous. Recorded calls: {calls:?}"
         );
+        assert!(
+            calls.iter().any(|(typ, message, _)| {
+                *typ == MessageType::WARNING && message.contains("initializationOptions.cfg")
+            }),
+            "expected initialize to emit the malformed-cfg WARNING through the sink — without \
+             it the ordering assertion below does not cover that site. Recorded calls: {calls:?}"
+        );
 
         let while_locked: Vec<_> = calls
             .iter()
@@ -1343,12 +1343,13 @@ async fn log_message_is_never_called_while_the_state_write_lock_is_held() {
             .collect();
         assert!(
             while_locked.is_empty(),
-            "a NotificationSink::log_message call ran while did_change held the `state` WRITE \
-             lock. That lock must guard ONLY the document-store mutation: holding it across a \
-             log call re-queues every other did_open/did_change/did_close behind an arbitrary \
+            "a NotificationSink::log_message call ran while did_change or initialize held the \
+             `state` WRITE lock. That lock must guard ONLY each handler's own brief state \
+             mutation: holding it across a log call re-queues every other did_open/did_change/did_close behind an arbitrary \
              sink implementation (in the GUI, one that re-enters the Tauri event bus). This is \
              the hazard task #6162 fixed by narrowing the lock scope and task #6329 pinned \
-             here — move the log call back below the `let known = {{ ... }};` block. \
+             here — move the log call back below the `let known = {{ ... }};` block (for \
+             initialize's cfg warning, below its `state` write-lock block). \
              Offending calls: {while_locked:?}"
         );
     });

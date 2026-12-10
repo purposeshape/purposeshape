@@ -434,8 +434,8 @@ tasks:
     verdict: PASS
   - name: openvdb-cannot-serve-queries
     binding: existing-substrate — crates/reify-kernel-openvdb/src/kernel_real.rs::OpenVdbKernel::query
-      returns Err(QueryError::QueryFailed(VOXEL_BOOL_STUB_MSG)) for every query, so
-      the v1 answer is the mismatch refusal.
+      returns Err(QueryError::QueryFailed("unsupported query {kind} on openvdb kernel"))
+      for every query, so the v1 answer is the mismatch refusal.
     verdict: PASS
   - name: isosurface-body-is-openvdb-owned-under-build
     binding: 'existing-substrate — crates/reify-cli/src/main.rs::cmd_build calls Engine::ensure_openvdb_kernel
@@ -651,14 +651,16 @@ tasks:
       - crates/reify-ir/src
   - name: ingest-dense-sdf-trait-method
     binding: 'producer-self (R19) — GeometryKernel::ingest_dense_sdf(&mut self, grid:
-      &DenseSdfGrid, opts: &ImplicitOptions) with a default Err on the trait.'
+      &DenseSdfGrid, opts: &ImplicitOptions) with a default Err on the trait. delivered_check
+      path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into
+      the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: fn ingest_dense_sdf\(
       expect: present
       paths:
-      - crates/reify-ir/src/geometry.rs
+      - crates/reify-ir/src/geometry
   - name: dense-ingest-ffi-bridge
     binding: producer-self — one cxx bridge fn in src/ffi.rs taking the flat f32 sample
       slice (today only &[[f32; 3]] / &[[u32; 3]] mesh slices exist, which do not
@@ -762,25 +764,29 @@ tasks:
       with Length components and 7850kg/m^3 parse and evaluate on main.
     verdict: PASS
   - name: operation-variant
-    binding: producer-self — Operation::ImplicitSolid, a unit variant in the reify-ir
-      Operation enum (strum::EnumIter).
+    binding: 'producer-self — Operation::ImplicitSolid, a unit variant in the reify-ir
+      Operation enum (strum::EnumIter). delivered_check path repointed by #11674: task
+      8931 moved crates/reify-ir/src/geometry.rs into the crates/reify-ir/src/geometry/
+      module.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: ^\s+ImplicitSolid,\s*(//.*)?$
       expect: present
       paths:
-      - crates/reify-ir/src/geometry.rs
+      - crates/reify-ir/src/geometry
   - name: geometry-op-variant
     binding: 'producer-self (R19) — GeometryOp::ImplicitSolid { grid: Arc<DenseSdfGrid>,
-      options: ImplicitOptions } with a manual Debug that elides the sample data.'
+      options: ImplicitOptions } with a manual Debug that elides the sample data. delivered_check
+      path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into
+      the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: ^\s+ImplicitSolid \{
       expect: present
       paths:
-      - crates/reify-ir/src/geometry.rs
+      - crates/reify-ir/src/geometry
   - name: op-args-key-the-cache
     binding: producer-self (R19) — the compiled op carries field/extent/feature/centre
       in its `args`, so crates/reify-eval/src/deps.rs::extract_realization_dependencies
@@ -794,14 +800,16 @@ tasks:
     binding: 'producer-self (R35) — one GEOMETRY_OP_DESCRIPTORS row {disc: ImplicitSolid,
       operation: Some(Operation::ImplicitSolid), parent_role: ParentRole::None, names:
       ["implicit"]} delivers geometry_op_to_operation / parent_handles_for_op / substitute_op_parents;
-      plus the compiled_geometry_op_to_operation and classify_op_input_reprs arms.'
+      plus the compiled_geometry_op_to_operation and classify_op_input_reprs arms.
+      delivered_check path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs
+      into the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: 'disc: GeometryOpDiscriminants::ImplicitSolid'
       expect: present
       paths:
-      - crates/reify-ir/src/geometry.rs
+      - crates/reify-ir/src/geometry
   - name: classifier-arm-empty-input
     binding: producer-self (R4) — ImplicitSolid classified with an EMPTY input set
       (satisfying mixed_region_tests.rs::classify_op_all_variants_are_classified);
@@ -814,6 +822,7 @@ tasks:
       expect: present
       paths:
       - crates/reify-eval/src/engine_build.rs
+      - crates/reify-eval/src/geometry_op_lowering.rs
   - name: voxel-source-dispatch-tier
     binding: producer-self (R4, D-6) — a tier in Engine::execute_realization_ops keyed
       on a separate OUTPUT-side predicate (a voxel-source predicate or a descriptor
@@ -1107,7 +1116,7 @@ tasks:
       pattern: fn module_requires_openvdb\(
       expect: present
       paths:
-      - crates/reify-cli/src/main.rs
+      - crates/reify-cli/src
   - name: detector-wired-before-realization
     binding: producer-self (R4) — Engine::ensure_openvdb_kernel() is called BEFORE
       realize_for_check in cmd_check and cmd_eval, and before `match output_path`
@@ -1333,6 +1342,7 @@ tasks:
       expect: present
       paths:
       - crates/reify-eval/src/engine_build.rs
+      - crates/reify-eval/src/realization_executor
   - name: b20-both-paths
     binding: producer-self (R8) — the inline (intra) and named (cross) parents are
       each tested, never an OCCT handle (Engine::realization_kernel_provenance has
@@ -1558,6 +1568,7 @@ tasks:
       expect: absent
       paths:
       - crates/reify-eval/src/engine_build.rs
+      - crates/reify-eval/src/geometry_post_process.rs
   - name: post-process-derived-case
     binding: producer-self (R18) — θ's signal gains a case whose measurement argument
       is post-process-derived (e.g. a feature computed from volume(box(..)) that trips

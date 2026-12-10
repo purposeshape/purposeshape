@@ -11,18 +11,25 @@ use reify_ir::Value;
 use crate::geometry::{compose_transforms, decompose_point3};
 use crate::orientation::axis_angle_orientation;
 
+/// The exact set of names `eval_axis_line_rotation` evaluates: the dispatcher
+/// declines any name not listed here. reify-eval's `registry_drift_tests` pins
+/// this list against the compiler's orientation families.
+pub const AXIS_LINE_ROTATION_DISPATCH_NAMES: &[&str] = &["rotation_about", "c2_about"];
+
 pub(crate) fn eval_axis_line_rotation(name: &str, args: &[Value]) -> Option<Value> {
+    if !AXIS_LINE_ROTATION_DISPATCH_NAMES.contains(&name) {
+        return None;
+    }
     Some(match (name, args) {
         ("rotation_about", [point, dir, angle]) => rotation_about(point, dir, angle),
         ("c2_about", [point, dir]) => rotation_about(point, dir, &Value::angle(PI)),
-        ("rotation_about" | "c2_about", _) => Value::Undef,
-        _ => return None,
+        _ => Value::Undef,
     })
 }
 
-/// translate(p) ∘ R(dir, angle) ∘ translate(−p), composed in exactly the
-/// right-nested order a hand-written `transform_compose` uses, so the result is
-/// bit-identical to that spelling.
+/// translate(p) ∘ R(dir, angle) ∘ translate(−p) for a Direction `dir`, composed
+/// in exactly the right-nested order a hand-written `transform_compose` uses,
+/// so the result is bit-identical to that spelling.
 fn rotation_about(point: &Value, dir: &Value, angle: &Value) -> Value {
     let Some((p, dim)) = decompose_point3(point) else {
         return Value::Undef;
@@ -30,7 +37,7 @@ fn rotation_about(point: &Value, dir: &Value, angle: &Value) -> Value {
     if dim != DimensionVector::LENGTH {
         return Value::Undef;
     }
-    let turn = axis_angle_orientation(dir, angle);
+    let turn = axis_angle_orientation(&[dir.clone(), angle.clone()]);
     if turn.is_undef() {
         return Value::Undef;
     }

@@ -9,45 +9,53 @@
 //!   (mirroring P2's `line_matches_stub`/`scan_file_added_lines` split, no
 //!   `regex` dependency per design §12).
 //! - **Liveness lane (β)** — every canonical `#NNNN` cite the structural lane
-//!   treats as "tracked" is resolved against `.taskmaster/tasks/tasks.db`
-//!   (opened read-only): a cite whose status is terminal (done / cancelled) →
-//!   `orphaned`; a cite resolving to a non-terminal task with
-//!   `metadata.do_not_complete == true` (a permanently-parked anchor) →
-//!   `parked-on-anchor` (Medium, advisory); a cite absent from the DB →
-//!   `unknown-id`. Per §8.2 one genuinely-live cite (present, non-terminal,
-//!   ¬do_not_complete) suffices to track a marker. The lane degrades fail-soft
-//!   (§6.7): a missing/unreadable DB is skipped with a single stderr breadcrumb
-//!   while the structural lane still runs in full.
+//!   treats as "tracked" is resolved against the run's task-status census
+//!   (read once per run through the task API): a cite whose status is terminal
+//!   (done / cancelled) → `orphaned`; a cite resolving to a non-terminal task
+//!   whose corpus entry carries `do_not_complete` (a permanently-parked
+//!   anchor) → `parked-on-anchor` (Medium, advisory); a cite absent from the
+//!   census → `unknown-id`. Per §8.2 one genuinely-live cite (present,
+//!   non-terminal, ¬do_not_complete) suffices to track a marker. The lane
+//!   degrades fail-soft (§6.7): with no census it contributes nothing, the
+//!   dispatcher leaves one stderr breadcrumb, and the structural lane still
+//!   runs in full.
+//! - **Owner-position prose cites (lane δ-C)** — an ordinary `//` comment
+//!   naming a task as the owner of future work (`owned by #N`, `deferred to
+//!   task N`, `#N will …`, `until #N lands`) feeds that cite to β, while a
+//!   provenance mention (`introduced by #N`) stays silent. Grammar:
+//!   [`crate::ptodo_promise`]; PRD §8.1, §21.
 //!
 //! A single precedence-correct `scan_file` pass feeds both lanes so they
-//! never drift. Only file enumeration (`GitOps::ls_files`), content reads
-//! (`AuditContext::read_relative`, which owns the fail-safe contract), and
-//! the read-only task-DB open touch IO, inside [`check`].
+//! never drift. Only content reads (`AuditContext::read_relative`, which owns
+//! the fail-safe contract) touch IO, inside [`check`]; the tracked-file
+//! enumeration and the task facts are the caller's, handed in as a
+//! [`TrackedFiles`] and through the [`AuditContext`].
 //!
 //! Reference: `docs/prds/reify-audit-ptodo-detector.md` §8 (normative grammar),
 //! §6.7 (liveness degradation contract).
 
+mod deprecated_dir;
+mod ignore_attribute;
+
+pub use crate::cite_grammar::PRD_RELATIVE_MAX_ID;
+use crate::cite_grammar::{
+    canonical_cite_spans, extract_cites, has_canonical_cite, has_malformed_cite,
+    legacy_task_cite_occurrences,
+};
+use crate::ptodo_promise::is_owner_position;
+use deprecated_dir::{DeprecatedDir, deprecated_dir_of};
+use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::{contains_word, is_word_byte};
-use crate::{AuditContext, EvidenceRef, Finding, Pattern, Severity};
-use reify_test_support::ignore_hygiene::extract_ignore_reason;
-use rusqlite::OptionalExtension;
-use std::collections::HashSet;
-// §8.4 terminal set and the §6.3 membership test now live in the shared
-// task-DB scaffolding, which the PDCHECK lane reads too.
-use crate::task_rows::{is_terminal_status, path_present_in_tracked};
-use std::path::{Path, PathBuf};
+use crate::kind::{Kind, PtodoKind, enum_with_all};
+use crate::{AuditContext, EvidenceRef, Finding, Severity, TaskMetadata, TrackedFiles};
+use std::collections::{HashMap, HashSet};
+// §8.4 terminal set, the §6.3 membership test and the run's status census
+// live in the shared status-lane scaffolding, which the PDCHECK lane reads too.
+use crate::task_rows::{DbUse, TaskStatuses, is_terminal_status, path_present_in_tracked};
 
 // -----------------------------------------------------------------------
 // §8.1 marker recognition (pure, hand-rolled — no `regex` dep per design §12)
 // -----------------------------------------------------------------------
-
-/// `char`-level analogue of [`crate::scan_util::is_word_byte`] for the `\b`
-/// left-boundary check in [`has_malformed_cite`] (which scans `char`s to
-/// recognise Greek cites). Not a duplicate of the byte predicate — a Greek
-/// cite is multibyte, so that scan cannot be expressed over bytes.
-fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
 
 /// §8.1 comment markers — canonical regex `\b(TODO|FIXME|HACK)\b\s*[(:]`.
 ///
@@ -91,34 +99,6 @@ fn find_macro_stub(line: &str) -> bool {
         return false;
     }
     line.contains("todo!(") || line.contains("unimplemented!(")
-}
-
-/// The two §8.1 `#[ignore]` shapes the structural lane distinguishes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IgnoreForm {
-    /// `#[ignore]` — no reason string (α emits `bare-ignore`).
-    Bare,
-    /// `#[ignore = "..."]` — carries a reason (α defers the reason policy to γ).
-    WithReason,
-}
-
-/// §8.1 ignore attributes (`.rs` only — gating in [`scan_file`]): a trimmed
-/// line that starts with `#[ignore`. `///`/`//!` doc-comment prose mentioning
-/// the attribute does not fire. `]` immediately after → `Bare`; `=` →
-/// `WithReason`.
-fn ignore_attr(line: &str) -> Option<IgnoreForm> {
-    let t = line.trim_start();
-    if t.starts_with("///") || t.starts_with("//!") {
-        return None;
-    }
-    let rest = t.strip_prefix("#[ignore")?.trim_start();
-    if rest.starts_with(']') {
-        Some(IgnoreForm::Bare)
-    } else if rest.starts_with('=') {
-        Some(IgnoreForm::WithReason)
-    } else {
-        None
-    }
 }
 
 /// §8.1 δ-A anchor (`.rs` only — gating in [`scan_file`]): an
@@ -174,405 +154,6 @@ fn allow_dead_code_attr(line: &str) -> Option<&str> {
     let comment = after.trim_start().strip_prefix("//")?;
     let rationale = comment.trim();
     (!rationale.is_empty()).then_some(rationale)
-}
-
-// -----------------------------------------------------------------------
-// §8.2 citation resolution (canonical vs malformed)
-// -----------------------------------------------------------------------
-
-/// §8.2 PRD-relative families.  Which of the three registers a `#N` sits in is
-/// load-bearing in exactly ONE place — [`has_malformed_cite`] — so the
-/// recogniser reports the family rather than a bare boolean and the two
-/// questions cannot drift apart.
-///
-/// "Not a canonical cite" and "a botched citation" are different claims.  Only
-/// [`PrdCiteFamily::TaskCite`] spells an attempt to cite a task, so only it can
-/// be MALFORMED; a `§7#5` or `invariant #2` mention is an ordinary
-/// cross-reference into a document and asserts no tracking at all.  Treating
-/// the latter as `malformed-cite` would DEMOTE a marker that never claimed to
-/// be tracked from `untracked` (High, hard gate per §8.4) to Medium/advisory
-/// purely because its text names a PRD section or row — a demotion §6.6's
-/// `live ⊆ baseline` ratchet is as blind to as it is to a lost finding.  Pinned
-/// by `marker_with_prd_reference_only_is_untracked`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrdCiteFamily {
-    /// Families 1 and 2 — a glued PRD-artifact namespace (`§7#5`, `T#11`,
-    /// `OQ#1`) or a spaced PRD-local noun (`invariant #2`, `rows #1`,
-    /// `design decision #5`).  A cross-reference INTO a document.
-    Reference,
-    /// Family 3 — `task(s) #N`.  The one register whose spelling is a citation
-    /// attempt, and therefore the one that can be malformed.
-    TaskCite,
-}
-
-/// §8.2 upper bound on a PRD-relative `#N`: a document-local index is small.
-/// Governs all three families via the single early return in
-/// [`prd_relative_cite_family`], so a family added later inherits it.
-///
-/// Named rather than inlined so the recogniser and the premise check that
-/// justifies its accepted loss (`prd_relative_bound_covers_only_terminal_task_ids`)
-/// cannot drift apart.  The 99/100 STEP itself is pinned with literals in
-/// `prd_relative_cite_positives`/`_negatives`, deliberately independent of this
-/// const, so widening the bound reds those tests instead of moving silently.
-const PRD_RELATIVE_MAX_ID: u32 = 99;
-
-/// §8.2 PRD-relative index: `Some(family)` when the `#` at `cite_start` (with
-/// parsed value `id`) names an index INSIDE a PRD document — a task/invariant/
-/// row/open-question number local to some `docs/prds/**` file — rather than a
-/// canonical task id.  Inspects ONLY the bytes to the LEFT of the `#`.
-///
-/// CLAUDE.md's TODO-citation convention already bans this register
-/// ("PRD-relative indices (`task-5`) … resolve to `malformed-cite`"); this is
-/// the recogniser that implements it for the `#N` spelling.  Three families:
-///
-/// 1. **Glued PRD-artifact namespace** — `§7#5`, or an uppercase artifact
-///    abbreviation (`OQ`/`DD`/`Q`/`T`) with a left word boundary, so an
-///    identifier merely ENDING in one of those letters (`ELEMENT#3`) does not
-///    match.
-/// 2. **Spaced PRD-local noun** — exactly one space between the `#` and an
-///    `invariant(s)` / `row(s)` / `boundary` / `open-question` /
-///    `design_decision` token, or the two-word `design decision` (matched by
-///    its own arm, since `decision` alone is not PRD-local).  Both spellings
-///    of the last are live PRD idioms and both are pinned by
-///    `prd_relative_cite_positives`.
-/// 3. **`task(s)`** — exactly one space between the `#` and a `task`/`tasks`
-///    token.  This is the only family that reports
-///    [`PrdCiteFamily::TaskCite`]; the other two report
-///    [`PrdCiteFamily::Reference`].
-///
-/// The following properties are load-bearing; each is stated in the code below
-/// and pinned by a test. Deliberately uncounted — a count in the prose drifts
-/// the moment a bullet is added. Corpus measurements, the enumerated
-/// alternatives and the adoption ruling are owned by **PRD §8.2 / §16 Row 2**;
-/// only the decisions a reader must not silently break are restated here:
-///
-/// - **The `id <= 99` bound is UNIFORM across all three families**, applied
-///   once as an early return rather than per family. It is a property of the
-///   PRD-relative REGISTER — a document-local index is small — not of the
-///   `task` noun, so a fourth family added later inherits it. It keys on DIGIT
-///   COUNT, not on a `PRD` left-context window, because a window measurably
-///   fails in BOTH directions. Pinned by `prd_relative_cite_negatives`,
-///   including the 99/100 boundary itself.
-/// - **The bound DOES overlap the real id space; that loss is accepted, and the
-///   premise making it acceptable is CHECKED rather than dated.** Every
-///   master-tag id inside the bound is terminal, and the range is CLOSED (ids
-///   are allocated monotonically upward and the head is far past the bound), so
-///   a covered `task #42` cite could only ever have been an `orphaned` finding.
-///   That first half is a claim about DB STATE, not about this code, so
-///   `prd_relative_bound_covers_only_terminal_task_ids` re-establishes it
-///   against the real DB instead of trusting a dated comment.
-/// - **An UNBOUNDED family is fail-DANGEROUS in the one direction §6.6's
-///   ratchet cannot see.** A real task id in family-2 register
-///   (`invariant #5238`, `done`) is either DOWNGRADED to the Medium advisory
-///   `malformed-cite` or ERASED outright in the cite-anchored δ-B lane, purely
-///   on which noun precedes the `#` — and `live ⊆ baseline` catches a GAINED
-///   finding, never a LOST one. Pinned by
-///   `prd_relative_families_are_digit_bounded_end_to_end`.
-/// - **Classification is per-`#N`-OCCURRENCE, never per-line.** Live lines
-///   carry both idioms at once, so a per-line verdict would either drop a real
-///   cite or resurrect a PRD-relative one. Pinned by
-///   `prd_relative_cite_is_per_occurrence_not_per_line`.
-///
-/// Widening the family list is gated by §14/§16's methodology: a fresh
-/// live-corpus enumeration, a hand-inspected FP count and a dated §16 row.
-///
-/// The G-allow owner-cite lane's own narrower `PRD `-immediately-left check
-/// ([`is_g_allow_cite_exempt`] rule (c)) is deliberately NOT refactored to
-/// delegate here: it is a decoupled lane with its own `g-allow-orphaned`
-/// baseline exposure, and [`extract_g_allow_owner_cites`] never calls
-/// [`extract_cites`], so widening it would silently change which owner cites
-/// are exempt. Pinned by the `extract_g_allow_owner_cites_*` tests.
-fn prd_relative_cite_family(bytes: &[u8], cite_start: usize, id: u32) -> Option<PrdCiteFamily> {
-    // The shared digit bound, applied ONCE for all three families — see the
-    // "UNIFORM" and "fail-DANGEROUS" paragraphs above.  Placed here rather than
-    // inside a family arm so a family added later cannot forget it.
-    if id > PRD_RELATIVE_MAX_ID {
-        return None;
-    }
-
-    /// The token alphabet for the spaced-noun families:
-    /// [`crate::scan_util::is_word_byte`] plus `-`, so a hyphenated PRD noun
-    /// (`open-question`) is read as ONE token.
-    fn is_token_byte(b: u8) -> bool {
-        is_word_byte(b) || b == b'-'
-    }
-
-    /// The whole token ending at `end` (exclusive), scanning left over
-    /// [`is_token_byte`].  Returns the token slice and its start offset; the
-    /// token is empty when `end` is preceded by a non-token byte.
-    fn token_before(bytes: &[u8], end: usize) -> (&[u8], usize) {
-        let mut s = end;
-        while s > 0 && is_token_byte(bytes[s - 1]) {
-            s -= 1;
-        }
-        (&bytes[s..end], s)
-    }
-
-    let left = &bytes[..cite_start];
-
-    // ---- family 1: glued PRD-artifact namespace ------------------------
-    // `§<digits/dots>#N` — scan back over the section number, then require the
-    // section sign itself (U+00A7 = 0xC2 0xA7).
-    let mut s = left.len();
-    while s > 0 && (left[s - 1].is_ascii_digit() || left[s - 1] == b'.') {
-        s -= 1;
-    }
-    if s >= 2 && left[s - 2] == 0xC2 && left[s - 1] == 0xA7 {
-        return Some(PrdCiteFamily::Reference);
-    }
-    // `OQ#N` / `DD#N` / `Q#N` / `T#N` — an uppercase artifact abbreviation with
-    // a left word boundary.  All candidates are tried: `OQ#1` would fail the
-    // boundary check as `Q` (preceded by the word byte `O`) yet passes as `OQ`.
-    for abbrev in [b"OQ".as_slice(), b"DD".as_slice(), b"Q".as_slice(), b"T".as_slice()] {
-        if let Some(head) = left.strip_suffix(abbrev)
-            && head.last().is_none_or(|&b| !is_word_byte(b))
-        {
-            return Some(PrdCiteFamily::Reference);
-        }
-    }
-
-    // ---- families 2 and 3: exactly one space, then a PRD-local noun -----
-    // "Exactly one space" is the conservative reading: a wider separator rule
-    // would classify MORE cites as PRD-relative, and every such classification
-    // suppresses a cite, so the narrow form is the fail-safe direction.
-    if left.last() != Some(&b' ') || (left.len() >= 2 && left[left.len() - 2] == b' ') {
-        return None;
-    }
-    let (token, token_start) = token_before(left, left.len() - 1);
-
-    // Family 3 is matched FIRST and kept in its own table, because it is the
-    // one register that spells a citation ATTEMPT — see [`PrdCiteFamily`].
-    // It is safe under the shared bound only because of the hoisted `id > 99`
-    // early return at the top of this fn, which is not re-spelled per family.
-    if [b"task".as_slice(), b"tasks".as_slice()]
-        .iter()
-        .any(|n| token.eq_ignore_ascii_case(n))
-    {
-        return Some(PrdCiteFamily::TaskCite);
-    }
-
-    // Family 2's noun table.  Compared on the raw bytes (`eq_ignore_ascii_case`)
-    // rather than via a lowercased `String`, so classifying a cite allocates
-    // nothing — the `decision` arm below always did this, and the two halves
-    // now agree.  `design_decision` is the snake_case spelling of the two-word
-    // `design decision` handled by that arm; both are live PRD idioms.
-    const PRD_LOCAL_NOUNS: [&[u8]; 7] = [
-        b"invariant",
-        b"invariants",
-        b"row",
-        b"rows",
-        b"boundary",
-        b"open-question",
-        b"design_decision",
-    ];
-    if PRD_LOCAL_NOUNS.iter().any(|n| token.eq_ignore_ascii_case(n)) {
-        return Some(PrdCiteFamily::Reference);
-    }
-    // `design decision #5` — the bare noun `decision` is only PRD-local when
-    // `design` immediately qualifies it (one space, as above).
-    (token.eq_ignore_ascii_case(b"decision")
-        && token_start > 0
-        && left[token_start - 1] == b' '
-        && token_before(left, token_start - 1)
-            .0
-            .eq_ignore_ascii_case(b"design"))
-    .then_some(PrdCiteFamily::Reference)
-}
-
-/// §8.2 boolean face of [`prd_relative_cite_family`]: `true` when the `#N` is
-/// PRD-relative in ANY family.
-///
-/// This is the right question for the two halves of canonical-cite recognition
-/// ([`has_canonical_cite`] / [`extract_cites`]) — a `#N` in any of the three
-/// registers names a position inside a document, so none of them can anchor
-/// tracking.  [`has_malformed_cite`] deliberately asks the NARROWER question;
-/// see [`PrdCiteFamily`].
-fn prd_relative_cite(bytes: &[u8], cite_start: usize, id: u32) -> bool {
-    prd_relative_cite_family(bytes, cite_start, id).is_some()
-}
-
-/// §8.2 cite occurrences — the SINGLE `#`+digit-run scanner. Yields
-/// `(byte_offset_of_the_hash, id)` for every numerically well-formed cite on
-/// the line, in source order.
-///
-/// [`has_canonical_cite`], [`extract_cites`] (both via
-/// [`canonical_cite_occurrences`]) and [`has_malformed_cite`]'s `#N` pass are
-/// all expressed over this one iterator, so the grammar they share —
-/// a run of 1..=5 ASCII digits (a 6-digit number is *not* matched on its
-/// 5-digit prefix) whose value is ≥1 (`#0`/`#00` is not a task id) — holds by
-/// CONSTRUCTION. It was previously three hand-rolled copies required to stay
-/// lock-step by three doc comments, which is a promise rather than a guarantee.
-/// The three callers now differ in exactly one thing: what each does with a
-/// [`prd_relative_cite`] occurrence — skip it, drop it, or report it.
-///
-/// A consumed digit run is skipped whole; a malformed run (a bare `#`, `#abc`,
-/// `#123456`) advances one byte, so a `#N` immediately after it is still seen.
-///
-/// The G-allow owner-cite lane deliberately does NOT scan through here — see
-/// [`extract_g_allow_owner_cites`], which carries its own exemption grammar.
-fn cite_occurrences(line: &str) -> impl Iterator<Item = (usize, u32)> + '_ {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    std::iter::from_fn(move || {
-        while i < bytes.len() {
-            if bytes[i] != b'#' {
-                i += 1;
-                continue;
-            }
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if !(1..=5).contains(&(j - (i + 1))) {
-                i += 1;
-                continue;
-            }
-            let at = i;
-            i = j; // skip past the consumed digit run
-            // A 1..=5-digit ASCII run always fits in u32 (max 99999), so the
-            // parse cannot fail. `#0`/`#00` parses to 0 — task ids start at 1,
-            // so it is not a cite and is dropped here for every caller.
-            if let Ok(id) = line[at + 1..j].parse::<u32>()
-                && id >= 1
-            {
-                return Some((at, id));
-            }
-        }
-        None
-    })
-}
-
-/// §8.2 canonical cite occurrences: every [`cite_occurrences`] cite (`#` +
-/// 1..=5 digits, value ≥1) that is NOT a PRD-relative index, yielded as
-/// `(byte_offset_of_the_hash, id)` in source order.
-///
-/// A `#N` that [`prd_relative_cite`] recognises names a position inside a PRD
-/// document, not a task, so it cannot anchor tracking. The filter is applied
-/// per-OCCURRENCE, so a line carrying both idioms still yields the genuine
-/// cite. This is the ONE definition of a canonical task cite, shared by
-/// [`has_canonical_cite`], [`extract_cites`] and PPRDSTATUS's cite lane, which
-/// needs the offset to find the cite's adjacent status parenthetical.
-pub(crate) fn canonical_cite_occurrences(line: &str) -> impl Iterator<Item = (usize, u32)> + '_ {
-    cite_occurrences(line).filter(|&(at, id)| !prd_relative_cite(line.as_bytes(), at, id))
-}
-
-/// §8.2 canonical citation: `true` when the line carries at least one
-/// [`canonical_cite_occurrences`] cite. An all-PRD-relative (or all-zero) line
-/// falls through to the structural `untracked` / `malformed-cite`
-/// classification.
-fn has_canonical_cite(line: &str) -> bool {
-    canonical_cite_occurrences(line).next().is_some()
-}
-
-/// §8.2 cite extraction (β liveness lane): every canonical id on the line, in
-/// source order.
-///
-/// Expressed over [`canonical_cite_occurrences`], like [`has_canonical_cite`],
-/// so the two are lock-step by construction: a cite that is not canonical is
-/// also not extracted.
-fn extract_cites(line: &str) -> Vec<u32> {
-    canonical_cite_occurrences(line).map(|(_, id)| id).collect()
-}
-
-/// `true` when `c` is a Greek-block letter (U+0370..=U+03FF) — the banned
-/// Greek-cite alphabet (`task δ`, `task α`).
-fn is_greek(c: char) -> bool {
-    ('\u{0370}'..='\u{03FF}').contains(&c)
-}
-
-/// §8.2/§6.4 malformed citation: the case-insensitive token `task` immediately
-/// followed — after an optional single space — by a Greek letter, OR
-/// `task-`/`task_`/`task `+ ASCII digit (legacy forms), OR a `task(s) #N`
-/// sitting in PRD-relative left-context ([`PrdCiteFamily::TaskCite`]). Banned
-/// from day one; δ migrates valid cites to canonical `#NNNN`.
-///
-/// The `#N` register DELEGATES to [`prd_relative_cite_family`] rather than
-/// re-spelling its families, so this half of the §8.2 grammar cannot drift from
-/// the [`has_canonical_cite`] / [`extract_cites`] half. Without it, a marker
-/// line whose only cite is `task #N` loses its anchor and collapses into
-/// `untracked`, which §8.4 rates High (hard gate) where a malformed cite is
-/// Medium (advisory) — over-reporting an author who cited imprecisely.
-///
-/// **The delegation is deliberately NARROWER than `has_canonical_cite`'s**: it
-/// accepts only [`PrdCiteFamily::TaskCite`], never [`PrdCiteFamily::Reference`].
-/// A `§7#5` / `invariant #2` mention makes the `#N` unusable as an anchor (so
-/// canonical-cite recognition must reject it) without being a citation attempt
-/// (so it must not soften the verdict).
-///
-/// **The `#N` pass is SELF-SUFFICIENT, not precondition-dependent** — see the
-/// comment on its second conjunct below.
-///
-/// The `#N` register is scanned in a SEPARATE pass from the `char` loop: the
-/// Greek arm needs `char` indices (Greek letters are multi-byte) while
-/// [`prd_relative_cite`] takes a byte offset. Both passes are O(n) per line.
-///
-/// `is_g_allow_cite_exempt` rule (c) and [`extract_g_allow_owner_cites`] are
-/// deliberately NOT refactored to delegate here — see
-/// [`prd_relative_cite_family`]'s rustdoc for why that lane stays decoupled.
-fn has_malformed_cite(line: &str) -> bool {
-    // Pass 1 (§8.2 `task(s) #N` register): the shared [`cite_occurrences`]
-    // scan, with the verdict INVERTED relative to `has_canonical_cite` — the
-    // line is malformed when ANY occurrence lands in `task(s)` left-context
-    // AND no occurrence on the line is a genuine cite.
-    //
-    // The second conjunct is what makes this pass SELF-SUFFICIENT rather than
-    // dependent on a caller-side precondition. Arm (3) happens to consult this
-    // fn only after `has_canonical_cite` returned false, but nothing encodes
-    // that, and on a line carrying both idioms (`// TODO: see #4553; supersedes
-    // PRD task #10`) the unguarded form would DEMOTE a properly-tracked marker
-    // to the Medium advisory — the LOST direction §6.6's subset ratchet is blind
-    // to. A `debug_assert!` cannot express it: `malformed_cite_*` legitimately
-    // calls this fn on canonically-cited lines. Short-circuit order keeps the
-    // extra scan off the hot path. Pinned by
-    // `malformed_cite_prd_relative_is_self_sufficient`.
-    //
-    // `Reference` occurrences are deliberately NOT accepted here — see this
-    // fn's rustdoc and [`PrdCiteFamily`].
-    let bytes = line.as_bytes();
-    if cite_occurrences(line)
-        .any(|(at, id)| prd_relative_cite_family(bytes, at, id) == Some(PrdCiteFamily::TaskCite))
-        && !has_canonical_cite(line)
-    {
-        return true;
-    }
-
-    // Pass 2 (Greek + legacy `task-N`/`task_N`/`task N` registers), unchanged.
-    let chars: Vec<char> = line.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
-    while i + 4 <= n {
-        let is_task = chars[i].eq_ignore_ascii_case(&'t')
-            && chars[i + 1].eq_ignore_ascii_case(&'a')
-            && chars[i + 2].eq_ignore_ascii_case(&'s')
-            && chars[i + 3].eq_ignore_ascii_case(&'k');
-        // Require a left word boundary so an embedded `task` (e.g. the one
-        // inside `multitask 5`) is not misread as a malformed cite — mirrors
-        // the `\b` logic in `find_comment_marker`.
-        let left_ok = i == 0 || !is_word_char(chars[i - 1]);
-        if is_task && left_ok {
-            let after = i + 4;
-            if after < n {
-                let c = chars[after];
-                // Greek immediately after `task`.
-                if is_greek(c) {
-                    return true;
-                }
-                // Digit form: `task` + (`-` | `_` | ` `) + ASCII digit.
-                if (c == '-' || c == '_' || c == ' ')
-                    && after + 1 < n
-                    && chars[after + 1].is_ascii_digit()
-                {
-                    return true;
-                }
-                // Greek after a single space: `task δ`.
-                if c == ' ' && after + 1 < n && is_greek(chars[after + 1]) {
-                    return true;
-                }
-            }
-        }
-        i += 1;
-    }
-    false
 }
 
 // -----------------------------------------------------------------------
@@ -1011,17 +592,20 @@ fn has_deferral_prose(text: &str) -> bool {
 
 /// §6.8 inline escape: a line carrying the literal `ptodo:allow` opts out of
 /// the whole sweep for that line (an intentional, reviewed marker).
-fn line_escaped(line: &str) -> bool {
+pub(crate) fn line_escaped(line: &str) -> bool {
     line.contains("ptodo:allow")
 }
+
+/// The detector's own crate: its pattern string-literals (`TODO`/`FIXME`/
+/// `HACK`, `task δ`, the phantom phrases, …) and the committed fixtures under
+/// `tests/fixtures/ptodo/` would otherwise self-match. Exempt from this sweep
+/// (an [`ALLOWLIST_PREFIXES`] entry) and from P2's.
+pub(crate) const AUDIT_CRATE_PREFIX: &str = "crates/reify-audit/";
 
 /// §6.8 allowlist path prefixes — paths starting with any entry are exempt
 /// from the sweep so the tool never flags its own machinery or test data.
 const ALLOWLIST_PREFIXES: &[&str] = &[
-    // The detector's own crate: its pattern string-literals (`TODO`/`FIXME`/
-    // `HACK`, `task δ`, the phantom phrases, …) and the committed fixtures
-    // under `tests/fixtures/ptodo/` would otherwise self-match.
-    "crates/reify-audit/",
+    AUDIT_CRATE_PREFIX,
     // The `#[ignore]`-reason extraction tool: carries `#[ignore]` markers and
     // reason strings as the data it operates on.
     "crates/reify-test-support/src/ignore_hygiene.rs",
@@ -1036,55 +620,77 @@ const ALLOWLIST_PREFIXES: &[&str] = &[
 
 /// §6.8 allowlist check: `true` when `path` (root-relative) starts with any
 /// [`ALLOWLIST_PREFIXES`] entry. Reused by `tests/ptodo_baseline.rs` (separate
-/// crate — cannot use `pub(crate)`). Mirrors `resolve_liveness`/`fingerprint`.
+/// crate — cannot use `pub(crate)`). Mirrors `resolve_liveness`/`resolve_inverse`.
 // G-allow: reused by tests/ptodo_baseline.rs well-formedness test (separate crate; pub(crate) would break it).
 pub fn is_allowlisted(path: &str) -> bool {
     ALLOWLIST_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
 }
 
-/// §6.8 swept extensions — the exact set the structural lane scans:
-/// `.rs .ri .sh .py .ts .tsx .js`. Non-code/config files (`.md`, `.toml`,
-/// `.yaml`, `.json`, …) carry prose, not tracked-work markers, and are skipped
-/// (PRD §13 Q1 defers `.toml`/`.yml`/`.yaml` to θ).
+/// The language a swept file is scanned as: which line-comment syntax it has
+/// and whether the `.rs`-only lanes apply. Derived once per path by
+/// [`SweptLang::of_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SweptLang {
+    /// `.rs`: `//` comments plus the Rust-only lanes — stub macros,
+    /// `#[ignore]`, δ-A, δ-B and G-allow.
+    Rust,
+    /// `.ri .ts .tsx .js`: `//` line comments, no Rust-only lane.
+    SlashComment,
+    /// `.sh .py`: `#` line comments.
+    HashComment,
+}
+
+/// §6.8 swept extensions — the exact set the structural lane scans, each with
+/// its [`SweptLang`]. Non-code/config files (`.md`, `.toml`, `.yaml`, `.json`,
+/// …) carry prose, not tracked-work markers, and are skipped (PRD §13 Q1
+/// defers `.toml`/`.yml`/`.yaml` to θ).
+const SWEPT_EXTENSIONS: &[(&str, SweptLang)] = &[
+    (".rs", SweptLang::Rust),
+    (".ri", SweptLang::SlashComment),
+    (".ts", SweptLang::SlashComment),
+    (".tsx", SweptLang::SlashComment),
+    (".js", SweptLang::SlashComment),
+    (".sh", SweptLang::HashComment),
+    (".py", SweptLang::HashComment),
+];
+
+impl SweptLang {
+    /// The language of `path` by its (case-insensitive) extension; `None`
+    /// when the path is not swept at all.
+    fn of_path(path: &str) -> Option<SweptLang> {
+        let lower = path.to_lowercase();
+        SWEPT_EXTENSIONS
+            .iter()
+            .find(|(ext, _)| lower.ends_with(ext))
+            .map(|&(_, lang)| lang)
+    }
+
+    fn is_rust(self) -> bool {
+        self == SweptLang::Rust
+    }
+
+    /// Whether the language writes line comments as `//`.
+    fn has_slash_line_comments(self) -> bool {
+        matches!(self, SweptLang::Rust | SweptLang::SlashComment)
+    }
+}
+
+/// §6.8 swept-extension membership — see [`SWEPT_EXTENSIONS`].
 // G-allow: reused by tests/ptodo_baseline.rs well-formedness test.
 pub fn is_swept_ext(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    lower.ends_with(".rs")
-        || lower.ends_with(".ri")
-        || lower.ends_with(".sh")
-        || lower.ends_with(".py")
-        || lower.ends_with(".ts")
-        || lower.ends_with(".tsx")
-        || lower.ends_with(".js")
+    SweptLang::of_path(path).is_some()
 }
 
 // -----------------------------------------------------------------------
 // §8.3 per-file classification
 // -----------------------------------------------------------------------
 
-/// Declares a fieldless enum together with its `ALL` list from ONE variant
-/// list, so a variant cannot exist without being in `ALL`.
-macro_rules! enum_with_all {
-    (
-        $(#[$enum_meta:meta])*
-        enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }
-    ) => {
-        $(#[$enum_meta])*
-        enum $name { $($(#[$variant_meta])* $variant,)+ }
-
-        impl $name {
-            /// Every variant, in declaration order.
-            const ALL: &'static [$name] = &[$($name::$variant),+];
-        }
-    };
-}
-
 enum_with_all! {
     /// The structural-lane finding kinds α emits (severity per
-    /// [`Kind::severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
+    /// [`StructuralKind::severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
     /// [`Pattern::PTodo`](crate::Pattern::PTodo) variant.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Kind {
+    enum StructuralKind {
         /// A TODO-family marker with no task citation at all.
         Untracked,
         /// A marker citing a task in a banned form (Greek / PRD-relative / legacy).
@@ -1096,14 +702,14 @@ enum_with_all! {
     }
 }
 
-impl Kind {
-    /// The §8.3 kind token, used as the finding summary prefix.
-    const fn as_str(self) -> &'static str {
+impl StructuralKind {
+    /// The PTODO kind this structural kind is reported as.
+    const fn kind(self) -> PtodoKind {
         match self {
-            Kind::Untracked => "untracked",
-            Kind::MalformedCite => "malformed-cite",
-            Kind::PhantomTracking => "phantom-tracking",
-            Kind::BareIgnore => "bare-ignore",
+            StructuralKind::Untracked => PtodoKind::Untracked,
+            StructuralKind::MalformedCite => PtodoKind::MalformedCite,
+            StructuralKind::PhantomTracking => PtodoKind::PhantomTracking,
+            StructuralKind::BareIgnore => PtodoKind::BareIgnore,
         }
     }
 
@@ -1115,22 +721,22 @@ impl Kind {
             // Source-marker debt: a real untracked TODO or bare #[ignore] must
             // be fixed before the code is correct — these are High so they
             // hard-fail verify via reify-audit's exit-code = High-count gate.
-            Kind::Untracked | Kind::BareIgnore => Severity::High,
+            StructuralKind::Untracked | StructuralKind::BareIgnore => Severity::High,
             // Advisory: malformed cites and phantom-tracking phrases are noisy
             // but do not indicate code that is definitively broken — stay Medium.
-            Kind::MalformedCite | Kind::PhantomTracking => Severity::Medium,
+            StructuralKind::MalformedCite | StructuralKind::PhantomTracking => Severity::Medium,
         }
     }
 }
 
 /// The §8.3 kind tokens the structural lane emits — the only kinds a §6.6
-/// baseline may carry (PRD §19). One token per [`Kind`], derived from
-/// `Kind::ALL`, so a new variant joins it without a second edit.
-pub const STRUCTURAL_KINDS: [&str; Kind::ALL.len()] = {
-    let mut tokens = [""; Kind::ALL.len()];
+/// baseline may carry (PRD §19). One token per [`StructuralKind`], derived from
+/// `StructuralKind::ALL`, so a new variant joins it without a second edit.
+pub const STRUCTURAL_KINDS: [&str; StructuralKind::ALL.len()] = {
+    let mut tokens = [""; StructuralKind::ALL.len()];
     let mut i = 0;
     while i < tokens.len() {
-        tokens[i] = Kind::ALL[i].as_str();
+        tokens[i] = StructuralKind::ALL[i].kind().token();
         i += 1;
     }
     tokens
@@ -1143,7 +749,7 @@ pub const STRUCTURAL_KINDS: [&str; Kind::ALL.len()] = {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LineClass {
     /// A structural finding kind (α) — constructed by [`scan_file`].
-    Structural(Kind),
+    Structural(StructuralKind),
     /// A tracked marker carrying one or more canonical `#NNNN` cites (β) — the
     /// liveness lane resolves these ids against the task DB.
     Cited(Vec<u32>),
@@ -1151,8 +757,8 @@ enum LineClass {
 
 /// §8 per-file scan: walk `content` line-by-line and return one `(line_no,
 /// class, marker_text)` entry per offending OR tracked line (1-based line
-/// numbers, `marker_text` is the trimmed line). `is_rust` gates the `.rs`-only
-/// macro and `#[ignore]` rules. This is the single precedence-correct pass
+/// numbers, `marker_text` is the trimmed line). `lang` gates the `.rs`-only
+/// rules ([`SweptLang::is_rust`]). This is the single precedence-correct pass
 /// shared by the structural lane and the liveness lane (both driven from
 /// [`check`]) so the two never drift.
 ///
@@ -1180,7 +786,10 @@ enum LineClass {
 ///    and deferral prose, and is not a `// G-allow:` marker →
 ///    `Cited(on-line cites)`. Cite-ANCHORED: it emits no structural kind, so an
 ///    uncited deferral comment produces no entry.
-fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
+/// 8. lane δ-C (`//`-comment languages): an ordinary full-line `//` comment,
+///    not a `// G-allow:` marker → `Cited(owner-position cites)`, via
+///    [`promise_owner_cites`]; no entry when it has none. PRD §8.1, §21.
+fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> {
     let mut out = Vec::new();
     let mut prev: Option<&str> = None;
     for (i, line) in content.lines().enumerate() {
@@ -1194,7 +803,9 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
 
         let has_canon = has_canonical_cite(line);
 
-        if is_rust && let Some(form) = ignore_attr(line) {
+        if lang.is_rust()
+            && let Some(form) = ignore_attr(line)
+        {
             // (2) #[ignore] (.rs only). γ reason policy (cite-first, §8.3):
             //   bare → Structural(BareIgnore);
             //   reason-bearing: extract reason;
@@ -1203,7 +814,7 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
             //     else (operational) → no entry.
             match form {
                 IgnoreForm::Bare => {
-                    out.push((line_no, LineClass::Structural(Kind::BareIgnore), line.trim().to_string()));
+                    out.push((line_no, LineClass::Structural(StructuralKind::BareIgnore), line.trim().to_string()));
                 }
                 IgnoreForm::WithReason => {
                     if let Some(reason) = extract_ignore_reason(line) {
@@ -1211,7 +822,7 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
                             // cite-first (§8.3): reason contains a canonical #NNNN → β resolves it.
                             out.push((line_no, LineClass::Cited(extract_cites(reason)), line.trim().to_string()));
                         } else if has_blocker_prose(reason) {
-                            out.push((line_no, LineClass::Structural(Kind::Untracked), line.trim().to_string()));
+                            out.push((line_no, LineClass::Structural(StructuralKind::Untracked), line.trim().to_string()));
                         }
                         // else: operational reason → no entry (pass)
                     }
@@ -1226,11 +837,11 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
                 // so an unrelated cite on the prior line cannot mask this one.
                 out.push((line_no, LineClass::Cited(on_line_cites(line)), line.trim().to_string()));
             } else if has_malformed_cite(line) {
-                out.push((line_no, LineClass::Structural(Kind::MalformedCite), line.trim().to_string()));
+                out.push((line_no, LineClass::Structural(StructuralKind::MalformedCite), line.trim().to_string()));
             } else {
-                out.push((line_no, LineClass::Structural(Kind::Untracked), line.trim().to_string()));
+                out.push((line_no, LineClass::Structural(StructuralKind::Untracked), line.trim().to_string()));
             }
-        } else if is_rust && find_macro_stub(line) {
+        } else if lang.is_rust() && find_macro_stub(line) {
             // (4) stub macros (.rs only) with above-line cite lookback.
             let cited_above = prev.is_some_and(has_canonical_cite);
             if has_canon || cited_above {
@@ -1242,9 +853,9 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
                 dedup_in_place(&mut ids);
                 out.push((line_no, LineClass::Cited(ids), line.trim().to_string()));
             } else {
-                out.push((line_no, LineClass::Structural(Kind::Untracked), line.trim().to_string()));
+                out.push((line_no, LineClass::Structural(StructuralKind::Untracked), line.trim().to_string()));
             }
-        } else if is_rust
+        } else if lang.is_rust()
             && let Some(rationale) = allow_dead_code_attr(line)
             && has_deferral_prose(rationale)
         {
@@ -1262,7 +873,7 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
             // read as comment prose.
             //
             // Emits only the EXISTING classes (§8.3 taxonomy unchanged, no new
-            // `Kind`), and the three-way split MIRRORS arm (3) rather than
+            // `StructuralKind`), and the three-way split MIRRORS arm (3) rather than
             // inventing its own: canonical cite → the unmodified β liveness lane
             // (→ orphaned / unknown-id); legacy/Greek cite → malformed-cite;
             // otherwise unmarked debt → untracked.
@@ -1287,19 +898,19 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
             if has_canonical_cite(rationale) {
                 out.push((line_no, LineClass::Cited(extract_cites(rationale)), line.trim().to_string()));
             } else if has_malformed_cite(rationale) {
-                out.push((line_no, LineClass::Structural(Kind::MalformedCite), line.trim().to_string()));
+                out.push((line_no, LineClass::Structural(StructuralKind::MalformedCite), line.trim().to_string()));
             } else {
-                out.push((line_no, LineClass::Structural(Kind::Untracked), line.trim().to_string()));
+                out.push((line_no, LineClass::Structural(StructuralKind::Untracked), line.trim().to_string()));
             }
         } else if !has_canon && phantom_phrase(line) {
             // (6) phantom tracking — claim of tracking with no canonical cite.
-            out.push((line_no, LineClass::Structural(Kind::PhantomTracking), line.trim().to_string()));
+            out.push((line_no, LineClass::Structural(StructuralKind::PhantomTracking), line.trim().to_string()));
         } else if has_canon && phantom_phrase(line) && g_allow_marker_body(line).is_none() {
             // (6′) discharged phantom tracking: the cite backs the claim, so β
             // re-checks it as arm (3) does (PRD §19(d)). A `// G-allow:` line
             // stays with its own lane, as in arm (7) choice (iii).
             out.push((line_no, LineClass::Cited(on_line_cites(line)), line.trim().to_string()));
-        } else if is_rust
+        } else if lang.is_rust()
             && line.trim_start().starts_with("//")
             && has_canon
             && has_deferral_prose(line)
@@ -1314,7 +925,7 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
             //
             // (i) APPENDED LAST, after arm (6), so every earlier arm keeps
             // every line it owned. The `else if` chain is what guarantees
-            // at-most-one entry per line, which `fingerprint` and the §6.6
+            // at-most-one entry per line, which `Finding::fingerprint` and the §6.6
             // baseline machinery assume.
             //
             // (ii) CITE-ANCHORED, hence NO structural kind. δ-A has an
@@ -1352,6 +963,15 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
             // (`deferred to PRD task #10`). Task #6087 rejected this lane at a
             // 48% false-positive rate; those two guards are what changed.
             out.push((line_no, LineClass::Cited(on_line_cites(line)), line.trim().to_string()));
+        } else if lang.has_slash_line_comments()
+            && line.trim_start().starts_with("//")
+            && g_allow_marker_body(line).is_none()
+        {
+            // (8) lane δ-C — PRD §8.1; appended last, cite-anchored.
+            let ids = promise_owner_cites(line);
+            if !ids.is_empty() {
+                out.push((line_no, LineClass::Cited(ids), line.trim().to_string()));
+            }
         }
 
         prev = Some(line);
@@ -1361,10 +981,30 @@ fn scan_file(content: &str, is_rust: bool) -> Vec<(usize, LineClass, String)> {
 
 /// The canonical cites on `line`, each id once, in first-seen order — the
 /// payload of a `Cited` entry anchored on its own line. Deduped because
-/// `resolve_liveness_keyed` emits one finding per id, so a line naming the
+/// `resolve_liveness` emits one finding per id, so a line naming the
 /// same id twice would otherwise report it twice.
 fn on_line_cites(line: &str) -> Vec<u32> {
     let mut ids = extract_cites(line);
+    dedup_in_place(&mut ids);
+    ids
+}
+
+/// Lane δ-C's payload: the cites on `line` in owner position
+/// ([`is_owner_position`]), each id once, in source order. A cite is canonical
+/// ([`canonical_cite_spans`], which drops a PRD-relative `#N` by its left
+/// context) or the legacy `task N` spelling ([`legacy_task_cite_occurrences`]).
+/// The legacy spelling reuses the same [`PRD_RELATIVE_MAX_ID`] bound, applied
+/// unconditionally because the spelling is itself the `task N` register. Only
+/// this lane resolves it: the marker lanes report it as `malformed-cite`.
+fn promise_owner_cites(line: &str) -> Vec<u32> {
+    let legacy = legacy_task_cite_occurrences(line).filter(|&(_, _, id)| id > PRD_RELATIVE_MAX_ID);
+    let mut spans: Vec<(usize, usize, u32)> = canonical_cite_spans(line).chain(legacy).collect();
+    spans.sort_by_key(|&(head, _, _)| head);
+    let mut ids: Vec<u32> = spans
+        .into_iter()
+        .filter(|&(head, end, _)| is_owner_position(line, head, end))
+        .map(|(_, _, id)| id)
+        .collect();
     dedup_in_place(&mut ids);
     ids
 }
@@ -1384,48 +1024,25 @@ fn dedup_in_place(ids: &mut Vec<u32>) {
 }
 
 // -----------------------------------------------------------------------
-// §6.7 liveness lane — task-DB path resolution
-// -----------------------------------------------------------------------
-
-/// §6.7 task-DB path resolution: the `REIFY_PTODO_TASKS_DB` env override (used
-/// verbatim when set and non-empty), else `<project_root>/.taskmaster/tasks/
-/// tasks.db`. `std::env::var_os` is a *read*, which is safe under edition 2024
-/// (unlike `set_var`); tests exercise the override only via subprocess env.
-// G-allow: pub for external test callers (tests/engine_seam_g_allow_cites_live.rs) that need the DB path for the live anti-drift guard. Mirrors the resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn tasks_db_path(project_root: &Path) -> PathBuf {
-    if let Some(v) = std::env::var_os("REIFY_PTODO_TASKS_DB")
-        && !v.is_empty()
-    {
-        return PathBuf::from(v);
-    }
-    project_root.join(".taskmaster/tasks/tasks.db")
-}
-
-/// §6.7 read-only open of the task DB. `SQLITE_OPEN_READ_ONLY` never creates
-/// the file and errors when it is absent (the degradation trigger), and dodges
-/// the URI `file:…?mode=ro` path-escaping fragility on tempdir paths. An
-/// existing-but-unreadable DB surfaces later as a prepare error in
-/// [`resolve_liveness`], which also degrades.
-// G-allow: pub for external test callers (tests/engine_seam_g_allow_cites_live.rs) that open the real tasks.db for the live anti-drift guard. Mirrors the resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn open_tasks_db(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
-    rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-}
-
-// -----------------------------------------------------------------------
 // §6.3 inverse lane — non-terminal tasks citing git-deleted metadata.files paths
 // -----------------------------------------------------------------------
 
 /// §6.3 inverse lane: for each non-terminal master task, check each cited
-/// `metadata.files` path. A path absent from `tracked` (not an exact tracked
-/// file and not a directory prefix of one) is checked for git history via
+/// `metadata.files` path. A path under a deprecated directory
+/// ([`deprecated_dir_of`]) is checked FIRST, reading no git and whatever the
+/// path's existence: it emits a Medium `task-cites-deprecated-dir` finding
+/// naming the glob, its standard and, as `File` evidence, the sanctioned
+/// directory that replaces it, and nothing else (PRD §22). Any other
+/// path absent from `tracked` (not an exact tracked file and not a directory
+/// prefix of one) is checked for git history via
 /// [`crate::GitOps::last_commit_for_path`], giving a three-way outcome:
 ///
 /// - `Some(commit)` **and** that commit renamed the path (per
 ///   [`crate::GitOps::rename_target_for_path`]) → emit a Medium
-///   [`Pattern::PTodo`] `task-cites-renamed-path` finding carrying the task id,
+///   [`Pattern::PTodo`](crate::Pattern::PTodo) `task-cites-renamed-path` finding carrying the task id,
 ///   BOTH paths, and the renaming commit — the cite is stale but repointable.
 /// - `Some(commit)` otherwise → the path was deleted → emit a Medium
-///   [`Pattern::PTodo`] `task-cites-deleted-path` finding carrying the task id,
+///   [`Pattern::PTodo`](crate::Pattern::PTodo) `task-cites-deleted-path` finding carrying the task id,
 ///   the path, and the last-touching commit.
 /// - `None` → path never existed → presumed to-be-created → pass (no finding).
 ///
@@ -1434,36 +1051,40 @@ pub fn open_tasks_db(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
 /// [`crate::GitOps::rename_target_for_path`]) degrades to the deleted kind, so
 /// the lane never trades one misleading finding for another.
 ///
-/// Task selection, permissive metadata parse and the git memo live in
-/// [`crate::task_rows`], shared with the PDCHECK lane. Fail-soft on DB errors
-/// (propagated as `Err` so the caller's `and_then`-based degradation handles
-/// them alongside the liveness lane).
+/// The tasks considered are the corpus tasks the status census holds in a
+/// non-terminal status ([`TaskStatuses::is_non_terminal`]); a corpus task the
+/// census does not know is skipped. The terminal set and the git memo live in
+/// [`crate::task_rows`], shared with the PDCHECK lane.
 ///
 /// Findings are sorted by (task_id, path) for determinism; deleted paths are
 /// by definition absent from `tracked` so they never share a key with the
 /// structural/liveness (path, line) findings.
 // G-allow: test-facing thin pub fn (mirrors resolve_liveness's pattern). MUST stay `pub`: its sole callers are the tests/ptodo.rs integration test binary (a SEPARATE crate — cannot see crate-private items) and check() (same module); `pub(crate)` would break the integration test, `#[cfg(test)]` would hide it from the same external caller.
 pub fn resolve_inverse(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
+    corpus: &HashMap<String, TaskMetadata>,
     git: &dyn crate::GitOps,
-    tracked: &std::collections::HashSet<String>,
-) -> rusqlite::Result<Vec<Finding>> {
+    tracked: &HashSet<String>,
+) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     let mut history = crate::task_rows::PathHistory::default();
 
-    for (id, metadata) in crate::task_rows::non_terminal_master_tasks(conn)? {
-        let files: Vec<String> = crate::task_rows::metadata_array(&metadata, "files")
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect();
-
-        for path in files {
-            if path_present_in_tracked(&path, tracked) {
+    for task in corpus
+        .values()
+        .filter(|task| statuses.is_non_terminal(&task.task_id))
+    {
+        let id = &task.task_id;
+        for path in &task.files {
+            if let Some(dir) = deprecated_dir_of(path) {
+                out.push(deprecated_dir_finding(id, path, dir));
+                continue;
+            }
+            if path_present_in_tracked(path, tracked) {
                 continue;
             }
             // Path absent from the tracked set — ask git. `None` → the path
             // never existed → presumed to-be-created → pass (no finding).
-            let Some((commit, rename_target)) = history.resolve(git, tracked, &path) else {
+            let Some((commit, rename_target)) = history.resolve(git, tracked, path) else {
                 continue;
             };
             // Did that same commit RENAME the path rather than delete it?
@@ -1472,76 +1093,131 @@ pub fn resolve_inverse(
             // deleted kind, so the lane never trades one misleading finding
             // for another.
             if let Some(new_path) = rename_target {
-                out.push(Finding {
-                    pattern: Pattern::PTodo,
-                    severity: Severity::Medium,
-                    task_id: id.to_string(),
-                    summary: format!(
-                        "task-cites-renamed-path: task #{id} cites renamed path '{path}' (renamed to '{new_path}' in {sha})",
-                        sha = commit.sha,
-                    ),
-                    evidence: vec![
-                        // Only the CITED path: `MetadataFiles` means
-                        // "entries from a task's metadata.files", and it is
-                        // this lane's path sort key (see the sort below).
-                        EvidenceRef::MetadataFiles { entries: vec![path.clone()] },
-                        EvidenceRef::File { path: new_path },
-                        EvidenceRef::Commit { sha: commit.sha, subject: commit.subject },
-                    ],
-                });
+                let detail = format!(
+                    "task #{id} cites renamed path '{path}' (renamed to '{new_path}' in {sha})",
+                    sha = commit.sha,
+                );
+                out.push(
+                    Finding::for_task(
+                        Kind::PTodo(PtodoKind::TaskCitesRenamedPath),
+                        Severity::Medium,
+                        id.to_string(),
+                        detail,
+                    )
+                    // Only the CITED path: `MetadataFiles` means "entries from
+                    // a task's metadata.files", and it is this lane's path sort
+                    // key (see the sort below).
+                    .with_evidence(EvidenceRef::MetadataFiles { entries: vec![path.clone()] })
+                    .with_evidence(EvidenceRef::File { path: new_path })
+                    .with_evidence(EvidenceRef::Commit { sha: commit.sha, subject: commit.subject }),
+                );
             } else {
-                out.push(Finding {
-                    pattern: Pattern::PTodo,
-                    severity: Severity::Medium,
-                    task_id: id.to_string(),
-                    summary: format!(
-                        "task-cites-deleted-path: task #{id} cites deleted path '{path}' (last touched {sha})",
-                        sha = commit.sha,
-                    ),
-                    evidence: vec![
-                        EvidenceRef::MetadataFiles { entries: vec![path.clone()] },
-                        EvidenceRef::Commit { sha: commit.sha, subject: commit.subject },
-                    ],
-                });
+                let detail = format!(
+                    "task #{id} cites deleted path '{path}' (last touched {sha})",
+                    sha = commit.sha,
+                );
+                out.push(
+                    Finding::for_task(
+                        Kind::PTodo(PtodoKind::TaskCitesDeletedPath),
+                        Severity::Medium,
+                        id.to_string(),
+                        detail,
+                    )
+                    .with_evidence(EvidenceRef::MetadataFiles { entries: vec![path.clone()] })
+                    .with_evidence(EvidenceRef::Commit { sha: commit.sha, subject: commit.subject }),
+                );
             }
         }
     }
 
-    // Deterministic order: (task_id parsed as integer, path). Deleted paths are
-    // absent from `tracked` so there is no cross-lane sort key collision.
-    out.sort_by(|a, b| {
-        let id_a = a.task_id.parse::<i64>().unwrap_or(i64::MAX);
-        let id_b = b.task_id.parse::<i64>().unwrap_or(i64::MAX);
-        let path_a = a
-            .evidence
-            .iter()
-            .find_map(|e| {
-                if let EvidenceRef::MetadataFiles { entries } = e {
-                    entries.first().cloned()
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
-        let path_b = b
-            .evidence
-            .iter()
-            .find_map(|e| {
-                if let EvidenceRef::MetadataFiles { entries } = e {
-                    entries.first().cloned()
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
-        id_a.cmp(&id_b).then(path_a.cmp(&path_b))
-    });
+    // Deterministic order: by task, then cited path. Deleted paths are absent
+    // from `tracked` so there is no cross-lane sort key collision.
+    out.sort_by_cached_key(|f| (f.subject().sort_key(), cited_path(f)));
 
-    Ok(out)
+    out
+}
+
+/// Task `id` cites `path`, which lies under the deprecated directory `dir`.
+fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding {
+    let detail = format!(
+        "task #{id} cites '{path}' under deprecated directory '{glob}' (standard: {standard})",
+        glob = dir.glob,
+        standard = dir.standard,
+    );
+    Finding::for_task(
+        Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir),
+        Severity::Medium,
+        id.to_string(),
+        detail,
+    )
+    .with_evidence(EvidenceRef::MetadataFiles { entries: vec![path.to_string()] })
+    .with_evidence(EvidenceRef::File { path: dir.sanctioned.to_string() })
+}
+
+/// The `metadata.files` entry an inverse-lane finding cites: the first entry
+/// of its [`EvidenceRef::MetadataFiles`] evidence.
+fn cited_path(finding: &Finding) -> String {
+    finding
+        .evidence()
+        .iter()
+        .find_map(|e| match e {
+            EvidenceRef::MetadataFiles { entries } => entries.first().cloned(),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Resolve G-allow OWNER cites for liveness, emitting distinct finding kinds.
+///
+/// Per `(path, line, owner_cites, text)` input tuple, looks each owner cite up
+/// in the run's status census:
+///
+/// - terminal (`is_terminal_status`) → `g-allow-orphaned` [`Severity::High`]
+/// - absent from the census → `g-allow-unknown-id` [`Severity::Medium`]
+///   (fail-soft; a task-store sync race must not hard-fail verify)
+/// - live (present and non-terminal) → no finding
+///
+/// **Every** terminal owner cite is flagged independently — there is no
+/// "one genuinely-live cite suffices" exception (unlike [`resolve_liveness`]).
+/// Owner semantics require ALL owner cites to be live.
+// G-allow: test-facing pub fn (sole external caller: tests/ptodo.rs + tests/engine_seam_g_allow_cites_live.rs — separate crates that cannot see crate-private items).
+pub fn resolve_g_allow_owner_liveness(
+    statuses: &TaskStatuses,
+    cited: &[(String, usize, Vec<u32>, String)],
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (path, line, owner_cites, text) in cited {
+        for &id in owner_cites {
+            match statuses.status(&id.to_string()) {
+                Some(s) if is_terminal_status(s) => {
+                    out.push(liveness_finding(
+                        path,
+                        Severity::High,
+                        PtodoKind::GAllowOrphaned,
+                        *line,
+                        format!("#{id} status={s}: {text}"),
+                    ));
+                }
+                None => {
+                    out.push(liveness_finding(
+                        path,
+                        Severity::Medium,
+                        PtodoKind::GAllowUnknownId,
+                        *line,
+                        format!("#{id}: {text}"),
+                    ));
+                }
+                Some(_) => { /* live — no finding */ }
+            }
+        }
+    }
+    out
 }
 
 /// §8.2/§8.3 liveness resolution: per cited marker, resolve each `#NNNN` id's
-/// status against the task DB and classify.
+/// status against the run's status census and classify. A cite's
+/// `do_not_complete` flag is read from its corpus entry, and is false when the
+/// corpus does not hold the task.
 ///
 /// §8.2 multi-cite rule — "one genuinely-live cite suffices for tracking":
 /// genuinely-live = present ∧ non-terminal ∧ ¬do_not_complete. If ANY cite
@@ -1550,146 +1226,31 @@ pub fn resolve_inverse(
 /// - present + terminal (done / cancelled) → `orphaned` (High; task η, #4559)
 /// - present + non-terminal + `do_not_complete == true` → `parked-on-anchor`
 ///   (Medium; task ι, #4644): permanently-parked anchor, "parked not promised"
-/// - absent → `unknown-id` (Medium; DB-sync race must not hard-fail verify)
+/// - absent → `unknown-id` (Medium; a task-store sync race must not hard-fail
+///   verify)
 ///
-/// All findings are [`Pattern::PTodo`] with `task_id = path` and a single
-/// [`EvidenceRef::File`] ref.
-///
-/// A statement-prepare error (missing `tasks` table / corrupt DB) is propagated
-/// as `Err` so [`check`] degrades fail-soft (§6.7) instead of panicking.
-// G-allow: test-facing thin wrapper over `resolve_liveness_keyed`. MUST stay `pub` (not `pub(crate)`/`#[cfg(test)]`): its sole caller is the tests/ptodo.rs integration test — a SEPARATE crate that cannot see crate-private or cfg(test)-gated items — while production `check` calls the keyed variant directly.
+/// All findings are [`Pattern::PTodo`](crate::Pattern::PTodo) findings located at the marker's line
+/// (see [`Finding::at_line`]).
+// G-allow: test-facing pub fn (mirrors resolve_inverse's pattern). MUST stay `pub` (not `pub(crate)`/`#[cfg(test)]`): its callers are check() (same module) and the tests/ptodo.rs integration test — a SEPARATE crate that cannot see crate-private or cfg(test)-gated items.
 pub fn resolve_liveness(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
+    corpus: &HashMap<String, TaskMetadata>,
     cited: &[(String, usize, Vec<u32>, String)],
-) -> rusqlite::Result<Vec<Finding>> {
-    Ok(resolve_liveness_keyed(conn, cited)?
-        .into_iter()
-        .map(|(_path, _line, finding)| finding)
-        .collect())
-}
-
-/// Resolve G-allow OWNER cites for liveness, emitting distinct finding kinds.
-///
-/// Per `(path, line, owner_cites, text)` input tuple, queries each owner cite
-/// against the master-tag `tasks` table:
-///
-/// - terminal (`is_terminal_status`) → `g-allow-orphaned` [`Severity::High`]
-/// - absent from DB → `g-allow-unknown-id` [`Severity::Medium`] (fail-soft;
-///   DB-sync race must not hard-fail verify)
-/// - live (present and non-terminal) → no finding
-///
-/// **Every** terminal owner cite is flagged independently — there is no
-/// "one genuinely-live cite suffices" exception (unlike [`resolve_liveness`]).
-/// Owner semantics require ALL owner cites to be live.
-///
-/// A statement-prepare error is propagated as `Err`; callers degrade fail-soft.
-// G-allow: test-facing pub fn (sole external caller: tests/ptodo.rs + tests/engine_seam_g_allow_cites_live.rs — separate crates that cannot see crate-private items).
-pub fn resolve_g_allow_owner_liveness(
-    conn: &rusqlite::Connection,
-    cited: &[(String, usize, Vec<u32>, String)],
-) -> rusqlite::Result<Vec<Finding>> {
-    let mut stmt =
-        conn.prepare("SELECT status FROM tasks WHERE tag = 'master' AND id = ?1")?;
-    let mut out = Vec::new();
-    for (path, line, owner_cites, text) in cited {
-        for &id in owner_cites {
-            let status: Option<String> = stmt
-                .query_row(rusqlite::params![id], |row| row.get(0))
-                .optional()?;
-            match status {
-                Some(s) if is_terminal_status(&s) => {
-                    out.push(liveness_finding(
-                        path,
-                        Severity::High,
-                        format!("g-allow-orphaned: line {line}: #{id} status={s}: {text}"),
-                    ));
-                }
-                None => {
-                    out.push(liveness_finding(
-                        path,
-                        Severity::Medium,
-                        format!("g-allow-unknown-id: line {line}: #{id}: {text}"),
-                    ));
-                }
-                Some(_) => { /* live — no finding */ }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Parse the `metadata` TEXT column (a JSON string) from the `tasks` table and
-/// return `true` iff the key `"do_not_complete"` is present and set to `true`.
-///
-/// Contract: `NULL` metadata (i.e. `None`) → `false`; malformed JSON → `false`;
-/// key absent → `false`; `"do_not_complete": false` → `false`. Only the
-/// precise structured flag fires — bare `"deferred"` status and
-/// `"do_not_dispatch"` alone are both `false` (avoids false-positives on
-/// genuine paused/human-owned tasks).
-///
-/// Mirrors the `resolve_inverse` serde_json parse pattern (ptodo.rs, near
-/// `SELECT id, status, metadata FROM tasks WHERE tag='master'`).
-fn metadata_do_not_complete(metadata_opt: Option<&str>) -> bool {
-    metadata_opt
-        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-        .and_then(|v| v.get("do_not_complete").and_then(|b| b.as_bool()))
-        .unwrap_or(false)
-}
-
-/// Internal variant of [`resolve_liveness`] that tags each finding with its
-/// `(path, line)` sort key, so [`check`] can merge the liveness findings with
-/// the structural ones into a single deterministic `(path, line)`-ordered
-/// stream. [`resolve_liveness`] is the thin public wrapper that drops the keys;
-/// the findings and their order are identical either way.
-///
-/// **parked-on-anchor** (task ι, #4644): a cite whose task is non-terminal but
-/// carries `metadata.do_not_complete == true` (a permanently-parked anchor) is
-/// classified as `parked-on-anchor` (Severity::Medium, advisory) rather than
-/// live. This preserves §8.2 — genuinely-live is redefined as:
-/// present ∧ non-terminal ∧ ¬do_not_complete. A parked anchor co-cited with a
-/// genuinely-live task still suppresses all findings (§8.2 one-live-suffices).
-fn resolve_liveness_keyed(
-    conn: &rusqlite::Connection,
-    cited: &[(String, usize, Vec<u32>, String)],
-) -> rusqlite::Result<Vec<(String, usize, Finding)>> {
-    // §6.7 normative (PRD `reify-audit-ptodo-detector.md` line 181, "rows
-    // filtered to `tag='master'`"): the reify task DB uses the single canonical
-    // `master` tag context, so a cite is resolved ONLY there. Consequence — an id
-    // that exists solely under a non-master tag is invisible to this query and
-    // classifies as `unknown-id` (neither tracked nor orphaned); this is the
-    // intended master-only semantics, pinned by the integration test
-    // `liveness::non_master_tag_resolves_as_unknown_id` (tests/ptodo.rs). Should a
-    // multi-tag task DB ever be introduced, revisit this filter alongside §8.2.
-    //
-    // Extend to read `metadata` alongside `status` so the parked-on-anchor lane
-    // (task ι, #4644) can call `metadata_do_not_complete` per cite. The extra
-    // column is nullable — a NULL metadata row decodes to `None`, which
-    // `metadata_do_not_complete(None)` maps to false (no finding).
-    let mut stmt = conn
-        .prepare("SELECT status, metadata FROM tasks WHERE tag = 'master' AND id = ?1")?;
+) -> Vec<Finding> {
     let mut out = Vec::new();
 
     for (path, line, ids, text) in cited {
         // Resolve every cite once; remember each id's (status, dnc) pair.
-        // `status` = None means the id is absent from the DB.
-        // `dnc`    = metadata_do_not_complete flag (false when status is None).
-        let mut resolved: Vec<(u32, Option<String>, bool)> = Vec::with_capacity(ids.len());
+        // `status` = None means the census does not hold the id.
+        // `dnc`    = the corpus entry's do_not_complete (false when absent).
+        let mut resolved: Vec<(u32, Option<&str>, bool)> = Vec::with_capacity(ids.len());
         let mut any_live = false;
         for &id in ids {
-            let row: Option<(String, Option<String>)> = stmt
-                .query_row(rusqlite::params![id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                })
-                .optional()?;
-            let (status, dnc) = match row {
-                Some((s, meta)) => {
-                    let dnc = metadata_do_not_complete(meta.as_deref());
-                    (Some(s), dnc)
-                }
-                None => (None, false),
-            };
+            let key = id.to_string();
+            let status = statuses.status(&key);
+            let dnc = corpus.get(&key).is_some_and(|task| task.do_not_complete);
             // Genuinely-live: present AND non-terminal AND not a parked anchor.
-            if status.as_deref().is_some_and(|s| !is_terminal_status(s)) && !dnc {
+            if status.is_some_and(|s| !is_terminal_status(s)) && !dnc {
                 any_live = true;
             }
             resolved.push((id, status, dnc));
@@ -1702,13 +1263,15 @@ fn resolve_liveness_keyed(
 
         for (id, status, dnc) in resolved {
             let finding = match status {
-                Some(s) if is_terminal_status(&s) => {
+                Some(s) if is_terminal_status(s) => {
                     // Present and terminal → orphaned.
                     // task η (#4559): orphaned is actionable source-marker debt → High.
                     liveness_finding(
                         path,
                         Severity::High,
-                        format!("orphaned: line {line}: #{id} status={s}: {text}"),
+                        PtodoKind::Orphaned,
+                        *line,
+                        format!("#{id} status={s}: {text}"),
                     )
                 }
                 Some(s) if dnc => {
@@ -1719,7 +1282,9 @@ fn resolve_liveness_keyed(
                     liveness_finding(
                         path,
                         Severity::Medium,
-                        format!("parked-on-anchor: line {line}: #{id} status={s} (do_not_complete): {text}"),
+                        PtodoKind::ParkedOnAnchor,
+                        *line,
+                        format!("#{id} status={s} (do_not_complete): {text}"),
                     )
                 }
                 Some(s) => {
@@ -1732,7 +1297,7 @@ fn resolve_liveness_keyed(
                     // debug/test builds while the release-mode audit sweep continues rather
                     // than aborting every running pattern. Fallback: skip this cite silently
                     // (emitting it as `unknown-id` would be confusing since that kind is
-                    // documented to mean "absent from the DB"; omission is the safer
+                    // documented to mean "absent from the census"; omission is the safer
                     // release-mode degradation).
                     debug_assert!(
                         false,
@@ -1743,136 +1308,37 @@ fn resolve_liveness_keyed(
                     continue;
                 }
                 // Absent → unknown-id.
-                // Stays Medium: a DB-sync race (freshly-filed cite not yet in tasks.db)
-                // must not hard-fail verify (PRD §8.4 D-unknown-id).
+                // Stays Medium: a sync race (a freshly-filed cite not yet in the
+                // census) must not hard-fail verify (PRD §8.4 D-unknown-id).
                 None => liveness_finding(
                     path,
                     Severity::Medium,
-                    format!("unknown-id: line {line}: #{id}: {text}"),
+                    PtodoKind::UnknownId,
+                    *line,
+                    format!("#{id}: {text}"),
                 ),
             };
-            out.push((path.clone(), *line, finding));
+            out.push(finding);
         }
     }
 
-    Ok(out)
-}
-
-/// Build a PTODO liveness [`Finding`] at `path` with the given severity and summary.
-///
-/// `severity` is caller-supplied per-kind (task η, #4559): `orphaned` → High;
-/// `unknown-id` → Medium. The inverse-lane kinds (`task-cites-deleted-path`,
-/// `task-cites-renamed-path`) are always Medium and built directly in
-/// [`resolve_inverse`] without calling this helper.
-fn liveness_finding(path: &str, severity: Severity, summary: String) -> Finding {
-    Finding {
-        pattern: Pattern::PTodo,
-        severity,
-        summary,
-        task_id: path.to_string(),
-        evidence: vec![EvidenceRef::File { path: path.to_string() }],
-    }
-}
-
-// -----------------------------------------------------------------------
-// §6.6 baseline fingerprint derivation
-// -----------------------------------------------------------------------
-
-/// §6.6 baseline fingerprint: the canonical one-line representation of a
-/// PTODO finding used to key the committed `ptodo-baseline.txt` ratchet.
-///
-/// Shape: `{path} :: {kind} :: {text}`
-///
-/// - `path` = `finding.task_id` (root-relative file path for all PTODO kinds).
-/// - `kind` = the summary prefix up to the first `':'` (e.g. `"untracked"`,
-///   `"orphaned"`, `"unknown-id"`, `"phantom-tracking"`, …).
-/// - `text` = the remainder of the summary after `"{kind}: "`, with an
-///   optional leading `"line <digits>: "` segment removed, then internal runs
-///   of whitespace folded to a single space and the result trimmed.
-///
-/// This is the SINGLE canonical derivation that both generates the committed
-/// baseline (δ step-11) and computes live fingerprints for the ε ratchet
-/// check — keeping the two lock-step and preventing the drift warned about
-/// in PRD §6.6.
-// G-allow: sole callers are tests/ptodo_baseline.rs (separate crate, cannot use pub(crate)) and check(); mirrors resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn fingerprint(finding: &Finding) -> String {
-    let path = &finding.task_id;
-    let summary = &finding.summary;
-
-    // Extract `kind`: everything up to the first ':'.
-    let (kind, after_kind) = match summary.split_once(':') {
-        Some((k, rest)) => (k.trim(), rest),
-        None => {
-            // Malformed summary — return a best-effort fingerprint rather than
-            // panicking; ε's well-formedness test will catch any ill-formed
-            // baseline entry.
-            return format!("{path} :: {summary} :: ");
-        }
-    };
-
-    // Strip a leading space after the ':' separator.
-    let after_kind = after_kind.strip_prefix(' ').unwrap_or(after_kind);
-
-    // Strip an optional "line <digits>: " prefix (present in structural and
-    // liveness findings; absent in the inverse lane's `task-cites-deleted-path`
-    // / `task-cites-renamed-path` findings).
-    let text_raw = if let Some(rest) = after_kind.strip_prefix("line ") {
-        // Consume the digit run and the ": " that follows.
-        let end = rest
-            .bytes()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
-        let after_digits = &rest[end..];
-        after_digits.strip_prefix(": ").unwrap_or(after_digits)
-    } else {
-        after_kind
-    };
-
-    // Fold internal whitespace runs to a single space, then trim.
-    let text = fold_whitespace(text_raw);
-
-    format!("{path} :: {kind} :: {text}")
-}
-
-/// Fold every internal run of ASCII whitespace in `s` to a single space and
-/// trim leading/trailing whitespace. Returns an owned `String`.
-fn fold_whitespace(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_ws = true; // treat leading whitespace as if preceded by space
-    for c in s.chars() {
-        if c.is_ascii_whitespace() {
-            if !in_ws {
-                out.push(' ');
-                in_ws = true;
-            }
-        } else {
-            out.push(c);
-            in_ws = false;
-        }
-    }
-    // Trim trailing space (produced when `s` ends with whitespace).
-    if out.ends_with(' ') {
-        out.pop();
-    }
     out
 }
 
-/// Return `true` iff `f` is a G-allow finding (summary starts with
-/// `"g-allow-"`).  The two G-allow kinds are `g-allow-orphaned` (High —
-/// hard gate in both the engine-seam primitive and the repo-wide lane; task
-/// η #4559 analogue) and `g-allow-unknown-id` (Medium).
+/// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`.
 ///
-/// Used by `ptodo-baseline-gen` to exclude the G-allow advisory lane from the
-/// source-marker baseline, mirroring the ζ inverse-lane exclusion: G-allow
-/// findings are a distinct orphan-suppression-provenance taxonomy (path-keyed,
-/// `.rs` files) whose kind strings (`g-allow-*`) are outside
-/// [`STRUCTURAL_KINDS`] — including them in the baseline would make a regen
-/// fail `baseline_is_well_formed`'s kind check.
-// G-allow: pub for an external caller (src/bin/ptodo-baseline-gen.rs — a
-// separate bin that cannot see crate-private items). Mirrors the
-// resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn is_g_allow_finding(f: &Finding) -> bool {
-    f.summary.starts_with("g-allow-")
+/// `severity` is caller-supplied per-kind (task η, #4559): `orphaned` → High;
+/// `unknown-id` → Medium. The inverse-lane kinds (`task-cites-deleted-path`,
+/// `task-cites-renamed-path`, `task-cites-deprecated-dir`) are always Medium
+/// and built in [`resolve_inverse`]'s lane without calling this helper.
+fn liveness_finding(
+    path: &str,
+    severity: Severity,
+    kind: PtodoKind,
+    line: usize,
+    detail: String,
+) -> Finding {
+    Finding::at_line(Kind::PTodo(kind), severity, path, line, None, detail)
 }
 
 // -----------------------------------------------------------------------
@@ -1885,7 +1351,7 @@ pub fn is_g_allow_finding(f: &Finding) -> bool {
 /// are 1-based (mirrors [`scan_file`]).
 ///
 /// Used by [`check`] to collect the G-allow advisory lane input before the
-/// task-DB open; the caller gates the call on `is_rust` (.rs files only).
+/// task-DB open; the caller gates the call on [`SweptLang::Rust`] (.rs files only).
 fn scan_g_allow_markers(content: &str) -> Vec<(usize, Vec<u32>, String)> {
     let mut out = Vec::new();
     for (i, line) in content.lines().enumerate() {
@@ -1898,23 +1364,6 @@ fn scan_g_allow_markers(content: &str) -> Vec<(usize, Vec<u32>, String)> {
         }
     }
     out
-}
-
-/// Extract the line number embedded in a G-allow finding's summary.
-/// Format: `"g-allow-*: line {N}: ..."` — used to reconstruct the
-/// `(path, line)` sort key when merging G-allow findings into `keyed`.
-fn g_allow_finding_line(f: &Finding) -> usize {
-    let parsed = f
-        .summary
-        .split_once(": line ")
-        .and_then(|(_, rest)| rest.split_once(':').map(|(n, _)| n))
-        .and_then(|n| n.trim().parse().ok());
-    debug_assert!(
-        parsed.is_some(),
-        "g_allow_finding_line: unexpected summary format (no ': line N:' segment): {:?}",
-        f.summary
-    );
-    parsed.unwrap_or(0)
 }
 
 /// RUN evidence for one [`check_with_stats`] sweep — proof that the detector
@@ -1939,68 +1388,48 @@ fn g_allow_finding_line(f: &Finding) -> usize {
 /// (a repo cannot have zero swept tracked files), so burning the debt down to
 /// zero can never make the floor fire. Rationale:
 /// `docs/prds/reify-audit-ptodo-detector.md` §6.6.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanStats {
     /// Swept, non-allowlisted tracked paths that were read successfully.
     pub files_scanned: usize,
     /// [`scan_file`]-classified marker lines across those files.
     pub markers_examined: usize,
-    /// Whether the DB-dependent lanes ran. It exists so the §6.6 ratchet can
-    /// PROVE it ran DB-absent (PRD §19).
-    pub tasks_db: TasksDbMode,
-}
-
-/// Whether [`check_with_stats`] resolved the task DB.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TasksDbMode {
-    /// The §6.7 degrade path fired (the DB is missing, unreadable, or failed to
-    /// resolve), so no DB-dependent lane (β, ζ, G-allow) contributed.
-    #[default]
-    Absent,
-    /// The DB opened and all three DB-dependent lanes resolved.
-    Present,
-}
-
-impl TasksDbMode {
-    /// The token the scan-evidence line carries for this mode.
-    pub const fn as_token(self) -> &'static str {
-        match self {
-            TasksDbMode::Absent => "absent",
-            TasksDbMode::Present => "present",
-        }
-    }
+    /// Whether the status lanes (β, ζ, G-allow) read the run's status census.
+    /// It exists so the §6.6 ratchet can PROVE it ran DB-absent (PRD §19).
+    pub tasks_db: DbUse,
 }
 
 /// PTODO sweep (§5/§8) — see [`check_with_stats`], of which this is the
-/// findings projection (`check_with_stats(ctx).0`). Callers that need the §6.6
-/// scan evidence alongside the findings use [`check_with_stats`] directly.
-pub fn check(ctx: &AuditContext) -> Vec<Finding> {
-    check_with_stats(ctx).0
+/// findings projection (`check_with_stats(ctx, tracked).0`). Callers that need
+/// the §6.6 scan evidence alongside the findings use [`check_with_stats`]
+/// directly.
+pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
+    check_with_stats(ctx, tracked).0
 }
 
 /// PTODO sweep (§5/§8) — structural (α), liveness (β), inverse (ζ), and
-/// G-allow advisory (γ-advisory) lanes. Enumerates tracked files via the git
-/// seam ([`GitOps::ls_files`](crate::GitOps::ls_files)), keeps only swept
-/// extensions that are not allowlisted (§6.8), reads each file's
-/// **working-tree** content directly
+/// G-allow advisory (γ-advisory) lanes. Walks the `tracked` files it is
+/// handed, keeps only swept extensions that are not allowlisted (§6.8), reads
+/// each file's **working-tree** content directly
 /// ([`AuditContext::read_relative`](crate::AuditContext::read_relative) —
-/// only enumeration is a git dependency; the lane "runs everywhere, including
-/// worktrees"), and classifies each line via the single [`scan_file`] pass.
+/// only the caller's enumeration is a git dependency; the lane "runs
+/// everywhere, including worktrees"), and classifies each line via the single
+/// [`scan_file`] pass.
 ///
 /// That one pass feeds the structural (α) and liveness (β) lanes:
 /// [`LineClass::Structural`] lines become α structural findings;
-/// [`LineClass::Cited`] markers are resolved against the task DB by β.
+/// [`LineClass::Cited`] markers are resolved against the status census by β.
 /// For `.rs` files, [`scan_g_allow_markers`] additionally collects
 /// `// G-allow:` owner-cite lines for the G-allow owner-cite lane.
 ///
-/// The task DB is opened read-only at [`tasks_db_path`]; when it is absent or
-/// unreadable all three DB-backed lanes (β, ζ, G-allow) degrade together under
-/// the single §6.7 breadcrumb.  `g-allow-orphaned` (a cite to a terminal task)
-/// is a **hard gate** (`Severity::High`, non-zero exit) exactly mirroring PTODO
-/// orphaned (task η #4559).  `g-allow-unknown-id` stays `Severity::Medium`
-/// (DB-sync race — absent cite must not hard-fail verify).  When tasks.db is
-/// absent or unreadable the whole DB-backed lane degrades fail-soft (zero
-/// findings, one breadcrumb line on stderr).
+/// The three status lanes (β, ζ, G-allow) read the run's status census,
+/// [`AuditContext::status_source`](crate::AuditContext::status_source). When
+/// the run has none they contribute nothing and [`ScanStats::tasks_db`] stays
+/// [`DbUse::NotRead`]; the dispatcher, not this detector, reports that
+/// degradation. `g-allow-orphaned` (a cite to a terminal task) is a **hard
+/// gate** (`Severity::High`, non-zero exit) exactly mirroring PTODO orphaned
+/// (task η #4559). `g-allow-unknown-id` stays `Severity::Medium` (a sync race
+/// on a freshly-filed cite must not hard-fail verify).
 ///
 /// Findings are returned in deterministic `(path, line)` order across all
 /// path-keyed lanes; the ζ inverse lane appends as a trailing sorted block.
@@ -2009,24 +1438,26 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
 /// that type for the exact counting boundary). [`check`] is the findings-only
 /// projection.
 // G-allow: pub for cross-crate test callers (tests/ptodo.rs pins the §6.6 scan-evidence counting contract); pub(crate) would break them. The in-file `check` delegation does not count as a caller (same-file callers are excluded by scripts/audit-orphan-producers.sh).
-pub fn check_with_stats(ctx: &AuditContext) -> (Vec<Finding>, ScanStats) {
+pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Finding>, ScanStats) {
     // §6.6 RUN evidence, accumulated inside the single sweep below — no second
     // walk, no second derivation. See [`ScanStats`].
     let mut stats = ScanStats::default();
     // Structural offenders (α) and cited markers (β) from the single scan_file
     // pass, kept separate so each feeds its own lane.
-    let mut struct_hits: Vec<(String, usize, Kind, String)> = Vec::new();
+    let mut struct_hits: Vec<(String, usize, StructuralKind, String)> = Vec::new();
     let mut cited: Vec<(String, usize, Vec<u32>, String)> = Vec::new();
     // G-allow owner-cite lines for the advisory lane (.rs files only).
     let mut g_allow_cited: Vec<(String, usize, Vec<u32>, String)> = Vec::new();
 
-    // Collect ls_files() once: the Vec drives the structural sweep; the HashSet
-    // is reused by the ζ inverse-lane membership test without a second git call.
-    let tracked_files: Vec<String> = ctx.git.ls_files();
-    let tracked_set: HashSet<String> = tracked_files.iter().cloned().collect();
+    // The listing drives the structural sweep; its paths also form the ζ
+    // inverse lane's membership set.
+    let tracked_set: HashSet<String> = tracked.paths().iter().cloned().collect();
 
-    for path in &tracked_files {
-        if !is_swept_ext(path) || is_allowlisted(path) {
+    for path in tracked.paths() {
+        let Some(lang) = SweptLang::of_path(path) else {
+            continue;
+        };
+        if is_allowlisted(path) {
             continue;
         }
         // Read the working tree directly (only enumeration is a git seam). Skip
@@ -2037,8 +1468,7 @@ pub fn check_with_stats(ctx: &AuditContext) -> (Vec<Finding>, ScanStats) {
         // Counted only after a successful read, so fail-safe skips above are
         // excluded from the §6.6 scan evidence by construction.
         stats.files_scanned += 1;
-        let is_rust = path.ends_with(".rs");
-        for (line_no, class, text) in scan_file(&content, is_rust) {
+        for (line_no, class, text) in scan_file(&content, lang) {
             stats.markers_examined += 1;
             match class {
                 LineClass::Structural(kind) => struct_hits.push((path.clone(), line_no, kind, text)),
@@ -2046,74 +1476,48 @@ pub fn check_with_stats(ctx: &AuditContext) -> (Vec<Finding>, ScanStats) {
             }
         }
         // G-allow advisory lane: scan // G-allow: owner-cite lines (.rs only).
-        // The walk already applies is_swept_ext + is_allowlisted, so reify-audit's
-        // own markers (allowlisted) self-exclude — consistent with §6.8.
-        if is_rust {
+        // The walk already applies the swept-extension + allowlist filters, so
+        // reify-audit's own markers (allowlisted) self-exclude — consistent with §6.8.
+        if lang.is_rust() {
             for (line_no, owners, text) in scan_g_allow_markers(&content) {
                 g_allow_cited.push((path.clone(), line_no, owners, text));
             }
         }
     }
 
-    // α structural findings, each tagged with its (path, line) sort key.
-    let mut keyed: Vec<(String, usize, Finding)> = struct_hits
+    // α structural findings.
+    let mut path_keyed: Vec<Finding> = struct_hits
         .into_iter()
         .map(|(path, line_no, kind, text)| {
-            let finding = Finding {
-                pattern: Pattern::PTodo,
-                severity: kind.severity(),
-                summary: format!("{}: line {}: {}", kind.as_str(), line_no, text),
-                task_id: path.clone(),
-                evidence: vec![EvidenceRef::File { path: path.clone() }],
-            };
-            (path, line_no, finding)
+            Finding::at_line(Kind::PTodo(kind.kind()), kind.severity(), path, line_no, None, text)
         })
         .collect();
 
-    // β liveness lane + ζ inverse lane + G-allow advisory lane: open the task
-    // DB read-only; on success resolve all three so they degrade together under
-    // the single §6.7 breadcrumb.
-    // A missing/unreadable DB (open error) OR a prepare/probe failure on an
-    // existing-but-corrupt DB (resolve error) degrades all DB-backed lanes fail-soft.
-    // The exit class is untouched (Medium-neutral) — 125 is reserved for genuine
-    // arg/IO misconfig, never an absent optional substrate.
-    let db_path = tasks_db_path(&ctx.project_root);
+    // β liveness lane + ζ inverse lane + G-allow advisory lane: all three read
+    // the run's status census, so they run or stay silent together.
     let mut inverse_findings: Vec<Finding> = Vec::new();
-    match open_tasks_db(&db_path).and_then(|conn| {
-        let live = resolve_liveness_keyed(&conn, &cited)?;
-        let inv = resolve_inverse(&conn, ctx.git, &tracked_set)?;
-        let g_allow = resolve_g_allow_owner_liveness(&conn, &g_allow_cited)?;
-        Ok((live, inv, g_allow))
-    }) {
-        Ok((live, inv, g_allow)) => {
-            stats.tasks_db = TasksDbMode::Present;
-            keyed.extend(live);
-            inverse_findings = inv;
-            // Insert G-allow findings into keyed so they sort with the other
-            // path-keyed lanes.  Severities flow through unchanged from
-            // resolve_g_allow_owner_liveness: g-allow-orphaned = Severity::High
-            // (hard gate, exactly like PTODO orphaned; task η #4559) and
-            // g-allow-unknown-id = Severity::Medium (DB-sync race, fail-soft;
-            // same reasoning as PTODO unknown-id staying Medium — PRD §8.4).
-            for f in g_allow {
-                let line_no = g_allow_finding_line(&f);
-                let path = f.task_id.clone();
-                keyed.push((path, line_no, f));
-            }
-        }
-        Err(_) => eprintln!(
-            "reify-audit: tasks.db unreachable at '{}' — PTODO liveness (β), inverse (ζ), and G-allow advisory lanes degraded; structural checks still run",
-            db_path.display()
-        ),
+    if let Some(statuses) = ctx.status_source().statuses() {
+        let corpus = ctx.task_metadata();
+        stats.tasks_db = DbUse::Read;
+        path_keyed.extend(resolve_liveness(statuses, corpus, &cited));
+        // G-allow findings sort with the other path-keyed lanes. Severities
+        // flow through unchanged: g-allow-orphaned = Severity::High (hard
+        // gate, exactly like PTODO orphaned; task η #4559) and
+        // g-allow-unknown-id = Severity::Medium (sync race, fail-soft; same
+        // reasoning as PTODO unknown-id staying Medium — PRD §8.4).
+        path_keyed.extend(resolve_g_allow_owner_liveness(statuses, &g_allow_cited));
+        inverse_findings = resolve_inverse(statuses, corpus, ctx.git(), &tracked_set);
     }
 
     // Deterministic merged order across structural + liveness + G-allow lanes:
-    // (path, line). A given line yields at most one structural/liveness entry
+    // Finding::sort_key, which for these lanes is (path, line), and the sort
+    // is stable, so the several dead cites of one marker line keep their cite
+    // order. A given line yields at most one structural/liveness entry
     // (scan_file emits one LineClass per line) but may yield one G-allow advisory
     // entry (// G-allow: lines are inert to scan_file — not a TODO/FIXME/HACK
     // marker, #[ignore], or stub — so there is no double-counting between lanes).
-    keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut out: Vec<Finding> = keyed.into_iter().map(|(_path, _line, finding)| finding).collect();
+    path_keyed.sort_by_cached_key(Finding::sort_key);
+    let mut out = path_keyed;
     // ζ inverse findings are already sorted by (task_id, path); append as a
     // deterministic trailing block. Deleted paths are absent from tracked_set
     // so they never share a (path,line) sort key with structural/liveness findings.
@@ -2155,8 +1559,8 @@ mod tests {
     /// Production [`check`] drives [`scan_file`] directly (it needs the `Cited`
     /// markers this filter discards), so this "structural = scan_file ∩ Structural"
     /// view lives here purely to exercise α's precedence unit tests.
-    fn classify_file(content: &str, is_rust: bool) -> Vec<(usize, Kind, String)> {
-        scan_file(content, is_rust)
+    fn classify_file(content: &str, lang: SweptLang) -> Vec<(usize, StructuralKind, String)> {
+        scan_file(content, lang)
             .into_iter()
             .filter_map(|(line_no, class, text)| match class {
                 LineClass::Structural(kind) => Some((line_no, kind, text)),
@@ -2408,20 +1812,6 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // §8.1 marker recognition — ignore attributes (.rs)
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn ignore_attr_forms() {
-        assert_eq!(ignore_attr("#[ignore]"), Some(IgnoreForm::Bare));
-        assert_eq!(ignore_attr("#[ignore = \"r\"]"), Some(IgnoreForm::WithReason));
-        // Indented bare form still recognised (trimmed-line start).
-        assert_eq!(ignore_attr("    #[ignore]"), Some(IgnoreForm::Bare));
-        // Doc-comment prose mentioning the attribute must NOT fire.
-        assert_eq!(ignore_attr("/// #[ignore]"), None);
-    }
-
-    // -------------------------------------------------------------------
     // §8.1 marker recognition — allow(dead_code) attributes (.rs, lane δ-A)
     // -------------------------------------------------------------------
 
@@ -2489,227 +1879,9 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // §8.2 citation resolution — canonical `#NNNN`
+    // §8.2 cites as `scan_file` classifies them (the grammar's own tests
+    // live in `cite_grammar.rs`)
     // -------------------------------------------------------------------
-
-    #[test]
-    fn canonical_cite_positives() {
-        assert!(has_canonical_cite("// TODO(#42): x"));
-        assert!(has_canonical_cite("see #4553"));
-        assert!(has_canonical_cite("#1"));
-        assert!(has_canonical_cite("#12345 five digits"));
-    }
-
-    #[test]
-    fn canonical_cite_negatives() {
-        assert!(!has_canonical_cite("bare # alone"));
-        assert!(!has_canonical_cite("#abc not digits"));
-        // 6-digit run exceeds the 1..=5 window — not a 5-digit prefix match.
-        assert!(!has_canonical_cite("#123456 six digits"));
-        // Space between `#` and digits.
-        assert!(!has_canonical_cite("# 42"));
-        // All-zero runs (`#0`, `#00`) are not valid task ids (ids start at 1).
-        assert!(!has_canonical_cite("// TODO(#0): x"));
-        assert!(!has_canonical_cite("see #00 here"));
-    }
-
-    // -------------------------------------------------------------------
-    // §8.2 cite extraction (β liveness lane) — `extract_cites`
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn extract_cites_collects_all_canonical_ids() {
-        // A single parenthesised cite.
-        assert_eq!(extract_cites("// TODO(#42): x"), vec![42]);
-        // Multiple bare cites in source order.
-        assert_eq!(extract_cites("see #1 and #200"), vec![1, 200]);
-        // Leading zeros are tolerated as long as the value is ≥1 (`#007` → 7).
-        assert_eq!(extract_cites("// TODO(#007): x"), vec![7]);
-    }
-
-    #[test]
-    fn extract_cites_rejects_non_cites() {
-        // `#` followed by non-digits → no cite.
-        assert_eq!(extract_cites("#abc"), Vec::<u32>::new());
-        // A bare `#` at line end → no cite.
-        assert_eq!(extract_cites("bare #"), Vec::<u32>::new());
-        // A 6-digit run exceeds the 1..=5 window (consistent with
-        // has_canonical_cite) → no cite (not a 5-digit prefix match).
-        assert_eq!(extract_cites("#123456"), Vec::<u32>::new());
-        // An all-zero run is not a valid task id (ids start at 1) → no cite, so
-        // `#0` falls through to the structural `untracked` classification.
-        assert_eq!(extract_cites("#0"), Vec::<u32>::new());
-        assert_eq!(extract_cites("// TODO(#00): x"), Vec::<u32>::new());
-    }
-
-    // -------------------------------------------------------------------
-    // §8.2 PRD-relative indices — the non-canonical `#N` register
-    //
-    // A PRD-relative `#N` (`PRD task #10`, `invariant #2`, `§7#5`) names an
-    // index INSIDE a PRD document, not a task id.  CLAUDE.md's TODO-citation
-    // convention already rules these out ("PRD-relative indices … resolve to
-    // `malformed-cite`"); these tests pin that the shared cite grammar
-    // implements it.  Measured basis for the population and the digit bound
-    // lives on `prd_relative_cite`.
-    // -------------------------------------------------------------------
-
-    /// Every measured PRD-relative form must be invisible to BOTH halves of the
-    /// cite grammar — `has_canonical_cite` false AND `extract_cites` empty —
-    /// because the two are required to stay lock-step.
-    ///
-    /// The first six are the class-(b) false positives lane δ-B would otherwise
-    /// report at High `orphaned` (all three ids resolve to REAL `done` tasks, so
-    /// each spuriously orphans); they are pinned VERBATIM from the live corpus.
-    /// The remainder are the sibling forms found by the same catalogue sweep.
-    #[test]
-    fn prd_relative_cite_positives() {
-        let lines = [
-            // ---- class (b), verbatim from the live corpus ----
-            // crates/reify-stdlib/src/fea.rs
-            "/// Diagnostic emission is deferred to PRD task #10 (Diagnostic mapping for",
-            // crates/reify-stdlib/src/fea.rs
-            "/// Diagnostic emission is deferred to PRD task #10.",
-            // crates/reify-stdlib/src/fea.rs
-            "///    is deferred to PRD task #10 (Diagnostic mapping for multi-case-",
-            // crates/reify-stdlib/src/fea.rs
-            "// Empty Map → Undef. Diagnostic emission deferred to PRD task #10",
-            // crates/reify-solver-elastic/src/boundary/dirichlet.rs
-            "/// a uniaxial-stretch scenario is deferred to the downstream PRD task #12",
-            // crates/reify-eval/src/geometry_ops.rs
-            "//   is not yet a hydrated Value::GeometryHandle (PRD invariant #2:",
-            // ---- sibling forms from the catalogue re-sweep ----
-            // Bare `invariant #N` needs no `PRD` token — all 52 repo-wide
-            // occurrences are single-digit PRD-local (engine_build.rs).
-            "///    `topology_attribute_table` debug_assert (invariant #4) never runs.",
-            "//! …) — all §7 rows #1 pinned end-to-end.",
-            // Glued PRD-artifact namespaces (`§X#N`, `Q#N`, `OQ#N`, `DD#N`, `T#N`).
-            "//! Step 3 tests: §7#5 positive path + all-three-kind parity + non-regression.",
-            "    // Repeatable per PRD §11 Open Q#4: each --purpose occurrence is one",
-            "/// returns a VALUE (Type::Feature), not a Selector — PRD D1 OQ#1.",
-            "/// subprocess (never FFI, PRD DD#4), composes a deterministic settings profile,",
-            "//! consumer (PRD T#11). Output is a [`crate::assembly::ElementStiffness`]",
-            // Spaced PRD-local nouns.
-            "//!   task μ (PRD §10 open-question #2).",
-            "//! lib.rs (see task 2035 design decision #5): both are used only by",
-            "// PRD docs/prds/v0_6/stdlib-namespace.md §7 boundary #3. The observable the PRD",
-            // Plural `tasks` under the ≤ 99 bound.
-            "/// until PRD tasks #10 land the engine",
-            // The snake_case spelling of the family-2 `design decision` noun,
-            // which the two-word case above does NOT exercise (that one is
-            // matched by the trailing `decision`-qualified-by-`design` arm,
-            // this one by the noun table itself).
-            "/// see design_decision #5 for the landed shape",
-            // The digit bound's own boundary, inclusive side: `#99` is the
-            // largest id the recogniser suppresses.  Its `#100` mirror is in
-            // `prd_relative_cite_negatives`.
-            "/// deferred to PRD task #99 (the last id inside the bound)",
-        ];
-        for line in lines {
-            assert!(
-                !has_canonical_cite(line),
-                "PRD-relative index must not be a canonical cite: {line}"
-            );
-            assert_eq!(
-                extract_cites(line),
-                Vec::<u32>::new(),
-                "PRD-relative index must extract no ids: {line}"
-            );
-        }
-    }
-
-    /// The mirror image: the rule must not suppress a single GENUINE cite.
-    /// Corpus-derived shapes plus synthetic four-digit controls — the
-    /// `#4553` family below is deliberately synthetic, because family 1 has
-    /// ZERO live four-digit exposure and pinning it is what makes the bound a
-    /// property rather than luck.
-    ///
-    /// Provenance comments name a FILE, never a line: nothing verifies a line
-    /// number here, and this test already caught one rotting (the
-    /// `detectors.rs` entry, whose prose this branch itself rewrote).
-    #[test]
-    fn prd_relative_cite_negatives() {
-        let cases: &[(&str, u32)] = &[
-            // crates/reify-compute-contract/src/elastic_result.rs
-            ("/// The `.ri` / gate exposure is deferred to consumer task #3787.", 3787),
-            // crates/reify-core/src/diagnostics.rs
-            ("/// — that wiring is blocked on VolumeMesh realization (task #2947), mirroring", 2947),
-            // crates/reify-eval/src/compute_targets/elastic_static.rs
-            ("/// resolution (deferred to P2 / task #4092): reads each support's raw", 4092),
-            // crates/reify-eval/src/engine_build.rs
-            ("/// deferred to task ζ (#3437, Manifold execute arm) + new cross-kernel", 3437),
-            // crates/reify-eval/src/detectors.rs — the class-(c) line this
-            // branch truth-corrected, quoted at its CURRENT text ("resolved
-            // by", not the pre-fix "deferred to"). The correction changed the
-            // prose, never the citation, which is what this case asserts.
-            ("// comment for that drift-risk trade-off (resolved by task μ, #5062).", 5062),
-            // crates/reify-eval/src/engine_edit.rs
-            ("//      not yet in any `diff_*` helper (tracked by #4686);", 4686),
-            // The three-digit legacy ids that must survive the `task #N ≤ 99`
-            // guard — the only genuine sub-4-digit `task #N` cites in the repo.
-            // crates/reify-compiler/src/stdlib_loader.rs
-            ("        // Reconstruction of lost work from task #333 per PRD §Slice B.", 333),
-            // crates/reify-lsp/tests/incremental_eval_benchmark.rs
-            ("//! Re-establishes the deliverable from task #479 that was lost when commit 00a86da53", 479),
-            // crates/reify-expr/tests/field_eval_tests.rs
-            ("/// where inner_field is None (a separate task #630 adds FieldSourceKind::Gradient", 630),
-            // The digit bound's own boundary, exclusive side.  `#99` (its
-            // mirror in `prd_relative_cite_positives`) is suppressed and `#100`
-            // is not: the single most load-bearing constant in the recogniser,
-            // pinned at the step rather than only at 2-vs-3 digits.
-            ("/// deferred to PRD task #100 (the first id outside the bound)", 100),
-            // ---- the digit bound must be UNIFORM across all three families ----
-            // The one tracked line repo-wide that puts a REAL task id in
-            // family-2 register: `git grep -nE '(invariants?|rows?|boundary)
-            // #[0-9]{3,}'` over ALL tracked files returns exactly this hit, and
-            // #5238 is `done` — terminal — and owns that very file.  An
-            // unbounded family does not merely mute such a cite: it DOWNGRADES
-            // a High `orphaned` finding on a marker line and ERASES the
-            // candidate outright on a δ-B one, both invisible to §6.6 — so the
-            // bound has to be pinned here.
-            // crates/reify-eval/tests/engine_eval_commit_migration.rs
-            ("/// This is the invariant #5238 nearly lost: both let evaluators used to emit", 5238),
-            // Synthetic four-digit forms for every family that carried no
-            // bound of its own.  Family 1 has ZERO live four-digit exposure
-            // (measure with the detector's own allowlisted crate excluded —
-            // `':!crates/reify-audit/*'` — or the five lines directly below
-            // match their own sweep), so pinning it here is what makes the
-            // shape a PROPERTY rather than luck.  Method and counts: PRD §16
-            // Row 2.
-            ("//! superseded by §7#4553 in the ratchet", 4553),
-            ("//! superseded by T#4553 in the ratchet", 4553),
-            ("//! superseded by Q#4553 in the ratchet", 4553),
-            ("//! superseded by OQ#4553 in the ratchet", 4553),
-            ("//! superseded by DD#4553 in the ratchet", 4553),
-            // Family 2 — every spaced PRD-local noun, four-digit.
-            ("/// see row #4553 for the landed shape", 4553),
-            ("/// see rows #4553 for the landed shape", 4553),
-            ("/// see boundary #4553 for the landed shape", 4553),
-            ("/// see open-question #4553 for the landed shape", 4553),
-            ("/// see design decision #4553 for the landed shape", 4553),
-        ];
-        for (line, id) in cases {
-            assert!(
-                has_canonical_cite(line),
-                "genuine cite must stay canonical: {line}"
-            );
-            assert_eq!(extract_cites(line), vec![*id], "genuine cite id: {line}");
-        }
-    }
-
-    /// Classification is per-`#N`-OCCURRENCE, never per-line: six live lines
-    /// carry BOTH idioms, so a per-line verdict would either lose a real cite or
-    /// resurrect a PRD-relative one.
-    #[test]
-    fn prd_relative_cite_is_per_occurrence_not_per_line() {
-        // crates/reify-mesh-morph/src/eligibility.rs
-        let co_cite = "/// visibility scheme (PRD task #11, task #2948) maintain separate counters";
-        assert!(has_canonical_cite(co_cite));
-        assert_eq!(extract_cites(co_cite), vec![2948]);
-        // crates/reify-mesh-morph/tests/chain_degradation.rs
-        let provenance = "//! Provenance: task #2951 (PRD task #14).";
-        assert!(has_canonical_cite(provenance));
-        assert_eq!(extract_cites(provenance), vec![2951]);
-    }
 
     /// The digit bound is a property of the PRD-relative REGISTER — a
     /// document-local index is small — NOT of the `task` noun.  Whether a `#N`
@@ -2731,14 +1903,14 @@ mod tests {
         // silent (it discards `Cited`), which is what excludes `MalformedCite`.
         let marker = "// TODO: the invariant #5238 nearly lost";
         assert_eq!(
-            scan_file(marker, true),
+            scan_file(marker, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![5238]), marker.to_string())],
             "family 2 must not swallow a four-digit cite on a marker line"
         );
         assert_eq!(
-            classify_file(marker, true),
+            classify_file(marker, SweptLang::Rust),
             vec![],
-            "a genuine cite must not degrade to Kind::MalformedCite: {marker}"
+            "a genuine cite must not degrade to StructuralKind::MalformedCite: {marker}"
         );
 
         // (ii) Lane δ-B, arm (7).  δ-B is cite-ANCHORED, so an unbounded family
@@ -2748,7 +1920,7 @@ mod tests {
         // assertion can actually fail.
         let delta_b = "/// hydration is blocked on the invariant #5238 landing";
         assert_eq!(
-            scan_file(delta_b, true),
+            scan_file(delta_b, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![5238]), delta_b.to_string())],
             "cite-anchored δ-B must still see a four-digit cite in family-2 register"
         );
@@ -2758,85 +1930,10 @@ mod tests {
         // cite.  That equality is the property under test.
         let control = "// TODO: see task #5238 nearly lost";
         assert_eq!(
-            scan_file(control, true),
+            scan_file(control, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![5238]), control.to_string())],
             "family 3's existing bound must keep this line's cite canonical"
         );
-    }
-
-    // -------------------------------------------------------------------
-    // §8.2/§6.4 malformed citations — Greek / PRD-relative / legacy
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn malformed_cite_positives() {
-        assert!(has_malformed_cite("// TODO(task δ): migrate")); // Greek
-        assert!(has_malformed_cite("tracked in task α")); // Greek, no space-after-paren
-        assert!(has_malformed_cite("// TODO(task-5): later")); // PRD-relative
-        assert!(has_malformed_cite("// TODO: see task 4553")); // legacy space form
-        assert!(has_malformed_cite("// TODO: see task_4553")); // legacy underscore form
-    }
-
-    #[test]
-    fn malformed_cite_negatives() {
-        // Canonical-only line must not be reported malformed (no `task` token).
-        assert!(!has_malformed_cite("// TODO(#4553): migrate"));
-        // Ordinary prose, no task+cite shape.
-        assert!(!has_malformed_cite("the multitasking scheduler runs"));
-        // A bare canonical cite.
-        assert!(!has_malformed_cite("resolved in #4553"));
-        // `task` embedded in a larger word (no left boundary) must NOT match,
-        // even when followed by a separator + digit (`multitask 5`).
-        assert!(!has_malformed_cite("// TODO: schedule multitask 5 jobs"));
-    }
-
-    /// A PRD-relative `task(s) #N` on a REAL marker line is a banned citation
-    /// form — the behaviour CLAUDE.md's TODO-citation convention already
-    /// mandates ("PRD-relative indices … resolve to `malformed-cite`") and
-    /// which §8.2's grammar missed for the `#N` spelling.
-    ///
-    /// The two OTHER families are the negative half, and the asymmetry is
-    /// deliberate: `§7#5` / `invariant #2` are cross-references into a
-    /// document, not citation attempts, so a marker carrying one and nothing
-    /// else never claimed to be tracked and must stay `untracked` (High) rather
-    /// than soften to the Medium advisory merely because its prose names a PRD
-    /// section.  See [`PrdCiteFamily`]; the end-to-end disposition is pinned by
-    /// `marker_with_prd_reference_only_is_untracked`.
-    ///
-    /// Every line here is a lone PRD-relative cite: a marker whose `#N` is NOT
-    /// in PRD-relative context (`// TODO(#10): …`) is `Cited` at arm (3) and
-    /// never consults this fn at all, so pinning such a line here would assert
-    /// a state the detector cannot reach.
-    ///
-    /// **Vacuous on the live corpus today, deliberately.** A sweep of every
-    /// marker-lane line (`#[ignore]`, TODO/FIXME/HACK, stub macro, δ-A) found
-    /// ZERO carrying a PRD-relative-shaped cite, under both a narrow and the
-    /// full rule.  That is why this arm is pinned hermetically here rather than
-    /// by a corpus assertion — and it is also why this change adds no new
-    /// `malformed-cite` finding to the live corpus.
-    #[test]
-    fn malformed_cite_prd_relative() {
-        // Family 3 — `task #N` under the ≤ 99 digit bound, the only register
-        // that spells a citation attempt.
-        assert!(has_malformed_cite("// TODO: wire the diagnostic per PRD task #10"));
-        assert!(has_malformed_cite("// FIXME: subsumed by PRD tasks #12"));
-        // Family 2 — a spaced PRD-local noun. NOT a citation attempt.
-        assert!(!has_malformed_cite("// FIXME: blocked on PRD invariant #2"));
-        // Family 1 — a glued PRD-artifact namespace. NOT a citation attempt.
-        assert!(!has_malformed_cite("// HACK: see §7#5"));
-        assert!(!has_malformed_cite("// HACK: see OQ#1"));
-        // Mirror image: a genuine cite is NOT malformed, and neither are the
-        // three-digit legacy ids the digit bound has to let through.
-        assert!(!has_malformed_cite("// TODO(#4092): real task"));
-        assert!(!has_malformed_cite(
-            "        // Reconstruction of lost work from task #333 per PRD §Slice B."
-        ));
-        assert!(!has_malformed_cite(
-            "//! Re-establishes the deliverable from task #479 that was lost when commit 00a86da53"
-        ));
-        assert!(!has_malformed_cite(
-            "/// where inner_field is None (a separate task #630 adds FieldSourceKind::Gradient"
-        ));
     }
 
     /// Pass 1 must stand on its own, not on a caller-side precondition.
@@ -2860,10 +1957,10 @@ mod tests {
         // …and end to end, the marker stays `Cited` on its genuine id alone —
         // reaching the β liveness lane, not the structural taxonomy.
         assert_eq!(
-            scan_file(mixed, true),
+            scan_file(mixed, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![4553]), mixed.to_string())]
         );
-        assert!(classify_file(mixed, true).is_empty());
+        assert!(classify_file(mixed, SweptLang::Rust).is_empty());
         // The control: strip the genuine cite and the same line IS malformed,
         // so the guard suppresses nothing it should not.
         assert!(has_malformed_cite("// TODO: supersedes PRD task #10"));
@@ -2881,12 +1978,12 @@ mod tests {
     /// lane δ-A's malformed branch.
     #[test]
     fn classify_file_marker_with_prd_relative_cite_is_malformed() {
-        let got = classify_file("// TODO: deferred to PRD task #10", true);
+        let got = classify_file("// TODO: deferred to PRD task #10", SweptLang::Rust);
         assert_eq!(
             got,
             vec![(
                 1,
-                Kind::MalformedCite,
+                StructuralKind::MalformedCite,
                 "// TODO: deferred to PRD task #10".to_string()
             )]
         );
@@ -2917,8 +2014,8 @@ mod tests {
             "// TODO: widen boundary #3 once the shape settles",
         ] {
             assert_eq!(
-                classify_file(line, true),
-                vec![(1, Kind::Untracked, line.to_string())],
+                classify_file(line, SweptLang::Rust),
+                vec![(1, StructuralKind::Untracked, line.to_string())],
                 "a PRD reference is not a citation attempt: {line}"
             );
         }
@@ -3000,6 +2097,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn swept_lang_of_path_classifies_every_swept_extension() {
+        for (p, lang) in [
+            ("a.rs", SweptLang::Rust),
+            ("X.RS", SweptLang::Rust),
+            ("b.ri", SweptLang::SlashComment),
+            ("e.ts", SweptLang::SlashComment),
+            ("f.tsx", SweptLang::SlashComment),
+            ("g.js", SweptLang::SlashComment),
+            ("c.sh", SweptLang::HashComment),
+            ("d.py", SweptLang::HashComment),
+        ] {
+            assert_eq!(SweptLang::of_path(p), Some(lang), "{p}");
+        }
+        for p in ["a.md", "b.toml"] {
+            assert_eq!(SweptLang::of_path(p), None, "{p}");
+        }
+        assert!(SweptLang::Rust.is_rust());
+        assert!(!SweptLang::SlashComment.is_rust());
+        assert!(!SweptLang::HashComment.is_rust());
+        assert!(SweptLang::Rust.has_slash_line_comments());
+        assert!(SweptLang::SlashComment.has_slash_line_comments());
+        assert!(!SweptLang::HashComment.has_slash_line_comments());
+    }
+
     // -------------------------------------------------------------------
     // §8 per-file classification orchestration (precedence)
     // -------------------------------------------------------------------
@@ -3007,7 +2129,7 @@ mod tests {
     #[test]
     fn classify_file_precedence_rust() {
         // Each line exercises exactly one §8 precedence rule; line numbers are
-        // 1-based. is_rust=true so macro/ignore rules are live.
+        // 1-based. SweptLang::Rust so macro/ignore rules are live.
         let lines = [
             "// TODO(#4553): cited",              // 1 (a) canonical cite -> no entry
             "// tracked as a follow-up task",     // 2 (b) phantom, no cite -> PhantomTracking
@@ -3021,16 +2143,16 @@ mod tests {
             "    todo!(\"later\")",               // 10 macro, no cite above -> Untracked
         ];
         let content = lines.join("\n");
-        let got = classify_file(&content, true);
+        let got = classify_file(&content, SweptLang::Rust);
 
-        let expected: Vec<(usize, Kind, String)> = vec![
-            (2, Kind::PhantomTracking, "// tracked as a follow-up task".to_string()),
-            (3, Kind::MalformedCite, "// TODO(task δ): migrate".to_string()),
-            (4, Kind::Untracked, "// TODO: wire this".to_string()),
-            (5, Kind::BareIgnore, "#[ignore]".to_string()),
+        let expected: Vec<(usize, StructuralKind, String)> = vec![
+            (2, StructuralKind::PhantomTracking, "// tracked as a follow-up task".to_string()),
+            (3, StructuralKind::MalformedCite, "// TODO(task δ): migrate".to_string()),
+            (4, StructuralKind::Untracked, "// TODO: wire this".to_string()),
+            (5, StructuralKind::BareIgnore, "#[ignore]".to_string()),
             // γ: blocker-prose reason "blocked" → Untracked (was "no entry" pre-γ).
-            (6, Kind::Untracked, "#[ignore = \"blocked\"]".to_string()),
-            (10, Kind::Untracked, "todo!(\"later\")".to_string()),
+            (6, StructuralKind::Untracked, "#[ignore = \"blocked\"]".to_string()),
+            (10, StructuralKind::Untracked, "todo!(\"later\")".to_string()),
         ];
         assert_eq!(got, expected);
     }
@@ -3050,12 +2172,12 @@ mod tests {
             "#[ignore]",                              // 3 bare -> Structural(BareIgnore)
         ];
         let content = lines.join("\n");
-        let got = scan_file(&content, true);
+        let got = scan_file(&content, SweptLang::Rust);
 
         let expected: Vec<(usize, LineClass, String)> = vec![
-            (1, LineClass::Structural(Kind::Untracked),
+            (1, LineClass::Structural(StructuralKind::Untracked),
              "#[ignore = \"pending fillet binding\"]".to_string()),
-            (3, LineClass::Structural(Kind::BareIgnore), "#[ignore]".to_string()),
+            (3, LineClass::Structural(StructuralKind::BareIgnore), "#[ignore]".to_string()),
         ];
         assert_eq!(got, expected);
     }
@@ -3066,12 +2188,12 @@ mod tests {
     #[test]
     fn scan_file_ignore_non_canonical_form_blocker_prose() {
         let content = "#[ignore=\"pending fillet binding\"]";
-        let got = scan_file(content, true);
+        let got = scan_file(content, SweptLang::Rust);
         assert_eq!(
             got,
             vec![(
                 1,
-                LineClass::Structural(Kind::Untracked),
+                LineClass::Structural(StructuralKind::Untracked),
                 "#[ignore=\"pending fillet binding\"]".to_string(),
             )]
         );
@@ -3083,7 +2205,7 @@ mod tests {
 
     #[test]
     fn scan_file_emits_cited_and_structural() {
-        // is_rust=true so the macro / #[ignore] rules are live.
+        // SweptLang::Rust so the macro / #[ignore] rules are live.
         let lines = [
             "// TODO(#4553): x",          // 1 comment marker + canonical cite -> Cited([4553])
             "// #42",                     // 2 cite-only, no marker -> no entry (prev for 3)
@@ -3094,22 +2216,22 @@ mod tests {
         ];
         let content = lines.join("\n");
 
-        let got = scan_file(&content, true);
+        let got = scan_file(&content, SweptLang::Rust);
         let expected: Vec<(usize, LineClass, String)> = vec![
             (1, LineClass::Cited(vec![4553]), "// TODO(#4553): x".to_string()),
             (3, LineClass::Cited(vec![42]), "todo!()".to_string()),
             // γ cite-first: reason "see #42" has a canonical cite → Cited([42]).
             (4, LineClass::Cited(vec![42]), "#[ignore = \"see #42\"]".to_string()),
-            (5, LineClass::Structural(Kind::Untracked), "// TODO: wire this".to_string()),
+            (5, LineClass::Structural(StructuralKind::Untracked), "// TODO: wire this".to_string()),
         ];
         assert_eq!(got, expected);
 
         // Regression: classify_file is exactly scan_file filtered to its
         // Structural variants — the Cited markers (1, 3, 4) and the suppressed
         // lines (2, 6) drop out, leaving byte-identical α output.
-        let classified = classify_file(&content, true);
-        let expected_structural: Vec<(usize, Kind, String)> =
-            vec![(5, Kind::Untracked, "// TODO: wire this".to_string())];
+        let classified = classify_file(&content, SweptLang::Rust);
+        let expected_structural: Vec<(usize, StructuralKind, String)> =
+            vec![(5, StructuralKind::Untracked, "// TODO: wire this".to_string())];
         assert_eq!(classified, expected_structural);
     }
 
@@ -3125,7 +2247,7 @@ mod tests {
     fn scan_file_allow_dead_code_cited() {
         let line = "#[allow(dead_code)] // production wiring pending task #4744 (volume-mesh)";
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![4744]), line.to_string())]
         );
     }
@@ -3136,8 +2258,8 @@ mod tests {
     fn scan_file_allow_dead_code_uncited() {
         let line = "#[allow(dead_code)] // wiring pending the morph rewrite";
         assert_eq!(
-            scan_file(line, true),
-            vec![(1, LineClass::Structural(Kind::Untracked), line.to_string())]
+            scan_file(line, SweptLang::Rust),
+            vec![(1, LineClass::Structural(StructuralKind::Untracked), line.to_string())]
         );
     }
 
@@ -3161,8 +2283,8 @@ mod tests {
         let line =
             "#[allow(dead_code)] // production wiring deferred to task 4050 (in-realization conversion executor)";
         assert_eq!(
-            scan_file(line, true),
-            vec![(1, LineClass::Structural(Kind::MalformedCite), line.to_string())]
+            scan_file(line, SweptLang::Rust),
+            vec![(1, LineClass::Structural(StructuralKind::MalformedCite), line.to_string())]
         );
     }
 
@@ -3180,7 +2302,7 @@ mod tests {
             // (crates/reify-eval/src/cache.rs:968, :1013).
             "#[allow(dead_code)] // superseded by mark_pending_with_cause",
         ];
-        assert_eq!(scan_file(&lines.join("\n"), true), vec![]);
+        assert_eq!(scan_file(&lines.join("\n"), SweptLang::Rust), vec![]);
     }
 
     /// SCOPE-3: the §6.8 inline escape is precedence arm (1), ahead of every
@@ -3189,7 +2311,7 @@ mod tests {
     #[test]
     fn scan_file_allow_dead_code_escape_wins() {
         let line = "#[allow(dead_code)] // pending #1234  // ptodo:allow";
-        assert_eq!(scan_file(line, true), vec![]);
+        assert_eq!(scan_file(line, SweptLang::Rust), vec![]);
     }
 
     /// δ-A is `.rs`-gated, keeping the `.sh`/`.py`/`.ts`/`.ri` blast radius at
@@ -3198,7 +2320,7 @@ mod tests {
     #[test]
     fn scan_file_allow_dead_code_non_rust() {
         let line = "#[allow(dead_code)] // production wiring pending task #4744 (volume-mesh)";
-        assert_eq!(scan_file(line, false), vec![]);
+        assert_eq!(scan_file(line, SweptLang::SlashComment), vec![]);
     }
 
     /// Precedence: a line carrying BOTH an allow-attribute and a real comment
@@ -3209,7 +2331,7 @@ mod tests {
     fn scan_file_allow_dead_code_marker_lane_wins() {
         let line = "#[allow(dead_code)] // TODO(#1234): pending the rewrite";
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![1234]), line.to_string())]
         );
     }
@@ -3237,7 +2359,7 @@ mod tests {
             "/// `dispatch_volume_mesh` (blocked on task #2947).  The future dispatcher will",
         ] {
             assert_eq!(
-                scan_file(line, true),
+                scan_file(line, SweptLang::Rust),
                 vec![(1, LineClass::Cited(vec![2947]), line.trim().to_string())],
                 "δ-B positive not classified Cited([2947]): {line}"
             );
@@ -3254,7 +2376,7 @@ mod tests {
             "//! Envelope assembly is deferred to task #2947.",
         ] {
             assert_eq!(
-                scan_file(line, true),
+                scan_file(line, SweptLang::Rust),
                 vec![(1, LineClass::Cited(vec![2947]), line.trim().to_string())],
                 "δ-B opener not recognised: {line}"
             );
@@ -3276,7 +2398,7 @@ mod tests {
             "    // --- mark_pruned_pending producer tests (task #4739 γ) ---",
         ] {
             assert_eq!(
-                scan_file(line, true),
+                scan_file(line, SweptLang::Rust),
                 vec![],
                 "δ-B over-fired on an identifier-class line: {line}"
             );
@@ -3308,7 +2430,7 @@ mod tests {
             "    /// rather than partially constructing a sub-handle (PRD invariant #2).",
         ] {
             assert_eq!(
-                scan_file(line, true),
+                scan_file(line, SweptLang::Rust),
                 vec![],
                 "δ-B over-fired on a PRD-relative line: {line}"
             );
@@ -3327,7 +2449,7 @@ mod tests {
             "// the envelope path is blocked on the solver rewrite",
         ] {
             assert_eq!(
-                scan_file(line, true),
+                scan_file(line, SweptLang::Rust),
                 vec![],
                 "δ-B is cite-anchored and must not emit a structural kind: {line}"
             );
@@ -3346,7 +2468,7 @@ mod tests {
     fn scan_file_delta_b_negative_g_allow_line() {
         let line = "// G-allow: shared display formatter input type (PRD display-unit-preference §6.2); the four surfaces route onto it in L4 task #5235 (pending) — no non-test caller until then";
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![],
             "δ-B must delegate G-allow lines to their owner lane"
         );
@@ -3374,7 +2496,7 @@ mod tests {
         );
         // …and so is δ-B, by the `g_allow_marker_body` guard.
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![],
             "an owner-less G-allow line stays delegated to the G-allow lane"
         );
@@ -3382,7 +2504,7 @@ mod tests {
         // so the guard, not the prose or the cites, is what silences it.
         let plain = "// envelope assembly is deferred to #4092";
         assert_eq!(
-            scan_file(plain, true),
+            scan_file(plain, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![4092]), plain.to_string())]
         );
     }
@@ -3402,7 +2524,7 @@ mod tests {
     fn scan_file_delta_b_negative_trailing_comment() {
         let trailing = "let x = f(); // wiring is deferred to task #2947";
         assert_eq!(
-            scan_file(trailing, true),
+            scan_file(trailing, SweptLang::Rust),
             vec![],
             "a trailing comment after code is out of δ-B's scope"
         );
@@ -3410,7 +2532,7 @@ mod tests {
         // code prefix is the only difference the assertion above turns on.
         let full_line = "// wiring is deferred to task #2947";
         assert_eq!(
-            scan_file(full_line, true),
+            scan_file(full_line, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![2947]), full_line.to_string())]
         );
     }
@@ -3423,7 +2545,7 @@ mod tests {
     fn scan_file_delta_b_marker_lane_wins() {
         let line = "// TODO(#1234): blocked on task #2947 landing";
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![1234, 2947]), line.to_string())]
         );
     }
@@ -3436,7 +2558,7 @@ mod tests {
     fn scan_file_delta_b_allow_dead_code_lane_wins() {
         let line = "#[allow(dead_code)] // production wiring pending task #4744 (volume-mesh)";
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![4744]), line.to_string())]
         );
     }
@@ -3446,18 +2568,31 @@ mod tests {
     #[test]
     fn scan_file_delta_b_escape_wins() {
         let line = "/// wiring is blocked on task #2947 // ptodo:allow";
-        assert_eq!(scan_file(line, true), vec![]);
+        assert_eq!(scan_file(line, SweptLang::Rust), vec![]);
     }
 
-    /// δ-B is `.rs`-only. Asserted through `scan_file` rather than
+    /// δ-B is `.rs`-only; δ-C is not. Asserted through `scan_file` rather than
     /// `classify_file`, because `classify_file` discards `Cited` entries and so
-    /// would report "nothing" even if the lane HAD fired — the assertion has to
+    /// would report "nothing" even if a lane HAD fired — the assertion has to
     /// be able to fail.
     #[test]
-    fn scan_file_delta_b_non_rust() {
-        let line = "// wiring is blocked on task #2947";
-        assert_eq!(scan_file(line, false), vec![]);
-        assert_eq!(classify_file(line, false), vec![]);
+    fn scan_file_delta_b_is_rust_only_delta_c_is_not() {
+        // `blocked on task #2947` is owner-position, so δ-C claims it in every
+        // `//`-comment language and in none other.
+        let owner = "// wiring is blocked on task #2947";
+        assert_eq!(scan_file(owner, SweptLang::HashComment), vec![]);
+        assert_eq!(
+            scan_file(owner, SweptLang::SlashComment),
+            vec![(1, LineClass::Cited(vec![2947]), owner.to_string())]
+        );
+        assert_eq!(classify_file(owner, SweptLang::SlashComment), vec![]);
+        // A deferral whose cite is NOT owner-position is δ-B's alone: Rust only.
+        let deferral = "// wiring is pending (see #2947)";
+        assert_eq!(scan_file(deferral, SweptLang::SlashComment), vec![]);
+        assert_eq!(
+            scan_file(deferral, SweptLang::Rust),
+            vec![(1, LineClass::Cited(vec![2947]), deferral.to_string())]
+        );
     }
 
     /// A repeated cite id on one line yields ONE id, not two. `resolve_liveness`
@@ -3469,19 +2604,19 @@ mod tests {
     fn scan_file_dedups_repeated_cite_on_one_line() {
         let delta_b = "/// blocked on #2947; #2947 tracks the dispatcher";
         assert_eq!(
-            scan_file(delta_b, true),
+            scan_file(delta_b, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![2947]), delta_b.to_string())]
         );
         let marker = "// TODO(#2947): see #2947 for the dispatcher";
         assert_eq!(
-            scan_file(marker, true),
+            scan_file(marker, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![2947]), marker.to_string())]
         );
         // Distinct ids still come through in source order — the dedup drops
         // repeats, never collapses the multi-cite case.
         let two = "/// blocked on #2947 and #4092; #2947 first";
         assert_eq!(
-            scan_file(two, true),
+            scan_file(two, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![2947, 4092]), two.to_string())]
         );
     }
@@ -3489,7 +2624,7 @@ mod tests {
     /// δ-B emits NO structural kind, ever — the whole lane is invisible to α
     /// and reaches only the unchanged β liveness lane. Pinned as its own
     /// assertion because it is the property that keeps §8.3's taxonomy (and
-    /// therefore `STRUCTURAL_KINDS`, `fingerprint` and the §8.4 severity map)
+    /// therefore `STRUCTURAL_KINDS`, `Finding::fingerprint` and the §8.4 severity map)
     /// byte-unchanged by this lane.
     #[test]
     fn scan_file_delta_b_emits_no_structural_kind() {
@@ -3499,7 +2634,168 @@ mod tests {
             "//! Envelope assembly is deferred to task #2947.",
         ]
         .join("\n");
-        assert_eq!(classify_file(&content, true), vec![]);
+        assert_eq!(classify_file(&content, SweptLang::Rust), vec![]);
+    }
+
+    // -------------------------------------------------------------------
+    // §8.1 lane δ-C — owner-position task cites in ordinary comments
+    // -------------------------------------------------------------------
+
+    /// The `scan_file` result for a one-line `content` that arm (8) — or any
+    /// other `Cited` arm — claims with `ids`.
+    fn cited_line(line: &str, ids: &[u32]) -> Vec<(usize, LineClass, String)> {
+        vec![(1, LineClass::Cited(ids.to_vec()), line.trim().to_string())]
+    }
+
+    /// The `.ri` worked-case shapes, one per rule: (L), (S), (R).
+    #[test]
+    fn scan_file_delta_c_positives_slash_comment() {
+        for line in [
+            "// Growth of `Part` is owned by #4578.",
+            "//                          grows once task 4578 lands the registry.",
+            "/// Task 4578 will grow `Part` into a full structure.",
+        ] {
+            assert_eq!(
+                scan_file(line, SweptLang::SlashComment),
+                cited_line(line, &[4578]),
+                "{line}"
+            );
+        }
+    }
+
+    /// On Rust, the legacy spelling reaches lines δ-B cannot: neither carries
+    /// a canonical cite.
+    #[test]
+    fn scan_file_delta_c_positives_legacy_spelling_on_rust() {
+        for (line, id) in [
+            (
+                "// resolution semantics are deferred to task 3477/3558.",
+                3477,
+            ),
+            ("/// validation is owned by task 4092).", 4092),
+        ] {
+            assert!(
+                !has_canonical_cite(line),
+                "δ-B must not be able to claim: {line}"
+            );
+            assert_eq!(
+                scan_file(line, SweptLang::Rust),
+                cited_line(line, &[id]),
+                "{line}"
+            );
+        }
+    }
+
+    /// Wherever arm (8) claims a line, its payload is the OWNER cites only: a
+    /// provenance cite sharing the line does not reach β through δ-C. On Rust
+    /// that holds only on lines δ-B leaves alone; a δ-B line keeps δ-B's
+    /// all-cites payload, pinned by `scan_file_delta_c_precedence`.
+    #[test]
+    fn scan_file_delta_c_mixed_line_yields_only_the_owner() {
+        let line = "// introduced by #4578; growth owned by #7097";
+        assert!(!has_deferral_prose(line), "δ-B must not claim: {line}");
+        for lang in [SweptLang::Rust, SweptLang::SlashComment] {
+            assert_eq!(scan_file(line, lang), cited_line(line, &[7097]), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn scan_file_delta_c_dedups_canonical_and_legacy_cites() {
+        let line = "// owned by #4578 and Task 4578 will grow it";
+        assert_eq!(
+            scan_file(line, SweptLang::SlashComment),
+            cited_line(line, &[4578])
+        );
+    }
+
+    #[test]
+    fn scan_file_delta_c_negatives() {
+        for line in [
+            // Provenance.
+            "// introduced by #4578",
+            "// marker declared in this module (task 4578, per",
+            "// was a placeholder until #4578 renamed it",
+            // PRD-relative: canonical and legacy spellings share §8.2's bound.
+            "/// Diagnostic emission is owned by PRD task #10",
+            "// deferred to task 10",
+            // A trailing comment after code is out of scope.
+            "let x = 1; // owned by #4578",
+            // The `// G-allow:` register is delegated to its own lane.
+            "// G-allow: shared seam; owned by #4578 — no caller yet",
+            // The §6.8 escape.
+            "// owned by #4578 // ptodo:allow",
+        ] {
+            for lang in [SweptLang::Rust, SweptLang::SlashComment] {
+                assert_eq!(scan_file(line, lang), vec![], "{lang:?}: {line}");
+            }
+        }
+    }
+
+    /// `#`-comment languages are out of scope: `//` there is not a comment of
+    /// the file's own language (heredoc-embedded code, fixture data).
+    #[test]
+    fn scan_file_delta_c_skips_hash_comment_languages() {
+        for line in ["// owned by #4578", "# owned by #4578"] {
+            assert_eq!(scan_file(line, SweptLang::HashComment), vec![], "{line}");
+        }
+    }
+
+    /// δ-C is appended LAST: every earlier arm keeps its lines, and a line
+    /// still yields at most one entry.
+    #[test]
+    fn scan_file_delta_c_precedence() {
+        // Arm (3): same payload, owned by the marker lane, pushed once.
+        let marker = "// TODO(#4578): owned by #4578";
+        assert_eq!(
+            scan_file(marker, SweptLang::SlashComment),
+            cited_line(marker, &[4578])
+        );
+        // Arm (3): a marker with only a legacy cite stays malformed-cite.
+        let malformed = "// TODO: owned by task 4578";
+        assert_eq!(
+            scan_file(malformed, SweptLang::SlashComment),
+            vec![(
+                1,
+                LineClass::Structural(StructuralKind::MalformedCite),
+                malformed.to_string()
+            )]
+        );
+        // Arm (7): on Rust δ-B wins, keeping its ALL-canonical-cites payload;
+        // where δ-B does not run, δ-C resolves the owner alone.
+        let delta_b = "/// introduced by #2330; wiring is blocked on task #2947";
+        assert_eq!(
+            scan_file(delta_b, SweptLang::Rust),
+            cited_line(delta_b, &[2330, 2947])
+        );
+        assert_eq!(
+            scan_file(delta_b, SweptLang::SlashComment),
+            cited_line(delta_b, &[2947])
+        );
+        // Arm (6): an uncited phantom claim stays structural.
+        let phantom = "// tracked separately, owned by task 4578";
+        assert_eq!(
+            scan_file(phantom, SweptLang::SlashComment),
+            vec![(
+                1,
+                LineClass::Structural(StructuralKind::PhantomTracking),
+                phantom.to_string()
+            )]
+        );
+    }
+
+    /// δ-C emits NO structural kind, so §8.3's taxonomy, `STRUCTURAL_KINDS`
+    /// and `Finding::fingerprint` are untouched by it.
+    #[test]
+    fn scan_file_delta_c_emits_no_structural_kind() {
+        let content = [
+            "// Growth of `Part` is owned by #4578.",
+            "// grows once task 4578 lands the registry.",
+            "/// Task 4578 will grow `Part` into a full structure.",
+            "// resolution semantics are deferred to task 3477/3558.",
+        ]
+        .join("\n");
+        assert_eq!(classify_file(&content, SweptLang::SlashComment), vec![]);
+        assert_eq!(scan_file(&content, SweptLang::SlashComment).len(), 4);
     }
 
     // -------------------------------------------------------------------
@@ -3515,7 +2811,7 @@ mod tests {
             "#[ignore = \"see #42\"]",          // 2 cite, no blocker-prose → Cited([42])
         ];
         let content = lines.join("\n");
-        let got = scan_file(&content, true);
+        let got = scan_file(&content, SweptLang::Rust);
 
         let expected: Vec<(usize, LineClass, String)> = vec![
             (1, LineClass::Cited(vec![4444]), "#[ignore = \"blocked on #4444\"]".to_string()),
@@ -3524,126 +2820,22 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    // -------------------------------------------------------------------
-    // §6.7 task-DB path resolution (β liveness lane) — `tasks_db_path`
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn tasks_db_path_defaults_under_project_root() {
-        // With REIFY_PTODO_TASKS_DB unset (the normal cargo-test env), the path
-        // resolves to <project_root>/.taskmaster/tasks/tasks.db. The env-override
-        // branch is covered end-to-end by the subprocess test (no unsafe set_var).
-        assert_eq!(
-            tasks_db_path(std::path::Path::new("/repo")),
-            std::path::PathBuf::from("/repo/.taskmaster/tasks/tasks.db"),
-        );
-    }
-
-    /// §8.2 PREMISE CHECK for [`PRD_RELATIVE_MAX_ID`] — runs wherever the real
-    /// task DB is reachable, graceful-skips where it is not.
-    ///
-    /// The bound suppresses EVERY `#N` with `N <= PRD_RELATIVE_MAX_ID` in a
-    /// PRD-relative register, without demanding a `PRD` token or any other
-    /// document context. Its safety is therefore not a property of the grammar:
-    /// it rests on a claim about DB state — every master-tag id inside the bound
-    /// is terminal, so nothing live can be lost — plus the closure argument that
-    /// ids are allocated monotonically upward and the head is far past the
-    /// bound. The grammar tests pin the 99/100 STEP; only this test re-
-    /// establishes the premise that makes the step's cost acceptable.
-    ///
-    /// It matters because the failure is SILENT and in the direction §6.6
-    /// cannot see. Reopen (or newly allocate under some tag) an id inside the
-    /// bound, and a genuine `task #42` cite stops anchoring: on a marker line it
-    /// is DEMOTED to the Medium advisory, and on a δ-B line — which is cite-
-    /// ANCHORED — the candidate is ERASED outright. The `live ⊆ baseline`
-    /// ratchet catches a GAINED finding and never a LOST one, so no other check
-    /// in this crate would report it.
-    ///
-    /// Mirrors the β liveness lane's own query exactly (`tag = 'master'`, and
-    /// [`is_terminal_status`] rather than a re-spelled `{done, cancelled}`), so
-    /// "terminal" here cannot drift from what the lane means by it. An id that
-    /// exists ONLY under a non-master tag is invisible to the lane too (it
-    /// resolves to `unknown-id`, Medium), so it is deliberately out of scope.
-    ///
-    /// NOT `#[ignore]`d: the skip is already handled by the body, which returns
-    /// early when the DB is absent or unopenable and fails loudly on a vacuous
-    /// (empty-result) one. `#[ignore]` on top of that would only mean the check
-    /// runs when someone remembers to type `--ignored` — so it runs for free in
-    /// a checkout carrying `.taskmaster/` (where the β liveness lane reads the
-    /// same DB) and is a no-op in a task worktree, where `.taskmaster/` is
-    /// untracked. Point it elsewhere with `REIFY_PTODO_TASKS_DB`.
-    ///
-    /// On failure the fix is NOT to widen this test: either re-terminate the id,
-    /// or narrow [`PRD_RELATIVE_MAX_ID`] / make the register demand a `PRD`
-    /// token, and re-measure per PRD §16 Row 2.
-    #[test]
-    fn prd_relative_bound_covers_only_terminal_task_ids() {
-        // `CARGO_MANIFEST_DIR` is <repo>/crates/reify-audit; the DB path itself
-        // honours REIFY_PTODO_TASKS_DB via the production resolver.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let db = tasks_db_path(&root);
-        if !db.exists() {
-            eprintln!("ptodo: skipping §8.2 premise check — no task DB at {db:?}");
-            return;
-        }
-        let conn = match open_tasks_db(&db) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("ptodo: skipping §8.2 premise check — cannot open {db:?}: {e}");
-                return;
-            }
-        };
-        let mut stmt = conn
-            .prepare("SELECT id, status FROM tasks WHERE tag = 'master' AND id <= ?1")
-            .expect("prepare premise query");
-        let rows: Vec<(i64, String)> = stmt
-            .query_map([i64::from(PRD_RELATIVE_MAX_ID)], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
-            .expect("run premise query")
-            .collect::<rusqlite::Result<_>>()
-            .expect("read premise rows");
-
-        // A DB that answers but carries no covered id would make this test
-        // vacuously green and the premise unverified — fail instead of passing.
-        assert!(
-            !rows.is_empty(),
-            "§8.2 premise check is vacuous: no master-tag task id <= {PRD_RELATIVE_MAX_ID} \
-             in {db:?}. Either the DB is not the real one, or the id space no longer \
-             looks like the one the bound was derived from — re-measure before trusting it."
-        );
-
-        let live: Vec<String> = rows
-            .iter()
-            .filter(|(_, status)| !is_terminal_status(status))
-            .map(|(id, status)| format!("#{id} status={status}"))
-            .collect();
-        assert!(
-            live.is_empty(),
-            "§8.2 PRD-relative bound (id <= {PRD_RELATIVE_MAX_ID}) now covers \
-             NON-TERMINAL task id(s): {live:?}. A `task #N` cite to one of these \
-             is silently erased by `prd_relative_cite_family` — demoted on a \
-             marker line, dropped entirely on a δ-B line — and §6.6's subset \
-             ratchet cannot see the loss. See that fn's rustdoc and PRD §16 Row 2."
-        );
-    }
-
     #[test]
     fn classify_file_non_rust_skips_macro_and_ignore() {
-        // is_rust=false: comment markers and phantom phrases still fire (all
+        // Non-Rust: comment markers and phantom phrases still fire (all
         // swept exts), but the .rs-only macro and #[ignore] rules do NOT.
         let lines = [
             "# TODO: wire this sh script", // 1 comment marker -> Untracked
-            "todo!()",                     // 2 macro -> suppressed (is_rust=false)
-            "#[ignore]",                   // 3 ignore -> suppressed (is_rust=false)
+            "todo!()",                     // 2 macro -> suppressed (non-Rust)
+            "#[ignore]",                   // 3 ignore -> suppressed (non-Rust)
             "tracked separately",          // 4 phantom -> PhantomTracking
         ];
         let content = lines.join("\n");
-        let got = classify_file(&content, false);
+        let got = classify_file(&content, SweptLang::HashComment);
 
-        let expected: Vec<(usize, Kind, String)> = vec![
-            (1, Kind::Untracked, "# TODO: wire this sh script".to_string()),
-            (4, Kind::PhantomTracking, "tracked separately".to_string()),
+        let expected: Vec<(usize, StructuralKind, String)> = vec![
+            (1, StructuralKind::Untracked, "# TODO: wire this sh script".to_string()),
+            (4, StructuralKind::PhantomTracking, "tracked separately".to_string()),
         ];
         assert_eq!(got, expected);
     }
@@ -3663,7 +2855,7 @@ mod tests {
             "δ-B must not be able to claim this line"
         );
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![5835]), line.to_string())]
         );
     }
@@ -3677,7 +2869,7 @@ mod tests {
             ("  // so the fix is tracked separately, by #6564.", 6564),
         ] {
             assert_eq!(
-                scan_file(line, false),
+                scan_file(line, SweptLang::SlashComment),
                 vec![(1, LineClass::Cited(vec![id]), line.trim().to_string())],
                 "discharged phantom line not classified Cited([{id}]): {line}"
             );
@@ -3690,7 +2882,7 @@ mod tests {
     fn scan_file_discharged_phantom_tracking_dedups_cites() {
         let line = "/// tracked separately as #6156 (see #6156) and #7756";
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![(1, LineClass::Cited(vec![6156, 7756]), line.to_string())]
         );
     }
@@ -3705,10 +2897,10 @@ mod tests {
             "§7#5 must be PRD-relative for this test to mean anything"
         );
         assert_eq!(
-            scan_file(line, true),
+            scan_file(line, SweptLang::Rust),
             vec![(
                 1,
-                LineClass::Structural(Kind::PhantomTracking),
+                LineClass::Structural(StructuralKind::PhantomTracking),
                 line.to_string()
             )]
         );
@@ -3720,8 +2912,8 @@ mod tests {
     fn scan_file_discharged_phantom_g_allow_line_is_delegated() {
         let line = "// G-allow: wiring tracked separately as #5235 — no non-test caller until then";
         assert!(g_allow_marker_body(line).is_some());
-        for is_rust in [true, false] {
-            assert_eq!(scan_file(line, is_rust), vec![], "is_rust={is_rust}");
+        for lang in [SweptLang::Rust, SweptLang::SlashComment] {
+            assert_eq!(scan_file(line, lang), vec![], "lang={lang:?}");
         }
     }
 
@@ -3735,181 +2927,13 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(
-            classify_file(&content, true),
+            classify_file(&content, SweptLang::Rust),
             vec![(
                 1,
-                Kind::PhantomTracking,
+                StructuralKind::PhantomTracking,
                 "// tracked as a follow-up task".to_string()
             )]
         );
-    }
-
-    // -------------------------------------------------------------------
-    // §6.6 fingerprint() — baseline fingerprint derivation
-    // -------------------------------------------------------------------
-
-    /// (a) Structural finding: line-N stripped, internal whitespace folded.
-    #[test]
-    fn fingerprint_structural_untracked() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/foo/bar.rs".to_string(),
-            summary: "untracked: line 12:    // TODO: wire   this".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/foo/bar.rs :: untracked :: // TODO: wire this",
-        );
-    }
-
-    /// (b) Malformed-cite finding: same stripping/folding rules as structural.
-    #[test]
-    fn fingerprint_structural_malformed_cite() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/reify-eval/src/dispatcher.rs".to_string(),
-            summary: "malformed-cite: line 5: // TODO(task-3445): some  text".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/reify-eval/src/dispatcher.rs :: malformed-cite :: // TODO(task-3445): some text",
-        );
-    }
-
-    /// (c) Liveness finding: kind up to first ':', `line N: ` stripped, rest kept verbatim
-    /// modulo whitespace folding. The `orphaned` kind has additional structure
-    /// (`#id status=done: <text>`) that must be preserved.
-    #[test]
-    fn fingerprint_liveness_orphaned() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/reify-eval/src/engine_purposes.rs".to_string(),
-            summary: "orphaned: line 7: #4551 status=done: // FIXME(#4551): x".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/reify-eval/src/engine_purposes.rs :: orphaned :: #4551 status=done: // FIXME(#4551): x",
-        );
-    }
-
-    /// Unknown-id liveness finding: `unknown-id` kind, `line N: #id: <text>`.
-    #[test]
-    fn fingerprint_liveness_unknown_id() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/reify-solver/src/lib.rs".to_string(),
-            summary: "unknown-id: line 99: #9999: // TODO(#9999): placeholder".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/reify-solver/src/lib.rs :: unknown-id :: #9999: // TODO(#9999): placeholder",
-        );
-    }
-
-    /// `phantom-tracking` taxonomy kind (structural lane, `line N:` prefix).
-    #[test]
-    fn fingerprint_phantom_tracking() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/reify-core/src/primitives.rs".to_string(),
-            summary: "phantom-tracking: line 59: // work   tracked separately".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/reify-core/src/primitives.rs :: phantom-tracking :: // work tracked separately",
-        );
-    }
-
-    /// `bare-ignore` taxonomy kind (structural lane, `line N:` prefix).
-    #[test]
-    fn fingerprint_bare_ignore() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/reify-eval/tests/connect_eval.rs".to_string(),
-            summary: "bare-ignore: line 12: #[ignore]".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/reify-eval/tests/connect_eval.rs :: bare-ignore :: #[ignore]",
-        );
-    }
-
-    /// Non-`line ` branch: a summary whose post-kind text does NOT carry a
-    /// `line <digits>: ` prefix is folded and kept verbatim (no stripping).
-    /// (Inverse `task-cites-deleted-path` findings take this branch; they are
-    /// excluded from the source-marker baseline by the convergence test's
-    /// swept-ext gate, but `fingerprint()` must still derive a stable string.)
-    #[test]
-    fn fingerprint_no_line_prefix() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/reify-eval/src/dispatcher.rs".to_string(),
-            summary: "orphaned: #4592   status=done: x".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/reify-eval/src/dispatcher.rs :: orphaned :: #4592 status=done: x",
-        );
-    }
-
-    /// Malformed (no-colon) summary: the best-effort branch returns
-    /// `"{path} :: {summary} :: "` with an EMPTY text field. This fingerprint is
-    /// intentionally ill-formed — `baseline_is_well_formed` (tests/ptodo_baseline.rs)
-    /// rejects an empty text field, so such a finding can never silently enter the
-    /// committed baseline. Pinning the contract here documents that boundary.
-    #[test]
-    fn fingerprint_no_colon_summary_yields_empty_text() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/foo/bar.rs".to_string(),
-            summary: "weird summary with no colon".to_string(),
-            evidence: vec![],
-        };
-        let fp = fingerprint(&finding);
-        assert_eq!(fp, "crates/foo/bar.rs :: weird summary with no colon :: ");
-        // The text field (after the second ` :: `) is empty by construction.
-        assert!(fp.ends_with(" :: "), "no-colon branch must leave an empty text field");
-    }
-
-    // -------------------------------------------------------------------
-    // fold_whitespace() — internal whitespace normalization
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn fold_whitespace_folds_internal_runs() {
-        // Mixed internal whitespace (spaces, tab, newline) folds to single spaces.
-        assert_eq!(fold_whitespace("a\t\n  b   c"), "a b c");
-    }
-
-    #[test]
-    fn fold_whitespace_trims_leading_and_trailing() {
-        // Leading whitespace is dropped; trailing whitespace is popped.
-        assert_eq!(fold_whitespace("   abc"), "abc");
-        assert_eq!(fold_whitespace("abc   "), "abc");
-        assert_eq!(fold_whitespace("  abc  "), "abc");
-    }
-
-    #[test]
-    fn fold_whitespace_all_whitespace_and_empty() {
-        // All-whitespace input collapses to the empty string (no trailing space left).
-        assert_eq!(fold_whitespace("    "), "");
-        assert_eq!(fold_whitespace("\t\n "), "");
-        assert_eq!(fold_whitespace(""), "");
     }
 
     // -------------------------------------------------------------------
@@ -3932,14 +2956,14 @@ mod tests {
         for vocab in ASSESSED_REJECTED_VOCAB {
             let rust_line = format!("// this uses {vocab} in a comment");
             assert_eq!(
-                scan_file(&rust_line, true),
+                scan_file(&rust_line, SweptLang::Rust),
                 vec![],
                 "vocab {:?} must not trigger the detector in a Rust comment",
                 vocab,
             );
             let non_rust_line = format!("# {vocab} mentioned here");
             assert_eq!(
-                scan_file(&non_rust_line, false),
+                scan_file(&non_rust_line, SweptLang::HashComment),
                 vec![],
                 "vocab {:?} must not trigger the detector in a non-Rust comment",
                 vocab,
@@ -3953,7 +2977,7 @@ mod tests {
         for vocab in ASSESSED_REJECTED_VOCAB {
             let marker_like = format!("// {vocab}: some description");
             assert_eq!(
-                scan_file(&marker_like, true),
+                scan_file(&marker_like, SweptLang::Rust),
                 vec![],
                 "vocab {:?} in marker-like position must not trigger the detector",
                 vocab,
@@ -3963,10 +2987,10 @@ mod tests {
         // Concrete real-corpus benign forms that must also stay silent.
 
         // (a) mktemp XXXXXX template — the dominant "XXX" corpus class (~100% FP).
-        //     Shell context (is_rust=false).
+        //     Shell context.
         let mktemp_line = "TMPDIR=$(mktemp -d /tmp/reify-XXXXXX)";
         assert_eq!(
-            scan_file(mktemp_line, false),
+            scan_file(mktemp_line, SweptLang::HashComment),
             vec![],
             "mktemp XXXXXX template line must not trigger the detector",
         );
@@ -3975,7 +2999,7 @@ mod tests {
         //     corpus class (type-system/UI vocabulary, ~100% FP).  Rust context.
         let placeholder_line = "/// Uses an ephemeral placeholder for the auto-generated type param.";
         assert_eq!(
-            scan_file(placeholder_line, true),
+            scan_file(placeholder_line, SweptLang::Rust),
             vec![],
             "doc-comment with 'placeholder' must not trigger the detector",
         );
@@ -3984,49 +3008,10 @@ mod tests {
         //     (stub-mode architectural concept, ~100% FP).  Rust context.
         let stub_mode_line = "/// Returns `None` in stub mode (OCCT/OpenVDB absent builds).";
         assert_eq!(
-            scan_file(stub_mode_line, true),
+            scan_file(stub_mode_line, SweptLang::Rust),
             vec![],
             "doc-comment with 'stub mode' must not trigger the detector",
         );
-    }
-
-    /// `parked-on-anchor` liveness finding: kind up to first ':' → `parked-on-anchor`;
-    /// `line N:` prefix stripped; rest kept verbatim modulo whitespace folding.
-    /// Pins the fingerprint so the empty-baseline ratchet can depend on it.
-    #[test]
-    fn fingerprint_parked_on_anchor() {
-        let finding = Finding {
-            pattern: Pattern::PTodo,
-            severity: Severity::Medium,
-            task_id: "crates/foo/bar.rs".to_string(),
-            summary: "parked-on-anchor: line 7: #42 status=deferred (do_not_complete): // TODO(#42): perf".to_string(),
-            evidence: vec![],
-        };
-        assert_eq!(
-            fingerprint(&finding),
-            "crates/foo/bar.rs :: parked-on-anchor :: #42 status=deferred (do_not_complete): // TODO(#42): perf",
-        );
-    }
-
-    // -------------------------------------------------------------------
-    // metadata_do_not_complete() — pure helper parser
-    // -------------------------------------------------------------------
-
-    /// Step-1 (RED): the helper does not exist yet → this test must fail to compile.
-    #[test]
-    fn metadata_do_not_complete_parsing() {
-        // None → false (no metadata)
-        assert!(!metadata_do_not_complete(None));
-        // Malformed JSON → false (graceful)
-        assert!(!metadata_do_not_complete(Some("{not json")));
-        // Valid JSON, key missing → false
-        assert!(!metadata_do_not_complete(Some(r#"{"files":[]}"#)));
-        // do_not_complete: true → true (the signal)
-        assert!(metadata_do_not_complete(Some(r#"{"do_not_complete":true}"#)));
-        // do_not_complete: false → false
-        assert!(!metadata_do_not_complete(Some(r#"{"do_not_complete":false}"#)));
-        // do_not_dispatch only (no do_not_complete) → false (FP guard)
-        assert!(!metadata_do_not_complete(Some(r#"{"do_not_dispatch":true}"#)));
     }
 
     // -------------------------------------------------------------------
@@ -4267,74 +3252,16 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // is_g_allow_finding predicate — baseline-exclusion gate.
-    // RED until step-6 adds the function.
+    // G-allow kinds stay out of the source-marker baseline.
     // -------------------------------------------------------------------
 
-    /// Pin the `is_g_allow_finding` predicate used by the baseline gen + ratchet
-    /// to exclude the advisory G-allow lane from the source-marker baseline.
-    ///
-    /// Rationale for the exclusion: g-allow-orphaned / g-allow-unknown-id are a
-    /// distinct orphan-suppression-provenance taxonomy (path-keyed, .rs files).
-    /// Including them in the baseline would make a regen emit lines whose
-    /// `kind` is outside [`STRUCTURAL_KINDS`], which `baseline_is_well_formed`
-    /// rejects.
-    /// The `fingerprint()` check below documents WHY the exclusion is necessary.
-    ///
-    /// RED until step-6 adds `pub fn is_g_allow_finding`.
+    /// The baseline generator drops the G-allow lane's findings because their
+    /// tokens are not structural kinds, which `baseline_is_well_formed`
+    /// requires of every baseline line.
     #[test]
-    fn is_g_allow_finding_predicate() {
-        use crate::{EvidenceRef, Pattern, Severity};
-
-        let make_finding = |summary: &str| -> Finding {
-            Finding {
-                pattern: Pattern::PTodo,
-                severity: Severity::Medium,
-                task_id: "crates/x/src/a.rs".to_string(),
-                summary: summary.to_string(),
-                evidence: vec![EvidenceRef::File {
-                    path: "crates/x/src/a.rs".to_string(),
-                }],
-            }
-        };
-
-        // g-allow-orphaned → true
-        let g_allow_orphaned = make_finding(
-            "g-allow-orphaned: line 3: #1234 status=done: // G-allow: consumer task #1234",
-        );
-        assert!(
-            is_g_allow_finding(&g_allow_orphaned),
-            "g-allow-orphaned must be detected as a g-allow finding"
-        );
-
-        // g-allow-unknown-id → true (both kinds detected)
-        let g_allow_unknown = make_finding(
-            "g-allow-unknown-id: line 7: #9999: // G-allow: consumer task #9999",
-        );
-        assert!(
-            is_g_allow_finding(&g_allow_unknown),
-            "g-allow-unknown-id must be detected as a g-allow finding"
-        );
-
-        // source-marker orphaned → false (different taxonomy)
-        let source_orphaned =
-            make_finding("orphaned: line 3: #1234 status=done: // TODO(#1234): wire");
-        assert!(
-            !is_g_allow_finding(&source_orphaned),
-            "source-marker 'orphaned' must NOT be detected as a g-allow finding"
-        );
-
-        // Demonstrate WHY exclusion is needed: fingerprint() extracts the kind
-        // segment "g-allow-orphaned", which is NOT one of the STRUCTURAL_KINDS a
-        // baseline may carry. A regen including it would fail
-        // baseline_is_well_formed's kind check — so it must be excluded upstream.
-        let fp = fingerprint(&g_allow_orphaned);
-        let kind_segment = fp.split(" :: ").nth(1).unwrap_or("");
-        assert!(
-            !STRUCTURAL_KINDS.contains(&kind_segment),
-            "fingerprint kind {kind_segment:?} must NOT be in STRUCTURAL_KINDS — \
-             this documents why g-allow findings must be excluded from the \
-             baseline ratchet"
-        );
+    fn no_g_allow_token_is_a_structural_kind() {
+        for kind in PtodoKind::ALL.iter().filter(|kind| kind.is_g_allow()) {
+            assert!(!STRUCTURAL_KINDS.contains(&kind.token()), "{kind:?}");
+        }
     }
 }

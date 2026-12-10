@@ -14,7 +14,7 @@ structure Block {
 
 structure AxisLineHost {
     let pivot = point3(10mm, 0mm, 0mm)
-    let axis  = vec3(0, 0, 1)
+    let axis  = dir(0, 0, 1)
 
     let built = rotation_about(pivot, axis, 90deg)
     let hand  = transform_compose(

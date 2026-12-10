@@ -27,8 +27,8 @@ For the naming/payload convention governing new entries see §3 of the source PR
 | `kernel-status` | `KernelStatus {available, message}` | `main.rs` Tauri `setup()` | `onKernelStatus` | One-shot at startup |
 | `diagnostics` | `{uri, diagnostics}` (LSP-shaped) | `main.rs::TauriNotificationSink` | *(none)* | LSP-routed; emitted only — no frontend subscriber since task 6227 |
 | `lsp-log` | `{type, message}` (LSP `LogMessageParams`-shaped) | `main.rs::TauriNotificationSink` | *(none)* | LSP-routed; emitted only — no frontend subscriber; new in task 6329 |
-| `file-changed` | `FileData {path, content}` | `main.rs::create_watcher` | `onFileChanged` | File-watcher-driven |
-| `file-removed` | `{path: String}` | `main.rs::create_watcher` | `bridge.ts::onFileRemoved` | File-watcher-driven; signals file deleted on disk |
+| `file-changed` | `FileData {path, content}` | `main.rs::file_event_handler` | `onFileChanged` | File-watcher-driven |
+| `file-removed` | `{path: String}` | `main.rs::file_event_handler` | `bridge.ts::onFileRemoved` | File-watcher-driven; signals file deleted on disk |
 | `focus-entity` | `String` (entity_path) | `focus_entity` command + MCP `focus_entity` tool | `onFocusEntity` | Bidirectional (UI ↔ MCP) |
 | `navigate-to-source` | `{file, line, column, end_line, end_column}` | MCP `navigate_to_source` tool | `onNavigateToSource` | MCP-driven |
 | `serialization-error` | `SerializationError` | `diff.rs::push_serialized_event` | `onSerializationError` | Replaces a payload that failed to serialize |
@@ -52,7 +52,7 @@ For the naming/payload convention governing new entries see §3 of the source PR
 | `auto-resolve-iteration` | `AutoResolveIteration {iteration: u32, parameters: Map<String, AutoResolveParameterValue>, constraints: Map<String, AutoResolveConstraintProgress>, driving_metric?: String, driving_metric_value?: f64}` | same | `bridge.ts::onAutoResolveIteration` → AutoResolvePanel chart | same | Phase 2 | [`auto-resolve-iteration.md`](gui-event-channels/auto-resolve-iteration.md) |
 | `auto-resolve-complete` | `()` | same | `bridge.ts::onAutoResolveComplete` | same | Phase 2 | [`auto-resolve-complete.md`](gui-event-channels/auto-resolve-complete.md) |
 | `warm-pool-event` | `WarmPoolEvent {kind: 'evicted'\|'donated', size_bytes: u64, node_id: String}` | `gui/src-tauri/src/main.rs::TauriWarmPoolEventEmitter::emit` via `event_bus::emit_typed`; drained by `EngineSession::drain_and_emit_warm_pool_events` after each engine call (wired by task 3541) | `bridge.ts::onWarmPoolEvent` → `WarmPoolDebugPanel` (REIFY_DEBUG=1 only; `gui/src/debug/WarmPoolDebugPanel.tsx`) | warm-state-eviction M-010 (drainer wiring subsumed) | Phase 3 | [`warm-pool-event.md`](gui-event-channels/warm-pool-event.md) |
-| `solver-progress` | `{solver_kind: String, iter: u32, residual: f64, eta_ms: Option<u64>}` | `reify-solver-elastic` `cg_loop` iteration-end callback (kernel seam wired by task 3543); engine-boundary `app.emit` call is a follow-on stub | `bridge.ts::onSolverProgress` → `SolverProgressOverlay` (props-driven; engineStore subscription wiring is a follow-on) | task 2923 (FEA progressive framework); task 2965 (overlay component) | Phase 3 | [`solver-progress.md`](gui-event-channels/solver-progress.md) |
+| `solver-progress` | `{solver_kind: String, iter: u32, residual: f64}` | `crates/reify-eval/src/compute_targets/elastic_static.rs` trampoline (`solver_kind: "cg"`, iter 1 and every 10th CG iteration) → `gui/src-tauri/src/main.rs::TauriSolverProgressEmitter` via `event_bus::emit_typed` | `bridge.ts::onSolverProgress` → `engineStore.subscribeToEvents` → `SolverProgressOverlay` (props-driven) | task 2923 (FEA progressive framework); task 2965 (overlay component) | Phase 3 | [`solver-progress.md`](gui-event-channels/solver-progress.md) |
 | `fea-case-changed` | `{active_case_id: String, available_cases: Vec<String>}` | `gui/src-tauri/src/engine.rs::EngineSession::emit_fea_case_if_any` via `main.rs::TauriFeaCaseEmitter` | `bridge.ts::onFeaCaseChanged` → `FeaCasePickerDropdown` | task 3026 (multi-load case engine wiring; emitter scaffolded by task 3545) | Phase 3 | [`fea-case-changed.md`](gui-event-channels/fea-case-changed.md) |
 | `mode-shape-frame` | `{mode_index: u8, phase: f32, displaced_positions: Vec<f32>, eigenvalue: Option<f64>}` (eigenvalue absent on base frame, present on each peak frame) | buckling solver post-process animation feed | (new) `BucklingPanel` animator | `docs/prds/v0_5/buckling-eigensolver.md` §13 task ι (GR-024); eigenvalue field added by task 4072 | **ACTIVE** — owned by `docs/prds/v0_5/buckling-eigensolver.md` §13 task ι (3458) (GR-024 / Phase 9: backend emitter + BucklingPanel animator) |
 
@@ -66,9 +66,7 @@ These are Tauri **commands**, not fire-and-forget events. Listed here because th
 
 ## §3 — Debug-MCP RPCs (not fire-and-forget events; snake_case names; outside §1/§2 kebab-case grep contract)
 
-| RPC | Request shape | Response shape | Producer | Consumer | Upstream prereq |
-|---|---|---|---|---|---|
-| `morph_stats` | `()` or `{body_id: String}` | `MorphStats {morph_count: u32, remesh_count: u32, last_rejection_reason: Option<String>, …}` | `reify-mesh-morph` runtime stats accessor | `mcp__reify-debug__morph_stats` (new tool registered in `gui/src-tauri/src/debug.rs` registry) | task 2949 (depends on 2948 depends on 2947) |
+No debug-MCP RPC is inventoried here: debug tools, including the mesh-morph telemetry RPC `mesh_morph_stats`, are catalogued in [`docs/debug-mcp-contract.md`](debug-mcp-contract.md).
 
 ## §4 — Out-of-scope: payload extensions to existing channels
 

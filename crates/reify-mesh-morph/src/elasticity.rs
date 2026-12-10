@@ -29,22 +29,15 @@ use crate::options::StiffnessRule;
 
 // ── Spatially-varying stiffness helpers ───────────────────────────────────────
 
-/// ε guard for degenerate tets: divisor is clamped to at least this value so
-/// that E_e stays finite even when V_e = 0 or all edges coincide. Mirrors the
-/// `MIN_JACOBIAN_DET = 1.0e-30` precedent in
-/// `reify-solver-elastic/src/result.rs:39`. PRD task #21 will replace this
-/// placeholder with a mesh-scale-aware degeneracy detector and structured
-/// error variant; until then we fail-finite-but-garbage on degenerate input.
+/// Floor on the `InverseVolume` divisor, so `E_e` stays finite when `V_e = 0`.
 ///
-/// Even when this clamp engages and produces ~1e30:1 K-conditioning across
-/// mixed degenerate/healthy tets, the engine pipeline (PRD task #10) catches
-/// the resulting degenerate or inverted morphed elements via the quality pass:
-/// `QualityVerdict::HardFail` on negative scaled-Jacobian and
+/// A deliberate floor, not a degeneracy check: a degenerate source tet gets a
+/// finite but extreme `E_e` (up to ~1e30:1 K-conditioning against healthy
+/// tets). The quality pass catches the result: `quality_check` in
+/// `quality.rs`, run by the engine pipeline (PRD task #10), returns
+/// `QualityVerdict::HardFail` on a negative scaled Jacobian and
 /// `QualityVerdict::SoftFail` with `degenerate_morphed_element = Some(_)` on
-/// `sj == 0.0` (both via `quality_check` in `quality.rs`), independently of
-/// the configured floor thresholds. PRD task #21 will replace this placeholder
-/// with a structured error variant; the quality pass acts as the safety net
-/// until then.
+/// `sj == 0.0`, independently of the configured floor thresholds.
 const MIN_VOLUME: f64 = 1.0e-30;
 
 /// Analogous ε guard for the `InverseEdgeLengthSquared` rule. See `MIN_VOLUME`

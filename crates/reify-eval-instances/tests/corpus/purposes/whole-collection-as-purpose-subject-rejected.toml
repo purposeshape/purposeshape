@@ -1,0 +1,10 @@
+tests = "a whole collection named as a purpose's subject is a compile error: a subject names one instance."
+rule = "PRD decision D2; readings C18; PRD section 5.7."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; PRD D2; readings C18."
+needs = ["compile-error", "purpose", "grammar-purpose"]
+answer_basis = "stated (readings C18: a subject names an instance, `self` or a sub or element below it with a literal index or key; `self.vents` is the whole collection, not one element)."
+note = "the member line `purpose wide(self.vents)` needs grammar-purpose (readings E33)."
+
+[[expect]]
+compile_error = "a purpose's subject must name an instance (`self`, or a sub or element below it), not the whole collection `vents`; name one element, as `self.vents[0]`"
+code = "PurposeSubjectNotAnInstance"

@@ -688,41 +688,90 @@ fn nested_lambda_eval_and_apply() {
     assert_eq!(result, Value::Int(7));
 }
 
-/// apply_lambda must return Undef when recursion depth is at MAX_RECURSION_DEPTH,
-/// preventing unbounded recursion through the sample→apply_lambda→eval path.
-#[test]
-fn apply_lambda_returns_undef_at_max_depth() {
-    use reify_expr::apply_lambda;
+/// The `Value::Lambda` for `|x| map_or(some(x), 0, |x| map_or(some(x), 0, … |x| x + 1))`.
+/// Applying it applies `levels` nested lambdas, the k-th one at recursion depth k-1.
+fn nested_lambda_chain(levels: u32) -> Value {
+    let function_int_to_int = || Type::Function {
+        params: vec![Type::Int],
+        return_type: Box::new(Type::Int),
+    };
+    let param_id = |level: u32| ValueCellId::new(format!("$lambda{level}.S"), "x");
 
-    let x_id = ValueCellId::new("$lambda0.S", "x");
-    // |x| x + 1
-    let body = CompiledExpr::binop(
+    let innermost_id = param_id(levels - 1);
+    let innermost_body = CompiledExpr::binop(
         BinOp::Add,
-        CompiledExpr::value_ref(x_id.clone(), Type::Int),
+        CompiledExpr::value_ref(innermost_id.clone(), Type::Int),
         CompiledExpr::literal(Value::Int(1), Type::Int),
         Type::Int,
     );
-    let lambda = make_value_lambda(vec![("x", x_id)], body, ValueMap::new());
-
-    let values = ValueMap::new();
-
-    // At MAX depth: should return Undef (depth limit reached)
-    let ctx_at_max = EvalContext::_test_at_depth(&values, 256);
-    let result = apply_lambda(&lambda, &[Value::Int(5)], &ctx_at_max);
-    assert_eq!(
-        result,
-        Value::Undef,
-        "apply_lambda at MAX_RECURSION_DEPTH must return Undef"
+    let mut expr = CompiledExpr::lambda(
+        vec![("x".to_string(), None)],
+        vec![innermost_id],
+        innermost_body,
+        vec![],
+        function_int_to_int(),
     );
 
-    // At MAX-1 depth: should still evaluate normally
-    let ctx_below_max = EvalContext::_test_at_depth(&values, 255);
-    let result = apply_lambda(&lambda, &[Value::Int(5)], &ctx_below_max);
-    assert_eq!(
-        result,
-        Value::Int(6),
-        "apply_lambda below MAX_RECURSION_DEPTH must evaluate"
-    );
+    for level in (0..levels - 1).rev() {
+        let id = param_id(level);
+        let some_x = CompiledExpr::option_some(
+            CompiledExpr::value_ref(id.clone(), Type::Int),
+            Type::Option(Box::new(Type::Int)),
+        );
+        let body = CompiledExpr::user_function_call(
+            "map_or".to_string(),
+            vec![
+                some_x,
+                CompiledExpr::literal(Value::Int(0), Type::Int),
+                expr,
+            ],
+            Type::Int,
+        );
+        expr = CompiledExpr::lambda(
+            vec![("x".to_string(), None)],
+            vec![id],
+            body,
+            vec![],
+            function_int_to_int(),
+        );
+    }
+
+    eval_expr(&expr, &EvalContext::simple(&ValueMap::new()))
+}
+
+/// Lambda nesting that reaches MAX_RECURSION_DEPTH must stop with Undef rather than
+/// overflow the stack: the limit bounds unbounded recursion through apply_lambda→eval.
+#[test]
+fn apply_lambda_returns_undef_once_lambda_nesting_reaches_max_recursion_depth() {
+    use reify_expr::{MAX_RECURSION_DEPTH, apply_lambda};
+
+    // The stack size is headroom for ~257 nested levels in a debug build, not a
+    // stack-budget pin; that pin is `eval_user_fn_recursion_depth_exceeded`.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let values = ValueMap::new();
+            let ctx = EvalContext::simple(&values);
+
+            // The innermost application runs at depth MAX-1: it still evaluates.
+            let at_limit = nested_lambda_chain(MAX_RECURSION_DEPTH);
+            assert_eq!(
+                apply_lambda(&at_limit, &[Value::Int(5)], &ctx),
+                Value::Int(6),
+                "an application at depth MAX_RECURSION_DEPTH - 1 must evaluate"
+            );
+
+            // The innermost application runs at depth MAX: it stops with Undef.
+            let past_limit = nested_lambda_chain(MAX_RECURSION_DEPTH + 1);
+            assert_eq!(
+                apply_lambda(&past_limit, &[Value::Int(5)], &ctx),
+                Value::Undef,
+                "an application at depth MAX_RECURSION_DEPTH must return Undef"
+            );
+        })
+        .expect("spawn nested-lambda test thread")
+        .join()
+        .expect("nested-lambda test thread panicked");
 }
 
 // ── Field operation diagnostic tests ─────────────────────────────────────

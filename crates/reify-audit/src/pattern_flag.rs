@@ -18,7 +18,6 @@ pub const P2: &str = "P2";
 pub const P5: &str = "P5";
 pub const PDEAD: &str = "PDEAD";
 pub const PUNTESTED: &str = "PUNTESTED";
-pub const PLAYER: &str = "PLAYER";
 pub const PTODO: &str = "PTODO";
 pub const PDSSENTINEL: &str = "PDSSENTINEL";
 pub const PDIAG: &str = "PDIAG";
@@ -26,6 +25,8 @@ pub const PDOCCOVER: &str = "PDOCCOVER";
 pub const PDCHECK: &str = "PDCHECK";
 pub const PCITE: &str = "PCITE";
 pub const PPRDSTATUS: &str = "PPRDSTATUS";
+pub const PLINECITE: &str = "PLINECITE";
+pub const POLDCORE: &str = "POLDCORE";
 
 pub const TOKENS: &[&str] = &[
     P1,
@@ -33,7 +34,6 @@ pub const TOKENS: &[&str] = &[
     P5,
     PDEAD,
     PUNTESTED,
-    PLAYER,
     PTODO,
     PDSSENTINEL,
     PDIAG,
@@ -41,4 +41,6 @@ pub const TOKENS: &[&str] = &[
     PDCHECK,
     PCITE,
     PPRDSTATUS,
+    PLINECITE,
+    POLDCORE,
 ];

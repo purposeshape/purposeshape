@@ -2,16 +2,29 @@
 # for the content-addressed run_all.sh SKIP engine (task 5273, merge-gate-
 # riders PRD §4 rider γ). Read ONLY by run_all.sh's skip engine (via the
 # RUN_ALL_SKIP_CLOSURES_MANIFEST override) and by the under-declaration
-# drift-guard in tests/infra/test_run_all_content_skip.sh.
+# drift-guard tests/infra/skip_closures_guard.py, whose gate member is
+# tests/infra/test_run_all_skip_closures.sh.
 #
 # ---------------------------------------------------------------------------
 # ROW FORMAT
-#   <test_basename> <path-or-glob> [<path-or-glob> ...]
+#   <test_basename> <path> [<path> ...]
 #
 # The listed paths are REPO-RELATIVE (scripts/foo.sh, tests/infra/bar.sh,
-# gui/dist, .gitignore, ...). A glob (`scripts/*`, `gui/dist/*`) is matched
-# by the skip engine as a git pathspec and by the drift-guard with `[[ ==  ]]`
-# (where `*` spans `/`). Comment lines (^\s*#) and blank lines are ignored.
+# gui/dist, .gitignore, ...). A DIRECTORY path covers everything under it,
+# recursively: the engine hands it to git as a pathspec, and the drift-guard
+# treats a token under it as covered. Never the reverse: a file entry does not
+# cover its parent, so a member that builds paths under `docs/prds/` needs
+# `docs/prds` (or a parent) in its row. Comment lines (^\s*#) and blank lines
+# are ignored.
+#
+# NEVER WRITE A GLOB (`scripts/*`) — write the directory (`scripts`). The
+# engine word-splits a row UNQUOTED (run_all.sh _ra_skip_closure_specs), so
+# bash pathname-expands a glob against run_all.sh's cwd before git sees it;
+# in the gate that cwd is the repo root. The expansion lists only files on
+# disk at HEAD, so a file DELETED since the green sha (and any dotfile) drops
+# out of the pathspec and its change cannot invalidate the skip — a wrong
+# skip. A directory path has no glob character and reaches git unexpanded.
+# The drift-guard reports a glob entry as `glob-in-row`.
 #
 # ---------------------------------------------------------------------------
 # THE COMPLETE closure (soundness INVERSION vs verify-pipeline-infra-tests.txt)
@@ -40,6 +53,19 @@
 #   fixtures and the real merge both work — see run_all.sh's skip engine.)
 #
 # ---------------------------------------------------------------------------
+# THE INFRA TEMPLATE (every row starts from it; task 9780)
+#   scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock
+#   rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+# Every row is this template plus the member's specific extras (`gui/dist`
+# for test_gui_dist_gitignored.sh). The template covers the runner and the
+# libs it sources that the engine's implicit set omits, and most member code:
+# helpers, .py siblings, and the scripts a member exercises, such as verify.sh
+# and its libs. It does not cover every code dependency. The drift-guard's
+# code walk names the rest (gui/sidecar/build-sidecar.sh,
+# tests/sync_comments_test.sh), and each goes into the row as an extra.
+# Narrowing a row below the template is a later, separate optimization.
+#
+# ---------------------------------------------------------------------------
 # FAIL-OPEN
 #   A member with NO row here is UNMAPPED and NEVER skips (the engine logs
 #   `RUN (unmapped): <m>` and runs it). A missing/empty manifest degrades to
@@ -53,32 +79,161 @@
 #   correct — it simply never skips on any real delta). Real merge-time
 #   savings come from later narrowing individual rows; an over-broad row is
 #   never wrong, only un-optimized. The under-declaration drift-guard
-#   (test_run_all_content_skip.sh) is RED if any declared closure omits a
-#   repo-relative path token that the member's own source text references.
+#   (tests/infra/skip_closures_guard.py, run by test_run_all_skip_closures.sh)
+#   is RED if any declared closure omits a path it can see the member depend
+#   on (rules below).
 #
 # ---------------------------------------------------------------------------
 # THE DRIFT-GUARD IS BEST-EFFORT, NOT A COMPLETENESS PROOF (soundness caveat)
-#   The under-declaration drift-guard can only catch a closure that omits a
-#   tracked path referenced *literally* in the member's SOURCE TEXT and
-#   matching its anchor set (known top-level dirs + a fixed list of repo-root
-#   artifacts). It CANNOT prove a closure is complete. A dependency reached
-#   indirectly — invoked via a shell variable, read at runtime, produced by a
-#   build step, or living at an un-anchored repo-root path — is invisible to
-#   it, yet omitting such a path is exactly the under-declaration that causes a
-#   wrongly-SKIPPED member (a silent loss of test coverage — the one true bug
-#   of this file). THEREFORE treat a green guard as a net, not a proof:
+#   The drift-guard requires a row to cover two things:
+#   - DIRECT tokens: every anchored repo path in the member's own file and
+#     its tracked same-basename .py sibling, comments included. A path is
+#     anchored by any top-level entry of the tracked tree (a path under a
+#     top-level dir, or a top-level file's name), by the guard's fixed floor
+#     of anchors, or is any `*.toml` name;
+#   - the CODE WALK: every tracked code file (*.sh, *.py, mode 100755) the
+#     member's direct files or the runner's implicit code files reach through
+#     anchored tokens, `$SCRIPT_DIR/<f>` and Python imports, transitively.
+#     Full-line comments and data paths in walked files are not required.
+#   It CANNOT prove a closure is complete. A read through a variable, a git
+#   object or a tool, a path built at runtime, and every binary the member
+#   executes are invisible to it, yet omitting such an input is exactly the
+#   under-declaration that causes a wrongly-SKIPPED member (a silent loss of
+#   test coverage — the one true bug of this file). Adding a row therefore
+#   needs the member's strace evidence (openat and execve) as well as a clean
+#   guard. THEREFORE treat a green guard as a net, not a proof:
 #   NARROWING a row (removing/tightening paths) REQUIRES human review of the
 #   member's ACTUAL runtime inputs, not merely a green guard run. Over-
 #   declaration is always sound; when in doubt keep the row broad (CONSERVATIVE-
-#   FIRST, above). Task 5273 ships the engine production-inert (activated by
-#   task 5276) and seeds only clearly-hermetic members, so no wrong skip can
-#   occur yet — but a future narrowing must not over-trust the guard.
+#   FIRST, above). Every row below was audited by task 9780: a source read,
+#   a clean guard CLI dry-run (skip_closures_guard.py --manifest/--literals),
+#   and one strace run of the member (openat and execve).
 #
-# This file is a LOAD-BEARING verify-pipeline artifact (an edit routes the
-# task through the full --scope all gate; see scripts/verify-pipeline-guard.sh).
+# ---------------------------------------------------------------------------
+# A WARM SKIP MUST NEVER GIVE A DIFFERENT VERDICT THAN A COLD RUN
+#   A member skipped while one of its real inputs changed is a CORRECTNESS
+#   DEFECT, not a tuning miss: declare it as one, then fix or drop the row.
+#
+# EXCLUSION RUBRIC — a member gets NO row when its verdict depends on an input
+#   no closure can name:
+#   E1 build outputs and CARGO_HOME: the lane's target/ or a prebuilt binary
+#      in it; cargo fetch/metadata/check/build/install over the real workspace
+#      or against the real registry.
+#   E2 host tools and the live machine: a host binary outside the RUNNER
+#      SUBSTRATE, or a branch on one's presence or version; a host capability
+#      probe (reflink, namespaces, PSI, cgroups); host config (~/.config/*,
+#      /opt/reify-deps); other processes' /proc entries or host-global locks
+#      and FIFOs; real system load without a pinned seam; the network.
+#      verify.sh's planner itself probes the host `cargo nextest --version` and
+#      adopts the live jobserver FIFO by its owner pid, so a member running
+#      the real verify.sh without pinning both is E2.
+#   E3 live repo state beyond HEAD's tree: real refs (refs/heads/main),
+#      history, untracked or ignored lane files.
+#   E4 unbounded tree reads: ls-files, grep or find sweeps over crates/,
+#      docs/ or gui/.
+#   RUNNER SUBSTRATE = bash, the GNU userland (coreutils, findutils,
+#   diffutils, grep, sed, gawk), git, flock, jq and python3 with its stdlib —
+#   what run_all.sh and test_helpers.sh themselves execute — including git's
+#   own global config and its `sh -c` transport, /bin/sh as a fixture shebang
+#   interpreter, and load_tolerance_lib.sh's deadline scaling. Stubs a member
+#   puts on PATH in its own temp dirs are fixture code, not host tools.
+#   Excluding needs one cited line; adding a row needs the full audit.
+#
+# EXCLUSION RECORDS (end of file) keep each audited exclusion from being
+#   re-added without new evidence. One line per member:
+#     # AUDITED-NO-ROW <member> E<1-4> <reason>
+#   The reason cites its evidence by file and function or named block, never
+#   by line number. The drift-guard reports a record whose member also has a
+#   row (rowed-and-excluded) or has no file (excluded-member-missing), and any
+#   line starting with the record prefix that does not parse
+#   (malformed-exclusion). Literal exemptions for the guard live in
+#   tests/infra/run-all-skip-literals.manifest.
+#
+# An edit here selects tests/infra/test_run_all_skip_closures.sh at task tier
+# (its row in scripts/verify-pipeline-infra-tests.txt), so an under-declared
+# row meets the guard before the merge gate.
 
-# --- seed rows (clearly-hermetic pool members; complete closures) -----------
-test_portable_sha256.sh scripts/lib_portable.sh
-test_portable_mtime.sh scripts/lib_portable.sh tests/infra/test_portable_sha256.sh
-test_pycache_gitignored.sh .gitignore
-test_gui_dist_gitignored.sh gui/dist .gitignore
+# --- audited rows (the infra template + extras; task 9780) ---------------------
+test_agent_cache_redirect.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
+test_docs_truth_sweep.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore docs/prds/a.md docs/prds/b.md docs/prds/c.md docs/prds/old.md docs/prds/x.capability-manifest.md
+test_git_rerere_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
+test_gui_dist_gitignored.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/dist
+test_jobserver_balancer.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_no_bare_holder_sleep_grace.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_portable_mtime.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_refresh_warm_base.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_release_alpha.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
+test_review_readme.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-cli/src/scratch.rs gui/sidecar/build-sidecar.sh
+test_run_all_classification.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_seed_warm_base_initial.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp data/OUT_DIR tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs
+test_test_helpers.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-expr/src crates/reify-stdlib/src tests/sync_comments_test.sh gui/sidecar/build-sidecar.sh
+test_verify_pipeline_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh tests/sync_comments_test.sh
+test_verify_role_policy.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore nextest.toml
+test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore data/other data/queue
+test_warm_lane_degenerate_ref.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+
+# --- AUDITED-NO-ROW (audited; an E1-E4 input, see the rubric above) ----------
+# AUDITED-NO-ROW test_affected_crates_lib.sh E1 runs `cargo fetch --locked` over the real workspace against the real CARGO_HOME (test_affected_crates_lib.sh _acl_fetch_cargo_inputs, the "Cargo inputs" block)
+# AUDITED-NO-ROW test_agent_cargo_shim.sh E2 SKIPs when the kernel lacks /proc/pressure/cpu, a host capability probe (test_agent_cargo_shim.sh, its `[ ! -r /proc/pressure/cpu ]` SKIP guard)
+# AUDITED-NO-ROW test_analysis_stratum_ratchet.sh E4 sweeps crates/*/src/**/*.rs and gui/src-tauri/src/**/*.rs (test_analysis_stratum_ratchet.py, the wire-codec-copy row's scan)
+# AUDITED-NO-ROW test_canon_cache_host.sh E2 SKIPs when bwrap cannot enter a mount namespace or rclone is absent (test_canon_cache_host.py setUp)
+# AUDITED-NO-ROW test_canon_interactive.sh E2 SKIPs when bwrap cannot enter a mount namespace (test_canon_interactive.py test_e_a_login_shell_build_in_a_fresh_tree_runs_at_canon, namespace_unavailable_reason)
+# AUDITED-NO-ROW test_canon_launch_sites.sh E2 SKIPs when bwrap cannot enter a mount namespace (test_canon_launch_sites.py setUp, namespace_unavailable_reason)
+# AUDITED-NO-ROW test_canon_run_host.sh E2 SKIPs when bwrap cannot enter a mount namespace (test_canon_run_host.py setUp, namespace_unavailable_reason)
+# AUDITED-NO-ROW test_canon_run_units.sh E2 executes the host /usr/bin/setpriv (util-linux) through canon_cache's spawn wrapper (scripts/canon_cache.py SETPRIV)
+# AUDITED-NO-ROW test_cited_test_paths_resolve.sh E4 scans the real tree (test_cited_test_paths_resolve.sh _run_whole_tree_gate) through a whole-index `git ls-files` (tests/infra/cited-test-path-lib.sh cited_test_path_scan)
+# AUDITED-NO-ROW test_compute_trampoline_registration_wired.sh E4 runs the gate on the real repo (test_compute_trampoline_registration_wired.sh, block (g)), which sweeps crates/*/src/*.rs (scripts/check-compute-trampoline-registration.sh, its SCOPE_PATHSPECS `git ls-files` loop)
+# AUDITED-NO-ROW test_cpu_admit.sh E2 SKIPs when the kernel lacks /proc/pressure/cpu, a host capability probe (test_cpu_admit.sh, its `[ ! -r /proc/pressure/cpu ]` SKIP guard)
+# AUDITED-NO-ROW test_find_uses_smoke_runner.sh E2 executes the host curl against a localhost MCP port (gui/test/visual/lib_e2e_smoke.sh e2e_smoke_run, its HEALTH_URL poll)
+# AUDITED-NO-ROW test_gui_vitest_rpc_hardening.sh E2 executes the host node (test_gui_vitest_rpc_hardening.sh Phase 1, a `node -e` JSON read)
+# AUDITED-NO-ROW test_harness_kloc_cap.sh E4 scans the real repo (test_harness_kloc_cap.sh, Section 5c's `_s5bc_scan "$REPO_ROOT"`), walking crates/<crate>/tests (_s5bc_scan)
+# AUDITED-NO-ROW test_infra_git_env_isolation.sh E2 runs verify.sh --print-plan under the caller's PATH (test_infra_git_env_isolation.sh, block E), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
+# AUDITED-NO-ROW test_lib_task_citation.sh E3 its E7 sweep `find scripts hooks -type f` also reads ignored lane files such as __pycache__/*.pyc (test_lib_task_citation.sh _no_other_carriers)
+# AUDITED-NO-ROW test_live_refs_namespace.sh E2 runs its holder under the host bwrap and SKIPs without a mount namespace (test_live_refs_namespace.py setUp)
+# AUDITED-NO-ROW test_nan_safe_ordering_guard_wired.sh E4 runs the guard on the real repo (test_nan_safe_ordering_guard_wired.sh, block (g)), which sweeps crates/ pathspecs (scripts/check-nan-safe-ordering.sh, its SCOPE_PATHSPECS `git ls-files` loop)
+# AUDITED-NO-ROW test_no_prebuilt_reify_bin_spawn.sh E4 `git ls-files '*.rs'` over the real repo (test_no_prebuilt_reify_bin_spawn.sh _tracked_rs_outside_cli)
+# AUDITED-NO-ROW test_occt_deps_preflight.sh E2 its positive controls reach the deps guard's live /opt/reify-deps arms, which have no override seam (scripts/check-manifold-deps.sh, the TBB pin dir preflight's fixed TBB_PIN_DIR)
+# AUDITED-NO-ROW test_occt_flock_gate.sh E2 runs the real verify.sh --print-plan (test_occt_flock_gate.sh, its CAPTURE SHAPE --print-plan sites), whose planner executes the host `cargo nextest --version` and branches on it (scripts/reify_verify/environment.py nextest_probe)
+# AUDITED-NO-ROW test_portable_timeout.sh E2 runs a host-wide `ps -A -o pid,args` (test_portable_timeout.sh, the "Safety-net pipeline" assert)
+# AUDITED-NO-ROW test_prd_decompose_verify.sh E2 branches on the host node's presence (test_prd_decompose_verify.sh, the skip-guarded "node --check wrapped form" block)
+# AUDITED-NO-ROW test_proc_reaper.sh E2 drives the host-wide orphan sweep: a real `ps` over every process plus foreign /proc/<pid>/exe reads (scripts/lib_proc_reaper.sh _reaper_reap_orphans)
+# AUDITED-NO-ROW test_pycache_gitignored.sh E4 `git ls-files '*.pyc' '*/__pycache__/*'` sweeps the whole index (test_pycache_gitignored.sh, "Check 1: no tracked Python bytecode artifacts")
+# AUDITED-NO-ROW test_reify_audit_pdiag.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdiag.sh, the REIFY_AUDIT_BIN default)
+# AUDITED-NO-ROW test_reify_audit_pdoccover.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdoccover.sh, the REIFY_AUDIT_BIN default)
+# AUDITED-NO-ROW test_reify_audit_ptodo.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_ptodo.sh, the REIFY_AUDIT_BIN default)
+# AUDITED-NO-ROW test_reify_audit_reinstall.sh E2 the installer branches on and runs the host ionice (scripts/reify-audit-reinstall.sh cargo_in_source)
+# AUDITED-NO-ROW test_run_all.sh E2 runs the real verify.sh --print-plan (test_run_all.sh, "Test 5: verify.sh plan wiring"), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
+# AUDITED-NO-ROW test_run_all_ambient_isolation.sh E2 runs the real verify.sh --print-plan (test_run_all_ambient_isolation.sh, "Derivation (1/4)"), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
+# AUDITED-NO-ROW test_run_all_member_lifetime.sh E2 scans every process's /proc/<pid>/cmdline (test_run_all_member_lifetime.py _strays)
+# AUDITED-NO-ROW test_run_gui_scripts.sh E1 runs `cargo fetch --locked` against the real CARGO_HOME (test_run_gui_scripts.sh _rgs_fetch_cargo_inputs, the "Cargo inputs" block)
+# AUDITED-NO-ROW test_slot_timeout_marker.sh E2 runs test_test_run_semaphore.sh (test_slot_timeout_marker.sh D_MEMBERS), whose HG-2 contends the REAL host-global test semaphore (test_slot_timeout_marker.sh D_ALWAYS_DEADLINES)
+# AUDITED-NO-ROW test_task_branch_contamination_sweep.sh E2 executes the host sqlite3 CLI (test_task_branch_contamination_sweep.sh _sq)
+# AUDITED-NO-ROW test_thin_warm_lane.sh E2 branches on a reflink-capability probe of REIFY_WARM_LANE_MOUNT (test_thin_warm_lane.sh _thin_detect_private_mount); thin's live_ref_present walks every process's /proc (scripts/thin-warm-lane.sh, its live_ref_present refusal)
+# AUDITED-NO-ROW test_trampoline_decode_ratchet.sh E4 sweeps crates/*/src/**/*.rs (test_trampoline_decode_ratchet.py RUST_SOURCES)
+# AUDITED-NO-ROW test_tree_sitter_abi_pin.sh E2 branches on the host tree-sitter CLI (test_tree_sitter_abi_pin.py setUpClass, `shutil.which("tree-sitter")`)
+# AUDITED-NO-ROW test_tree_sitter_parse_isolation.sh E4 git-greps a scope that includes crates/ and gui/ (test_tree_sitter_parse_isolation.sh SCOPE)
+# AUDITED-NO-ROW test_tree_sitter_pipeline.sh E1 runs `cargo fetch --locked` on the real Cargo.toml against the real CARGO_HOME (test_tree_sitter_pipeline.sh ts_require_cargo_inputs)
+# AUDITED-NO-ROW test_verify_background_sweep_ledger.sh E2 runs the real verify.sh in the lane (test_verify_background_sweep_ledger.sh run_hermetic_typecheck), which adopts the live host jobserver FIFO by its owner pid's /proc entry (scripts/reify_verify/environment.py _jobserver)
+# AUDITED-NO-ROW test_verify_env_ambient_isolation.sh E2 its nested suite is the real test_occt_flock_gate.sh (test_verify_env_ambient_isolation.py NESTED_SUITE), itself E2
+# AUDITED-NO-ROW test_verify_events.sh E2 branches on the host strace's presence and usability (test_verify_events.py strace_usable)
+# AUDITED-NO-ROW test_verify_executor_contract.sh E3 drives scope_record_harness.Clone (test_verify_executor_contract.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_ledger_cli.sh E2 runs the real verify.sh --print-plan under the caller's PATH (test_verify_ledger_cli.py print_plan), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
+# AUDITED-NO-ROW test_verify_ledger_e2e.sh E2 runs the real verify.sh in the lane (test_verify_ledger_e2e.py run), which adopts the live host jobserver FIFO by its owner pid's /proc entry (scripts/reify_verify/environment.py _jobserver)
+# AUDITED-NO-ROW test_verify_narrowing_selection.sh E3 drives scope_record_harness's clone (test_verify_narrowing_selection.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_plan_cases.sh E3 drives scope_record_harness's clone (test_verify_plan_cases.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_plan_model.sh E3 drives scope_record_harness's clone (test_verify_plan_model.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_plan_structure.sh E3 drives scope_record_harness's clone (test_verify_plan_structure.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_policy.sh E3 drives tree_under_test.shared_clone (test_verify_policy.py, its shared_clone import), which copies the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_print_gates.sh E3 drives scope_record_harness's clone (test_verify_print_gates.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_sandbox_inventory.sh E2 runs the real verify.sh --print-plan under the caller's PATH (test_verify_sandbox_inventory.py test_sandbox_renders_the_repo_plan), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
+# AUDITED-NO-ROW test_verify_scope.sh E4 its PG-DRIFT scenarios git-grep every tracked *.rs and *.ts (test_verify_scope.sh, Scenario PG-DRIFT-LEDGER's _PG_ALLOWED_MENTIONS)
+# AUDITED-NO-ROW test_verify_scope_record.sh E3 drives scope_record_harness's clone (test_verify_scope_record.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_selector_copies.sh E3 drives scope_record_harness's clone (test_verify_selector_copies.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
+# AUDITED-NO-ROW test_verify_semaphore_e2e.sh E2 runs the real verify.sh in the lane (test_verify_semaphore_e2e.sh drive_two_concurrent_task_runs) with the real ~/.cargo/bin on PATH and the jobserver unpinned (scripts/reify_verify/environment.py _jobserver)
+# AUDITED-NO-ROW test_warm_lane_gc.sh E2 gc's live_ref_present walks every live process's /proc cwd, fd and maps (scripts/warm-lane-gc.sh _do_reclaim)
+# AUDITED-NO-ROW test_warm_lane_gc_sweep.sh E2 the sweep's live_referenced_paths walks every live process's /proc (scripts/warm-lane-gc-sweep.sh _reap_stale_trash)
+# AUDITED-NO-ROW test_warm_lane_sizing_lifecycle.sh E2 runs scripts/thin-warm-lane.sh (test_warm_lane_sizing_lifecycle.sh run_thin), whose live_ref_present walks every process's /proc (scripts/thin-warm-lane.sh, its live_ref_present refusal)
+# AUDITED-NO-ROW test_with_jcodemunch_serve.sh E2 links the host's real curl, ss, ps and setsid into its PATH fixture (test_with_jcodemunch_serve.sh _MIN_PATH_TOOLS, mk_min_path)

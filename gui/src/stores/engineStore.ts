@@ -54,6 +54,14 @@ export interface SolverProgressState {
   coarseReached: boolean;
 }
 
+/** A tick this long after the solve window's first tick reveals the overlay:
+ * it proves the solve is still running. */
+const SOLVER_PROGRESS_REVEAL_MS = 1000;
+
+function isActiveSolvePhase(phase: EvaluationStatus['phase']): boolean {
+  return phase === 'evaluating' || phase === 'resolving';
+}
+
 /** State for an auto-resolve loop (param x = auto optimisation). */
 export interface AutoResolveLoopState {
   active: boolean;
@@ -266,21 +274,18 @@ export function createEngineStore(options?: EngineStoreOptions) {
   }
 
   function resetSolverProgress() {
-    if (debounceHandle !== null) {
-      clearTimeout(debounceHandle);
-      debounceHandle = null;
-    }
+    solveWindowStartedAt = null;
     setState('solverProgress', { latest: null, trace: [], visible: false, coarseReached: false });
   }
 
   function setEvalStatus(status: EvaluationStatus) {
+    const wasActive = isActiveSolvePhase(state.evalStatus.phase);
     setState('evalStatus', status);
-    // Reset solver progress on any phase that is not an active solve phase.
-    // EvaluationStatus.phase is currently 'idle' | 'evaluating' | 'resolving';
-    // the active-solve phases are 'evaluating' and 'resolving'. Using a negative
-    // guard (rather than === 'idle') means any future terminal phase added to the
-    // union will automatically trigger a reset without needing a code change here.
-    if (status.phase !== 'evaluating' && status.phase !== 'resolving') {
+    // Reset solver progress on any phase that is not an active solve phase, and
+    // on entering one, so every evaluation starts a fresh solve window. Testing
+    // for the active phases (rather than === 'idle') means any future terminal
+    // phase added to the union triggers a reset without a code change here.
+    if (!isActiveSolvePhase(status.phase) || !wasActive) {
       resetSolverProgress();
     }
   }
@@ -423,7 +428,8 @@ export function createEngineStore(options?: EngineStoreOptions) {
     setState('autoResolve', 'active', false);
   }
 
-  let debounceHandle: ReturnType<typeof setTimeout> | null = null;
+  // When the current solve window's first tick arrived; null before it.
+  let solveWindowStartedAt: number | null = null;
 
   // Maximum trace entries stored for the convergence chart. Matches the chart
   // pixel width (200px) so we never hold more history than is renderable, and
@@ -442,11 +448,14 @@ export function createEngineStore(options?: EngineStoreOptions) {
         s.solverProgress.coarseReached = true;
       }
     }));
-    if (debounceHandle === null && !state.solverProgress.visible) {
-      debounceHandle = setTimeout(() => {
-        setState('solverProgress', 'visible', true);
-        debounceHandle = null;
-      }, 1000);
+    const now = performance.now();
+    if (solveWindowStartedAt === null) {
+      solveWindowStartedAt = now;
+    } else if (
+      !state.solverProgress.visible &&
+      now - solveWindowStartedAt >= SOLVER_PROGRESS_REVEAL_MS
+    ) {
+      setState('solverProgress', 'visible', true);
     }
   }
 
@@ -601,8 +610,8 @@ export function createEngineStore(options?: EngineStoreOptions) {
     }
 
     return () => {
-      // Clear any pending debounce timer first so it cannot fire after teardown
-      // and call setState on a disposed store.
+      // Hide the overlay and close the solve window: no listener will deliver
+      // the idle status that would otherwise do it.
       resetSolverProgress();
       for (const unlisten of unlisteners) {
         unlisten();
@@ -729,90 +738,38 @@ interface DemandSyncEngine {
  *  handed to `syncDemand` outside any tracking scope) must describe the SAME
  *  store, or the effect wakes on one store's toggles and pushes another's
  *  visibility. Taking both off one object makes that structural rather than a
- *  caller convention. Readiness — the separate concern of WHEN the tracked read
- *  is first taken — is the `treeGeneration` parameter below. */
+ *  caller convention. `getAllEffective` tracks the store's own tree version, so
+ *  a read taken before the tree loads still subscribes (PRD
+ *  gui-frontend-wire-bindings-bridge-port §4.5). */
 interface DemandSyncViewState {
   getAllEffective: () => Record<string, VisibilityState>;
   getEffectiveVisibility: (path: string) => VisibilityState;
 }
 
 /**
- * Wire the production selective-demand ENFORCEMENT sync (task 4737 α).
+ * Wire the production selective-demand ENFORCEMENT sync (task 4737 α): push the
+ * visible realization keys to the backend's PRODUCTION demand registry,
+ * DEBOUNCED so a cascading show/hide burst costs one round-trip. NOT gated
+ * behind phase==='idle' — enforcement must update the instant visibility
+ * changes (PRD §12 Q3). `defer: true` means no sync fires at mount.
  *
- * Whenever effective viewport visibility (or the realization mesh set) changes,
- * push the visible realization keys to the backend's PRODUCTION demand registry,
- * DEBOUNCED. NOT gated behind phase==='idle' — enforcement must update the
- * instant visibility changes so the next interactive `edit_param` prunes
- * correctly (PRD §12 Q3). Debouncing coalesces a rapid toggle burst (cascading
- * show/hide) into a single engine round-trip.
+ * Tracked sources, any of which re-fires the sync (`on()` filters nothing; the
+ * mesh count is only the callback's input): effective visibility per live path
+ * plus the view store's tree version, both via `getAllEffective` — the version
+ * is bumped by `regenerateAutoViews` on every idle refetch, which covers the
+ * in-place `applyMeshUpdate` writes the key set cannot see; and the
+ * `state.meshes` key set.
  *
- * `defer: true` skips the initial tracking run, so no sync fires at mount.
- * Note this does NOT mean the backend stays full-scope until a body is
- * hidden: the first mesh-set change (0 -> N on file load) is itself a
- * genuine change, so an ordinary open already pushes the all-visible set
- * and leaves demand selective (`is_full_scope() == false`) with nothing
- * pruned. A cold `eval()` resets full_scope to true (`Engine::eval` calls
- * `set_full_scope(true)`). Selectivity is restored the next time this
- * effect fires — but `on()` performs no equality check, so the mesh COUNT
- * above is only the callback's `input` argument, never a change filter; the
- * effect re-runs whenever ANY tracked source notifies. Those sources are:
- * `treeGeneration` (every entity-tree rebuild); effective visibility per
- * live path, via `getAllEffective`; and the `state.meshes` key set — a
- * wholesale replacement (`initFromState`) even at unchanged cardinality, and
- * any add or remove of a mesh key, because `Object.keys()` subscribes to the
- * meshes object's own `$SELF` node (created with `equals: false`), which
- * every add/remove pings regardless of the resulting count, so even a
- * same-size key-set swap re-fires.
+ * Never de-duplicate the push against the client's last payload: `Engine::eval`
+ * resets demand to full scope underneath us, so an UNCHANGED payload is exactly
+ * the one that must be re-pushed.
  *
- * The one write invisible to that LAST source is an in-place update of an
- * EXISTING mesh key via `applyMeshUpdate` (`setState('meshes', path, mesh)`):
- * Solid's store merges a write when both the previous and new values are
- * wrappable objects, so it lands on that mesh's own nodes and never touches
- * the container's `$SELF`. Under App's production wiring that no longer
- * leaves demand stale, because `treeGeneration` covers it: App re-fetches the
- * entity tree on every non-idle -> idle transition and bumps the generation
- * unconditionally after `regenerateAutoViews`, so a re-eval that only
- * re-tessellates the same body set (the streamed `onMeshUpdate` path) still
- * re-fires this sync and restores selectivity after the cold pass.
- *
- * The cost of that coverage is one extra debounced `sync_demand` per eval
- * cycle, and it is deliberately NOT optimised away with a "skip the push when
- * the visible set equals the last one pushed" guard: the client's last
- * payload is not the backend's state. `Engine::eval` resets the registry to
- * full scope underneath us, so an UNCHANGED payload is precisely the case
- * that must still be re-pushed — suppressing it would strand the backend
- * full-scope after every cold pass (silently over-evaluating forever) to save
- * one cheap debounced IPC. Any future de-duplication has to be keyed on
- * observed backend demand state, not on the client's last payload.
- *
- * Distinct from the idle-gated `syncObservedDemand` measurement effect (task
- * 4532), which is left intact. Must be called within a reactive root (createRoot
- * / component scope); the effect's lifetime is tied to the enclosing owner.
- *
- * CANONICAL EXPLANATION of the tree-readiness contract — the call sites and
- * the covering tests point here rather than restating it:
- *
- * @param treeGeneration READINESS accessor. Any reactive read whose value
- * CHANGES once the entity tree has been populated, and on each later rebuild;
- * its value is never used, only tracked. App passes its `treeGeneration`
- * signal, bumped right after `regenerateAutoViews` rebuilds the tree maps.
- *
- * This is a real contract, not a convenience. `getAllEffective` and
- * `getEffectiveVisibility` both short-circuit on an EMPTY `nodeByPath` and
- * read NO reactive key in that branch, so a tracked read taken before the tree
- * loads subscribes to NOTHING. `nodeByPath` is a plain non-reactive Map, so
- * populating it notifies nothing by itself and the effect would never get a
- * second chance to subscribe. Because App sets `state.meshes` BEFORE it
- * triggers the tree fetch, the one otherwise-guaranteed selector re-run
- * structurally precedes tree population — so without a readiness source the
- * first post-mount visibility toggle is silently lost. Required rather than
- * optional-with-a-fallback so `tsc` gates every call site.
- * Root-caused as esc-6045-1; fixed under task #6052.
+ * Must be called within a reactive root; disposing the owner cancels a pending
+ * sync (task 4856).
  */
 export function createSelectiveDemandSync(
   engineStore: DemandSyncEngine,
   viewStateStore: DemandSyncViewState,
-  treeGeneration: () => unknown,
   options?: { debounceMs?: number },
 ): void {
   const debounceMs = options?.debounceMs ?? SELECTIVE_DEMAND_SYNC_DEBOUNCE_MS;
@@ -820,11 +777,6 @@ export function createSelectiveDemandSync(
   createEffect(
     on(
       () => {
-        // Track the reactive demand inputs synchronously. Readiness FIRST: it
-        // is what makes the `getAllEffective` read below land on a POPULATED
-        // tree and so actually subscribe per live path (see @param
-        // treeGeneration). Then the realization mesh set.
-        treeGeneration();
         viewStateStore.getAllEffective();
         return Object.keys(engineStore.state.meshes).length;
       },

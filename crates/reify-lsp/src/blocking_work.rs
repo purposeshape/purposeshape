@@ -1,6 +1,5 @@
-//! Where the language server runs the blocking work of its definition,
-//! prepareRename, rename and references handlers: parsing, compiling and
-//! reading imported files.
+//! Where the language server runs the blocking work of every query handler:
+//! parsing, compiling and reading imported files.
 //!
 //! The embedder chooses the placement. The stdio server keeps
 //! [`BlockingWorkPlacement::BlockingPool`], so that work never occupies an
@@ -57,6 +56,8 @@ pub mod test_support {
     use std::time::Duration;
 
     use serde_json::{Value, json};
+
+    use crate::lsp_method::LspMethod;
 
     /// A current-thread tokio runtime whose only blocking thread is occupied
     /// until [`SaturatedBlockingPool::release`] (or drop).
@@ -130,34 +131,77 @@ pub mod test_support {
     /// this long.
     pub const IDLE_POOL_WOULD_HAVE_RUN_IT_BY: Duration = Duration::from_millis(500);
 
-    /// The definition, prepareRename, rename and references requests for the
-    /// document at `uri`, each at a position that resolves when that document
-    /// holds `reify_test_support::bracket_source()`, so a panic swallowed into
+    /// A request for each method whose handler runs blocking work (per
+    /// [`LspMethod::runs_blocking_work`]), for the document at `uri`, each at a
+    /// position that resolves when that document holds
+    /// `reify_test_support::bracket_source()`, so a panic swallowed into
     /// `None` shows as a null answer.
-    pub fn blocking_work_requests(uri: &str) -> [(&'static str, Value); 4] {
+    pub fn blocking_work_requests(uri: &str) -> Vec<(LspMethod, Value)> {
+        LspMethod::ALL
+            .into_iter()
+            .filter(|method| method.runs_blocking_work())
+            .map(|method| {
+                let params = query_params(method, uri).unwrap_or_else(|| {
+                    panic!("{method} runs blocking work but query_params gives it no request")
+                });
+                (method, params)
+            })
+            .collect()
+    }
+
+    fn query_params(method: LspMethod, uri: &str) -> Option<Value> {
         let at = |line: u32, character: u32| {
             json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": line, "character": character }
             })
         };
-        let mut rename = at(7, 17);
-        rename["newName"] = json!("girth");
-        let mut references = at(1, 10);
-        references["context"] = json!({ "includeDeclaration": true });
-        [
-            ("textDocument/definition", at(9, 15)),
-            ("textDocument/prepareRename", at(7, 17)),
-            ("textDocument/rename", rename),
-            ("textDocument/references", references),
-        ]
+        match method {
+            LspMethod::Definition => Some(at(9, 15)),
+            LspMethod::PrepareRename
+            | LspMethod::Hover
+            | LspMethod::Completion
+            | LspMethod::DocumentHighlight => Some(at(7, 17)),
+            LspMethod::Rename => {
+                let mut rename = at(7, 17);
+                rename["newName"] = json!("girth");
+                Some(rename)
+            }
+            LspMethod::References => {
+                let mut references = at(1, 10);
+                references["context"] = json!({ "includeDeclaration": true });
+                Some(references)
+            }
+            LspMethod::DocumentSymbol => Some(json!({ "textDocument": { "uri": uri } })),
+            LspMethod::Initialize
+            | LspMethod::Initialized
+            | LspMethod::DidOpen
+            | LspMethod::DidChange
+            | LspMethod::DidClose
+            | LspMethod::Shutdown => None,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::BlockingWorkPlacement;
-    use super::test_support::{IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, poll_once};
+    use super::test_support::{
+        IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
+    };
+
+    #[test]
+    fn every_blocking_work_request_addresses_the_given_document() {
+        const URI: &str = "file:///addressed.ri";
+        let requests = blocking_work_requests(URI);
+        assert!(
+            !requests.is_empty(),
+            "non-vacuity: some method must run blocking work"
+        );
+        for (method, params) in requests {
+            assert_eq!(params["textDocument"]["uri"], URI, "{method}");
+        }
+    }
 
     #[tokio::test]
     async fn calling_thread_runs_the_work_on_the_polling_thread() {

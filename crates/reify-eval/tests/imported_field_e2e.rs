@@ -11,8 +11,7 @@
 //! 2. **Error-path** (`imported_field_with_bad_path_returns_undef_and_emits_field_import_failed`) —
 //!    eval with a nonexistent file path; asserts `lambda == Value::Undef` AND a
 //!    runtime `DiagnosticCode::FieldImportFailed` error in `EvalResult.diagnostics`.
-//!    cfg-independent (the stub `read_vdb_file` returns `Err(FfiNotImplemented)`;
-//!    the real body returns `Err(FileReadError)`; both surface as `FieldImportFailed`).
+//!    (`read_vdb_file` returns `Err(FileReadError)`, which surfaces as `FieldImportFailed`).
 //!
 //! 3. **Success e2e** (`imported_field_e2e_vdb_cube_sdf`) — generates a cube
 //!    SDF fixture at test-time via `OpenVdbKernel`, compiles an embedded `.ri`
@@ -21,7 +20,7 @@
 //!    - (G2#2) `lambda` is `Value::SampledField` (not Undef);
 //!    - (G2#3) SDF sign probe: inside face → sample < 0, outside → sample > 0;
 //!    - (G2#4) exact cross-validation against direct `read_vdb_file` + `sample_at_point`.
-//!      Guarded: `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
+//!      Guarded: `cfg(has_openvdb)`.
 //!
 //! 4. **Cache hash records and updates** (`imported_field_cache_hash_records_and_updates_on_content_change`)
 //!    — writes non-VDB bytes to a tempfile, evals, and asserts the content-hash is
@@ -31,7 +30,7 @@
 //! 5. **Cache hash triggers re-ingest** (`imported_field_cache_hash_triggers_reingest_on_content_change`)
 //!    — generates two differently-sized cube SDF fixtures to the same tempfile path and
 //!    asserts that the evaluated `SampledField` and recorded content-hash both change after
-//!    overwriting. Guarded: `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
+//!    overwriting. Guarded: `cfg(has_openvdb)`.
 //!
 //! # Why `compile_source_with_stdlib`
 //!
@@ -42,7 +41,7 @@
 //! # Embedded source convention
 //!
 //! Source strings are embedded (not loaded from `examples/`) to keep tests
-//! self-contained and avoid contaminating the `all_examples_parse_and_compile_with_stdlib`
+//! self-contained and avoid contaminating the `all_examples_parse_and_compile_strict`
 //! sweep (`e2e_meta.rs`), which forbids `Severity::Error`.
 
 use reify_constraints::SimpleConstraintChecker;
@@ -109,11 +108,9 @@ field def pressure_map : Point3 -> Length {
 /// - `EvalResult.diagnostics` contains a `Severity::Error` with
 ///   `DiagnosticCode::FieldImportFailed`.
 ///
-/// cfg-independent: the `cfg(not(has_openvdb))` stub returns
-/// `Err(IngestError::FfiNotImplemented)` for any path, so the error path is
-/// exercised in both build environments.  The `cfg(has_openvdb)` real body
-/// returns `Err(IngestError::FileReadError)` for a nonexistent file — both
-/// surface as `FieldImportFailed` at the elaborate_field wire site.
+/// `read_vdb_file` returns `Err(IngestError::FileReadError)` for a
+/// nonexistent file, which surfaces as `FieldImportFailed` at the
+/// elaborate_field wire site.
 #[test]
 fn imported_field_with_bad_path_returns_undef_and_emits_field_import_failed() {
     let source = r#"
@@ -140,7 +137,7 @@ field def phantom : Point3 -> Length {
 
     // Eval.
     let checker = SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.eval(&compiled);
 
     // Field cell must exist and its lambda must be Value::Undef (graceful failure).
@@ -188,7 +185,7 @@ field def phantom : Point3 -> Length {
     );
 }
 
-// ── Test 3: Success e2e (cfg(has_openvdb) real + cfg(not) skip-stub) ─────────
+// ── Test 3: Success e2e (cfg(has_openvdb)) ───────────────────────────────────
 
 /// Generate a cube SDF fixture at test-time, compile+eval an embedded `.ri`
 /// source pointing at it, and assert the full G2 acceptance criteria.
@@ -208,40 +205,15 @@ fn imported_field_e2e_vdb_cube_sdf() {
     use reify_expr::{EvalContext, sampled};
     use reify_ir::SampledField;
     use reify_ir::ValueMap;
+    use reify_kernel_openvdb::test_fixtures::{box_mesh, vertex_and_triangle_arrays};
     use reify_kernel_openvdb::{OpenVdbKernel, read_vdb_file};
 
     // ---------------------------------------------------------------------------
-    // Fixture: unit cube mesh (8 verts, 12 tris, half-extent = 1.0).
-    // Outward normals per face — mesh_to_volume_ffi uses OpenVDB's sign convention:
+    // Fixture: closed outward-wound cube mesh, half-extent = 1.0.
+    // mesh_to_volume_ffi uses OpenVDB's sign convention:
     // SDF < 0 inside, > 0 outside, ≈0 at surface.
     // ---------------------------------------------------------------------------
-    let verts: Vec<[f32; 3]> = vec![
-        // Bottom face (z = -1)
-        [-1.0, -1.0, -1.0], // 0
-        [1.0, -1.0, -1.0],  // 1
-        [1.0, 1.0, -1.0],   // 2
-        [-1.0, 1.0, -1.0],  // 3
-        // Top face (z = +1)
-        [-1.0, -1.0, 1.0], // 4
-        [1.0, -1.0, 1.0],  // 5
-        [1.0, 1.0, 1.0],   // 6
-        [-1.0, 1.0, 1.0],  // 7
-    ];
-    #[rustfmt::skip]
-    let tris: Vec<[u32; 3]> = vec![
-        // Bottom (z=-1): outward = -Z → CCW from below
-        [0, 2, 1], [0, 3, 2],
-        // Top (z=+1): outward = +Z → CCW from above
-        [4, 5, 6], [4, 6, 7],
-        // Front (y=-1): outward = -Y
-        [0, 1, 5], [0, 5, 4],
-        // Back (y=+1): outward = +Y
-        [2, 3, 7], [2, 7, 6],
-        // Left (x=-1): outward = -X
-        [3, 0, 4], [3, 4, 7],
-        // Right (x=+1): outward = +X
-        [1, 2, 6], [1, 6, 5],
-    ];
+    let (verts, tris) = vertex_and_triangle_arrays(&box_mesh(1.0, 1.0, 1.0));
 
     let voxel_size = 0.1_f64;
     let half_width = 3.0_f64;
@@ -294,7 +266,7 @@ field def cube_sdf : Point3 -> Length {{
     // Eval the module.
     // ---------------------------------------------------------------------------
     let checker = SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.eval(&compiled);
 
     // Assert no runtime errors.
@@ -421,13 +393,6 @@ field def cube_sdf : Point3 -> Length {{
     }
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-#[cfg(not(has_openvdb))]
-#[test]
-fn imported_field_e2e_vdb_cube_sdf() {
-    eprintln!("SKIP: has_openvdb not set — skipping OpenVDB e2e fixture test");
-}
-
 // ── Test 4: Cache hash records and updates (cfg-independent) ─────────────────
 
 /// Asserts that `Engine::imported_file_content_hash` returns the content-hash
@@ -463,7 +428,7 @@ field def hash_test : Point3 -> Length {{
 
     let compiled = compile_source_with_stdlib(&source);
     let checker = SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let _ = engine.eval(&compiled);
 
     // Hash must be recorded after eval.
@@ -506,7 +471,7 @@ field def hash_test : Point3 -> Length {{
 /// Proves re-ingest on content change: if the `SampledField` were cached and
 /// not re-read, bounds would be identical across the two evals.
 ///
-/// Guarded: `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
+/// Guarded: `cfg(has_openvdb)`.
 #[cfg(has_openvdb)]
 #[test]
 fn imported_field_cache_hash_triggers_reingest_on_content_change() {
@@ -514,33 +479,8 @@ fn imported_field_cache_hash_triggers_reingest_on_content_change() {
 
     /// Build a cube mesh with the given half-extent.
     fn cube_mesh(half: f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
-        let h = half;
-        let verts = vec![
-            [-h, -h, -h],
-            [h, -h, -h],
-            [h, h, -h],
-            [-h, h, -h],
-            [-h, -h, h],
-            [h, -h, h],
-            [h, h, h],
-            [-h, h, h],
-        ];
-        #[rustfmt::skip]
-        let tris: Vec<[u32; 3]> = vec![
-            // Bottom (z=-1): outward = -Z
-            [0, 2, 1], [0, 3, 2],
-            // Top (z=+1): outward = +Z
-            [4, 5, 6], [4, 6, 7],
-            // Front (y=-1): outward = -Y
-            [0, 1, 5], [0, 5, 4],
-            // Back (y=+1): outward = +Y
-            [2, 3, 7], [2, 7, 6],
-            // Left (x=-1): outward = -X
-            [3, 0, 4], [3, 4, 7],
-            // Right (x=+1): outward = +X
-            [1, 2, 6], [1, 6, 5],
-        ];
-        (verts, tris)
+        use reify_kernel_openvdb::test_fixtures::{box_mesh, vertex_and_triangle_arrays};
+        vertex_and_triangle_arrays(&box_mesh(half, half, half))
     }
 
     let voxel_size = 0.1_f64;
@@ -576,7 +516,7 @@ field def cache_test : Point3 -> Length {{
 
     let compiled = compile_source_with_stdlib(&source);
     let checker = SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result_a = engine.eval(&compiled);
 
     // Assert no runtime errors from eval A.
@@ -659,9 +599,3 @@ field def cache_test : Point3 -> Length {{
     );
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-#[cfg(not(has_openvdb))]
-#[test]
-fn imported_field_cache_hash_triggers_reingest_on_content_change() {
-    eprintln!("SKIP: has_openvdb not set — skipping cache re-ingest test");
-}

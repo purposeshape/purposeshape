@@ -5,7 +5,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::parse_and_compile;
+use reify_test_support::{assert_error_code_present, parse_and_compile};
 
 // ── Step 9: basic purpose compilation ───────────────────────────
 
@@ -79,10 +79,10 @@ purpose check_params(subject : Widget) {
     let query = purpose
         .resolved_queries
         .iter()
-        .find(|q| q.query_kind == "params" && q.param_name == "subject")
+        .find(|q| q.query_kind == ReflectiveQueryKind::Params && q.param_name == "subject")
         .expect("expected a ResolvedSchemaQuery with query_kind='params' and param_name='subject'");
     assert_eq!(query.param_name, "subject");
-    assert_eq!(query.query_kind, "params");
+    assert_eq!(query.query_kind, ReflectiveQueryKind::Params);
     assert_eq!(query.resolved_ids.len(), 2);
     // Should contain width and height ValueCellIds
     let id_names: Vec<&str> = query
@@ -399,7 +399,7 @@ purpose machining_tolerance(subject : Structure) {
 fn purpose_constraint_with_unknown_unit_emits_error() {
     // A unit name that is neither in the hardcoded unit_to_scalar table nor
     // declared in the module should emit a Severity::Error diagnostic
-    // containing "unknown unit".
+    // coded `DiagnosticCode::UnknownUnit`.
     let source = r#"
 structure Part {
     param x : Length = 1mm
@@ -420,11 +420,10 @@ purpose check(subject : Structure) {
         !errors.is_empty(),
         "expected an error for unknown unit 'parsec', but got none"
     );
-    let has_unknown_unit = errors.iter().any(|d| d.message.contains("unknown unit"));
-    assert!(
-        has_unknown_unit,
-        "expected 'unknown unit' in error message, got: {:?}",
-        errors
+    assert_error_code_present(
+        &module.diagnostics,
+        DiagnosticCode::UnknownUnit,
+        "1parsec in a purpose constraint",
     );
 }
 
@@ -516,22 +515,24 @@ purpose check(subject : Widget) {
 // ── Step 1 (task-2181, updated by task-2289): reflective aggregation compiles
 // ── as a marker placeholder variant (expanded by activate_purpose at runtime)
 
-/// Shared helper for all `PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS` tests.
+/// Shared helper for the tests of every `ReflectiveQueryKind` member.
 ///
 /// Compiles `forall p in part.<member>: determined(p)` in a purpose body
-/// and asserts the three acceptance criteria:
+/// and asserts the acceptance criteria:
 /// (a) no "member access not yet supported" diagnostic,
 /// (b) `collection.kind` is the marker variant
 ///     `CompiledExprKind::PurposeReflectiveAggregation { param_name: "part",
-///     query_kind: <member> }` (task-2289),
+///     query_kind: <expected> }` (task-2289),
 /// (c) `collection.result_type == Type::List(Box::new(Type::dimensionless_scalar()))` —
 ///     the compile-time placeholder element type is unchanged; activation
-///     refines it from looked-up cell types.
+///     refines it from looked-up cell types,
+/// (d) `collection.content_hash` is byte-identical to the hash built from the
+///     literal member spelling, as it was when the kind was a `String`.
 ///
 /// Using a single helper avoids duplicating ~60 lines per member name and
-/// naturally extends to cover every entry in `PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS`
+/// naturally extends to cover every `ReflectiveQueryKind`
 /// (currently `params`, `geometric_params`, `material_params`).
-fn assert_reflective_member_compiles_as_placeholder(member: &str) {
+fn assert_reflective_member_compiles_as_placeholder(member: &str, expected: ReflectiveQueryKind) {
     let source = format!(
         r#"
 structure Part {{
@@ -593,9 +594,19 @@ purpose check_part(part : Structure) {{
                         member, param_name
                     );
                     assert_eq!(
-                        query_kind, member,
-                        "expected query_kind to be '{}', got '{}'",
-                        member, query_kind
+                        *query_kind, expected,
+                        "expected query_kind to be {:?} for member '{}', got {:?}",
+                        expected, member, query_kind
+                    );
+                    // (d) B6: the enum carrier hashes exactly as the String did.
+                    assert_eq!(
+                        collection.content_hash,
+                        ContentHash::of(&[25u8])
+                            .combine(ContentHash::of_str("part"))
+                            .combine(ContentHash::of_str(member)),
+                        "placeholder content_hash for member '{}' must equal the \
+                         literal-spelling hash",
+                        member
                     );
                 }
                 other => panic!(
@@ -618,7 +629,7 @@ purpose check_part(part : Structure) {{
 /// RED before step-7 impl: compiler still emits empty `ListLiteral`.
 #[test]
 fn compile_purpose_reflective_params_compiles_as_placeholder() {
-    assert_reflective_member_compiles_as_placeholder("params");
+    assert_reflective_member_compiles_as_placeholder("params", ReflectiveQueryKind::Params);
 }
 
 /// `part.geometric_params` compiles to a `PurposeReflectiveAggregation`
@@ -627,17 +638,23 @@ fn compile_purpose_reflective_params_compiles_as_placeholder() {
 /// RED before step-7 impl: analogous to the params test above.
 #[test]
 fn compile_purpose_reflective_geometric_params_compiles_as_placeholder() {
-    assert_reflective_member_compiles_as_placeholder("geometric_params");
+    assert_reflective_member_compiles_as_placeholder(
+        "geometric_params",
+        ReflectiveQueryKind::GeometricParams,
+    );
 }
 
 /// `subject.material_params` compiles to a `PurposeReflectiveAggregation`
 /// placeholder (task-2289 step-7).
 ///
-/// `material_params` is the third entry in `PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS`
+/// `material_params` is the third `ReflectiveQueryKind`
 /// and previously had no dedicated compile-time coverage.
 #[test]
 fn compile_purpose_reflective_material_params_compiles_as_placeholder() {
-    assert_reflective_member_compiles_as_placeholder("material_params");
+    assert_reflective_member_compiles_as_placeholder(
+        "material_params",
+        ReflectiveQueryKind::MaterialParams,
+    );
 }
 
 // ── Note: the task-2181 regression guard for entity-scope StructureRef member
@@ -787,8 +804,8 @@ purpose lightweight(subject : Structure) {
 /// m5_purpose.ri still hit the catch-all "member access not yet supported".
 #[test]
 fn m5_purpose_example_compiles_under_stdlib_with_zero_errors() {
-    const M5_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/m5_purpose.ri");
-    let src = std::fs::read_to_string(M5_PATH)
+    let m5_path = reify_test_support::examples_corpus::examples_dir().join("m5_purpose.ri");
+    let src = std::fs::read_to_string(&m5_path)
         .expect("failed to read examples/m5_purpose.ri — check CARGO_MANIFEST_DIR resolution");
 
     let parsed = reify_syntax::parse(&src, ModulePath::single("m5_purpose"));
@@ -1836,7 +1853,7 @@ purpose check(subject : Beam) {
     let mat_query = purpose
         .resolved_queries
         .iter()
-        .find(|q| q.query_kind == "material_params" && q.param_name == "subject")
+        .find(|q| q.query_kind == ReflectiveQueryKind::MaterialParams && q.param_name == "subject")
         .expect(
             "expected a ResolvedSchemaQuery with query_kind='material_params' \
              and param_name='subject'; compile_purpose must emit this query \
@@ -1844,7 +1861,7 @@ purpose check(subject : Beam) {
         );
 
     assert_eq!(mat_query.param_name, "subject");
-    assert_eq!(mat_query.query_kind, "material_params");
+    assert_eq!(mat_query.query_kind, ReflectiveQueryKind::MaterialParams);
 
     // resolved_ids must be exactly {mat}; span (Length/geometric) must be excluded.
     let mut member_names: Vec<&str> = mat_query
@@ -1901,7 +1918,7 @@ purpose check(subject : Widget) {
     let geo_query = purpose
         .resolved_queries
         .iter()
-        .find(|q| q.query_kind == "geometric_params" && q.param_name == "subject")
+        .find(|q| q.query_kind == ReflectiveQueryKind::GeometricParams && q.param_name == "subject")
         .expect(
             "expected a ResolvedSchemaQuery with query_kind='geometric_params' \
              and param_name='subject'; compile_purpose must emit this query \
@@ -1909,7 +1926,7 @@ purpose check(subject : Widget) {
         );
 
     assert_eq!(geo_query.param_name, "subject");
-    assert_eq!(geo_query.query_kind, "geometric_params");
+    assert_eq!(geo_query.query_kind, ReflectiveQueryKind::GeometricParams);
 
     // resolved_ids must be exactly {width, twist}; ratio (Real/dimensionless) excluded.
     let mut member_names: Vec<&str> = geo_query
@@ -1969,7 +1986,7 @@ purpose check(subject : Beam) {
     let mat_query = purpose
         .resolved_queries
         .iter()
-        .find(|q| q.query_kind == "material_params" && q.param_name == "subject")
+        .find(|q| q.query_kind == ReflectiveQueryKind::MaterialParams && q.param_name == "subject")
         .expect(
             "expected a ResolvedSchemaQuery with query_kind='material_params' \
              and param_name='subject'; TraitObject arm of is_material_param_type \

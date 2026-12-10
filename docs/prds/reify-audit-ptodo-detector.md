@@ -1,6 +1,6 @@
 # PRD: reify-audit PTODO detector — TODO-tracking-invariant enforcement
 
-**Status:** active — F-infra (audit cadence + tracking infrastructure), version-agnostic.
+**Status:** active — F-infra (audit cadence + tracking infrastructure), version-agnostic; gap-fill 2026-10-16: §20 (statuses through the task API, S24 ε #8811).
 **Date:** 2026-06-11. Phase C of the 2026-06-11 two-track audit (Leo-ratified).
 **Approach:** B + contract (citation grammar + violation taxonomy are normative; see §8/§9).
 
@@ -157,6 +157,13 @@ no diff for a merge, so a rename landed directly in a merge is not detected), an
 error, or a rename target that is itself no longer tracked → the deleted kind. A git
 failure can therefore only ever cause a MISSED reclassification, never a false renamed
 finding. Copies (`C` status) are not resolved — only `-M` is passed. See §17.
+
+**Deprecated directories (2026-12-10, task #6933).** A never-existed path still passes as
+to-be-created UNLESS its directory is on the deprecated-locations list
+(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/deprecated_dir.rs`; today one entry,
+`docs/prds/**/fixtures/`). A cite under a deprecated directory is reported as
+`task-cites-deprecated-dir` whatever its git history: the check runs first, reads no git,
+and the path is then not considered for the renamed or deleted kinds. See §22.
 
 ### 6.4 Citation grammar — **canonical `#NNNN`, strict from day one, one migration sweep**
 
@@ -369,13 +376,15 @@ PTODO reports its DB-backed lanes degraded (`ScanStats.tasks_db == Absent`), whe
 is missing or holds a file that opens but is not a tasks DB, the run exits **255** naming the
 resolved path and emits no findings array. A path that cannot be opened at all is refused the
 same way before any detector runs. "Never exit 125 for DB absence" still holds: 255 is not 125
-and lies outside the 1–254 High-count band. The flag guards the PTODO lanes only, so a run set
+and lies outside the 0–124 High-count channel. The flag guards the PTODO lanes only, so a run set
 without PTODO (`--pre-done`, or a `--pattern` that omits it) rejects it as an argument conflict
 (125) rather than accepting a requirement it cannot check. Without the flag nothing changes.
 `g_allow_repo_wide_hard_gate_live` and `engine_seam_g_allow_owner_cites_resolve_live_real_db`
 are now `#[ignore]`d on-demand checks (run with `--ignored`, `REIFY_PTODO_TASKS_DB` at the
 main checkout's DB). They fail loud on a DB they cannot read rather than skipping, and their
 hermetic siblings are the always-on assertions.
+
+**Amendment 2026-10-16 (§20).** The liveness, inverse and G-allow lanes and PDCHECK read task statuses through the task API (the bin's fused-memory client, one `get_statuses` per run), not `.taskmaster/tasks/tasks.db`; `REIFY_PTODO_TASKS_DB` is retired. The fail-soft and `--require-tasks-db` semantics above are unchanged in meaning; §20 is the single home for the change.
 
 ### 6.8 Allowlist — **path-prefix + inline escape; `.md` excluded entirely**
 
@@ -485,6 +494,51 @@ noise — it resolves through the unchanged liveness lane to a **High `orphaned`
 and hard-fails the merge gate. Do not "simplify" this to a lowercased `contains` sweep;
 that reintroduces guard 1's class wholesale and walks back into the §14 regime.
 
+- **Owner-position prose cites (lane δ-C, task #7098; `//`-comment languages `.rs` `.ri`
+  `.ts` `.tsx` `.js`):** a trimmed line starting `//` (so `//`, `///` and `//!` alike) that
+  is not a `// G-allow:` marker body and carries at least one cite in **owner position**.
+  Cite forms: canonical `#NNNN` (§8.2, PRD-relative register excluded) and the legacy prose
+  spelling `task N` / `task-N` / `task_N` / `tasks N` (case-insensitive, word-bounded on both
+  sides, 1–5 digits, `N > 99`; §8.2). Each cite **occurrence** is classified on its own and
+  defaults to **provenance**. It is owner-position iff one of three rules holds:
+  - **(L) owner phrase on its left.** Strip trailing whitespace, then an optional `task(s)`
+    token, then an optional `(`; the text before the cite must then end with a phrase from
+    the closed lexicon `owned by` · `tracked by` · `tracked in` · `tracked under` ·
+    `deferred to` · `blocked on` · `pending` · `awaiting` · `waiting on` · `waits on`
+    (ASCII-case-insensitive). The byte before the phrase must be the line start, whitespace,
+    `(` or `/`. Alternatively, the last four words are the future passive
+    `will|to be <word> by|in|under`.
+  - **(R) future subject.** The cite, past one optional `)`, is followed by ` will` as a
+    whole word.
+  - **(S) landing clause.** The cite, past one optional `)`, is followed by ` land` /
+    ` lands` as a whole word, AND a whole-word `until` · `when` · `once` · `after` ·
+    `before` sits in its clause with at most four words between it and the cite (words are
+    runs of ASCII alphanumerics and `_`). The clause is the text since the last `.` `;` `:`
+    `!` `?` that is followed by whitespace. The four-word reach is §21's 2026-10-21 row.
+
+  The payload is `Cited(owner ids)` only, deduped. Through δ-C, a provenance cite on the same
+  line never reaches liveness: `introduced by #4578; growth owned by #7097` resolves #7097
+  alone.
+
+  Precedence: the lane is **appended last** (arm 8, after δ-B). Every earlier lane therefore
+  keeps its lines, and a δ-B line keeps δ-B's payload: ALL its canonical cites, provenance
+  included. So, unless δ-B claims the line (`.rs` only), the provenance exclusion holds; when
+  it does, the verdict depends on the extension. `// introduced by #2330; wiring is blocked
+  on task #2947` resolves both ids in a `.rs` file and #2947 alone in a `.ri` file (pinned by
+  `scan_file_delta_c_precedence`). The `ptodo:allow` escape wins, as everywhere.
+
+  Out of scope: trailing comments after code, `#`-comment languages (`.sh`/`.py`) and
+  JSDoc ` * ` continuation lines.
+
+  Phrase matching is case-INSENSITIVE, unlike δ-A/δ-B's guard 1, for two measured reasons.
+  The sentence-initial claims `Owned by #N` / `Deferred to #N` are genuine. And guard 1's
+  `Pending`-enum-variant class never sits immediately before a cite. The left-context
+  whitelist rejects identifiers, member paths, quotes and compounds by construction
+  (`mark_pending #N`, `self.pending #N`, `"blocked on #N"`).
+
+  The grammar lives in `crates/reify-audit/src/ptodo_promise.rs`. Measurements, false-positive
+  sites and the declined widenings are in §21.
+
 ### 8.2 Citation resolution
 
 A marker is **cited** iff a `#NNNN` token (`#` + 1–5 digits) appears: (comment
@@ -585,20 +639,36 @@ any lane: no member of the δ-B population and no marker-lane line carries one, 
 them would change no finding today. Adding a family is therefore governed by the §14/§16 rule
 that applies to every widening — a fresh live-corpus enumeration, a hand-inspected FP count
 and a dated §16 row — not by a one-line edit to the recogniser. `crates/reify-audit/src/
-ptodo.rs`'s `prd_relative_cite` rustdoc points here rather than restating it.
+cite_grammar.rs`'s `prd_relative_cite` rustdoc points here rather than restating it.
+
+**The legacy `task NNNN` spelling anchors liveness in lane δ-C only (task #7098).**
+
+- *Marker lanes: unchanged.* In a TODO marker the spelling is a citation DEFECT, because
+  CLAUDE.md mandates `#NNNN`. Those lanes keep reporting it as `malformed-cite`, through
+  `has_malformed_cite`'s pass 2, byte-unchanged.
+- *Why δ-C resolves it.* In ordinary prose no such mandate applies. The defect δ-C hunts, a
+  terminal owner, does not depend on the spelling: 37 of the 53 lines δ-C's live run would
+  report spell their owner this way (§21).
+- *The bound is shared.* δ-C reads the spelling through its own span recogniser,
+  `legacy_task_cite_occurrences`, under the SAME `N ≤ 99` bound as the PRD-relative
+  register. So `deferred to task 10` is no cite, just as `task #10` is not.
+- *Two contracts, two recognisers.* Pass 2 recognises a citation *attempt*: any digit, no
+  right boundary, no length cap. The δ-C scanner extracts a *resolvable* id: word-bounded
+  on both sides, 1–5 digits.
 
 ### 8.3 Violation taxonomy (finding `kind` values)
 
 | Kind | Trigger | Lane |
 |---|---|---|
 | `untracked` | marker with no citation, excluding `#[ignore]` reasons with no blocker-prose (see below); includes a δ-A allow-rationale that defers with no cite | structural |
-| `malformed-cite` | Greek-letter or PRD-relative cite ("task-5", "task δ", "task #5"), or legacy form ("task NNNN") — the `#N` spelling only in the `task(s) #N` register, never a bare `§7#5` / `invariant #2` document reference (§8.2) | structural |
+| `malformed-cite` | Greek-letter or PRD-relative cite ("task-5", "task δ", "task #5"), or legacy form ("task NNNN") on a marker lane — the `#N` spelling only in the `task(s) #N` register, never a bare `§7#5` / `invariant #2` document reference (§8.2). Lane δ-C resolves the legacy form instead (§8.2) | structural |
 | `phantom-tracking` | prose claims: "tracked separately", "tracked as a follow-up", "tracked in project memory", "follow-up task will" (case-insensitive) without a cite | structural |
 | `bare-ignore` | `#[ignore]` with no reason string | structural |
 | `unknown-id` | cite parses but id not in the task DB | liveness |
 | `orphaned` | cited task status ∈ {done, cancelled} — reported with cited id + status | liveness |
 | `task-cites-deleted-path` | non-terminal task `metadata.files` path absent from tracked set but present in git history | inverse |
 | `task-cites-renamed-path` | non-terminal task `metadata.files` path absent from tracked set, whose last-touching commit renamed it to a path still tracked at HEAD — reported with both paths + the commit | inverse |
+| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
 | `parked-on-anchor` | cited task is non-terminal but `metadata.do_not_complete == true` (a permanently-parked / never-completing anchor) and no other cite on the marker is genuinely live | liveness |
 
 **`#[ignore]` reason policy:** reasons containing a cite → liveness-checked; reasons
@@ -631,6 +701,14 @@ is not. That is exactly why §6.6's "seed the baseline with the task DB present"
 load-bearing for δ-B in a way it was not for δ-A — a δ-B lane seeded from a worktree run
 looks green locally and goes red on `main`.
 
+**Lane δ-C adds NO new kind, and no structural kind (task #7098).** It has the same shape as
+δ-B. It hands its owner-position ids to the **unchanged** liveness lane (→ `orphaned` /
+`unknown-id` / `parked-on-anchor`) and emits nothing of its own. `VALID_KINDS` /
+`STRUCTURAL_KINDS`, the §6.6 fingerprint grammar, `ptodo-baseline-gen` and the §8.4 severity
+map are all untouched. Under §19(a) the per-merge ratchet runs DB-absent, where the lane
+contributes nothing. It therefore adds **zero** baseline entries and cannot red a commit
+gate. Its real-tree findings are §19(b) sweep candidates (§21).
+
 **A discharged phantom-tracking line adds NO new kind (task #6816).** A `phantom-tracking`
 phrase on a line that ALSO carries a canonical `#NNNN` cite is discharged: it emits no
 structural kind and hands its on-line cites to the **unchanged** liveness lane (→ `orphaned` /
@@ -658,7 +736,8 @@ DB-sync artifact must not hard-fail verify); `task-cites-deleted-path` stays
 advisory; `malformed-cite` / `phantom-tracking` stay **Medium**.
 
 Exit **255** is `--require-tasks-db`'s refusal when the PTODO lanes cannot use the task DB
-(§6.7 amendment, task #7787); it never collides with the High count, which is capped at 254.
+(§6.7 amendment, task #7787); it never collides with the High count, which saturates at 124
+(PRD v0_6/reify-audit-typed-findings-and-registry-lanes D13).
 
 **Correction — the exit code is not the real-tree gate; the §6.6 ratchet is
 (2026-08-27, esc-6088-2 ruling; task 6088 cancelled as vacuous).** *This paragraph is
@@ -726,6 +805,10 @@ cleanup prompt, not a blocker. The two kinds are mutually exclusive by construct
 cited path either resolves to a rename target still tracked at HEAD, or it does not), so
 adding the kind changes no exit class and no finding count. See §17.
 
+`task-cites-deprecated-dir` emits **Medium** (advisory, exit-neutral) like the other two
+inverse kinds, and is mutually exclusive with them per cited path: it is checked first, and
+a path it reports is not considered for the renamed or deleted kinds. See §22.
+
 ## 9. Boundary-test sketch
 
 Fixture-driven, both directions across the detector↔repo and detector↔DB seams
@@ -755,6 +838,9 @@ Fixture-driven, both directions across the detector↔repo and detector↔DB sea
 | 18 | Inverse: renamed path, target itself absent | same, but the rename target is not tracked either (renamed again / later deleted) | `task-cites-deleted-path` (never advertise a target that is itself gone) |
 | 19 | Inverse: genuine delete (regression pin) | metadata.files names a deleted path, no rename target resolvable (also the merge-commit and git-error shapes) | `task-cites-deleted-path`, unchanged — and carrying no `File` evidence ref |
 | 20 | δ-B over-fire guard (committed fixture) | `tests/fixtures/ptodo/scenario20_delta_b_cited_deferral.rs` — identifier-class, PRD-relative, cite-free-deferral, G-allow and benign-explanatory lines, with **every** cite it carries seeded TERMINAL | **no findings** |
+| 23 | Inverse: never-existed cite under a deprecated directory | non-terminal task metadata.files names `docs/prds/v0_6/fixtures/<name>.ri`, which git has never seen | one `task-cites-deprecated-dir` Medium finding naming the path, the glob and the standard, with `tests/prd-gate/fixtures/` as `File` evidence |
+| 24 | Inverse: deprecated beats renamed/deleted | the deprecated path was renamed to a target tracked at HEAD (or deleted) | `task-cites-deprecated-dir` only; no `task-cites-renamed-path` or `task-cites-deleted-path` |
+| 25 | Inverse: sanctioned fixture directory | the same name cited under `tests/prd-gate/fixtures/`, never existed | no finding |
 
 ## 10. Cross-PRD relationship (G4)
 
@@ -1459,6 +1545,8 @@ did not consider; §18.1 (set-equality is not a drain forcing function) still st
 not contradicted here. This section is the single home for the ruling; §6.6, §6.7 and §18
 carry pointers.
 
+**Amendment 2026-10-16 (§20).** The cadenced sweep's DB-dependent kinds now read statuses through the task API, not tasks.db; the split (structural per merge, liveness in the sweep) and the refusal semantics stand.
+
 **The question.** The ratchet drifts along three axes, and each had a task or an escalation
 treating it alone: (1) *live-but-not-in-baseline* — the oracle's own direction, caught per
 merge; (2) *baseline-but-no-longer-live* — uncaught, proposed by task #7001, declined by §18;
@@ -1573,3 +1661,209 @@ Under (a) the baseline diff is empty; the six lines simply become sweep candidat
   reach on that entry must be stated in the seed commit.
 - The sweep's healing-task rate exceeds what the backlog absorbs: then the question is the
   citation convention (CLAUDE.md → TODO citation convention), not the ratchet.
+
+## 20. Gap-fill amendments (2026-10-16)
+
+- **K9-D9 B — the liveness status source becomes the task API** (`plans/gap-fill-deliberation-reify-20261016.md` §K9-D9, Leo 2026-10-16; finding fk-3dc9e2858c24, review-reify-20261015). PTODO's liveness, inverse and G-allow lanes and PDCHECK read task statuses through the bin's fused-memory client (one `get_statuses` call per run). S24 ε #8811 builds the status-source handle (`task_rows::StatusSource`) with D10's `Unavailable`/`DbUse` degradation; the sqlite open, `ptodo::tasks_db_path`/`open_tasks_db` and `REIFY_PTODO_TASKS_DB` are deleted.
+  - §6.7: "the task DB is absent / unreadable" now reads "statuses are unavailable" (fused-memory unreachable, or a `get_statuses` failure). The fail-soft breadcrumb, structural-lane behaviour and "never exit 125" are unchanged. The `REIFY_PTODO_TASKS_DB` path override and the `<repo-root>/.taskmaster/tasks/tasks.db` default are retired; task worktrees degrade because the lanes run DB-absent by construction (§6.6 forces it), not because the file is untracked.
+  - §19: `--require-tasks-db` keeps its meaning — refuse (exit 255) when statuses are unavailable — under the same or a renamed flag; a rename also changes the dark-factory 5796 sweep invocation. Liveness still never reds a commit gate, and the merge-gate ratchet stays DB-absent and hermetic.
+  - The `*_live` on-demand checks (`g_allow_repo_wide_hard_gate_live`, `engine_seam_g_allow_owner_cites_resolve_live_real_db`) read statuses the same way.
+  - CLAUDE.md §Memory & tasks is unchanged; the rule ("never reach around that API to tasks.db") now holds without exception.
+
+## 21. Assessment 2026-10-11 (task #7098): lane δ-C — owner-position prose cites ADOPTED
+
+**Premise.** A prose promise outside the marker grammar escaped every gate. The worked case
+is `modal_analysis.ri`'s `Part` block, which promised growth while citing #4578 for about
+11 weeks after #4578 closed. δ-B reaches none of the common shapes of this class: it is
+`.rs`-only, anchors only on canonical `#NNNN`, and keys on deferral prose. δ-C widens §8.1
+(grammar there), so this row is the evidence §16's standing rule demands.
+
+### Method (re-runnable)
+
+1. Build a synthetic all-terminal DB with the hermetic tests' schema:
+   ```sh
+   LD_LIBRARY_PATH="" sqlite3 alldone.db "CREATE TABLE tasks (tag TEXT NOT NULL DEFAULT 'master', id INTEGER NOT NULL, title TEXT, status TEXT NOT NULL, metadata TEXT, PRIMARY KEY (tag, id)); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 99999) INSERT INTO tasks(tag,id,status) SELECT 'master', i, 'done' FROM n;"
+   ```
+2. Run the release binary of the branch AND of its merge-base (`75944da60c`) over the same
+   tree, each as follows. Every `Cited` line of every lane then reports `orphaned`.
+   ```sh
+   REIFY_PTODO_TASKS_DB=alldone.db reify-audit --pattern PTODO --no-jcodemunch --project-root . --tasks-file <file holding []> --runs-db <empty file>
+   ```
+3. δ-C's population is the set of `orphaned` findings (path + summary) present in the branch
+   run and absent from the base run. Diff in BOTH directions: base − branch must be empty,
+   because appending last means no earlier lane loses a line.
+4. Resolve the population's owner ids through `get_statuses`, never a raw read of
+   `tasks.db`. A line *would fire* when all of its owner ids are terminal or absent.
+5. Hand-inspect every would-fire line.
+
+### Measurements (2026-10-11, branch tip `a65a789922` over main `75944da60c`; real detector)
+
+| Measure | Value |
+|---|---|
+| Tracked `//`-language files (`.rs .ri .ts .tsx .js`, `crates/reify-audit/` excluded) | 3251 |
+| Full-line `//` comment lines carrying a cite (Python approximation; denominator only) | ≈17,000 — `.rs` 15,328 · `.ri` 1,222 · TS/JS 507 |
+| All-terminal-DB findings, base → branch | 87 → 185; base − branch = **0** |
+| δ-C population (branch − base) | **98 lines**, one owner id each — 81 `.rs`, 17 `.ri`, **0** TS/JS; 61 canonical, 37 legacy spelling |
+| Distinct owner ids (real statuses) | 64 — 34 `done`, 2 `cancelled`, 23 `pending`, 4 `deferred`, 1 absent |
+| **Would fire** | **53** — 52 `orphaned` (High) + 1 `unknown-id` (Medium); 48 `.rs`, 5 `.ri`; 37 of 53 legacy spelling |
+| Hand-inspected: true positive (an outstanding-work claim naming a terminal or absent owner) | **45** — 11 are one idiom, `deferred to task 3477/3558` |
+| Hand-inspected: stale-tense conditional (`after`/`when #N lands`, true as written) | **4** |
+| Hand-inspected: false positive (the cite is in no owner role) | **4** |
+| FP rate | **4/53 ≈ 7.5%** strict; 8/53 ≈ 15% if the stale-tense conditionals count as FPs |
+
+The architect's pre-measurement used a Python approximation of the same grammar and found
+96 lines / 52 would-fire / ≈2 FPs. Its two FP sites are the first two rows below; the
+quoted contract and the PRD-local range are the two this run adds.
+
+**False positives, by line text, with the prescribed disposition** (order of preference
+as in §16's narrated-non-deferral block):
+
+| File | Line text | Class | Disposition |
+|---|---|---|---|
+| `crates/reify-cli/tests/fixtures/transform_exp_dimensionless_angular.ri` | `// angular classifier, and the linear convention is owned by #6126, not this` | descriptive scope attribution | 2 — re-word (`belongs to #6126's scope`) |
+| `crates/reify-compiler/tests/harness_mechanics/trajectory_stdlib_compile.rs` | `/// was deliberately split out of task 4577 — deferred to task 4122), so this` | past-tense narration (rule L is tense-blind) | 1 — truth-correct: #4122 is done, so state whether `LocationId = Real` still holds |
+| `crates/reify-compiler/tests/harness_mechanics/modal_options_validation_tests.rs` | `/// test's own contract ("update intentionally when task 4584 lands nominal` | quotes a contract that has already been discharged | 2 — paraphrase in past tense; 3 (`ptodo:allow`) only if the verbatim quote is worth keeping |
+| `crates/reify-mesh-morph/src/lib.rs` | `… Returns Err(MorphFailure::SolverError(...)) until PRD tasks #5–#9 land the engine` | PRD-local index: the range end `#9` falls outside §8.2's `task(s) #N` register | 1 — re-word without a bare `#N` (`PRD tasks 5–9`), and truth-correct the row if the engine has landed. Per §19, this becomes a §8.2 question only if it recurs |
+
+**Stale-tense conditionals** — the text is true as written, but the tense went stale when
+the task landed. Disposition 2 (re-word to past tense):
+`modal_options_validation_tests.rs` `… must produce ZERO Error-severity diagnostics after task 4584 lands.`;
+`crates/reify-eval/tests/forall_runtime_re_elaboration.rs` `… after task 2690 lands the Connect arm.`;
+`crates/reify-test-support/src/temp_dirs.rs` `This is the exact case that fires when #5639 lands and`;
+`gui/src-tauri/src/debug_server.rs` `// after engine wiring (PRD #2947-#2949) lands and production code paths`.
+
+### Forgone recall (architect's Python approximation, same corpus)
+
+| Out-of-grammar region | Sites | Note |
+|---|---|---|
+| Owner phrase and cite split across a line wrap | 9 | The grammar is per-line by design, like every lane (one entry per line) |
+| JSDoc ` * ` continuation lines | 0 | |
+| `#`-comment languages (`.sh` / `.py`) | 1 | Their `//`-prefixed lines are heredoc-embedded fixture data with fake ids, so the lane gates on `SweptLang` |
+| Trailing `//` after code | 9 | All 9 are already owned by δ-A |
+
+### Widenings measured and declined (architect's approximation; §16's standing rule governs any revival)
+
+| Widening | Measured | Why declined |
+|---|---|---|
+| Bare `until #N` as an L phrase | ≈110 cited lines; ≈17 of the terminal ones are past-tense narration (`was a second override until task 4168`, `until #6890 renamed it`) | §16's narrated-non-deferral class, at scale |
+| `#N lands` with no subordinator | 3 of 11 such `lands` hits are commit-style narration (`Task #6082 lands x.rs here`) | Rule S requires a subordinator |
+| Subordinator + any present-tense verb (`until task 2691 wires`) | ≈+25 lines; one measured FP (`… task 5623) comes`) | Needs a tense heuristic — §14's unbounded-vocabulary problem |
+| Trailing parenthetical cite on a future clause (`… grown in a later task (task N)`) | 18 hits, ≈4 FP (≈22%) | Above δ-B's 0% bar |
+| `owns` | ≈50/50 descriptive (`the one section task #6047 owns`) vs promissory | Coin-flip precision |
+| Uncited `a later / future task` | 40 occurrences, est. 40–50% FP | Would be a STRUCTURAL kind, i.e. visible to the merge gate |
+
+**What v1 would not have caught: the worked case itself.** The pre-#7103 `modal_analysis.ri`
+lines (removed in `aace08a598`) fall outside the grammar on both counts:
+
+- the promise was uncited: `will be grown … in a later task`;
+- every cite was provenance-shaped: `(task 4578, per …`, `cite task 4578`.
+
+Both shapes are declined widenings above. `docs/legibility/design-invariants.md` therefore
+SPLITS its census row rather than flipping it to gated. Owner-form promises are enforced
+(shipped). Promises outside the grammar stay convention-only, measured and declined here.
+
+**§19 posture.**
+
+- δ-C adds **zero** `ptodo-baseline.txt` entries: the ratchet runs DB-absent, where the lane
+  is silent.
+- The 53-line real-tree cohort belongs to dark-factory 5796's cadenced sweep (§19(b)). It is
+  never a merge-gate red. This task rewords no flagged source line, FPs included; the table
+  above is the healing tasks' brief.
+- The hermetic signal is infra scenario (h) in `tests/infra/test_reify_audit_ptodo.sh`: a
+  committed fixture plus a seeded DB makes `reify-audit` exit non-zero.
+
+**Revisit condition.**
+
+- **Precision of the healing record.** If the §19(b) healing tasks on this cohort show
+  a false-positive share well above this row's 7.5–15%, re-measure per rule (L / R / S)
+  and narrow whichever rule carries the excess.
+- **Recurring PRD-local range FP.** If the `#5–#9` shape recurs, take it to §8.2.
+- **Any widening.** A widening of `OWNER_PHRASES`, `SUBORDINATORS` or the cite forms arrives
+  with a fresh enumeration, a hand-inspected FP count and a dated row here — including a row
+  when the answer is no.
+
+### Narrowing 2026-10-21 (task #7098 review): rule (S) gets a four-word reach
+
+Rule (S) used to accept a subordinator ANYWHERE in the cite's clause, and a comma or dash
+does not break a clause. So a subordinator that governs some other verb also qualified:
+`// when the cache is cold the fallback in #4578 lands first` made #4578 an owner. The
+subordinator now has to sit within four words before the cite (`SUBORDINATOR_REACH`).
+
+Measured on the 2026-10-21 tree with the §21 method's file set, using a Python
+approximation of rule (S) with the PRD-relative filter off (so this is an upper bound):
+
+- 24 full-line `//` comment lines have a cite followed by ` land(s)` with a subordinator in
+  its clause.
+- Words between the subordinator and the cite: 0 on 20 lines; 1 on `until KCC-ζ (task 3845)
+  lands`; 2 on the PRD-relative `When PRD task #7 lands`; 3 on the PRD-relative
+  `until PRD tasks #5–#9 land`; 4 on `after engine wiring (PRD #2947-#2949) lands`.
+
+Effect: the bound drops **zero** measured lines, so §21's 53 / 45 / 4 / 4 counts stand. It
+is prospective FP control. Widening the reach falls under the "Any widening" rule above.
+
+## 22. Amendment 2026-12-10 (task #6933): inverse lane flags cites of deprecated directories
+
+**DECISION: the ζ inverse lane reports a non-terminal task's `metadata.files` entry that lies
+under a deprecated directory as its own kind, `task-cites-deprecated-dir`, whatever the path's
+git history. The deprecated directories are one named list, `DEPRECATED_DIRS` in
+`crates/reify-audit/src/ptodo/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
+
+**(a) Motivating evidence.** Before this amendment the lane could not see a cite in the wrong
+directory: a path that never existed is presumed to-be-created and passes (§6.3). Found
+2026-08-21: task #5485 named four fixtures under `docs/prds/v0_6/fixtures/`
+(`indexed_sub_self_member_misrouted.ri`, `indexed_sub_self_member_nogeom_unsupported.ri`,
+`indexed_sub_oob_literal_silent_undef.ri`, `indexed_sub_oob_computed_silent_undef.ri`) that
+exist verbatim under `tests/prd-gate/fixtures/`, with no commit ever at the cited paths, so
+neither the deleted nor the renamed kind could report them. An implementer following
+`metadata.files` would have created duplicates at the wrong path. The cause was at decompose
+time: commit `ba7bbcfb53` (2026-07-25) landed 24 `.ri` fixtures under
+`tests/prd-gate/fixtures/` while the tasks it was filed with pointed at
+`docs/prds/v0_6/fixtures/`. Task #6431 then emptied the deprecated directory and made the
+standard explicit: `tests/prd-gate/README.md` → "Where fixtures live" declares
+`docs/prds/**/fixtures/` DEPRECATED. What makes such a cite wrong is that ruling, not a git
+fact, so the rule keys on the directory.
+
+**(b) Live-corpus measurement (2026-12-10T00:42Z–00:49Z).** `reify-audit --pattern PTODO
+--require-tasks-db --no-jcodemunch --project-root /home/leo/src/reify`, the §19(b)
+invocation, run against live fused-memory with the binary built from task #6933's branch,
+main checkout at `3205038e74`: exit 0, 7 min 2 s wall clock, 78 findings, every one
+`task-cites-deleted-path`, and **0** `task-cites-deprecated-dir`. That matches #6431's
+metadata sweep having repointed the population, the #5485 cite included. The kind therefore
+lands with no live findings. Its value is prospective: the next cite filed under a
+deprecated directory goes red in the §19(b) sweep instead of passing as to-be-created.
+
+**(c) Fail-safe argument.** The check is the first statement of `resolve_inverse`'s per-path
+loop. It reads only the cited path string; the status census has already chosen the
+non-terminal tasks. It consults neither git nor the tracked set, so no git failure can
+manufacture or suppress it. After emitting it moves to the next path, so the three inverse
+kinds are mutually exclusive per cited path and §8.4's exit class is unchanged. The cost: a
+deprecated path that git renamed is not reported with its rename target. The finding carries
+the entry's sanctioned directory as `File` evidence instead, as the renamed kind carries its
+target.
+
+The matcher is component-wise. A glob is literal `/`-separated components plus `**` (zero
+or more components), and its trailing `/` means the directory or anything under it. Empty
+and `.` components of the cited path are dropped. So `docs/prds/fixtures/x.ri` matches
+(`**` spans zero components), while `docs/prds/v0_6/fixtures.md` and
+`docs/prds/v0_6/fixtures_old/x.ri` do not (no substring matching).
+
+**(d) Adding a deprecation.** Add one `DeprecatedDir { glob, sanctioned, standard }` entry to
+`DEPRECATED_DIRS`, where `sanctioned` is the directory that replaces the deprecated one and
+`standard` names the document that deprecated it, and note it in the §8.3 row. The module's
+well-formedness unit test checks every entry's glob grammar, that its sanctioned home is a
+repo-relative directory not itself deprecated, and that its standard is non-empty. No kind,
+baseline or sweep change is needed.
+
+**(e) Sweep and baseline.** Dark-factory 5796's sweep (`ptodo_liveness_sweep.py`) keeps every
+PTODO finding whose kind is outside its `STRUCTURAL_KINDS` set, so it picks the kind up with
+no edit, and §19(b)'s "every DB-dependent kind" already covers it; §19's ruling text is not
+edited. Only the sweep's healing rubric (`_RUBRIC`) has no line for the kind yet: that is
+dark-factory task 13417. The finding is task-keyed, so `ptodo-baseline-gen` (path-keyed findings
+only) and `baseline_is_well_formed` (structural kinds only) exclude it, and
+`ptodo-baseline.txt` is untouched. Scenarios 23/24/25 (§9) pin the rule.
+
+**(f) Revisit condition.** Revisit if the §19(b) sweep reports this kind for a task that must
+cite a deprecated directory, such as one whose deliverable is removing it. The fix there is
+an exemption for that task, not a narrower glob. Revisit too if a deprecation needs more than
+a directory glob (a file-name pattern, say); that is a grammar change to the matcher and its
+well-formedness test, not a new kind.

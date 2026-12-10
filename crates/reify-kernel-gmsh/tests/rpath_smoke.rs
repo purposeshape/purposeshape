@@ -17,18 +17,14 @@
 //! or libgmsh ships under `/usr/lib/...` etc.).
 //!
 //! The RPATH-pin test (`compiled_test_binary_embeds_rpath_to_reify_deps_lib`)
-//! is compiled only when both `cfg(has_gmsh)` (libgmsh detected at build
-//! time → RPATH directive issued) AND `target_os = "linux"` (readelf is
-//! a binutils tool; macOS uses `otool -l`, Windows has no equivalent —
-//! we don't claim cross-platform RPATH coverage in v0.3).
+//! is compiled only on `target_os = "linux"` (readelf is a binutils tool;
+//! macOS uses `otool -l`, Windows has no equivalent — we don't claim
+//! cross-platform RPATH coverage in v0.3).
 //!
 //! The synthetic isolation test
 //! (`direct_needed_binds_pinned_leaf_over_transitive_system`, task #5192)
 //! has ZERO dependency on gmsh — it builds its own C exe/mid.so/leaf.so
-//! trio — so the module gate is just `target_os = "linux"`, with the
-//! gmsh-specific test additionally gated on `cfg(has_gmsh)` so
-//! `env!("REIFY_GMSH_LIB_DIR")` (only emitted by build.rs when gmsh is
-//! found) keeps compiling correctly on stub-only builds.
+//! trio — and shares the module gate `target_os = "linux"`.
 
 #![cfg(target_os = "linux")]
 
@@ -41,7 +37,6 @@ use std::process::Command;
 /// the `REIFY_GMSH_LIB_DIR` `cargo:rustc-env=` directive). If `readelf`
 /// is not on PATH (e.g. minimal CI image), skip with a stderr note
 /// rather than failing — mirrors the OCCT-availability skip pattern.
-#[cfg(has_gmsh)]
 #[test]
 fn compiled_test_binary_embeds_rpath_to_reify_deps_lib() {
     let exe = match std::env::current_exe() {

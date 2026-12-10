@@ -21,15 +21,24 @@
 //!
 //! # What is NOT here
 //!
-//! `tests/infra/test_harness_kloc_cap.sh` rule (a) relieves a harness approaching its cap
-//! by splitting it, never by raising the cap. These left this unit that way:
+//! Rule (a) of `docs/contributor/harness-layout-contract.md` relieves a harness approaching
+//! its cap by splitting it, never by raising the cap. These left this unit that way:
 //!   - the `auto_*` cluster, for `harness_auto_resolution.rs` (#6760; that root's header
 //!     records the seam);
 //!   - the `m8_`/`m9_` milestone acceptance corpora, for
 //!     `harness_milestone_integration.rs` (#7654);
 //!   - `flat_sort_kahn_core_delegation`, this unit's one consumer of the shared
 //!     `common/differential.rs` harness, for `harness_cache.rs`, which already declares
-//!     that include (#7654).
+//!     that include (#7654);
+//!   - the constraint-verdict cluster, for `harness_constraint_verdicts/main.rs` (#10977).
+//!     A test of what checking or solving reports about declared constraints,
+//!     relations or objectives belongs there, except two kinds that stay here:
+//!       - a test that uses `underdetermined_support`, as the W_UNDERDETERMINED
+//!         modules and `discrete_default_on_e2e` do. That module is declared in
+//!         this unit, and a module in the other binary cannot reach it;
+//!       - a test of how one `Engine` entry point attributes those reports. It
+//!         stays with the other entry-point tests, as
+//!         `viewport_unmeasured_attribution` does for `Engine::tessellate_snapshot`.
 //!
 //! No `#[path]` below escapes `harness_engine/`, so this unit carries no external lines.
 //! That is a measured property, not a guarded one — re-check it with
@@ -45,8 +54,8 @@
 //! Among them there are no `include_str!`/`include!` sites and no `#[global_allocator]`.
 //!
 //! Whole-unit size — this root plus every `harness_engine/*.rs` module below — is
-//! measured and capped by `tests/infra/test_harness_kloc_cap.sh` rule (a). Re-measure
-//! with that guard's `harness_layout_unit_lines` rather than trusting a number pinned
+//! measured and capped by rule (a) of `docs/contributor/harness-layout-contract.md`.
+//! Re-measure with the measure that doc names rather than trusting a number pinned
 //! here.
 //!
 //! Module order: the modules carrying no rationale comment are listed alphabetically by
@@ -110,15 +119,6 @@ mod eval_cached_guarded_groups;
 // geometry kernel — engine-level, kernel-independent.
 #[path = "harness_engine/redispatch_template_order_regression.rs"]
 mod redispatch_template_order_regression;
-// Task #6756's driver-level triage probe (P7) lands here for the same
-// anti-re-accretion reason as #5196's and #5360's above. It is also a
-// topical fit: it drives `compile_source_with_stdlib` -> `Engine::eval`, the
-// engine-level entry point, to reproduce the objective seed-parking at the `.ri`
-// driver level. Its solver-level siblings (P1-P6, P8) live in
-// `crates/reify-constraints/tests/objective_seed_parking_triage.rs`, a crate
-// outside the C1 consolidatable set.
-#[path = "harness_engine/objective_seed_parking_e2e.rs"]
-mod objective_seed_parking_e2e;
 // Task #5392's INV-SF-7 value-faithfulness corpus lands here for the same
 // anti-re-accretion reason as the above. It cannot live beside its syntax-layer
 // sibling in `reify-syntax`: it needs `reify-test-support`'s `eval-helpers`
@@ -140,19 +140,62 @@ mod polymorphic_zero_trait_eval;
 // layout and stays a grandfathered top-level standalone.
 #[path = "harness_engine/instance_scope_param_default_order.rs"]
 mod instance_scope_param_default_order;
-// Task #5417's DIC γ runtime-half e2e lands here for the same anti-re-accretion
-// reason as #5196's and #5360's above.
-#[path = "harness_engine/objective_consumption_e2e.rs"]
-mod objective_consumption_e2e;
-// Task #5415's zero-auto relate static-verification e2e lands here for the same
-// anti-re-accretion reason as #5196's, #5045's and #5360's above.
-#[path = "harness_engine/relate_static_verification_e2e.rs"]
-mod relate_static_verification_e2e;
+// Readers shared by the two ctor-built-instance modules below, declared first
+// so each one's `use crate::ctor_instance_support::…` reads top-down.
+#[path = "harness_engine/ctor_instance_support.rs"]
+mod ctor_instance_support;
+// Task #10098's ctor-built-instance member-order pins land here beside #7418's.
+#[path = "harness_engine/ctor_instance_member_order.rs"]
+mod ctor_instance_member_order;
+// Task #10352's let-constructed-instance geometry-selector pins land beside #10098's.
+#[path = "harness_engine/ctor_instance_geometry_selector.rs"]
+mod ctor_instance_geometry_selector;
+// Task #10015's cold instance-scope guarded-template-let pins land here for the
+// same anti-re-accretion reason as #5196's and #5360's above, beside #7418's
+// `unfold.rs` instance-scope pins.
+#[path = "harness_engine/instance_scope_guarded_template_let.rs"]
+mod instance_scope_guarded_template_let;
 // Task #5469 (PRD2 γ) leaf e2e lands here for the same anti-re-accretion reason
 // as #5196's and #5360's above.
 #[path = "harness_engine/discrete_default_on_e2e.rs"]
 mod discrete_default_on_e2e;
-// Task #5418's DIC δ carrier e2e lands here for the same anti-re-accretion
-// reason as #5417's and #5415's above.
-#[path = "harness_engine/indeterminate_reason_carrier_e2e.rs"]
-mod indeterminate_reason_carrier_e2e;
+// Task #5472 (PRD2 ζ) leaf e2e lands here for the same anti-re-accretion reason
+// as #5469's above.
+#[path = "harness_engine/discrete_mixed_e2e.rs"]
+mod discrete_mixed_e2e;
+// Task #6689's posture-taking constructor pins land here for the same
+// anti-re-accretion reason as #5196's and #5360's above.
+#[path = "harness_engine/solver_posture_construction.rs"]
+mod solver_posture_construction;
+// Task #6667's viewport-attribution pins land here for the same anti-re-accretion
+// reason as #5196's and #5360's above.
+#[path = "harness_engine/viewport_unmeasured_attribution.rs"]
+mod viewport_unmeasured_attribution;
+// Task #6100's first-class frame-datum eval regressions land here for the same
+// anti-re-accretion reason as #5196's and #5360's above.
+#[path = "harness_engine/first_class_frame_datum_eval.rs"]
+mod first_class_frame_datum_eval;
+// Task #9572's stdlib-preset density pins land here for the same
+// anti-re-accretion reason as #5196's and #5360's above.
+#[path = "harness_engine/stdlib_material_preset_density_e2e.rs"]
+mod stdlib_material_preset_density_e2e;
+// Task #8393's stdlib-fn-in-user-fn-body e2e lands here for the same
+// anti-re-accretion reason as #5196's and #5360's above.
+#[path = "harness_engine/stdlib_fn_in_user_fn_body_e2e.rs"]
+mod stdlib_fn_in_user_fn_body_e2e;
+// Task #5516's DefEnv pins land here for the same anti-re-accretion reason as
+// #5196's and #5360's above. They drive the authoritative definition
+// environment (made authoritative by #5522) over programs built by
+// `reify_compiler::program::compile_program`.
+#[path = "harness_engine/def_env.rs"]
+mod def_env;
+// Task #5522's `Engine::load` pins land here for the same reason: they drive the
+// engine's definition environment over a loaded `CompiledProgram`.
+#[path = "harness_engine/engine_load.rs"]
+mod engine_load;
+// Task #8102's instance-scope symbolic geometry/selector mint pins land here for
+// the same anti-re-accretion reason as #5196's and #5360's above. They are also
+// a topical fit: they drive `Engine::eval` over `sub` instantiations to pin
+// what `unfold.rs` commits for geometry and selector cells.
+#[path = "harness_engine/instance_scope_symbolic_mint.rs"]
+mod instance_scope_symbolic_mint;

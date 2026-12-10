@@ -1,0 +1,17 @@
+module trait_main
+
+import seals
+
+structure def Gasket : Seal {
+    param thickness : Length = 2mm
+}
+
+structure def Bearing<T: Seal> {
+    param seal : T
+}
+
+structure def Entry {
+    param seal : Seal = Gasket()
+    let t = seal.thickness
+    sub b = Bearing<auto(free): Seal>()
+}

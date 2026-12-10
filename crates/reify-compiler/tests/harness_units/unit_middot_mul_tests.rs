@@ -29,9 +29,9 @@
 //! DIRECTORY, which `tests/infra/test_verify_scope.sh`'s PG-DRIFT-DIR scenario
 //! forbids any tracked `.rs` from naming) so it cannot drift from the committed
 //! artifact.  Read-only input: this test must never edit the fixture.  Naming the
-//! fixture here is also what obliges `scripts/verify.sh` to list
-//! `unit_middot_mul.ri` in `_RUST_COUPLED_RI_FIXTURES` — PG-DRIFT derives that set
-//! by grepping tracked `.rs` files, so the two must always move together.
+//! fixture here is also what couples `unit_middot_mul.ri` to the Rust gate: the
+//! planner derives that coupling by grepping tracked `.rs` files
+//! (`scripts/reify_verify/scope.py::derive_fixture_coupling`).
 
 use crate::common::{assert_eq_rel, expect_scalar, stdlib_let_si_value};
 use reify_core::Severity;
@@ -77,15 +77,15 @@ const FIXTURE_BINDINGS: [(&str, &str); 3] = [
 /// each numbered assertion below reports its own failure — which is why this
 /// routes through `compile_source_with_stdlib_allow_parse_errors` rather than
 /// plain `compile_source_with_stdlib`.  The plain helper parses via
-/// `parse_with_stdlib_or_panic` (`crates/reify-test-support/src/helpers.rs`),
+/// `parse_with_stdlib_or_panic` (`crates/reify-test-support/src/compile.rs`),
 /// which `assert!(parsed.errors.is_empty())` — so a `·` PARSE regression would
 /// panic INSIDE this function with `parse errors: [...]` and test (i)'s
 /// `Severity::Error` filter would never run.  The `_allow_parse_errors` variant
 /// folds parse errors into `module.diagnostics` as `Severity::Error` instead, so
 /// (i) genuinely covers the `Parse error: syntax error: ·m` shape it claims to.
 fn compile_fixture() -> reify_compiler::CompiledModule {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/prd-gate/fixtures/unit_middot_mul.ri");
+    let path = reify_test_support::workspace_root::workspace_root()
+        .join("tests/prd-gate/fixtures/unit_middot_mul.ri");
     let src = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", path.display(), e));
     for (member, star_twin) in FIXTURE_BINDINGS {
@@ -167,8 +167,8 @@ fn prd_gate_fixture_unit_middot_mul_compiles_clean() {
 /// A clean compile is NOT sufficient evidence that the fixture works — if
 /// `lower_unit_expr` fails to recognise the `·` operator it returns `None`, which
 /// propagates through `lower_quantity_literal` and `lower_let` as a dropped
-/// member, and `check_and_lower!` stays silent because it keys off a CST error
-/// that no longer exists.  The observable result is a template with zero errors
+/// member, and the leaf guard `lower_guarded` stays silent because it keys off a
+/// CST error that no longer exists.  The observable result is a template with zero errors
 /// and zero value cells: assertion (i) would still pass.  The presence half is
 /// the assertion that distinguishes "correct" from "silently wrong".
 ///

@@ -1081,8 +1081,8 @@ describe("the constraint-namespace constants — (j2) re-derived from printer.ri
 // debug path discards the `StateDelta` by design (PRD §6.2 caveat (i), restated
 // on `write_on_engine_and_refresh_baseline`), so no debug tool can return one
 // and no JS predicate could ever be fed. It is asserted where the observable
-// actually lives, driving that seam itself — `debug_server::tests::write_tools::
-// write_helper_refreshes_the_delta_baseline`.
+// actually lives, driving that seam itself — `tests::debug_protocol_tests::
+// write_tools::write_helper_refreshes_the_delta_baseline`.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**

@@ -41,6 +41,7 @@
         crate::sweep_classifier::SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: Value::length(0.01),
+            span: crate::sweep_classifier::ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         }
     }
@@ -135,11 +136,19 @@
                 // Assert that the SweepParams delivered to sweep_step are correct
                 // for the Extrude arm (axis forwarded verbatim, length = 0.01).
                 match params {
-                    SweepParams::Extrude { axis, length } => {
+                    SweepParams::Extrude {
+                        axis,
+                        length,
+                        start_offset,
+                    } => {
                         assert_eq!(*axis, [0.0, 0.0, 1.0], "axis must be [0,0,1]");
                         assert!(
                             (length - 0.01).abs() < 1e-12,
                             "length must be 0.01; got {length}"
+                        );
+                        assert_eq!(
+                            *start_offset, 0.0,
+                            "a one-sided extrude must start on the profile plane"
                         );
                     }
                     other => panic!("expected SweepParams::Extrude, got {other:?}"),
@@ -251,19 +260,8 @@
     // Integration proof: dispatch a Some(Extrude) referencing a RectangleProfile
     // with the REAL producer wired as gmsh_2d. The producer must build a valid
     // boundary and reach mesh_swept_profile_2d (never fall back to tet via an
-    // EmptyBoundary/DegenerateBoundary short-circuit). With Gmsh available the
-    // realization is Swept; in a stub build Gmsh is unavailable and the swept
-    // path deterministically falls back to Tet — the strict-Swept assertion is
-    // gated on that so the test is deterministic in both build configs.
-    //
-    // The gate is the SPECIFIC Err(GmshUnavailable) variant, not `is_err()` /
-    // `!is_ok()`. Gating on success would conflate "Gmsh is absent from this
-    // build" with "Gmsh ran and failed": a genuine Err(GmshFailed(_)) in a
-    // libgmsh build would silently take the lenient stub branch, skipping the
-    // strict Ok(Swept(_)) assertion this test exists to make, and a real 2-D
-    // meshing regression would pass unnoticed. Branching on the variant sends
-    // every other error — GmshFailed included — into the strict branch, where
-    // it fails loudly.
+    // EmptyBoundary/DegenerateBoundary short-circuit), and the realization is
+    // Swept. A GmshFailed(_) fails loudly: it is a real 2-D meshing regression.
 
     #[test]
     fn dispatch_swept_kind_with_real_producer_reaches_mesher_and_realizes_swept() {
@@ -284,18 +282,17 @@
         let kind = crate::sweep_classifier::SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
             length: reify_ir::Value::length(0.01),
+            span: crate::sweep_classifier::ExtrudeSpan::OneSided,
             profile: profile_handle,
         };
 
         // Recorded inside the gmsh_2d closure: whether the producer validated a
         // boundary (anything but ProfileUnresolvable/EmptyBoundary/
-        // DegenerateBoundary) and whether this build simply has no Gmsh linked
-        // (the one outcome that licenses the lenient Tet-fallback assertion
-        // below). ProfileUnresolvable is load-bearing in that list: it is how a
-        // producer-side resolution failure now reports, so omitting it would let
-        // an unresolvable profile silently satisfy `reached_mesher`.
+        // DegenerateBoundary). ProfileUnresolvable is load-bearing in that
+        // list: it is how a producer-side resolution failure now reports, so
+        // omitting it would let an unresolvable profile silently satisfy
+        // `reached_mesher`.
         let reached_mesher = Cell::new(false);
-        let gmsh_unavailable = Cell::new(false);
 
         let result = dispatch_volume_mesh(
             Some(&kind),
@@ -317,7 +314,6 @@
                         | Err(Mesh2dError::DegenerateBoundary)
                         | Err(Mesh2dError::ProfileUnresolvable(_))
                 ));
-                gmsh_unavailable.set(matches!(&r, Err(Mesh2dError::GmshUnavailable)));
                 r
             },
             |_params, _mesh| Ok(make_swept_mesh(2)),
@@ -330,29 +326,14 @@
              mesh_swept_profile_2d — never fall back via \
              ProfileUnresolvable/EmptyBoundary/DegenerateBoundary"
         );
-        if gmsh_unavailable.get() {
-            assert!(
-                matches!(result, Ok(VolumeMeshOutcome::Tet(_))),
-                "with gmsh unavailable (stub build), the swept path falls back to Tet \
-                 (not via EmptyBoundary); got {result:?}"
-            );
-        } else {
-            // Gmsh IS linked in this build, so the 2-D mesh must actually have
-            // been produced. A GmshFailed(_) lands here too and fails loudly,
-            // which is the point: it is a real meshing regression, not a
-            // build-config difference to be tolerated.
-            match result {
-                Ok(VolumeMeshOutcome::Swept(mesh3d)) => {
-                    assert_eq!(
-                        mesh3d.layers, 2,
-                        "swept realization must carry the sweep_step mock's layers"
-                    );
-                }
-                other => panic!(
-                    "gmsh_2d returned something other than Err(GmshUnavailable), so Gmsh is \
-                     linked in this build and the swept path must realize Ok(Swept(_)); got {other:?}"
-                ),
+        match result {
+            Ok(VolumeMeshOutcome::Swept(mesh3d)) => {
+                assert_eq!(
+                    mesh3d.layers, 2,
+                    "swept realization must carry the sweep_step mock's layers"
+                );
             }
+            other => panic!("the swept path must realize Ok(Swept(_)); got {other:?}"),
         }
     }
 

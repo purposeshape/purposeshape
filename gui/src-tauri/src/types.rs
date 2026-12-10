@@ -473,28 +473,28 @@ impl From<&reify_eval::WouldPruneByKind> for WouldPruneByKindDto {
 // ---------------------------------------------------------------------------
 // FEA structured-diagnostic mirror types (R3b-2, task #4818).
 //
-// These are serde-serializable GUI mirrors of the kernel-side FEA diagnostic
-// types (`FeaDiagnosticDetail`, `DofDirection`, `ElementId`) from
-// `reify_solver_elastic`, accessed via the consumer seam
-// `reify_eval::compute_targets::fea_diagnostics::*`.
+// These are serde-serializable GUI mirrors of the contract-owned FEA overlay
+// types (`FeaDetail`, `RigidBodyMode`, `ElementId`) from
+// `reify_compute_contract`, read through reify-eval's crate-root re-exports
+// (`reify_eval::{FeaDetail, RigidBodyMode, ElementId}`).
 //
 // Design:
 //   - `DofDirectionInfo` and `FeaDiagnosticInfo` are externally-tagged
 //     (default serde derive), matching sibling DTOs in this file.
-//   - `ElementId(pub usize)` is flattened to bare `usize` at the IPC boundary
+//   - `ElementId(pub u32)` is widened to bare `usize` at the IPC boundary
 //     (FeaDiagnosticInfo::ProblemElements uses `Vec<usize>`).
-//   - The kernel enums are NOT given `Serialize` (§4.6 boundary); serde lives
-//     here, on the consumer side.
+//   - The contract types are NOT given `Serialize` (§4.6 boundary); serde
+//     lives here, on the consumer side.
 //
 // The `fea_diagnostics_from_structured` helper converts a slice of
-// `reify_eval::StructuredComputeDetail` (which wraps the kernel variant
-// `Fea(FeaDiagnosticDetail)`) into `Vec<FeaDiagnosticInfo>` for GuiState.
+// `reify_eval::StructuredComputeDetail` (whose `Fea` variant carries a
+// `FeaDetail`) into `Vec<FeaDiagnosticInfo>` for GuiState.
 // ---------------------------------------------------------------------------
 
-/// GUI-facing mirror of `reify_solver_elastic::DofDirection` (R3b-2, #4818).
+/// GUI-facing mirror of `reify_eval::RigidBodyMode` (R3b-2, #4818).
 ///
 /// Six rigid-body degree-of-freedom directions used in `FeaDiagnosticInfo::Unconstrained`.
-/// Canonical order (matches `DofDirection::all_rigid_body_modes()` from the kernel):
+/// Canonical order (matches `RigidBodyMode::ALL`):
 /// TranslationX, TranslationY, TranslationZ, RotationX, RotationY, RotationZ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DofDirectionInfo {
@@ -506,14 +506,14 @@ pub enum DofDirectionInfo {
     RotationZ,
 }
 
-/// GUI-facing mirror of `reify_solver_elastic::FeaDiagnosticDetail` (R3b-2, #4818).
+/// GUI-facing mirror of `reify_eval::FeaDetail` (R3b-2, #4818).
 ///
 /// Three variants covering the FEA diagnostic cases:
 /// - `Unconstrained` — rigid-body null-space modes that prevent a unique solution.
 /// - `ProblemElements` — element indices flagged by a degenerate stiffness matrix.
 /// - `UnresolvedSelector` — a selector reference that did not match any mesh entity.
 ///
-/// `ElementId(pub usize)` is flattened to bare `usize` in `ProblemElements.ids`
+/// `ElementId(pub u32)` is widened to bare `usize` in `ProblemElements.ids`
 /// at the IPC boundary (decision-3: drop the newtype on the wire).
 ///
 /// `#[serde(default)]` on `GuiState.fea_diagnostics` ensures older payloads
@@ -532,42 +532,34 @@ pub enum FeaDiagnosticInfo {
     },
 }
 
-impl From<&reify_eval::compute_targets::fea_diagnostics::DofDirection> for DofDirectionInfo {
-    fn from(d: &reify_eval::compute_targets::fea_diagnostics::DofDirection) -> Self {
-        use reify_eval::compute_targets::fea_diagnostics::DofDirection;
-        match d {
-            DofDirection::TranslationX => DofDirectionInfo::TranslationX,
-            DofDirection::TranslationY => DofDirectionInfo::TranslationY,
-            DofDirection::TranslationZ => DofDirectionInfo::TranslationZ,
-            DofDirection::RotationX => DofDirectionInfo::RotationX,
-            DofDirection::RotationY => DofDirectionInfo::RotationY,
-            DofDirection::RotationZ => DofDirectionInfo::RotationZ,
+impl From<&reify_eval::RigidBodyMode> for DofDirectionInfo {
+    fn from(m: &reify_eval::RigidBodyMode) -> Self {
+        use reify_eval::RigidBodyMode;
+        match m {
+            RigidBodyMode::TranslationX => DofDirectionInfo::TranslationX,
+            RigidBodyMode::TranslationY => DofDirectionInfo::TranslationY,
+            RigidBodyMode::TranslationZ => DofDirectionInfo::TranslationZ,
+            RigidBodyMode::RotationX => DofDirectionInfo::RotationX,
+            RigidBodyMode::RotationY => DofDirectionInfo::RotationY,
+            RigidBodyMode::RotationZ => DofDirectionInfo::RotationZ,
         }
     }
 }
 
-impl From<&reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail>
-    for FeaDiagnosticInfo
-{
-    fn from(
-        d: &reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail,
-    ) -> Self {
-        use reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail;
+impl From<&reify_eval::FeaDetail> for FeaDiagnosticInfo {
+    fn from(d: &reify_eval::FeaDetail) -> Self {
+        use reify_eval::FeaDetail;
         match d {
-            FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => {
-                FeaDiagnosticInfo::Unconstrained {
-                    rigid_body_modes: rigid_body_modes
-                        .iter()
-                        .map(DofDirectionInfo::from)
-                        .collect(),
-                }
-            }
-            FeaDiagnosticDetail::ProblemElements { ids } => {
-                FeaDiagnosticInfo::ProblemElements {
-                    ids: ids.iter().map(|e| e.0).collect(),
-                }
-            }
-            FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
+            FeaDetail::Unconstrained { rigid_body_modes } => FeaDiagnosticInfo::Unconstrained {
+                rigid_body_modes: rigid_body_modes
+                    .iter()
+                    .map(DofDirectionInfo::from)
+                    .collect(),
+            },
+            FeaDetail::ProblemElements { ids } => FeaDiagnosticInfo::ProblemElements {
+                ids: ids.iter().map(|e| e.0 as usize).collect(),
+            },
+            FeaDetail::UnresolvedSelector { selector_path } => {
                 FeaDiagnosticInfo::UnresolvedSelector {
                     selector_path: selector_path.clone(),
                 }
@@ -1781,25 +1773,19 @@ pub struct ModeShapeFrame {
     /// `ModeShapeFrame.eigenvalue` interface exactly (no `rename_all`).
     ///
     /// Omitted from the wire when `None` so the base frame retains its existing
-    /// 3-key shape — mirrors the `eta_ms: Option<u64>` precedent on
-    /// `SolverProgress`.
+    /// 3-key shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eigenvalue: Option<f64>,
 }
 
 /// IPC payload for the `solver-progress` Tauri event channel (GR-016 ζ).
 ///
-/// Emitted at the end of each CG iteration (after the residual-norm update,
-/// before the convergence check) by the `solve_cg_with_progress` kernel callback.
-/// The engine-boundary emit-call wiring (populating `app.emit`) is a follow-on
-/// task; this struct is the type-definition seam.
+/// `TauriSolverProgressEmitter` in `main.rs` builds it and emits it on the channel.
+/// Producers and emit cadence: `docs/gui-event-channels/solver-progress.md` §3.
 ///
 /// Field names match the TypeScript `SolverProgress` interface in `gui/src/types.ts`
 /// exactly — no `serde(rename_all)` (PRD `docs/prds/v0_3/gui-event-channel-inventory.md`
 /// §2.2 task ζ / §3.2 field-name-exactness convention).
-///
-/// `eta_ms` is omitted from the wire format when `None` (ETA not yet estimable,
-/// e.g. on the first iteration before a residual history is available).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolverProgress {
     /// Solver algorithm identifier, e.g. `"cg"` for Jacobi-preconditioned CG.
@@ -1808,10 +1794,6 @@ pub struct SolverProgress {
     pub iter: u32,
     /// L2 residual norm at this iteration.
     pub residual: f64,
-    /// Estimated time to completion in milliseconds; absent when ETA cannot be
-    /// estimated (residual history too short).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eta_ms: Option<u64>,
 }
 
 #[cfg(test)]

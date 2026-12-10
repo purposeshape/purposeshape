@@ -1,0 +1,9 @@
+tests = "`auto` in a constructor argument inside a lambda is a compile error that says to write a typed `let` outside and pass it in."
+rule = "Part 6.3 rule 2; decision 5"
+provenance = "design Part 6.3 table (lambda or function body)."
+needs = ["compile-error", "unknown"]
+answer_basis = "stated: Part 6.3."
+
+[[expect]]
+compile_error = "`auto` inside a lambda; write `let u : Length = auto` outside it and pass `u` in"
+code = "AutoNotEvaluatedOnce"

@@ -12,7 +12,7 @@
 //! of unit does not affect conformance predicates, but consistency helps readers
 //! understand that any numeric scale would produce the same result.
 
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
@@ -52,9 +52,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(0.010),
-            height: Value::Real(0.010),
-            depth: Value::Real(0.010),
+            size_x: Value::Real(0.010),
+            size_y: Value::Real(0.010),
+            size_z: Value::Real(0.010),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)
@@ -369,7 +369,7 @@ fn vertex_is_not_watertight_but_is_manifold_and_orientable() {
 ///
 /// Uses `OcctKernel::store_circle_face_for_test`, a test-only helper that
 /// wraps `ffi::ffi::make_circle_face` and stores the result in the kernel.
-/// The method is gated by `#[cfg(all(has_occt, feature = "test-fixtures"))]`.
+/// The method is gated by `#[cfg(feature = "test-fixtures")]`.
 /// Integration tests link the library in normal (non-test) build mode, so
 /// `cfg(test)` items are invisible to them; the `test-fixtures` cargo feature
 /// (auto-enabled here via `Cargo.toml`'s self-dev-dep) is what makes these
@@ -597,16 +597,16 @@ fn disconnected_compound_is_not_connected() {
     let mut kernel = OcctKernel::new();
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(0.010),
-            height: Value::Real(0.010),
-            depth: Value::Real(0.010),
+            size_x: Value::Real(0.010),
+            size_y: Value::Real(0.010),
+            size_z: Value::Real(0.010),
         })
         .expect("Box A creation should succeed");
     let box_b = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(0.010),
-            height: Value::Real(0.010),
-            depth: Value::Real(0.010),
+            size_x: Value::Real(0.010),
+            size_y: Value::Real(0.010),
+            size_z: Value::Real(0.010),
         })
         .expect("Box B creation should succeed");
 
@@ -653,16 +653,16 @@ fn nested_disjoint_compound_is_not_connected() {
     let mut kernel = OcctKernel::new();
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(0.010),
-            height: Value::Real(0.010),
-            depth: Value::Real(0.010),
+            size_x: Value::Real(0.010),
+            size_y: Value::Real(0.010),
+            size_z: Value::Real(0.010),
         })
         .expect("Box A creation should succeed");
     let box_b = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(0.010),
-            height: Value::Real(0.010),
-            depth: Value::Real(0.010),
+            size_x: Value::Real(0.010),
+            size_y: Value::Real(0.010),
+            size_z: Value::Real(0.010),
         })
         .expect("Box B creation should succeed");
 

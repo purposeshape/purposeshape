@@ -8,34 +8,39 @@ tasks:
   capabilities:
   - name: xde-reader-substrate
     binding: evidence — step-assembly-import.evidence/reader.cpp + reader_output_default_units.txt
-      (compiled and run against system OCCT 7.8).
+      (compiled and run against system OCCT 7.8). Corrected (#9307, 2026-12) — the
+      reader moved to cpp/step_io.cpp; occt_wrapper.cpp stays listed beside it, matching
+      task 4289's record, so this ANY-match row held across the split's merge.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: STEPCAFControl_Reader
       expect: present
       paths:
+      - crates/reify-kernel-occt/cpp/step_io.cpp
       - crates/reify-kernel-occt/cpp/occt_wrapper.cpp
   - name: unit-conversion-call
     binding: evidence — reader_output_metres.txt; the global xstep.cascade.unit static
-      converts to metres.
+      converts to metres. Corrected (#9307, 2026-12) — the reader moved to cpp/step_io.cpp.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: xstep\.cascade\.unit
       expect: present
       paths:
-      - crates/reify-kernel-occt/cpp/occt_wrapper.cpp
+      - crates/reify-kernel-occt/cpp/step_io.cpp
   - name: link-toolkits-absent-today
     binding: deliberate absence — build.rs lists no TKXCAF/TKLCAF today; α is the
-      producer.
+      producer. Corrected (#9307, 2026-12) — the toolkit list moved to
+      crates/reify-build-utils/native-deps.toml (#8634), as task 4289's record has read
+      since 2026-10-18.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: '"TKXCAF"'
       expect: present
       paths:
-      - crates/reify-kernel-occt/build.rs
+      - crates/reify-build-utils/native-deps.toml
   - name: dual-xcaf-in-process
     binding: hazard — libgmsh links TKXCAF/TKLCAF 7.9; α's test runs in the gmsh-linked
       workspace binary; preflight gains the toolkits.
@@ -47,8 +52,10 @@ tasks:
       paths:
       - scripts/check-manifold-deps.sh
   - name: reader-under-export-mutex
-    binding: substrate — g_step_export_mutex documents process-global XSTEP state;
-      the reader takes it.
+    binding: substrate — g_xstep_global_state_mutex (crates/reify-kernel-occt/cpp/step_io.cpp)
+      serialises process-global XSTEP state for STEP export and import; the reader takes
+      it. Corrected (#9307, 2026-12) — renamed from g_step_export_mutex and moved out
+      of occt_wrapper.cpp; the capability name is a stable key and is kept.
     verdict: PASS
     delivered_check:
       kind: manual
@@ -60,15 +67,17 @@ tasks:
     path threading, Provenance.source_hash'
   capabilities:
   - name: geometryop-extension-guarded
-    binding: substrate — GEOMETRY_OP_DESCRIPTORS completeness test + all_dispatch_functions_accounted_for
-      (crates/reify-compiler/src/geometry.rs) fail until fully wired.
+    binding: 'substrate — GEOMETRY_OP_DESCRIPTORS completeness test + all_dispatch_functions_accounted_for
+      (crates/reify-compiler/src/geometry.rs) fail until fully wired. delivered_check
+      path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into
+      the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: StepSolid
       expect: present
       paths:
-      - crates/reify-ir/src/geometry.rs
+      - crates/reify-ir/src/geometry
   - name: occt-execute-arm
     binding: substrate — OcctKernel::execute is an exhaustive match (producer-self).
     verdict: PASS

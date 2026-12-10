@@ -1,0 +1,4 @@
+structure def Asm {
+    param t : Length = 3mm
+    purpose nonexistent(self)
+}

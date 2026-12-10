@@ -36,7 +36,6 @@ use reify_ast::decl::{
     MAX_MEMBER_NESTING_DEPTH as MAX_MOD,
     ModuleDecl as ModuleDeclMod,
     NumberClass as NumberClassMod,
-    ParseError as ParseErrorMod,
     ParsedModule as ParsedModuleMod,
     Pragma as PragmaMod,
     PragmaArg as PragmaArgMod,
@@ -46,6 +45,7 @@ use reify_ast::decl::{
     classify_number_literal as classify_mod,
     has_test_annotation as has_test_mod,
 };
+use reify_ast::parse_error::ParseError as ParseErrorMod;
 
 // ── reify-core dep edge ──────────────────────────────────────────────────────
 use reify_core::{ContentHash, ModulePath, SourceSpan};

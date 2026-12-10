@@ -5,29 +5,63 @@
 //! appropriate [`LanguageServer`] trait methods directly, avoiding
 //! JSON-RPC serialization overhead.
 
+use std::future::Future;
 use std::sync::Arc;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tower_lsp::lsp_types::*;
-use tower_lsp::{LanguageServer, LspService};
+use tower_lsp::{LanguageServer, LspService, jsonrpc};
 
 use crate::blocking_work::BlockingWorkPlacement;
+use crate::lsp_method::LspMethod;
 use crate::server::{NoOpSink, NotificationSink, ReifyLanguageServer};
 
-/// Deserialize an LSP params payload into `T`, attaching `label` to any
-/// resulting error. Used by every deserializing arm of
-/// [`InProcessLsp::handle_request`] to keep the per-arm code one line.
+/// Deserialize an LSP params payload into `T`. On failure the error starts
+/// with `method`'s [`LspMethod::params_error_prefix`].
 ///
-/// On failure, returns `Err(format!("{label}: {e}"))`, where `label` is used
-/// **verbatim** as the error prefix. Callers pass an [`error_prefix`] constant
-/// directly, making that constant the literal source of truth for the runtime
-/// error message. Editing a constant is the only change needed to rotate its
-/// prefix; there is no parallel string in the implementation that could drift.
-fn parse_params<T: serde::de::DeserializeOwned>(
-    params: serde_json::Value,
-    label: &str,
-) -> Result<T, String> {
-    serde_json::from_value(params).map_err(|e| format!("{label}: {e}"))
+/// # Panics
+///
+/// If `method` reads no params: dispatch routes only params-reading methods
+/// here, and the prefix is looked up before the payload so every call to a
+/// misrouted method panics, not only a malformed one.
+fn parse_params<T: DeserializeOwned>(params: Value, method: LspMethod) -> Result<T, String> {
+    let prefix = method
+        .params_error_prefix()
+        .unwrap_or_else(|| panic!("{method} reads no params, so dispatch must not parse them"));
+    serde_json::from_value(params).map_err(|e| format!("{prefix}: {e}"))
+}
+
+/// Answer a request: parse its params, await `handler`, serialize the result.
+async fn request<P, R, Fut>(
+    method: LspMethod,
+    params: Value,
+    handler: impl FnOnce(P) -> Fut,
+) -> Result<Value, String>
+where
+    P: DeserializeOwned,
+    R: Serialize,
+    Fut: Future<Output = jsonrpc::Result<R>>,
+{
+    let result = handler(parse_params(params, method)?)
+        .await
+        .map_err(|e| format!("{method} error: {e}"))?;
+    serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
+}
+
+/// Process a notification: parse its params and await `handler`.
+async fn notify<P, Fut>(
+    method: LspMethod,
+    params: Value,
+    handler: impl FnOnce(P) -> Fut,
+) -> Result<Value, String>
+where
+    P: DeserializeOwned,
+    Fut: Future<Output = ()>,
+{
+    handler(parse_params(params, method)?).await;
+    Ok(Value::Null)
 }
 
 /// An in-process LSP server that can be called directly without I/O streams.
@@ -59,8 +93,8 @@ impl InProcessLsp {
     ///
     /// An embedder that already runs [`InProcessLsp::handle_request`] on a
     /// thread it chose (e.g. a large-stack thread) passes
-    /// [`BlockingWorkPlacement::CallingThread`] so the definition /
-    /// prepareRename / rename / references work runs there too.
+    /// [`BlockingWorkPlacement::CallingThread`] so every query handler's
+    /// work runs there too.
     pub fn with_sink_and_placement(
         sink: Arc<dyn NotificationSink>,
         placement: BlockingWorkPlacement,
@@ -104,51 +138,39 @@ impl InProcessLsp {
         }
     }
 
-    /// Handle an LSP request or notification by method name.
+    /// Handle an LSP request or notification by method name. [`LspMethod`] is
+    /// the method set.
     ///
     /// # Return value contract
     ///
-    /// - **`Ok(Value)`** — A JSON-serialized response payload for successful *requests*:
-    ///   `initialize`, `textDocument/completion`, `textDocument/hover`,
+    /// - **`Ok(Value)`**: the serialized result of a *request*: `initialize`,
+    ///   `textDocument/completion`, `textDocument/hover`,
     ///   `textDocument/definition`, `textDocument/documentSymbol`,
     ///   `textDocument/documentHighlight`, `textDocument/prepareRename`,
-    ///   `textDocument/rename`.
-    /// - **`Ok(Value::Null)`** — For successfully processed *notifications* and `shutdown`:
-    ///   `initialized`, `textDocument/didOpen`, `textDocument/didChange`,
-    ///   `textDocument/didClose`, `shutdown`.
-    /// - **`Err(String)`** — In any of the following cases:
-    ///   - **Unsupported method**: the `method` argument names a method not handled
-    ///     by this bridge.
-    ///   - **Deserialization failure**: `params` cannot be parsed into the expected
-    ///     LSP parameter type — this applies to *both* requests and notifications.
-    ///     Notifications do not silently succeed on bad params; the error is
-    ///     propagated to the caller.
-    ///   - **Server error**: the underlying `LanguageServer` implementation returns
-    ///     an error (only possible for request methods, not notifications).
-    ///   - **Serialization failure**: the server response cannot be serialized to
-    ///     `serde_json::Value` (should not occur in practice with well-formed
-    ///     LSP types).
-    ///
-    /// # Breaking change
-    ///
-    /// The `initialize` method previously tolerated malformed `InitializeParams`
-    /// by falling back to a default value (`unwrap_or_default`). It now performs
-    /// **strict deserialization** and returns `Err` if `params` cannot be
-    /// deserialized into [`tower_lsp::lsp_types::InitializeParams`]. Callers
-    /// that previously relied on the silent default must now supply valid params.
+    ///   `textDocument/rename` and `textDocument/references`.
+    /// - **`Ok(Value::Null)`**: a processed *notification* (`initialized`,
+    ///   `textDocument/didOpen`, `textDocument/didChange`,
+    ///   `textDocument/didClose`) or `shutdown`.
+    /// - **`Err(String)`**, when:
+    ///   - `method` is not an [`LspMethod`]: the
+    ///     [`UnsupportedLspMethod`](crate::lsp_method::UnsupportedLspMethod) text;
+    ///   - `params` do not deserialize into the method's parameter type, for
+    ///     notifications as well as requests: the message starts with
+    ///     [`LspMethod::params_error_prefix`];
+    ///   - the server returns an error: `<method> error: <e>`;
+    ///   - the result does not serialize to JSON: `serialize error: <e>`.
     pub async fn handle_request(&self, method: &str, params: Value) -> Result<Value, String> {
-        let server = &self.server;
+        let method = method
+            .parse::<LspMethod>()
+            .map_err(|unsupported| unsupported.to_string())?;
+        self.dispatch(method, params).await
+    }
 
+    async fn dispatch(&self, method: LspMethod, params: Value) -> Result<Value, String> {
+        let server = &self.server;
         match method {
-            "initialize" => {
-                let p = parse_params::<InitializeParams>(params, error_prefix::INITIALIZE_PARAMS)?;
-                let result = server
-                    .initialize(p)
-                    .await
-                    .map_err(|e| format!("initialize error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "initialized" => {
+            LspMethod::Initialize => request(method, params, |p| server.initialize(p)).await,
+            LspMethod::Initialized => {
                 // Some LSP clients (e.g. Neovim, certain VS Code extensions) send
                 // `params: null` for notifications with no meaningful payload.
                 // `InitializedParams` is an empty struct (`{}` in the LSP spec),
@@ -158,117 +180,30 @@ impl InProcessLsp {
                 } else {
                     params
                 };
-                let p =
-                    parse_params::<InitializedParams>(params, error_prefix::INITIALIZED_PARAMS)?;
-                server.initialized(p).await;
-                Ok(Value::Null)
+                notify(method, params, |p| server.initialized(p)).await
             }
-            "textDocument/didOpen" => {
-                let p = parse_params::<DidOpenTextDocumentParams>(
-                    params,
-                    error_prefix::DID_OPEN_PARAMS,
-                )?;
-                server.did_open(p).await;
-                Ok(Value::Null)
+            LspMethod::DidOpen => notify(method, params, |p| server.did_open(p)).await,
+            LspMethod::DidChange => notify(method, params, |p| server.did_change(p)).await,
+            LspMethod::DidClose => notify(method, params, |p| server.did_close(p)).await,
+            LspMethod::Completion => request(method, params, |p| server.completion(p)).await,
+            LspMethod::Hover => request(method, params, |p| server.hover(p)).await,
+            LspMethod::Definition => request(method, params, |p| server.goto_definition(p)).await,
+            LspMethod::DocumentSymbol => {
+                request(method, params, |p| server.document_symbol(p)).await
             }
-            "textDocument/didChange" => {
-                let p = parse_params::<DidChangeTextDocumentParams>(
-                    params,
-                    error_prefix::DID_CHANGE_PARAMS,
-                )?;
-                server.did_change(p).await;
-                Ok(Value::Null)
+            LspMethod::DocumentHighlight => {
+                request(method, params, |p| server.document_highlight(p)).await
             }
-            "textDocument/didClose" => {
-                let p = parse_params::<DidCloseTextDocumentParams>(
-                    params,
-                    error_prefix::DID_CLOSE_PARAMS,
-                )?;
-                server.did_close(p).await;
-                Ok(Value::Null)
-            }
-            "textDocument/completion" => {
-                let p = parse_params::<CompletionParams>(params, error_prefix::COMPLETION_PARAMS)?;
-                let result = server
-                    .completion(p)
-                    .await
-                    .map_err(|e| format!("completion error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "textDocument/hover" => {
-                let p = parse_params::<HoverParams>(params, error_prefix::HOVER_PARAMS)?;
-                let result = server
-                    .hover(p)
-                    .await
-                    .map_err(|e| format!("hover error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "textDocument/definition" => {
-                let p =
-                    parse_params::<GotoDefinitionParams>(params, error_prefix::DEFINITION_PARAMS)?;
-                let result = server
-                    .goto_definition(p)
-                    .await
-                    .map_err(|e| format!("definition error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "textDocument/documentSymbol" => {
-                let p = parse_params::<DocumentSymbolParams>(
-                    params,
-                    error_prefix::DOCUMENT_SYMBOL_PARAMS,
-                )?;
-                let result = server
-                    .document_symbol(p)
-                    .await
-                    .map_err(|e| format!("documentSymbol error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "textDocument/documentHighlight" => {
-                let p = parse_params::<DocumentHighlightParams>(
-                    params,
-                    error_prefix::DOCUMENT_HIGHLIGHT_PARAMS,
-                )?;
-                let result = server
-                    .document_highlight(p)
-                    .await
-                    .map_err(|e| format!("documentHighlight error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "textDocument/prepareRename" => {
-                let p = parse_params::<TextDocumentPositionParams>(
-                    params,
-                    error_prefix::PREPARE_RENAME_PARAMS,
-                )?;
-                let result = server
-                    .prepare_rename(p)
-                    .await
-                    .map_err(|e| format!("prepareRename error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "textDocument/rename" => {
-                let p = parse_params::<RenameParams>(params, error_prefix::RENAME_PARAMS)?;
-                let result = server
-                    .rename(p)
-                    .await
-                    .map_err(|e| format!("rename error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "textDocument/references" => {
-                let p = parse_params::<ReferenceParams>(params, error_prefix::REFERENCES_PARAMS)?;
-                let result = server
-                    .references(p)
-                    .await
-                    .map_err(|e| format!("references error: {e}"))?;
-                serde_json::to_value(result).map_err(|e| format!("serialize error: {e}"))
-            }
-            "shutdown" => {
+            LspMethod::PrepareRename => request(method, params, |p| server.prepare_rename(p)).await,
+            LspMethod::Rename => request(method, params, |p| server.rename(p)).await,
+            LspMethod::References => request(method, params, |p| server.references(p)).await,
+            LspMethod::Shutdown => {
                 server
                     .shutdown()
                     .await
-                    .map_err(|e| format!("shutdown error: {e}"))?;
+                    .map_err(|e| format!("{method} error: {e}"))?;
                 Ok(Value::Null)
             }
-            other => Err(format!("{} {other}", error_prefix::UNSUPPORTED_METHOD)),
         }
     }
 }
@@ -279,87 +214,23 @@ impl Default for InProcessLsp {
     }
 }
 
-/// Error-message prefix constants for [`InProcessLsp::handle_request`].
-///
-/// These constants are threaded directly into `parse_params` as the
-/// verbatim `label` argument, making each constant the **literal source of
-/// truth** for the runtime error prefix. There is no parallel string in the
-/// implementation — mismatches between the constant and the runtime error
-/// cannot exist because the constant *is* the runtime error prefix.
-///
-/// Updating a constant here is the only change needed to rotate the
-/// corresponding runtime error string; the test file's `use … error_prefix::*`
-/// import reflects the change automatically, turning any stale assertion into
-/// a compile error or immediate test failure.
-///
-/// Every deserializing arm of `handle_request` threads its error prefix
-/// through a constant defined here. There are no remaining hardcoded strings
-/// in the implementation.
-pub mod error_prefix {
-    /// Prefix for deserialization failures on `initialize` params.
-    pub const INITIALIZE_PARAMS: &str = "initialize params error";
-
-    /// Prefix for deserialization failures on `initialized` params.
-    pub const INITIALIZED_PARAMS: &str = "initialized params error";
-
-    /// Prefix for deserialization failures on `textDocument/didOpen` params.
-    pub const DID_OPEN_PARAMS: &str = "didOpen params error";
-
-    /// Prefix for deserialization failures on `textDocument/didChange` params.
-    pub const DID_CHANGE_PARAMS: &str = "didChange params error";
-
-    /// Prefix for deserialization failures on `textDocument/didClose` params.
-    pub const DID_CLOSE_PARAMS: &str = "didClose params error";
-
-    /// Prefix for deserialization failures on `textDocument/completion` params.
-    pub const COMPLETION_PARAMS: &str = "completion params error";
-
-    /// Prefix for deserialization failures on `textDocument/hover` params.
-    pub const HOVER_PARAMS: &str = "hover params error";
-
-    /// Prefix for deserialization failures on `textDocument/definition` params.
-    pub const DEFINITION_PARAMS: &str = "definition params error";
-
-    /// Prefix for deserialization failures on `textDocument/documentSymbol` params.
-    pub const DOCUMENT_SYMBOL_PARAMS: &str = "documentSymbol params error";
-
-    /// Prefix for deserialization failures on `textDocument/documentHighlight` params.
-    pub const DOCUMENT_HIGHLIGHT_PARAMS: &str = "documentHighlight params error";
-
-    /// Prefix for deserialization failures on `textDocument/prepareRename` params.
-    pub const PREPARE_RENAME_PARAMS: &str = "prepareRename params error";
-
-    /// Prefix for deserialization failures on `textDocument/rename` params.
-    pub const RENAME_PARAMS: &str = "rename params error";
-
-    /// Prefix for deserialization failures on `textDocument/references` params.
-    pub const REFERENCES_PARAMS: &str = "references params error";
-
-    /// Prefix used when an unrecognised LSP method name is requested.
-    ///
-    /// The full error message is `"{UNSUPPORTED_METHOD} {method_name}"`.
-    pub const UNSUPPORTED_METHOD: &str = "unsupported LSP method:";
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    /// `parse_params` must include the caller-supplied label as a prefix in its
-    /// error message so that callers can identify which arm failed.
-    ///
-    /// Uses `error_prefix::INITIALIZE_PARAMS` (not a literal) to validate the
-    /// constant-based pattern: the constant is the source of truth, not a copy.
+    /// `parse_params` prefixes its error with the method's params-error prefix,
+    /// so callers can identify which arm failed.
     #[test]
     fn parse_params_includes_label_in_error() {
-        let result = parse_params::<InitializeParams>(json!(42), error_prefix::INITIALIZE_PARAMS);
-        assert!(result.is_err(), "expected Err for malformed params, got Ok");
-        let err = result.unwrap_err();
+        let result = parse_params::<InitializeParams>(json!(42), LspMethod::Initialize);
+        let err = result.expect_err("expected Err for malformed params, got Ok");
+        let prefix = LspMethod::Initialize
+            .params_error_prefix()
+            .expect("initialize reads params");
         assert!(
-            err.contains(error_prefix::INITIALIZE_PARAMS),
-            "error should contain '{}', got: {err}",
-            error_prefix::INITIALIZE_PARAMS
+            err.contains(prefix),
+            "error should contain '{prefix}', got: {err}"
         );
     }
 
@@ -729,10 +600,10 @@ structure Bracket {
 
     // --- task 6195: blocking-work placement ---
     //
-    // definition, prepareRename, rename and references run their parse/compile
-    // work per the server's `BlockingWorkPlacement`. A runtime whose blocking
-    // pool is saturated tells the placements apart from outside the server:
-    // CallingThread answers anyway, BlockingPool queues until the pool frees.
+    // Every query handler runs its parse/compile work per the server's
+    // `BlockingWorkPlacement`. A runtime whose blocking pool is saturated
+    // tells the placements apart from outside the server: CallingThread
+    // answers anyway, BlockingPool queues until the pool frees.
 
     use std::time::Duration;
 
@@ -765,10 +636,11 @@ structure Bracket {
             let lsp = calling_thread_lsp();
             initialized_with_bracket_open(&lsp).await;
             for (method, params) in blocking_work_requests(PLACEMENT_URI) {
-                let answer = tokio::time::timeout(HANG_BOUND, lsp.handle_request(method, params))
-                    .await
-                    .unwrap_or_else(|_| panic!("{method} waited on the blocking pool"))
-                    .unwrap_or_else(|e| panic!("{method} failed: {e}"));
+                let answer =
+                    tokio::time::timeout(HANG_BOUND, lsp.handle_request(method.as_str(), params))
+                        .await
+                        .unwrap_or_else(|_| panic!("{method} waited on the blocking pool"))
+                        .unwrap_or_else(|e| panic!("{method} failed: {e}"));
                 assert!(
                     !answer.is_null(),
                     "{method} answered null at a position the bracket fixture resolves"
@@ -785,9 +657,9 @@ structure Bracket {
         initialized_with_bracket_open(&calling_thread).await;
         for (method, params) in blocking_work_requests(PLACEMENT_URI) {
             let expected = default_placement
-                .handle_request(method, params.clone())
+                .handle_request(method.as_str(), params.clone())
                 .await;
-            let actual = calling_thread.handle_request(method, params).await;
+            let actual = calling_thread.handle_request(method.as_str(), params).await;
             assert_eq!(actual, expected, "{method}");
         }
     }
