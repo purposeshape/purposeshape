@@ -172,10 +172,7 @@
 #include <TopLoc_Location.hxx>
 
 #include <sstream>
-#include <fstream>
-#include <cstdio>
 #include <cmath>
-#include <mutex>
 #include <stdexcept>
 
 namespace occt {
