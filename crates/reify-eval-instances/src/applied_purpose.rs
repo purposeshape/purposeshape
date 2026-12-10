@@ -117,7 +117,8 @@ fn evaluation(
 /// none: none is `auto`, which `evaluation` refuses first, and rule F
 /// anchors no constructor `auto` in an application's arguments
 /// (reify-eval-source's `auto_anchors`), so `WrittenArguments::new` drops
-/// the purpose's name given in the member's place.
+/// the purpose's name given in the member's place, until #11666 gives
+/// `WrittenArguments` a constructor for an application.
 ///
 /// # Panics
 ///
