@@ -10,7 +10,7 @@ use super::template::{Family, Fillings, IntInput, KindOfFamily};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, cases};
 
 /// The most cases a wider walk plays: .claude/skills/eval-core-trial-truth/SKILL.md, "Run it".
-pub const WIDER_CASES_AT_MOST: usize = 15_000;
+pub const WIDER_CASES_AT_MOST: usize = 6_500;
 
 /// Each set of slots on trial, each candidate alone, read in order, cold.
 fn each_candidate_alone(opener: Opener, deciding: Deciding) -> Line {
@@ -160,49 +160,36 @@ fn over_the_rest(line: Line) -> Line {
 }
 
 /// Over the family's smallest fillings, every set of slots on trial, every
-/// problem read in every order, `views`, cold.
-fn every_problem_read_every_way(opener: Opener, deciding: Deciding, views: Views) -> Line {
+/// problem read in every order, one view at a time, cold.
+fn every_problem_read_every_way(opener: Opener, deciding: Deciding) -> Line {
     Line {
         opener,
         fillings: OfTheFillings::TheSmallest,
         sets: SetsOnTrial::SinglesAndPairs,
         deciding,
-        plays: Play::each(&Problems::EVERY, &Reading::EVERY, views, &[Route::Cold]),
+        plays: Play::cold(&Problems::EVERY, &Reading::EVERY),
     }
 }
 
-/// The lines of a narrowed wider extent by `opener` over the smallest
-/// fillings of `family`: every problem read in every order, one view at a
-/// time, cold, deciding by `deciding`; and deciding by `first`, the same
-/// with views held together where the opener can hold them, and the
-/// problem in order read in order on every route but cold.
-fn over_the_smallest(
-    family: &Family,
-    opener: Opener,
-    (deciding, first): (Deciding, Deciding),
-) -> Vec<Line> {
-    let cold = every_problem_read_every_way(opener, deciding, Views::OneAtATime);
-    let held = opener
-        .holds_views_together()
-        .then(|| every_problem_read_every_way(opener, first, Views::HeldTogether));
-    let routes = on_the_routes(opener, first, &every_route_but_cold(family));
-    [cold].into_iter().chain(held).chain([routes]).collect()
+/// The lines of a narrowed wider extent by `opener` deciding by `deciding`:
+/// over the fillings `family` does not name its smallest, the problem in
+/// order read in order, cold; over its smallest, every problem read in
+/// every order, cold, and the problem in order read in order on every route
+/// but cold and with views held together.
+fn narrowed_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line> {
+    vec![
+        over_the_rest(the_problem_in_order(opener, deciding)),
+        every_problem_read_every_way(opener, deciding),
+        on_the_routes(opener, deciding, &every_route_but_cold(family)),
+        views_held_together(opener, deciding),
+    ]
 }
 
-/// The narrowed wider extent for a probe family `family`: over the
-/// fillings it does not name its smallest, the gate's cold lines; over its
-/// smallest, `over_the_smallest`.
+/// The narrowed wider extent for a probe family `family`: `narrowed_lines`.
 fn narrowed_probe(family: &Family) -> Extent {
-    let rest = [
-        each_candidate_alone(Opener::Probe, Deciding::Nothing),
-        the_whole_domain(Opener::Probe, Deciding::Nothing),
-    ];
-    let rest = rest.map(over_the_rest);
-    let both = (Deciding::Nothing, Deciding::Nothing);
-    let smallest = over_the_smallest(family, Opener::Probe, both);
     Extent {
         fillings: Fillings::Every,
-        lines: rest.into_iter().chain(smallest).collect(),
+        lines: narrowed_lines(family, Opener::Probe, Deciding::Nothing),
     }
 }
 
@@ -262,26 +249,19 @@ fn solve_whole(family: &Family) -> Extent {
     }
 }
 
-/// The narrowed wider extent for a solve family `family`: over the
-/// fillings it does not name its smallest, the gate's cold lines; over its
-/// smallest, `over_the_smallest` under the reading solve and under the toy
-/// solve, with every deciding list cold one view at a time and the first
-/// otherwise.
+/// The narrowed wider extent for a solve family `family`: `narrowed_lines`
+/// under the reading solve with the first deciding list; and on every
+/// filling, as the gate plays them, its other deciding lists and the toy
+/// solve on each deciding list, the problem in order read in order, cold.
 fn narrowed_solve(family: &Family) -> Extent {
-    let rest = [
-        each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
-        the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
+    let first = narrowed_lines(family, Opener::ReadingSolve, Deciding::TheFirst);
+    let others = [
         the_problem_in_order(Opener::ReadingSolve, Deciding::AllButTheFirst),
         the_problem_in_order(Opener::ToySolve, Deciding::Every),
     ];
-    let rest = rest.map(over_the_rest);
-    let openers = [Opener::ReadingSolve, Opener::ToySolve];
-    let deciding = (Deciding::Every, Deciding::TheFirst);
-    let smallest = openers.map(|opener| over_the_smallest(family, opener, deciding));
-    let smallest = smallest.into_iter().flatten();
     Extent {
         fillings: Fillings::Every,
-        lines: rest.into_iter().chain(smallest).collect(),
+        lines: first.into_iter().chain(others).collect(),
     }
 }
 
