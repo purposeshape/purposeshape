@@ -519,7 +519,7 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
-    use reify_eval_core::{Link, StepKey};
+    use reify_eval_core::{Link, Space, StepKey};
 
     use reify_core::{
         AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath, ModuleName,
@@ -531,7 +531,8 @@ mod tests {
         braces_guard, braces_guard_index, braces_member, braces_member_name, constrained,
         constrained_name, constraint, constraint_index, core_steps, count, count_name, definition,
         definition_name, defs, element, element_of, guard, guard_index, made, made_by, made_list,
-        member, member_name, open, open_chain, problem, root, solves, summary, typed,
+        member, member_name, open, open_chain, problem, purpose, purpose_index, root, solves,
+        summary, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -822,8 +823,42 @@ mod tests {
             );
         }
         assert_eq!(
-            core_steps(&[PathStep::Purpose(0), PathStep::Member(t)]),
-            Err(&PathStep::Purpose(0))
+            core_steps(&[PathStep::Braces, PathStep::Purpose(0)]),
+            Err(&PathStep::Braces)
+        );
+        let at = PathStep::At(t.clone());
+        assert_eq!(core_steps(&[at.clone(), PathStep::Member(t)]), Err(&at));
+    }
+
+    /// A purpose instance is in a space of its own, keyed by its `k`, so
+    /// `/purpose[0]` is no constraint, guard or element of position 0.
+    #[test]
+    fn a_purpose_step_reads_back_as_its_k_in_a_space_of_its_own() {
+        for k in POSITIONS {
+            let step = purpose(k);
+            assert_eq!(step.space(), Space::Named("purpose"), "{k}");
+            assert_eq!(purpose_index(&step), Some(k));
+            assert_eq!(core_steps(&[PathStep::Purpose(k)]), Ok(vec![step.clone()]));
+            for other in [
+                constraint(k),
+                guard(k),
+                braces_constraint(k),
+                braces_guard(k),
+                element(&PathElement::Index(k)),
+            ] {
+                assert_ne!(other, step, "{other:?}");
+                assert_eq!(purpose_index(&other), None, "{other:?}");
+            }
+            assert_eq!(constraint_index(&step), None, "{k}");
+            assert_eq!(guard_index(&step), None, "{k}");
+            assert_eq!(element_of(&step), None, "{k}");
+        }
+        for n in member_names() {
+            assert_eq!(purpose_index(&member(&n)), None, "{n:?}");
+        }
+        assert_eq!(
+            core_steps(&[PathStep::Purpose(0), PathStep::Constraint(0)]),
+            Ok(vec![purpose(0), constraint(0)])
         );
     }
 

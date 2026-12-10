@@ -1703,6 +1703,104 @@ mod tests {
         }
     }
 
+    /// A purpose applied three times: with no guard, under a trailing
+    /// `where`, the instance's guard 0, and in a `where` block, under its
+    /// guard 1; each to the sub `p`, so the three differ only in guards.
+    const PURPOSES: &str = "purpose thin(subject : Structure) { constraint subject.t < 4mm }\n\
+                            structure def P { param t : Length = 3mm }\nstructure def A { param \
+                            on : Bool = true  sub p : P  purpose thin(self.p)  purpose \
+                            thin(self.p) where on  where on { purpose thin(self.p) } }\n";
+
+    fn purpose_steps(instance: &PresentInstance) -> Vec<Step> {
+        declared_steps::<InstanceKind>(instance)
+            .into_iter()
+            .filter(|step| step_map::purpose_index(step).is_some())
+            .collect()
+    }
+
+    #[test]
+    fn an_instance_steps_through_its_purpose_instances_in_table_order() {
+        let a = instance_of(&compiled(PURPOSES), "A", true);
+        assert_eq!(
+            purpose_steps(&a),
+            [
+                step_map::purpose(0),
+                step_map::purpose(1),
+                step_map::purpose(2)
+            ]
+        );
+        for k in 0..3 {
+            assert_eq!(
+                kind_at(&a, &step_map::purpose(k)),
+                kind_ids::INSTANCE,
+                "/purpose[{k}]"
+            );
+        }
+        assert!(InstanceKind::declares(&a, &step_map::purpose(3)).is_none());
+    }
+
+    /// The guarded applications are declared as the unguarded one is, under
+    /// their guards, and keep their `k`s whatever those guards hold.
+    #[test]
+    fn a_guarded_purpose_instance_is_declared_under_its_guard_and_keeps_its_k() {
+        let a = instance_of(&compiled(PURPOSES), "A", true);
+        let unguarded = InstanceKind::declares(&a, &step_map::purpose(0))
+            .expect("the first application is declared");
+        assert_eq!(
+            InstanceKind::declares(&a, &step_map::purpose(1)),
+            Some(declarations::under_guards(
+                unguarded.clone(),
+                &[step_map::guard(0)]
+            ))
+        );
+        assert_eq!(
+            InstanceKind::declares(&a, &step_map::purpose(2)),
+            Some(declarations::under_guards(unguarded, &[step_map::guard(1)]))
+        );
+    }
+
+    #[test]
+    fn a_purpose_applied_in_an_else_branch_answers_no_kind_supplied_under_a_guard() {
+        const ELSE: &str = "purpose thin(subject : Structure) { constraint subject.t < 4mm }\n\
+                            structure def P { param t : Length = 3mm }\nstructure def A { param \
+                            on : Bool = true  sub p : P  where on { purpose thin(self.p) } else \
+                            { purpose thin(self.p) } }\n";
+        let a = instance_of(&compiled(ELSE), "A", true);
+        assert_eq!(
+            purpose_steps(&a),
+            [step_map::purpose(0), step_map::purpose(1)]
+        );
+        assert_eq!(
+            InstanceKind::declares(&a, &step_map::purpose(1)),
+            Some(declarations::unsupplied(&InstanceFailure::NoKindSupplied {
+                member: MemberKind::AppliedPurpose,
+                under_guard: true,
+            }))
+        );
+    }
+
+    /// A purpose line in a sub's braces is rejected, and the sub declares
+    /// no purpose instance for it; nor does an instance whose definition
+    /// applies none.
+    #[test]
+    fn braces_and_a_table_with_no_application_declare_no_purpose_instance() {
+        const IN_BRACES: &str = "purpose thin(subject : Structure) { constraint subject.t < 4mm \
+                                 }\nstructure def P { param t : Length = 3mm }\nstructure def \
+                                 Asm { sub p : P { purpose thin(self) } }\n";
+        let p = instance_of_sub(IN_BRACES, "p", "P");
+        assert_eq!(purpose_steps(&p), Vec::<Step>::new());
+        assert!(InstanceKind::declares(&p, &step_map::purpose(0)).is_none());
+
+        for at_root in [true, false] {
+            let a = instance_of_a(at_root);
+            assert_eq!(purpose_steps(&a), Vec::<Step>::new(), "at_root {at_root}");
+            assert!(
+                InstanceKind::declares(&a, &step_map::purpose(0)).is_none(),
+                "at_root {at_root}"
+            );
+        }
+    }
+
     /// A single sub, a guarded sub, a list collection with its count
     /// constraint, a parameter, a `let` and a constraint.
     const LISTS: &str = "structure def Fan { param d : Length = 40mm }\nstructure def V { param w \
