@@ -572,12 +572,12 @@ fn cited_source_paths_ignores_words_that_only_look_path_shaped() {
 
 #[test]
 fn cited_source_paths_reads_a_link_text_cite_but_not_its_url_target() {
-    let md = "See [crates/reify-compiler/tests/harness_doc_chunks.rs](https://example.com/blob/main/crates/x.rs).\n";
+    let md = "See [crates/reify-compiler/tests/harness_doc_chunks/main.rs](https://example.com/blob/main/crates/x.rs).\n";
 
     assert_eq!(
         cited_source_paths(md),
         vec![(
-            "crates/reify-compiler/tests/harness_doc_chunks.rs".to_string(),
+            "crates/reify-compiler/tests/harness_doc_chunks/main.rs".to_string(),
             None
         )],
         "a word is cut where its URL begins, not skipped whole, so the link text stays a cite"
@@ -605,7 +605,7 @@ fn cited_source_paths_keeps_a_nested_examples_segment_whole_and_dedupes_in_docum
 fn audit_reports_every_dangling_cite_and_undeclared_fn_without_panicking() {
     let md = "See `docs/prds/no_such_prd.md` and\n\
               crates/reify-compiler/tests/no_such_harness.rs::anything\n\
-              crates/reify-compiler/tests/harness_doc_chunks.rs::no_such_test_fn\n";
+              crates/reify-compiler/tests/harness_doc_chunks/main.rs::no_such_test_fn\n";
 
     let audit = audit_cited_paths("chunks/synthetic.md", md);
 
@@ -613,7 +613,7 @@ fn audit_reports_every_dangling_cite_and_undeclared_fn_without_panicking() {
     let expected_cites = [
         "docs/prds/no_such_prd.md",
         "crates/reify-compiler/tests/no_such_harness.rs",
-        "harness_doc_chunks.rs::no_such_test_fn",
+        "harness_doc_chunks/main.rs::no_such_test_fn",
     ];
     for (violation, cite) in audit.violations.iter().zip(expected_cites) {
         assert!(
@@ -625,7 +625,7 @@ fn audit_reports_every_dangling_cite_and_undeclared_fn_without_panicking() {
 
 #[test]
 fn audit_passes_real_cites_and_buckets_only_rs_and_ri_files() {
-    let md = "crates/reify-compiler/tests/harness_doc_chunks.rs\n\
+    let md = "crates/reify-compiler/tests/harness_doc_chunks/main.rs\n\
               `examples/half_space.ri`\n\
               `docs/prds/v0_6/doc-chunk-truth-enforcement.md`\n\
               crates/reify-eval/src/geometry_ops.rs::expected_arity\n";
@@ -645,9 +645,9 @@ fn audit_passes_real_cites_and_buckets_only_rs_and_ri_files() {
 
 #[test]
 fn a_sync_note_names_its_verifier_in_either_order() {
-    let md = "<!-- SYNC: signatures verified by crates/reify-compiler/tests/harness_doc_chunks.rs -->\n\
+    let md = "<!-- SYNC: signatures verified by crates/reify-compiler/tests/harness_doc_chunks/main.rs -->\n\
               prose\n\
-              <!-- SYNC: crates/reify-compiler/tests/harness_doc_chunks.rs verifies, for all\n     \
+              <!-- SYNC: crates/reify-compiler/tests/harness_doc_chunks/main.rs verifies, for all\n     \
               five query names, that each is documented. -->\n";
 
     let notes = sync_notes(md).expect("well-formed markdown must list its SYNC notes");
@@ -734,7 +734,7 @@ fn a_sync_note_naming_no_path_is_reported_at_its_line() {
 #[test]
 fn an_unterminated_note_is_a_violation_not_a_panic_or_a_skip() {
     let md = "prose\n\
-              <!-- SYNC: crates/reify-compiler/tests/harness_doc_chunks.rs verifies\n\
+              <!-- SYNC: crates/reify-compiler/tests/harness_doc_chunks/main.rs verifies\n\
               the rest of the chunk\n";
 
     let violations = note_violations("chunks/synthetic.md", md);
@@ -750,7 +750,7 @@ fn an_unterminated_note_is_a_violation_not_a_panic_or_a_skip() {
 #[test]
 fn a_note_quoting_a_full_marker_is_reported_at_its_stray_terminator_with_the_shared_fix() {
     let md = "<!-- MARK -->\n\
-              <!-- SYNC: crates/reify-compiler/tests/harness_doc_chunks.rs scans from the\n\
+              <!-- SYNC: crates/reify-compiler/tests/harness_doc_chunks/main.rs scans from the\n\
               `<!-- MARK -->` marker on the line above. -->\n\
               prose\n";
 
