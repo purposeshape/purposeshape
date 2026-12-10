@@ -9,6 +9,9 @@ use super::route::{Requests, Route};
 use super::template::{Family, Fillings, IntInput};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play};
 
+/// The most cases a wider walk plays: .claude/skills/eval-core-trial-truth/SKILL.md, "Run it".
+pub const WIDER_CASES_AT_MOST: usize = 15_000;
+
 /// Each set of slots on trial, each candidate alone, read in order, cold.
 fn each_candidate_alone(opener: Opener, deciding: Deciding) -> Line {
     Line {
@@ -135,12 +138,17 @@ fn wider_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line>
     [line(one_at_a_time)].into_iter().chain(held).collect()
 }
 
-/// The wider extent for a probe family `family`: `wider_lines`.
-pub fn probe_wider(family: &Family) -> Extent {
+/// The whole wider extent for a probe family `family`: `wider_lines`.
+fn probe_whole(family: &Family) -> Extent {
     Extent {
         fillings: Fillings::Every,
         lines: wider_lines(family, Opener::Probe, Deciding::Nothing),
     }
+}
+
+/// The wider extent for a probe family `family`: `probe_whole`.
+pub fn probe_wider(family: &Family) -> Extent {
+    probe_whole(family)
 }
 
 /// The gate's extent for a solve family: under the reading solve, as the
@@ -167,15 +175,20 @@ pub fn solve_gate() -> Extent {
     }
 }
 
-/// The wider extent for a solve family `family`: `wider_lines` with every
-/// deciding list, under the reading solve and under the toy solve.
-pub fn solve_wider(family: &Family) -> Extent {
+/// The whole wider extent for a solve family `family`: `wider_lines` with
+/// every deciding list, under the reading solve and under the toy solve.
+fn solve_whole(family: &Family) -> Extent {
     let openers = [Opener::ReadingSolve, Opener::ToySolve];
     let lines = openers.map(|opener| wider_lines(family, opener, Deciding::Every));
     Extent {
         fillings: Fillings::Every,
         lines: lines.into_iter().flatten().collect(),
     }
+}
+
+/// The wider extent for a solve family `family`: `solve_whole`.
+pub fn solve_wider(family: &Family) -> Extent {
+    solve_whole(family)
 }
 
 /// The gate's extent for a probe family whose row needs no route but
@@ -218,5 +231,42 @@ pub(super) fn one_filling(opener: Opener, deciding: Deciding) -> Extent {
     Extent {
         fillings: Fillings::TheFirst(1),
         lines: vec![each_candidate_alone(opener, deciding)],
+    }
+}
+
+mod tests {
+    use super::{WIDER_CASES_AT_MOST, probe_whole, probe_wider, solve_whole, solve_wider};
+    use crate::trial_truth::families::every_family;
+    use crate::trial_truth::template::KindOfFamily;
+    use crate::trial_truth::walk::cases;
+
+    #[test]
+    fn each_wider_walk_is_its_family_s_whole_where_that_fits_and_within_the_budget_otherwise() {
+        let mut broken = Vec::new();
+        for family in every_family() {
+            for kind in [KindOfFamily::Probe, KindOfFamily::Solve] {
+                let (whole, wider) = match kind {
+                    KindOfFamily::Probe => (probe_whole(&family), probe_wider(&family)),
+                    KindOfFamily::Solve => (solve_whole(&family), solve_wider(&family)),
+                };
+                let whole = cases(&family, kind, &whole);
+                let played = cases(&family, kind, &wider);
+                let within = played <= WIDER_CASES_AT_MOST;
+                let whole_where_it_fits = whole > WIDER_CASES_AT_MOST || played == whole;
+                if !within || !whole_where_it_fits {
+                    broken.push(format!(
+                        "{}, as {}: plays {played} cases of the whole's {whole}",
+                        family.name,
+                        kind.in_words()
+                    ));
+                }
+            }
+        }
+        assert!(
+            broken.is_empty(),
+            "each wider walk plays its family's whole where that is at most \
+             {WIDER_CASES_AT_MOST} cases, and at most {WIDER_CASES_AT_MOST} otherwise:\n{}",
+            broken.join("\n")
+        );
     }
 }
