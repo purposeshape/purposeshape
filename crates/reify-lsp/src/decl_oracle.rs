@@ -248,7 +248,10 @@ pub fn name_token_span(source: &str, member_span: SourceSpan, name: &str) -> Sou
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_fixtures::{NAMED_DECL_SNIPPETS, parse_one_clean};
+    use crate::test_fixtures::{
+        NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, parse_one_clean,
+    };
+    use reify_ast::ScopeOrigin;
     use reify_core::ModulePath;
 
     // --- module_name_from_uri tests ---
@@ -342,6 +345,104 @@ mod tests {
     fn enclosing_decl_at_empty_declarations() {
         let decl = enclosing_decl_at(&[], 0);
         assert!(decl.is_none(), "empty declarations should return None");
+    }
+
+    // --- innermost_member_scope_at ---
+
+    fn parse_purpose_nested_members() -> ParsedModule {
+        let parsed = reify_syntax::parse(
+            PURPOSE_NESTED_MEMBERS,
+            ModulePath::single("tooling_fe_purpose_nested_members"),
+        );
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse clean, got {:?}",
+            parsed.errors
+        );
+        parsed
+    }
+
+    fn param_names(members: &[reify_ast::MemberDecl]) -> Vec<&str> {
+        members
+            .iter()
+            .filter_map(|m| match m {
+                reify_ast::MemberDecl::Param(p) => Some(p.name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn innermost_member_scope_inside_a_purpose_nested_structure_is_that_structure() {
+        let source = PURPOSE_NESTED_MEMBERS;
+        let parsed = parse_purpose_nested_members();
+        let depth_use = occurrences(source, "depth")[1];
+        assert!(
+            source[..depth_use].ends_with("let doubled = "),
+            "the second `depth` is the use inside `doubled`"
+        );
+        let scope = innermost_member_scope_at(&parsed.declarations, depth_use)
+            .expect("the `depth` use sits inside a member scope");
+        assert_eq!(scope.owner, "Probe");
+        assert_eq!(scope.origin, ScopeOrigin::NestedStructure);
+        assert_eq!(param_names(scope.members), vec!["depth"]);
+    }
+
+    #[test]
+    fn innermost_member_scope_in_a_purpose_body_is_the_purpose() {
+        let source = PURPOSE_NESTED_MEMBERS;
+        let parsed = parse_purpose_nested_members();
+        let minimize = source.find("minimize").unwrap();
+        let scope = innermost_member_scope_at(&parsed.declarations, minimize)
+            .expect("`minimize` sits inside the purpose body");
+        assert_eq!(scope.owner, "exploration");
+        assert_eq!(scope.origin, ScopeOrigin::DeclarationBody);
+    }
+
+    #[test]
+    fn innermost_member_scope_in_a_top_level_structure_is_that_structure() {
+        let source = "structure A { param x : Length = 5mm }";
+        let parsed = parse_one_clean(source, "test");
+        let x = source.find("x :").unwrap();
+        let scope = innermost_member_scope_at(&parsed.declarations, x)
+            .expect("`x` sits inside A's body");
+        assert_eq!(scope.owner, "A");
+        assert_eq!(scope.origin, ScopeOrigin::DeclarationBody);
+    }
+
+    #[test]
+    fn innermost_member_scope_is_none_inside_an_enum_and_between_declarations() {
+        let enum_source = "enum Dir { In, Out }";
+        let parsed = parse_one_clean(enum_source, "test");
+        let variant = enum_source.find("In").unwrap();
+        assert!(
+            innermost_member_scope_at(&parsed.declarations, variant).is_none(),
+            "an enum owns no member list"
+        );
+
+        let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param y: Bool = true\n}";
+        let parsed = reify_syntax::parse(source, ModulePath::single("test"));
+        let between = source.find("\nstructure B").unwrap();
+        assert!(
+            innermost_member_scope_at(&parsed.declarations, between).is_none(),
+            "no declaration contains the gap between two declarations"
+        );
+    }
+
+    #[test]
+    fn purpose_nested_decl_names_collects_each_nested_structure_with_its_statement_span() {
+        let source = PURPOSE_NESTED_MEMBERS;
+        let parsed = parse_purpose_nested_members();
+        let probe_start = source.find("structure def Probe").unwrap();
+        let probe_end = probe_start + source[probe_start..].find('}').unwrap() + 1;
+        let names: Vec<(&str, SourceSpan)> = purpose_nested_decl_names(&parsed).collect();
+        assert_eq!(
+            names,
+            vec![(
+                "Probe",
+                SourceSpan::new(probe_start as u32, probe_end as u32)
+            )]
+        );
     }
 
     // --- decl_name_and_span free function tests (task 6388) ---
