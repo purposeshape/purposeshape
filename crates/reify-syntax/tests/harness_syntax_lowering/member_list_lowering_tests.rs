@@ -184,6 +184,44 @@ fn where_block_annotation_attaches_to_its_guarded_param() {
     assert_eq!(annotation_names(&y.annotations), ["solver_hint"]);
 }
 
+/// A guarded block's `else` body is a guarded-block body of its own, so it rejects a pragma
+/// the same way the `where` body does.
+#[test]
+fn else_body_pragma_is_rejected_at_its_hash() {
+    let source =
+        "structure S {\n  param c : Bool = true\n  where c { param a : Real } else { #p(1) }\n}\n";
+    let module = parse(source);
+    let error = sole_error(&module, "pragma '#p' is not supported in guarded block");
+    assert_starts_at(error, offset_of(source, "#p"));
+
+    let group = guarded_group(&structure(&module, "S").members);
+    param(&group.members, "a");
+    assert!(group.else_members.is_empty(), "{:?}", group.else_members);
+}
+
+/// The `where` and `else` bodies are separate bodies, so an annotation trailing the `where`
+/// body is reported there rather than carried across `} else {` onto the first else member.
+#[test]
+fn annotation_trailing_a_where_body_is_not_carried_into_the_else_body() {
+    let source = concat!(
+        "structure S {\n",
+        "  param c : Bool = true\n",
+        "  where c { param a : Real\n",
+        "  @solver_hint(\"discrete_set\", vals) } else { param b : Real }\n",
+        "}\n",
+    );
+    let module = parse(source);
+    let error = sole_error(
+        &module,
+        "annotation '@solver_hint' is not followed by a member in guarded block",
+    );
+    assert_starts_at(error, offset_of(source, "@"));
+
+    let group = guarded_group(&structure(&module, "S").members);
+    let b = param(&group.else_members, "b");
+    assert!(b.annotations.is_empty(), "{:?}", b.annotations);
+}
+
 /// R7′: a specialization body has neither a pragma nor an annotation slot, so both are
 /// rejected at their sigils, while the override beside them is still applied.
 #[test]
@@ -253,20 +291,21 @@ fn keyed_entry_body_rejects_a_pragma_and_keeps_its_override() {
     assert_is_mm(&intake.param_overrides[0].1, 5.0);
 }
 
-/// Only params and lets carry annotations in a structure body; one drained onto a constraint
-/// was dropped silently. It is reported, and it does not slide onto the next member.
+/// Only params and lets carry annotations in a structure body; one drained onto a sub was
+/// dropped silently. It is reported, and it does not slide onto the next member.
 #[test]
-fn annotation_on_a_constraint_in_a_structure_body_is_reported() {
-    let source =
-        "structure S { @solver_hint(\"discrete_set\", vals) constraint x > 0 param y : Real }";
+fn annotation_on_a_sub_in_a_structure_body_is_reported() {
+    let source = "structure S {\n  @deprecated(\"x\")\n  sub s : T\n  param y : Real\n}\n";
     let module = parse(source);
     let error = sole_error(
         &module,
-        "annotation '@solver_hint' is not supported on constraint declaration in structure body",
+        "annotation '@deprecated' is not supported on sub declaration in structure body",
     );
     assert_starts_at(error, offset_of(source, "@"));
 
-    let y = param(&structure(&module, "S").members, "y");
+    let members = &structure(&module, "S").members;
+    sub(members, "s");
+    let y = param(members, "y");
     assert!(y.annotations.is_empty(), "{:?}", y.annotations);
 }
 
@@ -303,6 +342,38 @@ fn trailing_annotation_in_a_trait_body_is_reported() {
         })
         .unwrap_or_else(|| panic!("no fn f in {:?}", t.members));
     assert!(f.annotations.is_empty(), "{:?}", f.annotations);
+}
+
+/// A pragma between a trait fn's annotation and the fn used to drop the annotation; it now
+/// leaves it pending, so the fn keeps it and the trait keeps the pragma.
+#[test]
+fn a_pragma_between_a_trait_annotation_and_its_fn_does_not_detach_it() {
+    let source = "trait T {\n  @deprecated(\"x\")\n  #p(1)\n  fn f(self) -> Real\n}\n";
+    let module = parse(source);
+    assert_no_errors(&module);
+
+    let t = trait_decl(&module, "T");
+    let f = t
+        .members
+        .iter()
+        .find_map(|m| match m {
+            MemberDecl::Fn(f) if f.name == "f" => Some(f),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no fn f in {:?}", t.members));
+    assert_eq!(annotation_names(&f.annotations), ["deprecated"]);
+    let pragma_names: Vec<&str> = t.pragmas.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(pragma_names, ["p"]);
+}
+
+/// An occurrence body names itself in its diagnostics; it used to share the structure body's
+/// wording.
+#[test]
+fn occurrence_body_error_names_the_occurrence_body() {
+    let source = "occurrence O {\n  param a : Real = )\n}\n";
+    let module = parse(source);
+    let error = sole_error(&module, "syntax error in occurrence body");
+    assert_starts_at(error, offset_of(source, "= )"));
 }
 
 /// A comment is not a member: it used to drain the pending annotation, so the hint vanished.
