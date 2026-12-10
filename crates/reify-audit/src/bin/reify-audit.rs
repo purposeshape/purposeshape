@@ -137,6 +137,8 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "                                   subprocess's stderr only on non-zero");
     let _ = writeln!(out, "                                   exit, so warn-only is SILENT there.");
     let _ = writeln!(out, "                                   Soak by running this binary directly.");
+    let _ = writeln!(out, "  Every --pre-done run prints 'reify-audit: pre-done posture:");
+    let _ = writeln!(out, "  refusal=<refuse|warn-only>' on stderr before the findings array.");
     let _ = writeln!(out);
     let _ = writeln!(out, "Tasks source:");
     let _ = writeln!(out, "  Tasks are loaded live from the fused-memory MCP server (--pre-done: one");
@@ -1117,6 +1119,10 @@ fn pre_done(
     task_id: &str,
     require_tasks_db: bool,
 ) -> Result<Vec<Finding>, String> {
+    eprintln!(
+        "reify-audit: pre-done posture: refusal={}",
+        ctx.pre_done_posture()
+    );
     let p5 = DETECTORS
         .iter()
         .find(|detector| detector.token == pattern_flag::P5)
