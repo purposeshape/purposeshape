@@ -900,6 +900,42 @@ mod tests {
         assert_selection_on_name(SRC, nested);
     }
 
+    /// `member_scopes` yields a purpose's body before its nested structures, so
+    /// a `structure def` declared BEFORE a body member reaches the outline only
+    /// through `symbol_children`'s position sort.
+    #[test]
+    fn purpose_children_follow_source_order_when_a_nested_structure_comes_first() {
+        const SRC: &str = "purpose P() {\n    \
+                           structure def S {\n        \
+                           param x : Length = 5mm\n    \
+                           }\n    \
+                           let budget = 5mm\n\
+                           }";
+        let parsed = parse_one_clean(SRC, "test");
+        let Declaration::Purpose(p) = &parsed.declarations[0] else {
+            panic!("fixture must parse to a purpose");
+        };
+        assert_eq!(p.members.len(), 1, "fixture must carry one member");
+        assert_eq!(p.structures.len(), 1, "fixture must nest one structure");
+
+        let symbols = compute_document_symbols_from_parsed(&parsed, SRC);
+        let children = symbols[0]
+            .children
+            .as_ref()
+            .expect("the purpose must expose its children");
+        assert_eq!(
+            children
+                .iter()
+                .map(|c| (c.name.as_str(), c.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                ("S", top_level_structure_symbol_kind()),
+                ("budget", SymbolKind::VARIABLE),
+            ],
+            "the nested structure precedes the `let` in source, so it must in the outline"
+        );
+    }
+
     /// The `SymbolKind` a TOP-LEVEL `structure` actually yields, read off the
     /// shared snippet table so `purpose_children_nest_members_and_nested_structures`
     /// compares against the live mapping instead of a second hard-coded STRUCT.
