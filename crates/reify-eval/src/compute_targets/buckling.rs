@@ -1535,4 +1535,77 @@ mod tests {
             );
         }
     }
+
+    // ── task 7260 (shift-invert γ): BucklingOptions.sigma reaches the kernel
+
+    /// The tiny column of `buckling_option_unsupported.rs` (1 × 10 × 10 mm
+    /// under 1 N: 161 independent DOFs, so the eigensolve is Lanczos) with one
+    /// mode requested at `sigma`. Its σ = 0 spectrum starts 215117.39,
+    /// −308720.73, …, 811479.95, so σ = 800000 lies past the first mode.
+    fn tiny_column_inputs_at_sigma(sigma: Value) -> Vec<Value> {
+        use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
+        let len = |m: f64| scalar(m, DimensionVector::LENGTH);
+        let mut inputs = buckling_inputs();
+        inputs[1] = len(0.001);
+        inputs[2] = len(0.01);
+        inputs[3] = len(0.01);
+        inputs[4] = Value::List(vec![point_load(scalar(1.0, DimensionVector::FORCE))]);
+        inputs[6] = with_fields(
+            stdlib_default_instance("BucklingOptions"),
+            &[
+                ("n_modes", Value::Int(1)),
+                ("tol", Value::Real(1e-4)),
+                ("max_iters", Value::Int(500)),
+                ("sigma", sigma),
+            ],
+        );
+        inputs
+    }
+
+    #[test]
+    fn a_shift_past_the_first_mode_warns_that_the_result_is_a_window() {
+        use reify_core::{DiagnosticCode, Severity};
+        let window_warnings = |sigma: f64| {
+            let outcome = super::solve_buckling_trampoline(
+                &tiny_column_inputs_at_sigma(Value::Real(sigma)),
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
+                panic!("sigma = {sigma} must complete, got {outcome:?}");
+            };
+            diagnostics
+                .into_iter()
+                .filter(|d| d.code == Some(DiagnosticCode::ShiftSkippedModes))
+                .collect::<Vec<_>>()
+        };
+
+        let shifted = window_warnings(800000.0);
+        let [warning] = shifted.as_slice() else {
+            panic!(
+                "sigma = 800000 skips the first mode: expected one window warning, got {shifted:?}"
+            );
+        };
+        assert_eq!(warning.severity, Severity::Warning);
+        assert!(warning.message.contains("800000"), "{}", warning.message);
+
+        let unshifted = window_warnings(0.0);
+        assert!(
+            unshifted.is_empty(),
+            "sigma = 0 skips nothing, got {unshifted:?}"
+        );
+    }
+
+    #[test]
+    fn a_singular_shift_fails_with_a_coded_error_naming_sigma() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode;
+        use reify_solver_elastic::ShiftInvertFailure;
+        let outcome = super::eigensolve_failure_outcome(ShiftInvertFailure::ShiftAtEigenvalue {
+            sigma: 1234.5,
+        });
+        assert_one_coded_error(&outcome, DiagnosticCode::ShiftAtEigenvalue, "1234.5");
+    }
 }

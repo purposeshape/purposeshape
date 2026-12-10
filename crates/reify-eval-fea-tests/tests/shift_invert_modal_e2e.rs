@@ -33,6 +33,9 @@
 //! these exact two files on 2026-10-09 (recorded in each fixture's header), not
 //! from an analytic estimate.
 
+#[path = "common/fixture_pair.rs"]
+mod fixture_pair;
+
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_ir::Value;
 use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
@@ -63,30 +66,6 @@ fn sigma_lambda() -> f64 {
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/// Everything after a fixture's `structure … {` line, with `//` comment lines
-/// removed: the MODEL, which the pair must share verbatim.
-///
-/// Excluded by construction rather than by a filter list: the two headers and
-/// the `module` / `structure` NAMES, which must differ for the two files to
-/// coexist in one gate. What remains is exactly what the header's claim covers.
-///
-/// The declaration is found by LINE, never by `split_once("structure ")` — both
-/// headers discuss `.ri` structure bodies in prose, so a substring split lands
-/// inside a comment and silently folds the `module` and `structure` lines back
-/// into the comparison.
-fn structure_body(source: &str) -> Vec<&str> {
-    let lines: Vec<&str> = source.lines().map(str::trim_end).collect();
-    let decl = lines
-        .iter()
-        .position(|line| line.trim_start().starts_with("structure "))
-        .expect("every fixture declares a `structure`");
-    lines[decl + 1..]
-        .iter()
-        .copied()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect()
-}
-
 /// The premise every other assertion in this file rests on, made EXECUTABLE.
 ///
 /// Three prose statements — this module's header and both fixture headers —
@@ -99,37 +78,7 @@ fn structure_body(source: &str) -> Vec<&str> {
 ///
 /// Nearly free: both sources are already `include_str!`ed into this binary.
 fn assert_fixtures_differ_only_in_shift_frequency(unshifted: &str, shifted: &str) {
-    let (a, b) = (structure_body(unshifted), structure_body(shifted));
-    assert_eq!(
-        a.len(),
-        b.len(),
-        "the fixture pair must have the same number of model lines \
-         (unshifted {} vs shifted {}); the pair is no longer a controlled \
-         comparison",
-        a.len(),
-        b.len(),
-    );
-
-    let differing: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-    assert_eq!(
-        differing.len(),
-        1,
-        "the fixture pair must differ in EXACTLY ONE model line, or a frequency \
-         difference is no longer attributable to the shift; differing lines: {:?}",
-        differing
-            .iter()
-            .map(|&i| (a[i], b[i]))
-            .collect::<Vec<(&str, &str)>>(),
-    );
-
-    let i = differing[0];
-    for (label, line) in [("unshifted", a[i]), ("shifted", b[i])] {
-        assert!(
-            line.trim_start().starts_with("shift_frequency:"),
-            "the one differing line must be the `shift_frequency:` literal; the {label} \
-             fixture differs at {line:?} instead",
-        );
-    }
+    fixture_pair::assert_fixtures_differ_only_in("shift_frequency:", unshifted, shifted);
 }
 
 /// Read a frequency cell (Hz) as `f64`, tolerating the `Real` placeholder

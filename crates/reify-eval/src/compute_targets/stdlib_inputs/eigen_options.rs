@@ -726,6 +726,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_integer_buckling_sigma_reads_as_its_real_value() {
+        let decoded = BucklingOptions::decode(&buckling_with("sigma", Value::Int(2)))
+            .expect("an integer sigma is a dimensionless value");
+        assert_eq!(decoded.sigma, 2.0);
+    }
+
+    #[test]
+    fn a_non_finite_buckling_sigma_is_refused() {
+        for non_finite in [f64::INFINITY, f64::NAN] {
+            assert_wrong_shape_at(
+                BucklingOptions::decode(&buckling_with("sigma", Value::Real(non_finite))),
+                BUCKLING,
+                "sigma",
+            );
+        }
+    }
+
     // ── (d) shift_frequency is a finite Hz scalar whose λ is finite ─────────
 
     #[test]
