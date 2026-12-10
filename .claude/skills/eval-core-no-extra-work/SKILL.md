@@ -9,7 +9,7 @@ description: "Check a change to how the new evaluation core (crates/reify-eval-c
 
 **The harm when it breaks.** No answer is wrong. An edit costs work in proportion to the design and not to the change, which is what a user holding a slider feels. An engine that recomputed everything would pass every other check of this crate.
 
-The check is not a model and not a proof. It is a set of rules about which bodies ran, R0 to R7, judged inside every session of the bounded exhaustive walk that the skill `eval-core-snapshot-function` describes (`crates/reify-eval-core/tests/eval_core/snapshot_function/`): every sequence of a host's moves up to a length, on a few small hand-built designs, each on a real core. That walk can be exhaustive because `Executor::turn` runs every ready body on the calling thread and a finished section is delivered only by `wait` or `drain`. A pass covers the designs, moves and bounds of those walks and nothing else. No verifier that runs on Rust is installed on this host.
+The check is not a model and not a proof. It is a set of rules about which bodies ran, R0 to R7, judged inside the sessions of the bounded exhaustive walk that the skill `eval-core-snapshot-function` describes (`crates/reify-eval-core/tests/eval_core/snapshot_function/`): every sequence of a host's moves up to a length, on a few small hand-built designs, each on a real core. That walk can be exhaustive because `Executor::turn` runs every ready body on the calling thread and a finished section is delivered only by `wait` or `drain`. A pass covers the designs, moves and bounds of those walks and nothing else. No verifier that runs on Rust is installed on this host.
 
 **Read the other skill first for the walk itself:** what a family, a move, an alphabet, a session and the closing probe are, and how a printed session reads. This skill says what the run checks add. Three things the contract does not state as such are asserted here as consequences the model-checking catalogue draws: "a key's body completes once", "every tick of a drag inherits", and the two-sided "work kept equals what live requests wait on".
 
@@ -22,9 +22,37 @@ cargo test -p reify-eval-core --test eval_core snapshot_function -- --nocapture
 
 The first line is the verify environment of `dark-factory-orchestrator.yaml` (`verify_env`): in a warm worktree a bare `cargo` recompiles every dependency.
 
-One command runs both skills' checks: 25 walks, 54,882 sessions, 224,667 moves, 606,867 answers compared. Over them R1 and R2 are judged once a session, R3 on 178,000 steps, R4 on 10,436 sessions, R5 580,000 times, R6 on 5,807 sessions, R7 on 67 pairs of steps, R0 on 219 held demands. After the build, in the dev profile, a passing run took 298 CPU-seconds and 195 s on 32 cores at a load average of 150 (2026-12-09); the same walks without the run checks took 190 CPU-seconds, and identical code varied by about a tenth between runs on that host.
+One command runs both skills' checks: 26 walks, 55,928 sessions, 230,814 moves, 618,459 answers compared. Over them R1 and R2 are judged once a session in 46,424 sessions, R3 on 157,000 steps, R4 on 9,890 sessions, R5 470,000 times, R6 on 6,853 sessions, R7 on 67 pairs of steps, R0 on 225 held demands. After the build, in the dev profile, a passing run took 360 CPU-seconds and 189 s on 32 cores at a load average of 120 to 146 (2026-12-10). What the run checks add to that is under "What the run checks cost".
 
-`--nocapture` prints, after each walk's counts, a line "the run checks:" with how many times each rule was judged and how many times it failed where the family only counts it, and for those the first session and fault. The wider walks (`snapshot_function_wider.rs`, `#[ignore]`d, run by hand with `--ignored --release`) judge the same rules one move longer.
+`--nocapture` prints, after each walk's counts, a line "the run checks:" with how many times each rule was judged and how many times it failed where the family only counts it, and for those the first session and fault. A walk whose runs are judged less far than its longest sessions says so in its line: "(the runs judged up to 4 moves of 5)".
+
+The wider walks (`snapshot_function_wider.rs`, 26 tests, `#[ignore]`d) judge the same rules one move longer. The offline deep-test lane runs them in release after merges; by hand:
+
+```
+cargo test --release -p reify-eval-core --test eval_core snapshot_function_wider -- --ignored --nocapture
+```
+
+Run a family's wider test before landing a change to its data, and every wider test before landing a change to a rule: the gate does not run them, and the offline lane would meet a failure after the merge. A declaration a family lacks can show only one move past the gate (it did, for the solved part of "a solve beside a cell an edit leaves as it was").
+
+## What the run checks cost, and where they stop short
+
+The merge gate gives each test under `snapshot_function::gate::` 1,800 s, and the offline lane gives each wider walk 2,160 s (`.config/nextest.toml`). On a loaded host the slowest walks have little margin under those ceilings, and a ceiling is never raised: a walk is shortened or split (DA6 of `docs/prds/offline-deep-test-lane.md`, the normative copy of that argument). So the run checks are held to one rule: **they may not make a test the slowest of its tier.**
+
+Measured on 2026-12-10 with main's test binary and this check's side by side, each walk alone in its own process, at a load average of 160 to 285: the run checks cost a walk between 1.07 and 1.9 times its CPU, 1.4 at the median. The eighteen gate walks main has took 279 CPU-seconds without them and 379 with; the eight walks of the six new families add 34, the largest 11.
+
+A walk can therefore judge the runs one move short of its longest sessions (`GateWalk::runs_judged_one_move_shorter`, `gate_walk.rs`): the longer sessions are played on cores whose runs are not logged, and only the checks of `eval-core-snapshot-function` judge them. `one_longer` lengthens both lengths. Five tests use it, three for cost and two for a finding:
+
+| Test | Longest | Runs judged to | Why |
+|---|---|---|---|
+| gate: two cells, one reading the other, chain | 5 | 4 | the slowest gate walk: 64 CPU-seconds on main against 79 with the runs judged throughout; as built, 67 against 72 in a second measurement. Its wider twin judges the runs to 5 moves of 6 |
+| wider: two cells, one reading the other, requests | 5 | 4 | the slowest wider walk: 87 against 133 throughout; as built, 100 against 107 |
+| wider: two cells apart, budgets | 4 | 3 | 67 against 100 throughout; as built, 75 against 79 |
+| wider: a measure over a shape, chain | 7 | 6 | finding F4 fails R2 at seven moves |
+| wider: a picker beside a held shape, after a held edit | 5 after its setup | 4 | finding F5 fails R6 at five |
+
+The last two are wider walks that task #11502 made two moves longer than their gate walks. At one move longer than the gate every rule holds on every family. What stays unjudged is under "Not covered".
+
+To time a walk: build once (`cargo test -p reify-eval-core --test eval_core --no-run`, with `--release` for a wider one), then run the test binary it names under `/usr/bin/time -f '%e %U %S'` with `--exact <test name> --nocapture` (and `--ignored` for a wider one), and compare with the slowest test of its tier run the same way at the same time. CPU seconds on this host vary by a tenth or more with its load.
 
 ## What a test can see of which bodies ran
 
@@ -72,7 +100,7 @@ Each family is one design (`families.rs`) with what it says of its work (`family
 
 | Family | One computation | Asserted | Counted, and why |
 |---|---|---|---|
-| two cells, one reading the other | `[y]` with itself on a second snapshot: the finding below (#11607). Exempt: cell | R0 to R5 | cells' duplicate completions: 328 sessions of its chain walk, REQUIRED above zero |
+| two cells, one reading the other | `[y]` with itself on a second snapshot: the finding F3 below (#11607). Exempt: cell | R0 to R5 | cells' duplicate completions: 49 of the 1,906 sessions its chain walk judges the runs of (328 of all 11,410), REQUIRED above zero |
 | two cells apart | none | R0 to R5 | |
 | a reader deferred behind an earlier read | `[q0, q]`, twins. Exempt: cell | R0 to R5 | no demand asks the reader first, so the twins never both run here |
 | a cell an edit leaves as it was | none | R0 to R5 | |
@@ -87,7 +115,7 @@ Each family is one design (`families.rs`) with what it says of its work (`family
 | two shapes of one side | `[s1, s2]`, joining | R0 to R6 | |
 | a sibling no demand reaches | none | R0 to R5 | |
 | twins asked reader first | `[q0, q]`, twins. Exempt: cell | R0 to R5 | cells' duplicate completions: 116 sessions, REQUIRED above zero |
-| a solve beside a cell an edit leaves as it was | none | R1, R2, R3, R5, R7 (`a := 2` → 0, `k := -2` → 1, `u := 1` → 0) | R0, as for every design with a view; R4 (never failed) |
+| a solve beside a cell an edit leaves as it was | `[t]` with itself on a second snapshot, passers. Exempt: the solved part | R1, R2, R3, R5, R7 (`a := 2` → 0, `k := -2` → 1, `u := 1` → 0) | R0, as for every design with a view; R4 (never failed). The solved part's duplicate completions: none in its gate walk, 8 sessions one move longer |
 | two instances of one solve | the instances, their solves, their solved parts, their constraints: four joining groups | R1, R2, R3, R5 | R0; R4 (never failed) |
 | a trial that makes a box | none | R1, R2, R3, R5 | R0; R4 (never failed). R6 is not judged on a design with a view |
 
@@ -102,11 +130,11 @@ The six new designs:
 | two instances of one solve | `i0`, `i1` scopes of `{ s = solve(t; c0), t = solved_int(s), c0 = cell[t, off] }` | chain, 3 moves after `open [i0/t]; run` (224); requests, 3 moves (349) | at a key holding records of which none applies, the second instance's lookup joins the first's run: `open [i0/t]; run; end request 1; open [i0/t, i1/t] on off := -4; run` |
 | a trial that makes a box | `w = solved_int(s)`, `s = solve(w; c)`, `c = cell[w, m]`, `m = measure(b)`, `b = shape(side)` | chain with turns, waits and ends, 3 moves after `open [w]; turn` (140) | a lookup in the snapshot joins a run under a trial (`open [b]; turn`: one shape body for both) |
 
-New counts a walk's gate test may require (`reached.rs`), beside the older ones: an exact session, and one over two snapshots (R4 judged with something filed); one run for two demands, on two snapshots, with one under a trial; a filed result found again without inheriting; a run dropped for a cause, and one where another run was kept; a turn entered quiet, and one with sections still running; ran together; a solve not run again beside a cell that ran; a solve joined at failed records; a tick whose source itself inherited. Each gate test in `gate.rs` lists those its walk must reach, and a unit test beside each new walk says which named sessions the walk enumerates.
+New counts a walk's gate test may require (`reached.rs`), beside the older ones: an exact session, and one over two snapshots (R4 judged with something filed); one run for two demands, on two snapshots, with one under a trial; a filed result found again without inheriting; a run dropped for a cause, and one where another run was kept; a turn entered quiet, and one with sections still running; ran together; a solve not run again beside a cell that ran; a solve joined at failed records; a tick whose source itself inherited. Each gate test lists those its walk must reach, and a unit test beside each new walk says which named sessions the walk enumerates. The walks of the first twelve families are in `gate.rs`, those of the six new families in `gate_runs.rs`, and what both share (`GateWalk`) in `gate_walk.rs`. The two-shapes walks and the joined measure walk also require the older count "a run in flight joined".
 
 ## Coverage record
 
-Last confirmed on 2026-12-09 against the crate source of main `6f91c76bf2` (unchanged from `0a8783542a`, where the code was read): every walk passed with its required counts above zero, and each variant under "Shown to fail" was applied there. A task branch is rebased before it lands, so the record names the sync commit by its merge: `git log -1 --format=%H --grep='^Merge task/t9-no-extra-work-check into main' main`. That probe prints nothing until the merge is on main.
+Last confirmed on 2026-12-10 against the crate source of main `38ce7ee4b6`, which this check's branch merged: every gate walk passed with its required counts above zero, and every wider walk passed. The variants under "Shown to fail" were applied on 2026-12-09 to the source of main `6f91c76bf2`, from which `38ce7ee4b6` differs only in a doc comment of `host.rs`, and eight of them again on 2026-12-10 on the merged tree. A task branch is rebased before it lands, so the record names the sync commit by its merge: `git log -1 --format=%H --grep='^Merge task/t9-no-extra-work-check into main' main`. That probe prints nothing until the merge is on main.
 
 The run checks describe these, in `crates/reify-eval-core/src/`:
 
@@ -131,7 +159,9 @@ If it prints anything, read the diff against this record before trusting a pass.
 
 ## Shown to fail
 
-Each of these was applied to the crate's source as a scratch change, the gate was run against it, and the change was dropped, on 2026-12-09 with the crate source of main `6f91c76bf2` and the tests of this check's last code commit. There are 38 variants, each a small edit that breaks one rule; all but two change work and no answer. The gate catches 26. Where several walks catch a variant, the one named is the first to fail in the order of `gate.rs`, and the count is of all that fail. A walk stops at its first failing session, so the session printed is one of the shortest that shows the break, not always the one the family was designed around.
+Each of these was applied to the crate's source as a scratch change, the gate was run against it, and the change was dropped, on 2026-12-09 with the crate source of main `6f91c76bf2` and the tests of this check at commit `75d5373d2c`. There are 38 variants, each a small edit that breaks one rule; all but two change work and no answer. The gate catches 26. Where several walks catch a variant, the one named is the first to fail in the order the walks then had in `gate.rs`, and the count is of all that failed then. A walk stops at its first failing session, so the session printed is one of the shortest that shows the break, not always the one the family was designed around.
+
+The tests changed in three ways after that run, and the table's counts of walks are as they were before: the merge of main added the joined measure walk (#11503), which fails too under most variants; the two-cells chain walk judges the runs up to four moves, and in every variant it caught, its failing session has two or three moves or it failed by a required count; and "a solve beside a cell an edit leaves as it was" declares `[t]`. Eight variants were applied again on the merged tree on 2026-12-10, and each is caught by the same rule as in its row: `joinable` never finding a run (21 walks: R2 in 20, R0 in the two-shapes chain); `step_check` missing where no record applies (R2 on solves in the same four walks); joined lookups waiting until the run ends (the same five walks, "ran together" at zero on the two-cells chain among them); `take_over` keeping what only the source's demand needed (R1 in three walks, P8 in four); `drop_work_not_awaited` dropping nothing (25 walks: R5 in 24, R1 in one); a budget's end skipping its drop pass (the budgets walk, R5); a join adding no wait (R6 in five walks); a record resting on inputs read only by a node that did not depend (R7, the one walk).
 
 **Joining: the same computation is not run twice at once**
 
@@ -228,25 +258,30 @@ A run check prints the rule, the kind and every number it compared, then the ses
 - **Reader-first at every depth** (#11515): when it lands, assert R4 and R6 on "a picker leaving an arm over a shape" and drop that walk's requirement that they fail.
 - **A new kind in the design model**: say in each family that uses it whether two of its nodes can be one computation and of which sort. A kind whose body waits on another node can be passed.
 - **A new family** states its groups, the rules it asserts and, with a solve, R7's number per edit. Its first run on the unbroken tree decides each asserted rule, and one that fails there is a finding or a missing declaration, never a reason to weaken the rule. Choose its inputs so that the result it exists to catch has a key of its own.
-- **A new walk**: `gate.rs` is 1,491 lines, at the soft ceiling of `docs/code-quality.md`'s heuristic 14. Before adding one, move `GateWalk` down into a helper module and partition the walks by subject; do not split the file by length, and do not have one gate file import from another.
+- **A new walk** goes in `gate.rs` if its family is one of the first twelve and in `gate_runs.rs` if it is one of the six added here; `gate_walk.rs` holds what both share, and neither gate file imports the other. Only the tests under `snapshot_function::gate::` have the merge gate's 1,800 s ceiling and its priority; a walk in `gate_runs.rs` has the default 1,200 s, so keep those small. Give it a twin in `snapshot_function_wider.rs`, run that twin once before landing, and time both against the rule under "What the run checks cost".
 - **A new way to take demand away** is a cause: add it to `runs.rs::is_cause`, or R3 and R4 will judge sessions they should not.
 - **A change to what is filed, or the store being trimmed** (#10573): "results filed" stops being "distinct computations completed". R1, R2 and R4 need another instrument then.
-- **Cost**: the run checks add about half again to the walks' CPU time: the per-step judging, and R1's second core in each session with a cause. Keep the gate near its present time; shorten a walk before weakening a rule.
+- **Cost**: the run checks add about four tenths to a walk's CPU time: the per-step judging, and R1's second core in each session with a cause. They may not make a test the slowest of its tier ("What the run checks cost"). Shorten how far a walk's runs are judged before weakening a rule, and give the reason in that section's table.
+- **If finding F4 is ruled and the core changed** (#11667): take `runs_judged_one_move_shorter` off the wider measure chain test and see R2 hold at seven moves. **If F5 is** (#11668): take it off the wider held-shape test and see R6 hold there; if the change also keeps a run for a request that has had no turn (Q3), R6's stretch of need can lose its narrow wording.
 
 ## Findings the walk records
 
 None is fixed here. Each is Leo's to rule on.
 
-- **F3, two snapshots alike asked together run one computation's body twice (decision gate #11607).** Found by this check on its first run against main. `x = cell[a]`, `y = cell[x, b]`, and an edit nothing reads: `open [y] on snapshot 1; open [x, y] on snapshot 2; run` starts three cell bodies for two computations. It needs the two cells to share the key after their first read: with `x = cell[a, one]` it does not happen. Walked by "two cells, one reading the other", chain: 328 of 11,410 sessions, counted and required to stay above zero.
+- **F3, two snapshots alike asked together run one computation's body twice (decision gate #11607).** Found by this check on its first run against main. `x = cell[a]`, `y = cell[x, b]`, and an edit nothing reads: `open [y] on snapshot 1; open [x, y] on snapshot 2; run` starts three cell bodies for two computations. It needs the two cells to share the key after their first read: with `x = cell[a, one]` it does not happen. Walked by "two cells, one reading the other", chain: 49 of the 1,906 sessions whose runs it judges (328 of all 11,410), counted and required to stay above zero.
+- **F4, after an earlier request ends, one computation asked on two snapshots alike starts two bodies in one turn (decision gate #11667).** `s = shape(side)`, `m = measure(s)`: `open [m]; open [m] on side := 2; turn; wait; open [m] on u := 1 from that; end request 1; wait; run` completes two measure bodies, each with its section, for the one measure of the side-2 box; without the `end`, one for each box. Found two moves past the gate by R2 in the wider measure chain walk, which therefore judges the runs to six moves of seven. No walk judges it.
+- **F5, a box in flight is dropped when its request ends though a live request on a snapshot alike has asked for the same shape and had a turn, and it is made again (decision gate #11668).** On "a picker beside a held shape", nine moves. Found two moves past the gate by R6 in the wider held-shape walk, which therefore judges the runs one move short. No walk judges it. Q3 below is the same without the turn.
 - **Reader-first is applied one read deep (#11515, ruled: it should apply at every depth).** Walked by "a picker leaving an arm over a shape": a shape below a reader that left is built for the edited snapshot though nothing needs it (R4's last equality fails in 12 sessions, R6 in 13). Counted and required.
 - **F2, a record check works a member out under the record's first supposed outcome, which no fresh evaluation does (decision gate #11600).** Not seen by any walk: the oracle makes the same record checks.
 - **F1, a ring found through a waiting lookup starts a member's body twice** (the event task #10723 owns from its paths-resolved side). On the ring family R3 and R4 are counted, and fail in thousands of sessions for this and for the ring's discarded bodies together; the walk does not tell the two apart.
-- **Q3, a run in flight is dropped at an `End` or a `Replace` though a request that stays live will need it, where that request's lookup is queued and not yet stepped.** `open [m]; turn; open [m] on u := 1; end request 1` makes the box twice. Contract 10's "work that a live request is waiting on" is not broken as written. R6's stretch of need is defined so as to close at that `End`.
+- **Q3, a run in flight is dropped at an `End` or a `Replace` though a request that stays live will need it, where that request's lookup is queued and not yet stepped.** `open [m]; turn; open [m] on u := 1; end request 1` makes the box twice. Contract 10's "work that a live request is waiting on" is not broken as written. R6's stretch of need is defined so as to close at that `End`. Filed with F5 in #11668.
 - **Q1, a run that a live request's lookup has joined is dropped when its view closes.** `joining.rs::a_lookup_joined_to_a_run_under_a_trial_view_that_closes_resumes_its_own_lookup` pins it as built. The family "a trial that makes a box" walks the session; no rule judges it there.
 - **Q2, a lookup inside a view that reaches a record never joins a run in flight at that key.** Not walked.
 
 ## Not covered
 
+- **The longest sessions of five walks**, where the runs are judged one move short (the table under "What the run checks cost"). In the gate that is the five-move sessions of the two-cells chain walk, 9,504 of its 11,410; its wider twin judges them in the offline lane. The wider requests and budgets walks judge the runs no further than their gate walks do. The seventh move of the wider measure chain walk and the last move of the wider held-shape walk are where F4 and F5 fail.
+- **Sessions two moves past the gate, with three snapshots in flight and an older request ended.** Both findings of 2026-12-10 came from there, in two of the five wider walks of that length; the other three pass with the runs judged throughout. No other walk goes that far.
 - **The equality "work kept equals what live requests wait on" as a statement about the core's tables.** No host call shows the nodes in progress, and this check adds none. What is checked is what a host can see of it: R5, R3 and R6. The code departs from the equality on purpose in four places: the nodes `break_rings` last started again, kept with no waiter until the next drop pass; each unpaused confirmation's current entry; the nodes of a closing view (Q1); a queued lookup, which keeps nothing (Q3).
 - **When, within a session, work was done.** R1 compares over the whole session. Work for an ended or replaced request that goes on while another request is unfinished files a result an earlier held demand admits; R5 speaks only once the core is quiet. R3 stops at a session's first cause and does not resume.
 - **The exempt kind of a family with twins, passers or F3.** A core that ran cells again would pass on those families; the others assert cells.
