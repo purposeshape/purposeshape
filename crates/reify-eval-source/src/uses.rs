@@ -14,6 +14,7 @@
 
 use reify_core::{DefinitionName, Type};
 
+use crate::definition_list::DefinitionForm;
 use crate::member_table::{DeclaredType, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::unit::PendingUnit;
@@ -30,13 +31,20 @@ use crate::unit::PendingUnit;
 /// use.
 /// A constructor call is the definition the scope its unit compiled in bound
 /// it to.
+///
+/// A definition whose `form` is a purpose uses nothing: its body is not
+/// walked.
 pub(crate) fn uses(
     definition: &DefinitionName,
+    form: &DefinitionForm,
     members: &MemberTable,
     type_arguments: &[DefinitionName],
     pending: &[PendingUnit],
     modules: &ModuleSet<'_, '_>,
 ) -> Vec<DefinitionName> {
+    if let DefinitionForm::Purpose(_) = form {
+        return Vec::new();
+    }
     let declaring = declaring_module(modules, definition);
     let mut uses = Uses::default();
     uses.of_members(members, declaring, modules);

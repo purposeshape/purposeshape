@@ -12,13 +12,13 @@ use reify_core::{DefinitionName, Diagnostic, ModuleName, Type};
 use crate::auto_anchors;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
-use crate::definition_list::{Definition, LoweredDefinition};
+use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reached_functions::ReachedFunctions;
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
-use crate::unit::{PendingUnit, Unit, Units};
+use crate::unit::{PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
 use crate::value_member_reads;
@@ -37,7 +37,13 @@ pub(crate) fn finish<'p, 'm>(
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
     let mut used = Vec::with_capacity(lowered.len());
-    for LoweredDefinition { name, table, marks } in lowered {
+    for LoweredDefinition {
+        name,
+        table,
+        marks,
+        form,
+    } in lowered
+    {
         let LoweredTable {
             members,
             pending: units,
@@ -46,18 +52,19 @@ pub(crate) fn finish<'p, 'm>(
         } = table;
         used.push(uses::uses(
             &name,
+            &form,
             &members,
             &type_arguments,
             &units,
             modules,
         ));
-        tables.push((name, marks, members));
+        tables.push((name, form, marks, members));
         pending.push(units);
     }
     let index = Index::new(
         tables
             .iter()
-            .map(|(name, _, members)| (name, members))
+            .map(|(name, _, _, members)| (name, members))
             .chain(stdlib.iter().map(|d| (&d.name, &d.members))),
         modules,
     );
@@ -65,11 +72,21 @@ pub(crate) fn finish<'p, 'm>(
     let mut reached = ReachedFunctions::default();
     let units: Vec<Units> = pending
         .into_iter()
-        .map(|units| {
+        .zip(&tables)
+        .map(|(units, (_, form, _, _))| {
             Units::new(
                 units
                     .into_iter()
-                    .map(|unit| finished(unit, &index, &mut functions, &mut reached, diagnostics))
+                    .map(|unit| {
+                        finished(
+                            unit,
+                            form,
+                            &index,
+                            &mut functions,
+                            &mut reached,
+                            diagnostics,
+                        )
+                    })
                     .collect(),
             )
         })
@@ -78,8 +95,9 @@ pub(crate) fn finish<'p, 'm>(
         .into_iter()
         .zip(units)
         .zip(used)
-        .map(|(((name, marks, members), units), uses)| Definition {
+        .map(|(((name, form, marks, members), units), uses)| Definition {
             name,
+            form,
             members,
             units,
             uses,
@@ -91,8 +109,10 @@ pub(crate) fn finish<'p, 'm>(
     definitions
 }
 
+/// `pending`, a unit of a definition declared as `form`, finished.
 fn finished<'m>(
     pending: PendingUnit,
+    form: &DefinitionForm,
     index: &Index<'_, '_, 'm>,
     functions: &mut FunctionContents<'m>,
     reached: &mut ReachedFunctions,
@@ -114,7 +134,7 @@ fn finished<'m>(
         subjects: &frame.subjects,
     };
     let mut reports = ForbiddenReads {
-        reader: reader.words(&frame.instance),
+        reader: reader_words(form, &reader, &frame.instance),
         span,
         diagnostics,
     };
@@ -147,6 +167,16 @@ fn finished<'m>(
         sites,
         functions: reached.of_unit(&walked.reached),
         unresolved_call: walked.unresolved_call,
+    }
+}
+
+/// How a report names what reads, in a unit of `reader` about an instance of
+/// `instance`, a definition declared as `form`: whatever a purpose's body
+/// reads, the purpose reads (PRD 12.5).
+fn reader_words(form: &DefinitionForm, reader: &Reader, instance: &DefinitionName) -> String {
+    match form {
+        DefinitionForm::Purpose(_) => format!("the purpose `{}`", instance.name().as_str()),
+        DefinitionForm::Structure => reader.words(instance),
     }
 }
 

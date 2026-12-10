@@ -1243,8 +1243,11 @@ impl Lowering<'_> {
     /// result type as the let's declared type. The compile is the let's
     /// unit, if it has one.
     fn untyped_let(&mut self, binding: &LetDecl, written: &WrittenIn<'_, '_>) -> WrittenMember {
-        let compiled =
-            own_scope(self.scope, self.own_names, written).compile(&binding.value, None, self.diagnostics);
+        let compiled = own_scope(self.scope, self.own_names, written).compile(
+            &binding.value,
+            None,
+            self.diagnostics,
+        );
         let declared_type = DeclaredType::Value(compiled.expr.result_type.clone());
         WrittenMember::new(declared_type).with_unit(OwnUnit::Compiled(Box::new(compiled)))
     }

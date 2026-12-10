@@ -160,8 +160,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
         let mut scope = match self.own {
             Own::Definition(own) => {
                 let mut scope = scope_over(own, &self.registry, self.units);
-                self.bounds
-                    .apply_bounds(&mut scope, type_param_bounds(own));
+                self.bounds.apply_bounds(&mut scope, type_param_bounds(own));
                 scope
             }
             Own::Purpose {
@@ -321,7 +320,10 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
 
 /// The type the existing compile gave the cell `name` of `template`, from its
 /// value cells, its guarded groups' members or its match-arm groups.
-pub(crate) fn template_cell_type<'t>(template: &'t TopologyTemplate, name: &str) -> Option<&'t Type> {
+pub(crate) fn template_cell_type<'t>(
+    template: &'t TopologyTemplate,
+    name: &str,
+) -> Option<&'t Type> {
     let cells = template.value_cells.iter().chain(
         template
             .guarded_groups

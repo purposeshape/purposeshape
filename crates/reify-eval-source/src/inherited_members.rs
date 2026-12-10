@@ -236,6 +236,20 @@ impl<'p, 'm> Walk<'_, 'p, 'm> {
     }
 }
 
+/// Each `param` and typed `let` the trait `declared` writes, required or
+/// with a default, with the type [`trait_cell_type`] gives it.
+pub(crate) fn trait_cell_types(declared: &CompiledTrait) -> HashMap<String, Type> {
+    let required = declared.required_members.iter().map(|member| &member.name);
+    let defaulted = declared
+        .defaults
+        .iter()
+        .filter_map(|default| default.name.as_ref());
+    required
+        .chain(defaulted)
+        .filter_map(|name| Some((name.clone(), trait_cell_type(declared, name)?.clone())))
+        .collect()
+}
+
 /// The type the trait `declared` gives its `param` or typed `let` `name`,
 /// whether it requires the member or provides a default.
 pub(crate) fn trait_cell_type<'t>(declared: &'t CompiledTrait, name: &str) -> Option<&'t Type> {

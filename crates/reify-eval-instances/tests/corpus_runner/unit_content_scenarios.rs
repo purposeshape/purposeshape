@@ -402,6 +402,7 @@ fn list_differences(before: &SourceOutput, after: &SourceOutput) -> Vec<String> 
 fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'static str> {
     let Definition {
         name,
+        form,
         members,
         units,
         uses,
@@ -412,6 +413,7 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
     } = before;
     [
         ("name", *name == after.name),
+        ("form", *form == after.form),
         ("member table", *members == after.members),
         ("units", *units == after.units),
         ("uses", *uses == after.uses),

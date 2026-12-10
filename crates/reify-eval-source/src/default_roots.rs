@@ -1,5 +1,6 @@
 //! The default roots of the entry file: docs/instance-kinds-design.md
-//! section 15.1, rule D. Definitions that use one another are judged as one
+//! section 15.1, rule D. A purpose is never a root (PRD D13 item 9), and
+//! uses nothing. Definitions that use one another are judged as one
 //! group, and a group nothing outside it uses holds default roots. A `@test`
 //! definition is never a root and its uses do not count; a definition that
 //! needs type arguments is never a root, though its uses count. If that
@@ -9,14 +10,18 @@ use std::collections::HashMap;
 
 use reify_core::DefinitionName;
 
-use crate::definition_list::{Definition, DefinitionList};
+use crate::definition_list::{Definition, DefinitionForm, DefinitionList};
 
 /// The entry file's default roots, in source order.
 // G-allow: the session layer (#10551) declares the default roots in production; the corpus runner calls this until then
 pub fn default_roots(definitions: &DefinitionList) -> Vec<DefinitionName> {
     let nodes: Vec<&Definition> = definitions
         .iter()
-        .filter(|definition| definition.name.module().is_none() && !definition.marks.test)
+        .filter(|definition| {
+            definition.name.module().is_none()
+                && definition.form == DefinitionForm::Structure
+                && !definition.marks.test
+        })
         .collect();
     let edges = edges(&nodes);
     let reach: Vec<Vec<bool>> = (0..nodes.len()).map(|node| reached(node, &edges)).collect();
