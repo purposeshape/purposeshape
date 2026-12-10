@@ -51,7 +51,7 @@ pub use tolerancing::diagnose as tolerancing_diagnose;
 /// push `Severity::Error` diagnostics into the `EvalContext` sink when
 /// `linear_combine` returns `Value::Undef` for a task-#10 failure mode
 /// (empty/unknown-case weights or incompatible meshes).
-pub use fea::diagnose as fea_diagnose;
+pub use fea::combine::diagnose as fea_diagnose;
 
 /// Public re-export of the affine-constructor diagnostic classifier (task β),
 /// which also carries the `transform_exp` `Twist.angular` dimension arm (#6080).
