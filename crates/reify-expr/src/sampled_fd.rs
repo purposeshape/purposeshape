@@ -56,8 +56,6 @@
 // those tasks land.  Suppress dead-code lint for the whole module.
 #![allow(dead_code)]
 
-use std::sync::atomic::AtomicBool;
-
 use reify_ir::{SampledField, SampledGridKind};
 
 /// Finite-difference operation to apply to a [`SampledField`].
@@ -131,7 +129,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
             // Totality: return zero-filled degenerate field on stride mismatch.
             let out_stride = n_axes;
             if in_stride != 1 {
-                return clone_geometry(sf, vec![0.0f64; grid_count * out_stride]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count * out_stride]);
             }
             let ax_strides = compute_axis_strides(&dims);
             let mut mi = vec![0usize; n_axes];
@@ -151,7 +149,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 }
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
         DifferentialOp::Laplacian => {
             // Scalar input (stride 1) → scalar output (stride 1).
@@ -160,7 +158,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
             // (PRD §6). Higher-order boundary treatment deferred to η per PRD §10.
             // Totality: return zero-filled degenerate field on stride mismatch.
             if in_stride != 1 {
-                return clone_geometry(sf, vec![0.0f64; grid_count]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count]);
             }
             let ax_strides = compute_axis_strides(&dims);
             let mut mi = vec![0usize; n_axes];
@@ -182,7 +180,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 *slot = lap;
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
         DifferentialOp::Divergence => {
             // Vector input (stride = axis count n) → scalar output (stride 1).
@@ -190,7 +188,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
             // input via first_diff_flat(..., data_stride=in_stride, comp=c).
             // Totality: return zero-filled degenerate field on stride mismatch.
             if in_stride != n_axes {
-                return clone_geometry(sf, vec![0.0f64; grid_count]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count]);
             }
             let ax_strides = compute_axis_strides(&dims);
             let mut mi = vec![0usize; n_axes];
@@ -212,7 +210,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 *slot = div;
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
         DifferentialOp::Curl => {
             // Curl is only defined for Regular3D + stride-3 vector fields.
@@ -225,7 +223,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 // ζ will call Curl only on validated Regular3D + stride-3 inputs;
                 // any other caller is a caller-side contract violation surfaced
                 // at the ζ dispatch layer, not here.
-                return clone_geometry(sf, vec![0.0f64; grid_count * 3]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count * 3]);
             }
 
             // curl = ∇×F with components:
@@ -260,7 +258,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                         );
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
     }
 }
@@ -391,27 +389,6 @@ fn second_diff_flat(
     }
 }
 
-// ─── output-field construction ───────────────────────────────────────────────
-
-/// Clone the grid geometry from `sf` and substitute a new data buffer.
-///
-/// Reuses the projection pattern from `field_reductions::project_von_mises_sampled`:
-/// clone `name/kind/bounds_min/bounds_max/spacing/axis_grids/interpolation`,
-/// substitute `data`, fresh `oob_emitted: AtomicBool::new(false)`.
-fn clone_geometry(sf: &SampledField, data: Vec<f64>) -> SampledField {
-    SampledField {
-        name: sf.name.clone(),
-        kind: sf.kind,
-        bounds_min: sf.bounds_min.clone(),
-        bounds_max: sf.bounds_max.clone(),
-        spacing: sf.spacing.clone(),
-        axis_grids: sf.axis_grids.clone(),
-        interpolation: sf.interpolation,
-        data,
-        oob_emitted: AtomicBool::new(false),
-    }
-}
-
 // ─── tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -495,7 +472,7 @@ mod tests {
     /// Central and first-order one-sided first differences are both
     /// algebraically exact for affine functions on a uniform grid.
     ///
-    /// Also verifies that `clone_geometry` preserves `name` and resets
+    /// Also verifies that the output field preserves `name` and resets
     /// `oob_emitted` (suggestion 4 — single test locks the full constructor
     /// contract).
     #[test]
@@ -514,11 +491,11 @@ mod tests {
         assert_eq!(out.bounds_max, sf.bounds_max);
         assert_eq!(out.interpolation, sf.interpolation);
 
-        // clone_geometry contract: name preserved, oob_emitted reset (suggestion 4)
-        assert_eq!(out.name, sf.name, "clone_geometry must preserve name");
+        // Output-field contract: name preserved, oob_emitted reset (suggestion 4)
+        assert_eq!(out.name, sf.name, "sampled_differential must preserve name");
         assert!(
             !out.oob_emitted.load(Ordering::Relaxed),
-            "clone_geometry must reset oob_emitted to false"
+            "sampled_differential must reset oob_emitted to false"
         );
 
         // Gradient exact at every node

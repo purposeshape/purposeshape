@@ -171,7 +171,8 @@ that half of the PRD's signal delivers nothing. Re-targeted onto the bare `eval_
 `envelope_critical_load`, which has no `.ri` declaration and no overload gate · the
 `shell_voxel_size` double miss is real with **zero corpus coverage** · **FALSIFIED:** no
 existing test needs retargeting (`…propagates_from_reference` stays green) · path correction:
-`crates/reify-eval/src/shell_extract_compute.rs`, not under `compute_targets/`. **all PASS**
+`crates/reify-eval/src/shell_extract_compute.rs`, not under `compute_targets/` · path correction
+(#8717): the two fea.rs checks now name `crates/reify-stdlib/src/fea/` after the D8 partition. **all PASS**
 
 ### κ — `min`/`max` + inverse trig
 All four wrong answers and all three controls measured · **UNLISTED:** `atan2` cross-dimension

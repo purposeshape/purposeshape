@@ -225,7 +225,7 @@ pub(crate) const WORKSPACE_CRATE_COVERAGE: &[WorkspaceCrateCoverage] = &[
         crate_name: "reify-stdlib",
         coverage: Coverage::Hashed(&[
             "../reify-stdlib/src/analysis.rs",
-            "../reify-stdlib/src/fea.rs",
+            "../reify-stdlib/src/fea",
             "../reify-stdlib/src/loads.rs",
             "../reify-stdlib/src/supports.rs",
         ]),
