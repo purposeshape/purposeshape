@@ -7,7 +7,7 @@
 //! `tree-sitter-reify/tests/derived_sub_grammar_tests.rs`; this file pins that
 //! the new `derivation` CST field actually reaches `SubDecl::derivation`.
 //!
-//! Registered in `crates/reify-syntax/tests/harness_syntax.rs` — that harness
+//! Registered in `crates/reify-syntax/tests/harness_syntax/main.rs` — that harness
 //! root is a single integration-test compile unit (task #5275), so an
 //! unregistered file here is never compiled and its tests silently do not run.
 //!
