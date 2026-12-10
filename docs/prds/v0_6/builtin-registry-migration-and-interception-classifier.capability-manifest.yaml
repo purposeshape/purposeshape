@@ -336,12 +336,12 @@ tasks:
     title: "FieldPayload typed variants replace (source, lambda)"
     capabilities:
       - name: "field-payload-enum-exists"
-        binding: "producer:S8-ι — Value::Field carries lambda: Arc<Value> at main"
+        binding: "producer:S8-ι — Value::Field carries lambda: Arc<Value> at main CORRECTED 2026-12-10 by #11702: kernel-interface α₄ (#8933) moves value.rs into the crates/reify-ir/src/value/ directory module; delivered_check.paths names both shapes and a grep row matches when any path matches. Pattern and expect unchanged."
         verdict: PASS
         delivered_check:
           kind: grep
           pattern: 'pub enum FieldPayload'
-          paths: ["crates/reify-ir/src/value.rs"]
+          paths: ["crates/reify-ir/src/value.rs", "crates/reify-ir/src/value"]
           expect: present
       - name: "positional-zone-decode-deleted"
         binding: "grep: `items.len() == 7` positional decode in reify-expr lib.rs at main"

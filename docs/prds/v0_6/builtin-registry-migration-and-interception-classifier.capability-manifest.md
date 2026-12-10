@@ -191,7 +191,7 @@ Machine-readable twin: `docs/prds/v0_6/builtin-registry-migration-and-intercepti
 |---|---|---|
 | no serialisation or hash format | `Value` derives only `Debug, Clone` | PASS |
 | consumer set enumerated | seat rt-values §A + critic (gui `engine.rs`, reify-test-support builders, test literals) | PASS |
-| delivered | `pub enum FieldPayload` present in `crates/reify-ir/src/value.rs`; `items\.len\(\) == 7` absent in `crates/reify-expr/src/lib.rs` | — |
+| delivered | `pub enum FieldPayload` present in `crates/reify-ir/src/value.rs` or `crates/reify-ir/src/value` (widened by #11702 for kernel-interface α₄ #8933's value/ move); `items\.len\(\) == 7` absent in `crates/reify-expr/src/lib.rs` | — |
 
 ### S8-κ — Tensor-kernel table; non-positive yield rejected
 | Capability | Evidence | Verdict |
