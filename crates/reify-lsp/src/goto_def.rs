@@ -1164,6 +1164,24 @@ mod tests {
     }
 
     #[test]
+    fn goto_def_on_a_purpose_nested_member_use_lands_on_its_param() {
+        use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, purpose_nested_members_uri};
+        let source = PURPOSE_NESTED_MEMBERS;
+        let uri = purpose_nested_members_uri();
+        let depth_use = source.find("depth * 2").unwrap();
+        let position = crate::convert::offset_to_position(source, depth_use as u32 + 1);
+        let loc = compute_goto_definition(source, &uri, position)
+            .expect("the `depth` use inside a purpose-nested structure resolves");
+        assert_eq!(loc.uri, uri);
+        let param_depth = source.find("param depth").unwrap();
+        assert_eq!(
+            loc.range.start,
+            crate::convert::offset_to_position(source, param_depth as u32),
+            "lands on the `param depth` statement"
+        );
+    }
+
+    #[test]
     fn goto_def_resolves_a_purpose_nested_structure_file_wide() {
         // THE VISIBILITY QUESTION, ANSWERED (#6534). A `structure def` written
         // directly inside a `purpose` body lands in `PurposeDef.structures`, not
