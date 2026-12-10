@@ -810,29 +810,12 @@ pub fn disk_reload_edit(engine: Arc<Mutex<EngineSession>>, path: PathBuf) -> Eva
     })
 }
 
-/// Every export-format spelling a GUI export surface accepts, paired with the
-/// format it names; `stp` is an alias of `step`.
-pub(crate) const EXPORT_FORMAT_SPELLINGS: [(&str, ExportFormat); 5] = [
-    ("step", ExportFormat::Step),
-    ("stp", ExportFormat::Step),
-    ("stl", ExportFormat::Stl),
-    ("obj", ExportFormat::Obj),
-    ("3mf", ExportFormat::ThreeMF),
-];
-
-/// The ONE map from an export-format spelling to the [`ExportFormat`] it
-/// names, read by every GUI export surface: [`export_impl`],
-/// `TauriToolContext::export`, and the `reify_export` debug tool.
-///
-/// It names every format. Whether a format can be WRITTEN is the geometry
-/// kernel's decision, refused by the kernel itself.
-///
-/// Callers surface the `Err` text verbatim.
+/// The GUI export surfaces' refusal wrapper over [`ExportFormat::from_spelling`],
+/// read by [`export_impl`], `TauriToolContext::export` and the `reify_export`
+/// debug tool; callers surface the `Err` text verbatim. Whether a format can be
+/// WRITTEN stays the geometry kernel's decision.
 pub fn parse_export_format(format: &str) -> Result<ExportFormat, String> {
-    EXPORT_FORMAT_SPELLINGS
-        .iter()
-        .find_map(|&(spelling, named)| (spelling == format).then_some(named))
-        .ok_or_else(|| format!("Unknown export format: {format}"))
+    ExportFormat::from_spelling(format).ok_or_else(|| format!("Unknown export format: {format}"))
 }
 
 /// Export geometry to a file.
