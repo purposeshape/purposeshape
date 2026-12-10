@@ -15,6 +15,7 @@ pub mod diagnostics;
 pub mod document;
 pub mod goto_def;
 pub mod hover;
+pub mod lsp_method;
 pub mod references;
 pub mod server;
 pub mod symbols;
