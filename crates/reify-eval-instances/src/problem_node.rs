@@ -416,6 +416,56 @@ mod tests {
         )
     }
 
+    /// `Holder`, applying a purpose with `applications` written last: one
+    /// application's value argument reads its own unknown `w`, another's
+    /// `cap`, a parameter `Top` gives an argument.
+    fn holder_source(applications: &str) -> String {
+        format!(
+            "structure def Bracket {{ param t : Length = 3mm   constraint t >= 1mm }}\n\
+             purpose thin_below(subject : Structure, limit : Length) {{ constraint subject.t \
+             < limit }}\n\
+             structure def Holder {{ sub b : Bracket   param w : Length = auto   param cap : \
+             Length = 4mm   constraint w >= 1mm   {applications} }}\n\
+             structure def Top {{ sub h : Holder {{ cap = 3mm }} }}\n"
+        )
+    }
+
+    /// A purpose only checks (PRD 5.6 item 10): applying one changes no
+    /// problem, by path. Neither the applier's problem, at a root or below
+    /// `Top`, nor its subject's lists an application, its value arguments
+    /// or what they read, so each equals its problem without the lines.
+    #[test]
+    fn an_application_and_what_its_arguments_read_are_in_no_problem() {
+        let applying = compiled(&holder_source(
+            "purpose thin_below(self.b, w)   purpose thin_below(b, cap)",
+        ));
+        let applications = applying
+            .get(&in_entry("Holder"))
+            .expect("the source defines Holder")
+            .members
+            .iter()
+            .filter(|member| member.kind == MemberKind::AppliedPurpose && member.applied.is_some())
+            .count();
+        assert_eq!(applications, 2, "both applications are well formed");
+        let not_applying = compiled(&holder_source(""));
+        for (definition, declarer) in [
+            ("Holder", None),
+            ("Holder", Some(("Top", "h"))),
+            ("Bracket", Some(("Holder", "b"))),
+        ] {
+            let problem_in = |definitions| {
+                problem(definitions, definition, declarer).unwrap_or_else(|failure| {
+                    panic!("{definition}'s problem below {declarer:?} is built: {failure:?}")
+                })
+            };
+            assert_eq!(
+                problem_in(&applying),
+                problem_in(&not_applying),
+                "{definition} below {declarer:?}"
+            );
+        }
+    }
+
     fn of_asm(declarer: &str) -> Problem {
         problem(&compiled(SOURCE), "Asm", Some((declarer, "asm")))
             .unwrap_or_else(|failure| panic!("Asm's problem is built: {failure:?}"))
