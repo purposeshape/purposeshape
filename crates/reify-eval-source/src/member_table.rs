@@ -36,15 +36,15 @@ use crate::objective::Sense;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
+use crate::sub_placement::{self, At};
 use crate::subject_path::InstanceOf;
 use crate::subject_reads::SubjectCheck;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
-use crate::table_reads::{TableReads, UnlistedUnknown};
+use crate::table_reads::TableReads;
 use crate::unit::{
     self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink, WrittenInstance,
 };
 use crate::unit_id::UnitId;
-use crate::unlisted_unknowns;
 use crate::written_auto::is_auto;
 
 /// One member of a definition.
@@ -93,6 +93,10 @@ pub struct Member {
     /// What a `connect` line writes ([`crate::connection`]); `None` for every
     /// other form, and for a connect the braces it is written in reject.
     pub connection: Option<Connection>,
+    /// Where a single sub written with `at` is placed
+    /// ([`crate::sub_placement`]); `None` for every other member, and for a
+    /// sub the braces it is written in reject.
+    pub at: Option<At>,
     /// The members a guarded group holds (its then-members, then its
     /// else-members) or a match group holds (one branch per arm); empty for
     /// every other kind. Which are alternatives,
@@ -235,9 +239,6 @@ pub struct KeyedEntry {
 pub struct MemberTable {
     members: Vec<Member>,
     reads: TableReads,
-    /// The unknowns the table's syntax tree shows its `problem` cannot list
-    /// yet, which the pass of [`crate::can_read`] records in `reads`.
-    unlisted_in_syntax: Vec<UnlistedUnknown>,
 }
 
 impl MemberTable {
@@ -255,12 +256,6 @@ impl MemberTable {
     /// [`crate::can_read`] calls it.
     pub(crate) fn set_reads(&mut self, reads: TableReads) {
         self.reads = reads;
-    }
-
-    /// The unknowns the table's syntax tree shows its `problem` cannot list
-    /// yet, its groups' branches included.
-    pub(crate) fn unlisted_in_syntax(&self) -> &[UnlistedUnknown] {
-        &self.unlisted_in_syntax
     }
 
     /// Each member, for the pass to record its braces tables' reads.
@@ -407,11 +402,7 @@ pub(crate) fn lower_definition<'p, 'm>(
             .table(definition.members, &WrittenIn::own(module))
             .members,
     );
-    let written = definition
-        .members
-        .iter()
-        .chain(inherited.iter().map(|member| member.decl));
-    lowering.finish(members, written)
+    lowering.finish(members)
 }
 
 /// A purpose's body as its table is lowered from it: its qualified name,
@@ -469,7 +460,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
             .table(purpose.members, &WrittenIn::own(module))
             .members,
     );
-    lowering.finish(members, purpose.members)
+    lowering.finish(members)
 }
 
 /// The `param` member a purpose's value parameter `name` of type `ty` is.
@@ -490,6 +481,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         applied: None,
         collection: None,
         connection: None,
+        at: None,
         branches: Vec::new(),
         braces: None,
         rejected: false,
@@ -682,18 +674,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// The table of `members`, with the unknowns `written` lists in its
-    /// syntax, once every member is lowered; a count rule its collections
-    /// break is reported.
-    fn finish<'d>(
-        self,
-        members: Vec<Member>,
-        written: impl IntoIterator<Item = &'d MemberDecl>,
-    ) -> LoweredTable {
+    /// The table of `members`, once every member is lowered; a count rule
+    /// its collections break is reported.
+    fn finish(self, members: Vec<Member>) -> LoweredTable {
         let members = MemberTable {
             members,
             reads: TableReads::default(),
-            unlisted_in_syntax: unlisted_unknowns::in_syntax(written),
         };
         collection_counts::check(
             &members.count_rules(),
@@ -717,7 +703,6 @@ impl Lowering<'_> {
                 .map(|decl| self.member(decl, written))
                 .collect(),
             reads: TableReads::default(),
-            unlisted_in_syntax: Vec::new(),
         }
     }
 
@@ -811,6 +796,16 @@ impl Lowering<'_> {
                 (None, unit)
             }
         };
+        let at = match decl {
+            MemberDecl::Sub(sub) if !rejected => sub_placement::lower(
+                sub,
+                own,
+                written.braces.map(|braces| braces.sub),
+                self.diagnostics,
+                &mut self.units,
+            ),
+            _ => None,
+        };
         let (arguments, braces, applied) = match decl {
             _ if rejected => (Vec::new(), None, None),
             MemberDecl::Sub(sub) if !sub.is_collection && sub.keyed_members.is_empty() => {
@@ -854,6 +849,7 @@ impl Lowering<'_> {
             applied,
             collection,
             connection: connected.map(|connected| connected.connection),
+            at,
             branches: form.branches,
             braces,
             rejected,
@@ -1197,10 +1193,7 @@ impl Lowering<'_> {
             let outer_connects = std::mem::replace(&mut self.next_connect, 0);
             let table = self.table(members, &written.in_braces(&braces));
             self.next_connect = outer_connects;
-            MemberTable {
-                unlisted_in_syntax: unlisted_unknowns::in_syntax(members),
-                ..table
-            }
+            table
         });
         (arguments, braces)
     }

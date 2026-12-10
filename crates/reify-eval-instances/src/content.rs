@@ -16,7 +16,7 @@ use std::hash::{Hash, Hasher};
 
 use reify_eval_core::Hash128;
 use reify_eval_source::{
-    Argument, ArgumentScope, CollectionMember, CollectionRoot, Connection, Connector,
+    Argument, ArgumentScope, At, CollectionMember, CollectionRoot, Connection, Connector,
     DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId,
     Visibility,
 };
@@ -70,6 +70,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         applied,
         collection,
         connection,
+        at,
         branches,
         braces,
         rejected,
@@ -89,6 +90,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     applied.hash(state);
     hash_collection(collection.as_ref(), state);
     hash_connection(connection.as_ref(), state);
+    hash_at(*at, state);
     state.write_usize(branches.len());
     for branch in branches {
         hash_table(branch, state);
@@ -130,6 +132,18 @@ fn hash_connection<H: Hasher>(connection: Option<&Connection>, state: &mut H) {
     }
     port_mappings.hash(state);
     aligns.hash(state);
+}
+
+/// A sub's placement, hashed as whether there is one, then its form.
+fn hash_at<H: Hasher>(at: Option<At>, state: &mut H) {
+    match at {
+        None => state.write_u8(0),
+        Some(At::Pose(unit)) => {
+            state.write_u8(1);
+            hash_unit(unit, state);
+        }
+        Some(At::Auto) => state.write_u8(2),
+    }
 }
 
 fn hash_objective<H: Hasher>(objective: Option<Sense>, state: &mut H) {
