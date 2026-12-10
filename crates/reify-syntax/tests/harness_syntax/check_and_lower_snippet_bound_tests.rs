@@ -10,13 +10,10 @@
 //! `ts_parser.rs` excerpt through the same bound (task #6156), and a faulty connect parameter
 //! or port mapping is reported by the connect leaf's refusal. `lower_connect_body`'s
 //! field-absent fallbacks (`connect parameter missing name`, `incomplete port mapping`)
-//! excerpt through the bound too (task #7756), and tree-sitter never reaches them: a dropped
-//! trailing token stays in its field as a MISSING node, which makes the entry faulty, and a
-//! dropped leading token recovers as an ERROR with no entry node.
+//! excerpt through the bound too (task #7756), and tree-sitter never reaches them:
 //! `connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback` pins that.
-//! Nothing here says the diagnostic-excerpt class is closed across the parser: the
-//! diagnostics for a `match` discriminant or arm, or an `fn` parameter default, that fails
-//! to lower still interpolate raw `node_text`.
+//! Nothing here says the diagnostic-excerpt class is closed across the parser: other
+//! lowering-mismatch fallbacks in `ts_parser.rs` may still interpolate raw `node_text`.
 //!
 //! Asserted through the public `reify_syntax::parse` API on the messages it actually emits,
 //! not against the private `snippet` helper: the contract is the user-visible diagnostic.
@@ -173,8 +170,10 @@ fn connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback() {
     // entry node at all. Either way the only connect diagnostic is the leaf's bounded refusal,
     // so `lower_connect_body`'s field-absent fallbacks, which need a NON-faulty entry lacking a
     // mandatory field, are unreachable on any tree-sitter CST.
-    const CLEAN_CST_FALLBACK_PREFIXES: [&str; 2] =
-        ["connect parameter missing name", "incomplete port mapping"];
+    //
+    // The guard is an allowlist, not a denylist of the fallbacks' own message prefixes: a
+    // reworded fallback, or a new one (`connect parameter '<name>' missing value` is the one
+    // that a grammar change making `value` optional would reach), is then still caught.
     let missing_field_bodies = [
         "grade =",  // parameter value missing: `value: (MISSING number_literal)`
         "shaft ->", // port mapping `to` missing: `to: (MISSING identifier)`
@@ -189,11 +188,13 @@ fn connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback() {
             !errors.is_empty(),
             "expected the malformed source {source:?} to produce diagnostics, got none"
         );
-        for prefix in CLEAN_CST_FALLBACK_PREFIXES {
-            assert!(
-                errors.iter().all(|e| !e.message.starts_with(prefix)),
-                "expected no {prefix:?} fallback for {source:?}, got: {errors:?}"
-            );
-        }
+        only_error_starting_with(&errors, "invalid connect: ");
+        assert!(
+            errors.iter().all(|e| {
+                e.message.starts_with("invalid connect: ")
+                    || e.message.starts_with("syntax error in ")
+            }),
+            "expected only the leaf refusal or a syntax-error recovery for {source:?}, got: {errors:?}"
+        );
     }
 }
