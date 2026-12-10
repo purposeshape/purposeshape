@@ -846,6 +846,13 @@ mod tests {
                 PREFIXED,
             ),
             (
+                Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir),
+                P::PTodo,
+                "task-cites-deprecated-dir",
+                Task,
+                PREFIXED,
+            ),
+            (
                 Kind::PDsSentinel,
                 P::PDsSentinel,
                 "ds-sentinel",
@@ -1195,7 +1202,7 @@ mod tests {
             set(UnexaminedScope::ALL, Kind::P5LivePathUnexamined),
             rows_of(Pattern::P5LivePathUnexamined),
         );
-        assert_eq!(PtodoKind::ALL.len(), 11);
+        assert_eq!(PtodoKind::ALL.len(), 12);
     }
 
     #[test]
