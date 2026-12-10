@@ -178,6 +178,11 @@ fn axis_line_rotation_constructors_type_as_transform_3_and_are_known_builtins() 
         }
     "#;
     let module = compile_source_with_stdlib(source);
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "well-typed rotation_about / c2_about calls must compile without Errors, got: {errors:?}"
+    );
     for cell in ["r", "c"] {
         assert_eq!(
             cell_type(&module, "AxisLineHost", cell),
