@@ -3,8 +3,6 @@
 //! These tests exercise GeometryOp::Extrude through OcctKernel::execute(),
 //! testing error-path validation (zero/NaN/Infinity distance).
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
 
@@ -13,9 +11,9 @@ fn kernel_with_box_profile() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(1.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(1.0),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)

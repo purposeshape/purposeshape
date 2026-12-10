@@ -1,0 +1,191 @@
+//! A [`GeometryKernel`] double for the `"gmsh"` slot of a hermetic
+//! `Engine::build`: it meshes any surface into one canned [`VolumeMesh`],
+//! stores what it is given, and reads back only the handles it minted —
+//! the store-backed contract of the real gmsh kernel, without gmsh. Its
+//! [`VolumeMeshProducerKernel::write_only`] variant stores but never reads
+//! back, so a stored VolumeMesh degrades at projection.
+
+use std::sync::Mutex;
+
+use reify_ir::{
+    ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId,
+    GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, TessError, Value, VolumeMesh,
+};
+
+/// Minted handle ids start here, far from the small counters other kernels
+/// mint from, so a handle another kernel minted never reads back content.
+const FIRST_HANDLE_ID: u64 = 1 << 32;
+
+const ROLE: &str = "VolumeMeshProducerKernel only produces and stores volume meshes";
+
+const WRITE_ONLY: &str = "write-only VolumeMeshProducerKernel reads no volume mesh back";
+
+pub struct VolumeMeshProducerKernel {
+    output: VolumeMesh,
+    stored: Mutex<Vec<VolumeMesh>>,
+    reads_back: bool,
+}
+
+impl VolumeMeshProducerKernel {
+    /// A producer whose every `mesh_surface_to_volume` returns `output`.
+    pub fn new(output: VolumeMesh) -> Self {
+        Self {
+            output,
+            stored: Mutex::new(Vec::new()),
+            reads_back: true,
+        }
+    }
+
+    /// Like [`Self::new`], but `volume_mesh` fails for every handle, minted or
+    /// not: meshing and storing succeed, reading back never does.
+    pub fn write_only(output: VolumeMesh) -> Self {
+        Self {
+            reads_back: false,
+            ..Self::new(output)
+        }
+    }
+
+    fn stored(&self) -> std::sync::MutexGuard<'_, Vec<VolumeMesh>> {
+        self.stored.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl GeometryKernel for VolumeMeshProducerKernel {
+    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        Err(GeometryError::OperationFailed(ROLE.into()))
+    }
+
+    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
+        Err(QueryError::QueryFailed(ROLE.into()))
+    }
+
+    fn export(
+        &self,
+        _handle: GeometryHandleId,
+        _format: ExportFormat,
+        _writer: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        Err(ExportError::FormatError(ROLE.into()))
+    }
+
+    fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
+        Err(TessError::TessellationFailed(ROLE.into()))
+    }
+
+    fn mesh_surface_to_volume(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Ok(self.output.clone())
+    }
+
+    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
+        let mut stored = self.stored();
+        let handle = GeometryHandleId(FIRST_HANDLE_ID + stored.len() as u64);
+        stored.push(vm);
+        Ok(handle)
+    }
+
+    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
+        if !self.reads_back {
+            return Err(QueryError::QueryFailed(WRITE_ONLY.into()));
+        }
+        handle
+            .0
+            .checked_sub(FIRST_HANDLE_ID)
+            .and_then(|index| self.stored().get(index as usize).cloned())
+            .ok_or(QueryError::InvalidHandle(handle))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reify_ir::VolumeConnectivity;
+
+    fn tet(apex_z: f32) -> VolumeMesh {
+        VolumeMesh {
+            vertices: vec![
+                0.0, 0.0, 0.0, //
+                1.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, //
+                0.0, 0.0, apex_z,
+            ],
+            connectivity: VolumeConnectivity::Tet {
+                indices: vec![0, 1, 2, 3],
+                order: ElementOrderTag::P1,
+            },
+            normals: None,
+            boundary: None,
+        }
+    }
+
+    fn triangle() -> Mesh {
+        Mesh {
+            vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            indices: vec![0, 1, 2],
+            normals: None,
+        }
+    }
+
+    fn assert_invalid_handle(result: Result<VolumeMesh, QueryError>, expected: GeometryHandleId) {
+        match result {
+            Err(QueryError::InvalidHandle(handle)) => assert_eq!(handle, expected),
+            other => panic!("expected InvalidHandle({expected:?}), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn meshing_any_surface_yields_the_canned_output() {
+        let kernel = VolumeMeshProducerKernel::new(tet(2.0));
+
+        let meshed = kernel
+            .mesh_surface_to_volume(&triangle(), ElementOrderTag::P1)
+            .expect("the producer meshes any surface");
+
+        assert_eq!(meshed.vertices, tet(2.0).vertices);
+        assert_eq!(meshed.tet_indices(), Some(&[0, 1, 2, 3][..]));
+    }
+
+    #[test]
+    fn each_store_mints_a_distinct_handle_that_reads_back_its_own_mesh() {
+        let kernel = VolumeMeshProducerKernel::new(tet(1.0));
+
+        let first = kernel.store_volume_mesh(tet(2.0)).unwrap();
+        let second = kernel.store_volume_mesh(tet(3.0)).unwrap();
+
+        assert_ne!(first, second);
+        assert_eq!(
+            kernel.volume_mesh(first).unwrap().vertices,
+            tet(2.0).vertices
+        );
+        assert_eq!(
+            kernel.volume_mesh(second).unwrap().vertices,
+            tet(3.0).vertices
+        );
+    }
+
+    #[test]
+    fn a_handle_it_did_not_mint_reads_back_nothing() {
+        let kernel = VolumeMeshProducerKernel::new(tet(1.0));
+        kernel.store_volume_mesh(tet(2.0)).unwrap();
+
+        let foreign = GeometryHandleId(1);
+        let past_the_store = GeometryHandleId(FIRST_HANDLE_ID + 1);
+
+        assert_invalid_handle(kernel.volume_mesh(foreign), foreign);
+        assert_invalid_handle(kernel.volume_mesh(past_the_store), past_the_store);
+    }
+
+    #[test]
+    fn write_only_stores_but_reads_back_nothing() {
+        let kernel = VolumeMeshProducerKernel::write_only(tet(1.0));
+
+        let minted = kernel
+            .store_volume_mesh(tet(2.0))
+            .expect("a write-only producer still stores");
+
+        assert!(kernel.volume_mesh(minted).is_err());
+    }
+}

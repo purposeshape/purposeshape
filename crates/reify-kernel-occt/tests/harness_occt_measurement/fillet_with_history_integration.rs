@@ -6,15 +6,11 @@
 //! `Generated()`, and `IsDeleted()` and exposes the per-parent face/edge
 //! correspondence for face and edge topology.
 //!
-//! Mirrors the structure of `boolean_op_history_integration.rs`: gated on
-//! `OCCT_AVAILABLE` and `#![cfg(has_occt)]` so non-OCCT builds skip without
-//! linker errors.
-
-#![cfg(has_occt)]
+//! Mirrors the structure of `boolean_op_history_integration.rs`.
 
 use crate::common;
 
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 
 /// Fillet radius: 1 mm. Small enough that every edge gets a fillet face
 /// without geometric collapse on a 10mm cube.
@@ -29,9 +25,6 @@ const FILLET_RADIUS_M: f64 = 1.0e-3;
 /// until the FFI primitive + Rust handle method ship.
 #[test]
 fn fillet_with_history_reports_face_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     common::run_local_feature_reports_face_records(
         &kernel,
@@ -55,9 +48,6 @@ fn fillet_with_history_reports_face_records() {
 /// task 2821 amendment).
 #[test]
 fn fillet_with_history_rejects_non_solid_input() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     common::run_local_feature_rejects_non_solid_input(
         &kernel,

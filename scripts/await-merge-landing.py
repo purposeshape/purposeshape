@@ -21,21 +21,27 @@ from __future__ import annotations
 
 import argparse
 import functools
-import http.client
-import itertools
 import json
 import os
 import shlex
 import subprocess
 import sys
-import threading
 import time
-import urllib.request
 from dataclasses import dataclass, replace
 from enum import IntEnum, StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from escalation_mcp import (  # noqa: E402  (after sys.path manipulation)
+    TRANSPORT_ERRORS,
+    EscalationError,
+    McpConfigError,
+    McpSession,
+    escalation_url_from_mcp_config,
+)
 
 # The host tool schemas, measured 2026-09-27 and 2026-10-01.
 MONITOR_TIMEOUT_CAP_MS = 600_000
@@ -44,6 +50,7 @@ BASH_BACKGROUND_TIMEOUT_CAP_MS = 7_200_000
 GIT_TIMEOUT_SECONDS = 10
 FETCH_TIMEOUT_SECONDS = 60
 MERGE_STATUS_TIMEOUT_SECONDS = 10  # the whole call: a cold session's 3 POSTs too
+CLIENT_NAME = "await-merge-landing"
 _STARTUP_SLACK_SECONDS = 10
 DEFAULT_INTERVAL_SECONDS = 30.0
 SCRIPT_PATH = Path(__file__).resolve()
@@ -212,140 +219,19 @@ class MergeSelector:
         return {self.kind.value: self.value}
 
 
-_MCP_HEADERS = MappingProxyType({
-    "Content-Type": "application/json",
-    "Accept": "application/json, text/event-stream",
-})
-_TRANSPORT_ERRORS = (OSError, ValueError, http.client.HTTPException)
-
-
-def _within(seconds: float, call: Callable[[], Any]) -> Any:
-    """call() on a daemon thread, abandoned with TimeoutError after `seconds`.
-    urlopen's timeout bounds each socket operation, not the exchange, so a
-    reply that trickles in would outlive it. Unlike an executor's thread, a
-    daemon thread cannot hold the process open at exit."""
-    finished: dict[str, Any] = {}
-
-    def run() -> None:
-        try:
-            finished["value"] = call()
-        except BaseException as exc:
-            finished["error"] = exc
-
-    worker = threading.Thread(target=run, daemon=True)
-    worker.start()
-    worker.join(seconds)
-    if worker.is_alive():
-        raise TimeoutError(f"no complete reply within {seconds:.1f}s")
-    if "error" in finished:
-        raise finished["error"]
-    return finished["value"]
-
-
-def _read_reply(response: http.client.HTTPResponse) -> Any:
-    """The JSON-RPC response in a JSON body, or in the first SSE `data:` line
-    that carries one. The stream is not read past it: a server may hold it
-    open."""
-    if "text/event-stream" not in response.headers.get("Content-Type", ""):
-        return json.loads(response.read())
-    for line in response:
-        if line.startswith(b"data:"):
-            message = json.loads(line[len(b"data:"):])
-            if isinstance(message, dict) and ("result" in message or "error" in message):
-                return message
-    raise ValueError("SSE reply ended with no JSON-RPC response")
-
-
-def _exchange(request: urllib.request.Request, timeout: float, *,
-              expects_reply: bool) -> tuple[http.client.HTTPMessage, Any]:
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.headers, (_read_reply(response) if expects_reply else None)
-
-
-def _jsonrpc_result(message: Any) -> Mapping[str, Any]:
-    result = message.get("result") if isinstance(message, dict) else None
-    if not isinstance(result, dict):
-        raise ValueError(f"no JSON-RPC result: {message!r:.200}")
-    return result
-
-
-def _tool_payload(result: Mapping[str, Any]) -> Mapping[str, Any]:
-    """structuredContent when present, else the JSON in content[0].text."""
-    if result.get("isError"):
-        raise ValueError(f"tool error: {result.get('content')}")
-    structured = result.get("structuredContent")
-    if isinstance(structured, dict):
-        return structured
-    content = result.get("content")
-    first = content[0] if isinstance(content, list) and content else None
-    text = first.get("text") if isinstance(first, dict) else None
-    if not isinstance(text, str):
-        raise ValueError(f"tool result has neither structuredContent nor "
-                         f"content[0].text: {result!r:.200}")
-    payload = json.loads(text)
-    if not isinstance(payload, dict):
-        raise ValueError(f"tool result is not an object: {payload!r}")
-    return payload
-
-
-class MergeStatusClient:
-    """Calls merge_status for one selector, each call finished or failed
-    within `timeout_seconds`. The session id is the only state; any failure
-    drops it, so the next poll re-initializes (a restarted server forgets its
+@dataclass(frozen=True)
+class MergeStatusProbe:
+    """merge_status for one selector. The session drops itself on a transport
+    failure, so the next round re-initializes (a restarted server forgets its
     sessions)."""
+    session: McpSession
+    selector: MergeSelector
 
-    def __init__(self, url: str, selector: MergeSelector,
-                 timeout_seconds: float = MERGE_STATUS_TIMEOUT_SECONDS):
-        self._url = url
-        self._selector = selector
-        self._timeout_seconds = timeout_seconds
-        self._session_id: str | None = None
-        self._ids = itertools.count(1)
-
-    def status(self) -> Mapping[str, Any]:
-        deadline = time.monotonic() + self._timeout_seconds
+    def __call__(self) -> Mapping[str, Any]:
         try:
-            self._ensure_session(deadline)
-            _, reply = self._post(self._request("tools/call", {
-                "name": "merge_status", "arguments": self._selector.arguments(),
-            }), deadline)
-            return _tool_payload(_jsonrpc_result(reply))
-        except _TRANSPORT_ERRORS as exc:
-            self._session_id = None
+            return self.session.call_tool("merge_status", self.selector.arguments())
+        except (EscalationError, *TRANSPORT_ERRORS) as exc:
             raise ProbeUnavailable(f"merge_status: {exc}") from exc
-
-    def _ensure_session(self, deadline: float) -> None:
-        if self._session_id is not None:
-            return
-        headers, reply = self._post(self._request("initialize", {
-            "protocolVersion": "2025-03-26", "capabilities": {},
-            "clientInfo": {"name": "await-merge-landing", "version": "1"},
-        }), deadline)
-        _jsonrpc_result(reply)
-        session_id = headers.get("mcp-session-id")
-        if not session_id:
-            raise ValueError("initialize returned no mcp-session-id")
-        self._session_id = session_id
-        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, deadline)
-
-    def _request(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
-        return {"jsonrpc": "2.0", "id": next(self._ids), "method": method,
-                "params": params}
-
-    def _post(self, payload: Mapping[str, Any],
-              deadline: float) -> tuple[http.client.HTTPMessage, Any]:
-        """(headers, the JSON-RPC reply or None for a notification), all
-        received before `deadline`."""
-        headers = dict(_MCP_HEADERS)
-        if self._session_id is not None:
-            headers["Mcp-Session-Id"] = self._session_id
-        request = urllib.request.Request(self._url, data=json.dumps(payload).encode(),
-                                         headers=headers, method="POST")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("merge_status call deadline passed")
-        return _within(remaining, functools.partial(
-            _exchange, request, remaining, expects_reply="id" in payload))
 
 
 # ---------------------------------------------------------------------------
@@ -542,11 +428,9 @@ def resolve_escalation_url(options: Options) -> str | None:
     if options.escalation_url is not None:
         return options.escalation_url
     try:
-        config = json.loads((options.repo / ".mcp.json").read_text())
-        url = config["mcpServers"]["escalation"]["url"]
-    except (OSError, ValueError, KeyError, TypeError):
+        return escalation_url_from_mcp_config(options.repo / ".mcp.json")
+    except McpConfigError:
         return None
-    return url if isinstance(url, str) and url else None
 
 
 def format_event(outcome: Outcome, options: Options) -> str:
@@ -608,7 +492,9 @@ def main(argv: list[str] | None = None) -> int:
     outcome = await_landing(
         _logged(GitAncestryProbe(options.repo, options.commit, options.ref,
                                  options.fetch_remote)),
-        _logged(MergeStatusClient(url, options.selector).status),
+        _logged(MergeStatusProbe(
+            McpSession(url, CLIENT_NAME, call_timeout_seconds=MERGE_STATUS_TIMEOUT_SECONDS),
+            options.selector)),
         merge_status_attributed=options.selector.kind.names_one_request,
         budget_seconds=max(0.0, invocation_budget_seconds(
             options.host_timeout_ms, fetching=options.fetch_remote is not None)

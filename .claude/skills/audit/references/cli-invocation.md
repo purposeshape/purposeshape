@@ -38,7 +38,7 @@ else
 fi
 ```
 
-**Pre-flight:** Always resolve `REPO_ROOT` first — every subsequent path (`--tasks-file`, `--runs-db`, `--project-root`) is anchored against it. This makes `/audit` safe to invoke from any subdirectory of the worktree. Before invoking `reify-audit`, materialize a TaskMetadata snapshot from fused-memory (see §2); `--tasks-file` is a required flag with no default.
+**Pre-flight:** Always resolve `REPO_ROOT` first — `--runs-db` and `--project-root` are anchored against it. This makes `/audit` safe to invoke from any subdirectory of the worktree. `reify-audit` loads the task corpus itself, live from fused-memory (`--fused-memory-url`, default `$FUSED_MEMORY_URL` or `http://localhost:8002/mcp`, no trailing slash), so there is nothing to materialize before invoking it.
 
 **Why release?** The binary will be invoked the same way by the dark-factory D-1 pre-done hook (`REIFY_AUDIT_PREDONE_CMD`). Using the release binary in the skill keeps the invocation in parity with how D-1 sees it.
 
@@ -48,55 +48,20 @@ fi
 
 ## §2 Bash invocation template
 
-The `reify-audit` binary emits **JSON on stderr** and a human-readable summary on **stdout**. Capture stderr to a tempfile so both streams stay cleanly separated:
-
-**Step 1: Materialize a TaskMetadata JSON snapshot from fused-memory.**
-
-The skill executes as an LLM (this Claude session), not as a pure bash script,
-so this step is split into two stages — an MCP-tool call the LLM makes
-directly, and a bash filter step. Do **not** try to pipe the MCP tool through
-`jq` from a shell: `mcp__fused-memory__get_tasks` is a JSON-RPC tool
-invocation that travels over the MCP transport, not a shell command.
-
-1. Create the tempfiles and EXIT trap (bash):
-
-   ```bash
-   SNAPSHOT=$(mktemp /tmp/reify-audit-snapshot-XXXXXX.json)
-   RESPONSE=$(mktemp /tmp/reify-audit-response-XXXXXX.json)
-   TMPFILE=$(mktemp /tmp/reify-audit-XXXXXX.json)
-   trap 'rm -f "$SNAPSHOT" "$RESPONSE" "$TMPFILE"' EXIT
-   ```
-
-2. From the LLM, call `mcp__fused-memory__get_tasks` with
-   `project_root="$REPO_ROOT"` and write the returned JSON object to
-   `$RESPONSE`. (If a pure-bash equivalent is needed — e.g. from a script
-   outside the LLM — use the curl + JSON-RPC recipe in
-   `scripts/reify-audit-predone-wrapper.sh` against
-   `$FUSED_MEMORY_MCP_URL`. The wrapper is the canonical non-LLM path.)
-
-3. Filter the response through the canonical jq sidecar (bash):
-
-   ```bash
-   jq -f "$REPO_ROOT/scripts/reify-audit-snapshot-filter.jq" \
-      < "$RESPONSE" > "$SNAPSHOT"
-   ```
-
-   The filter (`scripts/reify-audit-snapshot-filter.jq`) is the single point
-   of truth, shared with the systemd pre-done hook wrapper. It derives
-   `done_at` from `updatedAt` for done tasks (required for P1).
-
-**Step 2: Invoke reify-audit with the snapshot as `--tasks-file`** (bash):
+The `reify-audit` binary emits **JSON on stderr** and a human-readable summary on **stdout**. Capture stderr to a tempfile so both streams stay cleanly separated. There is no snapshot step: `reify-audit` loads the task corpus itself from fused-memory (one `get_tasks` on a sweep, one `get_task` on `--pre-done`), through the same adapter the pre-done hook uses.
 
 ```bash
+TMPFILE=$(mktemp /tmp/reify-audit-XXXXXX.json)
+trap 'rm -f "$TMPFILE"' EXIT
+
 $REIFY_AUDIT_BIN \
   [--task <id>] \
-  [--since <iso-date>] \
-  [--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PLAYER|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS] \
+  [--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE] \
+  [--fused-memory-url <url>] \  # default: $FUSED_MEMORY_URL or http://localhost:8002/mcp (no trailing slash)
   [--jcodemunch-url <url>]   \  # default: $JCODEMUNCH_URL or http://127.0.0.1:8901/mcp
   [--jcodemunch-repo <id>]   \  # NO default: derived per-path as local/<basename>-<sha1(abs project_root)[..8]>
   [--jcodemunch-index-dir <path>] \  # freshness-gate index dir: flag > $JCODEMUNCH_INDEX_DIR > $CODE_INDEX_PATH > $HOME/.code-index
   [--no-jcodemunch]          \  # force inert stub (offline/test); P1, P5's H2 and P-* yield nothing, nothing recorded unexamined
-  --tasks-file "$SNAPSHOT" \
   --runs-db    "$REPO_ROOT/data/orchestrator/runs.db" \
   --project-root "$REPO_ROOT" \
   2>"$TMPFILE"
@@ -107,7 +72,7 @@ EXIT_CODE=$?
 FINDINGS=$(cat "$TMPFILE")
 
 # Clean up (EXIT trap above also covers abnormal exits).
-rm -f "$SNAPSHOT" "$RESPONSE" "$TMPFILE"
+rm -f "$TMPFILE"
 ```
 
 **Do not "restore" a `--jcodemunch-repo` default.** There is deliberately none.
@@ -170,34 +135,49 @@ Each failure mode yields exit code 125. The skill should surface the human-reada
 
 | Failure | Error message pattern | Recovery hint to user |
 |---------|-----------------------|-----------------------|
-| Missing tasks-file | `error reading tasks-file '/tmp/reify-audit-snapshot-XXXXXX.json': …` | Confirm fused-memory MCP is responsive; the snapshot tempfile should have been written by the snapshot step above. Check `systemctl --user status fused-memory`. |
-| Malformed tasks-file | `error parsing tasks-file '…': …` | Tasks JSON is not a valid array of `TaskMetadata`; check fused-memory sync |
-| Unreadable runs.db | `error opening runs-db 'data/orchestrator/runs.db': …` | DB may not exist yet; confirm orchestrator has run at least once |
+| fused-memory unreachable or erroring | `error connecting to fused-memory at '<url>': …` or `error loading tasks from fused-memory: …` | Check `systemctl --user status fused-memory`, and that `--fused-memory-url` (or `$FUSED_MEMORY_URL`) names the live endpoint, with no trailing slash |
 | Broken stderr serialization | `error serializing findings to JSON (broken stderr?)` | Rare; may indicate a resource limit; retry or report as infra issue |
 | Unknown flag or missing value | `error: unknown flag '…'` or `error: --<flag> requires a value` | Bug in skill argv construction — check `references/modes.md` |
 | Unusable jcodemunch index (**conditional**) | `E_JC_INDEX_STALE` / `E_JC_INDEX_EMPTY` / `E_JC_INDEX_UNREADABLE`, or a token-less `cannot verify jcodemunch index freshness for …` | Only refuses on an all-jcodemunch `--pattern` set; a mixed or pattern-less run fail-softs instead. Codes, remedies and the two-arm rule: §4.1 |
-| Empty task corpus (**conditional**) | `the task corpus is empty and every selected detector needs it; refusing …` | Only refuses on a PPRDSTATUS-only `--pattern` run; a mixed run prints a PPRDSTATUS breadcrumb instead (§4.1). Confirm the snapshot, or fused-memory for this `--project-root`, actually holds tasks |
+| Empty task corpus (**conditional**) | `the task corpus is empty and every selected detector needs it; refusing …` | Only refuses when every selected detector needs the corpus (PPRDSTATUS, POLDCORE), as in `--pattern PPRDSTATUS`, `--pattern POLDCORE` or both; a mixed run prints a breadcrumb for each such detector instead (§4.1). Confirm fused-memory actually holds tasks for this `--project-root` |
 | Literal 125 High findings (boundary) | tempfile contains a JSON array of 125 Finding objects | NOT an infra error — route as findings per §3.1 disambiguator |
 
 ### §4.1 jcodemunch unreachable — fail-soft (NOT an infra error)
 
-**The structural lanes — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK — are unaffected by jcodemunch outages.** Whether they run in the default sweep or because `--pattern` names them, each uses only deterministic tracked-file enumeration and working-tree reads, plus read-only sqlite for PTODO and PDCHECK. None opens a jcodemunch connection, so none degrades on a down serve. Two of them read `tasks.db` and degrade gracefully without it, with the exit class unchanged:
+**The structural lanes — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK — are unaffected by jcodemunch outages.** Whether they run in the default sweep or because `--pattern` names them, each uses only deterministic tracked-file enumeration and working-tree reads, plus, for PTODO and PDCHECK, the run's task statuses. Those come through the task API: one paged `get_statuses` per run at the fused-memory endpoint, read before any detector runs. None opens a jcodemunch connection, so none degrades on a down serve. The two that read task statuses degrade gracefully when the statuses are unavailable, with the exit class unchanged:
 
-- PTODO's `tasks.db`-backed lanes (liveness, inverse and G-allow) are skipped together behind one stderr breadcrumb; its structural lane still runs.
-- PDCHECK is skipped entirely. Like the jcodemunch breadcrumb below, its breadcrumb precedes the JSON array in the stderr tempfile:
-  ```
-  reify-audit: PDCHECK delivered_checks dead-path lane skipped — tasks.db absent at '<project-root>/.taskmaster/tasks/tasks.db': …; this is NOT a clean bill of health
-  ```
-  (`absent` reads `query failed` when the file exists but cannot be queried.) Zero PDCHECK findings behind that line mean "not checked", not "clean". Run from the main checkout, or point `REIFY_PTODO_TASKS_DB` at the DB.
+- PTODO's status lanes (liveness, inverse and G-allow) contribute nothing; its structural lane still runs.
+- PDCHECK contributes nothing at all.
 
-PPRDSTATUS is unaffected too: it opens no jcodemunch connection and reads no `tasks.db`. Its task source is the loaded task corpus (the `--tasks-file` snapshot, or the fused-memory live loader), so an empty corpus is its one degraded state, handled with the same two arms as an unusable index. A PPRDSTATUS-only run refuses with exit 125 and prints no JSON array (§4 table). In a mixed run the other detectors still run, and PPRDSTATUS prints `reify-audit: PPRDSTATUS skipped — the task corpus is empty; this is NOT a clean bill of health` ahead of the JSON array; zero PPRDSTATUS findings behind it mean "not checked".
+Each degraded detector gets the same one-line breadcrumb from the dispatcher, ahead of the JSON array in the stderr tempfile, like the jcodemunch breadcrumb below:
+```
+reify-audit: <TOKEN>: task statuses unavailable — <cause>; its status lanes degraded, so its findings are NOT a clean bill of health
+```
+`<cause>` names what failed: the fused-memory URL and its error, a `--statuses-file` that would not decode, or a `--tasks-file` run given no `--statuses-file`. Zero PDCHECK findings, or no PTODO liveness findings, behind that line mean "not checked", not "clean". Recover by making fused-memory reachable at `--fused-memory-url` (or `$FUSED_MEMORY_URL`); a worktree root resolves to the same project as the main checkout. `--statuses-file <path>` is the fixtures-only partner of `--tasks-file`: a recorded `get_statuses` reply, rejected with exit 125 without `--tasks-file`.
+
+To make a missing census (the breadcrumb above) a refusal instead, pass `--require-tasks-db`: the run exits 255 naming the cause, before the task load and with no JSON array. It guards both status-reading detectors, PTODO and PDCHECK, and is an argument error (exit 125) on a run set that selects neither.
+
+A second breadcrumb marks the case where the statuses WERE available but a status-reading detector ran none of its status lanes, typically because the tree could not be enumerated:
+```
+reify-audit: <TOKEN>: its status lanes did not run although task statuses were available; its findings are NOT a clean bill of health
+```
+The detector's High run-level `unexamined` finding names the cause (e.g. `git ls-files` failed). This is not a missing census: it is never a `--require-tasks-db` refusal, and the run exits on its High count.
+
+PPRDSTATUS and POLDCORE are unaffected too: neither opens a jcodemunch connection or reads task statuses. Their task source is the task corpus the fused-memory live loader returns, so an empty corpus is their one degraded state, handled with the same two arms as an unusable index. A run whose every selected detector needs the corpus (PPRDSTATUS, POLDCORE, or both) refuses with exit 125 and prints no JSON array (§4 table). In a mixed run the other detectors still run, and each corpus-only detector prints `reify-audit: <TOKEN> skipped — the task corpus is empty; this is NOT a clean bill of health` ahead of the JSON array; zero findings from it behind that line mean "not checked".
+
+**runs.db is fail-soft too, and never an exit 125.** P5 checks merged provenance against runs.db's `task_completed` events. The binary opens runs.db once per run, read-only, through `task_rows::RunsDb::open`, and never creates the file. The path is `--runs-db` when given, else `<project-root>/data/orchestrator/runs.db`. Three cases count as runs.db being unable to answer: the file is absent, it opens but is unusable (it is not SQLite, or it has no `events` table), or a runs.db query fails mid-run. In each, P5 skips only its runs.db leg, and its git-diff leg still runs. No task gets a per-task runs.db finding. Instead the run prints exactly one breadcrumb ahead of the JSON array, and its exit class is unchanged:
+```
+reify-audit: P5: runs.db unavailable — '<path>': <cause>; its runs.db corroboration degraded, so its findings are NOT a clean bill of health
+reify-audit: P5: a runs.db query failed — '<path>': <cause>; its runs.db corroboration degraded, so its findings are NOT a clean bill of health
+```
+Behind either line, a merged task with no P5 finding has not been checked against runs.db, so it is not proven clean. `--require-tasks-db` does not guard runs.db.
 
 See `references/modes.md` §4 notes for detail.
 
-When the jcodemunch MCP server is unreachable (the common case — jcodemunch is not in reify's `.mcp.json` and must be started separately), or something answers at the URL but refuses the MCP handshake, the default sweep, `--pattern P1`, `--pattern P5` and the advisory `--pattern PDEAD|PUNTESTED|PLAYER` do **not** exit 125. (`--pattern P5` attempts the handshake because P5's H2 live-path pass queries jcodemunch; its other passes never do.) Instead:
+When the jcodemunch MCP server is unreachable (the common case — jcodemunch is not in reify's `.mcp.json` and must be started separately), or something answers at the URL but refuses the MCP handshake, the default sweep, `--pattern P1`, `--pattern P5` and the advisory `--pattern PDEAD|PUNTESTED` do **not** exit 125. (`--pattern P5` attempts the handshake because P5's H2 live-path pass queries jcodemunch; its other passes never do.) Instead:
 
 - Every jcodemunch-backed pass runs on the inert `NoopJCodemunchOps` stub, which answers every query with nothing.
-- P1 and P5's H2 pass each record **one** Low run-level unexamined finding — `P1TaskUnexamined` / `P5LivePathUnexamined` with an empty `task_id` — whose summary carries the reason, so their silence is never read as a clean result. H2's is recorded only when the run sweeps a task H2 would have queried jcodemunch for: a done task whose `metadata.files` span two or more `crates/<name>/` roots and which has a provenance commit (`h2_range` in `p5_phantom_done.rs`). A sweep, or a `--task` spot-check, holding no such task records none, since its zero H2 findings are clean either way. The advisory P-* patterns (PDEAD, PUNTESTED, PLAYER) degrade to **zero findings** with no such record.
+- P1 and P5's H2 pass each record **one** Low run-level unexamined finding — `P1TaskUnexamined` / `P5LivePathUnexamined` with subject `"run"` — whose summary carries the reason, so their silence is never read as a clean result. H2's is recorded only when the run sweeps a task H2 would have queried jcodemunch for: a done task whose `metadata.files` span two or more `crates/<name>/` roots and which has a provenance commit (`h2_range` in `p5_phantom_done.rs`). A sweep, or a `--task` spot-check, holding no such task records none, since its zero H2 findings are clean either way. The advisory P-* patterns (PDEAD, PUNTESTED) degrade to **zero findings** with no such record.
 - Every pass that does not query jcodemunch — P2 (consumer-stub), P5's other passes (phantom-done, gitignored metadata, tests-assert-empty) and the structural lanes above — **still runs** and produces normal findings.
 - One breadcrumb line appears on stderr before the JSON array, naming the cause and the selected jcodemunch-backed detectors. Its label says which failure it was — nothing answered, versus an answer that is not a live MCP serve (a 4xx/5xx status, or a body that is not an MCP `InitializeResult`):
   ```
@@ -212,8 +192,8 @@ When the jcodemunch MCP server is unreachable (the common case — jcodemunch is
 
 After a **successful** handshake, a freshness gate probes the index for this checkout before any detector runs. The outcome splits on what `--pattern` selected:
 
-- An **all-jcodemunch** pattern set — any comma set drawn only from `P1`, `PDEAD`, `PUNTESTED`, `PLAYER` — **hard-exits 125** with the refusal on stderr (carrying a marker token in three of the four cases tabulated below). Nothing in the run set could have survived a refusal, so nothing is salvaged.
-- A **mixed or pattern-less** run — including any set that selects `P5`, whose other passes never read the index — fail-softs exactly as the unreachable-serve path does: the jcodemunch-backed passes run on the inert stub, P1 and P5's H2 pass each record one run-level unexamined finding, PDEAD/PUNTESTED/PLAYER yield zero findings, every other selected detector still runs, and the findings array is still emitted. The breadcrumb and the unexamined findings' summaries repeat the refusal message verbatim, so a run that would have carried a marker token on the hard arm carries the same one here — and the token-less HEAD case below stays token-less on both arms.
+- An **all-jcodemunch** pattern set — any comma set drawn only from `P1`, `PDEAD`, `PUNTESTED` — **hard-exits 125** with the refusal on stderr (carrying a marker token in three of the four cases tabulated below). Nothing in the run set could have survived a refusal, so nothing is salvaged.
+- A **mixed or pattern-less** run — including any set that selects `P5`, whose other passes never read the index — fail-softs exactly as the unreachable-serve path does: the jcodemunch-backed passes run on the inert stub, P1 and P5's H2 pass each record one run-level unexamined finding, PDEAD/PUNTESTED yield zero findings, every other selected detector still runs, and the findings array is still emitted. The breadcrumb and the unexamined findings' summaries repeat the refusal message verbatim, so a run that would have carried a marker token on the hard arm carries the same one here — and the token-less HEAD case below stays token-less on both arms.
 
 The refusal returns **before any findings array is serialized**, so it emits no parseable JSON. That is precisely what lets the existing §3.1 disambiguator classify it correctly: the tempfile does not parse as a JSON array, so it is routed as an infra error rather than as 125 High findings. §3.1 needs no change for this — do not edit it.
 
@@ -230,7 +210,7 @@ The refusal returns **before any findings array is serialized**, so it emits no 
 
 **Escape hatch:** pass `--no-jcodemunch` to force the inert stub without connecting, silencing the breadcrumb. It is a declared scope reduction (the per-run artifact records the argv), so it records **no** unexamined finding. It is how to run P5 without H2 — `--pattern P5` alone now connects — and how to run P2/P5 sweeps where P1 and the advisory P-* patterns are intentionally skipped. Connecting has a latency cost: a refused connection fails fast, but a port that accepts and never replies costs the client's HTTP timeout (`HTTP_TIMEOUT_SECS` in `jcodemunch_client.rs`, 60 s) before the run falls back. So a `--pattern P5` or `--task <id> --pattern P5` spot-check that must stay quick should pass `--no-jcodemunch`. `--pre-done` never connects.
 
-**Serve prerequisite:** For P1, P5's H2 pass and the advisory P-* patterns (PDEAD/PUNTESTED/PLAYER) to produce **real** findings, a serve must be answering at the configured URL for the duration of the run. There is no persistent systemd unit and no `systemctl` query to run — wrap the invocation instead:
+**Serve prerequisite:** For P1, P5's H2 pass and the advisory P-* patterns (PDEAD/PUNTESTED) to produce **real** findings, a serve must be answering at the configured URL for the duration of the run. There is no persistent systemd unit and no `systemctl` query to run — wrap the invocation instead:
 
 ```bash
 scripts/with-jcodemunch-serve.sh -- $REIFY_AUDIT_BIN --pattern P1 --project-root "$REPO_ROOT" …
@@ -242,6 +222,10 @@ jcodemunch is still not listed in reify's `.mcp.json`, so it must be brought up 
 
 **Trailing-slash gotcha:** use `/mcp` as the endpoint path, **not** `/mcp/` — the trailing slash triggers a 307 redirect that drops the `mcp-session-id` header, causing the connection to fail silently. The default `http://127.0.0.1:8901/mcp` is correct; do not add a trailing slash when overriding via `--jcodemunch-url`.
 
+### §4.2 Tree enumeration failed — one run-level High per tree lane (NOT exit 125)
+
+The tree-enumerating detectors — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK, PCITE, PPRDSTATUS and PLINECITE — read the tracked tree the dispatcher enumerates once per run with `git ls-files`. When that fails (e.g. `--project-root` is not a git worktree) or lists nothing, no such detector runs. Instead each one the run selected records **one High run-level finding**: `kind` `unexamined`, `subject` `run`, the detector's own `pattern`, and the cause in `detail`. The run still emits its findings array and exits with the High count (§3), so it is never read as a clean sweep. PPRDSTATUS, the one tree lane that also needs the task corpus, records none when an empty corpus already skipped it (§4.1). The baseline generators (`ptodo-`, `pdiag-`, `pdoccover-` and `plinecite-baseline-gen`) exit 3 with nothing on stdout on the same failure.
+
 ---
 
 ## §5 Worked examples
@@ -249,7 +233,7 @@ jcodemunch is still not listed in reify's `.mcp.json`, so it must be brought up 
 ### Clean run (0 findings)
 
 ```
-$ reify-audit --since 2026-05-02 2>/tmp/out.json; echo "exit=$?"
+$ reify-audit --project-root "$REPO_ROOT" 2>/tmp/out.json; echo "exit=$?"
 reify-audit: 0 findings.
 exit=0
 
@@ -272,16 +256,22 @@ $ cat /tmp/out.json
 [
   {
     "pattern": "P5PhantomDone",
+    "kind": "phantom-done",
     "severity": "High",
-    "task_id": "3242",
+    "subject": {"task": "3242"},
+    "subject_key": "3242",
     "summary": "metadata.files mismatch / commit not reachable from main",
+    "detail": "metadata.files mismatch / commit not reachable from main",
     "evidence": [{"MetadataFiles": {"entries": ["crates/reify-x/src/never_landed.rs"]}}]
   },
   {
     "pattern": "P5MetadataFilesGitignored",
+    "kind": "metadata-files-gitignored",
     "severity": "Medium",
-    "task_id": "3242",
+    "subject": {"task": "3242"},
+    "subject_key": "3242",
     "summary": "metadata.files contains gitignored entry — strip per project_steward_metadata_files_gitignore_falsepositive.md",
+    "detail": "metadata.files contains gitignored entry — strip per project_steward_metadata_files_gitignore_falsepositive.md",
     "evidence": [{"MetadataFiles": {"entries": ["target/debug/generated.rs"]}}]
   }
 ]
@@ -295,7 +285,7 @@ for each.
 **At most one `P5PhantomDone` per task id.** `check_task` calls `check_one`
 exactly once per task and `check_one` returns `Option<Finding>`, so the
 phantom-done corroboration legs are mutually exclusive — you will never see two
-`P5PhantomDone` rows for the same `task_id` in one run. A task CAN carry a
+`P5PhantomDone` rows for the same subject in one run. A task CAN carry a
 `P5PhantomDone` plus one of the independent per-task passes
 (`P5MetadataFilesGitignored`, `P5TestsAssertEmpty`, `P5LivePathStranded`,
 `P5LivePathUnexamined`), which is the multi-finding shape above. Two `P5PhantomDone` rows in one run always
@@ -308,7 +298,7 @@ not a scoped version of it. The hook fires at fused-memory
 `task_interceptor.py` step "2d" — BEFORE the status write — and its command
 template substitutes only `{id}` (no env injection, no stdin). So the
 subprocess sees the pre-transition status and no persisted `done_provenance`,
-and must corroborate landing from `task_id` + `metadata.files` alone.
+and must corroborate landing from the task id + `metadata.files` alone.
 
 **Refusal condition:** a declared, non-gitignored `metadata.files` entry that
 is neither tracked on `main` nor covered by a task-referencing commit's own
@@ -383,7 +373,10 @@ Where it IS observable:
   under `scripts/deploy-reify-audit-predone-hook.sh`'s step-6 probe (which
   treats the advisory as fatal regardless of rc).
 
-Fix either way: `cargo install --path crates/reify-audit --root ~/.cargo --force`.
+Fix either way: `bash scripts/reify-audit-reinstall.sh` from the main checkout. It
+also runs by itself whenever main advances, launched by `hooks/reference-transaction`;
+a bare `cargo install` leaves the binary's build record stale
+(docs/architecture-audit/f-infra-design.md §11.1.6).
 
 A fourth token, `E_AUDIT_GUARD_BAD_MODE`, means a CALLER passed
 `reify_audit_guard` a mode string it does not know (a typo at a call site). The
@@ -435,7 +428,7 @@ The two modes diverge on purpose.
 ### 125 legitimate High findings (boundary collision)
 
 ```
-$ reify-audit --since 2026-05-02 2>/tmp/out.json; echo "exit=$?"
+$ reify-audit --project-root "$REPO_ROOT" 2>/tmp/out.json; echo "exit=$?"
 reify-audit: 125 finding(s):
   [High] P1OrphanExport task=3100: exported symbol has no downstream consumer
   … (124 more High findings)
@@ -450,8 +443,8 @@ Skill behaviour: `exit_code == 125` triggers the disambiguator (§3.1): skill pa
 ### Infrastructure error (exit 125)
 
 ```
-$ reify-audit --since 2026-05-02 2>/tmp/out.json; echo "exit=$?"
-reify-audit: error: --tasks-file is required (path to JSON array of TaskMetadata)
+$ reify-audit --project-root "$REPO_ROOT" 2>/tmp/out.json; echo "exit=$?"
+reify-audit: error connecting to fused-memory at 'http://localhost:8002/mcp': MCP HTTP error: POST http://localhost:8002/mcp: … Connection refused (os error 111)
 exit=125
 ```
 

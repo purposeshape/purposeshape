@@ -21,20 +21,45 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 echo "=== verify.sh fail-fast ordering tests (task 4448) ==="
 
-# Capture plan outputs. Strip comment lines (^#).
+# Capture plan outputs.
 # DF_VERIFY_ROLE=merge test --scope all defaults to --profile both (both debug + release passes).
-MERGE_TEST_PLAN="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan | grep -v '^#')"
-ALL_PLAN="$(bash "$REPO_ROOT/scripts/verify.sh" all --scope all --include-infra --print-plan | grep -v '^#')"
-PLAIN_TEST_PLAN="$(bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan | grep -v '^#')"
+MERGE_TEST_PLAN_FULL=""
+ALL_PLAN_FULL=""
+PLAIN_TEST_PLAN_FULL=""
+MERGE_ALL_PLAN_FULL=""
+capture_print_plan MERGE_TEST_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true
+capture_print_plan ALL_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" all --scope all --include-infra --print-plan || true
+capture_print_plan PLAIN_TEST_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true
 # task 5125: merge-tier capture — action=all, role=merge, NO --include-infra
-# (mirrors hooks/pre-merge-commit:39 exactly). The wholesale run_all.sh pool
-# now lives here (gated on DF_VERIFY_ROLE=merge), not on the role=task
-# INCLUDE_INFRA tier.
-MERGE_ALL_PLAN="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan | grep -v '^#')"
+# (mirrors hooks/pre-merge-commit's verify.sh call exactly). The wholesale
+# run_all.sh pool now lives here (gated on DF_VERIFY_ROLE=merge), not on the
+# role=task INCLUDE_INFRA tier.
+capture_print_plan MERGE_ALL_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan || true
+MERGE_TEST_PLAN="$(plan_strip_comments "$MERGE_TEST_PLAN_FULL")"
+ALL_PLAN="$(plan_strip_comments "$ALL_PLAN_FULL")"
+PLAIN_TEST_PLAN="$(plan_strip_comments "$PLAIN_TEST_PLAN_FULL")"
+MERGE_ALL_PLAN="$(plan_strip_comments "$MERGE_ALL_PLAN_FULL")"
 export MERGE_TEST_PLAN ALL_PLAN PLAIN_TEST_PLAN MERGE_ALL_PLAN
+
+# ===========================================================================
+# Test 0: the captures are COMPLETE, before any check consumes them
+# ===========================================================================
+echo ""
+echo "--- Test 0: the verify.sh plan captures are complete ---"
+
+assert "merge test plan: capture is complete" plan_capture_complete "$MERGE_TEST_PLAN_FULL"
+assert "all plan (--include-infra): capture is complete" plan_capture_complete "$ALL_PLAN_FULL"
+assert "plain test plan: capture is complete" plan_capture_complete "$PLAIN_TEST_PLAN_FULL"
+assert "merge all plan: capture is complete" plan_capture_complete "$MERGE_ALL_PLAN_FULL"
 
 # ===========================================================================
 # Test 1: #4446 deliverable — merge-role test plan: npm typecheck BEFORE psi-gate
@@ -80,19 +105,9 @@ assert "all plan: check_event_inventory.sh index < psi-gate index" \
 # ===========================================================================
 # Test 3: Preservation — plan still contains all expected components
 # ===========================================================================
-# RUNNER-AGNOSTIC TEST-PASS ASSERTS (task 5604). The two asserts below that
-# name the test pass accept BOTH runner spellings via the ERE alternation
-# `cargo (test|nextest run)`, because the property actually under test here (a
-# --workspace pass exists and carries no --exclude, i.e. OCCT is folded into
-# the pool per task 4451) holds identically on either runner path. Rationale
-# and verify.sh's two emission branches: see the "WHY THE FALLBACK IS
-# SHAPE-IDENTICAL" block in tests/infra/test_verify_nextest_absent_suites.sh,
-# which is the canonical copy and is what pins this suite (S6, floor 40).
-# Hard-coding `cargo nextest run` made the positive half FAIL and the negative
-# half pass VACUOUSLY on a nextest-less host. Both halves use `grep -qE`: the
-# alternation is ERE, so plain `grep -q` would match the group literally.
-# Runner identity itself is pinned by the `nextest=N` plan header, which
-# test_verify_nextest_probe.sh owns.
+# Both test-pass asserts below use `grep -qE`: their alternation is ERE, so
+# plain `grep -q` would match the group literally. Runner identity: verify
+# refuses to plan without cargo-nextest (test_verify_plan_cases.py TestStartup).
 echo ""
 echo "--- Test 3: preservation — all expected components still present ---"
 
@@ -175,8 +190,13 @@ assert "all plan: f2 ensure-gui-sidecar-placeholder NOT preceded by nice/ionice"
     bash -c '! printf "%s\n" "$1" | grep -qE "nice -n.*ensure-gui-sidecar-placeholder"' _ "$ALL_PLAN"
 
 # (e) role-prio regression lock: only cargo lines carry the nice/ionice prefix
-# (copied verbatim from test_verify_role_prio.sh:107-109, with task role)
-ROLE_ALL_PLAN="$(DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan | grep -v '^#')"
+# (mirrors test_verify_role_prio.sh Cycle B's task/all/all nice/ionice assert,
+# with task role)
+ROLE_ALL_PLAN_FULL=""
+capture_print_plan ROLE_ALL_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan || true
+assert "all plan (task role): capture is complete" plan_capture_complete "$ROLE_ALL_PLAN_FULL"
+ROLE_ALL_PLAN="$(plan_strip_comments "$ROLE_ALL_PLAN_FULL")"
 export ROLE_ALL_PLAN
 assert "all plan (task role): only cargo lines carry nice/ionice prefix (node/wait lines clean)" \
     bash -c '! printf "%s\n" "$1" | grep -F "nice -n 15 ionice -c 2 -n 7 " | grep -vq "cargo"' _ "$ROLE_ALL_PLAN"

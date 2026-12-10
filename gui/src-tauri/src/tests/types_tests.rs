@@ -3785,12 +3785,11 @@ fn gui_state_deserialises_without_display_appearance_field() {
 /// modes in canonical TranslationX..RotationZ order.
 #[test]
 fn fea_diagnostics_from_structured_unconstrained_maps_all_six_modes() {
-    use reify_eval::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, RigidBodyMode, StructuredComputeDetail};
     use crate::types::{DofDirectionInfo, FeaDiagnosticInfo, fea_diagnostics_from_structured};
 
-    let detail = StructuredComputeDetail::Fea(FeaDiagnosticDetail::Unconstrained {
-        rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
+    let detail = StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+        rigid_body_modes: RigidBodyMode::ALL.into(),
     });
     let result = fea_diagnostics_from_structured(&[detail]);
     assert_eq!(
@@ -3812,11 +3811,10 @@ fn fea_diagnostics_from_structured_unconstrained_maps_all_six_modes() {
 /// ProblemElements: ElementId(N) must be flattened to bare usize N at the IPC boundary.
 #[test]
 fn fea_diagnostics_from_structured_problem_elements_flattens_element_id_to_usize() {
-    use reify_eval::compute_targets::fea_diagnostics::{ElementId, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{ElementId, FeaDetail, StructuredComputeDetail};
     use crate::types::{FeaDiagnosticInfo, fea_diagnostics_from_structured};
 
-    let detail = StructuredComputeDetail::Fea(FeaDiagnosticDetail::ProblemElements {
+    let detail = StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
         ids: vec![ElementId(3), ElementId(5)],
     });
     let result = fea_diagnostics_from_structured(&[detail]);
@@ -3830,11 +3828,10 @@ fn fea_diagnostics_from_structured_problem_elements_flattens_element_id_to_usize
 /// UnresolvedSelector: selector_path must round-trip verbatim.
 #[test]
 fn fea_diagnostics_from_structured_unresolved_selector_round_trips() {
-    use reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail;
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, StructuredComputeDetail};
     use crate::types::{FeaDiagnosticInfo, fea_diagnostics_from_structured};
 
-    let detail = StructuredComputeDetail::Fea(FeaDiagnosticDetail::UnresolvedSelector {
+    let detail = StructuredComputeDetail::Fea(FeaDetail::UnresolvedSelector {
         selector_path: "top".to_string(),
     });
     let result = fea_diagnostics_from_structured(&[detail]);

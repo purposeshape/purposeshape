@@ -5,11 +5,16 @@ scripts as real subprocesses:
 
   - StubEscalationServer: a recording ThreadingHTTPServer on 127.0.0.1:0 that
     speaks just enough streamable-HTTP MCP (initialize, notifications/initialized,
-    tools/call) and answers each tool from a per-tool-name canned payload;
+    tools/call) and answers each tool from a per-tool-name canned payload. It
+    tracks its one session as a live server does, so it can also emulate a
+    restart (forget_sessions) and a tools/call stream that never replies
+    (stalled_tools);
   - StubReifyAudit: an executable reify-audit written to a chosen path, which
     logs its argv and replays a canned stderr and exit code per `--pattern`
     token, shaped like the real binary's JSON-on-stderr contract;
-  - finding() / detector_stderr(): builders for that contract's findings.
+  - finding() / detector_stderr(): builders for that contract's findings —
+    the typed record {pattern, kind, severity, subject, subject_key, summary,
+    detail, evidence} — and the stderr carrying them.
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the suites import it via the sys.path idiom.
@@ -19,6 +24,7 @@ import json
 import stat
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -35,6 +41,7 @@ STUB_TOOL_FAILURE = "stub tool failure"
 # suite never call close(): long enough to outlast a client that waits for
 # the stream to end, short enough to free the handler thread.
 HOLD_OPEN_LIMIT_SECONDS = 120
+KEEPALIVE_INTERVAL_SECONDS = 0.05
 
 DEFAULT_PAYLOADS = {"escalate_info": STUB_ESCALATION, "promote_to_l2": STUB_PROMOTION}
 
@@ -48,14 +55,24 @@ EMPTY_CORPUS_REFUSAL = (
 )
 
 
-def finding(path, kind="stale-status-header", pattern="PPrdStatus", severity="High"):
-    """One finding, shaped like the binary's serde output."""
+def finding(path, kind="stale-status-header", pattern="PPrdStatus", severity="High", line=None):
+    """One finding about the file `path`, shaped like the binary's serde
+    output: the summary is the Prefixed `<kind>: <detail>` rendering, and a
+    line-located kind's first evidence is its FileLine."""
+    detail = f"{path} — a canned summary"
+    if line is None:
+        evidence = [{"File": {"path": path}}]
+    else:
+        evidence = [{"FileLine": {"path": path, "line": line, "symbol": None}}]
     return {
         "pattern": pattern,
+        "kind": kind,
         "severity": severity,
-        "task_id": path,
-        "summary": f"{kind}: {path} — a canned summary",
-        "evidence": [{"File": {"path": path}}],
+        "subject": {"path": path},
+        "subject_key": path,
+        "summary": f"{kind}: {detail}",
+        "detail": detail,
+        "evidence": evidence,
     }
 
 
@@ -72,20 +89,33 @@ class StubEscalationServer:
     stream; hold_open=True then keeps that stream open after the response
     until close(), as a live server may. structured_only=True carries a tool's
     record in structuredContent alone, with no text content block.
+
+    initialize opens the session STUB_SESSION and answers with the
+    protocolVersion the client asked for. Every other request must name a
+    live session or it is answered 404 with no body, as a restarted server
+    answers; forget_sessions() is that restart. stateless=True keeps no
+    sessions instead, as a server may: no reply names one, and any request is
+    answered. A tools/call naming one of stalled_tools (an attribute a test
+    may reassign) answers an SSE stream that trickles keepalive comments and
+    never carries a reply.
     """
 
     def __init__(self, sse=False, error_tools=(), payloads=None, hold_open=False,
-                 structured_only=False):
+                 structured_only=False, stalled_tools=(), stateless=False):
         self.sse = sse
         self.hold_open = hold_open
         self.structured_only = structured_only
+        self.stateless = stateless
         self.error_tools = frozenset(error_tools)
+        self.stalled_tools = frozenset(stalled_tools)
         self.payloads = {**DEFAULT_PAYLOADS, **(payloads or {})}
         self.requests = []
+        self._live_sessions = set()
         self._lock = threading.Lock()
         self._released = threading.Event()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler_class())
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()
 
     @property
@@ -97,9 +127,24 @@ class StubEscalationServer:
         self.server.shutdown()
         self.server.server_close()
 
+    def forget_sessions(self):
+        """Forget every session, as a restarted server does."""
+        with self._lock:
+            self._live_sessions.clear()
+
     def record(self, body, session):
         with self._lock:
             self.requests.append({"body": body, "session": session})
+
+    def open_session(self):
+        """Open STUB_SESSION, as an answered initialize does."""
+        with self._lock:
+            self._live_sessions.add(STUB_SESSION)
+
+    def is_live(self, session):
+        """Whether a request naming `session` is answered."""
+        with self._lock:
+            return self.stateless or session in self._live_sessions
 
     def tool_calls(self):
         return [r for r in self.requests if r["body"].get("method") == "tools/call"]
@@ -133,22 +178,50 @@ class StubEscalationServer:
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length) or b"{}")
-                stub.record(body, self.headers.get("mcp-session-id"))
+                session = self.headers.get("mcp-session-id")
+                stub.record(body, session)
                 method = body.get("method")
+                params = body.get("params", {})
+                if method == "initialize":
+                    stub.open_session()
+                elif not stub.is_live(session):
+                    self.empty_response(404)
+                    return
                 if method == "notifications/initialized":
-                    self.send_response(202)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
+                    self.empty_response(202)
                     return
                 if method == "initialize":
                     result = {
-                        "protocolVersion": "2024-11-05",
+                        "protocolVersion": params.get("protocolVersion"),
                         "capabilities": {},
                         "serverInfo": {"name": "stub-escalation", "version": "0"},
                     }
+                elif params.get("name") in stub.stalled_tools:
+                    self.stall()
+                    return
                 else:
-                    result = stub.tool_result(body.get("params", {}).get("name"))
+                    result = stub.tool_result(params.get("name"))
                 self.reply({"jsonrpc": "2.0", "id": body.get("id"), "result": result})
+
+            def empty_response(self, status):
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def stall(self):
+                """An SSE stream of keepalive comments with no reply, until
+                close(), the client hangs up, or HOLD_OPEN_LIMIT_SECONDS."""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_session_header()
+                self.end_headers()
+                give_up = time.monotonic() + HOLD_OPEN_LIMIT_SECONDS
+                while (not stub._released.wait(KEEPALIVE_INTERVAL_SECONDS)
+                       and time.monotonic() < give_up):
+                    try:
+                        self.wfile.write(b": keepalive\n\n")
+                    except OSError:
+                        return
 
             def reply(self, message):
                 if stub.sse:
@@ -162,11 +235,15 @@ class StubEscalationServer:
                 self.send_header("Content-Type", content_type)
                 if not held_open:
                     self.send_header("Content-Length", str(len(payload)))
-                self.send_header("mcp-session-id", STUB_SESSION)
+                self.send_session_header()
                 self.end_headers()
                 self.wfile.write(payload)
                 if held_open:
                     stub._released.wait(HOLD_OPEN_LIMIT_SECONDS)
+
+            def send_session_header(self):
+                if not stub.stateless:
+                    self.send_header("mcp-session-id", STUB_SESSION)
 
         return Handler
 

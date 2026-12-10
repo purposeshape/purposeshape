@@ -17,8 +17,13 @@
 //! (the `is_math_typed_fn` arm) in step-14. The family is pinned disjoint from
 //! the geometry / dynamics families by the `units.rs` disjointness tests.
 
-use reify_core::{DimensionVector, Type};
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Rational, SourceSpan, Type,
+};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
+
+use crate::arg_check::check_arg_count_exact_form;
+use crate::operator_typing::is_gradual_operand;
 
 /// The complete set of math-linalg **construction** builtin names recognised
 /// by the compiler. Single source of truth — imported into the `units.rs` test
@@ -55,7 +60,8 @@ pub const MATH_CONSTRUCTION_NAMES: &[&str] = &[
 /// currently DRIFTS to the first-arg default (all are pure eval-builtins with
 /// no pub-fn signature). §1.2 trig is deliberately EXCLUDED — it is not in the
 /// §3 table this leaf implements; see esc-4182-74 for the (latent) trig
-/// compile-time-typing gap surfaced by the probe.
+/// compile-time-typing gap surfaced by the probe. One later member: `vector`,
+/// direction-typing C5's named `Direction -> Vector3<Dimensionless>` conversion.
 ///
 /// Case-sensitive snake_case, mirroring [`MATH_CONSTRUCTION_NAMES`].
 pub const MATH_OPERATION_NAMES: &[&str] = &[
@@ -72,6 +78,7 @@ pub const MATH_OPERATION_NAMES: &[&str] = &[
     "dot",
     "cross",
     "normalize",
+    "vector",
     "magnitude",
     "outer",
     // matrix ops
@@ -135,6 +142,168 @@ pub(crate) fn is_math_typed_fn(name: &str) -> bool {
         || MATH_TRANSCENDENTAL_NAMES.contains(&name)
 }
 
+/// The forward-trig names whose argument dimension
+/// [`check_forward_trig_arg_dimensions`] polices.
+const FORWARD_TRIG_NAMES: &[&str] = &["sin", "cos", "tan"];
+
+/// Rejects a `sin`/`cos`/`tan` argument typed as a dimensioned `Scalar` other
+/// than `Angle`, pushing one `ArgTypeMismatch` Error at the call span.
+///
+/// `Angle`, dimensionless and `Int` arguments pass, mirroring the `Some` arms
+/// of `reify_stdlib::helpers::trig_input`; eval turns every other scalar
+/// dimension into `Value::Undef`, so this rejects statically only what already
+/// fails at runtime. Unresolved arguments (`Error`, `TypeParam`, `ScalarParam`)
+/// pass, and so does every non-`Scalar` type: this checks dimension, not kind.
+///
+/// Like `check_builtin_arg_types` and `check_relation_arg_types`, it only
+/// pushes diagnostics and never changes the call's result type.
+///
+/// The other transcendental names are deliberately unchecked here. Their owners
+/// are recorded in `docs/legibility/design-invariants.md` (D7), and the
+/// scope-fence tests in
+/// `crates/reify-compiler/tests/harness_constructor_typing/math_transcendental_signatures.rs`
+/// pin them.
+pub(crate) fn check_forward_trig_arg_dimensions(
+    name: &str,
+    compiled_args: &[CompiledExpr],
+    call_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if !FORWARD_TRIG_NAMES.contains(&name) {
+        return;
+    }
+    let Some(arg) = compiled_args.first() else {
+        // Call is short — arity errors are handled elsewhere; a missing arg is
+        // not a dimension mismatch.
+        return;
+    };
+
+    match &arg.result_type {
+        // Gradualism: poison and unresolved types pass silently, as in
+        // `check_builtin_arg_types` and `check_relation_arg_types`.
+        Type::Error | Type::TypeParam(_) | Type::ScalarParam(_) => {}
+
+        // Mirrors `trig_input`'s `Value::Int` arm.
+        Type::Int => {}
+
+        // Bare radians (dimensionless) or a true `Angle` — both accepted.
+        Type::Scalar { dimension }
+            if dimension.is_dimensionless() || *dimension == DimensionVector::ANGLE => {}
+
+        // Any OTHER dimensioned scalar: a definite static mismatch — eval
+        // would Undef here.
+        other @ Type::Scalar { .. } => {
+            emit_trig_dimension_mismatch(name, other, call_span, diagnostics);
+        }
+
+        // Every other `Type` variant (Bool, Geometry, Vector, List, …) passes
+        // silently: this checks dimension, not kind.
+        _ => {}
+    }
+}
+
+/// Emit the single `ArgTypeMismatch` error for a forward-trig argument whose
+/// dimension is neither `Angle` nor dimensionless.
+///
+/// Reuses the EXISTING [`DiagnosticCode::ArgTypeMismatch`] rather than minting a
+/// new code: the `E_ArgDimension` taxonomy is #6943's chartered ruling
+/// (builtin-signature-registry INV-SF-6) and inventing it here would pre-empt it.
+/// Construction and wording mirror `relation_signatures::emit_unit_mismatch`, so
+/// this family's diagnostics read identically to the geometric-relation family's.
+fn emit_trig_dimension_mismatch(
+    name: &str,
+    actual: &Type,
+    call_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let msg = format!("{name}: argument expects Angle or dimensionless, got {actual}");
+    let label = format!("expected Angle or dimensionless, got {actual}");
+    diagnostics.push(
+        Diagnostic::error(msg)
+            .with_code(DiagnosticCode::ArgTypeMismatch)
+            .with_label(DiagnosticLabel::new(call_span, label)),
+    );
+}
+
+/// Rejects a `min`/`max` call that matches none of eval's three forms, which
+/// would otherwise type-check and silently evaluate to `Value::Undef`.
+///
+/// Eval reduces `min(field)` and `min(field, bbox)`; every other call falls
+/// through to the stdlib's scalar `min(a, b)`, which yields `Value::Undef` for
+/// any other arity or a non-numeric operand. So a 1-argument call must be a
+/// `Field`, a 2-argument call is either a `Field` and a `BoundingBox` or two
+/// numeric scalars, and any other arity is an arg-count error. There is
+/// deliberately NO collection-reduction form: a tie rule independent of
+/// iteration order is a language-design question (Q-I11), not a type fix.
+///
+/// Unresolved or poisoned operands defer via `operator_typing::is_gradual_operand`,
+/// including a gradual first argument beside a `BoundingBox`, which may yet be
+/// a Field reduction. Every other concrete type, nominal structure types
+/// included, is rejected with one `ArgTypeMismatch` Error per offending
+/// argument. Like the sibling checks, this only pushes diagnostics.
+pub(crate) fn check_min_max_arg_types(
+    name: &str,
+    compiled_args: &[CompiledExpr],
+    call_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if !matches!(name, "min" | "max") {
+        return;
+    }
+    let mut reject = |position: usize, expected: &str, actual: &Type| {
+        diagnostics.push(min_max_arg_mismatch(
+            name, position, expected, actual, call_span,
+        ));
+    };
+    let types: Vec<&Type> = compiled_args.iter().map(|a| &a.result_type).collect();
+    match types.as_slice() {
+        [field] => {
+            if !(matches!(field, Type::Field { .. }) || is_gradual_operand(field)) {
+                reject(1, "a Field", field);
+            }
+        }
+        [Type::Field { .. }, bounds] => {
+            if !(matches!(bounds, Type::BoundingBox) || is_gradual_operand(bounds)) {
+                reject(2, "a BoundingBox", bounds);
+            }
+        }
+        [first, Type::BoundingBox] if is_gradual_operand(first) => {}
+        [_, _] => {
+            for (index, operand) in types.iter().enumerate() {
+                if !is_min_max_scalar_operand(operand) {
+                    reject(index + 1, "a scalar", operand);
+                }
+            }
+        }
+        _ => {
+            check_arg_count_exact_form(name, types.len(), 2, "a, b", call_span, diagnostics);
+        }
+    }
+}
+
+fn min_max_arg_mismatch(
+    name: &str,
+    position: usize,
+    expected: &str,
+    actual: &Type,
+    call_span: SourceSpan,
+) -> Diagnostic {
+    let msg = format!("{name}: argument {position} expects {expected}, got {actual}");
+    let label = format!("expected {expected}, got {actual}");
+    Diagnostic::error(msg)
+        .with_code(DiagnosticCode::ArgTypeMismatch)
+        .with_label(DiagnosticLabel::new(call_span, label))
+}
+
+/// Can `ty` be a `min`/`max` scalar operand — or is it too unresolved to say?
+fn is_min_max_scalar_operand(ty: &Type) -> bool {
+    matches!(ty, Type::Int | Type::Scalar { .. }) || is_gradual_operand(ty)
+}
+
+/// A math builtin whose result dimension has an exponent outside `Rational`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResultDimensionOverflow;
+
 /// Result type for a math-linalg construction builtin, derived from the
 /// compiled argument structure.
 ///
@@ -161,9 +330,16 @@ pub(crate) fn is_math_typed_fn(name: &str) -> bool {
 /// Only reached for names in the three slices (the caller gates on
 /// [`is_math_typed_fn`]); the `_` arm is therefore unreachable in practice and
 /// returns a harmless `Type::dimensionless_scalar()`.
-pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
+///
+/// `Err(ResultDimensionOverflow)` when a dimension-combining builtin (`sqrt`,
+/// `dot`, `cross`, `outer`, `determinant`, `inverse`) would give its result an
+/// exponent that does not fit `Rational`; the caller reports it on the call.
+pub(crate) fn math_fn_result_type(
+    name: &str,
+    args: &[CompiledExpr],
+) -> Result<Type, ResultDimensionOverflow> {
     let first = args.first();
-    match name {
+    Ok(match name {
         // `vec(list)` → Vector{n, quantity}.
         "vec" => {
             let (n, quantity) = first.map_or((0, Type::dimensionless_scalar()), list_shape);
@@ -213,7 +389,9 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
         // `matrix(rows)` → rank-2 Tensor; n = column count from a depth-2 list.
         // D5: an M×N matrix projects to `n = column count`; the row count M is
         // intentionally DISCARDED (`Type::Tensor` carries a single `n`). Future
-        // consumers reading `Type::Tensor.n` must NOT assume a square N×N matrix.
+        // consumers reading `Type::Tensor.n` must NOT assume a square N×N matrix,
+        // nor which dimension `n` is: `transpose` keeps `n`, so there it is the
+        // row count.
         "matrix" => {
             let (n, quantity) = first.map_or((0, Type::dimensionless_scalar()), matrix_shape);
             Type::Tensor {
@@ -240,14 +418,14 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
         // ── §3 operation family (task 4182 δ) ────────────────────────────────
         // Scalar / element-wise fns.
 
-        // `sqrt` halves the dimension exponents (`Q.root(2)`); a dimensionless
+        // `sqrt` halves the dimension exponents (`Q^(1/2)`); a dimensionless
         // result routes back to `Type::dimensionless_scalar()` (not `Scalar{DIMENSIONLESS}`) so the
         // cell type matches the eval `Value::Real`.
         "sqrt" => {
             let dim = first.map_or(DimensionVector::DIMENSIONLESS, |a| {
                 arg_dimension(&a.result_type)
             });
-            scalar_or_real(dim.root(2))
+            scalar_or_real(dim.checked_root(2).ok_or(ResultDimensionOverflow)?)
         }
         // `abs` is identity over the arg type, EXCEPT it strips a `Complex<Inner>`
         // to its inner type (|z| of a complex is the real magnitude).
@@ -282,20 +460,34 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
         // Vector ops.
         // `dot` multiplies the operand quantity dimensions → a scalar (Real iff
         // both dimensionless).
-        "dot" => scalar_or_real(arg_vector_quantity(args, 0).mul(&arg_vector_quantity(args, 1))),
+        "dot" => scalar_or_real(
+            arg_vector_quantity(args, 0)
+                .checked_mul(&arg_vector_quantity(args, 1))
+                .ok_or(ResultDimensionOverflow)?,
+        ),
         // `cross` stays a 3-vector whose quantity is Q1·Q2.
         "cross" => Type::Vector {
             n: 3,
             quantity: Box::new(scalar_or_real(
-                arg_vector_quantity(args, 0).mul(&arg_vector_quantity(args, 1)),
+                arg_vector_quantity(args, 0)
+                    .checked_mul(&arg_vector_quantity(args, 1))
+                    .ok_or(ResultDimensionOverflow)?,
             )),
         },
         // `normalize` is dimensionless and preserves N (degrade n→0 if unknown,
-        // but STILL a Vector variant — never the first-arg type, D7).
-        "normalize" => Type::Vector {
-            n: first.map_or(0, |a| vector_n(&a.result_type)),
-            quantity: Box::new(Type::dimensionless_scalar()),
+        // but STILL a Vector variant — never the first-arg type, D7). A
+        // Direction is already unit: normalize is its identity (direction C6).
+        "normalize" => match first.map(|a| &a.result_type) {
+            Some(Type::Direction) => Type::Direction,
+            _ => Type::Vector {
+                n: first.map_or(0, |a| vector_n(&a.result_type)),
+                quantity: Box::new(Type::dimensionless_scalar()),
+            },
         },
+        // `vector(d)` is direction-typing C5's conversion; its codomain does not
+        // depend on the argument (a non-Direction argument is diagnosed by
+        // `direction_operators::check_math_direction_operands`).
+        "vector" => Type::vec3(Type::dimensionless_scalar()),
         // `magnitude` collapses a vector to its quantity scalar.
         "magnitude" => scalar_or_real(arg_vector_quantity(args, 0)),
         // `outer` is a rank-2 Tensor; n = column count = second-arg N (degrade
@@ -304,7 +496,9 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
             rank: 2,
             n: args.get(1).map_or(0, |a| vector_n(&a.result_type)),
             quantity: Box::new(scalar_or_real(
-                arg_vector_quantity(args, 0).mul(&arg_vector_quantity(args, 1)),
+                arg_vector_quantity(args, 0)
+                    .checked_mul(&arg_vector_quantity(args, 1))
+                    .ok_or(ResultDimensionOverflow)?,
             )),
         },
 
@@ -314,8 +508,9 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
         // reaching here are only Tensor/Matrix.
         //
         // `determinant` of an N×N matrix scales as Q^N. N is read from the
-        // matrix shape (capped into the i8 domain `pow` accepts); a dimensionless
-        // result routes back to Real.
+        // matrix shape; an N beyond `i16`, or a Q^N that does not fit `Rational`,
+        // is a result-dimension overflow, the same rule eval applies. A
+        // dimensionless result routes back to Real.
         //
         // Kind-preserving degrade (D7): when the matrix shape N is NOT statically
         // known (`arg_matrix_n` degrades to 0 — a non-Tensor/Matrix arg or a
@@ -334,7 +529,10 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
             if n == 0 && !q.is_dimensionless() {
                 Type::Scalar { dimension: q }
             } else {
-                scalar_or_real(q.pow(clamp_i8(n)))
+                let power = i16::try_from(n)
+                    .ok()
+                    .and_then(|n| q.checked_pow_rational(Rational::new(n, 1)));
+                scalar_or_real(power.ok_or(ResultDimensionOverflow)?)
             }
         }
         // `inverse` negates the quantity dimension (Q⁻¹) and preserves the shape.
@@ -343,14 +541,22 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
             rank: 2,
             n: arg_matrix_n(args, 0),
             quantity: Box::new(scalar_or_real(
-                DimensionVector::DIMENSIONLESS.div(&arg_matrix_quantity(args, 0)),
+                DimensionVector::DIMENSIONLESS
+                    .checked_div(&arg_matrix_quantity(args, 0))
+                    .ok_or(ResultDimensionOverflow)?,
             )),
         },
-        // `transpose` preserves shape + quantity: identity over a statically
-        // shaped matrix; otherwise degrade to a rank-2 Tensor variant (never the
-        // first-arg type, D7).
+        // `transpose` preserves the quantity. A Matrix's rows and columns swap. A
+        // rank-2 Tensor's `n` names one of its two dimensions (D5), which transpose
+        // keeps, so the Tensor comes back unchanged. Anything else degrades to a
+        // rank-2 Tensor variant (never the first-arg type, D7).
         "transpose" => match first.map(|a| &a.result_type) {
-            Some(t @ (Type::Tensor { .. } | Type::Matrix { .. })) => t.clone(),
+            Some(Type::Matrix { m, n, quantity }) => Type::Matrix {
+                m: *n,
+                n: *m,
+                quantity: quantity.clone(),
+            },
+            Some(t @ Type::Tensor { .. }) => t.clone(),
             _ => Type::Tensor {
                 rank: 2,
                 n: arg_matrix_n(args, 0),
@@ -412,7 +618,7 @@ pub(crate) fn math_fn_result_type(name: &str, args: &[CompiledExpr]) -> Type {
         "asin" | "acos" | "atan" | "atan2" => Type::angle(),
 
         _ => Type::dimensionless_scalar(),
-    }
+    })
 }
 
 /// The quantity dimension of a `Vector` or `Point` operand (its `quantity`
@@ -475,14 +681,6 @@ fn arg_matrix_quantity(args: &[CompiledExpr], i: usize) -> DimensionVector {
     })
 }
 
-/// Clamp a matrix dimension `n` (a `usize`) into the `i8` domain
-/// [`DimensionVector::pow`] accepts, saturating at `i8::MAX`. Realistic matrices
-/// are tiny; this only guards a pathological/overflowing `N` from silently
-/// wrapping on the `as i8` cast (the determinant `Q^N` arm).
-fn clamp_i8(n: usize) -> i8 {
-    n.min(i8::MAX as usize) as i8
-}
-
 /// The inner quantity type of a `Complex<Inner>` operand (clone `Inner`); for a
 /// non-Complex arg, degrade to a scalar carrying the arg's dimension
 /// (`Scalar<Q>`, or `Real` if dimensionless). Used by `real` / `imag` /
@@ -525,9 +723,9 @@ fn scalar_or_real(dim: DimensionVector) -> Type {
 
 /// The quantity a literal's elements agree on: element `[0]`'s `Type` when every
 /// element has the same [`arg_dimension`] (so `Int` beside `Real` agrees), else
-/// `Type::dimensionless_scalar()` — also for no elements. Why that degrade
-/// target silences the quantity rule: `reify_core::ty`'s module doc, *What the
-/// arg side infers from a literal*.
+/// `Type::dimensionless_scalar()` — also for no elements. The quantity rule
+/// compares that degrade target as dimensionless: `reify_core::ty`'s module doc,
+/// *What the arg side infers from a literal*.
 fn homogeneous_quantity<'a>(elems: impl IntoIterator<Item = &'a Type>) -> Type {
     let mut elems = elems.into_iter();
     let Some(first) = elems.next() else {
@@ -650,6 +848,14 @@ fn reduce_field_codomain(codomain: &Type) -> Type {
 mod tests {
     use super::*;
 
+    /// `math_fn_result_type(name, args)`, which must not overflow; the panic
+    /// message names `name`.
+    #[track_caller]
+    fn result_type_of(name: &str, args: &[CompiledExpr]) -> Type {
+        math_fn_result_type(name, args)
+            .unwrap_or_else(|overflow| panic!("{name}: unexpected {overflow:?}"))
+    }
+
     /// The eight construction-builtin names, frozen by the §3 contract (task
     /// 4622 adds vec3/vec2; task 5344 adds point3/point2). Local fixture so a
     /// drift in `MATH_CONSTRUCTION_NAMES` is caught against an independent list
@@ -751,8 +957,10 @@ mod tests {
     /// fallback). Local fixture so a drift in `MATH_OPERATION_NAMES` is caught
     /// against an independent list rather than against itself (mirrors
     /// `EXPECTED_NAMES` for the construction family). §1.2 trig is deliberately
-    /// EXCLUDED — see task-4182 / esc-4182-74.
-    const EXPECTED_OPERATION_NAMES: [&str; 26] = [
+    /// EXCLUDED — see task-4182 / esc-4182-74. One later member, outside that
+    /// probe: `vector`, direction-typing C5's `Direction -> Vector3<Dimensionless>`
+    /// conversion.
+    const EXPECTED_OPERATION_NAMES: [&str; 27] = [
         // scalar / element-wise
         "sqrt",
         "abs",
@@ -766,6 +974,7 @@ mod tests {
         "dot",
         "cross",
         "normalize",
+        "vector",
         "magnitude",
         "outer",
         // matrix ops
@@ -798,9 +1007,9 @@ mod tests {
         }
     }
 
-    /// `MATH_OPERATION_NAMES` is exactly the pre-1 frozen operation set —
-    /// membership both ways plus an exact count (so neither a missing nor an
-    /// extra name slips through), mirroring
+    /// `MATH_OPERATION_NAMES` is exactly the pre-1 frozen operation set plus
+    /// `vector` — membership both ways plus an exact count (so neither a
+    /// missing nor an extra name slips through), mirroring
     /// `math_construction_names_are_exactly_the_eight`.
     #[test]
     fn math_operation_names_are_exactly_the_frozen_set() {
@@ -1004,7 +1213,7 @@ mod tests {
             Type::dimensionless_scalar(),
         );
         assert_eq!(
-            math_fn_result_type("vec", &[arg]),
+            result_type_of("vec", &[arg]),
             Type::Vector {
                 n: 3,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1020,7 +1229,7 @@ mod tests {
         };
         let arg = list_lit(vec![length_elem(1.0), length_elem(2.0)], len_ty.clone());
         assert_eq!(
-            math_fn_result_type("vec", &[arg]),
+            result_type_of("vec", &[arg]),
             Type::Vector {
                 n: 2,
                 quantity: Box::new(len_ty)
@@ -1042,7 +1251,7 @@ mod tests {
             Type::dimensionless_scalar(),
         );
         assert_eq!(
-            math_fn_result_type("vec", &[arg]),
+            result_type_of("vec", &[arg]),
             Type::Vector {
                 n: 3,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1062,7 +1271,7 @@ mod tests {
             Type::dimensionless_scalar(),
         );
         assert_eq!(
-            math_fn_result_type("vec", &[arg]),
+            result_type_of("vec", &[arg]),
             Type::Vector {
                 n: 2,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1080,7 +1289,7 @@ mod tests {
             Type::dimensionless_scalar(),
         );
         assert_eq!(
-            math_fn_result_type("diag", &[arg]),
+            result_type_of("diag", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 3,
@@ -1104,7 +1313,7 @@ mod tests {
             Type::dimensionless_scalar(),
         );
         assert_eq!(
-            math_fn_result_type("vec", &[arg]),
+            result_type_of("vec", &[arg]),
             Type::Vector {
                 n: 2,
                 quantity: Box::new(Type::Int)
@@ -1127,7 +1336,7 @@ mod tests {
             Type::dimensionless_scalar(),
         );
         assert_eq!(
-            math_fn_result_type("vec", &[arg]),
+            result_type_of("vec", &[arg]),
             Type::Vector {
                 n: 2,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1149,7 +1358,7 @@ mod tests {
     fn vec3_result_type_dimensionless_is_vector_n3_real() {
         let args = vec![real_elem(0.0), real_elem(0.0), real_elem(1.0)];
         assert_eq!(
-            math_fn_result_type("vec3", &args),
+            result_type_of("vec3", &args),
             Type::Vector {
                 n: 3,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1170,7 +1379,7 @@ mod tests {
         };
         let args = vec![length_elem(1.0), length_elem(2.0)];
         assert_eq!(
-            math_fn_result_type("vec2", &args),
+            result_type_of("vec2", &args),
             Type::Vector {
                 n: 2,
                 quantity: Box::new(len_ty)
@@ -1191,7 +1400,7 @@ mod tests {
     fn vec3_result_type_heterogeneous_components_degrade_quantity_to_dimensionless() {
         let args = vec![length_elem(1.0), real_elem(0.0), real_elem(0.0)];
         assert_eq!(
-            math_fn_result_type("vec3", &args),
+            result_type_of("vec3", &args),
             Type::Vector {
                 n: 3,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1207,7 +1416,7 @@ mod tests {
     fn point3_result_type_heterogeneous_components_degrade_quantity_to_dimensionless() {
         let args = vec![length_elem(1.0), real_elem(0.0), real_elem(0.0)];
         assert_eq!(
-            math_fn_result_type("point3", &args),
+            result_type_of("point3", &args),
             Type::Point {
                 n: 3,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1223,7 +1432,7 @@ mod tests {
     fn vec2_result_type_cross_dimension_components_degrade_quantity_to_dimensionless() {
         let args = vec![length_elem(1.0), mass_elem(2.0)];
         assert_eq!(
-            math_fn_result_type("vec2", &args),
+            result_type_of("vec2", &args),
             Type::Vector {
                 n: 2,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1251,7 +1460,7 @@ mod tests {
         };
         let args = vec![length_elem(0.0), length_elem(0.0), length_elem(0.0)];
         assert_eq!(
-            math_fn_result_type("point3", &args),
+            result_type_of("point3", &args),
             Type::Point {
                 n: 3,
                 quantity: Box::new(len_ty)
@@ -1271,7 +1480,7 @@ mod tests {
         };
         let args = vec![length_elem(1.0), length_elem(2.0)];
         assert_eq!(
-            math_fn_result_type("point2", &args),
+            result_type_of("point2", &args),
             Type::Point {
                 n: 2,
                 quantity: Box::new(len_ty)
@@ -1291,7 +1500,7 @@ mod tests {
     fn point3_result_type_dimensionless_is_point_n3_real() {
         let args = vec![real_elem(0.0), real_elem(0.0), real_elem(1.0)];
         assert_eq!(
-            math_fn_result_type("point3", &args),
+            result_type_of("point3", &args),
             Type::Point {
                 n: 3,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1319,7 +1528,7 @@ mod tests {
         let args3 = vec![length_elem(0.0), length_elem(0.0), length_elem(0.0)];
         let args2 = vec![length_elem(0.0), length_elem(0.0)];
         for (name, args) in [("point3", &args3), ("point2", &args2)] {
-            let ty = math_fn_result_type(name, args);
+            let ty = result_type_of(name, args);
             assert!(
                 matches!(ty, Type::Point { .. }),
                 "{name}(..) must resolve to a Type::Point, got {ty:?}"
@@ -1346,7 +1555,7 @@ mod tests {
             vec![real_elem(3.0), real_elem(4.0)],
         ]);
         assert_eq!(
-            math_fn_result_type("matrix", &[arg]),
+            result_type_of("matrix", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 2,
@@ -1367,7 +1576,7 @@ mod tests {
             vec![real_elem(0.0), real_elem(0.0), real_elem(0.0)],
         ]);
         assert_eq!(
-            math_fn_result_type("matrix", &[arg]),
+            result_type_of("matrix", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 3,
@@ -1394,7 +1603,7 @@ mod tests {
             ],
         ]);
         assert_eq!(
-            math_fn_result_type("matrix", &[arg]),
+            result_type_of("matrix", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 2,
@@ -1430,7 +1639,7 @@ mod tests {
             })),
         );
         assert_eq!(
-            math_fn_result_type("matrix", &[arg]),
+            result_type_of("matrix", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 2,
@@ -1447,7 +1656,7 @@ mod tests {
     fn matrix_result_type_empty_first_row_degrades_quantity_to_dimensionless() {
         let arg = matrix_lit(vec![vec![], vec![length_elem(1.0), length_elem(2.0)]]);
         assert_eq!(
-            math_fn_result_type("matrix", &[arg]),
+            result_type_of("matrix", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 0,
@@ -1471,7 +1680,7 @@ mod tests {
             vec![length_elem(0.0), length_elem(1.0)],
         ]);
         assert_eq!(
-            math_fn_result_type("matrix", &[arg]),
+            result_type_of("matrix", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 2,
@@ -1489,7 +1698,7 @@ mod tests {
             Type::dimensionless_scalar(),
         );
         assert_eq!(
-            math_fn_result_type("diag", &[arg]),
+            result_type_of("diag", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 3,
@@ -1504,7 +1713,7 @@ mod tests {
     fn identity_result_type_is_tensor_rank2_n4_real() {
         let arg = CompiledExpr::literal(Value::Int(4), Type::Int);
         assert_eq!(
-            math_fn_result_type("identity", &[arg]),
+            result_type_of("identity", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 4,
@@ -1524,7 +1733,7 @@ mod tests {
             ValueCellId::new("S", "x"),
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
-        let result = math_fn_result_type("vec", &[arg]);
+        let result = result_type_of("vec", &[arg]);
         assert!(
             !matches!(result, Type::List(_)),
             "non-literal vec arg must NOT degrade to Type::List (D7), got {result:?}"
@@ -1556,7 +1765,7 @@ mod tests {
             ValueCellId::new("S", "m"),
             Type::List(Box::new(Type::List(Box::new(Type::dimensionless_scalar())))),
         );
-        let result = math_fn_result_type("matrix", &[arg]);
+        let result = result_type_of("matrix", &[arg]);
         assert!(
             !matches!(result, Type::List(_)),
             "non-literal matrix arg must NOT degrade to Type::List (D7), got {result:?}"
@@ -1576,7 +1785,7 @@ mod tests {
             vec![real_elem(1.0), real_elem(2.0)],
             Type::dimensionless_scalar(),
         );
-        let result = math_fn_result_type("matrix", &[arg]);
+        let result = result_type_of("matrix", &[arg]);
         assert!(
             !matches!(result, Type::List(_)),
             "matrix with a non-list first row must NOT degrade to Type::List (D7), got {result:?}"
@@ -1595,7 +1804,7 @@ mod tests {
             ValueCellId::new("S", "d"),
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
-        let result = math_fn_result_type("diag", &[arg]);
+        let result = result_type_of("diag", &[arg]);
         assert!(
             !matches!(result, Type::List(_)),
             "non-literal diag arg must NOT degrade to Type::List (D7), got {result:?}"
@@ -1627,7 +1836,7 @@ mod tests {
             ),
         ];
         for (label, arg) in cases {
-            let result = math_fn_result_type("identity", &[arg]);
+            let result = result_type_of("identity", &[arg]);
             assert!(
                 !matches!(result, Type::Int),
                 "identity degrade ({label}) must NOT yield Type::Int (D7), got {result:?}"
@@ -1654,7 +1863,7 @@ mod tests {
             vec![real_elem(4.0), real_elem(5.0), real_elem(6.0)],
         ]);
         assert_eq!(
-            math_fn_result_type("matrix", &[arg]),
+            result_type_of("matrix", &[arg]),
             Type::Tensor {
                 rank: 2,
                 n: 3, // column count (3), NOT row count (2) — D5
@@ -1684,7 +1893,7 @@ mod tests {
     fn sqrt_of_area_is_length() {
         let area = sca(DimensionVector::LENGTH.pow(2)); // == AREA
         assert_eq!(
-            math_fn_result_type("sqrt", &[typed(area)]),
+            result_type_of("sqrt", &[typed(area)]),
             sca(DimensionVector::LENGTH)
         );
     }
@@ -1694,7 +1903,7 @@ mod tests {
     #[test]
     fn sqrt_of_real_is_real() {
         assert_eq!(
-            math_fn_result_type("sqrt", &[real_elem(4.0)]),
+            result_type_of("sqrt", &[real_elem(4.0)]),
             Type::dimensionless_scalar()
         );
     }
@@ -1703,7 +1912,7 @@ mod tests {
     #[test]
     fn abs_of_scalar_preserves_dimension() {
         assert_eq!(
-            math_fn_result_type("abs", &[length_elem(1.0)]),
+            result_type_of("abs", &[length_elem(1.0)]),
             sca(DimensionVector::LENGTH)
         );
     }
@@ -1712,17 +1921,14 @@ mod tests {
     #[test]
     fn abs_of_complex_strips_to_inner_scalar() {
         let z = typed(Type::Complex(Box::new(sca(DimensionVector::LENGTH))));
-        assert_eq!(
-            math_fn_result_type("abs", &[z]),
-            sca(DimensionVector::LENGTH)
-        );
+        assert_eq!(result_type_of("abs", &[z]), sca(DimensionVector::LENGTH));
     }
 
     /// sign is dimensionless regardless of arg → `Type::dimensionless_scalar()`.
     #[test]
     fn sign_is_real() {
         assert_eq!(
-            math_fn_result_type("sign", &[length_elem(1.0)]),
+            result_type_of("sign", &[length_elem(1.0)]),
             Type::dimensionless_scalar()
         );
     }
@@ -1732,7 +1938,7 @@ mod tests {
     #[test]
     fn pow_is_real() {
         assert_eq!(
-            math_fn_result_type("pow", &[length_elem(1.0), real_elem(2.0)]),
+            result_type_of("pow", &[length_elem(1.0), real_elem(2.0)]),
             Type::dimensionless_scalar()
         );
     }
@@ -1743,15 +1949,15 @@ mod tests {
     #[test]
     fn min_max_are_kind_preserving_identity() {
         assert_eq!(
-            math_fn_result_type("min", &[length_elem(1.0), length_elem(2.0)]),
+            result_type_of("min", &[length_elem(1.0), length_elem(2.0)]),
             sca(DimensionVector::LENGTH)
         );
         assert_eq!(
-            math_fn_result_type("max", &[length_elem(1.0), length_elem(2.0)]),
+            result_type_of("max", &[length_elem(1.0), length_elem(2.0)]),
             sca(DimensionVector::LENGTH)
         );
         assert_eq!(
-            math_fn_result_type("max", &[real_elem(1.0), real_elem(2.0)]),
+            result_type_of("max", &[real_elem(1.0), real_elem(2.0)]),
             Type::dimensionless_scalar(),
             "max(Real,Real) must stay Real (kind-preserving identity), not Scalar"
         );
@@ -1761,14 +1967,14 @@ mod tests {
     #[test]
     fn clamp_lerp_are_identity() {
         assert_eq!(
-            math_fn_result_type(
+            result_type_of(
                 "clamp",
                 &[length_elem(1.0), length_elem(0.0), length_elem(2.0)]
             ),
             sca(DimensionVector::LENGTH)
         );
         assert_eq!(
-            math_fn_result_type(
+            result_type_of(
                 "lerp",
                 &[length_elem(0.0), length_elem(2.0), real_elem(0.5)]
             ),
@@ -1792,7 +1998,7 @@ mod tests {
     fn dot_of_length_vectors_is_area() {
         let v = typed(vecq(2, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("dot", &[v.clone(), v]),
+            result_type_of("dot", &[v.clone(), v]),
             sca(DimensionVector::LENGTH.mul(&DimensionVector::LENGTH))
         );
     }
@@ -1804,7 +2010,7 @@ mod tests {
         let a = typed(vecq(3, DimensionVector::LENGTH));
         let b = typed(vecq(3, DimensionVector::FORCE));
         assert_eq!(
-            math_fn_result_type("cross", &[a, b]),
+            result_type_of("cross", &[a, b]),
             Type::Vector {
                 n: 3,
                 quantity: Box::new(sca(DimensionVector::LENGTH.mul(&DimensionVector::FORCE)))
@@ -1817,7 +2023,7 @@ mod tests {
     fn normalize_is_dimensionless_vector_preserving_n() {
         let v = typed(vecq(4, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("normalize", &[v]),
+            result_type_of("normalize", &[v]),
             Type::Vector {
                 n: 4,
                 quantity: Box::new(Type::dimensionless_scalar())
@@ -1830,7 +2036,7 @@ mod tests {
     fn magnitude_is_quantity_scalar() {
         let v = typed(vecq(3, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("magnitude", &[v]),
+            result_type_of("magnitude", &[v]),
             sca(DimensionVector::LENGTH)
         );
     }
@@ -1844,7 +2050,7 @@ mod tests {
             quantity: Box::new(sca(DimensionVector::LENGTH)),
         });
         assert_eq!(
-            math_fn_result_type("magnitude", &[p]),
+            result_type_of("magnitude", &[p]),
             sca(DimensionVector::LENGTH)
         );
     }
@@ -1859,7 +2065,7 @@ mod tests {
             quantity: Box::new(sca(DimensionVector::LENGTH)),
         });
         assert_eq!(
-            math_fn_result_type("dot", &[p.clone(), p]),
+            result_type_of("dot", &[p.clone(), p]),
             sca(DimensionVector::LENGTH.mul(&DimensionVector::LENGTH))
         );
     }
@@ -1872,7 +2078,7 @@ mod tests {
         let a = typed(vecq(2, DimensionVector::LENGTH));
         let b = typed(vecq(3, DimensionVector::FORCE));
         assert_eq!(
-            math_fn_result_type("outer", &[a, b]),
+            result_type_of("outer", &[a, b]),
             Type::Tensor {
                 rank: 2,
                 n: 3,
@@ -1900,7 +2106,7 @@ mod tests {
     fn determinant_of_4x4_length_is_length_pow4() {
         let m = typed(tenq(4, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("determinant", &[m]),
+            result_type_of("determinant", &[m]),
             sca(DimensionVector::LENGTH.pow(4))
         );
     }
@@ -1910,7 +2116,7 @@ mod tests {
     fn determinant_of_2x2_length_is_area() {
         let m = typed(tenq(2, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("determinant", &[m]),
+            result_type_of("determinant", &[m]),
             sca(DimensionVector::AREA),
             "determinant of a 2x2 Length matrix must be Scalar<Area> (Length²)"
         );
@@ -1921,7 +2127,7 @@ mod tests {
     fn determinant_reads_n_from_tensor_shape() {
         let m = typed(tenq(5, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("determinant", &[m]),
+            result_type_of("determinant", &[m]),
             sca(DimensionVector::LENGTH.pow(5)),
             "determinant must read N from Type::Tensor.n (5×5 → Length⁵)"
         );
@@ -1944,7 +2150,7 @@ mod tests {
             n: 0,
             quantity: Box::new(sca(DimensionVector::LENGTH)),
         });
-        let result = math_fn_result_type("determinant", &[m]);
+        let result = result_type_of("determinant", &[m]);
         assert!(
             matches!(result, Type::Scalar { .. }),
             "determinant with unknown N but dimensioned Q must stay a Scalar variant \
@@ -1960,7 +2166,7 @@ mod tests {
     fn determinant_unknown_n_dimensionless_stays_real() {
         let m = typed(ten_real(0));
         assert_eq!(
-            math_fn_result_type("determinant", &[m]),
+            result_type_of("determinant", &[m]),
             Type::dimensionless_scalar(),
             "determinant with unknown N and dimensionless Q must stay Real"
         );
@@ -1972,7 +2178,7 @@ mod tests {
     fn inverse_of_length_matrix_is_inverse_length_tensor() {
         let m = typed(tenq(3, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("inverse", &[m]),
+            result_type_of("inverse", &[m]),
             Type::Tensor {
                 rank: 2,
                 n: 3,
@@ -1988,9 +2194,26 @@ mod tests {
     fn transpose_is_identity_over_tensor() {
         let m = tenq(3, DimensionVector::LENGTH);
         assert_eq!(
-            math_fn_result_type("transpose", &[typed(m.clone())]),
+            result_type_of("transpose", &[typed(m.clone())]),
             m,
             "transpose(Tensor<2,N,Q>) must be the identical Tensor<2,N,Q>"
+        );
+    }
+
+    /// transpose of an M×N Matrix is the N×M Matrix of the same quantity; a square
+    /// Matrix comes back unchanged.
+    #[test]
+    fn transpose_swaps_the_rows_and_cols_of_a_matrix() {
+        let length = || sca(DimensionVector::LENGTH);
+        assert_eq!(
+            result_type_of("transpose", &[typed(Type::matrix(2, 3, length()))]),
+            Type::matrix(3, 2, length()),
+            "transpose(Matrix<2,3,Q>) must be Matrix<3,2,Q>"
+        );
+        assert_eq!(
+            result_type_of("transpose", &[typed(Type::matrix(2, 2, length()))]),
+            Type::matrix(2, 2, length()),
+            "transpose(Matrix<2,2,Q>) must be the identical Matrix<2,2,Q>"
         );
     }
 
@@ -1999,10 +2222,7 @@ mod tests {
     #[test]
     fn trace_is_quantity_scalar() {
         let m = typed(tenq(3, DimensionVector::LENGTH));
-        assert_eq!(
-            math_fn_result_type("trace", &[m]),
-            sca(DimensionVector::LENGTH)
-        );
+        assert_eq!(result_type_of("trace", &[m]), sca(DimensionVector::LENGTH));
     }
 
     // ── Operation result-type: spectral ops ──────────────────────────────────
@@ -2024,7 +2244,7 @@ mod tests {
     fn eigenvalues_of_length_matrix_is_list_of_scalar() {
         let m = typed(tenq(3, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("eigenvalues", &[m]),
+            result_type_of("eigenvalues", &[m]),
             Type::List(Box::new(sca(DimensionVector::LENGTH)))
         );
     }
@@ -2035,7 +2255,7 @@ mod tests {
     #[test]
     fn eigenvalues_of_dimensionless_matrix_is_list_of_real() {
         assert_eq!(
-            math_fn_result_type("eigenvalues", &[typed(ten_real(3))]),
+            result_type_of("eigenvalues", &[typed(ten_real(3))]),
             Type::List(Box::new(Type::dimensionless_scalar()))
         );
     }
@@ -2046,7 +2266,7 @@ mod tests {
     fn complex_eigenvalues_of_length_matrix_is_list_of_complex_scalar() {
         let m = typed(tenq(3, DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("complex_eigenvalues", &[m]),
+            result_type_of("complex_eigenvalues", &[m]),
             Type::List(Box::new(Type::Complex(Box::new(sca(
                 DimensionVector::LENGTH
             )))))
@@ -2057,7 +2277,7 @@ mod tests {
     #[test]
     fn complex_eigenvalues_of_dimensionless_matrix_is_list_of_complex_real() {
         assert_eq!(
-            math_fn_result_type("complex_eigenvalues", &[typed(ten_real(3))]),
+            result_type_of("complex_eigenvalues", &[typed(ten_real(3))]),
             Type::List(Box::new(Type::Complex(Box::new(
                 Type::dimensionless_scalar()
             ))))
@@ -2072,16 +2292,13 @@ mod tests {
         let m = typed(tenq(4, DimensionVector::LENGTH));
         assert!(
             matches!(
-                math_fn_result_type("eigenvalues", std::slice::from_ref(&m)),
+                result_type_of("eigenvalues", std::slice::from_ref(&m)),
                 Type::List(_)
             ),
             "eigenvalues must be a Type::List, not the first-arg Tensor"
         );
         assert!(
-            matches!(
-                math_fn_result_type("complex_eigenvalues", &[m]),
-                Type::List(_)
-            ),
+            matches!(result_type_of("complex_eigenvalues", &[m]), Type::List(_)),
             "complex_eigenvalues must be a Type::List, not the first-arg Tensor"
         );
     }
@@ -2096,7 +2313,7 @@ mod tests {
         let re = typed(sca(DimensionVector::LENGTH));
         let im = typed(sca(DimensionVector::LENGTH));
         assert_eq!(
-            math_fn_result_type("complex", &[re, im]),
+            result_type_of("complex", &[re, im]),
             Type::Complex(Box::new(sca(DimensionVector::LENGTH)))
         );
     }
@@ -2106,7 +2323,7 @@ mod tests {
     #[test]
     fn complex_of_reals_is_complex_real() {
         assert_eq!(
-            math_fn_result_type("complex", &[real_elem(1.0), real_elem(2.0)]),
+            result_type_of("complex", &[real_elem(1.0), real_elem(2.0)]),
             Type::Complex(Box::new(Type::dimensionless_scalar()))
         );
     }
@@ -2116,10 +2333,7 @@ mod tests {
     #[test]
     fn real_strips_complex_to_inner() {
         let z = typed(Type::Complex(Box::new(sca(DimensionVector::LENGTH))));
-        assert_eq!(
-            math_fn_result_type("real", &[z]),
-            sca(DimensionVector::LENGTH)
-        );
+        assert_eq!(result_type_of("real", &[z]), sca(DimensionVector::LENGTH));
     }
 
     /// imag strips the Complex to its inner quantity:
@@ -2127,10 +2341,7 @@ mod tests {
     #[test]
     fn imag_strips_complex_to_inner() {
         let z = typed(Type::Complex(Box::new(sca(DimensionVector::LENGTH))));
-        assert_eq!(
-            math_fn_result_type("imag", &[z]),
-            sca(DimensionVector::LENGTH)
-        );
+        assert_eq!(result_type_of("imag", &[z]), sca(DimensionVector::LENGTH));
     }
 
     /// conjugate is identity over the Complex type:
@@ -2138,7 +2349,7 @@ mod tests {
     #[test]
     fn conjugate_is_identity_over_complex() {
         let z = Type::Complex(Box::new(sca(DimensionVector::LENGTH)));
-        assert_eq!(math_fn_result_type("conjugate", &[typed(z.clone())]), z);
+        assert_eq!(result_type_of("conjugate", &[typed(z.clone())]), z);
     }
 
     /// complex_magnitude collapses a Complex to its inner quantity scalar:
@@ -2147,7 +2358,7 @@ mod tests {
     fn complex_magnitude_is_inner_scalar() {
         let z = typed(Type::Complex(Box::new(sca(DimensionVector::LENGTH))));
         assert_eq!(
-            math_fn_result_type("complex_magnitude", &[z]),
+            result_type_of("complex_magnitude", &[z]),
             sca(DimensionVector::LENGTH)
         );
     }
@@ -2158,10 +2369,10 @@ mod tests {
     fn phase_and_arg_are_angle() {
         let z = typed(Type::Complex(Box::new(sca(DimensionVector::LENGTH))));
         assert_eq!(
-            math_fn_result_type("phase", std::slice::from_ref(&z)),
+            result_type_of("phase", std::slice::from_ref(&z)),
             Type::angle()
         );
-        assert_eq!(math_fn_result_type("arg", &[z]), Type::angle());
+        assert_eq!(result_type_of("arg", &[z]), Type::angle());
     }
 
     // ── Transcendental result-type contract (task 4352) ──────────────────────
@@ -2173,23 +2384,23 @@ mod tests {
     fn asin_acos_atan_atan2_are_angle() {
         let r = real_elem(0.5);
         assert_eq!(
-            math_fn_result_type("asin", std::slice::from_ref(&r)),
+            result_type_of("asin", std::slice::from_ref(&r)),
             Type::angle(),
             "asin must return Type::angle()"
         );
         assert_eq!(
-            math_fn_result_type("acos", std::slice::from_ref(&r)),
+            result_type_of("acos", std::slice::from_ref(&r)),
             Type::angle(),
             "acos must return Type::angle()"
         );
         assert_eq!(
-            math_fn_result_type("atan", std::slice::from_ref(&r)),
+            result_type_of("atan", std::slice::from_ref(&r)),
             Type::angle(),
             "atan must return Type::angle()"
         );
         // atan2 takes two args
         assert_eq!(
-            math_fn_result_type("atan2", &[real_elem(1.0), real_elem(1.0)]),
+            result_type_of("atan2", &[real_elem(1.0), real_elem(1.0)]),
             Type::angle(),
             "atan2 must return Type::angle()"
         );
@@ -2207,27 +2418,27 @@ mod tests {
     fn sin_cos_tan_exp_log_are_real() {
         let angle_arg = typed(sca(DimensionVector::ANGLE));
         assert_eq!(
-            math_fn_result_type("sin", std::slice::from_ref(&angle_arg)),
+            result_type_of("sin", std::slice::from_ref(&angle_arg)),
             Type::dimensionless_scalar(),
             "sin(Angle) must return a dimensionless Scalar (not Scalar<ANGLE>)"
         );
         assert_eq!(
-            math_fn_result_type("cos", std::slice::from_ref(&angle_arg)),
+            result_type_of("cos", std::slice::from_ref(&angle_arg)),
             Type::dimensionless_scalar(),
             "cos(Angle) must return a dimensionless Scalar (not Scalar<ANGLE>)"
         );
         assert_eq!(
-            math_fn_result_type("tan", std::slice::from_ref(&angle_arg)),
+            result_type_of("tan", std::slice::from_ref(&angle_arg)),
             Type::dimensionless_scalar(),
             "tan(Angle) must return a dimensionless Scalar (not Scalar<ANGLE>)"
         );
         assert_eq!(
-            math_fn_result_type("exp", &[real_elem(2.0)]),
+            result_type_of("exp", &[real_elem(2.0)]),
             Type::dimensionless_scalar(),
             "exp must return a dimensionless Scalar"
         );
         assert_eq!(
-            math_fn_result_type("log", &[real_elem(std::f64::consts::E)]),
+            result_type_of("log", &[real_elem(std::f64::consts::E)]),
             Type::dimensionless_scalar(),
             "log must return a dimensionless Scalar"
         );
@@ -2261,7 +2472,7 @@ mod tests {
     fn max_of_field_with_scalar_pressure_codomain_reduces_to_scalar_pressure() {
         let f = field_with_codomain(sca(DimensionVector::PRESSURE));
         assert_eq!(
-            math_fn_result_type("max", &[f]),
+            result_type_of("max", &[f]),
             sca(DimensionVector::PRESSURE),
             "max(Field<_,Scalar<PRESSURE>>) must reduce to Scalar<PRESSURE>"
         );
@@ -2275,7 +2486,7 @@ mod tests {
     fn max_of_field_with_real_codomain_reduces_to_real() {
         let f = field_with_codomain(Type::dimensionless_scalar());
         assert_eq!(
-            math_fn_result_type("max", &[f]),
+            result_type_of("max", &[f]),
             Type::dimensionless_scalar(),
             "max(Field<_,Real>) must reduce to Real (dimensionless)"
         );
@@ -2289,7 +2500,7 @@ mod tests {
     fn max_of_field_with_vector_pressure_codomain_reduces_to_scalar_pressure() {
         let f = field_with_codomain(vecq(3, DimensionVector::PRESSURE));
         assert_eq!(
-            math_fn_result_type("max", &[f]),
+            result_type_of("max", &[f]),
             sca(DimensionVector::PRESSURE),
             "max(Field<_,Vector{{Scalar<PRESSURE>}}>) must reduce to Scalar<PRESSURE>"
         );
@@ -2307,7 +2518,7 @@ mod tests {
             quantity: Box::new(Type::dimensionless_scalar()),
         });
         assert_eq!(
-            math_fn_result_type("max", &[f]),
+            result_type_of("max", &[f]),
             Type::dimensionless_scalar(),
             "max(Field<_,Tensor<2,3,Real>>) must reduce to Real (dimensionless element quantity)"
         );
@@ -2321,7 +2532,7 @@ mod tests {
     fn min_of_field_with_scalar_pressure_codomain_reduces_to_scalar_pressure() {
         let f = field_with_codomain(sca(DimensionVector::PRESSURE));
         assert_eq!(
-            math_fn_result_type("min", &[f]),
+            result_type_of("min", &[f]),
             sca(DimensionVector::PRESSURE),
             "min(Field<_,Scalar<PRESSURE>>) must reduce to Scalar<PRESSURE>"
         );
@@ -2334,7 +2545,7 @@ mod tests {
     fn min_of_field_with_real_codomain_reduces_to_real() {
         let f = field_with_codomain(Type::dimensionless_scalar());
         assert_eq!(
-            math_fn_result_type("min", &[f]),
+            result_type_of("min", &[f]),
             Type::dimensionless_scalar(),
             "min(Field<_,Real>) must reduce to Real"
         );
@@ -2356,7 +2567,7 @@ mod tests {
             quantity: Box::new(Type::dimensionless_scalar()),
         });
         assert_eq!(
-            math_fn_result_type("max", &[f]),
+            result_type_of("max", &[f]),
             Type::dimensionless_scalar(),
             "max(Field<_,Matrix<3,3,Real>>) must reduce to Real (defensive branch mirrors \
              magnitude_codomain None → wrap_codomain → Value::Real)"
@@ -2369,19 +2580,371 @@ mod tests {
     #[test]
     fn min_max_scalar_combine_stays_identity_after_field_reduce_split() {
         assert_eq!(
-            math_fn_result_type("max", &[length_elem(1.0), length_elem(2.0)]),
+            result_type_of("max", &[length_elem(1.0), length_elem(2.0)]),
             sca(DimensionVector::LENGTH),
             "max(Length, Length) must stay Scalar<Length> (scalar combine, not field reduction)"
         );
         assert_eq!(
-            math_fn_result_type("min", &[length_elem(1.0), length_elem(2.0)]),
+            result_type_of("min", &[length_elem(1.0), length_elem(2.0)]),
             sca(DimensionVector::LENGTH),
             "min(Length, Length) must stay Scalar<Length> (scalar combine)"
         );
         assert_eq!(
-            math_fn_result_type("max", &[real_elem(1.0), real_elem(2.0)]),
+            result_type_of("max", &[real_elem(1.0), real_elem(2.0)]),
             Type::dimensionless_scalar(),
             "max(Real, Real) must stay Real (kind-preserving identity)"
+        );
+    }
+
+    // ── Forward-trig argument-dimension check ────────────────────────────────
+
+    fn trig_call_span() -> reify_core::SourceSpan {
+        reify_core::SourceSpan::new(0, 10)
+    }
+
+    /// Assert `name(arg)` pushes exactly one `ArgTypeMismatch` Error whose
+    /// message names the builtin and the word `Angle`, labelled at the call span.
+    fn assert_single_trig_rejection(name: &str, arg: CompiledExpr) {
+        let span = trig_call_span();
+        let mut diagnostics = Vec::new();
+        check_forward_trig_arg_dimensions(name, &[arg], span, &mut diagnostics);
+
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "{name}(<dimensioned>) must push exactly ONE diagnostic, got {diagnostics:?}"
+        );
+        let d = &diagnostics[0];
+        assert_eq!(
+            d.code,
+            Some(reify_core::DiagnosticCode::ArgTypeMismatch),
+            "{name}: diagnostic must reuse DiagnosticCode::ArgTypeMismatch"
+        );
+        assert_eq!(
+            d.severity,
+            reify_core::Severity::Error,
+            "{name}: diagnostic must be Error severity"
+        );
+        assert!(
+            d.message.contains(name),
+            "{name}: message must name the builtin, got {:?}",
+            d.message
+        );
+        assert!(
+            d.message.contains("Angle"),
+            "{name}: message must mention `Angle`, got {:?}",
+            d.message
+        );
+        let label = d
+            .labels
+            .first()
+            .unwrap_or_else(|| panic!("{name}: diagnostic must carry a label"));
+        assert_eq!(
+            label.span, span,
+            "{name}: label must be anchored at the passed call span"
+        );
+    }
+
+    /// `sin(5.0mm)` — LENGTH argument is rejected.
+    #[test]
+    fn sin_rejects_length_dimensioned_argument() {
+        assert_single_trig_rejection("sin", length_elem(0.005));
+    }
+
+    /// `cos(5.0mm)` — LENGTH argument is rejected.
+    #[test]
+    fn cos_rejects_length_dimensioned_argument() {
+        assert_single_trig_rejection("cos", length_elem(0.005));
+    }
+
+    /// `tan(5.0mm)` — LENGTH argument is rejected.
+    #[test]
+    fn tan_rejects_length_dimensioned_argument() {
+        assert_single_trig_rejection("tan", length_elem(0.005));
+    }
+
+    /// `sin(2.0kg)` — MASS argument is rejected too. Pins that the rule is
+    /// "any dimensioned non-ANGLE scalar", not a LENGTH special case.
+    #[test]
+    fn sin_rejects_mass_dimensioned_argument_not_just_length() {
+        assert_single_trig_rejection("sin", mass_elem(2.0));
+    }
+
+    fn assert_no_trig_diagnostic(name: &str, args: &[CompiledExpr], why: &str) {
+        let mut diagnostics = Vec::new();
+        check_forward_trig_arg_dimensions(name, args, trig_call_span(), &mut diagnostics);
+        assert!(
+            diagnostics.is_empty(),
+            "{name}: {why} must push nothing, got {diagnostics:?}"
+        );
+    }
+
+    /// A zero-arg call is an arity problem, not a dimension mismatch.
+    #[test]
+    fn forward_trig_with_no_args_pushes_nothing() {
+        assert_no_trig_diagnostic("sin", &[], "an empty arg list");
+    }
+
+    /// Gradualism: poison and unresolved args pass silently, including a
+    /// `Scalar<Q>` whose dimension is unresolved inside a generic fn body.
+    #[test]
+    fn forward_trig_skips_unresolved_args() {
+        let typed = |ty: Type| CompiledExpr::literal(Value::Undef, ty);
+        assert_no_trig_diagnostic("cos", &[typed(Type::Error)], "a Type::Error arg");
+        assert_no_trig_diagnostic(
+            "tan",
+            &[typed(Type::TypeParam("T".to_string()))],
+            "a Type::TypeParam arg",
+        );
+        assert_no_trig_diagnostic(
+            "sin",
+            &[typed(Type::ScalarParam("Q".to_string()))],
+            "a Type::ScalarParam arg",
+        );
+    }
+
+    /// Only `FORWARD_TRIG_NAMES` are gated: a dimensioned arg to `exp` or
+    /// `atan` passes here.
+    #[test]
+    fn non_forward_trig_names_are_not_checked() {
+        assert_no_trig_diagnostic("exp", &[length_elem(0.005)], "exp(Length)");
+        assert_no_trig_diagnostic("atan", &[length_elem(0.005)], "atan(Length)");
+    }
+
+    // ── min/max argument-kind check (task 11324) ─────────────────────────────
+
+    fn typed_arg(ty: Type) -> CompiledExpr {
+        CompiledExpr::literal(Value::Undef, ty)
+    }
+
+    fn min_max_diagnostics(name: &str, args: &[CompiledExpr]) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        check_min_max_arg_types(name, args, trig_call_span(), &mut diagnostics);
+        diagnostics
+    }
+
+    /// Assert one `ArgTypeMismatch` Error per entry of `expected`, the i-th
+    /// message containing `expected[i]`, so the test pins WHICH argument was
+    /// flagged and not only how many.
+    fn assert_min_max_rejected(name: &str, args: &[CompiledExpr], expected: &[&str]) {
+        let diagnostics = min_max_diagnostics(name, args);
+        assert_eq!(diagnostics.len(), expected.len(), "{name}: {diagnostics:?}");
+        for (d, fragment) in diagnostics.iter().zip(expected) {
+            assert_eq!(d.code, Some(reify_core::DiagnosticCode::ArgTypeMismatch));
+            assert_eq!(d.severity, reify_core::Severity::Error);
+            assert!(d.message.starts_with(&format!("{name}: ")), "{d:?}");
+            assert!(d.message.contains(fragment), "want {fragment:?}: {d:?}");
+        }
+    }
+
+    fn field_arg() -> CompiledExpr {
+        typed_arg(Type::Field {
+            domain: Box::new(Type::point3(Type::length())),
+            codomain: Box::new(Type::length()),
+        })
+    }
+
+    fn gradual_types() -> [Type; 4] {
+        [
+            Type::Error,
+            Type::TypeParam("T".to_string()),
+            Type::ScalarParam("Q".to_string()),
+            Type::Projection {
+                base: Box::new(Type::TypeParam("P".into())),
+                member: "MotionValue".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn min_of_a_set_is_rejected() {
+        let set = typed_arg(Type::Set(Box::new(Type::length())));
+        assert_min_max_rejected("min", &[set], &["argument 1 expects a Field, got Set<"]);
+    }
+
+    #[test]
+    fn max_of_a_list_is_rejected() {
+        let list = typed_arg(Type::List(Box::new(Type::length())));
+        assert_min_max_rejected("max", &[list], &["argument 1 expects a Field, got List<"]);
+    }
+
+    #[test]
+    fn min_of_a_set_and_a_scalar_is_rejected_on_the_set_only() {
+        let set = typed_arg(Type::Set(Box::new(Type::length())));
+        assert_min_max_rejected(
+            "min",
+            &[set, length_elem(0.001)],
+            &["argument 1 expects a scalar, got Set<"],
+        );
+    }
+
+    #[test]
+    fn min_max_reject_a_non_scalar_second_argument() {
+        let list = typed_arg(Type::List(Box::new(Type::length())));
+        assert_min_max_rejected(
+            "max",
+            &[length_elem(0.001), list],
+            &["argument 2 expects a scalar, got List<"],
+        );
+    }
+
+    #[test]
+    fn min_max_flag_every_offending_argument_in_order() {
+        let set = || typed_arg(Type::Set(Box::new(Type::length())));
+        assert_min_max_rejected(
+            "max",
+            &[set(), set()],
+            &["argument 1 expects a scalar", "argument 2 expects a scalar"],
+        );
+    }
+
+    /// The stdlib's scalar `min`/`max` is binary, so a lone scalar has no form.
+    #[test]
+    fn min_max_reject_a_lone_scalar() {
+        assert_min_max_rejected(
+            "max",
+            &[length_elem(0.001)],
+            &["argument 1 expects a Field, got Scalar["],
+        );
+    }
+
+    /// Eval's bounded reduction takes only a `BoundingBox` beside the Field.
+    #[test]
+    fn min_max_reject_a_field_beside_a_non_bounding_box() {
+        assert_min_max_rejected(
+            "min",
+            &[field_arg(), length_elem(0.001)],
+            &["argument 2 expects a BoundingBox, got Scalar["],
+        );
+    }
+
+    #[test]
+    fn min_max_reject_a_wrong_arity_as_an_arg_count_error() {
+        let three = [length_elem(0.001), length_elem(0.002), length_elem(0.003)];
+        for (name, args, got) in [("max", &three[..], 3), ("min", &[][..], 0)] {
+            let diagnostics = min_max_diagnostics(name, args);
+            assert_eq!(diagnostics.len(), 1, "{name}: {diagnostics:?}");
+            assert_eq!(diagnostics[0].severity, reify_core::Severity::Error);
+            assert_eq!(
+                diagnostics[0].message,
+                format!("{name}() expects 2 arguments: {name}(a, b), got {got}")
+            );
+        }
+    }
+
+    #[test]
+    fn min_max_accept_scalar_and_field_forms() {
+        assert!(min_max_diagnostics("min", &[length_elem(0.01), length_elem(0.02)]).is_empty());
+        assert!(min_max_diagnostics("max", &[typed_arg(Type::Int), real_elem(7.0)]).is_empty());
+        assert!(min_max_diagnostics("max", &[field_arg()]).is_empty());
+        assert!(min_max_diagnostics("min", &[field_arg()]).is_empty());
+        assert!(
+            min_max_diagnostics("max", &[field_arg(), typed_arg(Type::BoundingBox)]).is_empty(),
+            "max(field, bbox) is a reduction form"
+        );
+    }
+
+    #[test]
+    fn min_max_skip_unresolved_argument_types() {
+        for ty in gradual_types() {
+            assert!(min_max_diagnostics("min", &[typed_arg(ty.clone())]).is_empty());
+            assert!(
+                min_max_diagnostics("max", &[length_elem(0.001), typed_arg(ty.clone())]).is_empty()
+            );
+            assert!(min_max_diagnostics("max", &[field_arg(), typed_arg(ty)]).is_empty());
+        }
+    }
+
+    /// A gradual first argument may yet be a Field, so a `BoundingBox` beside
+    /// it is not flagged as a non-scalar (anti-cascade for `Type::Error`).
+    #[test]
+    fn min_max_defer_a_gradual_first_argument_beside_a_bounding_box() {
+        for ty in gradual_types() {
+            let args = [typed_arg(ty), typed_arg(Type::BoundingBox)];
+            assert!(min_max_diagnostics("max", &args).is_empty(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn min_max_reject_concrete_nominal_types() {
+        for ty in [
+            Type::StructureRef("Bolt".into()),
+            Type::TraitObject("Material".into()),
+            Type::Union(vec![
+                Type::StructureRef("A".into()),
+                Type::StructureRef("B".into()),
+            ]),
+            Type::Applied {
+                name: "C".into(),
+                args: vec![],
+            },
+        ] {
+            assert_min_max_rejected(
+                "min",
+                &[typed_arg(ty), length_elem(0.001)],
+                &["argument 1 expects a scalar"],
+            );
+        }
+    }
+
+    #[test]
+    fn min_max_check_ignores_other_names() {
+        let set = typed_arg(Type::Set(Box::new(Type::length())));
+        assert!(min_max_diagnostics("count", &[set]).is_empty());
+    }
+
+    // ── Result-dimension overflow (task 9796) ────────────────────────────────
+
+    /// `LENGTH` to the rational power `num/den`, which must not overflow.
+    fn length_pow(num: i16, den: i16) -> DimensionVector {
+        DimensionVector::LENGTH
+            .checked_pow_rational(Rational::new(num, den))
+            .expect("a small power of LENGTH does not overflow")
+    }
+
+    /// The root of `Length^(253/32004)` needs denominator 64008.
+    #[test]
+    fn sqrt_whose_result_dimension_overflows_is_err() {
+        assert_eq!(
+            math_fn_result_type("sqrt", &[typed(sca(length_pow(253, 32004)))]),
+            Err(ResultDimensionOverflow)
+        );
+    }
+
+    /// `Length^(68/1147)` times `Length^(1/41)` needs denominator 47027.
+    #[test]
+    fn dot_whose_result_dimension_overflows_is_err() {
+        let a = typed(vecq(3, length_pow(68, 1147)));
+        let b = typed(vecq(3, length_pow(1, 41)));
+        assert_eq!(
+            math_fn_result_type("dot", &[a, b]),
+            Err(ResultDimensionOverflow)
+        );
+    }
+
+    /// A 3×3 of `Length^16129` has a determinant of `Length^48387`.
+    #[test]
+    fn determinant_whose_result_dimension_overflows_is_err() {
+        let m = typed(tenq(3, length_pow(16129, 1)));
+        assert_eq!(
+            math_fn_result_type("determinant", &[m]),
+            Err(ResultDimensionOverflow)
+        );
+    }
+
+    /// An order beyond `i8` keeps its full power (a 128×128 Length matrix has
+    /// a determinant of `Length^128`); an order beyond `i16` overflows.
+    #[test]
+    fn determinant_order_is_read_at_i16_width() {
+        let order_128 = typed(tenq(128, DimensionVector::LENGTH));
+        assert_eq!(
+            result_type_of("determinant", &[order_128]),
+            sca(length_pow(128, 1))
+        );
+        let order_32768 = typed(tenq(32768, DimensionVector::LENGTH));
+        assert_eq!(
+            math_fn_result_type("determinant", &[order_32768]),
+            Err(ResultDimensionOverflow)
         );
     }
 }

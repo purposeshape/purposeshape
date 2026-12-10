@@ -14,8 +14,6 @@
 //! does not expose face primitives) and is covered by in-crate unit tests
 //! in lib.rs.
 
-#![cfg(has_occt)]
-
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};

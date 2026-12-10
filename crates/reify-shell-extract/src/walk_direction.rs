@@ -110,7 +110,7 @@ use std::cmp::Ordering;
 
 use reify_ir::value::SampledField;
 
-use crate::medial::{normalize3, sample_at_index};
+use crate::grid::{normalize3, sample_at_index};
 
 /// Smallest `|n̂ · a|` a genuine medial kink can present to the axis `a` the
 /// ridge search picks — `1/√3`, attained on the body diagonal.

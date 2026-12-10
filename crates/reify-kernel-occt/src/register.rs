@@ -17,36 +17,22 @@
 //!
 //! # OCCT's op surface
 //!
-//! Every variant of `GeometryOp` currently routed through the `match op` in
-//! `crate::OcctKernel::execute` (lib.rs lines 920-1640+) maps to one entry
-//! here, paired with `ReprKind::BRep`. The grouping mirrors the `Operation`
-//! enum's section comments: Booleans×3, Primitives×8, Modify×7,
-//! Transform×5, Pattern×5, Sweep×8, Curve×6, Profile×4, Convert×1 —
-//! total 47 entries.
+//! Every `Operation` that `crate::OcctKernel::execute` handles is paired
+//! with `ReprKind::BRep` here; the grouping mirrors the `Operation` enum's
+//! section comments. `crates/reify-kernel-conformance/tests/descriptor_completeness.rs`
+//! pins that every emitted op is declared by some kernel.
 //!
-//! # Convert ×1 (wired in PRD §8 task δ — task 3435)
+//! # Convert (wired in PRD §8 task δ — task 3435)
 //!
 //! `(Operation::Convert { from: ReprKind::BRep }, ReprKind::Mesh)` was
 //! added to the `supports` table in task 3435 (PRD §8 task δ). Combined
 //! with a Mesh-native kernel like Manifold, the dispatcher's BFS can now
 //! chain `BRep input → OCCT tessellate → Mesh BooleanUnion` automatically
 //! without duplicating the union logic in OCCT.
-//!
-//! # Stub-mode behavior
-//!
-//! When compiled without `cfg(has_occt)`, the `inventory::submit!` at the
-//! bottom of this module does not fire: `reify_eval::collect_registry()`
-//! returns an empty set, and the OCCT kernel cannot be instantiated.
-//! [`OCCT_KERNEL_NAME`] and [`occt_capability_descriptor`] remain publicly
-//! reachable so diagnostic surfaces (e.g. `gui/src-tauri/src/kernel_status.rs`)
-//! can display capability information without OCCT linked. Before treating
-//! either as evidence of runtime dispatchability, callers must also check
-//! `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)`.
 
 use reify_ir::{CapabilityDescriptor, Operation, ReprKind};
 
 use reify_ir::GeometryKernel;
-#[cfg(has_occt)]
 use reify_ir::KernelRegistration;
 
 /// Stable identifier for the OCCT kernel in the v0.2 multi-kernel registry.
@@ -63,12 +49,6 @@ use reify_ir::KernelRegistration;
 /// lookup in `reify-config` matches the registered adapter at runtime.
 /// Enforced by
 /// `crates/reify-config/tests/kernel_name_consistency.rs::occt_kernel_name_const_matches_kernel_id_display`.
-///
-/// # Stub-mode behavior
-///
-/// In stub mode (no `cfg(has_occt)`), no `inventory::submit!` fires; check
-/// `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)` before assuming
-/// OCCT is dispatchable — see the [module-level stub-mode note](self).
 pub const OCCT_KERNEL_NAME: &str = reify_core::KernelId::Occt.as_registry_name();
 
 /// Compiled-in OCCT native library version (task #4679).
@@ -92,20 +72,14 @@ pub const OCCT_KERNEL_VERSION: &str = "7.9.3";
 /// Owned return (`CapabilityDescriptor` by value) because the descriptor's
 /// `supports: Vec<...>` field is non-const-constructible — see
 /// `reify_types::KernelRegistration` doc for the full rationale.
-///
-/// # Stub-mode behavior
-///
-/// In stub mode (no `cfg(has_occt)`), no `inventory::submit!` fires; check
-/// `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)` before assuming
-/// OCCT is dispatchable — see the [module-level stub-mode note](self).
 pub fn occt_capability_descriptor() -> CapabilityDescriptor {
     use Operation::*;
     let supports = vec![
-        // Booleans ×3
+        // Booleans
         (BooleanUnion, ReprKind::BRep),
         (BooleanDifference, ReprKind::BRep),
         (BooleanIntersection, ReprKind::BRep),
-        // Primitives ×8
+        // Primitives
         (PrimitiveBox, ReprKind::BRep),
         (PrimitiveCylinder, ReprKind::BRep),
         (PrimitiveSphere, ReprKind::BRep),
@@ -114,7 +88,7 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
         (PrimitiveWedge, ReprKind::BRep),
         (PrimitiveTorus, ReprKind::BRep),
         (PrimitiveHalfSpace, ReprKind::BRep),
-        // Modify ×8
+        // Modify
         (ModifyFillet, ReprKind::BRep),
         (ModifyChamfer, ReprKind::BRep),
         (ModifyShell, ReprKind::BRep),
@@ -124,19 +98,20 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
         (ModifyZoneSlab, ReprKind::BRep),
         (ModifyOffsetSolid, ReprKind::BRep),
         (ModifyOffsetSurface, ReprKind::BRep),
-        // Transform ×5
+        // Transform
         (TransformTranslate, ReprKind::BRep),
         (TransformRotate, ReprKind::BRep),
         (TransformScale, ReprKind::BRep),
         (TransformRotateAround, ReprKind::BRep),
         (TransformApplyTransform, ReprKind::BRep),
-        // Pattern ×5
+        (TransformAffineApply, ReprKind::BRep),
+        // Pattern
         (PatternLinear, ReprKind::BRep),
         (PatternCircular, ReprKind::BRep),
         (PatternMirror, ReprKind::BRep),
         (PatternLinear2D, ReprKind::BRep),
         (PatternArbitrary, ReprKind::BRep),
-        // Sweep ×9
+        // Sweep
         (SweepLoft, ReprKind::BRep),
         (SweepExtrude, ReprKind::BRep),
         (SweepRevolve, ReprKind::BRep),
@@ -146,19 +121,21 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
         (SweepSweepGuided, ReprKind::BRep),
         (SweepLoftGuided, ReprKind::BRep),
         (SweepPipe, ReprKind::BRep),
-        // Curve ×6
+        // Curve
         (CurveLineSegment, ReprKind::BRep),
         (CurveArc, ReprKind::BRep),
         (CurveHelix, ReprKind::BRep),
         (CurveInterpCurve, ReprKind::BRep),
         (CurveBezierCurve, ReprKind::BRep),
         (CurveNurbsCurve, ReprKind::BRep),
-        // Profile ×4 — 2-D face producers (task-4160, task-4161)
+        // Profile — 2-D face producers (task-4160, task-4161)
         (ProfileRectangle, ReprKind::BRep),
         (ProfileCircle, ReprKind::BRep),
         (ProfilePolygon, ReprKind::BRep),
         (ProfileEllipse, ReprKind::BRep),
-        // Convert ×1 — BRep→Mesh tessellation (PRD §8 task δ, task 3435)
+        // Surface — free-form NURBS patch producer (OCCT execute arm GeometryOp::NurbsSurface)
+        (SurfaceNurbs, ReprKind::BRep),
+        // Convert — BRep→Mesh tessellation (PRD §8 task δ, task 3435)
         (Convert { from: ReprKind::BRep }, ReprKind::Mesh),
     ];
     CapabilityDescriptor { supports }
@@ -171,43 +148,12 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
 /// process-global state stays on one OS thread (per CLAUDE.md and the
 /// `gui/src-tauri/src/kernel_status.rs` "register only when available"
 /// pattern this submit mirrors).
-///
-/// # Always-defined (regardless of `cfg(has_occt)`)
-///
-/// Unconditionally compiled (rather than `#[cfg(has_occt)]`) so that
-/// `tests/inventory_registration.rs`, which references `register::occt_factory`
-/// outside any cfg gate, *compiles* under stub-mode builds. This is a
-/// compile-time requirement: the test binary must type-check in stub mode even
-/// though the factory pin assertion is never reached at runtime (the test
-/// early-returns when `OCCT_AVAILABLE` is false — stub-mode runs are a no-op).
-///
-/// Note the deliberate asymmetry with Manifold: Manifold twin-gates both
-/// `manifold_factory` and its `inventory::submit!` under
-/// `#[cfg(feature = "stub_register")]`. OCCT cannot follow that pattern because
-/// `cfg(has_occt)` is set only when building the OCCT crate itself, not when
-/// compiling the integration-test binary — so `occt_factory` must stay ungated
-/// for the test binary to compile under stub mode.
-///
-/// The function body references `crate::OcctKernelHandle::spawn()`, which
-/// resolves to the real handle under `cfg(has_occt)` and to the stub
-/// (`crates/reify-kernel-occt/src/stubs.rs`) otherwise — both define
-/// `pub fn spawn() -> Self` and `impl GeometryKernel for OcctKernelHandle`, so
-/// the return type compiles in both modes. Under stub mode the returned handle's
-/// every geometry operation surfaces an "OCCT not available" error; callers must
-/// check `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)` before invoking
-/// the factory — the `inventory::submit!` gate already prevents stub-mode dispatch.
 pub fn occt_factory() -> Box<dyn GeometryKernel> {
     Box::new(crate::OcctKernelHandle::spawn())
 }
 
-// `cfg(has_occt)` is the deliberate gate, mirroring the existing
-// `gui/src-tauri/src/kernel_status.rs:48-57` "register only when available"
-// pattern. When OCCT C++ libs are absent, the submit doesn't fire — the
-// `reify_eval::collect_registry()` set is left empty and the engine surfaces
-// "no geometry kernel registered" cleanly via the existing error paths,
-// strictly preferable to a non-functional stub registration that would
-// error on every operation while still appearing in the registry.
-#[cfg(has_occt)]
+// build.rs fails closed without OCCT (kernel-interface PRD R5), so this
+// submit always fires.
 inventory::submit! {
     KernelRegistration {
         name: OCCT_KERNEL_NAME,

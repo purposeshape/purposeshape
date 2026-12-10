@@ -16,6 +16,260 @@ pub struct Expr {
     pub span: SourceSpan,
 }
 
+impl Expr {
+    /// Apply `f` to each DIRECT child expression of `self`, in source order.
+    /// Literal parts of an interpolated string and type annotations are not
+    /// expressions, so they are not visited.
+    ///
+    /// Every variant and every field is named (no `_` arm, no `..`), so a new
+    /// variant or a new expression-bearing field is a compile error here until
+    /// it is deliberately visited or skipped.
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match &self.kind {
+            ExprKind::MemberAccess { object, member: _ } => f(object),
+            ExprKind::BinOp { op: _, left, right } => {
+                f(left);
+                f(right);
+            }
+            ExprKind::UnOp { op: _, operand } => f(operand),
+            ExprKind::FunctionCall {
+                name: _,
+                args,
+                arg_names: _,
+            } => args.iter().for_each(f),
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                f(condition);
+                f(then_branch);
+                f(else_branch);
+            }
+            ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => elems.iter().for_each(f),
+            ExprKind::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    f(k);
+                    f(v);
+                }
+            }
+            ExprKind::IndexAccess { object, index } => {
+                f(object);
+                f(index);
+            }
+            ExprKind::Match { discriminant, arms } => {
+                f(discriminant);
+                for MatchArm {
+                    patterns: _,
+                    body,
+                    span: _,
+                } in arms
+                {
+                    f(body);
+                }
+            }
+            ExprKind::Lambda { params: _, body } => f(body),
+            ExprKind::Quantifier {
+                kind: _,
+                variable: _,
+                variable_span: _,
+                collection,
+                predicate,
+            } => {
+                f(collection);
+                f(predicate);
+            }
+            ExprKind::AdHocSelector {
+                base,
+                selector: _,
+                args,
+            } => {
+                f(base);
+                args.iter().for_each(f);
+            }
+            ExprKind::QualifiedAccess {
+                qualifier,
+                member: _,
+            } => f(qualifier),
+            ExprKind::InstanceQualifiedAccess { object, qualified } => {
+                f(object);
+                f(qualified);
+            }
+            ExprKind::Range {
+                lower,
+                upper,
+                lower_inclusive: _,
+                upper_inclusive: _,
+            } => {
+                lower.iter().chain(upper).for_each(|bound| f(bound));
+            }
+            ExprKind::TraitMethodCall {
+                object,
+                trait_name: _,
+                method: _,
+                args,
+            } => {
+                f(object);
+                args.iter().for_each(f);
+            }
+            ExprKind::TraitStaticCall {
+                trait_name: _,
+                method: _,
+                args,
+            } => args.iter().for_each(f),
+            ExprKind::VariantConstruct { name: _, fields } => fields.iter().for_each(|(_, v)| f(v)),
+            ExprKind::InterpolatedString(parts) => {
+                for part in parts {
+                    match part {
+                        StringPart::Hole(hole) => f(hole),
+                        StringPart::Literal(_) => {}
+                    }
+                }
+            }
+            ExprKind::Auto { free: _, params } => params.iter().for_each(|(_, v)| f(v)),
+            ExprKind::NumberLiteral {
+                value: _,
+                is_real: _,
+            }
+            | ExprKind::QuantityLiteral { value: _, unit: _ }
+            | ExprKind::StringLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Undef
+            | ExprKind::EnumAccess {
+                type_name: _,
+                variant: _,
+            }
+            | ExprKind::Ident(_) => {}
+        }
+    }
+
+    /// The mutable mirror of [`Expr::for_each_child`]: the same children, in
+    /// the same order, with every variant and field named the same way.
+    // G-allow: consumer #7860 (reify-compiler's hand-rolled for_each_child_mut copies move onto it) — see compiler-declaration-passes.md D12 R5
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match &mut self.kind {
+            ExprKind::MemberAccess { object, member: _ } => f(object),
+            ExprKind::BinOp { op: _, left, right } => {
+                f(left);
+                f(right);
+            }
+            ExprKind::UnOp { op: _, operand } => f(operand),
+            ExprKind::FunctionCall {
+                name: _,
+                args,
+                arg_names: _,
+            } => args.iter_mut().for_each(f),
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                f(condition);
+                f(then_branch);
+                f(else_branch);
+            }
+            ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => {
+                elems.iter_mut().for_each(f)
+            }
+            ExprKind::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    f(k);
+                    f(v);
+                }
+            }
+            ExprKind::IndexAccess { object, index } => {
+                f(object);
+                f(index);
+            }
+            ExprKind::Match { discriminant, arms } => {
+                f(discriminant);
+                for MatchArm {
+                    patterns: _,
+                    body,
+                    span: _,
+                } in arms
+                {
+                    f(body);
+                }
+            }
+            ExprKind::Lambda { params: _, body } => f(body),
+            ExprKind::Quantifier {
+                kind: _,
+                variable: _,
+                variable_span: _,
+                collection,
+                predicate,
+            } => {
+                f(collection);
+                f(predicate);
+            }
+            ExprKind::AdHocSelector {
+                base,
+                selector: _,
+                args,
+            } => {
+                f(base);
+                args.iter_mut().for_each(f);
+            }
+            ExprKind::QualifiedAccess {
+                qualifier,
+                member: _,
+            } => f(qualifier),
+            ExprKind::InstanceQualifiedAccess { object, qualified } => {
+                f(object);
+                f(qualified);
+            }
+            ExprKind::Range {
+                lower,
+                upper,
+                lower_inclusive: _,
+                upper_inclusive: _,
+            } => {
+                lower.iter_mut().chain(upper).for_each(|bound| f(bound));
+            }
+            ExprKind::TraitMethodCall {
+                object,
+                trait_name: _,
+                method: _,
+                args,
+            } => {
+                f(object);
+                args.iter_mut().for_each(f);
+            }
+            ExprKind::TraitStaticCall {
+                trait_name: _,
+                method: _,
+                args,
+            } => args.iter_mut().for_each(f),
+            ExprKind::VariantConstruct { name: _, fields } => {
+                fields.iter_mut().for_each(|(_, v)| f(v))
+            }
+            ExprKind::InterpolatedString(parts) => {
+                for part in parts {
+                    match part {
+                        StringPart::Hole(hole) => f(hole),
+                        StringPart::Literal(_) => {}
+                    }
+                }
+            }
+            ExprKind::Auto { free: _, params } => params.iter_mut().for_each(|(_, v)| f(v)),
+            ExprKind::NumberLiteral {
+                value: _,
+                is_real: _,
+            }
+            | ExprKind::QuantityLiteral { value: _, unit: _ }
+            | ExprKind::StringLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Undef
+            | ExprKind::EnumAccess {
+                type_name: _,
+                variant: _,
+            }
+            | ExprKind::Ident(_) => {}
+        }
+    }
+}
+
 /// Expression kinds in the AST.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
@@ -185,9 +439,9 @@ pub enum StringPart {
 /// Produced by `lower_unit_expr` in `reify-syntax` from the `unit_expr` CST
 /// (grammar task α; PRD `docs/prds/unit-expressions.md` §4.1). Parens carry no
 /// semantic content — they only steer parse precedence — so they are unwrapped
-/// during lowering and there is no `Paren` variant. The signed exponent is an
-/// `i32` (PRD §11.3): no realistic SI/derived unit needs a magnitude beyond
-/// ~±10, and it matches `f64::powi` natively for the resolver.
+/// during lowering and there is no `Paren` variant. The exponent's spelling
+/// rules are PRD §3.2; the range a unit expression may carry is
+/// `reify_core::unit_exponent_in_range`, enforced at resolve.
 ///
 /// Registry-fold semantics (resolving a `UnitExpr` to an SI factor + dimension
 /// vector) are owned by task γ (3803); at this parsed-AST layer the type is
@@ -200,8 +454,10 @@ pub enum UnitExpr {
     Mul(Box<UnitExpr>, Box<UnitExpr>),
     /// Division: `kg/m` (left-associative).
     Div(Box<UnitExpr>, Box<UnitExpr>),
-    /// Exponentiation by a signed integer: `m^3`, `s^-2`.
-    Pow(Box<UnitExpr>, i32),
+    /// Exponentiation by a rational exponent: `m^3`, `s^-2`, `m^1/2`. The
+    /// `Rational` is in lowest terms by construction; lowering checks that the
+    /// SOURCE spelling was already canonical (PRD §3.2).
+    Pow(Box<UnitExpr>, reify_core::Rational),
 }
 
 /// A single alternative in a match pattern.
@@ -298,8 +554,9 @@ pub enum TypeExprKind {
     /// analogue. The `auto_keyword` grammar rule is shared between param-default
     /// and type-arg positions (grammar.js:433–436,654–657).
     ///
-    /// Actual auto-type resolution semantics are deferred to task 3477/3558
-    /// (B1 grammar-fiction chain). Task 3665 wires the lowering extension only.
+    /// Resolution happens in reify-compiler's auto-type-param phase
+    /// (`compile_builder/auto_type_param_phase.rs`, B1 grammar-fiction chain).
+    /// Task 3665 wires the lowering extension only.
     Auto { free: bool, bound: String },
     /// A qualified associated-type reference in type position: `Beam::Material`,
     /// `T::Material` (type-param base), or the FORK-G trait-disambiguated form

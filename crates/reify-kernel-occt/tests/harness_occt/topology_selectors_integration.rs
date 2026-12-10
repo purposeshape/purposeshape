@@ -7,10 +7,8 @@
 //! shares exactly 1 edge), plus a fused two-box solid for non-manifold
 //! / complex-topology robustness.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
 
 /// Helper: build a kernel containing one 10×10×10 box, return the kernel
 /// and the handle id of the box.
@@ -18,9 +16,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)
@@ -140,7 +138,7 @@ fn box_every_face_has_four_adjacent_faces_and_adjacency_is_symmetric() {
 }
 
 #[test]
-fn adjacent_faces_with_out_of_range_face_index_returns_query_failed() {
+fn adjacent_faces_with_out_of_range_face_index_is_a_contract_violation() {
     let (kernel, box_id) = box_kernel();
 
     let result = kernel.query(&GeometryQuery::AdjacentFaces {
@@ -149,7 +147,7 @@ fn adjacent_faces_with_out_of_range_face_index_returns_query_failed() {
     });
 
     match result {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected error containing 'out of range', got: {msg}"
@@ -159,8 +157,8 @@ fn adjacent_faces_with_out_of_range_face_index_returns_query_failed() {
                 "expected error containing the offending index '99', got: {msg}"
             );
         }
-        Ok(v) => panic!("expected Err(QueryFailed), got Ok({:?})", v),
-        Err(other) => panic!("expected QueryFailed, got {:?}", other),
+        Ok(v) => panic!("expected Err(Kernel(ContractViolation)), got Ok({:?})", v),
+        Err(other) => panic!("expected Kernel(ContractViolation), got {:?}", other),
     }
 }
 
@@ -273,7 +271,7 @@ fn shared_edges_same_face_returns_empty_list() {
 }
 
 #[test]
-fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
+fn shared_edges_with_out_of_range_face_index_is_a_contract_violation() {
     let (kernel, box_id) = box_kernel();
 
     // Sub-assert (a): face_a out of range.
@@ -283,7 +281,7 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
         face_b: 0,
     });
     match result_a {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected error containing 'out of range' (face_a=99), got: {msg}"
@@ -293,8 +291,14 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
                 "expected error containing the offending index '99' (face_a=99), got: {msg}"
             );
         }
-        Ok(v) => panic!("expected Err(QueryFailed) for face_a=99, got Ok({:?})", v),
-        Err(other) => panic!("expected QueryFailed for face_a=99, got {:?}", other),
+        Ok(v) => panic!(
+            "expected Err(Kernel(ContractViolation)) for face_a=99, got Ok({:?})",
+            v
+        ),
+        Err(other) => panic!(
+            "expected Kernel(ContractViolation) for face_a=99, got {:?}",
+            other
+        ),
     }
 
     // Sub-assert (b): face_b out of range.
@@ -304,7 +308,7 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
         face_b: 99,
     });
     match result_b {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected error containing 'out of range' (face_b=99), got: {msg}"
@@ -314,8 +318,14 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
                 "expected error containing the offending index '99' (face_b=99), got: {msg}"
             );
         }
-        Ok(v) => panic!("expected Err(QueryFailed) for face_b=99, got Ok({:?})", v),
-        Err(other) => panic!("expected QueryFailed for face_b=99, got {:?}", other),
+        Ok(v) => panic!(
+            "expected Err(Kernel(ContractViolation)) for face_b=99, got Ok({:?})",
+            v
+        ),
+        Err(other) => panic!(
+            "expected Kernel(ContractViolation) for face_b=99, got {:?}",
+            other
+        ),
     }
 }
 
@@ -330,16 +340,16 @@ fn topology_selectors_on_fused_two_box_solid_match_known_geometry() {
     let mut kernel = OcctKernel::new();
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("Box A creation should succeed");
     let box_b_raw = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("Box B creation should succeed");
     let box_b = kernel
@@ -382,7 +392,7 @@ fn topology_selectors_on_fused_two_box_solid_match_known_geometry() {
         shape: fused_id,
         face_index: EXPECTED_FACES,
     }) {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected 'out of range' for face {}, got: {msg}",
@@ -390,7 +400,7 @@ fn topology_selectors_on_fused_two_box_solid_match_known_geometry() {
             );
         }
         other => panic!(
-            "expected QueryFailed for index {}, got {:?}",
+            "expected Kernel(ContractViolation) for index {}, got {:?}",
             EXPECTED_FACES, other
         ),
     }

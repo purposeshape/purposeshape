@@ -24,7 +24,7 @@
 //! margin.
 //!
 //! The claim is stated in prose — and NOT restated here — at point (a) on
-//! `write_on_engine_and_refresh_baseline` in `gui/src-tauri/src/debug_server.rs`
+//! `write_on_engine_and_refresh_baseline` in `gui/src-tauri/src/debug_protocol.rs`
 //! and in `docs/debug-mcp-contract.md`'s "Two seams, ONE stated exception".
 //! Note its shape: "one of the TWO shared seams", not "all five route through
 //! `write_on_engine_and_refresh_baseline`". Citations here are SYMBOL names,
@@ -32,16 +32,13 @@
 //! checks them: a gate that exists to resist drift cannot itself ship
 //! pointers that go stale on the next edit above them.
 //!
-//! This reads `debug_server.rs` as TEXT and links nothing, so unlike
-//! `debug_boundary_tests` it carries NO `#[cfg(feature = "gui")]` gate. The
-//! benefit that holds on EVERY scope is LINTING: `verify.sh` runs
-//! `cargo clippy --workspace --all-targets -- -D warnings` without
-//! `--features gui`, so gui-gated code is type-checked but never
-//! lint-checked — the open gap owned by task #5841 — while an ungated module
-//! is linted like the rest of the workspace today. Being ungated also costs
-//! no `scripts/ensure-gui-sidecar-placeholder.sh` and no tauri/webkit2gtk/
-//! OCCT link, so this gate runs under a plain `cargo test -p reify-gui --lib`
-//! in any warm lane.
+//! This reads `debug_server.rs` and `debug_protocol.rs` as TEXT and links
+//! nothing, so it carries NO `#[cfg(feature = "gui")]` gate although
+//! `debug_server` has one. Being ungated, it is linted by the workspace
+//! clippy pass on every scope, and it costs no
+//! `scripts/ensure-gui-sidecar-placeholder.sh` and no tauri/webkit2gtk/OCCT
+//! link, so this gate runs under a plain `cargo test -p reify-gui --lib` in
+//! any warm lane.
 //!
 //! NOT claimed: that a gui-gated test would be skipped by the merge gate.
 //! `verify.sh` emits its `-p reify-gui --features gui` test pass whenever
@@ -201,7 +198,7 @@ fn arm_handler(after_arrow: &str, following: &[&str]) -> Option<String> {
 /// `[A-Za-z0-9_]+` run immediately followed by `(`, in source order.
 ///
 /// This is what distinguishes INVOKING a fn from merely naming one, and
-/// `debug_server.rs`'s seam and hop checks both rest on the difference: a
+/// this module's seam and hop checks both rest on the difference: a
 /// seam named as a value, in dead code or in an unreachable branch runs no
 /// refresh, so it must not satisfy a check about where state reaches the
 /// baseline. A method call (`state.push_gui_state(`) yields its method name,
@@ -298,8 +295,8 @@ fn parse_fn_name(trimmed: &str) -> Option<&str> {
 /// `--scope staged` path.
 ///
 /// A fn's span runs from its signature line through the next line that is
-/// exactly `}` in column 0. That terminator is sound for `debug_server.rs`,
-/// which indents every nested block, so no inner brace can reach column 0; a
+/// exactly `}` in column 0. That terminator is sound for both scanned files,
+/// which indent every nested block, so no inner brace can reach column 0; a
 /// top-level fn's own closing brace is the first that does. A file violating
 /// that convention truncates the body early, which loses seam matches and
 /// therefore false-POSITIVES — red, never silently green.
@@ -423,9 +420,9 @@ fn reaches_a_seam(index: &FnIndex, name: &str) -> bool {
 /// of these is a second emission path running alongside the shared seam.
 ///
 /// One point of truth for the grammar, with each entry carrying its own
-/// reachability against today's `debug_server.rs`, so a reader learns which
-/// arms can actually fire from the tokens themselves. None of the three has
-/// any textual occurrence in that file today, so the set is a widening of
+/// reachability against today's `debug_server.rs` and `debug_protocol.rs`, so
+/// a reader learns which arms can actually fire from the tokens themselves.
+/// None of the three occurs in either file's code today, so the set is a widening of
 /// what the gate catches and not of what it reds on.
 const PRIVATE_EMIT_IDENTIFIERS: [&str; 3] = [
     // The library's sanctioned `pub fn` wrapper (`crate::event_bus`), whose
@@ -525,8 +522,8 @@ fn char_literal_end(raw: &[u8], at: usize) -> Option<usize> {
 /// It is a scanner, not a Rust lexer: it tracks `"` string literals — the only
 /// literal in this corpus that can contain a `//` (`"http://…"`) — with `\`
 /// escapes, across line boundaries, and steps over char literals so a `'"'`
-/// cannot open one. Raw strings (`r"…"`, `r#"…"#`), which `debug_server.rs`
-/// does not use, are still not special-cased.
+/// cannot open one. Raw strings (`r"…"`, `r#"…"#`), which neither scanned
+/// file uses, are still not special-cased.
 ///
 /// KNOWN SPOT COST: this is the third hand-rolled Rust source scanner among
 /// the arch gates, beside
@@ -700,20 +697,25 @@ fn write_tool_bypasses(source: &str) -> Vec<Bypass> {
     bypasses
 }
 
-/// Reads the real `debug_server.rs` this gate is asserted against.
+/// Reads the real debug-MCP source this gate is asserted against: `debug_server.rs`
+/// (the handlers and dispatch arms) then `debug_protocol.rs` (the registry and the
+/// seams), concatenated.
 ///
-/// Located via [`super::gui_crate_manifest_dir`], which prefers the RUNTIME
-/// `CARGO_MANIFEST_DIR` over the compile-time `env!()` bake — the bake goes
-/// stale when a seeded warm-lane `target/` is reused from a since-deleted
-/// worktree (esc-4906-57).
+/// Located from the run-time package dir, so a seeded warm lane reads its own
+/// checkout's copy (esc-4906-57).
 fn debug_server_source() -> String {
-    let path = std::path::Path::new(&super::gui_crate_manifest_dir()).join("src/debug_server.rs");
-    std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        panic!(
-            "failed to read {} for the INV-GUI-2 gate: {e}",
-            path.display()
-        )
-    })
+    let src = reify_test_support::test_package::manifest_dir().join("src");
+    ["debug_server.rs", "debug_protocol.rs"]
+        .map(|file| {
+            let path = src.join(file);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!(
+                    "failed to read {} for the INV-GUI-2 gate: {e}",
+                    path.display()
+                )
+            })
+        })
+        .join("\n")
 }
 
 /// The break-glass env knob, named ONCE so no branch and no message can drift
@@ -751,7 +753,7 @@ fn sweep_outcome(source: &str, bypass_env: Option<&str>) -> SweepOutcome {
     ))
     .chain(bypasses.iter().map(|b| {
         format!(
-            "  {} -> {} ({:?}) in gui/src-tauri/src/debug_server.rs",
+            "  {} -> {} ({:?}) in gui/src-tauri/src/{{debug_server,debug_protocol}}.rs",
             b.tool, b.handler, b.kind
         )
     }))
@@ -886,15 +888,16 @@ fn compliant_fixtures_in_both_seam_shapes_are_clean() {
     assert_eq!(write_tool_bypasses(COMPLIANT_SOURCE), vec![]);
 }
 
-/// THE gate: the mechanized corpus sweep against the real `debug_server.rs`.
+/// THE gate: the mechanized corpus sweep against the real `debug_server.rs` and
+/// `debug_protocol.rs`.
 #[test]
 fn every_debug_write_tool_routes_through_the_delta_choke_point() {
     let source = debug_server_source();
 
     // NON-VACUITY FLOOR — checked first so a moved file, a stopped parser, or
-    // the write-tool cluster moving to its own module (weighed under
-    // `debug_server.rs`'s "WHY THE CLUSTER LIVES IN THIS FILE" note) reds
-    // instead of passing vacuously.
+    // the write-tool cluster moving to a module this gate does not read (see
+    // `debug_protocol.rs`'s "WHERE THE CLUSTER'S TWINS LIVE" note) reds instead
+    // of passing vacuously.
     //
     // Anchored on the REGISTRY, not the arms, which is what makes the headroom
     // sound: a broken arm parser empties the arms while the registry still
@@ -905,7 +908,8 @@ fn every_debug_write_tool_routes_through_the_delta_choke_point() {
     let advertised = registry_tool_names(&strip_comments(&source));
     assert!(
         advertised.len() >= 3,
-        "ToolDef-registry scan of debug_server.rs found only {} `reify_*` tool(s) (expected \
+        "ToolDef-registry scan of debug_server.rs + debug_protocol.rs found only {} `reify_*` \
+         tool(s) (expected \
          >= 3) — the checker may be reading the wrong file, the registry parser may have \
          stopped matching, or the write tools may have moved to another module",
         advertised.len()
@@ -1057,7 +1061,7 @@ fn every_refresh_baseline_seam_actually_refreshes() {
     let seams = seam_fns(&code);
     assert!(
         seams.len() >= 3,
-        "seam scan of debug_server.rs found only {} `*_and_refresh_baseline` fn(s) \
+        "seam scan of debug_protocol.rs found only {} `*_and_refresh_baseline` fn(s) \
          (expected >= 3) — the seam family may have been renamed, or the fn-signature \
          parser may have stopped matching: {seams:?}",
         seams.len()
@@ -1134,7 +1138,8 @@ fn every_anchor_this_module_cites_still_exists() {
     assert_eq!(
         missing,
         Vec::<&str>::new(),
-        "this module's prose cites top-level fn(s) `debug_server.rs` no longer defines — \
+        "this module's prose cites top-level fn(s) neither `debug_server.rs` nor \
+         `debug_protocol.rs` defines any more — \
          re-point the prose at whatever replaced them (or `FnIndex` has stopped resolving)"
     );
 }

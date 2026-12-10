@@ -3,8 +3,6 @@
 //! normal (inward when negative) and sharp edges stay sharp, so each offset
 //! volume matches its closed form. All lengths are SI metres.
 
-#![cfg(has_occt)]
-
 use std::f64::consts::PI;
 
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
@@ -24,9 +22,9 @@ fn cube(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     execute(
         kernel,
         GeometryOp::Box {
-            width: Value::Real(side),
-            height: Value::Real(side),
-            depth: Value::Real(side),
+            size_x: Value::Real(side),
+            size_y: Value::Real(side),
+            size_z: Value::Real(side),
         },
     )
 }
@@ -128,8 +126,8 @@ fn zero_distance_is_rejected() {
     let solid = cube(&mut kernel, 0.010);
     let result = offset_solid(&mut kernel, solid, 0.0);
     assert!(
-        matches!(result, Err(GeometryError::OperationFailed(_))),
-        "zero-distance OffsetSolid should be OperationFailed, got {result:?}"
+        matches!(result, Err(GeometryError::KernelFailure { .. })),
+        "zero-distance OffsetSolid should be the C++ guard's KernelFailure, got {result:?}"
     );
 }
 
@@ -223,8 +221,8 @@ fn offset_of_disjoint_solids_is_rejected_by_name() {
     let pair = execute(&mut kernel, GeometryOp::Union { left, right });
     let result = offset_solid(&mut kernel, pair, 0.0005);
     assert!(
-        matches!(&result, Err(GeometryError::OperationFailed(message))
-            if message.contains("needs a single solid; got 2 solids")),
+        matches!(&result, Err(GeometryError::KernelFailure { detail, .. })
+            if detail.contains("needs a single solid; got 2 solids")),
         "OffsetSolid of two disjoint boxes should name the solid count, got {result:?}"
     );
 }
@@ -273,8 +271,8 @@ fn offset_of_a_bspline_faced_solid_is_refused_by_name() {
     for distance in [0.0005, -0.0005] {
         let result = offset_solid(&mut kernel, lofted_cylinder, distance);
         assert!(
-            matches!(&result, Err(GeometryError::OperationFailed(message))
-                if message.contains("got a BSplineSurface face")),
+            matches!(&result, Err(GeometryError::KernelFailure { detail, .. })
+                if detail.contains("got a BSplineSurface face")),
             "OffsetSolid({distance}) of a BSpline-faced solid should name the face kind, got {result:?}"
         );
     }

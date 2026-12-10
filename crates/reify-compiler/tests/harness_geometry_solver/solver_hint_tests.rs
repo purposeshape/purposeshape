@@ -17,6 +17,7 @@
 //! `crates/reify-compiler/src/annotations.rs`.  If the `std.stock` names are ever
 //! renamed, update these five tests to match.
 
+use reify_core::ModulePath;
 use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only, warnings_only};
 
 // ── Step 7: @solver_hint("discrete_set", ...) on param compiles ─────────────
@@ -393,20 +394,27 @@ const HINT_AFTER_CONSTRAINT: &str =
 
 /// Compiles `source` and asserts the discrete_set hint lands on cell `b` only.
 fn assert_hint_attaches_to_b(source: &str, collection: &str, unhinted: &str) {
-    let module = compile_source_with_stdlib(source);
+    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
+    let continuation: Vec<_> = parsed
+        .errors
+        .iter()
+        .filter(|e| e.kind == reify_ast::ParseErrorKind::MemberContinuationAmbiguity)
+        .collect();
+    assert!(
+        continuation.is_empty(),
+        "the annotation was joined onto the preceding member (#8300's regression): \
+         {continuation:?}"
+    );
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let module = reify_compiler::compile_with_stdlib(&parsed);
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
         errors_only(&module)
-    );
-    let continuation: Vec<_> = module
-        .diagnostics
-        .iter()
-        .filter(|d| reify_syntax::member_continuation::is_member_continuation_message(&d.message))
-        .collect();
-    assert!(
-        continuation.is_empty(),
-        "unexpected member-continuation diagnostics: {continuation:?}"
     );
 
     let cells = &module.templates[0].value_cells;

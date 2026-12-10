@@ -1,4 +1,3 @@
-#![cfg(feature = "gui")]
 //! The `reify_save_file` / `reify_export` seam cores refuse a target outside
 //! the open design's directory atomically: nothing written, baseline unmoved.
 
@@ -7,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
 
-use crate::debug_server::{
+use crate::debug_protocol::{
     reify_export_on_engine_and_refresh_baseline, reify_save_file_on_engine_and_refresh_baseline,
 };
 use crate::engine::EngineSession;

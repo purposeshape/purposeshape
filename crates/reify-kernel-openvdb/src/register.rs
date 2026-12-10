@@ -50,30 +50,12 @@
 //! single stage no primitive in this crate can execute. The honest shape is
 //! the Mesh-sourced entry plus the two-stage chain.
 //!
-//! # `cfg(any(has_openvdb, feature = "stub_register"))` gate on `inventory::submit!`
+//! # Unconditional registration
 //!
-//! The registration is gated on `cfg(any(has_openvdb, feature = "stub_register"))`
-//! so that:
-//!
-//! - When `/opt/reify-deps` is present (`cfg(has_openvdb)`), the real FFI-backed
-//!   kernel is registered and the dispatcher can route `(op, Voxel)` pairs.
-//! - When the `stub_register` Cargo feature is on, the stub kernel is registered
-//!   so this crate's own integration tests (`tests/dispatcher_integration.rs`,
-//!   `tests/inventory_registration.rs`) can exercise the inventory-submit →
-//!   registry-materialise → dispatcher-select pipeline in stub-only `cargo test`
-//!   runs.  The `stub_register` feature is activated for ALL test binaries via
-//!   the self-dev-dep in `Cargo.toml` — `cfg(test)` alone cannot do this because
-//!   integration tests in `tests/` are separate compilation units that link the
-//!   library built WITHOUT the parent crate's `cfg(test)` flag.
-//! - In production stub builds (no `/opt/reify-deps`, no `stub_register`) the
-//!   registration is OMITTED entirely — preventing the stub from winning a
-//!   future `(op, Voxel)` lex-min tie-break it cannot actually execute.
-//!
-//! This mirrors the pattern in `crates/reify-kernel-manifold/src/register.rs`
-//! (`feature = "stub_register"` + self-dev-dep activation).  When real OpenVDB
-//! FFI is the only build path (i.e. `cfg(has_openvdb)` is universally set in
-//! supported environments), the `feature = "stub_register"` arm can be removed
-//! and the gate simplified to `#[cfg(has_openvdb)]`.
+//! `build.rs` fails the build when libopenvdb is absent (kernel-interface PRD
+//! R5), so the FFI-backed kernel always exists and `inventory::submit!`
+//! registers it unconditionally. Every binary that links this crate,
+//! including its own integration tests, sees `"openvdb"` in the registry.
 //!
 //! # Design template
 //!
@@ -143,11 +125,10 @@ pub const OPENVDB_KERNEL_VERSION: &str = "13.0.0";
 /// `OpenVdbKernel::realize_mesh_from_voxel_with_options` (kernel_real.rs);
 /// the trait `tessellate` route calls it with `MarchingCubesOptions::default()`.
 ///
-/// Trait-`execute()` of the terminal Voxel op intentionally returns
-/// `GeometryError::OperationFailed` (graceful degradation, pinned by
-/// `tests/dispatcher_integration.rs::openvdb_two_stage_chain_terminal_op_execute_degrades_gracefully`)
-/// until task ε wires the wrapper into engine dispatch (no `GeometryOp`
-/// Mesh-input variant exists, so trait-execute routing is structurally deferred).
+/// The three `(Boolean*, Voxel)` entries are **EXECUTABLE** declarations:
+/// `OpenVdbKernel::execute` (kernel_real.rs) runs `openvdb::tools::csg*Copy`
+/// on two registered level-set grids, resampling the right operand onto the
+/// left's transform when they differ.
 ///
 /// The `(Surface, Mesh)` entry (task 5033, PRD `voxel-to-mesh-surfacing.md`
 /// §10 OQ-1 option (a)) is an **EXECUTABLE** declaration for the isosurface
@@ -177,38 +158,13 @@ pub fn openvdb_capability_descriptor() -> CapabilityDescriptor {
     CapabilityDescriptor { supports }
 }
 
-/// Factory invoked by the engine once at startup, returning an `OpenVdbKernel`.
-///
-/// When `cfg(has_openvdb)` is set, this creates the real FFI-backed kernel
-/// (`kernel_real::OpenVdbKernel`). Otherwise it creates the stub kernel
-/// (`kernel::OpenVdbKernel`). The single `crate::OpenVdbKernel` ident resolves
-/// to the correct type in both cases via the `pub use` cfg-gate in `lib.rs`.
-///
-/// Gated on `cfg(any(has_openvdb, feature = "stub_register"))` together with
-/// the `inventory::submit!` below — the factory is only called from the
-/// submit, so leaving it ungated in production stub builds (no
-/// `stub_register`, no `has_openvdb`) would emit a dead-code warning.
-#[cfg(any(has_openvdb, feature = "stub_register"))]
+/// Factory invoked by the engine once at startup, returning the FFI-backed
+/// `OpenVdbKernel`.
 fn openvdb_factory() -> Box<dyn GeometryKernel> {
     Box::new(crate::OpenVdbKernel::new())
 }
 
-// Gate on `cfg(any(has_openvdb, feature = "stub_register"))`:
-// - has_openvdb: real FFI kernel is available; register it.
-// - stub_register: activated by the self-dev-dep in `Cargo.toml` for ALL of
-//   this crate's integration test binaries (separate compilation units that
-//   do NOT inherit `cfg(test)` from the parent crate).  Without the feature,
-//   `tests/dispatcher_integration.rs` and `tests/inventory_registration.rs`
-//   would link a stub-mode lib with no `inventory::submit!` and the registry
-//   would not contain `"openvdb"`.
-//
-// In production stub builds (no `has_openvdb`, no `stub_register`) the submit
-// is OMITTED — preventing the stub from silently winning a future `(*, Voxel)`
-// lex-min routing it cannot actually execute.
-//
-// See module-level doc for full rationale; mirrors the pattern in
-// `crates/reify-kernel-manifold/src/register.rs:106-112`.
-#[cfg(any(has_openvdb, feature = "stub_register"))]
+// Registered unconditionally: see the module-level doc.
 inventory::submit! {
     KernelRegistration {
         name: OPENVDB_KERNEL_NAME,

@@ -11,7 +11,7 @@
 //! at the structure-def level.
 //!
 //! All tests use the production-path `load_stdlib_module()` helper that
-//! exercises the same embedded + sequential-prelude compilation path as
+//! exercises the same embedded + strict (declared-imports) compilation path as
 //! production. This mirrors the helper trio in `materials_fea_tests.rs`.
 
 use reify_compiler::*;
@@ -57,7 +57,8 @@ fn param_cells(template: &TopologyTemplate) -> Vec<&ValueCellDecl> {
 
 /// Return the `std/solver/elastic` CompiledModule from the production stdlib
 /// loader. Exercises the exact same code path as production: embedded source,
-/// sequential compilation with growing prelude, OnceLock caching.
+/// each stdlib module compiled against its declared imports (strict build),
+/// OnceLock caching.
 ///
 /// Panics if the module is not found — which is the expected failure mode
 /// until step-2 lands the .ri file and loader registration.
@@ -1283,10 +1284,10 @@ fn elastic_result_struct_has_correct_param_shape() {
 
     assert_eq!(
         params.len(),
-        15,
-        "ElasticResult should have exactly 15 param cells \
+        16,
+        "ElasticResult should have exactly 16 param cells \
          (displacement, stress, divergence, gradient, curl, rotation, shear_angles, frame, shell_channels, max_von_mises, converged, iterations, \
-         error_indicator, global_relative_energy_error, convergence_status), \
+         warm_started, error_indicator, global_relative_energy_error, convergence_status), \
          got: {:?}",
         names
     );
@@ -1411,6 +1412,8 @@ fn elastic_result_struct_has_correct_param_shape() {
         ),
         ("converged", Type::Bool),
         ("iterations", Type::Int),
+        // task #8690 (S15 ε): solve telemetry, declared so a design can read it.
+        ("warm_started", Type::Bool),
         // step-10 (a-posteriori): the 3 new error-estimation result fields.
         //   error_indicator              : Option<Field<Point3<Length>, Pressure>>
         //       PRD's Field<Element, ScalarPressure> -> Field<Point3<Length>, Pressure>
@@ -1520,6 +1523,51 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
     );
 }
 
+/// `warm_started` defaults to the literal `false`: every producer but the tet
+/// arm's warm-accepted CG solve reports a cold start (task #8690).
+#[test]
+fn elastic_result_warm_started_defaults_to_false() {
+    let template = find_structure("ElasticResult");
+    match &require_default(template, "warm_started").kind {
+        CompiledExprKind::Literal(Value::Bool(v)) => {
+            assert!(!*v, "warm_started default should be false, got: {v}")
+        }
+        other => {
+            panic!("warm_started default should be Literal(Value::Bool(false)), got: {other:?}")
+        }
+    }
+}
+
+/// A `.ri` reading `result.warm_started` from an `ElasticResult` type-checks
+/// under the strict compile `reify check` runs (task #8690, PRD §4 D3).
+#[test]
+fn a_ri_reading_result_warm_started_type_checks() {
+    let path = reify_test_support::workspace_root::workspace_root()
+        .join("examples/fea_cantilever_smoke.ri");
+    let original =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let close = original
+        .rfind('}')
+        .unwrap_or_else(|| panic!("{} has no closing brace", path.display()));
+    let source = format!(
+        "{}    let warm_started_probe : Bool = result.warm_started\n{}",
+        &original[..close],
+        &original[close..]
+    );
+    let compiled = reify_test_support::strict_compile::compile_entry_source(&path, &source)
+        .unwrap_or_else(|errors| panic!("the probed source must parse: {errors:?}"));
+    let errors: Vec<_> = compiled
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "reading result.warm_started must type-check: {errors:#?}"
+    );
+}
+
 // ─── T16 step-1: ShellStress struct param shape ──────────────────────────────
 
 /// `ShellStress` is the through-thickness stress container for shell elements
@@ -1537,14 +1585,9 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
 /// defaults and no constraints — it is a data-only output container analogous
 /// to `ElasticResult` (no user-configurable knobs).
 ///
-/// For tet results the engine populates all three channels with the same field
-/// (no through-thickness variation); for shell results the MITC3+ kernel
-/// produces distinct top/mid/bottom integration-point stress distributions.
-///
-/// Rust-side sibling: `crates/reify-solver-elastic/src/shell_result.rs::ShellStress`.
-/// Both definitions must stay shape-aligned (top/mid/bottom only); a parity
-/// cross-check will be added in engine-integration tasks T18-T20 when both
-/// sides are actually consumed together.
+/// Tet results leave `ElasticResult.shell_channels` Undef; shell results carry
+/// distinct MITC3+ top/mid/bottom layers (see the `ShellStress` block in
+/// stdlib solver_elastic.ri).
 #[test]
 fn shell_stress_struct_has_top_mid_bottom_field_params() {
     let template = find_structure("ShellStress");

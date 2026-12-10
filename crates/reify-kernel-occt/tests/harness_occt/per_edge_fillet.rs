@@ -2,22 +2,19 @@
 //! `OcctKernelHandle::fillet_edges_with_history` (task 3205, step-11/step-12).
 //!
 //! Pins the curated edge-SELECTION fillet: `BRepFilletAPI_MakeFillet::Add(r, edge)`
-//! applied to a CURATED SUBSET of a solid's edges (vs `fillet_all_edges`, which
-//! fillets all 12). The persistent-naming seam (face Modified/Generated history)
+//! applied to a CURATED SUBSET of a solid's edges (vs `fillet_with_history`,
+//! which fillets all 12). The persistent-naming seam (face Modified/Generated history)
 //! must survive the per-edge path identically to the all-edges path.
 //!
-//! Gated on `OCCT_AVAILABLE` and `#![cfg(has_occt)]` so non-OCCT builds skip
-//! without linker errors (mirrors `fillet_with_history_integration.rs`).
+//! Mirrors `fillet_with_history_integration.rs`.
 //!
 //! Compilation/linkage of this test pins step-12: it will FAIL TO BUILD until
 //! the `fillet_edges_with_history` FFI primitive + handle method ship (a valid
 //! RED for a method-existence + behavior pin, exactly as
 //! `fillet_with_history_integration.rs` does for `fillet_with_history`).
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 
 /// Fillet radius: 2 mm. Small enough that a 2 mm fillet on every edge of a
 /// 20×10×15 mm box (10 mm minimum dimension) stays geometrically valid, yet
@@ -35,9 +32,9 @@ const BOX_D_M: f64 = 15.0e-3;
 fn build_box(kernel: &OcctKernelHandle) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(BOX_W_M),
-            height: Value::Real(BOX_H_M),
-            depth: Value::Real(BOX_D_M),
+            size_x: Value::Real(BOX_W_M),
+            size_y: Value::Real(BOX_H_M),
+            size_z: Value::Real(BOX_D_M),
         })
         .expect("box should build")
         .id
@@ -59,9 +56,6 @@ fn volume_of(kernel: &OcctKernelHandle, id: GeometryHandleId) -> f64 {
 /// face Generated/Modified seam.
 #[test]
 fn fillet_edges_with_history_curated_subset_volume_ordering_and_seam() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
 
     let box_id = build_box(&kernel);
@@ -91,7 +85,7 @@ fn fillet_edges_with_history_curated_subset_volume_ordering_and_seam() {
     );
 
     // All-edges reference via the back-compat empty-edges dispatch
-    // (`GeometryOp::Fillet{edges: vec![], ..}` → `fillet_all_edges`).
+    // (`GeometryOp::Fillet{edges: vec![], ..}` → `fillet_with_history`).
     let all_edges_id = kernel
         .execute(&GeometryOp::Fillet {
             target: box_id,
@@ -137,9 +131,6 @@ fn fillet_edges_with_history_curated_subset_volume_ordering_and_seam() {
 /// all-edges, so the legacy 2-arg fillet path is bit-for-bit unchanged.
 #[test]
 fn fillet_empty_edges_matches_all_edges_back_compat() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     let box_id = build_box(&kernel);
 

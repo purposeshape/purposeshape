@@ -9,19 +9,15 @@
 //!
 //! # Grid-layout discipline
 //!
-//! `SampledField::data` is row-major with axis 0 OUTERMOST
-//! (`data[i*ny*nz + j*nz + k]`), which is what `sample_at_index` reads. The
-//! builder below follows `medial.rs`'s own `slab_sdf_3d` fixture. Note the
-//! reify-eval-side slab fixtures (`shell_solve.rs::build_slab_sdf`,
-//! `realization_read_api.rs::slab_field`) flatten z-outermost and are
-//! transposed relative to this convention — do not copy those.
+//! `SampledField::flat_index_3d` defines the order of `SampledField::data`,
+//! and the builder below fills it through `SampledField::from_fn_3d`, so it
+//! never restates that order.
 
 // Each Rust integration-test file is its own crate and takes only the helpers
 // it needs, so an unused-here helper is expected rather than dead.
 #![allow(dead_code)]
 
-use reify_ir::value::{InterpolationKind, SampledField, SampledGridKind};
-use std::sync::atomic::AtomicBool;
+use reify_ir::value::SampledField;
 
 /// The eight sub-voxel alignments swept by every alignment test here: the
 /// medial surface placed at `offset × h` past a sample plane. `0.0` is the
@@ -39,31 +35,22 @@ pub fn regular3d_field(
     bounds_min: f64,
     phi: impl Fn(f64, f64, f64) -> f64,
 ) -> SampledField {
-    let n = voxel_count;
-    let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * h).collect();
-    let bounds_max = axis_grid[n - 1];
+    regular3d_field_with_counts(name, h, [voxel_count; 3], bounds_min, phi)
+}
 
-    // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-    let mut data = Vec::with_capacity(n * n * n);
-    for &x in &axis_grid {
-        for &y in &axis_grid {
-            for &z in &axis_grid {
-                data.push(phi(x, y, z));
-            }
-        }
-    }
-
-    SampledField {
-        name: name.to_string(),
-        kind: SampledGridKind::Regular3D,
-        bounds_min: vec![bounds_min, bounds_min, bounds_min],
-        bounds_max: vec![bounds_max, bounds_max, bounds_max],
-        spacing: vec![h, h, h],
-        axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-        interpolation: InterpolationKind::Linear,
-        data,
-        oob_emitted: AtomicBool::new(false),
-    }
+/// [`regular3d_field`] with a per-axis voxel count: axis `a` holds
+/// `counts[a]` samples at `bounds_min + i·h`. A count of 1 makes a
+/// single-sample (zero-extent) axis, which `compute_medial_mask` accepts.
+pub fn regular3d_field_with_counts(
+    name: &str,
+    h: f64,
+    counts: [usize; 3],
+    bounds_min: f64,
+    phi: impl Fn(f64, f64, f64) -> f64,
+) -> SampledField {
+    SampledField::from_fn_3d(name, [bounds_min; 3], [h; 3], counts, |[x, y, z]| {
+        phi(x, y, z)
+    })
 }
 
 /// Analytic Z-slab `φ = |z − mid_plane_world| − thickness/2`: a wall of the

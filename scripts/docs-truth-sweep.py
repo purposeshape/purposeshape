@@ -50,7 +50,6 @@ Rationale (family membership, cadence, identity, seam): docs/notes/docs-truth-sw
 """
 
 import argparse
-import http.client
 import json
 import os
 import subprocess
@@ -61,9 +60,11 @@ from dataclasses import dataclass
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from escalation_mcp import (  # noqa: E402  (after sys.path manipulation)
+    TRANSPORT_ERRORS,
     EscalationError,
     McpConfigError,
     McpSession,
+    ReplyFault,
     escalation_url_from_mcp_config,
 )
 from reify_audit_findings import detector_preamble, parse_findings, run_pattern  # noqa: E402
@@ -122,7 +123,7 @@ class DocFinding:
 
     @classmethod
     def from_detector(cls, finding):
-        return cls(pattern=finding["pattern"], path=finding["task_id"], summary=finding["summary"])
+        return cls(pattern=finding["pattern"], path=finding["subject_key"], summary=finding["summary"])
 
 
 @dataclass(frozen=True, order=True)
@@ -344,9 +345,11 @@ def filed_record(tool_name, reply):
     """
     record_id = reply.get("id")
     if not isinstance(record_id, str) or not record_id:
-        raise EscalationError(f"{tool_name} reply names no record id: {reply}")
+        raise EscalationError(tool_name, ReplyFault.UNPARSEABLE, f"reply names no record id: {reply}")
     if reply.get("status") == "accepted_unpersisted":
-        raise EscalationError(f"{tool_name} was accepted_unpersisted, not filed: {reply}")
+        raise EscalationError(
+            tool_name, ReplyFault.REFUSED, f"was accepted_unpersisted, not filed: {reply}"
+        )
     return reply
 
 
@@ -409,7 +412,7 @@ def raise_and_record(url, sitting, state_path, observed):
     sitting is never lost from the log to a write failure."""
     try:
         member, promotion = raise_sitting(url, sitting)
-    except (EscalationError, OSError, ValueError, http.client.HTTPException) as error:
+    except (EscalationError, *TRANSPORT_ERRORS) as error:
         print(
             f"{LOG_PREFIX} could not book the sitting at {url}: {error}; "
             "the state is untouched, so the next run retries",

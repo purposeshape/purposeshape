@@ -16,38 +16,37 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 echo "=== release-mode test_command tests ==="
 
 # Canonical command lists from verify.sh --print-plan (the oracle the
 # orchestrator calls since task 3766), not dark-factory-orchestrator.yaml directly. --scope
-# all forces the full plan; env lines are stripped via `grep -v '^#'`. Both
-# runner spellings (cargo test / cargo nextest run) are accepted — under nextest
-# the UNGATED tail drops `-- --test-threads=1` (nextest isolates per test), while
-# the GATED OCCT passes keep it. So Test 3 below pins single-threaded release to
-# the gated pass, where the OCCT serialization actually matters.
+# all forces the full plan. Both runner spellings (cargo test / cargo nextest
+# run) are accepted — under nextest the UNGATED tail drops `-- --test-threads=1`
+# (nextest isolates per test), while the GATED OCCT passes keep it. So Test 3
+# below pins single-threaded release to the gated pass, where the OCCT
+# serialization actually matters.
 #
-# NEXTEST-LESS HOST AUDIT (task 5604): this suite needs NO change. Every grep
-# that names the test pass already uses the `cargo (test|nextest run)`
-# alternation (Tests 1, 2, 4, 5), so nothing here hard-codes a runner and
-# nothing goes RED when verify.sh falls back to `cargo test` (plan header
-# nextest=0). Why the alternation is sound at all (verify.sh's two emission
-# branches share their selector fragment): see the canonical "WHY THE FALLBACK
-# IS SHAPE-IDENTICAL" block in tests/infra/test_verify_nextest_absent_suites.sh.
-#
-# Its one NEGATIVE assert over a nextest-spelled pattern — Test 5, "lint plan
-# does NOT contain a '--release' test pass" — is not a vacuity risk either,
-# and for a reason worth stating: it runs against LINT_PLAN_SEGS, and the lint
-# plan carries no test pass under EITHER runner. So it is a genuine absence
-# check about the lint plan's content, not an artefact of nextest being
-# missing. (The vacuity class task 5604 fixed elsewhere is the opposite shape:
-# a negative grep for a nextest-ONLY spelling run against the TEST plan, which
-# passes for free once the runner changes.)
-#
-# Pinned mechanically by S8 in test_verify_nextest_absent_suites.sh (floor 9).
-TEST_PLAN_SEGS="$(bash "$REPO_ROOT/scripts/verify.sh" test --profile both --scope all --print-plan | grep -v '^#')"
-LINT_PLAN_SEGS="$(bash "$REPO_ROOT/scripts/verify.sh" lint --scope all --print-plan | grep -v '^#')"
+# Test 5's negative assert ("lint plan does NOT contain a '--release' test
+# pass") runs against LINT_PLAN_SEGS, and the lint plan carries no test pass,
+# so it is a genuine absence check about the lint plan's content.
+TEST_PLAN_FULL=""
+LINT_PLAN_FULL=""
+capture_print_plan TEST_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" test --profile both --scope all --print-plan || true
+capture_print_plan LINT_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" lint --scope all --print-plan || true
+TEST_PLAN_SEGS="$(plan_strip_comments "$TEST_PLAN_FULL")"
+LINT_PLAN_SEGS="$(plan_strip_comments "$LINT_PLAN_FULL")"
 export TEST_PLAN_SEGS LINT_PLAN_SEGS
+
+# -- Test 0: the captures are COMPLETE, before any check consumes them ---------
+echo ""
+echo "--- Test 0: the verify.sh plan captures are complete ---"
+assert "test plan capture is complete" plan_capture_complete "$TEST_PLAN_FULL"
+assert "lint plan capture is complete" plan_capture_complete "$LINT_PLAN_FULL"
 
 # -- Test 1: release pass exists -----------------------------------------------
 echo ""

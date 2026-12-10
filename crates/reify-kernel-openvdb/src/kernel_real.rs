@@ -1,29 +1,27 @@
 //! Real `OpenVdbKernel` — backed by the cxx-bridge FFI to libopenvdb 13.x.
 //!
-//! Only compiled when `cfg(has_openvdb)` is set by `build.rs` (i.e. when
-//! `/opt/reify-deps/lib/libopenvdb.so` or an equivalent is found).
+//! `build.rs` fails the build when libopenvdb is missing, so this kernel
+//! always exists.
 //!
 //! # Design
 //!
 //! - Mirrors `crates/reify-kernel-occt/src/lib.rs` (real kernel pattern).
-//! - Existing stub `OpenVdbKernel` in `kernel.rs` stays under
-//!   `cfg(not(has_openvdb))` and is NOT compiled when this module is active.
-//! - `src/lib.rs` does a cfg-conditional `pub use` so external callers see
-//!   a single `reify_kernel_openvdb::OpenVdbKernel` regardless of build mode.
+//! - `src/lib.rs` re-exports it as `reify_kernel_openvdb::OpenVdbKernel`.
 //!
 //! # Public non-trait methods
 //!
-//! `realize_voxel_from_mesh`, `active_voxel_count`, `sample_sdf_at`,
-//! `write_vdb_grid`, `open_vdb_grid_for_test`, and `densify_grid_to_sampled`
-//! are additional public surface area exposed for the v0.4 shells use-case
-//! (direct callers) and for integration tests. They are NOT part of the
-//! `GeometryKernel` trait — trait dispatch routes through `execute()` / `query()`.
+//! `realize_voxel_from_mesh`, `realize_voxel_from_mesh_with_options` and
+//! `realize_mesh_from_voxel_with_options` are public surface beyond the
+//! `GeometryKernel` trait, whose dispatch routes through `execute()` /
+//! `query()`. The integration-test probes sit in a separate `impl` block
+//! gated behind the `test-fixtures` feature; that block is their one list.
 
 use std::collections::HashMap;
+#[cfg(feature = "test-fixtures")]
 use std::path::Path;
 
 use reify_core::Type;
-use reify_ir::{ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, SampledField, TessError, Value, VoxelResolution};
+use reify_ir::{DenseSdfGrid, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelId, Mesh, QueryError, SampledField, TessError, Value, VoxelResolution, unsupported_export_format, unsupported_op, unsupported_query, write_stl_binary};
 
 use crate::ffi::ffi as openvdb_ffi;
 use crate::init::ensure_initialized;
@@ -72,7 +70,7 @@ impl OpenVdbKernel {
     }
 
     // -----------------------------------------------------------------------
-    // Public non-trait methods (direct callers / v0.4 shells use-case)
+    // Public non-trait methods (direct callers)
     // -----------------------------------------------------------------------
 
     /// Convert a triangle-soup mesh to a narrow-band signed-distance-field
@@ -155,11 +153,88 @@ impl OpenVdbKernel {
         self.realize_voxel_from_mesh(&verts, &tris, opts.voxel_size, opts.narrow_band)
     }
 
+    /// Run marching cubes (`openvdb::tools::volumeToMesh`) on the registered
+    /// grid and return the result as a [`Mesh`] (triangle soup).
+    ///
+    /// # `&self` read-only invariant
+    ///
+    /// Unlike [`Self::realize_voxel_from_mesh_with_options`] (`&mut self`,
+    /// inserts a new handle), this method reads an existing grid and returns a
+    /// `Mesh` value — it allocates NO new grid handle. `volumeToMesh` takes a
+    /// `const Grid&`, writes only to output vectors, and reaches NONE of the
+    /// `unsafe impl Sync` audit list's forbidden caching APIs (no
+    /// `evalActiveVoxelBoundingBox`; marching cubes computes its own iteration
+    /// bounds). So `&self` is correct and sound here — listed on the Sync
+    /// audit at the bottom of this file.
+    ///
+    /// # Parameters
+    ///
+    /// - `handle`: the `GeometryHandleId` of a registered voxel grid.
+    /// - `opts`: marching-cubes options. `adaptive` is mapped to OpenVDB's
+    ///   `adaptivity` float: `false → 0.0` (uniform), `true → 1.0` (max adaptive).
+    ///
+    /// # Returns
+    ///
+    /// - `Ok(Mesh)` with `normals: None` (marching cubes does not produce normals).
+    /// - `Err(GeometryError::OperationFailed(_))` if `opts.iso_level` is not
+    ///   finite (NaN / Inf).
+    /// - `Err(GeometryError::OperationFailed(_))` if `handle` is a live mesh
+    ///   handle (registered via `register_mesh_handle`), not a voxel grid.
+    /// - `Err(GeometryError::InvalidReference(handle))` if this kernel never
+    ///   minted `handle` (a dangling handle, PRD L6).
+    ///
+    /// # Empty surface
+    ///
+    /// If the grid has no active voxels or the surface does not cross
+    /// `opts.iso_level`, returns `Ok(Mesh { vertices: [], indices: [],
+    /// normals: None })` — an empty mesh, not an error. Callers that require
+    /// a renderable mesh must check `mesh.vertices.is_empty()` /
+    /// `mesh.indices.is_empty()` and handle the empty case explicitly.
+    pub fn realize_mesh_from_voxel_with_options(
+        &self,
+        handle: GeometryHandleId,
+        opts: &crate::MarchingCubesOptions,
+    ) -> Result<Mesh, GeometryError> {
+        if !opts.iso_level.is_finite() {
+            return Err(GeometryError::OperationFailed(format!(
+                "opts.iso_level must be finite; got {}",
+                opts.iso_level,
+            )));
+        }
+        let grid = self.voxel_grid("realize_mesh_from_voxel_with_options", handle)?;
+
+        // Map adaptive bool → adaptivity f64: false=0.0 (uniform), true=1.0 (max).
+        let adaptivity = if opts.adaptive { 1.0_f64 } else { 0.0_f64 };
+
+        // Single marching-cubes call — writes vertices and indices in-place.
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        openvdb_ffi::volume_to_mesh_ffi(
+            grid,
+            opts.iso_level,
+            adaptivity,
+            &mut vertices,
+            &mut indices,
+        );
+
+        Ok(Mesh {
+            vertices,
+            indices,
+            normals: None,
+        })
+    }
+
+}
+
+// Integration-test probes: compiled only under the `test-fixtures` feature.
+#[cfg(feature = "test-fixtures")]
+impl OpenVdbKernel {
     /// Return the number of active voxels in the grid registered under
     /// `handle`.
     ///
     /// Returns `Err(QueryError::InvalidHandle)` if the handle is not
     /// registered.
+    // G-allow: test-fixtures probe (feature = "test-fixtures"); called only by integration tests, absent from production builds
     pub fn active_voxel_count(&self, handle: GeometryHandleId) -> Result<usize, QueryError> {
         let grid = self
             .handles
@@ -177,6 +252,7 @@ impl OpenVdbKernel {
     /// - Saturated `±(half_width × voxel_size)` outside the narrow band.
     ///
     /// Returns `Err(QueryError::InvalidHandle)` if the handle is not registered.
+    // G-allow: test-fixtures probe (feature = "test-fixtures"); called only by integration tests, absent from production builds
     pub fn sample_sdf_at(
         &self,
         handle: GeometryHandleId,
@@ -226,9 +302,9 @@ impl OpenVdbKernel {
     /// parameter and call `grid->insertMeta("units", openvdb::StringMetadata)`
     /// before writing, or expose a separate `write_vdb_grid_with_metadata`
     /// API that takes a richer metadata struct. The current signature
-    /// matches the v0.4 shells use-case (in-process realize → write → read
-    /// where the codomain dimension is the contract) and is preserved for
-    /// stability.
+    /// serves the fixture-writer use (in-process realize → write → read,
+    /// where the codomain dimension is the contract).
+    // G-allow: test-fixtures probe (feature = "test-fixtures"); called only by integration tests, absent from production builds
     pub fn write_vdb_grid(
         &self,
         handle: GeometryHandleId,
@@ -264,7 +340,7 @@ impl OpenVdbKernel {
     ///
     /// Returns `Err(GeometryError::OperationFailed)` if the file can't be
     /// opened, the grid is absent, or the grid isn't a `FloatGrid`.
-    #[cfg(feature = "test-fixtures")]
+    // G-allow: test-fixtures probe (feature = "test-fixtures"); called only by integration tests, absent from production builds
     pub fn open_vdb_grid_for_test(
         &mut self,
         path: &Path,
@@ -299,7 +375,7 @@ impl OpenVdbKernel {
     /// Sound under the [`Sync`] audit list at the bottom of this file:
     /// `Grid::getName()` is a pure read of the cached `MetaMap` entry
     /// — no lazy init, no tree walk.
-    #[cfg(feature = "test-fixtures")]
+    // G-allow: test-fixtures probe (feature = "test-fixtures"); called only by integration tests, absent from production builds
     pub fn grid_name_for_test(&self, handle: GeometryHandleId) -> Result<String, QueryError> {
         let grid = self
             .handles
@@ -308,80 +384,28 @@ impl OpenVdbKernel {
         Ok(openvdb_ffi::grid_name(grid))
     }
 
-    /// Run marching cubes (`openvdb::tools::volumeToMesh`) on the registered
-    /// grid and return the result as a [`Mesh`] (triangle soup).
+    /// Register a fog-volume copy of the registered level set `level_set`
+    /// (`tools::sdfToFogVolume`) as a new handle, leaving `level_set` intact.
     ///
-    /// # `&self` read-only invariant
-    ///
-    /// Unlike [`Self::realize_voxel_from_mesh_with_options`] (`&mut self`,
-    /// inserts a new handle), this method reads an existing grid and returns a
-    /// `Mesh` value — it allocates NO new grid handle. `volumeToMesh` takes a
-    /// `const Grid&`, writes only to output vectors, and reaches NONE of the
-    /// `unsafe impl Sync` audit list's forbidden caching APIs (no
-    /// `evalActiveVoxelBoundingBox`; marching cubes computes its own iteration
-    /// bounds). So `&self` is correct and sound here — listed on the Sync
-    /// audit at the bottom of this file.
-    ///
-    /// # Parameters
-    ///
-    /// - `handle`: the `GeometryHandleId` of a registered voxel grid.
-    /// - `opts`: marching-cubes options. `adaptive` is mapped to OpenVDB's
-    ///   `adaptivity` float: `false → 0.0` (uniform), `true → 1.0` (max adaptive).
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(Mesh)` with `normals: None` (marching cubes does not produce normals).
-    /// - `Err(GeometryError::OperationFailed(_))` if:
-    ///   - `handle` is not registered, or
-    ///   - `opts.iso_level` is not finite (NaN / Inf).
-    ///
-    /// # Empty surface
-    ///
-    /// If the grid has no active voxels or the surface does not cross
-    /// `opts.iso_level`, returns `Ok(Mesh { vertices: [], indices: [],
-    /// normals: None })` — an empty mesh, not an error. Callers that require
-    /// a renderable mesh must check `mesh.vertices.is_empty()` /
-    /// `mesh.indices.is_empty()` and handle the empty case explicitly.
-    pub fn realize_mesh_from_voxel_with_options(
-        &self,
-        handle: GeometryHandleId,
-        opts: &crate::MarchingCubesOptions,
-    ) -> Result<Mesh, GeometryError> {
-        if !opts.iso_level.is_finite() {
-            return Err(GeometryError::OperationFailed(format!(
-                "opts.iso_level must be finite; got {}",
-                opts.iso_level,
-            )));
-        }
+    /// Lets integration tests hold a registered non-level-set grid, the
+    /// shape an imported density field takes. Gated behind the
+    /// `test-fixtures` Cargo feature like [`Self::open_vdb_grid_for_test`].
+    // G-allow: test-fixtures probe (feature = "test-fixtures"); called only by integration tests, absent from production builds
+    pub fn register_fog_volume_for_test(
+        &mut self,
+        level_set: GeometryHandleId,
+    ) -> Result<GeometryHandleId, GeometryError> {
         let grid = self
             .handles
-            .get(&handle)
-            .ok_or_else(|| GeometryError::OperationFailed(format!(
-                "realize_mesh_from_voxel_with_options: handle {:?} is not registered",
-                handle,
-            )))?;
-
-        // Map adaptive bool → adaptivity f64: false=0.0 (uniform), true=1.0 (max).
-        let adaptivity = if opts.adaptive { 1.0_f64 } else { 0.0_f64 };
-
-        // Single marching-cubes call — writes vertices and indices in-place.
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        openvdb_ffi::volume_to_mesh_ffi(
-            grid,
-            opts.iso_level,
-            adaptivity,
-            &mut vertices,
-            &mut indices,
-        );
-
-        Ok(Mesh {
-            vertices,
-            indices,
-            normals: None,
-        })
+            .get(&level_set)
+            .ok_or(GeometryError::InvalidReference(level_set))?;
+        let fog = openvdb_ffi::level_set_to_fog_volume_ffi(grid).map_err(|e| {
+            GeometryError::OperationFailed(format!("level_set_to_fog_volume_ffi: {e}"))
+        })?;
+        let id = self.alloc_id();
+        self.handles.insert(id, fog);
+        Ok(id)
     }
-
 }
 
 /// Fixed field name used by `densify_grid_to_sampled`.
@@ -433,9 +457,18 @@ impl Default for OpenVdbKernel {
 //     with `getConstAccessor()` accessors only — no tree-topology write,
 //     no bbox-cache call, no LUT lazy-init path touched.
 //
+// Entries above that live in the `test-fixtures`-gated `impl` block are
+// compiled only under that feature, but stay on this list because `Sync`
+// must hold in those builds too.
+//
 // Mutating methods (`realize_voxel_from_mesh`, `open_vdb_grid_for_test`,
-// `densify_grid_to_sampled`) take `&mut self` and rely on Rust's borrow
-// checker for exclusive access, NOT on `Sync`.
+// `register_fog_volume_for_test`, `densify_grid_to_sampled`,
+// `ingest_dense_sdf`, and `execute`'s voxel Booleans via `voxel_boolean`)
+// take `&mut self` and rely on Rust's borrow checker for exclusive access,
+// NOT on `Sync`.
+// (`ingest_dense_sdf`'s C++ fill mutates only the fresh, unregistered grid;
+// the voxel Booleans' CSG and resample, and the fog-volume conversion, only
+// read their registered inputs and write a fresh, unregistered grid.)
 //
 // `densify_grid_to_sampled` uses `&mut self` rather than the PRD §7.1 `&self`
 // because it calls `grid_bbox_min` / `grid_bbox_max` / `grid_densify_to_buffer`,
@@ -484,23 +517,38 @@ unsafe impl Sync for OpenVdbKernel {}
 // GeometryKernel trait implementation
 // ---------------------------------------------------------------------------
 
-// Planning vs execution contract note (cross-referenced from register.rs docstring):
+// Planning vs execution contract (cross-referenced from register.rs docstring).
+// Each row of `openvdb_capability_descriptor()` (register.rs) is executed here:
 //
-// The `(Convert{from:Mesh}, Voxel)` entry in `openvdb_capability_descriptor()` (register.rs)
-// is a PLANNING declaration that lets the dispatcher BFS route BRep→Mesh→Voxel two-stage
-// chains. The executable Mesh→Voxel primitive is `realize_voxel_from_mesh_with_options`
-// (defined above). Trait-`execute()` of a terminal Voxel op intentionally returns
-// `GeometryError::OperationFailed` — graceful degradation, pinned by
-// `tests/dispatcher_integration.rs::openvdb_two_stage_chain_terminal_op_execute_degrades_gracefully`.
-// Full execute()-trait routing requires a GeometryOp Mesh-input variant and is task ε scope.
-const VOXEL_BOOL_STUB_MSG: &str = "OpenVDB voxel-Boolean execution requires Voxel handles on both operands. \
-     Direct-call voxelization via realize_voxel_from_mesh_with_options is available; \
-     the descriptor now declares (Convert{from:Mesh}, Voxel) so BRep→Mesh→Voxel chains \
-     are dispatchable. Full execute()-trait routing (GeometryOp Mesh-input variant) \
-     remains future work (task ε).";
+// - `(Convert{from:Mesh}, Voxel)`: the conversion executor (engine_build.rs)
+//   calls `ingest_mesh` / `ingest_mesh_at_resolution`.
+// - `(Convert{from:Voxel}, Mesh)`: the conversion executor calls
+//   `realize_mesh_from_voxel`.
+// - `(BooleanUnion | BooleanDifference | BooleanIntersection, Voxel)`:
+//   `execute()`'s level-set CSG arms (`voxel_boolean`) on two registered grids,
+//   the right operand resampled onto the left's transform when they differ.
+// - `(Surface, Mesh)`: `execute_surface`, a thin finalize over the mesh the
+//   marching-cubes conversion stage already produced.
+//
+// `execute()` also accepts `ApplyTransform` for placement, and rejects every
+// other op naming its kind. `query()` refuses every query on a live handle
+// and reports a dangling one as `InvalidHandle`.
 
-impl GeometryKernel for OpenVdbKernel {
-    fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+/// The shape of the three level-set CSG entry points in [`openvdb_ffi`], so
+/// [`OpenVdbKernel::voxel_boolean`] takes the Boolean as a parameter.
+type LevelSetCsgFfi = fn(
+    &openvdb_ffi::OpenVdbGridHandle,
+    &openvdb_ffi::OpenVdbGridHandle,
+) -> Result<cxx::UniquePtr<openvdb_ffi::OpenVdbGridHandle>, cxx::Exception>;
+
+/// The `execute()` arms, one method per supported op.
+impl OpenVdbKernel {
+    fn execute_surface(
+        &mut self,
+        grid: GeometryHandleId,
+        iso_level: f64,
+        adaptive: bool,
+    ) -> Result<GeometryHandle, GeometryError> {
         // Task 5033 Gap #2/#3 (PRD OQ-1(a)): the isosurface terminal anchor.
         // `openvdb_capability_descriptor()`'s `(Surface, Mesh)` entry makes
         // the dispatcher route a Voxel-only `Surface` operand through a
@@ -513,105 +561,275 @@ impl GeometryKernel for OpenVdbKernel {
         // running it here (and self-registering the mesh) so `execute()`
         // stays correct for a caller that reaches this arm with `grid`
         // naming a genuine voxel grid instead.
-        if let GeometryOp::Surface {
-            grid,
+        if self.mesh_handles.contains_key(&grid) {
+            return Ok(GeometryHandle {
+                id: grid,
+                repr: None,
+            });
+        }
+        let opts = crate::MarchingCubesOptions {
             iso_level,
             adaptive,
-        } = op
-        {
-            if self.mesh_handles.contains_key(grid) {
-                return Ok(GeometryHandle {
-                    id: *grid,
-                    repr: None,
-                });
-            }
-            let opts = crate::MarchingCubesOptions {
-                iso_level: *iso_level,
-                adaptive: *adaptive,
-            };
-            let mesh = self.realize_mesh_from_voxel_with_options(*grid, &opts)?;
-            return self.register_mesh_handle(&mesh);
-        }
-        if let GeometryOp::ApplyTransform {
-            target,
-            rotation,
-            translation,
-        } = op
-        {
-            // Mirrors `OcctKernel::execute`'s `ApplyTransform` finiteness
-            // guard (crates/reify-kernel-occt/src/lib.rs:2783-2795) — reject
-            // non-finite components before touching any handle table.
-            if !rotation[0].is_finite()
-                || !rotation[1].is_finite()
-                || !rotation[2].is_finite()
-                || !rotation[3].is_finite()
-                || !translation[0].is_finite()
-                || !translation[1].is_finite()
-                || !translation[2].is_finite()
-            {
-                return Err(GeometryError::OperationFailed(format!(
-                    "apply_transform parameters must be finite: rotation={:?}, translation={:?}",
-                    rotation, translation
-                )));
-            }
-            // Task 5033 review fix-forward: a placed isosurface handle (mesh
-            // OR voxel-grid) previously fell through to the
-            // `VOXEL_BOOL_STUB_MSG` `Err` below, so `walk_placed_realizations`
-            // (geometry_ops.rs) pushed a "transform application error"
-            // diagnostic and silently dropped the realization for any
-            // non-identity `at` pose. An `Err` here does NOT satisfy that
-            // caller's "no diagnostics" bar — it turns any `execute()` `Err`
-            // into a dropped realization — so resolve the source as a `Mesh`
-            // from whichever table actually holds `target` and transform it.
-            let source_mesh = if let Some(mesh) = self.mesh_handles.get(target) {
-                // The isosurface's own Surface result, stored verbatim by
-                // `register_mesh_handle`. Cloning releases the `&self`
-                // borrow before the grid branch's `&mut self` call below
-                // would otherwise conflict with it.
-                mesh.clone()
-            } else if self.handles.contains_key(target) {
-                // A genuine voxel grid (e.g. the isosurface operand, held at
-                // Voxel repr by task 5033's post-loop conversion edge):
-                // surface it via the same marching-cubes path `Surface` /
-                // `tessellate` use — the identity-pose walk already does
-                // this for display, so this loses no fidelity.
-                self.realize_mesh_from_voxel_with_options(
-                    *target,
-                    &crate::MarchingCubesOptions::default(),
-                )?
-            } else {
-                return Err(GeometryError::OperationFailed(format!(
-                    "ApplyTransform: handle {:?} is not a registered mesh or voxel grid",
-                    target
-                )));
-            };
-            let placed = apply_rigid_transform_to_mesh(&source_mesh, *rotation, *translation);
-            return self.register_mesh_handle(&placed);
-        }
-        // Voxel op execution through execute() degrades gracefully — see
-        // VOXEL_BOOL_STUB_MSG and the planning-vs-execution contract note above.
-        // The capability descriptor declares (Convert{from:Mesh},Voxel) and the
-        // three Booleans so the dispatcher BFS can reach Voxel; execute() returns
-        // OperationFailed (not a panic, not Ok(_)) until task ε wires the
-        // realize_voxel_from_mesh_with_options wrapper into engine dispatch.
-        Err(GeometryError::OperationFailed(VOXEL_BOOL_STUB_MSG.into()))
+        };
+        let mesh = self.realize_mesh_from_voxel_with_options(grid, &opts)?;
+        self.register_mesh_handle(&mesh)
     }
 
-    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle,
-    /// WITHOUT re-deriving it (task 5033 Gap #2/#3). Unlike [`Self::ingest_mesh`]
-    /// (which voxelizes — Mesh→Voxel, the correct behaviour for a genuine
-    /// mesh INPUT), this stores `mesh` verbatim in a side-table disjoint
-    /// from the grid `handles` table but sharing its id counter. Used by
-    /// the conversion executor (engine_build.rs) exactly when a
-    /// MarchingCubes conversion stage's output mesh IS the terminal
-    /// `Surface` op's own desired result — voxelizing it back would be
-    /// lossy and pointless.
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+    fn execute_apply_transform(
+        &mut self,
+        target: GeometryHandleId,
+        rotation: [f64; 4],
+        translation: [f64; 3],
+    ) -> Result<GeometryHandle, GeometryError> {
+        // Mirrors `OcctKernel::execute`'s `ApplyTransform` finiteness
+        // guard (crates/reify-kernel-occt/src/lib.rs:2783-2795) — reject
+        // non-finite components before touching any handle table.
+        if !rotation[0].is_finite()
+            || !rotation[1].is_finite()
+            || !rotation[2].is_finite()
+            || !rotation[3].is_finite()
+            || !translation[0].is_finite()
+            || !translation[1].is_finite()
+            || !translation[2].is_finite()
+        {
+            return Err(GeometryError::OperationFailed(format!(
+                "apply_transform parameters must be finite: rotation={:?}, translation={:?}",
+                rotation, translation
+            )));
+        }
+        // Task 5033 review fix-forward: a placed isosurface handle (mesh
+        // OR voxel-grid) previously fell through to `execute()`'s
+        // catch-all `Err`, so `walk_placed_realizations`
+        // (geometry_ops.rs) pushed a "transform application error"
+        // diagnostic and silently dropped the realization for any
+        // non-identity `at` pose. An `Err` here does NOT satisfy that
+        // caller's "no diagnostics" bar — it turns any `execute()` `Err`
+        // into a dropped realization — so resolve the source as a `Mesh`
+        // from whichever table actually holds `target` and transform it.
+        let source_mesh = if let Some(mesh) = self.mesh_handles.get(&target) {
+            // The isosurface's own Surface result, stored verbatim by
+            // `register_mesh_handle`. Cloning releases the `&self`
+            // borrow before the grid branch's `&mut self` call below
+            // would otherwise conflict with it.
+            mesh.clone()
+        } else if self.handles.contains_key(&target) {
+            // A genuine voxel grid (e.g. the isosurface operand, held at
+            // Voxel repr by task 5033's post-loop conversion edge):
+            // surface it via the same marching-cubes path `Surface` /
+            // `tessellate` use — the identity-pose walk already does
+            // this for display, so this loses no fidelity.
+            self.realize_mesh_from_voxel_with_options(
+                target,
+                &crate::MarchingCubesOptions::default(),
+            )?
+        } else {
+            return Err(GeometryError::InvalidReference(target));
+        };
+        let placed = apply_rigid_transform_to_mesh(&source_mesh, rotation, translation);
+        self.register_mesh_handle(&placed)
+    }
+
+    /// Run the level-set Boolean `csg` on two registered voxel grids and
+    /// register its fresh result. Operand order is the op's: the result lives
+    /// on `left`'s lattice.
+    fn voxel_boolean(
+        &mut self,
+        op_name: &'static str,
+        csg: LevelSetCsgFfi,
+        left: GeometryHandleId,
+        right: GeometryHandleId,
+    ) -> Result<GeometryHandle, GeometryError> {
+        let result = csg(
+            self.voxel_grid(op_name, left)?,
+            self.voxel_grid(op_name, right)?,
+        )
+        .map_err(|e| {
+            GeometryError::OperationFailed(format!(
+                "{op_name} of voxel grids {left:?} and {right:?}: {e}"
+            ))
+        })?;
         let id = self.alloc_id();
-        self.mesh_handles.insert(id, mesh.clone());
+        self.handles.insert(id, result);
         Ok(GeometryHandle { id, repr: None })
     }
 
+    /// Whether `id` names anything this kernel minted: a voxel grid or a
+    /// registered mesh.
+    fn is_live_handle(&self, id: GeometryHandleId) -> bool {
+        self.handles.contains_key(&id) || self.mesh_handles.contains_key(&id)
+    }
+
+    /// The grid registered under `id`, or the reason `id` cannot be an
+    /// operand of `op_name`.
+    fn voxel_grid(
+        &self,
+        op_name: &'static str,
+        id: GeometryHandleId,
+    ) -> Result<&cxx::UniquePtr<openvdb_ffi::OpenVdbGridHandle>, GeometryError> {
+        if let Some(grid) = self.handles.get(&id) {
+            return Ok(grid);
+        }
+        if self.mesh_handles.contains_key(&id) {
+            return Err(GeometryError::OperationFailed(format!(
+                "{op_name}: operand {id:?} is a Mesh handle, not a voxel grid"
+            )));
+        }
+        Err(GeometryError::InvalidReference(id))
+    }
+}
+
+impl GeometryKernel for OpenVdbKernel {
+    fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        match op {
+            GeometryOp::Surface {
+                grid,
+                iso_level,
+                adaptive,
+            } => self.execute_surface(*grid, *iso_level, *adaptive),
+            GeometryOp::ApplyTransform {
+                target,
+                rotation,
+                translation,
+            } => self.execute_apply_transform(*target, *rotation, *translation),
+            GeometryOp::Union { left, right } => {
+                self.voxel_boolean(op.kind_name(), openvdb_ffi::csg_union_ffi, *left, *right)
+            }
+            GeometryOp::Difference { left, right } => self.voxel_boolean(
+                op.kind_name(),
+                openvdb_ffi::csg_difference_ffi,
+                *left,
+                *right,
+            ),
+            GeometryOp::Intersection { left, right } => self.voxel_boolean(
+                op.kind_name(),
+                openvdb_ffi::csg_intersection_ffi,
+                *left,
+                *right,
+            ),
+            other => Err(unsupported_op(other, KernelId::OpenVdb)),
+        }
+    }
+
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
+    }
+
+    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
+    }
+
+    fn ingest_mesh_at_resolution(
+        &mut self,
+        mesh: &Mesh,
+        resolution: VoxelResolution,
+    ) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::Voxelization>::ingest_mesh_at_resolution(self, mesh, resolution)
+    }
+
+    fn ingest_dense_sdf(
+        &mut self,
+        grid: &DenseSdfGrid,
+        opts: &ImplicitOptions,
+    ) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::Voxelization>::ingest_dense_sdf(self, grid, opts)
+    }
+
+    fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+        let handle = query.primary_handle();
+        if !self.is_live_handle(handle) {
+            return Err(QueryError::InvalidHandle(handle));
+        }
+        Err(unsupported_query(query, KernelId::OpenVdb))
+    }
+
+    fn export(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        if !self.is_live_handle(handle) {
+            return Err(ExportError::InvalidHandle(handle));
+        }
+        match format {
+            ExportFormat::Stl => {
+                // `tessellate` serves mesh and grid handles alike and ignores
+                // its tolerance (marching cubes has none); pass 0.0.
+                let mesh = self
+                    .tessellate(handle, 0.0)
+                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
+                write_stl_binary(&mesh, writer).map_err(|e| ExportError::IoError(e.to_string()))
+            }
+            other => Err(unsupported_export_format(other, KernelId::OpenVdb)),
+        }
+    }
+
+    /// Tessellate the registered voxel grid via marching cubes.
+    ///
+    /// Calls [`Self::realize_mesh_from_voxel_with_options`] with
+    /// [`crate::MarchingCubesOptions::default()`] (iso_level=0.0, uniform).
+    /// The `tolerance` parameter is ignored — OpenVDB's marching cubes does
+    /// not use a tolerance; use `adaptive: true` (via
+    /// `realize_mesh_from_voxel_with_options`) for mesh simplification.
+    ///
+    /// If the grid has no active voxels or the SDF surface does not cross
+    /// iso_level=0.0, returns `Ok(Mesh { vertices: [], indices: [],
+    /// normals: None })` — an empty mesh, not an error. Callers that require
+    /// a renderable mesh must check `mesh.vertices.is_empty()` /
+    /// `mesh.indices.is_empty()` and handle the empty case explicitly.
+    ///
+    /// Listed on the `unsafe impl Sync` audit list at the bottom of this file:
+    /// `volumeToMesh(const Grid&, ...)` is read-only and reaches none of the
+    /// forbidden caching APIs (no `evalActiveVoxelBoundingBox`).
+    fn tessellate(&self, handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
+        // Task 5033 Gap #2/#3: a handle registered via `register_mesh_handle`
+        // already IS a mesh — return it verbatim rather than looking it up in
+        // the (disjoint) grid `handles` table, where it would not be found.
+        if let Some(mesh) = self.mesh_handles.get(&handle) {
+            return Ok(mesh.clone());
+        }
+        self.realize_mesh_from_voxel_with_options(handle, &crate::MarchingCubesOptions::default())
+            .map_err(TessError::from)
+    }
+
+    fn densify_grid_to_sampled(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<SampledField, QueryError> {
+        <Self as reify_ir::Voxelization>::densify_grid_to_sampled(self, handle)
+    }
+
+    fn realize_mesh_from_voxel(
+        &self,
+        handle: GeometryHandleId,
+        iso_level: f64,
+        adaptive: bool,
+    ) -> Result<Mesh, GeometryError> {
+        <Self as reify_ir::VoxelSurfacing>::realize_mesh_from_voxel(self, handle, iso_level, adaptive)
+    }
+
+    fn surface_options_content_hash(
+        &self,
+        iso_level: f64,
+        adaptive: bool,
+    ) -> reify_core::ContentHash {
+        <Self as reify_ir::VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
+    }
+
+    fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
+        Some(self)
+    }
+
+    fn voxelization(&mut self) -> Option<&mut dyn reify_ir::Voxelization> {
+        Some(self)
+    }
+
+    fn voxel_surfacing(&self) -> Option<&dyn reify_ir::VoxelSurfacing> {
+        Some(self)
+    }
+}
+
+impl reify_ir::MeshIngest for OpenVdbKernel {
     /// Convert a triangle-soup [`Mesh`] to a narrow-band SDF `FloatGrid` via
     /// [`Self::realize_voxel_from_mesh_with_options`] (done #3095) and register
     /// the result as a new `GeometryHandle`.
@@ -640,7 +858,8 @@ impl GeometryKernel for OpenVdbKernel {
     ///
     /// - `Ok(GeometryHandle { id, repr: None })` — `repr` is `None` because
     ///   the Voxel kernel has no BRep sub-shape (mirrors the
-    ///   `GeometryHandle` contract at `geometry.rs:121-128`).
+    ///   `GeometryHandle` contract documented on `GeometryHandle::repr` in
+    ///   `crates/reify-ir/src/geometry/handle.rs`).
     /// - `Err(GeometryError::OperationFailed(_))` for:
     ///   - malformed flat buffers (`vertices.len()` or `indices.len()` not
     ///     a multiple of 3) — validated before deriving options so the
@@ -658,9 +877,26 @@ impl GeometryKernel for OpenVdbKernel {
     /// verbatim to `honest_floor`. There is therefore exactly one body and no
     /// chance of the two entry points drifting apart.
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        self.ingest_mesh_at_resolution(mesh, VoxelResolution::HonestFloor)
+        <Self as reify_ir::Voxelization>::ingest_mesh_at_resolution(self, mesh, VoxelResolution::HonestFloor)
     }
 
+    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle,
+    /// WITHOUT re-deriving it (task 5033 Gap #2/#3). Unlike [`Self::ingest_mesh`]
+    /// (which voxelizes — Mesh→Voxel, the correct behaviour for a genuine
+    /// mesh INPUT), this stores `mesh` verbatim in a side-table disjoint
+    /// from the grid `handles` table but sharing its id counter. Used by
+    /// the conversion executor (engine_build.rs) exactly when a
+    /// MarchingCubes conversion stage's output mesh IS the terminal
+    /// `Surface` op's own desired result — voxelizing it back would be
+    /// lossy and pointless.
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        let id = self.alloc_id();
+        self.mesh_handles.insert(id, mesh.clone());
+        Ok(GeometryHandle { id, repr: None })
+    }
+}
+
+impl reify_ir::Voxelization for OpenVdbKernel {
     /// Convert a triangle-soup [`Mesh`] to a narrow-band SDF `FloatGrid` at a
     /// caller-requested [`VoxelResolution`] (task 6560 — the v0.4-shells
     /// `BRep→Voxel` resolution seam).
@@ -713,64 +949,27 @@ impl GeometryKernel for OpenVdbKernel {
         Ok(GeometryHandle { id, repr: None })
     }
 
-    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed(VOXEL_BOOL_STUB_MSG.into()))
-    }
-
-    fn export(
-        &self,
-        _handle: GeometryHandleId,
-        _format: ExportFormat,
-        _writer: &mut dyn std::io::Write,
-    ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(VOXEL_BOOL_STUB_MSG.into()))
-    }
-
-    /// Tessellate the registered voxel grid via marching cubes.
-    ///
-    /// Calls [`Self::realize_mesh_from_voxel_with_options`] with
-    /// [`crate::MarchingCubesOptions::default()`] (iso_level=0.0, uniform).
-    /// The `tolerance` parameter is ignored — OpenVDB's marching cubes does
-    /// not use a tolerance; use `adaptive: true` (via
-    /// `realize_mesh_from_voxel_with_options`) for mesh simplification.
-    ///
-    /// If the grid has no active voxels or the SDF surface does not cross
-    /// iso_level=0.0, returns `Ok(Mesh { vertices: [], indices: [],
-    /// normals: None })` — an empty mesh, not an error. Callers that require
-    /// a renderable mesh must check `mesh.vertices.is_empty()` /
-    /// `mesh.indices.is_empty()` and handle the empty case explicitly.
-    ///
-    /// Listed on the `unsafe impl Sync` audit list at the bottom of this file:
-    /// `volumeToMesh(const Grid&, ...)` is read-only and reaches none of the
-    /// forbidden caching APIs (no `evalActiveVoxelBoundingBox`).
-    fn tessellate(&self, handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        // Task 5033 Gap #2/#3: a handle registered via `register_mesh_handle`
-        // already IS a mesh — return it verbatim rather than looking it up in
-        // the (disjoint) grid `handles` table, where it would not be found.
-        if let Some(mesh) = self.mesh_handles.get(&handle) {
-            return Ok(mesh.clone());
-        }
-        self.realize_mesh_from_voxel_with_options(handle, &crate::MarchingCubesOptions::default())
-            .map_err(|e| TessError::TessellationFailed(format!("tessellate: {e}")))
-    }
-
     /// Densify the registered SDF grid into a flat f64 buffer and lower it to
     /// a [`SampledField`] via the shared `lower_to_sampled` pipeline.
     ///
-    /// Moved from `impl OpenVdbKernel` into this trait override so the Engine
+    /// Moved from `impl OpenVdbKernel` into a trait method so the Engine
     /// can dispatch through `Box<dyn GeometryKernel>` (realization-read-api.md
     /// §3.3 δ, D4 reuse — verbatim body, no parallel path).
     ///
     /// `&mut self` avoids the `evalActiveVoxelBoundingBox` `&self`-aliasing
     /// race; see the Sync maintenance contract at the bottom of this file.
+    ///
+    /// The codomain is a Length: every registered grid is a signed-distance
+    /// field. Grids without a `units` entry skip the unit check.
+    ///
+    /// The handle resolves through `voxel_grid`: a never-minted id is
+    /// `QueryError::InvalidHandle`, and a registered mesh id is `QueryFailed`
+    /// (a live handle of the wrong kind).
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<SampledField, QueryError> {
-        let grid = self
-            .handles
-            .get(&handle)
-            .ok_or(QueryError::InvalidHandle(handle))?;
+        let grid = self.voxel_grid("densify_grid_to_sampled", handle)?;
 
         let voxel_sizes = openvdb_ffi::grid_voxel_sizes(grid);
         let bbox_min = openvdb_ffi::grid_bbox_min(grid);
@@ -792,13 +991,40 @@ impl GeometryKernel for OpenVdbKernel {
         let outcome = crate::ingest::lower_to_sampled(
             &source,
             SDF_FIELD_NAME,
-            &Type::dimensionless_scalar(),
+            &Type::length(),
         )
         .map_err(|e| QueryError::QueryFailed(format!("densify_grid_to_sampled: {e}")))?;
 
         Ok(outcome.field)
     }
 
+    /// Ingest a dense SDF block as a level-set `FloatGrid` with every voxel
+    /// active (D-8; the C++ `dense_sdf_to_level_set_ffi` carries the policy),
+    /// registered like [`Self::realize_voxel_from_mesh`]. Refuses options
+    /// whose voxel size disagrees with the grid's spacing.
+    fn ingest_dense_sdf(
+        &mut self,
+        grid: &DenseSdfGrid,
+        opts: &ImplicitOptions,
+    ) -> Result<GeometryHandle, GeometryError> {
+        grid.check_options(opts).map_err(|e| {
+            GeometryError::OperationFailed(format!("OpenVdbKernel::ingest_dense_sdf: {e}"))
+        })?;
+        let grid_ptr = openvdb_ffi::dense_sdf_to_level_set_ffi(
+            grid.data(),
+            grid.dims(),
+            grid.voxel_centre([0, 0, 0]),
+            opts.voxel_size(),
+            opts.band_half_width(),
+        )
+        .map_err(|e| GeometryError::OperationFailed(format!("dense_sdf_to_level_set_ffi: {e}")))?;
+        let id = self.alloc_id();
+        self.handles.insert(id, grid_ptr);
+        Ok(GeometryHandle { id, repr: None })
+    }
+}
+
+impl reify_ir::VoxelSurfacing for OpenVdbKernel {
     /// Surface the registered voxel grid via marching cubes with
     /// caller-supplied options, threading `(iso_level, adaptive)` through to
     /// [`Self::realize_mesh_from_voxel_with_options`] (task γ / 5001 — the
@@ -907,37 +1133,6 @@ fn apply_rigid_transform_to_mesh(mesh: &Mesh, rotation: [f64; 4], translation: [
 mod surface_execute_tests {
     use super::*;
 
-    /// Closed 2.0-unit cube mesh centred at the origin (8 corner vertices, 12
-    /// outward-wound triangles). Same fixture shape as
-    /// `crates/reify-kernel-openvdb/tests/voxel_to_mesh_tests.rs::cube_2unit_mesh`
-    /// (that file's integration-test items are not reachable from this
-    /// crate-internal unit test, hence the local copy).
-    fn cube_2unit_mesh() -> Mesh {
-        Mesh {
-            #[rustfmt::skip]
-            vertices: vec![
-                -1.0, -1.0, -1.0, // 0
-                 1.0, -1.0, -1.0, // 1
-                 1.0,  1.0, -1.0, // 2
-                -1.0,  1.0, -1.0, // 3
-                -1.0, -1.0,  1.0, // 4
-                 1.0, -1.0,  1.0, // 5
-                 1.0,  1.0,  1.0, // 6
-                -1.0,  1.0,  1.0, // 7
-            ],
-            #[rustfmt::skip]
-            indices: vec![
-                0, 2, 1,  0, 3, 2, // bottom (-Z)
-                4, 5, 6,  4, 6, 7, // top (+Z)
-                0, 1, 5,  0, 5, 4, // front (-Y)
-                2, 3, 7,  2, 7, 6, // back (+Y)
-                0, 4, 7,  0, 7, 3, // left (-X)
-                1, 2, 6,  1, 6, 5, // right (+X)
-            ],
-            normals: None,
-        }
-    }
-
     /// Task 5033 review coverage gap: `OpenVdbKernel::execute`'s
     /// `GeometryOp::Surface` arm has two paths — a cheap pass-through when
     /// `grid` already names a `register_mesh_handle`-stored Mesh (the only
@@ -951,7 +1146,7 @@ mod surface_execute_tests {
     /// freshly-registered Mesh-repr handle.
     #[test]
     fn execute_surface_on_genuine_voxel_grid_runs_marching_cubes_and_registers_mesh() {
-        let mesh = cube_2unit_mesh();
+        let mesh = crate::test_fixtures::box_mesh(1.0, 1.0, 1.0);
         let opts = crate::MeshToVoxelOptions::honest_floor(&mesh)
             .expect("honest_floor must return Some for a valid closed cube");
         let mut kernel = OpenVdbKernel::new();
@@ -983,6 +1178,33 @@ mod surface_execute_tests {
             "expected a non-empty surfaced mesh; got {} vertices, {} indices",
             surfaced.vertices.len(),
             surfaced.indices.len()
+        );
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::OpenVdbKernel;
+    use reify_ir::KernelCapability;
+    use reify_test_support::kernel_capabilities::{
+        assert_served_capabilities_match_source, served_capabilities,
+    };
+
+    #[test]
+    fn openvdb_serves_exactly_the_capabilities_it_overrides() {
+        let mut k = OpenVdbKernel::new();
+        assert_served_capabilities_match_source(
+            &mut k,
+            include_str!("kernel_real.rs"),
+            "OpenVdbKernel",
+        );
+        assert_eq!(
+            served_capabilities(&mut k),
+            std::collections::BTreeSet::from([
+                KernelCapability::MeshIngest,
+                KernelCapability::Voxelization,
+                KernelCapability::VoxelSurfacing,
+            ]),
         );
     }
 }

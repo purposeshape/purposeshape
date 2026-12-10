@@ -13,7 +13,7 @@
 //! Layout contract C1 — stem-named modules, why the `#[path]` on every declaration
 //! below is mandatory rather than stylistic, the kLOC cap, the baseline ratchet, and
 //! the by-design test-id change (no `#[test]` fn added or removed, invariant I3):
-//! see `tests/infra/test_harness_kloc_cap.sh`'s C1/C2 header, kept there, not
+//! see `docs/contributor/harness-layout-contract.md` (C1/C2), kept there, not
 //! restated here.
 //!
 //! Crate-local: this harness declares the shared `common` helper ONCE, because a
@@ -24,10 +24,6 @@
 //! than stray. The line count itself is computed by `harness_layout_unit_lines`
 //! (tests/infra/harness-layout-lib.sh) and deliberately not pinned here, where nothing
 //! would recompute it.
-//!
-//! `mul_div_static_runtime_parity` carries its own `#![cfg(feature = "test-support")]`
-//! inner attribute. It belongs to that member and must stay inside it: hoisting it here
-//! would silently gate all 20 members on the feature.
 //!
 //! Routing vs. the two sibling roots added by this same leaf — the line is subsystem,
 //! not filename. THIS root asks whether an EXPRESSION type-checks.
@@ -59,26 +55,46 @@ mod builtin_arg_signature_tests;
 mod chained_comparison_tests;
 #[path = "harness_type_checking/comparison_operand_guard_tests.rs"]
 mod comparison_operand_guard_tests;
+#[path = "harness_type_checking/dimension_overflow_compile_tests.rs"]
+mod dimension_overflow_compile_tests;
+#[path = "harness_type_checking/direction_operator_table_tests.rs"]
+mod direction_operator_table_tests;
+#[path = "harness_type_checking/edge_class_selector_typing_tests.rs"]
+mod edge_class_selector_typing_tests;
 #[path = "harness_type_checking/expr_error_sentinel_tests.rs"]
 mod expr_error_sentinel_tests;
 #[path = "harness_type_checking/field_op_typing_tests.rs"]
 mod field_op_typing_tests;
+#[path = "harness_type_checking/fn_body_prelude_resolution_tests.rs"]
+mod fn_body_prelude_resolution_tests;
+#[path = "harness_type_checking/frame_at_direction_slot_tests.rs"]
+mod frame_at_direction_slot_tests;
+#[path = "harness_type_checking/geometry_position_acceptance_tests.rs"]
+mod geometry_position_acceptance_tests;
 #[path = "harness_type_checking/implies_type_check_tests.rs"]
 mod implies_type_check_tests;
+#[path = "harness_type_checking/joint_flexure_direction_slot_tests.rs"]
+mod joint_flexure_direction_slot_tests;
 #[path = "harness_type_checking/mul_div_operand_guard_tests.rs"]
 mod mul_div_operand_guard_tests;
 #[path = "harness_type_checking/mul_div_static_runtime_parity.rs"]
 mod mul_div_static_runtime_parity;
 #[path = "harness_type_checking/numeric_and_range_literals_example.rs"]
 mod numeric_and_range_literals_example;
+#[path = "harness_type_checking/orientation_direction_slot_tests.rs"]
+mod orientation_direction_slot_tests;
 #[path = "harness_type_checking/polymorphic_zero_tests.rs"]
 mod polymorphic_zero_tests;
 #[path = "harness_type_checking/real_dimensionless_unification_tests.rs"]
 mod real_dimensionless_unification_tests;
+#[path = "harness_type_checking/selector_angle_direction_slot_tests.rs"]
+mod selector_angle_direction_slot_tests;
 #[path = "harness_type_checking/self_datum_projection_tests.rs"]
 mod self_datum_projection_tests;
 #[path = "harness_type_checking/self_keyword_tests.rs"]
 mod self_keyword_tests;
+#[path = "harness_type_checking/sweep_direction_slot_tests.rs"]
+mod sweep_direction_slot_tests;
 #[path = "harness_type_checking/undef_literal_compile_tests.rs"]
 mod undef_literal_compile_tests;
 #[path = "harness_type_checking/unresolved_function_tests.rs"]

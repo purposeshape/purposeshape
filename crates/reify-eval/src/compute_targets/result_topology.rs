@@ -17,12 +17,12 @@
 //!
 //! * **Value round-trip via synthetic StructureInstance** (type_id u32::MAX):
 //!   synthetic result values bypass field-vs-.ri-def validation, matching the
-//!   `warm_started`/other undeclared-field precedents.
+//!   undeclared-field precedents.
 
 use reify_ir::boundary_attachment::{BoundaryAssociation, NodeAttachment};
 use reify_ir::geometry::GeometryHandleId;
 use reify_ir::value::GeometryHandleRef;
-use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value};
+use reify_ir::{PersistentMap, StructureInstanceData, Value};
 
 // ── Schema string constants ───────────────────────────────────────────────────
 //
@@ -180,12 +180,10 @@ impl CarriedTopology {
                     ]
                     .into_iter()
                     .collect();
-                    Value::StructureInstance(Box::new(StructureInstanceData {
-                        type_id: StructureTypeId(u32::MAX),
-                        type_name: TYPE_FACE_NORMAL.to_string(),
-                        version: 1,
+                    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+                        TYPE_FACE_NORMAL,
                         fields,
-                    }))
+                    )))
                 })
                 .collect();
             Value::List(items)
@@ -210,12 +208,10 @@ impl CarriedTopology {
                     ]
                     .into_iter()
                     .collect();
-                    Value::StructureInstance(Box::new(StructureInstanceData {
-                        type_id: StructureTypeId(u32::MAX),
-                        type_name: TYPE_BOUNDARY_NODE.to_string(),
-                        version: 1,
+                    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+                        TYPE_BOUNDARY_NODE,
                         fields,
-                    }))
+                    )))
                 })
                 .collect();
             Value::List(items)
@@ -231,12 +227,10 @@ impl CarriedTopology {
         .into_iter()
         .collect();
 
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: TYPE_CARRIED_TOPOLOGY.to_string(),
-            version: 1,
+        Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            TYPE_CARRIED_TOPOLOGY,
             fields,
-        }))
+        )))
     }
 
     /// Decode a `Value` previously produced by [`to_value`] back into a
@@ -441,6 +435,7 @@ pub fn carried_topology_from_result(result: &Value) -> Option<CarriedTopology> {
 #[cfg(test)]
 mod tests {
     use reify_core::identity::RealizationNodeId;
+    use reify_ir::StructureTypeId;
     use reify_ir::boundary_attachment::{BoundaryAssociation, NodeAttachment};
     use reify_ir::geometry::GeometryHandleId;
     use reify_ir::value::GeometryHandleRef;
@@ -454,7 +449,7 @@ mod tests {
     };
 
     /// Build a representative `CarriedTopology` fixture with fully-finite data,
-    /// covering all three `NodeAttachment` variants.
+    /// covering the `OnFace` and `OnEdge` `NodeAttachment` variants.
     fn make_fixture() -> CarriedTopology {
         let part = GeometryHandleRef {
             realization_ref: RealizationNodeId::new("body", 0),
@@ -476,7 +471,7 @@ mod tests {
             (GeometryHandleId(2), [1.0_f64, 0.0, 0.0]),
         ];
 
-        // BoundaryAssociation covering all 3 attachment variants
+        // BoundaryAssociation covering the OnFace and OnEdge attachment variants
         let mut boundary = BoundaryAssociation::default();
         boundary.associate(4, NodeAttachment::OnFace(GeometryHandleId(1)));
         boundary.associate(8, NodeAttachment::OnFace(GeometryHandleId(2)));
@@ -485,20 +480,14 @@ mod tests {
         CarriedTopology { part, node_coords, face_normals, boundary }
     }
 
-    // ── step-3 tests (RED until step-4) ──────────────────────────────────────
-
-    /// RED: all_finite() does not exist yet.
-    ///
-    /// (a) all_finite() is true for the finite fixture.
+    /// all_finite() is true for the finite fixture.
     #[test]
     fn all_finite_true_for_finite_fixture() {
         let topo = make_fixture();
         assert!(topo.all_finite(), "all coords and normals in fixture are finite");
     }
 
-    /// RED: from_value must reject NaN/±Inf in node_coords (not implemented yet).
-    ///
-    /// (b) from_value returns None when a node_coord is NaN or ±Inf.
+    /// from_value returns None when a node_coord is NaN.
     #[test]
     fn from_value_rejects_non_finite_node_coord() {
         let mut topo = make_fixture();
@@ -511,9 +500,7 @@ mod tests {
         );
     }
 
-    /// RED: from_value must reject NaN/±Inf in face normal (not implemented yet).
-    ///
-    /// (b) from_value returns None when a face-normal component is ±Inf.
+    /// from_value returns None when a face-normal component is infinite.
     #[test]
     fn from_value_rejects_non_finite_face_normal() {
         let mut topo = make_fixture();
@@ -526,9 +513,7 @@ mod tests {
         );
     }
 
-    /// RED: is_empty() does not exist yet.
-    ///
-    /// (c) is_empty() is true when face_normals, boundary, and node_coords are
+    /// is_empty() is true when face_normals, boundary, and node_coords are
     /// all empty; false when any is non-empty.
     #[test]
     fn is_empty_semantics() {
@@ -554,10 +539,8 @@ mod tests {
         assert!(!make_fixture().is_empty());
     }
 
-    /// GREEN (from_value already rejects non-SI and wrong type_name).
-    ///
-    /// (d) from_value returns None for non-StructureInstance Values and for a
-    /// StructureInstance with the wrong type_name. No panic.
+    /// from_value returns None, without panicking, for non-StructureInstance
+    /// values, for a wrong type_name, and for the right type_name with no fields.
     #[test]
     fn from_value_rejects_wrong_shape() {
         // non-StructureInstance
@@ -584,12 +567,9 @@ mod tests {
         assert!(CarriedTopology::from_value(&missing_fields).is_none());
     }
 
-    // ── step-5 test (RED until step-6) ───────────────────────────────────────
-
-    /// RED: from_realized_mesh does not exist yet.
-    ///
-    /// Tests the shared builder against an FEA-style realized VolumeMesh
-    /// fixture (proves the builder path is shared, not modal-only).
+    /// `from_realized_mesh` copies the vertices and boundary of an FEA-style
+    /// realized VolumeMesh, plus the supplied normals and part, into a
+    /// `CarriedTopology` that round-trips through `Value`.
     #[test]
     fn from_realized_mesh_builder() {
         use reify_ir::geometry::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
@@ -647,9 +627,7 @@ mod tests {
         assert!(topo.all_finite());
     }
 
-    // ── amendment tests (amend: result_topology robustness + coverage) ──────────
-
-    /// Suggestion 3 — from_value rejects a boundary `kind` value outside [0,2].
+    /// from_value rejects a boundary `kind` value outside [0,2].
     ///
     /// kind=3 is not a valid NodeAttachment variant; from_value must return None.
     #[test]
@@ -699,16 +677,15 @@ mod tests {
             "from_value must return None for a BoundaryNode with out-of-range kind=3"
         );
 
-        // Sanity-check: kind=0/1/2 are accepted (the fixture round-trips fine).
-        topo.boundary.iter().for_each(|_| {}); // ensure boundary is non-empty
+        // Sanity-check: kind=0/1 are accepted (the fixture round-trips fine).
         let encoded = topo.to_value();
         assert!(
             CarriedTopology::from_value(&encoded).is_some(),
-            "valid boundary kinds 0/1/2 must be accepted by from_value"
+            "valid boundary kinds 0/1 must be accepted by from_value"
         );
     }
 
-    /// Suggestion 2+3 — `to_value()` uses `chunks_exact(3)` to avoid panicking
+    /// `to_value()` uses `chunks_exact(3)` to avoid panicking
     /// when `node_coords.len()` is not a multiple of 3.
     ///
     /// Directly constructing a `CarriedTopology` with non-triple `node_coords`
@@ -741,7 +718,7 @@ mod tests {
         );
     }
 
-    // ── suggestion-1 tests: negative integer rejection ────────────────────────
+    // ── negative integer rejection ───────────────────────────────────────────
 
     /// Helper: build a minimal valid CarriedTopology Value whose boundary
     /// contains a single BoundaryNode with the given field values, so we can
@@ -828,7 +805,7 @@ mod tests {
         }))
     }
 
-    /// Suggestion 1 — from_value rejects a negative `node` index in a
+    /// from_value rejects a negative `node` index in a
     /// BoundaryNode (two's-complement wrap would produce a huge u32).
     #[test]
     fn from_value_rejects_negative_boundary_node_index() {
@@ -845,7 +822,7 @@ mod tests {
         );
     }
 
-    /// Suggestion 1 — from_value rejects a negative `handle` integer in a
+    /// from_value rejects a negative `handle` integer in a
     /// BoundaryNode.
     #[test]
     fn from_value_rejects_negative_boundary_handle() {
@@ -862,7 +839,7 @@ mod tests {
         );
     }
 
-    /// Suggestion 1 — from_value rejects a negative `handle` integer in a
+    /// from_value rejects a negative `handle` integer in a
     /// FaceNormal entry.
     #[test]
     fn from_value_rejects_negative_face_normal_handle() {
@@ -879,10 +856,6 @@ mod tests {
         );
     }
 
-    // ── step-1 test ───────────────────────────────────────────────────────────
-
-    /// GREEN (step-2 impl): CarriedTopology, to_value, from_value now exist.
-    ///
     /// Tests construction via accessors and lossless Value round-trip.
     #[test]
     fn carried_topology_construction_and_round_trip() {

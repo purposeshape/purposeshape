@@ -18,9 +18,7 @@
 //!       bisection is exact by symmetry, regardless of which side MakeHalfSpace keeps.
 //!   (c) A zero-length normal (0,0,0) returns `Err` (gp_Dir cannot normalise it).
 
-#![cfg(has_occt)]
-
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
+use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryOp, GeometryQuery, Value};
 
 // ---------------------------------------------------------------------------
@@ -59,11 +57,6 @@ fn assert_volume_approx(
 /// RED until step-6 adds `make_half_space_for_test` + FFI.
 #[test]
 fn half_space_unit_z_normal_builds_ok() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping half_space_unit_z_normal_builds_ok: OCCT unavailable");
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
     // Plane at origin, retained side = +Z  (all z > 0)
     let result = kernel.make_half_space_for_test(0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
@@ -97,11 +90,6 @@ fn half_space_unit_z_normal_builds_ok() {
 /// RED until step-6.
 #[test]
 fn half_space_intersection_with_box_has_half_volume() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping half_space_intersection_with_box_has_half_volume: OCCT unavailable");
-        return;
-    }
-
     let a = 10.0e-3_f64; // 10 mm, so box side = 20 mm
     let v_box = (2.0 * a).powi(3);
     let half_v = v_box / 2.0;
@@ -112,9 +100,9 @@ fn half_space_intersection_with_box_has_half_volume() {
     // Build the box: 2a × 2a × 2a, centered at origin → [-a,a]^3
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(2.0 * a),
-            height: Value::Real(2.0 * a),
-            depth: Value::Real(2.0 * a),
+            size_x: Value::Real(2.0 * a),
+            size_y: Value::Real(2.0 * a),
+            size_z: Value::Real(2.0 * a),
         })
         .expect("box should build");
 
@@ -145,11 +133,6 @@ fn half_space_intersection_with_box_has_half_volume() {
 /// RED until step-6.
 #[test]
 fn half_space_zero_normal_returns_err() {
-    if !OCCT_AVAILABLE {
-        eprintln!("skipping half_space_zero_normal_returns_err: OCCT unavailable");
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
     let result = kernel.make_half_space_for_test(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     assert!(

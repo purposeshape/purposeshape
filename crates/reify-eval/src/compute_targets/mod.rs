@@ -1,20 +1,13 @@
 //! Compute trampolines for `@optimized` stdlib functions.
 //!
-//! # Placement rationale (PRD §8 task η deviation)
+//! # Placement rationale
 //!
-//! The PRD nominates `reify-stdlib` as the host for compute trampolines. The
-//! actual dependency graph rules this out:
-//!   `reify-eval → reify-expr → reify-stdlib`
-//! Adding `reify-eval` as a normal dep of `reify-stdlib` would close that
-//! cycle. `reify-eval` already has `reify-solver-elastic` as a direct dep
-//! and owns `ComputeFn`/`ComputeOutcome`/`CancellationHandle`, so it is the
-//! natural cycle-free host for trampolines in this slice.
+//! The trampolines live in `reify-eval` and not in `reify-stdlib` because the
+//! dependency graph `reify-eval → reify-expr → reify-stdlib` means a
+//! `reify-stdlib` host would need a `reify-eval` dependency and close a cycle.
 //!
-//! The architecturally-clean resolution is to move `ComputeFn`/`ComputeOutcome`/
-//! `CancellationHandle`/`RealizationReadHandle` down into `reify-ir` (which has
-//! no internal deps) so trampolines can then live in their respective
-//! implementation crates (`reify-solver-elastic`, `reify-kernel-gmsh`, etc.).
-//! That refactor is out of scope for this slice.
+//! Their ruled home is the `reify-analysis` crate; the target layout and the
+//! move plan are in `docs/prds/v0_6/analysis-stratum.md`.
 
 /// Task δ (3786): the `fdm::as_printed_material_r_fast` ComputeNode producing a
 /// heterogeneous `Field<Point3<Length>, AnisotropicMaterial>` for an FDM body.
@@ -26,8 +19,7 @@ pub mod as_printed_material;
 pub mod as_printed_material_r0;
 /// Task 4092: pure boundary-condition resolution helpers bridging a typed
 /// predicate topology selector and the realized tet mesh's per-node
-/// `BoundaryAssociation` (`resolve_selector_faces` / `build_face_anchors` /
-/// `boundary_node_set`).
+/// `BoundaryAssociation` (`build_face_anchors` / `boundary_node_set`).
 pub mod bc_resolve;
 pub mod buckling;
 /// Task 4654 (R3a): carried-topology bundle for result values — the kernel-free
@@ -46,8 +38,20 @@ pub mod fdm_slice;
 // Task 2929: FEA diagnostic mapping — FeaFailure → reify_core::Diagnostic.
 pub mod fea_diagnostics;
 pub mod form_find;
+/// Task 9219: the LoadCase sweep shared by the multi-case trampolines.
+mod load_cases;
+/// Task 8690 (S15 ε): the one `ElasticResult` builder and its strict inverse.
+pub(crate) mod elastic_result;
+/// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
+pub(crate) mod modal_result;
 pub mod multi_case;
+/// Task 7189: coordinate-addressed `PointSupport` targets and their
+/// resolution to FE nodes on the mesh a static or modal solve runs on.
+pub(crate) mod point_support;
 pub mod shell_solve;
+/// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
+/// the one point where a decode error becomes a `Failed` outcome.
+pub(crate) mod stdlib_inputs;
 /// Shared Tensegrity input-cracking helpers (node / index-pair / scalar / index
 /// validation) reused by the `form_find` and `tensegrity_load` trampolines.
 mod tensegrity_crack;
@@ -68,7 +72,7 @@ pub mod membrane_load;
 use std::sync::Arc;
 
 use reify_core::DimensionVector;
-use reify_ir::{FieldSourceKind, SampledField, Value};
+use reify_ir::{FieldSourceKind, PersistentMap, SampledField, StructureInstanceData, Value};
 
 /// Flatten per-node 3×3 tensors `[[f64;3];3]` into a stride-9 row-major
 /// `Vec<f64>`.
@@ -219,15 +223,16 @@ pub(crate) fn sampled_rotation_field(sf: SampledField) -> Value {
 /// at physical strain magnitudes). Callers may therefore pin `rotation == curl/2`
 /// at 0 ULP.
 ///
-/// ## Why rotation is DERIVED at wrap time and never stored
+/// ## Derived, never persisted
 ///
-/// `crates/reify-compute-contract/src/elastic_result.rs` carries a FROZEN binary
-/// wire header with `curl_len: u64` at a fixed byte offset, guarded by that
-/// module's byte-exact golden header test (which pins `curl_len` as literal
-/// hex). Adding a `rotation_len` slab would break that header, invalidate every
-/// persisted cache entry, and force a format version bump — all to carry data
-/// that is a pure ×½ of a slab already on the wire. Deriving instead means
-/// existing cache entries gain a correct `.rotation` for free.
+/// `rotation` carries no information beyond `curl`, so every path that wraps
+/// a curl slab derives it here — the live tet solve and
+/// `elastic_result_parts_from_persisted`'s persistent-cache reconstruction — and it is
+/// never written to the compute-contract `ElasticResult`. Persisting it would
+/// store a second copy of the curl data that could disagree with the first.
+/// As a consequence, cache entries written before the channel existed still
+/// reconstruct with a correct `.rotation`. [`shear_angles_sf_from_gradient`]
+/// follows the same rule.
 pub(crate) fn rotation_sf_from_curl(curl_sf: &SampledField) -> SampledField {
     sampled_field_on_grid_of(
         curl_sf,
@@ -242,8 +247,7 @@ pub(crate) fn rotation_sf_from_curl(curl_sf: &SampledField) -> SampledField {
 ///
 /// A linear projection of each node's ∇u, so it lands on gradient's grid (see
 /// [`sampled_field_on_grid_of`]) with no extra BVH pass. Derived at wrap time
-/// and persisted nowhere, for the same frozen-wire-header reason as
-/// [`rotation_sf_from_curl`].
+/// and persisted nowhere, for the same reason as [`rotation_sf_from_curl`].
 ///
 /// `None` when `grad_sf.data` is not stride-9: the slab may come from a decoded
 /// cache record that nothing upstream stride-checks, so the caller decides
@@ -420,6 +424,19 @@ pub(crate) fn sampled_error_indicator_field(sf: SampledField) -> Value {
     }
 }
 
+// ── Registry-free StructureInstance helpers ─────────────────────────────────
+
+/// A registry-free `Value::StructureInstance` of `type_name` carrying `fields`.
+fn structure(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
+    let fields: PersistentMap<String, Value> = fields
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        type_name, fields,
+    )))
+}
+
 // ── Scalar / point / list builders (form-find result encoding) ──────────────
 //
 // The form-find trampoline emits its result as plain dimensioned `Value::Scalar`
@@ -524,10 +541,13 @@ pub(crate) fn temperature_deg_c(deg_c: f64) -> Value {
     temperature(deg_c + DEG_C_TO_K_OFFSET)
 }
 
-/// Register all compute trampolines shipped in this slice.
-///
-/// Must be called once at engine startup — typically in the same initialisation
-/// block that builds the engine (see `examples/fea_cantilever_smoke.ri` usage).
+/// Registers the FEA / buckling / modal / form-find / multi-case / dynamics /
+/// trajectory trampolines and their realization-demand hooks. This is one half
+/// of the production bundle: production engines get it through
+/// [`Engine::register_production_compute_fns`][crate::Engine::register_production_compute_fns],
+/// which also registers `shell-extract::extract` and the mesh-morph producer.
+/// An engine built from this function alone is degraded — `shell-extract::extract`
+/// stays unregistered.
 ///
 /// Panics if any target is registered twice (duplicate registrations indicate
 /// a double-call or a test-isolation bug).
@@ -537,22 +557,19 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
         elastic_static::solve_elastic_static_trampoline as crate::ComputeFn,
     );
     // Producer-half hook (task 4091): mark FEA as demanding a *tet VolumeMesh*
-    // realization (not a surface Mesh) so that once a geometry argument is wired
-    // to solve_elastic_static downstream (2930 / P2=4092), the static demand pass
+    // realization (not a surface Mesh). When the `body : Solid` overload of
+    // solve_elastic_static (solver_elastic.ri) is called, the static demand pass
     // projects the body's realization as a VolumeMesh into the node's
-    // realization_inputs — which solve_elastic_static_trampoline already consumes
-    // via realized_solver_mesh. No production effect on the current FEA signature
-    // (no geometry arg → the demand override never fires).
+    // realization_inputs, which solve_elastic_static_trampoline consumes via
+    // realized_solver_mesh_with_handle.
     engine.register_volume_mesh_demand("solver::elastic_static");
     // Producer-half hook (task 4092, P2): mark FEA as demanding a *boundary*-
-    // attributed VolumeMesh, so that once a geometry argument is wired to
-    // solve_elastic_static (4370 / Bmig), the realization edge routes the body
+    // attributed VolumeMesh. When the `body : Solid` overload of
+    // solve_elastic_static is called, the realization edge routes the body
     // surface through the gmsh attributed producer and threads a
-    // BoundaryAssociation onto the realized mesh — which the trampoline's
+    // BoundaryAssociation onto the realized mesh, which the trampoline's
     // face-selector BC path (loads_supports_to_bc_node_sets) consumes. Boundary
     // demand implies VolumeMesh demand, so this is additive over the 4091 hook.
-    // No production effect on the current FEA signature (no geometry arg → the
-    // demand override never fires).
     engine.register_volume_mesh_boundary_demand("solver::elastic_static");
     engine.register_compute_fn(
         "solver::buckling",
@@ -646,8 +663,8 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
     // The mechanism-modal trampoline (κ-modal-bridge, task #4271) lives in
     // `crate::modal_ops` alongside the free-vibration and transient trampolines:
     // it reuses `solve_eigen_dense` + `eigenvalue_to_frequency_hz` (the same
-    // generalized-eigensolve primitives) and the `degenerate_modal_result` /
-    // `placeholder_part` helpers co-located there.
+    // generalized-eigensolve primitives), and builds its result through the
+    // `modal_result` builder the free-vibration trampoline shares.
     engine.register_compute_fn(
         "modal::mechanism_modal",
         crate::modal_ops::solve_mechanism_modal_trampoline as crate::ComputeFn,
@@ -823,7 +840,7 @@ mod tests {
     /// so `demands_volume_mesh("solver::elastic_static")` is `false` (step-12 wires it).
     #[test]
     fn register_compute_fns_marks_elastic_static_volume_mesh_demand() {
-        let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None);
+        let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
         super::register_compute_fns(&mut engine);
 
         assert!(
@@ -865,7 +882,7 @@ mod tests {
     /// `demands_volume_mesh("solver::multi_case")` is `false` (step-6a wires it).
     #[test]
     fn register_compute_fns_marks_multi_case_volume_mesh_demand() {
-        let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None);
+        let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
         super::register_compute_fns(&mut engine);
 
         assert!(
@@ -922,7 +939,7 @@ mod tests {
     /// exist yet — this `mod tests` fails to compile until step-2 defines them.
     #[test]
     fn register_production_compute_fns_enabled_invokes_f() {
-        let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None);
+        let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
         engine.register_production_compute_fns(super::MorphRegistration::Enabled(
             install_test_producer,
         ));
@@ -947,7 +964,7 @@ mod tests {
     /// exist yet.
     #[test]
     fn register_production_compute_fns_unavailable_does_not_install_morph() {
-        let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None);
+        let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
         engine.register_production_compute_fns(super::MorphRegistration::Unavailable {
             reason: "test-runner: reify-mesh-morph is dev-dep-only",
         });
@@ -977,7 +994,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "duplicate target")]
     fn register_production_compute_fns_twice_panics() {
-        let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None);
+        let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
         engine.register_production_compute_fns(super::MorphRegistration::Unavailable {
             reason: "test",
         });
@@ -985,7 +1002,7 @@ mod tests {
             reason: "test",
         });
     }
-    /// step-3 RED (ruling #6164): the `rotation` derivative channel is the
+    /// Ruling #6164: the `rotation` derivative channel is the
     /// DESIGNATED CROSSING where the radian enters the elastic-result algebra.
     /// This test pins the whole mechanism by which the `rad` tag reaches the
     /// runtime: `sampled_rotation_field` DECLARES a `Vector3<Angle>` codomain,
@@ -1016,9 +1033,6 @@ mod tests {
     /// unchanged (only `data` and `name` may differ), which is what lets the
     /// rotation channel share the curl channel's Regular3D grid with no extra
     /// BVH resample pass.
-    ///
-    /// RED: neither `sampled_rotation_field` nor `rotation_sf_from_curl`
-    /// exists yet, so this does not compile until step-4.
     #[test]
     fn sampled_rotation_field_declares_angle_codomain_and_halves_curl() {
         use reify_ir::{FieldSourceKind, InterpolationKind, SampledField, SampledGridKind, Value};

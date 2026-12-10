@@ -19,12 +19,10 @@
 //! - Corner vertex (5,5,5) → Ok(true) (TopAbs_ON).
 //! - Far outside (20,0,0) → Ok(false) (TopAbs_OUT).
 //! - Unknown handle → `Err(QueryError::InvalidHandle)`.
-//! - Negative tolerance → `Err(QueryError::QueryFailed)` (tolerance precondition).
-
-#![cfg(has_occt)]
+//! - Negative tolerance → `Err(QueryError::Kernel(ContractViolation))` (tolerance precondition).
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, KernelFault, QueryError, Value};
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -38,9 +36,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("box creation should succeed");
     (kernel, handle.id)
@@ -113,17 +111,20 @@ fn contains_invalid_handle_returns_err() {
     }
 }
 
-/// Negative tolerance → `Err(QueryError::QueryFailed)` (tolerance precondition).
+/// Negative tolerance → `Err(QueryError::Kernel(ContractViolation))` (tolerance precondition).
 #[test]
 fn contains_negative_tolerance_returns_err() {
     let (kernel, box_id) = box_kernel();
     match kernel.contains(box_id, 0.0, 0.0, 0.0, -1e-7) {
-        Err(QueryError::QueryFailed(_)) => {}
-        other => panic!("expected Err(QueryFailed) for negative tolerance, got {:?}", other),
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
+        other => panic!(
+            "expected the C++ guard's Kernel(ContractViolation) for negative tolerance, got {:?}",
+            other
+        ),
     }
 }
 
-/// NaN tolerance → `Err(QueryError::QueryFailed)` (non-finite tolerance
+/// NaN tolerance → `Err(QueryError::Kernel(ContractViolation))` (non-finite tolerance
 /// precondition). The C++ guard is `std::isfinite(tolerance) && tolerance >= 0.0`;
 /// `f64::NAN` fails `isfinite`, so this is an independent branch from the
 /// negative-tolerance test above.
@@ -131,18 +132,24 @@ fn contains_negative_tolerance_returns_err() {
 fn contains_nan_tolerance_returns_err() {
     let (kernel, box_id) = box_kernel();
     match kernel.contains(box_id, 0.0, 0.0, 0.0, f64::NAN) {
-        Err(QueryError::QueryFailed(_)) => {}
-        other => panic!("expected Err(QueryFailed) for NaN tolerance, got {:?}", other),
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
+        other => panic!(
+            "expected the C++ guard's Kernel(ContractViolation) for NaN tolerance, got {:?}",
+            other
+        ),
     }
 }
 
-/// Infinite tolerance → `Err(QueryError::QueryFailed)` (non-finite tolerance
+/// Infinite tolerance → `Err(QueryError::Kernel(ContractViolation))` (non-finite tolerance
 /// precondition). `f64::INFINITY` also fails `isfinite`.
 #[test]
 fn contains_infinite_tolerance_returns_err() {
     let (kernel, box_id) = box_kernel();
     match kernel.contains(box_id, 0.0, 0.0, 0.0, f64::INFINITY) {
-        Err(QueryError::QueryFailed(_)) => {}
-        other => panic!("expected Err(QueryFailed) for infinite tolerance, got {:?}", other),
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
+        other => panic!(
+            "expected the C++ guard's Kernel(ContractViolation) for infinite tolerance, got {:?}",
+            other
+        ),
     }
 }

@@ -23,8 +23,151 @@
 # find -name or ls alike.
 inline-discovery-loop | test_["']?[*] | tests/infra/run_all.sh | 0 | α #8678
 # member-spawn-site: every run_all member spawn goes through _ra_spawn_member,
-# the one line carrying the git-env scrub, env isolation and FD hygiene.
-member-spawn-site | reify_git_env_scrub (bash|env) | tests/infra/run_all.sh | 1 | β #8681
+# the one line carrying the member budget, git-env scrub, env isolation and FD
+# hygiene.
+member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all.sh | 1 | β #8681
 # result-fail-recorder: a member FAIL verdict is printed only by
 # _ra_record_result.
 result-fail-recorder | RESULT: FAIL | tests/infra/run_all.sh | 1 | β #8681
+# theta-embedded-normal-closure: the one closure is reify_path_attribution.py's.
+theta-embedded-normal-closure | def normal_closure[(] | scripts/*.sh | 0 | θ #8662
+# theta-crate-path-case-arm-{affected,occt}: path attribution lives in
+# reify_path_attribution.py, so neither lib carries a crate-path case arm.
+theta-crate-path-case-arm-affected | ^ *["']?(crates|gui/src-tauri|examples|tree-sitter-reify)/[^)]*[)] | scripts/affected-crates-lib.sh | 0 | θ #8662
+theta-crate-path-case-arm-occt | ^ *["']?(crates|gui/src-tauri|examples|tree-sitter-reify)/[^)]*[)] | scripts/occt-scope-lib.sh | 0 | θ #8662
+# side-panel-track-iife: side-panel tracks derive from the one entry list in
+# gui/src/app/sidePanel.ts, so App.tsx builds no grid-template-rows IIFE.
+side-panel-track-iife | grid-template-rows': \(\(\) => | gui/src/App.tsx | 0 | β #9063
+# app-unsub-slot: initApp's subscriptions live in one SubscriptionSet
+# (gui/src/app/subscriptionSet.ts), so App.tsx holds no per-subscription unsub slot.
+app-unsub-slot | let [a-zA-Z]*[uU]nsub[:;= ] | gui/src/App.tsx | 0 | γ #9064
+# tree-generation-{app,stores}: tree reactivity is viewStateStore's treeVersion
+# (PRD gui-frontend-wire-bindings-bridge-port §4.5), so neither App nor a store
+# threads a tree counter.
+tree-generation-app | [tT]reeGeneration | gui/src/App.tsx | 0 | δ #9065
+tree-generation-stores | [tT]reeGeneration | gui/src/stores/*.ts | 0 | δ #9065
+# layout-default-import-debug: layout defaults live in LAYOUT_DIMENSIONS
+# (gui/src/stores/layoutStore.ts); the debug bridge resets through layout.reset().
+layout-default-import-debug | DEFAULT_[A-Z_]+(WIDTH|HEIGHT|COLLAPSED) | gui/src/debug/*.ts | 0 | ε #9066
+# sidecar-args-literal: the claude CLI argv is built only by buildClaudeArgs
+# (gui/sidecar/src/claudeArgs.ts); the ceiling is that file's one argv literal.
+sidecar-args-literal | --output-format | gui/sidecar/src/*.ts | 1 | ζ #9067
+# gc-inline-gen-layout: test_warm_lane_gc.sh builds refresh-warm-base.sh's
+# base-generation layout (target -> target.gen.1 plus target.gen.1.lock) only in
+# make_gc_fixture, whose own touch is the one allowed hit.
+gc-inline-gen-layout | touch .*target\.gen\.1\.lock | tests/infra/test_warm_lane_gc.sh | 1 | ν #8721
+# gc-inline-seed-stub: every test_warm_lane_gc.sh seed stub is printed by a
+# named *_seed_stub_body emitter and redirected by its block, so no line writes
+# a heredoc straight into a *SEED_STUB file, whichever of the redirect and the
+# heredoc comes first.
+gc-inline-seed-stub | > *"?[$][{]?[A-Z0-9_]*SEED_STUB[}]?"? *<<|<<.*> *"?[$][{]?[A-Z0-9_]*SEED_STUB | tests/infra/test_warm_lane_gc.sh | 0 | ν #8721
+# ordered-scope-grep: scope-decision fields are read with plan_capture_lib.sh's
+# plan_header_field, order-independently; ξ #9113 lowers this to 0.
+ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | 82 | θ #9105
+# planner-fixture-name-literal: the planner derives its coupled fixture sets (D6), so no reify_verify module quotes a fixture name.
+planner-fixture-name-literal | [A-Za-z0-9_]+[.]ri['"] | scripts/reify_verify/*.py | 0 | S18 β #9097
+# gui-reload-pipeline: the reload pipeline runs once, in
+# EngineSession::reload_compiled, so only the definition and that call spell
+# the check helper.
+gui-reload-pipeline | check_with_solve_slot\( | gui/src-tauri/src/engine.rs | 2 | ζ #8942
+# auditcontext-struct-literal: the constructor in crates/reify-audit/src/model.rs
+# is the only struct literal; detectors, bins and tests build through AuditContext::new.
+auditcontext-struct-literal | AuditContext [{] | crates/reify-audit/**/*.rs | 1 | β #8807
+# test-path-baked-at-compile-time{,-gui,-tree-sitter}: a test source that bakes
+# a path with env!() is relinked by every warm-lane seed; the ERE mirrors
+# scripts/seed-warm-lane.sh's _ENV_PATH_MACRO_RE. Remedy: read the path at run
+# time with reify_test_support::test_package::{manifest_dir, bin_exe} or
+# workspace_root::workspace_root(). Lower a ceiling with each conversion.
+# The crates (18) and tree-sitter (4) residuals sit in crates without a
+# reify-test-support dev-dep; task #10422 lowers them.
+# test_seed_warm_lane.sh N13 asserts each row's ERE is the seed's
+# _ENV_PATH_MACRO_RE with its [:space:] class written as ' '.
+test-path-baked-at-compile-time | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | crates/*/tests/**/*.rs | 18 | #10170
+test-path-baked-at-compile-time-gui | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | gui/src-tauri/**/tests/**/*.rs | 0 | #10170
+test-path-baked-at-compile-time-tree-sitter | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | tree-sitter-reify/tests/**/*.rs | 4 | #10170
+# curated-prehydrate: realized-world-evaluation PRD §5.8 (docs/prds/v0_6/realized-world-evaluation.md); a curated selection resolves only through the realized world, so #5208's pre-resolve stays deleted.
+curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_ARG_NAMES|InlineSelectorMemo | crates/reify-eval/src/**/*.rs | 0 | α #10154
+# value-resolving-pass: realized-world-evaluation PRD §5.8; each value-resolving post-pass folds into the one resolver, so the count only falls.
+value-resolving-pass | ^ *(pub(\(crate\))? )?fn post_process_ | crates/reify-eval/src/engine_build.rs | 14 | α #10154
+# shape-recognizer: realized-world-evaluation PRD §5.8; each top-level-shape recognizer folds into the one resolver, so the count only falls.
+shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 11 | α #10154
+# raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
+# capture_print_plan and certified by plan_capture_complete; a piped
+# '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.
+# The ERE counts only a capture piped to grep on the same line;
+# unpiped-print-plan-capture counts the unpiped form.
+raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 | θ3 #9107
+# unpiped-print-plan-capture: the unpiped "$(... --print-plan ...)" form of a
+# raw capture -- a line whose "$(" opener shares the line with --print-plan, or
+# whose `bash ... --print-plan` line also carries the closing )". Held at 0
+# since #11047. A capture through a helper function, or one whose opener and
+# closer sit on lines without --print-plan, is invisible to both rows.
+unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 0 | #11047
+# kernel-name-literal-set: #kernel(...) targets derive from KernelId::ALL filtered
+# by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
+# module_pragmas.rs quotes no kernel registry name outside a // comment.
+kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/reify-compiler/src/module_pragmas.rs | 0 | ι₁ #8987
+# jobserver-heredoc-import: the balancer's in-process unit oracle is
+# tests/infra/test_jobserver_balancer_units.py, which loads
+# scripts/jobserver-balancer.py once; the daemon-behaviour bash member loads it
+# in no heredoc.
+jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
+# verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox (introduced by ι #9108); the last hand copy, test_verify_pipeline_guard.sh's clause-3 fixture, went with that clause at the S18 cutover (ζ #9112).
+verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 0 | ι #9108
+# native-{cfg,check-cfg,env-rerun,find}-*: kernel-interface PRD R5 (β₁ #8935).
+# A build script that detects a native dep calls reify_build_utils::require,
+# the one entry: it emits the dep's check-cfg, the rerun on both override env
+# vars and the cfg, and fails closed when the dep is absent. So no build.rs
+# hand-emits any of them or calls the retired find. The engine skips only
+# '#' lines, so a '//' comment in a build.rs counts as a hit.
+native-cfg-hand-emit-crates | rustc-cfg=has_ | crates/*/build.rs | 0 | β₁ #8935
+native-cfg-hand-emit-gui | rustc-cfg=has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-crates | rustc-check-cfg=cfg[(]has_ | crates/*/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-gui | rustc-check-cfg=cfg[(]has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-crates | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | crates/*/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-gui | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-find-call-crates | reify_build_utils::find[(] | crates/*/build.rs | 0 | β₁ #8935
+native-find-call-gui | reify_build_utils::find[(] | gui/src-tauri/build.rs | 0 | β₁ #8935
+# native-cfg-gate-*: kernel-interface PRD R5 (β₂ #8936). The native deps are
+# always present, so these crates read no has_occt/has_gmsh/has_openvdb cfg;
+# β₃ #8957 sweeps the remaining crates. reify-build-utils is excluded: β₃ takes
+# it with the native-deps.toml `cfg` column (R12). The engine skips '#'-led
+# lines, so these rows count cfg!() calls, string literals and the continuation
+# lines of a multi-line attribute, never a Rust attribute gate itself (#11523).
+# At merge time an attribute gate is caught only by unexpected_cfgs under the
+# clippy gate's -D warnings, and only in a crate that declares no has_* cfg.
+# The occt, gmsh and openvdb build scripts still declare theirs through
+# reify_build_utils::require, so a reintroduced #[cfg(has_*)] in those three
+# crates passes every merge gate until β₃ #8957 or #11523 lands. The
+# kernel-cfgs-gone delivered check runs once, not at merge.
+native-cfg-gate-kernel-occt | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-occt/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-gmsh | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-gmsh/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-openvdb | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-openvdb/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-manifold | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-manifold/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-fidget | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-fidget/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-conformance | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-conformance/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-geometry | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-geometry/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test-support/**/*.rs | 0 | β₂ #8936
+# bespoke-kernel-double-{eval,geometry,mesh-morph}: hand-written GeometryKernel
+# impls, counted per crate. δ₆ #8963 shipped the shared building blocks
+# (AllErrorKernel, ObservingKernel and impl_all_error_kernel!) in
+# crates/reify-test-support/src/kernel_doubles.rs; δ₇ #8964 migrated every
+# replaceable double outside the old-evaluation-core hold (#10510) onto them
+# or onto a MockGeometryKernel configuration, and set each ceiling to its
+# measured residual. The residual is the ten doubles in held files, the PRD's
+# named hook-subject doubles, and the doubles whose subject no rule arm covers
+# (mesh ingest that mints handles, query/query_many or make_compound
+# observation, staged or computed replies, closest_point_on_shape projectors).
+# Four of the held ten are replaceable under the rule: NamedRecordingKernel,
+# CountingTessellateKernel and RecordingTessellationKernel in
+# crates/reify-eval/src/engine_build/tests.rs, and DensifyAlwaysFailKernel in
+# crates/reify-eval/src/realization_content.rs. Migrating them lowers the eval
+# floor to 27. The geometry row also counts the production SingleKernelHolder
+# (crates/reify-geometry/src/lib.rs) and the forwarding guard's reference
+# RecordingKernel, so its floor is not zero. The per-double ledger, with a
+# verdict for each held double, is in δ₇'s commit messages.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 31 | δ₇ #8964
+bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
+bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
+# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
+reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811

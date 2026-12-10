@@ -12,7 +12,7 @@
 //! `<file>::<test_name>` going forward. Explicit `#[path]` is required: this
 //! harness root is an integration-test crate root, where a bare `mod <file>;`
 //! would resolve to a sibling `tests/<file>.rs`, not the `harness_relate/`
-//! subdir (guard: `tests/infra/test_harness_kloc_cap.sh` §6).
+//! subdir (the `#[path]` mandate of `docs/contributor/harness-layout-contract.md`).
 //!
 //! Task #5695 (PRD §5 C1, leaf CMP-5) was that dedicated consolidation leaf: it folded
 //! the grandfathered `relate_block_check_tests`, `relate_threading_tests` and

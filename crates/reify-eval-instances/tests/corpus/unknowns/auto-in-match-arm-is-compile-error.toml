@@ -1,0 +1,9 @@
+tests = "`auto` in a constructor argument inside an arm of an expression `match` is a compile error that says to use `where` or a collection."
+rule = "Part 6.3 rule 2; decision 5"
+provenance = "design Part 6.3 table (an arm of an `if` or a `match`)."
+needs = ["compile-error", "unknown"]
+answer_basis = "stated: Part 6.3."
+
+[[expect]]
+compile_error = "`auto` inside an arm of a `match`; put the member under `where`, or use a collection"
+code = "AutoNotEvaluatedOnce"

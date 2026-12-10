@@ -277,8 +277,8 @@ fn identity_transform() -> Value {
 /// consumer — `chain_transform`, `chain_jacobian_fd`,
 /// `loop_residual_jacobian_by_joint` — therefore consumes it with no
 /// signature change, and `extract_loop_closure_chains` resolves it to the
-/// 0-DOF sentinel without making it a solver free variable (see
-/// `is_zero_dof_joint`, loop_closure.rs).
+/// 0-DOF sentinel without making it a solver free variable: it is not a
+/// driving joint (`loop_closure::is_driving_kind`).
 pub(crate) fn pose_link(pose: &Value) -> Value {
     let mut m = BTreeMap::new();
     m.insert(
@@ -571,8 +571,8 @@ fn append_body(
     //
     // v0.1 uses structural `Value` equality — the docs §13.2 spec says
     // "by referential identity" but Reify's Value model only exposes
-    // structural equality. The follow-on docs task (#2538) reconciles
-    // the spec wording with the v0.1 implementation.
+    // structural equality. Reconciling the spec wording with it is
+    // owned by #11080.
     //
     // Performance: this is an O(n) linear scan, making a chain of n
     // body() calls O(n²). Deliberately accepted for v0.1 — mechanisms
@@ -2180,9 +2180,8 @@ mod tests {
     /// v0.1 detects duplicates by **structural** `Value` equality —
     /// the docs §13.2 spec says "by referential identity" but Reify's
     /// Value model only exposes structural equality (a clone is
-    /// `Value::Eq` to its source). Tracked in the design-decisions
-    /// section of plan.json. The follow-on docs task (#2538) will
-    /// reconcile the spec wording with the v0.1 implementation.
+    /// `Value::Eq` to its source). Reconciling the spec wording with
+    /// this behaviour is owned by #11080.
     #[test]
     fn duplicate_solid_emits_error() {
         let j_a = eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()]);

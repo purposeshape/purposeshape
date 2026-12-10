@@ -24,11 +24,11 @@
 # lane passes --include-infra. Gating the wholesale run_all.sh line on
 # INCLUDE_INFRA (not on role) meant the full 103-test suite ran on every task
 # lane and NEVER at merge — M-way concurrent pool contention that starved the
-# shared 16-slot semaphore (30m timeout -> exit 124 -> BLOCKED).
+# shared 16-slot semaphore (outer-envelope timeout -> exit 124 -> BLOCKED).
 #
 # Oracle: verify.sh --print-plan (hermetic, never runs cargo/npm) inside an
-# isolated mktemp git fixture. make_branch_fixture mirrors
-# tests/infra/test_verify_scope.sh:make_branch_fixture verbatim (reuse note).
+# isolated mktemp git fixture whose sandbox is built by
+# tests/infra/copy_list_preflight_lib.sh::copy_verify_sandbox (reuse note).
 #
 # RED now: verify.sh still gates run_all.sh on INCLUDE_INFRA, so the MERGE
 # capture (no --include-infra) LACKS run_all.sh, and the TASK capture (with
@@ -51,43 +51,27 @@ source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
 
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
+
 _TMPDIRS=()
 cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
 trap cleanup EXIT
 
 echo "=== run_all.sh tiering drift-guard tests (task 5125) ==="
 
-# make_branch_fixture VARNAME — isolated throwaway git repo with a 'main'
-# branch containing just the scripts verify.sh needs. Mirrors
-# tests/infra/test_verify_scope.sh:make_branch_fixture verbatim.
+# make_branch_fixture VARNAME — isolated throwaway git repo whose 'main'
+# branch commits a verify sandbox built by
+# copy_list_preflight_lib.sh::copy_verify_sandbox.
 make_branch_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)"
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
+    copy_verify_sandbox "$dir" || exit 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
-    git -C "$dir" add scripts
+    git -C "$dir" add -A
     git -C "$dir" commit -q -m "base"
     git -C "$dir" branch -M main
     printf -v "$_var" '%s' "$dir"
@@ -151,10 +135,10 @@ assert "MERGE: plan LACKS the selective test_verify_*.sh loop (exactly-one: full
 # MERGE tier (non-vacuous drift-guard, review follow-up): the scenario above
 # captures the plan with NO branch diff at all (FIX's "main" is untouched),
 # so SELECTED_INFRA_GLOBS is empty independent of the DF_VERIFY_ROLE!=merge
-# injection-site gate (verify.sh:~1388) — the "selective loop absent"
+# injection-site gate (scripts/reify_verify/selection.py) — the "selective loop absent"
 # assertion above would still pass even if that gate regressed. Close the
-# gap for real: commit an actual diff to a mapped artifact (scripts/verify.sh,
-# mirrors the TASK scenario below) on a branch ahead of main, and REQUEST
+# gap for real: commit an actual diff to a mapped artifact (the planner module
+# scripts/reify_verify/plan.py, mirrors the TASK scenario below) on a branch ahead of main, and REQUEST
 # --scope branch (an attempted narrow, NOT --scope all) so decide_scope()
 # genuinely runs its branch-diff path instead of the test itself handing it
 # an empty CHANGED_FILES_RAW via an explicit --scope all flag. The plan
@@ -178,11 +162,11 @@ assert "MERGE: plan LACKS the selective test_verify_*.sh loop (exactly-one: full
 # from forcing without patching verify.sh's own logic in the fixture.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- MERGE tier (non-vacuous): role=merge --scope branch (attempted), verify.sh changed -> forced to scope=all, still no selective leak ---"
+echo "--- MERGE tier (non-vacuous): role=merge --scope branch (attempted), planner changed -> forced to scope=all, still no selective leak ---"
 
 git -C "$FIX" checkout -q -b merge-diff-branch
-echo "# task-5125 MERGE-tier verify.sh-change simulation sentinel" >> "$FIX/scripts/verify.sh"
-git -C "$FIX" add scripts/verify.sh
+echo "# task-5125 MERGE-tier planner-change simulation sentinel" >> "$FIX/scripts/reify_verify/plan.py"
+git -C "$FIX" add scripts/reify_verify/plan.py
 git -C "$FIX" commit -q -m "merge-tier diff simulation"
 
 capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
@@ -201,7 +185,7 @@ assert "MERGE (non-vacuous): plan header shows scope=all (contract C2 forced the
 assert "MERGE (non-vacuous): plan CONTAINS tests/infra/run_all.sh despite the attempted narrow scope" \
     plan_has 'tests/infra/run_all\.sh'
 
-assert "MERGE (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/verify.sh (a mapped artifact) genuinely changed on this branch" \
+assert "MERGE (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/reify_verify/plan.py (a mapped artifact) genuinely changed on this branch" \
     plan_lacks 'tests/infra/test_verify_\*\.sh'
 
 # ===========================================================================
@@ -245,18 +229,18 @@ assert "BACKGROUND: plan LACKS the 'selective per-artifact infra subset only' NO
 
 # ---------------------------------------------------------------------------
 # BACKGROUND tier (non-vacuous, task 5210): mirrors the MERGE (non-vacuous)
-# drift-guard above — a real diff to a mapped artifact (scripts/verify.sh) on
+# drift-guard above — a real diff to a mapped artifact (scripts/reify_verify/plan.py) on
 # a branch, with an ATTEMPTED --scope branch (not --scope all), proves
 # contract-C2 forcing (step-6) actually fired for background and that the
 # selective-subset suppression genuinely excludes background (not merely
 # vacuously absent because SELECTED_INFRA_GLOBS was empty).
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- BACKGROUND tier (non-vacuous): role=background --scope branch (attempted), verify.sh changed -> forced to scope=all, still no selective leak ---"
+echo "--- BACKGROUND tier (non-vacuous): role=background --scope branch (attempted), planner changed -> forced to scope=all, still no selective leak ---"
 
 git -C "$FIX" checkout -q -b background-diff-branch
-echo "# task-5210 BACKGROUND-tier verify.sh-change simulation sentinel" >> "$FIX/scripts/verify.sh"
-git -C "$FIX" add scripts/verify.sh
+echo "# task-5210 BACKGROUND-tier planner-change simulation sentinel" >> "$FIX/scripts/reify_verify/plan.py"
+git -C "$FIX" add scripts/reify_verify/plan.py
 git -C "$FIX" commit -q -m "background-tier diff simulation"
 
 capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
@@ -275,7 +259,7 @@ assert "BACKGROUND (non-vacuous): plan header shows scope=all (contract C2 force
 assert "BACKGROUND (non-vacuous): plan CONTAINS tests/infra/run_all.sh despite the attempted narrow scope" \
     plan_has 'tests/infra/run_all\.sh'
 
-assert "BACKGROUND (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/verify.sh (a mapped artifact) genuinely changed on this branch" \
+assert "BACKGROUND (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/reify_verify/plan.py (a mapped artifact) genuinely changed on this branch" \
     plan_lacks 'tests/infra/test_verify_\*\.sh'
 
 # ===========================================================================
@@ -285,7 +269,7 @@ assert "BACKGROUND (non-vacuous): plan LACKS the selective test_verify_*.sh loop
 # tests/infra/test_verify_semaphore_e2e.sh Section B deliberately drives a real
 # `DF_VERIFY_ROLE=merge verify.sh` to prove the semaphore bypass. Without the
 # guard the merge gate recurses unboundedly (run_all -> semaphore-e2e ->
-# merge-role verify -> run_all -> ...) until the 30m wall SIGKILLs it — the
+# merge-role verify -> run_all -> ...) until the outer-envelope wall SIGKILLs it — the
 # exact fork-bomb that blocked this task's own merge (post-merge verify
 # "Terminated"). The guard: verify.sh exports REIFY_INFRA_SUITE_ACTIVE=1 onto
 # the run_all.sh / selective plan lines (inherited by every descendant), and
@@ -311,17 +295,18 @@ assert "RE-ENTRANCY: plan also LACKS the selective test_verify_*.sh loop (a nest
 
 # ===========================================================================
 # TASK tier: role=task (default), --scope branch --include-infra, on a branch
-# that changes a mapped verify-pipeline artifact (scripts/verify.sh itself).
+# that changes a mapped verify-pipeline artifact (the planner module
+# scripts/reify_verify/plan.py).
 # Mirrors every per-task lane (which always passes --include-infra). The
 # wholesale run_all.sh pool must be ABSENT; the cheap selective subset for the
 # changed artifact must be PRESENT instead.
 # ===========================================================================
 echo ""
-echo "--- TASK tier: role=task --scope branch --include-infra, verify.sh changed -> selective subset, no full pool ---"
+echo "--- TASK tier: role=task --scope branch --include-infra, planner changed -> selective subset, no full pool ---"
 
 git -C "$FIX" checkout -q -b task-branch
-echo "# task-5125 verify.sh-change simulation sentinel" >> "$FIX/scripts/verify.sh"
-git -C "$FIX" add scripts/verify.sh
+echo "# task-5125 planner-change simulation sentinel" >> "$FIX/scripts/reify_verify/plan.py"
+git -C "$FIX" add scripts/reify_verify/plan.py
 git -C "$FIX" commit -q -m "task changes"
 
 capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \

@@ -1,4 +1,26 @@
-use super::*;
+use std::collections::{HashMap, HashSet};
+
+use reify_core::{
+    ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, Type, ValueCellId,
+};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
+
+use crate::annotations::{
+    extract_solver_hints, lower_annotations, validate_annotations, validate_solver_hint_collections,
+};
+use crate::expr::{compile_expr, compile_expr_guarded, extract_auto_free};
+use crate::geometry::{is_geometry_let, is_selector_expr};
+use crate::ice::{UnresolvedKind, emit_ice_unresolved};
+use crate::member_cell_decls::{
+    build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
+    fixup_option_none_for_param, priv_flag_to_visibility, resolve_auto_let_cell_type,
+};
+use crate::scope::CompilationScope;
+use crate::type_resolution::{TypeAliasRegistry, resolve_type_expr_with_aliases};
+use crate::types::{
+    CompiledConstraint, CompiledGuardedGroup, GuardedDeclArm, ValueCellDecl, ValueCellKind,
+    Visibility,
+};
 
 pub(crate) fn collect_body_refs(expr: &CompiledExpr) -> Vec<ValueCellId> {
     let mut refs = Vec::new();
@@ -11,41 +33,7 @@ pub(crate) fn collect_body_refs_inner(expr: &CompiledExpr, refs: &mut Vec<ValueC
         CompiledExprKind::ValueRef(id) | CompiledExprKind::CrossSubGeometryRef(id) => {
             refs.push(id.clone())
         }
-        CompiledExprKind::BinOp { left, right, .. } => {
-            collect_body_refs_inner(left, refs);
-            collect_body_refs_inner(right, refs);
-        }
-        CompiledExprKind::UnOp { operand, .. } => {
-            collect_body_refs_inner(operand, refs);
-        }
-        CompiledExprKind::FunctionCall { args, .. } => {
-            for arg in args {
-                collect_body_refs_inner(arg, refs);
-            }
-        }
-        CompiledExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_body_refs_inner(condition, refs);
-            collect_body_refs_inner(then_branch, refs);
-            collect_body_refs_inner(else_branch, refs);
-        }
-        CompiledExprKind::Match { discriminant, arms } => {
-            collect_body_refs_inner(discriminant, refs);
-            for arm in arms {
-                collect_body_refs_inner(&arm.body, refs);
-            }
-        }
-        CompiledExprKind::UserFunctionCall { args, .. } => {
-            for arg in args {
-                collect_body_refs_inner(arg, refs);
-            }
-        }
-        CompiledExprKind::Lambda { body, .. } => {
-            collect_body_refs_inner(body, refs);
-        }
+        CompiledExprKind::DeterminacyPredicate { cell, .. } => refs.push(cell.clone()),
         CompiledExprKind::Quantifier {
             variable_id,
             collection,
@@ -63,82 +51,33 @@ pub(crate) fn collect_body_refs_inner(expr: &CompiledExpr, refs: &mut Vec<ValueC
                 }
             }
         }
-        CompiledExprKind::Literal(_) => {}
-        CompiledExprKind::ListLiteral(elements) => {
-            for elem in elements {
-                collect_body_refs_inner(elem, refs);
-            }
-        }
-        CompiledExprKind::ReflectiveCellList(elements) => {
-            for elem in elements {
-                collect_body_refs_inner(elem, refs);
-            }
-        }
-        CompiledExprKind::SetLiteral(elements) => {
-            for elem in elements {
-                collect_body_refs_inner(elem, refs);
-            }
-        }
-        CompiledExprKind::MapLiteral(entries) => {
-            for (key, val) in entries {
-                collect_body_refs_inner(key, refs);
-                collect_body_refs_inner(val, refs);
-            }
-        }
-        CompiledExprKind::IndexAccess { object, index } => {
-            collect_body_refs_inner(object, refs);
-            collect_body_refs_inner(index, refs);
-        }
-        CompiledExprKind::MethodCall { object, args, .. } => {
-            collect_body_refs_inner(object, refs);
-            for arg in args {
-                collect_body_refs_inner(arg, refs);
-            }
-        }
-        CompiledExprKind::OptionSome(inner) => {
-            collect_body_refs_inner(inner, refs);
-        }
-        CompiledExprKind::OptionNone => {}
-        CompiledExprKind::MetaAccess { .. } => {}
-        CompiledExprKind::DeterminacyPredicate { cell, .. } => {
-            refs.push(cell.clone());
-        }
-        CompiledExprKind::RangeConstructor { lower, upper, .. } => {
-            if let Some(lo) = lower {
-                collect_body_refs_inner(lo, refs);
-            }
-            if let Some(hi) = upper {
-                collect_body_refs_inner(hi, refs);
-            }
-        }
-        CompiledExprKind::AdHocSelector { base, args, .. } => {
-            collect_body_refs_inner(base, refs);
-            for arg in args {
-                collect_body_refs_inner(arg, refs);
-            }
-        }
-        // Reflective-aggregation placeholder (task-2289): carries no concrete
-        // ValueCellId — activation expands it before any dependency-tracking
-        // pass runs.
-        CompiledExprKind::PurposeReflectiveAggregation { .. } => {}
-        // task 3540: recurse into the ctor's supplied args + captured
-        // defaults so guarded-group ref collection stays complete.
-        CompiledExprKind::StructureInstanceCtor {
-            ordered_args,
-            defaults,
-            ..
-        } => {
-            for (_, arg) in ordered_args {
-                collect_body_refs_inner(arg, refs);
-            }
-            for (_, def) in defaults {
-                collect_body_refs_inner(def, refs);
-            }
-        }
-        // task 4118 (γ): recurse into the wrapped selector so guarded-group
-        // ref collection sees through the Selector→List<Geometry> coercion.
-        CompiledExprKind::ResolveSelector { selector } => {
-            collect_body_refs_inner(selector, refs);
+        // No ref of their own; collect their children's. Lambda is here on
+        // purpose: capture analysis looks through a nested lambda's body
+        // (unlike `CompiledExpr::collect_value_refs`, which stops at captures).
+        CompiledExprKind::Literal(_)
+        | CompiledExprKind::BinOp { .. }
+        | CompiledExprKind::UnOp { .. }
+        | CompiledExprKind::FunctionCall { .. }
+        | CompiledExprKind::Conditional { .. }
+        | CompiledExprKind::Match { .. }
+        | CompiledExprKind::UserFunctionCall { .. }
+        | CompiledExprKind::Lambda { .. }
+        | CompiledExprKind::ListLiteral(_)
+        | CompiledExprKind::SetLiteral(_)
+        | CompiledExprKind::MapLiteral(_)
+        | CompiledExprKind::IndexAccess { .. }
+        | CompiledExprKind::MethodCall { .. }
+        | CompiledExprKind::OptionSome(_)
+        | CompiledExprKind::OptionNone
+        | CompiledExprKind::MetaAccess { .. }
+        | CompiledExprKind::RangeConstructor { .. }
+        | CompiledExprKind::AdHocSelector { .. }
+        | CompiledExprKind::PurposeReflectiveAggregation { .. }
+        | CompiledExprKind::ReflectiveCellList(_)
+        | CompiledExprKind::StructureInstanceCtor { .. }
+        | CompiledExprKind::VariantCtor { .. }
+        | CompiledExprKind::ResolveSelector { .. } => {
+            expr.for_each_child(&mut |child| collect_body_refs_inner(child, refs))
         }
     }
 }
@@ -276,15 +215,44 @@ pub(crate) fn register_guarded_names<'a>(
     }
 }
 
+/// Which branch of a guarded group: `members` (Then) or `else_members` (Else).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuardBranch {
+    Then,
+    Else,
+}
+
+/// The branch of an enclosing guarded group that a nested group sits in.
+#[derive(Clone, Copy)]
+pub(crate) struct EnclosingBranch<'a> {
+    pub(crate) guard: &'a ValueCellId,
+    pub(crate) branch: GuardBranch,
+}
+
+impl EnclosingBranch<'_> {
+    /// The guard of a group nested in this branch: `inner` where the branch is
+    /// active, undef (neither nested branch) elsewhere (spec §6.3, nesting).
+    pub(crate) fn gate(self, inner: CompiledExpr) -> CompiledExpr {
+        let enclosing = CompiledExpr::value_ref(self.guard.clone(), Type::Bool);
+        let neither = CompiledExpr::literal(Value::Undef, Type::Bool);
+        let (then_branch, else_branch) = match self.branch {
+            GuardBranch::Then => (inner, neither),
+            GuardBranch::Else => (neither, inner),
+        };
+        CompiledExpr::conditional(enclosing, then_branch, else_branch, Type::Bool)
+    }
+}
+
 /// Compile a block-level `where` guard into a CompiledGuardedGroup.
 ///
 /// Creates a synthetic guard ValueCell and compiles all members within the block.
-/// If `outer_guard` is Some, the guard expression becomes AND(outer_guard, inner_condition).
+/// A group nested in an `enclosing` branch takes the guard
+/// [`EnclosingBranch::gate`] builds from its own condition.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_block_guard(
     entity_name: &str,
     g: &reify_ast::GuardedGroupDecl,
-    outer_guard: Option<&ValueCellId>,
+    enclosing: Option<EnclosingBranch<'_>>,
     scope: &mut CompilationScope,
     enum_defs: &[reify_ir::EnumDef],
     functions: &[CompiledFunction],
@@ -302,17 +270,19 @@ pub(crate) fn compile_block_guard(
 ) {
     let inner_condition = compile_expr(&g.condition, scope, enum_defs, functions, diagnostics);
 
-    // If there's an outer guard, conjoin: guard = outer && inner
-    let guard_expr = if let Some(outer_id) = outer_guard {
-        let outer_ref = CompiledExpr::value_ref(outer_id.clone(), Type::Bool);
-        CompiledExpr::binop(BinOp::And, outer_ref, inner_condition, Type::Bool)
-    } else {
-        inner_condition
+    let guard_expr = match enclosing {
+        Some(branch) => branch.gate(inner_condition),
+        None => inner_condition,
     };
 
     let guard_cell_id = ValueCellId::new(entity_name, format!("__guard_{}", guard_index));
     *guard_index += 1;
     structure_controlling.insert(guard_cell_id.clone());
+
+    // The groups nested in this one are pushed while its branches compile;
+    // inserting this group at `slot` afterwards puts it before them
+    // (`TopologyTemplate::guarded_groups` is parent-first).
+    let slot = guarded_groups.len();
 
     let mut members = Vec::new();
     let mut group_constraints = Vec::new();
@@ -321,7 +291,10 @@ pub(crate) fn compile_block_guard(
     compile_guarded_members(
         entity_name,
         &g.members,
-        &guard_cell_id,
+        EnclosingBranch {
+            guard: &guard_cell_id,
+            branch: GuardBranch::Then,
+        },
         scope,
         enum_defs,
         functions,
@@ -348,7 +321,10 @@ pub(crate) fn compile_block_guard(
         compile_guarded_members(
             entity_name,
             &g.else_members,
-            &guard_cell_id,
+            EnclosingBranch {
+                guard: &guard_cell_id,
+                branch: GuardBranch::Else,
+            },
             scope,
             enum_defs,
             functions,
@@ -376,15 +352,33 @@ pub(crate) fn compile_block_guard(
         scope.register_guarded(&m.id.member, m.cell_type.clone(), guard_cell_id.clone());
     }
 
-    guarded_groups.push(CompiledGuardedGroup {
-        guard_expr,
-        guard_value_cell: guard_cell_id,
-        members,
-        constraints: group_constraints,
-        else_members,
-        else_constraints,
-        parent_guard: outer_guard.cloned(),
-    });
+    guarded_groups.insert(
+        slot,
+        CompiledGuardedGroup {
+            guard_expr,
+            guard_value_cell: guard_cell_id,
+            members,
+            constraints: group_constraints,
+            else_members,
+            else_constraints,
+            parent_guard: enclosing.map(|branch| branch.guard.clone()),
+        },
+    );
+}
+
+/// Whether every group's `parent_guard` names the `guard_value_cell` of an
+/// EARLIER group, the parent-first order `TopologyTemplate::guarded_groups`
+/// keeps.
+pub(crate) fn parents_precede_nested(groups: &[CompiledGuardedGroup]) -> bool {
+    let mut seen: HashSet<&ValueCellId> = HashSet::with_capacity(groups.len());
+    groups.iter().all(|group| {
+        let parent_seen = group
+            .parent_guard
+            .as_ref()
+            .is_none_or(|parent| seen.contains(parent));
+        seen.insert(&group.guard_value_cell);
+        parent_seen
+    })
 }
 
 /// Compile members within a guarded block into ValueCellDecls and CompiledConstraints.
@@ -393,7 +387,7 @@ pub(crate) fn compile_block_guard(
 pub(crate) fn compile_guarded_members(
     entity_name: &str,
     ast_members: &[reify_ast::MemberDecl],
-    current_guard: &ValueCellId,
+    enclosing: EnclosingBranch<'_>,
     scope: &mut CompilationScope,
     enum_defs: &[reify_ir::EnumDef],
     functions: &[CompiledFunction],
@@ -411,7 +405,7 @@ pub(crate) fn compile_guarded_members(
     known_geometry_lets: &HashSet<&str>,
     known_selector_lets: &HashSet<&str>,
 ) {
-    let guard_ctx = Some(current_guard);
+    let guard_ctx = Some(enclosing.guard);
     for member in ast_members {
         match member {
             // A member-level `relate {}` nested inside a `where {}` guarded block
@@ -471,7 +465,7 @@ pub(crate) fn compile_guarded_members(
                         // Intentionally no `check_param_default_type` call in this
                         // closure: guarded params have never run that cross-check
                         // (see `build_param_value_cell_decl`'s doc comment in
-                        // entity.rs). Task #5058's dedup preserves that byte-for-byte
+                        // member_cell_decls.rs). Task #5058's dedup preserves that byte-for-byte
                         // — adding the call here would introduce a new diagnostic
                         // path for guarded params, not merely refactor an existing one.
                         param.default.as_ref().map(|expr| {
@@ -611,11 +605,10 @@ pub(crate) fn compile_guarded_members(
                 *constraint_index += 1;
             }
             reify_ast::MemberDecl::GuardedGroup(nested) => {
-                // Nested guard: compile with current guard as outer
                 compile_block_guard(
                     entity_name,
                     nested,
-                    Some(current_guard),
+                    Some(enclosing),
                     scope,
                     enum_defs,
                     functions,
@@ -680,7 +673,9 @@ pub(crate) fn compile_guarded_members(
             | reify_ast::MemberDecl::ConstraintInst(_)
             // task 2372: match-arm decl group members inside a where{} guard are
             // handled in the parent compile_entity loop, not here.
-            | reify_ast::MemberDecl::MatchArmDeclGroup(_) => {
+            | reify_ast::MemberDecl::MatchArmDeclGroup(_)
+            // Refused once per line by `compile_builder::purpose_application`.
+            | reify_ast::MemberDecl::PurposeApplication(_) => {
                 // Not yet handled inside guarded blocks. Enumerated explicitly so
                 // adding a new MemberDecl variant produces a `non-exhaustive match`
                 // compile error here, forcing an intentional decision about how the
@@ -987,6 +982,9 @@ mod narrow_arms_under_guard_tests {
 #[cfg(test)]
 mod guarded_param_default_tests {
     use super::*;
+    use reify_core::Severity;
+
+    use crate::types::CompiledModule;
 
     /// Parse + compile `source` using this crate's own (in-build) `compile`,
     /// never `reify_test_support::compile_source`: that helper links against
@@ -1007,7 +1005,7 @@ mod guarded_param_default_tests {
             "parse errors: {:?}",
             parsed.errors
         );
-        super::compile(&parsed)
+        crate::compile(&parsed)
     }
 
     /// A guarded-block param with a typed, dimensionally-correct default must

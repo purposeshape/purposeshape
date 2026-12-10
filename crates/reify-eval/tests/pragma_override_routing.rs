@@ -20,61 +20,33 @@
 //! through `execute_realization_ops`). Lex-min picks "manifold" for the union,
 //! so the pragma-assert fires (assertion: last op routed to "occt").
 //!
-//! GREEN after S4: `build()` reads `module.kernel_pragma.as_deref()` and
-//! passes it as `prefer_kernel` down to `execute_realization_ops` → "occt" is
-//! preferred over lex-min "manifold" for the union.
+//! GREEN after S4: `build()` reads `module.kernel_pragma` (an
+//! `Option<KernelId>`), passes its registry name as `prefer_kernel` down to
+//! `execute_realization_ops` → "occt" is preferred over lex-min "manifold" for
+//! the union.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use reify_constraints::SimpleConstraintChecker;
+use reify_core::KernelId;
 use reify_eval::Engine;
-use reify_ir::{CapabilityDescriptor, ExportFormat, Operation, ReprKind};
+use reify_ir::{CapabilityDescriptor, ExportFormat, GeometryKernel, Operation, ReprKind};
+use reify_test_support::kernel_doubles::ObservingKernel;
+use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::{errors_only, manufacturing_purpose, parse_and_compile_with_stdlib};
 
-/// Name-recording kernel: delegates `execute` / `query` / `export` /
-/// `tessellate` to an inner mock and pushes its own `name` onto a shared log
-/// on every `execute()` call (which handles every non-conversion op —
-/// primitives, booleans, transforms). Mirrors the in-crate `NamedRecordingKernel`
-/// (engine_build.rs::tests) which is private to that test module.
-struct NamedRecordingKernel {
-    name: String,
-    inner: reify_test_support::mocks::MockGeometryKernel,
-    log: Arc<Mutex<Vec<String>>>,
-}
-
-impl reify_ir::GeometryKernel for NamedRecordingKernel {
-    fn execute(
-        &mut self,
-        op: &reify_ir::GeometryOp,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.log.lock().unwrap().push(self.name.clone());
-        self.inner.execute(op)
-    }
-
-    fn query(
-        &self,
-        q: &reify_ir::GeometryQuery,
-    ) -> Result<reify_ir::Value, reify_ir::QueryError> {
-        self.inner.query(q)
-    }
-
-    fn export(
-        &self,
-        handle: reify_ir::GeometryHandleId,
-        format: reify_ir::ExportFormat,
-        writer: &mut dyn std::io::Write,
-    ) -> Result<(), reify_ir::ExportError> {
-        self.inner.export(handle, format, writer)
-    }
-
-    fn tessellate(
-        &self,
-        handle: reify_ir::GeometryHandleId,
-        tolerance: f64,
-    ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-        self.inner.tessellate(handle, tolerance)
-    }
+/// Name-recording kernel: an [`ObservingKernel`] over a `MockGeometryKernel`
+/// that pushes `name` onto the shared `log` on every execute call (which
+/// handles every non-conversion op — primitives, booleans, transforms),
+/// whatever its result.
+fn named_recording_kernel(name: &str, log: &Arc<Mutex<Vec<String>>>) -> Box<dyn GeometryKernel> {
+    let name = name.to_string();
+    let log = Arc::clone(log);
+    Box::new(
+        ObservingKernel::new(Box::new(MockGeometryKernel::new()))
+            .on_execute(move |_, _, _| log.lock().unwrap().push(name.clone())),
+    )
 }
 
 /// Build a synthetic `{manifold, occt}` registry where both kernels support
@@ -98,29 +70,13 @@ fn build_test_registry() -> BTreeMap<String, CapabilityDescriptor> {
     registry
 }
 
-/// Build a `{manifold, occt}` kernels map using `NamedRecordingKernel`s
-/// sharing the provided `log`. Both kernels are backed by `MockGeometryKernel`.
-fn build_test_kernels(
-    log: Arc<Mutex<Vec<String>>>,
-) -> BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> {
-    let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
-    kernels.insert(
-        "manifold".to_string(),
-        Box::new(NamedRecordingKernel {
-            name: "manifold".to_string(),
-            inner: reify_test_support::mocks::MockGeometryKernel::new(),
-            log: Arc::clone(&log),
-        }),
-    );
-    kernels.insert(
-        "occt".to_string(),
-        Box::new(NamedRecordingKernel {
-            name: "occt".to_string(),
-            inner: reify_test_support::mocks::MockGeometryKernel::new(),
-            log: Arc::clone(&log),
-        }),
-    );
-    kernels
+/// Build a `{manifold, occt}` kernels map of [`named_recording_kernel`]s
+/// sharing the provided `log`.
+fn build_test_kernels(log: Arc<Mutex<Vec<String>>>) -> BTreeMap<String, Box<dyn GeometryKernel>> {
+    ["manifold", "occt"]
+        .into_iter()
+        .map(|name| (name.to_string(), named_recording_kernel(name, &log)))
+        .collect()
 }
 
 /// `#kernel(occt)` pragma in the fixture must steer the terminal `BooleanUnion`
@@ -144,9 +100,9 @@ fn build_step_routes_union_to_pragma_kernel_occt() {
         errors_only(&compiled)
     );
     assert_eq!(
-        compiled.kernel_pragma.as_deref(),
-        Some("occt"),
-        "pragma_override.ri must produce kernel_pragma = Some(\"occt\"); \
+        compiled.kernel_pragma,
+        Some(KernelId::Occt),
+        "pragma_override.ri must produce kernel_pragma = Some(KernelId::Occt); \
          got {:?} — check that #kernel(occt) is present and parseable",
         &compiled.kernel_pragma,
     );
@@ -159,6 +115,7 @@ fn build_step_routes_union_to_pragma_kernel_occt() {
 
     let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut engine = Engine::with_test_kernels_and_registry(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         build_test_kernels(Arc::clone(&log)),
         build_test_registry(),
@@ -220,8 +177,7 @@ structure PragmaOverrideUnion {
         errors_only(&compiled)
     );
     assert_eq!(
-        compiled.kernel_pragma.as_deref(),
-        None,
+        compiled.kernel_pragma, None,
         "control source must have kernel_pragma = None (no #kernel pragma)"
     );
 
@@ -231,6 +187,7 @@ structure PragmaOverrideUnion {
 
     let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut engine = Engine::with_test_kernels_and_registry(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         build_test_kernels(Arc::clone(&log)),
         build_test_registry(),

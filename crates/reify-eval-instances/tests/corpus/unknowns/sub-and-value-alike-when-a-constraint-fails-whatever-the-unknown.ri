@@ -1,0 +1,3 @@
+structure def Plate { param t : Length   param w : Length = 1mm   constraint w >= 2mm }
+structure def AsmS { let u : Length = auto   constraint u == 20mm   sub d : Plate { t = u }   constraint self.d.t <= 30mm }
+structure def AsmV { let u : Length = auto   constraint u == 20mm   let d = Plate(t: u)   constraint d.t <= 30mm }
