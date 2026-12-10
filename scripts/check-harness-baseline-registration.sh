@@ -97,9 +97,10 @@ _emit() {
 # stays unambiguous.
 _hint() {
     printf '[hint] %s\n' \
-        'remedy: consolidate the new test into crates/<c>/tests/harness_<subsystem>/<file>.rs,' \
-        'declared via a #[path] attribute (#[path = "harness_<subsystem>/<file>.rs"] mod <file>;)' \
-        'from a harness_<subsystem>.rs root (see crates/reify-eval/tests/harness_geometry.rs).' \
+        'remedy: consolidate the new test into crates/<c>/tests/harness_<topic>/<file>.rs,' \
+        'declared by a bare `mod <file>;` in that unit'"'"'s harness_<topic>/main.rs root' \
+        '(see crates/reify-cli/tests/harness_cli/main.rs; placement rules:' \
+        'docs/contributor/harness-layout-contract.md).' \
         'Grandfathering a harness-layout-baseline.manifest row is SUPERSEDED (Leo 2026-07-22,' \
         'esc-5056-11: "actually start using the ratchet") — the manifest is a shrinking ratchet,' \
         'not an allow-list to grow.' >&2
