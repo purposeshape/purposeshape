@@ -777,6 +777,9 @@ ToleranceAndPcurveCensus tolerance_and_pcurve_census_for_test(const OcctShape& s
             // pcurves a boolean adds lie on the OTHER operand's faces. The
             // filter also skips the polygons meshing appends.
             const Handle(BRep_TEdge) tedge = Handle(BRep_TEdge)::DownCast(edge.TShape());
+            if (tedge.IsNull()) {
+                throw ContractViolation("edge TShape is not a BRep_TEdge");
+            }
             for (const Handle(BRep_CurveRepresentation)& rep : tedge->Curves()) {
                 if (rep->IsCurveOnSurface()) {
                     ++census.pcurve_count;

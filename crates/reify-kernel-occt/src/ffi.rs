@@ -1826,7 +1826,8 @@ pub mod ffi {
         /// The process-global `xstep.cascade.unit` static (test observability).
         fn xstep_cascade_unit_for_test() -> Result<String>;
 
-        /// [`ToleranceAndPcurveCensus`] of `shape`; errs on null topology.
+        /// [`ToleranceAndPcurveCensus`] of `shape`; errs on null topology or an
+        /// edge whose TShape is not a `BRep_TEdge`.
         fn tolerance_and_pcurve_census_for_test(
             shape: &OcctShape,
         ) -> Result<ToleranceAndPcurveCensus>;

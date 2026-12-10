@@ -117,7 +117,8 @@ std::unique_ptr<OcctShape> make_triangle_face(
 
 /// Max edge tolerance, max vertex tolerance and curve-on-surface count over
 /// `shape`'s unique edges and vertices: what OCCT's destructive booleans edit
-/// on their arguments (task 7441). Throws a `ContractViolation` on null topology.
+/// on their arguments (task 7441). Throws a `ContractViolation` on null topology
+/// or on an edge whose TShape is not a `BRep_TEdge`.
 ToleranceAndPcurveCensus tolerance_and_pcurve_census_for_test(const OcctShape& shape);
 
 } // namespace occt
