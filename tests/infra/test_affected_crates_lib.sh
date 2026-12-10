@@ -121,37 +121,109 @@ assert_infra_input "cargo fetch --locked obtains the workspace's locked registry
     "$CARGO_INPUTS_UNAVAILABLE_RC" _acl_fetch_cargo_inputs
 
 # ---------------------------------------------------------------------------
-# Step 1: C4 global-force — Cargo.lock forces ALL
+# ROUTING (task 9319): named boundary cases through the public affected_crates.
+#
+# One row per class of path, each with a hand-written expected set, so
+# breaking one class reds that class's own row. The workspace is SYNTHETIC:
+# a cargo() stub that answers only `metadata`, living in a command
+# substitution's subshell so it cannot leak into the real-cargo blocks below.
+# That keeps every expected set small, exact and immune to the real graph
+# moving, while still driving the whole public path: the attribution facts,
+# the routing precedence, the closure and its C5 arms.
+#
+# Members, each edge pointing at the dependency:
+#   rt-leaf                          no edges
+#   rt-lib                           no edges
+#   rt-app         normal -> rt-lib
+#   rt-tested         dev -> rt-lib
+#   rt-tested-dev     dev -> rt-tested   a dev-dep of a dev-dep of rt-lib
+#   reify-gui                        no edges (gui/src-tauri's crate)
+#   reify-build-utils                no edges (the crate-DAG gate's host)
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- C4: global files force ALL ---"
+echo "--- ROUTING: named boundary cases through affected_crates (synthetic workspace) ---"
 
-assert "Cargo.lock forces ALL" \
-    test "$(affected_crates Cargo.lock)" = "ALL"
+_ROUTING_META=""
+_routing_meta_once() {
+    [ -n "$_ROUTING_META" ] && return 0
+    _ROUTING_META="$(python3 -S -c '
+import json
+def pkg_id(name):
+    return f"{name} 0.1.0 (path+file:///w/{name})"
+def node(name, *deps):
+    return {"id": pkg_id(name),
+            "deps": [{"pkg": pkg_id(d), "dep_kinds": [{"kind": k}]} for d, k in deps]}
+nodes = [node("rt-leaf"), node("rt-lib"), node("rt-app", ("rt-lib", None)),
+         node("rt-tested", ("rt-lib", "dev")),
+         node("rt-tested-dev", ("rt-tested", "dev")),
+         node("reify-gui"), node("reify-build-utils")]
+print(json.dumps({
+    "workspace_members": [n["id"] for n in nodes],
+    "packages": [{"id": n["id"], "name": n["id"].split()[0]} for n in nodes],
+    "resolve": {"nodes": nodes},
+}))
+')"
+}
 
-# ---------------------------------------------------------------------------
-# Step 3: C1/§5 non-crate paths — no crates contributed, must NOT force ALL
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- §5 non-crate paths contribute nothing (not ALL) ---"
+# _routing_run <path>... — affected_crates over the synthetic workspace. Sets
+# _ROUTING_OUT (LC_ALL=C sorted, space-joined) and _ROUTING_ERR.
+_ROUTING_OUT=""
+_ROUTING_ERR=""
+_routing_run() {
+    local errf
+    _routing_meta_once || return 1
+    errf="$(mktemp "${TMPDIR:-/tmp}/reify-routing-err.XXXXXX")" || return 1
+    _ROUTING_OUT="$(
+        cargo() { [ "${1:-}" = metadata ] || return 1; printf '%s\n' "$_ROUTING_META"; }
+        affected_crates "$@" 2>"$errf" | LC_ALL=C sort | tr '\n' ' '
+    )"
+    _ROUTING_OUT="${_ROUTING_OUT% }"
+    _ROUTING_ERR="$(cat "$errf")"
+    rm -f "$errf"
+}
 
-assert "docs path -> empty" \
-    test -z "$(affected_crates docs/architecture/x.md)"
+_check_routing_case() {
+    # Usage: <path> <expected: LC_ALL=C sorted, space-joined; empty for none>
+    _routing_run "$1" || return 1
+    echo "$1: want=[$2] got=[$_ROUTING_OUT] stderr=[$_ROUTING_ERR]"
+    [ "$_ROUTING_OUT" = "$2" ]
+}
 
-assert "gui frontend -> empty" \
-    test -z "$(affected_crates gui/src/App.tsx)"
+# _routing_case <name> <path> <expected> — one row of the table below.
+_routing_case() {
+    assert "ROUTING $1: $2 -> [$3]" _check_routing_case "$2" "$3"
+}
 
-assert "tests/infra shell/python -> empty (no ALL)" \
-    test -z "$(affected_crates tests/infra/test_cpu_load_governance.sh)"
+_routing_case "crate src file"                 crates/rt-leaf/src/lib.rs   "rt-leaf"
+_routing_case "crate tests/ file"              crates/rt-leaf/tests/it.rs  "rt-leaf"
+_routing_case "crates/ README owned by no crate (inert)" \
+                                               crates/README.md            ""
+_routing_case "crate-owned README (attribution outranks inert)" \
+                                               crates/rt-leaf/README.md    "rt-leaf"
+_routing_case "per-crate manifest (DAG-gate crate unioned)" \
+                                               crates/rt-leaf/Cargo.toml   "reify-build-utils rt-leaf"
+_routing_case "tests/infra path"               tests/infra/test_cpu_load_governance.sh ""
+_routing_case "docs/ path"                     docs/architecture/x.md      ""
+_routing_case "workspace-root Cargo.toml (C4)" Cargo.toml                  "ALL"
+_routing_case "workspace-root Cargo.lock (C4)" Cargo.lock                  "ALL"
+_routing_case "dev-dep-only edge (a dev-dep of a dev-dep is excluded)" \
+                                               crates/rt-lib/src/lib.rs    "rt-app rt-lib rt-tested"
+_routing_case "gui/src-tauri path"             gui/src-tauri/src/main.rs   "reify-gui"
+_routing_case "gui/src frontend path"          gui/src/App.tsx             ""
+_routing_case "renamed or deleted crate directory (C5)" \
+                                               crates/rt-gone/src/lib.rs   "ALL"
+_routing_case "unmappable path (C5)"           some/unknown/place.zzz      "ALL"
 
-# ---------------------------------------------------------------------------
-# Step 5: C5 fail-wide — unmappable path forces ALL
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- C5: unmappable path forces ALL ---"
-
-assert "unmappable path -> ALL" \
-    test "$(affected_crates some/unknown/place.zzz)" = "ALL"
+# The renamed/deleted row's ALL must come from the closure's unresolvable-seed
+# C5 rule: affected_crates' own second empty-closure enforcement would print
+# ALL even with that rule gone, so only the diagnostic tells them apart.
+_check_routing_unresolved_seed_names_cause() {
+    _routing_run crates/rt-gone/src/lib.rs || return 1
+    echo "got=[$_ROUTING_OUT] stderr=[$_ROUTING_ERR]"
+    [[ "$_ROUTING_ERR" == *"seed crate(s) resolved to no workspace package"* ]]
+}
+assert "ROUTING renamed or deleted crate directory: stderr names the unresolvable seed" \
+    _check_routing_unresolved_seed_names_cause
 
 # ---------------------------------------------------------------------------
 # INERT-SPOT (task 7427): the inert class is ONE list, shared with decide_scope.
@@ -996,6 +1068,77 @@ _check_unresolvable_manifest_is_exactly_ALL() {
 }
 assert "C5 integrity: a manifest whose crate resolves to no workspace package -> exactly ALL (never empty, never unioned with the DAG-gate crate)" \
     _check_unresolvable_manifest_is_exactly_ALL
+
+# ---------------------------------------------------------------------------
+# #7766 (folded into task 9319): a source file under a crate directory that
+# names no workspace package is exactly ALL, through the closure's
+# unresolvable-seed C5 arm (task 6268).
+#
+# Real-world shapes: a file added under a typo'd or not-yet-declared crate
+# directory; a crate directory whose package name differs from its directory
+# name; a branch deleting a crate directory whose `members` entry was removed
+# on main earlier, so C4 never fires.
+#
+# Real cargo, so the seed reaches the closure and resolves to nothing. The
+# stderr check rules out the cargo-failure arm, and the diagnostic is pinned
+# because affected_crates' second empty-closure enforcement would print ALL
+# even with the closure's own rule gone. reify-doc is the positive control:
+# without it, the ALL assertion could go green by breaking attribution
+# wholesale, since every path would then fail wide.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- #7766: a source file under an unresolvable crate directory is exactly ALL ---"
+
+_GHOST_DONE=""
+_GHOST_OUT=""
+_GHOST_ERR=""
+_GHOST_CONTROL_OUT=""
+_GHOST_CONTROL_ERR=""
+
+_ghost_probe_once() {
+    [ -n "$_GHOST_DONE" ] && return 0
+    local errf
+    errf="$(mktemp "${TMPDIR:-/tmp}/reify-ghost-err.XXXXXX")" || return 1
+    _GHOST_OUT="$(affected_crates crates/reify-ghost/src/lib.rs 2>"$errf")"
+    _GHOST_ERR="$(cat "$errf")"
+    _GHOST_CONTROL_OUT="$(affected_crates crates/reify-doc/src/lib.rs 2>"$errf")"
+    _GHOST_CONTROL_ERR="$(cat "$errf")"
+    rm -f "$errf"
+    _GHOST_DONE=1
+}
+
+# Emitted per checker, per the _cold_cache_report convention.
+_ghost_report() {
+    echo "crates/reify-ghost/src/lib.rs -> [${_GHOST_OUT//$'\n'/ }] stderr=[$_GHOST_ERR]"
+    echo "crates/reify-doc/src/lib.rs   -> [${_GHOST_CONTROL_OUT//$'\n'/ }] stderr=[$_GHOST_CONTROL_ERR]"
+}
+
+_check_ghost_is_exactly_ALL() {
+    _ghost_probe_once || return 1
+    _ghost_report
+    [ "$_GHOST_OUT" = "ALL" ]
+}
+assert "#7766: a source file under an unresolvable crate directory -> exactly ALL" \
+    _check_ghost_is_exactly_ALL
+
+_check_ghost_names_unresolvable_seed() {
+    _ghost_probe_once || return 1
+    _ghost_report
+    [[ "$_GHOST_ERR" == *"affected-crates-lib.sh: seed crate(s) resolved to no workspace package — falling back to ALL"* ]] \
+        && [[ "$_GHOST_ERR" != *"cargo metadata --locked --offline failed"* ]]
+}
+assert "#7766: its stderr names the unresolvable seed, not a cargo failure" \
+    _check_ghost_names_unresolvable_seed
+
+_check_ghost_control_narrows() {
+    _ghost_probe_once || return 1
+    _ghost_report
+    [ -n "$_GHOST_CONTROL_OUT" ] && [ "$_GHOST_CONTROL_OUT" != "ALL" ] \
+        && grep -qx reify-doc <<<"$_GHOST_CONTROL_OUT" \
+        && [[ "$_GHOST_CONTROL_ERR" != *"seed crate(s) resolved to no workspace package"* ]]
+}
+assert "#7766 positive control: crates/reify-doc/src/lib.rs narrows to a closure containing reify-doc, with no unresolvable-seed diagnostic" \
+    _check_ghost_control_narrows
 
 # ---------------------------------------------------------------------------
 # Amendment (code-review follow-up, task 6277): --locked non-mutation check.
