@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::Diagnostic;
 use reify_expr::RealizedAnswer;
-use reify_ir::datum_projection::{DatumMember, FeatureDatumMember, ReceiverKind, feature_member};
+use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::realized_query::RealizedQueryKind;
 use reify_ir::{
     GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, ValueMap, decode_direction,
@@ -7394,7 +7394,7 @@ pub(crate) fn is_feature_datum_projection_call(expr: &reify_ir::CompiledExpr) ->
         reify_ir::CompiledExprKind::MethodCall { object, method, args }
             if args.is_empty()
                 && ReceiverKind::of_type(&object.result_type) == Some(ReceiverKind::Feature)
-                && DatumMember::from_name(method).and_then(feature_member).is_some()
+                && FeatureDatumMember::from_name(method).is_some()
     )
 }
 
@@ -7406,7 +7406,7 @@ pub(crate) fn is_feature_datum_projection_call(expr: &reify_ir::CompiledExpr) ->
 /// kernel, the construction history, and the dedup primitive), so it is resolved
 /// HERE, mirroring the `ResolveSelector` coercion in
 /// [`try_eval_resolve_selector`]. The member is read from the datum-projection
-/// table's `FeatureDatum` rows (`reify_ir::datum_projection::feature_member`).
+/// table's `FeatureDatum` rows ([`FeatureDatumMember::from_name`]).
 ///
 /// Resolves the receiver to its realized feature handle (or its hydrated
 /// selector) and asks `world` for the datum through
@@ -7438,10 +7438,7 @@ pub(crate) fn try_eval_feature_datum_projection(
             object,
             method,
             args,
-        } if args.is_empty() => (
-            object.as_ref(),
-            DatumMember::from_name(method).and_then(feature_member)?,
-        ),
+        } if args.is_empty() => (object.as_ref(), FeatureDatumMember::from_name(method)?),
         _ => return None,
     };
 

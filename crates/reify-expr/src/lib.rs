@@ -64,7 +64,7 @@ use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, FIELD_ENTITY_PREFIX, Rational, SourceSpan, Type, ValueCellId};
 use reify_core::overload::{slot_matches_head_tier, slot_matches_wildcard_tier};
 use reify_core::scalar_tolerance::scalars_equal;
-use reify_ir::datum_projection::{DatumMember, ReceiverKind, feature_member};
+use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
 
@@ -1544,14 +1544,10 @@ fn probe_feature_datum(
     mark: PendingMark,
     ctx: &EvalContext,
 ) -> Option<Value> {
-    if ctx.pending_since(mark) {
+    if ReceiverKind::of_value(obj) != Some(ReceiverKind::Feature) || ctx.pending_since(mark) {
         return None;
     }
-    let member = DatumMember::from_name(method).and_then(feature_member)?;
-    if ReceiverKind::of_value(obj) != Some(ReceiverKind::Feature) {
-        return None;
-    }
-    let kind = RealizedQueryKind::FeatureDatum(member);
+    let kind = RealizedQueryKind::FeatureDatum(FeatureDatumMember::from_name(method)?);
     Some(ask_realized_world(&kind, std::slice::from_ref(obj), ctx))
 }
 

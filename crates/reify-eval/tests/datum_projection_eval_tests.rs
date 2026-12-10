@@ -289,7 +289,7 @@ fn canonical_receiver(kind: ReceiverKind) -> (Value, Type) {
             Type::Frame(3),
         ),
         ReceiverKind::Direction => (direction_val(1.0, 0.0, 0.0), Type::Direction),
-        ReceiverKind::Feature | ReceiverKind::SelfAnchor => {
+        ReceiverKind::Feature | ReceiverKind::StructureAnchor => {
             panic!("{kind:?} is not a Value receiver")
         }
     }

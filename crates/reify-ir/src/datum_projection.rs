@@ -74,6 +74,12 @@ impl FeatureDatumMember {
     pub const fn as_str(self) -> &'static str {
         self.member().as_str()
     }
+
+    /// The feature datum a feature receiver's member `name` asks the realized
+    /// world for; `None` for a name no feature row resolves.
+    pub fn from_name(name: &str) -> Option<Self> {
+        DatumMember::from_name(name).and_then(feature_member)
+    }
 }
 
 /// The receiver classes the table keys its rows on.
@@ -85,8 +91,12 @@ pub enum ReceiverKind {
     Direction,
     /// A realized feature or a topology selection.
     Feature,
-    /// A structure's `self`, whose datums are those of its identity frame.
-    SelfAnchor,
+    /// A structure reference, whose datums are those of its identity frame.
+    /// Its rows type both `self.<datum>`, which evaluates by
+    /// [`ProjectionBinding::SelfDatum`], and a sub-instance ref's
+    /// `sub.<datum>`, which lowers to an `IndexAccess` that reify-eval's
+    /// relate-solve decodes as a sub datum and no binding evaluates.
+    StructureAnchor,
 }
 
 impl ReceiverKind {
@@ -97,12 +107,13 @@ impl ReceiverKind {
             Type::Frame(_) => Some(ReceiverKind::Frame),
             Type::Direction => Some(ReceiverKind::Direction),
             Type::Geometry | Type::Selector(_) | Type::AnySelector => Some(ReceiverKind::Feature),
-            Type::StructureRef(_) => Some(ReceiverKind::SelfAnchor),
+            Type::StructureRef(_) => Some(ReceiverKind::StructureAnchor),
             _ => None,
         }
     }
 
-    /// Never [`ReceiverKind::SelfAnchor`]: `self` has no runtime value.
+    /// Never [`ReceiverKind::StructureAnchor`]: a structure's datums are not
+    /// projected from a runtime value.
     pub fn of_value(value: &Value) -> Option<Self> {
         match value {
             Value::Axis { .. } => Some(ReceiverKind::Axis),
@@ -140,6 +151,7 @@ impl Codomain {
 
     /// Whether `value` is a value of this codomain's kind. A plane's normal and
     /// an axis's direction must be a `Direction`, never a raw vector.
+    // G-allow: the one codomain-kind check; its consumer is reify-eval's C3 parity test every_resolved_datum_projection_row_evaluates_to_its_codomain_kind, which judges every row's evaluated value by it
     pub fn admits(self, value: &Value) -> bool {
         match self {
             Codomain::Direction => matches!(value, Value::Direction(_)),
@@ -163,7 +175,8 @@ impl Codomain {
 pub enum ProjectionBinding {
     /// Purely from the receiver value; `None` when the datum is degenerate.
     Value(fn(&Value) -> Option<Value>),
-    /// From the structure's identity frame, with no receiver value.
+    /// `self.<datum>`: from the structure's identity frame, with no receiver
+    /// value.
     SelfDatum,
     /// By the realized world, from the feature's trait bundle.
     FeatureDatum(FeatureDatumMember),
@@ -208,7 +221,7 @@ const fn value_row(
 
 const fn self_row(member: DatumMember, codomain: Codomain) -> DatumProjection {
     DatumProjection {
-        receiver: ReceiverKind::SelfAnchor,
+        receiver: ReceiverKind::StructureAnchor,
         member,
         codomain,
         binding: ProjectionBinding::SelfDatum,
@@ -289,6 +302,7 @@ const REFUSALS: &[Refusal] = &[
     },
 ];
 
+// G-allow: the table's row iterator; its consumer is reify-eval's C3 parity test every_resolved_datum_projection_row_evaluates_to_its_codomain_kind, which evaluates every row through its binding
 pub fn rows() -> &'static [DatumProjection] {
     ROWS
 }
@@ -328,7 +342,7 @@ pub fn project_value(receiver: &Value, member: DatumMember) -> Option<Value> {
 
 /// `self.<member>`: the structure's identity frame, or what that frame projects.
 pub fn project_self(member: DatumMember) -> Option<Value> {
-    let row = row(ReceiverKind::SelfAnchor, member)?;
+    let row = row(ReceiverKind::StructureAnchor, member)?;
     match (row.binding, member) {
         (ProjectionBinding::SelfDatum, DatumMember::Frame) => Some(identity_frame()),
         (ProjectionBinding::SelfDatum, _) => project_value(&identity_frame(), member),
@@ -336,8 +350,7 @@ pub fn project_self(member: DatumMember) -> Option<Value> {
     }
 }
 
-/// The feature datum a feature receiver's `member` asks the realized world for.
-pub fn feature_member(member: DatumMember) -> Option<FeatureDatumMember> {
+fn feature_member(member: DatumMember) -> Option<FeatureDatumMember> {
     match row(ReceiverKind::Feature, member)?.binding {
         ProjectionBinding::FeatureDatum(feature) => Some(feature),
         ProjectionBinding::Value(_) | ProjectionBinding::SelfDatum => None,
@@ -543,7 +556,7 @@ mod tests {
             (Type::AnySelector, Some(ReceiverKind::Feature)),
             (
                 Type::StructureRef("S".to_string()),
-                Some(ReceiverKind::SelfAnchor),
+                Some(ReceiverKind::StructureAnchor),
             ),
             (Type::point3(Type::length()), None),
             (Type::length(), None),
@@ -665,8 +678,8 @@ mod tests {
                 ),
                 ProjectionBinding::SelfDatum => assert_eq!(
                     row.receiver,
-                    ReceiverKind::SelfAnchor,
-                    "{what}: a SelfDatum binding needs the self anchor"
+                    ReceiverKind::StructureAnchor,
+                    "{what}: a SelfDatum binding needs the structure anchor"
                 ),
                 ProjectionBinding::FeatureDatum(feature) => {
                     assert_eq!(row.receiver, ReceiverKind::Feature, "{what}");
@@ -733,6 +746,20 @@ mod tests {
             Some(FeatureDatumMember::Axis)
         );
         assert_eq!(feature_member(DatumMember::Origin), None);
+    }
+
+    #[test]
+    fn feature_datum_member_from_name_parses_only_feature_member_names() {
+        for (name, expected) in [
+            ("axis", Some(FeatureDatumMember::Axis)),
+            ("plane", Some(FeatureDatumMember::Plane)),
+            ("point", Some(FeatureDatumMember::Point)),
+            ("dir", Some(FeatureDatumMember::Dir)),
+            ("origin", None),
+            ("count", None),
+        ] {
+            assert_eq!(FeatureDatumMember::from_name(name), expected, "{name:?}");
+        }
     }
 
     // (g) codomain admission

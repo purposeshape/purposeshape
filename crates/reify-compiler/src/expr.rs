@@ -4583,11 +4583,12 @@ fn compile_expr_guarded_with_expected_inner(
                             // an otherwise-unresolved member naming an intrinsic
                             // self-datum (origin/frame/x/y/z/xy_plane/yz_plane/
                             // zx_plane) projects the structure's own identity frame.
-                            // Resolve the codomain via the η projection-table
-                            // StructureRef arm and lower to the SAME `MethodCall`
-                            // node shape β uses (receiver = the `__self`
-                            // StructureRef ref, method = member, no args) so
-                            // reify-eval's self-datum projection path dispatches it.
+                            // Resolve the codomain via the datum-projection
+                            // table's `ReceiverKind::StructureAnchor` rows and
+                            // lower to the SAME `MethodCall` node shape β uses
+                            // (receiver = the `__self` StructureRef ref, method =
+                            // member, no args) so reify-eval's self-datum
+                            // projection path dispatches it.
                             // Placed alongside STRUCTURAL_QUERY_ACCESSORS (the
                             // sibling built-in-on-self surface), before it — the two
                             // name sets are disjoint, so order is unobservable.
@@ -7630,17 +7631,18 @@ fn member_access_on_structure_like(
         // (`a.frame`, `a.origin`, `a.xy_plane`, …): origin/frame/x/y/z/
         // *_plane are NOT declared members of the sub's structure, but
         // every `StructureRef` carries the intrinsic identity-frame datums
-        // (the datum_projection `StructureRef` arm, η step-6). Resolve the
-        // codomain via that table and lower to the SAME cross-sub datum-
-        // access shape a declared member uses below (`IndexAccess { ValueRef
-        // (sub), Literal(String(member)) }`) — the node `reify-eval`'s
+        // (the datum-projection table's `ReceiverKind::StructureAnchor`
+        // rows, whose `SelfDatum` binding evaluates only `self.<datum>`).
+        // Resolve the codomain via those rows and lower to the SAME cross-sub
+        // datum-access shape a declared member uses below (`IndexAccess {
+        // ValueRef(sub), Literal(String(member)) }`) — the node `reify-eval`'s
         // `decode_operand` decodes as a sub datum and the relate-solve
         // grounds/places against (e.g. `ground(a)` → `fasten(a.frame,
         // self.frame)`). Placed BEFORE the "no member" poison so an
         // intrinsic datum is accepted; a user-declared member of the same
         // name still shadows (`member_known` is true → this is skipped and
-        // the declared-member path runs). TraitObject receivers do not
-        // match the `StructureRef` arm → `Unavailable` → unchanged.
+        // the declared-member path runs). TraitObject receivers have no
+        // `StructureAnchor` rows → `Unavailable` → unchanged.
         if !member_known
             && let DatumProjectionResolution::Resolved(datum_type) =
                 datum_projection_result_type(&compiled_obj.result_type, member)
