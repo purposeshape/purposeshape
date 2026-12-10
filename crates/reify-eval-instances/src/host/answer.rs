@@ -145,9 +145,11 @@ pub struct OutsideReadsAnswer {
     pub writer: Vec<PathName>,
 }
 
+/// A child of a problem: a sub, a collection, or a typed connect's
+/// connector, at its typed steps below the problem's instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildAnswer {
-    pub member: PathName,
+    pub at: Vec<PathStep>,
     pub definition: DefinitionName,
     pub guards: Vec<Vec<PathStep>>,
     pub instances: ChildInstancesAnswer,
@@ -292,7 +294,7 @@ fn outside_answer(outside: &OutsideReads) -> OutsideReadsAnswer {
 
 fn child_answer(child: &ProblemChild) -> ChildAnswer {
     ChildAnswer {
-        member: child.member.clone(),
+        at: step_map::typed(&child.at),
         definition: child.definition.clone(),
         guards: typed_guards(&child.guards),
         instances: match &child.instances {

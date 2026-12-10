@@ -97,9 +97,9 @@
 //! blocked, whatever its declarations' order, rather than leave it out.
 //! The summary is handed what it reads:
 //! each constraint, each forall block, each member that is an instance or a
-//! collection, every other named member, each guard and count cell, and
-//! each purpose instance; it reads the verdict on arguments, a fixed child,
-//! untold.
+//! collection, each connector, every other named member, each guard and
+//! count cell, and each purpose instance; it reads the verdict on
+//! arguments, a fixed child, untold.
 //!
 //! Every instance declares `/constrained[name]` for each name of its
 //! definition's own table, never its braces' ([`crate::constrained`]): one
@@ -112,6 +112,11 @@
 //! subjects, and passes each subject's binding on to every node it declares
 //! that runs a unit ([`crate::subject_bindings`]); every other instance
 //! holds none.
+//!
+//! An instance declares `/connect[k]` for each typed connect of its
+//! definition's table, and `/braces/connect[k]` for each of its braces'
+//! ([`crate::connectors`]): the instance kind again, over the connector's
+//! table. A connector is no named member, so the member lists leave it out.
 
 use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
@@ -123,6 +128,7 @@ use reify_eval_source::{
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::auto_sites::AutosAt;
+use crate::connectors::{self, DeclaredConnector};
 use crate::constraint_form::ConstraintForm;
 use crate::content::content_of;
 use crate::core_seam;
@@ -179,7 +185,8 @@ struct Solve {
 /// What one table declares: its members, its constraints, the `k`th at
 /// position `k`, the count cells of the list collections its count
 /// constraints give the count of, its guard cells, the unknowns it writes
-/// as arguments, and the purposes it applies, the `k`th at position `k`.
+/// as arguments, the purposes it applies, the `k`th at position `k`, and
+/// the connectors of its typed connects.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Declared {
     members: Vec<DeclaredMember>,
@@ -188,6 +195,7 @@ struct Declared {
     guards: Vec<DeclaredGuard>,
     autos: Vec<ArgumentUnknown>,
     purposes: Vec<DeclaredPurpose>,
+    connectors: Vec<DeclaredConnector>,
 }
 
 /// A named member, how it is evaluated, the guard cells it is declared
@@ -270,7 +278,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 19;
+    const VERSION: u32 = 20;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -315,6 +323,12 @@ impl Kind for InstanceKind {
         }
         if let Some(k) = step_map::purpose_index(step) {
             return applied_purpose::declaration(&out.own.purposes, k, out.at_root);
+        }
+        if let Some(k) = step_map::connect_index(step) {
+            return connectors::declaration(&out.own.connectors, k, out.at_root);
+        }
+        if let Some(k) = step_map::braces_connect_index(step) {
+            return connectors::declaration(&out.braces.connectors, k, out.at_root);
         }
         let place = UnitPlace {
             at_root: out.at_root,
@@ -374,6 +388,7 @@ impl Kind for InstanceKind {
             .chain(members)
             .chain(constraints)
             .chain(applied_purpose::steps(&out.own.purposes))
+            .chain(out.connector_steps())
             .chain(out.count_steps())
             .chain(out.guard_steps())
             .chain(out.auto_steps())
@@ -401,7 +416,10 @@ impl PresentInstance {
             .partition(|(_, member)| member.evaluated_by.makes_an_instance());
         SummaryReads {
             constraints: steps_of(constraints),
-            instances: steps_of(instances),
+            instances: steps_of(instances)
+                .into_iter()
+                .chain(self.connector_steps())
+                .collect(),
             others: steps_of(others),
             non_member_cells: self
                 .guard_steps()
@@ -439,6 +457,15 @@ impl PresentInstance {
             .zip(&self.braces.constraints)
             .map(|(k, constraint)| (step_map::braces_constraint(k), constraint));
         own.chain(braces)
+    }
+
+    /// The steps of the connectors the instance declares: its definition's,
+    /// then those written in its braces.
+    fn connector_steps(&self) -> impl Iterator<Item = Step> + '_ {
+        connectors::steps(&self.own.connectors, step_map::connect).chain(connectors::steps(
+            &self.braces.connectors,
+            step_map::braces_connect,
+        ))
     }
 
     /// The steps of the count cells of the instance's list collections.
@@ -660,6 +687,7 @@ impl Declared {
             guards: declared_guards(table, scope.site),
             autos: argument_unknowns::of_table(table, scope.site),
             purposes: applied_purpose::declared(table, member_kinds, scope.site),
+            connectors: connectors::declared(table, member_kinds, scope.site),
         }
     }
 
@@ -1062,10 +1090,7 @@ fn by_row(
             definition: definition.clone(),
             arguments: WrittenArguments::new(
                 writer.clone(),
-                WrittenFor {
-                    member: name.clone(),
-                    key: None,
-                },
+                WrittenFor::member(name.clone(), None),
                 deciding.arguments.clone(),
             ),
             braces: written_braces(writer, deciding.braces.as_ref()),
@@ -1121,10 +1146,7 @@ fn written_entry(
     writer: &DefinitionName,
     entry: &KeyedEntry,
 ) -> WrittenEntry {
-    let written_for = WrittenFor {
-        member: collection.clone(),
-        key: Some(entry.key.clone()),
-    };
+    let written_for = WrittenFor::member(collection.clone(), Some(entry.key.clone()));
     WrittenEntry {
         key: entry.key.clone(),
         arguments: WrittenArguments::new(writer.clone(), written_for, entry.arguments.clone()),
@@ -1549,11 +1571,7 @@ mod tests {
     fn an_argument_written_auto_in_either_form_reads_the_writer_s_unknown_at_its_site() {
         for sub in ["a", "b"] {
             let instance = instance_of_sub(UNKNOWNS, sub, "Beam");
-            let site = WrittenFor {
-                member: name(sub),
-                key: None,
-            }
-            .unknown_site(&name("len"));
+            let site = WrittenFor::member(name(sub), None).unknown_site(&name("len"));
             assert_eq!(
                 InstanceKind::declares(&instance, &member("len")),
                 Some(declarations::cell(
@@ -1575,11 +1593,7 @@ mod tests {
         let sites: Vec<Step> = ["a", "b"]
             .into_iter()
             .map(|sub| {
-                let site = WrittenFor {
-                    member: name(sub),
-                    key: None,
-                }
-                .unknown_site(&name("len"));
+                let site = WrittenFor::member(name(sub), None).unknown_site(&name("len"));
                 step_map::auto(&site)
             })
             .collect();

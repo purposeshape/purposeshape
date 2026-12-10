@@ -11,6 +11,7 @@ mod cause;
 mod cell;
 mod cell_result;
 mod collection;
+mod connectors;
 mod constrained;
 mod constraint;
 mod constraint_form;

@@ -102,20 +102,22 @@ pub(crate) struct OutsideReads {
     pub(crate) writer: Vec<PathName>,
 }
 
-/// A sub or a collection the instance declares, as written: nothing of it
-/// is evaluated.
+/// A sub, a collection or a typed connect's connector the instance
+/// declares, as written: nothing of it is evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProblemChild {
-    pub(crate) member: PathName,
+    /// The child's step below the instance: a member's, or a connector's
+    /// `/connect[k]`.
+    pub(crate) at: Step,
     pub(crate) definition: DefinitionName,
     pub(crate) guards: Vec<GuardAt>,
     pub(crate) instances: ChildInstances,
 }
 
-/// The instances a child member declares.
+/// The instances a child declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChildInstances {
-    /// A single sub, with what its declarer writes for it.
+    /// A single sub or a connector, with what its declarer writes for it.
     One {
         arguments: Vec<Argument>,
         braces: Option<MemberTable>,

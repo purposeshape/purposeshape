@@ -5,15 +5,16 @@
 //! `built()` holds the rows this crate builds: `sub`, to the instance kind,
 //! so one kind makes every instance, a root or a sub; an applied purpose,
 //! to the instance kind too, which makes the purpose instance over the
-//! purpose's table; `cell`, to the cell
-//! kind; `constraint` and an applied constraint definition, whose unit is
-//! its definition's predicates with its arguments substituted, to the
-//! constraint kind; `collection`, to the collection kind; a forall block,
-//! to the forall-block kind (the instance declares a block over a range or
-//! a list of values with the forall-values kind instead); and a count
-//! constraint, to the cell kind, since it gives its collection's count cell.
-//! Every other row is empty, the geometry rows included, and a member whose
-//! row is empty answers `no-kind-supplied`.
+//! purpose's table; `cell`, to the cell kind; `constraint`, an applied
+//! constraint definition, whose unit is its definition's predicates with
+//! its arguments substituted, and a `connect`, whose unit is the `Bool`
+//! literal of its ends' direction compatibility, to the constraint kind;
+//! `collection`, to the collection kind; a forall block, to the
+//! forall-block kind (the instance declares a block over a range or a list
+//! of values with the forall-values kind instead); and a count constraint,
+//! to the cell kind, since it gives its collection's count cell.
+//! Every other row is empty, the geometry rows, `chain` and a forall-connect
+//! included, and a member whose row is empty answers `no-kind-supplied`.
 //!
 //! The `solves` row is apart from the rows keyed by `MemberKind`, since
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
@@ -47,6 +48,7 @@ impl MemberKinds {
                     MemberKind::AppliedConstraintDefinition,
                     kind_ids::CONSTRAINT,
                 ),
+                (MemberKind::Connect, kind_ids::CONSTRAINT),
                 (MemberKind::Collection, kind_ids::COLLECTION),
                 (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
                 (MemberKind::CountConstraint, kind_ids::CELL),

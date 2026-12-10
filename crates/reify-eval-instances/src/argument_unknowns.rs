@@ -1,6 +1,7 @@
 //! The unknowns a table writes as arguments (PRD 5.6, design 6.2 and 6.3):
-//! each `auto` written as an argument of a sub, in braces or a call, or of a
-//! keyed collection's entry; and each `auto` written as a constructor
+//! each `auto` written as an argument of a sub, in braces or a call, of a
+//! keyed collection's entry, or of a typed connect's connector, at
+//! `/auto[connect[k].parameter]`; and each `auto` written as a constructor
 //! call's argument that rule F anchors, in a `param`'s default or a `let`'s
 //! value, or in a sub's call-form argument (reify-eval-source's
 //! `auto_anchors`). Each is an unknown of the instance whose text wrote it,
@@ -15,7 +16,7 @@
 //! alternative writes none here: the instance answers it no-kind-supplied
 //! and its problem is refused.
 
-use reify_core::{AutoSite, PathElement, PathKey};
+use reify_core::{AutoSite, PathElement};
 use reify_eval_core::Step;
 use reify_eval_source::{Argument, CollectionMember, Member, MemberKind, MemberTable};
 
@@ -57,45 +58,27 @@ pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<Argument
 
 /// Each `auto` `member`, written at `site` and `placement`, writes as an
 /// argument or as an anchored constructor call's argument: its own
-/// expression's, then a sub's arguments', or each of a keyed collection's
-/// entries', in written order.
+/// expression's, then a sub's arguments', each of a keyed collection's
+/// entries', or a connector's, in written order.
 pub(crate) fn of_member(
     member: &Member,
     placement: &Placement,
     site: TableSite<'_>,
 ) -> Vec<ArgumentUnknown> {
-    let Some(name) = &member.name else {
-        return Vec::new();
-    };
     let guards = placement.under(site, member.guard);
     let unknown = |site: AutoSite, written_under: Option<Vec<Step>>| ArgumentUnknown {
         site,
         guards: guards.clone(),
         written_under,
     };
-    let own = AutosAt::of_own_unit(member);
-    let mut unknowns: Vec<ArgumentUnknown> = own
-        .iter()
-        .flat_map(|own| {
-            member
-                .constructor_autos
-                .iter()
-                .map(|auto| unknown(own.site(auto), None))
-        })
-        .collect();
-    let at = step_map::member(name);
-    let written = |key: Option<&PathKey>, written_for: Vec<Step>, arguments: &[Argument]| {
-        let site = WrittenFor {
-            member: name.clone(),
-            key: key.cloned(),
-        };
+    let written = |written_for: WrittenFor, at: Vec<Step>, arguments: &[Argument]| {
         let mut found = Vec::new();
         for argument in arguments {
-            let autos_at = site.autos_at(&argument.parameter);
+            let autos_at = written_for.autos_at(&argument.parameter);
             if argument.unknown {
                 let under = argument.guard.map(|guard| {
                     let braces_guard = step_map::braces_guard(guard.index);
-                    written_for.iter().cloned().chain([braces_guard]).collect()
+                    at.iter().cloned().chain([braces_guard]).collect()
                 });
                 found.extend(autos_at.whole_argument().map(|whole| unknown(whole, under)));
             }
@@ -108,13 +91,44 @@ pub(crate) fn of_member(
         }
         found
     };
+    if let Some(connection) = &member.connection {
+        return connection
+            .connector
+            .iter()
+            .flat_map(|connector| {
+                written(
+                    WrittenFor::connector(connection.index),
+                    vec![site.connect_step(connection.index)],
+                    &connector.arguments,
+                )
+            })
+            .collect();
+    }
+    let Some(name) = &member.name else {
+        return Vec::new();
+    };
+    let own = AutosAt::of_own_unit(member);
+    let mut unknowns: Vec<ArgumentUnknown> = own
+        .iter()
+        .flat_map(|own| {
+            member
+                .constructor_autos
+                .iter()
+                .map(|auto| unknown(own.site(auto), None))
+        })
+        .collect();
+    let at = step_map::member(name);
     match (member.kind, &member.collection) {
-        (MemberKind::Sub, _) => unknowns.extend(written(None, vec![at], &member.arguments)),
+        (MemberKind::Sub, _) => unknowns.extend(written(
+            WrittenFor::member(name.clone(), None),
+            vec![at],
+            &member.arguments,
+        )),
         (MemberKind::Collection, Some(CollectionMember::Keyed(entries))) => {
             for entry in entries {
                 let element = step_map::element(&PathElement::Key(entry.key.clone()));
                 unknowns.extend(written(
-                    Some(&entry.key),
+                    WrittenFor::member(name.clone(), Some(entry.key.clone())),
                     vec![at.clone(), element],
                     &entry.arguments,
                 ));
@@ -136,11 +150,7 @@ mod tests {
     use crate::written_arguments::WrittenFor;
 
     fn site_of(sub: &PathName, key: Option<&PathKey>, parameter: &PathName) -> AutoSite {
-        WrittenFor {
-            member: sub.clone(),
-            key: key.cloned(),
-        }
-        .unknown_site(parameter)
+        WrittenFor::member(sub.clone(), key.cloned()).unknown_site(parameter)
     }
 
     /// Subs writing `auto` in braces, guarded, and in a call; a sub under a
