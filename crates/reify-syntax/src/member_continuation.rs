@@ -336,8 +336,10 @@ pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<Par
         .collect()
 }
 
-/// One brace-delimited member body of a container: its direct named, non-extra
-/// children lying between one `{` and its `}`.
+/// One brace-delimited member body of a container: its direct named children
+/// lying between one `{` and its `}`, extras (comments) excluded. An `ERROR`
+/// child is kept although recovery marks it extra, so the lowerer can report
+/// it; a clean tree has none.
 pub(crate) struct MemberBody<'t> {
     members: Vec<tree_sitter::Node<'t>>,
 }
@@ -369,12 +371,16 @@ pub(crate) fn member_bodies<'t>(container: tree_sitter::Node<'t>) -> Vec<MemberB
         match (child.kind(), open.as_mut()) {
             ("{", None) => open = Some(Vec::new()),
             ("}", Some(_)) => bodies.extend(open.take().map(|members| MemberBody { members })),
-            (_, Some(members)) if child.is_named() && !child.is_extra() => members.push(child),
+            (_, Some(members)) if is_body_member(child) => members.push(child),
             _ => {}
         }
     }
     bodies.extend(open.map(|members| MemberBody { members }));
     bodies
+}
+
+fn is_body_member(child: tree_sitter::Node<'_>) -> bool {
+    child.is_named() && (child.is_error() || !child.is_extra())
 }
 
 /// `M`'s leaf tokens in source order, extras excluded.
