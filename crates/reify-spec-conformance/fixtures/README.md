@@ -41,7 +41,7 @@ reason. Among them:
 - `crates/reify-cli/tests/harness_cli/corpus_no_bare_scalar.rs` walks
   `crates/**/*.ri`: bare-`Scalar` rejection is itself a spec clause this suite
   must be free to test with a violating fixture.
-- `crates/reify-syntax/tests/harness_syntax/tracked_ri_parse_guard.rs` sweeps
+- `crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs` sweeps
   every tracked `.ri`. Its `UNSWEPT_RI_TREES` row for this tree skips the
   tree's UNDECLARED members unread, because nothing here is required to parse.
   A member declared in its `MUST_ERROR_RI_FIXTURES` is still read and checked.

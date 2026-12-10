@@ -5,7 +5,7 @@
 //! the enforcement vehicle for the fn-body seam.
 //!
 //! The syntax half (a fault is diagnosed, and its span points at the ABSORBING `let` line)
-//! lives in `crates/reify-syntax/tests/harness_syntax/fn_body_separator_ambiguity_tests.rs`.
+//! lives in `crates/reify-syntax/tests/harness_syntax_grammar/fn_body_separator_ambiguity_tests.rs`.
 //! This module pins the half that actually matters to a user: for every way the token after a
 //! separator-less `let` can begin, the outcome must be EITHER a hard error diagnostic OR the
 //! same value the separated twin computes. "Clean compile, different number" is the failure

@@ -462,7 +462,7 @@ fn match_arm_sub_pose_is_lowered() {
 ///
 /// The rejection itself — why it exists, what it says, where it is spanned — is
 /// pinned once, in reify-syntax
-/// (`harness_syntax::indexed_sub_instantiation_parser_tests`), with the
+/// (`harness_syntax_grammar::indexed_sub_instantiation_parser_tests`), with the
 /// rationale at the `TODO(#5482)` site in `lower_sub`. This test deliberately
 /// asserts only what that crate cannot see: that the rejection survives the
 /// compile pipeline, and the elaboration shape it is guarding against.
