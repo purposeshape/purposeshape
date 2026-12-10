@@ -263,20 +263,35 @@ The task branch was then rebased onto main `4347062fe5`. The crate source did no
 
 Midway through the `executor.rs` run the task branch was rebased onto main `eada22952c`, which carries #10571 and moves the coverage record's sync commit to its merge. At that main, the seven files above are byte-identical to `f459d114a5`. So is the body of every covered `executor.rs` function but `advance`, and `advance`'s `Ask::Read` arm reads the same, 21 lines lower. The results above stand. The `executor.rs` mutants not yet run, and all of `index.rs`, run at `eada22952c`.
 
-- `executor.rs`, the covered functions (provisional: 43 of 67, at `f459d114a5`): 24 caught, 6 missed, 6 unviable, 7 timed out.
+- `executor.rs`, the functions the coverage record names, and `advance` in its `Ask::Read` arm alone: 65 mutants: 34 caught, 9 missed, 6 unviable, 16 timed out. 41 ran at `f459d114a5` and 24 at `eada22952c`, against the gate of each. Per function: evaluate 1, inheriting 2, end 1, replace_demand 1, release 1, prune 3, demand 3, needed 2, awaited_work 2, turn 5, wait 1, run 2, drain 4, deliver_one 3, recheck 1, step_confirmer 1, answer_again 6, walk_on 3, walk_on_snapshot 3, walk_ended 2, drop_unwanted_work 1, drop_work_not_awaited 2, drop_work_if_unwanted 2, break_rings 3, refuse_stuck 1, charge_resolution 4, tell 3, and `advance`'s two mutants in that arm (`!` deleted in `released`, missed; `||` in place of `&&` before `drop_work_if_unwanted`, caught). Not run: every other function of `executor.rs` and `executor/openers.rs`; `advance` outside that arm (its body replaced, the `!` before `take_poll`, the two match guards of the view-read refusal); and `Executor::work`, whose `Work::Confirmed` arm the first "Not caught" bullet above covers.
   - Missed:
     - `Executor::drain`: `<` in place of `>` on the pending releases, so a release still pending is never taken in.
     - `Executor::prune` doing nothing.
     - `Executor::drop_work_if_unwanted` always false.
     - `Executor::answer_again`: the match guard `!self.answered(parent) && !declared_by_run` always false.
-    - Not covered, selected because cargo-mutants' `-F` cannot leave out a function-scoped "delete field" mutant: `Executor::work_out` building its `Entry` without `reads`, and without `run_declarers`.
-  - Timed out, with no gate test failed:
-    - `Executor::turn`: `>=` in place of `>` on the running sections. By reading this is a hang: `turn` then returns `SectionsRunning(0)` and never `Idle`, and `run` waits forever.
-    - `Executor::drain`: `==` or `>=` in place of `>` on the pending releases. By reading this is a hang: with no release pending, `drain` blocks in `resources.receive()` (22 gate tests passed first).
-    - `Executor::drain` doing nothing (47 of the 48 gate tests passed, the two-cells chain walk still running).
+    - `Executor::walk_on_snapshot`: `!` deleted before `in_progress`, so the entries passed as stalled are those still in progress.
+    - `Executor::refuse_stuck` doing nothing.
+    - `Executor::advance`, `Ask::Read` arm: `!` deleted in `released`, so a run's joiners released at its request are taken as none, and none as some.
+    - `Executor::tell`: the `debug_mode` match guard always true; always false.
+  - Also missed, not covered and selected only because cargo-mutants' `-F` cannot leave out a function-scoped "delete field" mutant: `Executor::work_out` building its `Entry` without `reads`, and without `run_declarers` (both at both sources).
+  - Timed out, with no gate test failed. Each but two is a hang by reading:
+    - `Executor::turn`: `>=` in place of `>` on the running sections: `turn` returns `SectionsRunning(0)`, never `Idle`, and `run` waits forever.
+    - `Executor::drain`: `==` or `>=` in place of `>` on the pending releases: with none pending, `drain` blocks in `resources.receive()`.
+    - `Executor::walk_on` always true; `Executor::walk_on_snapshot` always true; `Executor::break_rings` always true: `turn`'s loop never ends.
+    - `Executor::deliver_one`: always true, so `drain`'s loop never ends; always false, and `!=` in place of `==`, so a running section is never delivered and `run` loops on `SectionsRunning`.
+    - Not a hang by reading: `Executor::drain` doing nothing (47 of the 48 gate tests passed, the two-cells chain walk still running); `Executor::break_rings`: `&&` in place of `||` in its lookup-or-re-check test (47 passed, the two-cells chain walk still running).
   - Timed out, with gate tests failed first, so caught by the gate as well:
     - `Executor::turn`: `==` in place of `>` (9 failed); `!` deleted before `break_rings` (1 failed).
     - `Executor::run`: `==` in place of `!=` (3 failed).
+    - `Executor::answer_again`: `!` deleted before `declared_by_run` (1 failed).
+    - `Executor::break_rings` always false (3 failed).
+- `index.rs`, the functions the coverage record names (at `eada22952c`), `Order` read as `Entry::order`, its one mutant: 48 mutants: 34 caught, 6 missed, 8 unviable, 0 timed out. Per function: `Indexes::inherit` 1, `keep_demand` 1, `release_keeper` 2, `remove_unconfirmed` 2, `not_live` 3, `prune` 3; `Index::add_keeper` 4, `remove_keeper` 9, `keep` 2, `unkeep` 7, `file` 7, `entry` 2, `kept_readers` 2, `left_out` 2; `Entry::order` 1. Not run: the namesakes the record does not name (`Index::remove_unconfirmed`, `Indexes::file`) and every other function of `index.rs`.
+  - Missed:
+    - `Index::remove_keeper`: `*=` in place of `+=` on `removed`, which only the index-entries-touched count reads.
+    - `Index::unkeep`: `||` in place of `&&` in noting an entry that left as back-read.
+    - `Index::file`: `!` deleted before `new_back_reads.contains`, so a back reader is forgotten where it still reads and kept where it no longer does; `*=` in place of `+=` on `touched`, which only the index-entries-touched count reads.
+    - `Indexes::not_live` always empty; `Indexes::prune` always empty.
+  - Also missed, selected as the `work_out` pair was: `Entry::supposed` without its `declaration`.
 
 To apply a variant again: make the edit, run the command under "Run it", read the printed session against the row, and `git checkout -- crates/reify-eval-core/src`.
 
