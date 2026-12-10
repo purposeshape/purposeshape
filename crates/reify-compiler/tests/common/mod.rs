@@ -5,7 +5,7 @@
 //!
 //! Most helpers have migrated to `reify_test_support`. This module retains:
 //! - `compile_with_stdlib_helper` — delegates to `reify_test_support::compile_source_with_stdlib`
-//! - `compile_errors` / `compile_errors_with_stdlib` — compile a project and return Error-severity diagnostics
+//! - `compile_errors` — compile a project and return Error-severity diagnostics
 //! - `assert_prelude_collision_labels` — specific to unit collision diagnostic tests
 //! - `expect_scalar` / `expect_binop` — unwrap a `CompiledExpr` into its `Scalar` or `BinOp` shape
 //! - `stdlib_param_si_value` / `stdlib_let_si_value` — compile a one-cell `structure def S`
@@ -34,15 +34,13 @@ pub fn compile_with_stdlib_helper(source: &str) -> reify_compiler::CompiledModul
     reify_test_support::compile_source_with_stdlib(source)
 }
 
-/// Compile the named entry file within `dir` using `stdlib` as the stdlib root
-/// and return the Error-severity diagnostics from the last (entry) module.
+/// Compile the named entry file within `dir` and return the Error-severity
+/// diagnostics from the last (entry) module.
 ///
-/// This is the flexible variant used when the test needs a custom stdlib
-/// directory (e.g. one built inside the test's temp dir).  Panics if
-/// `compile_project` returns `Err` or yields no modules.
+/// Panics if `compile_project` returns `Err` or yields no modules.
 #[allow(dead_code)] // used by some, but not all, test binaries that include this module
-pub fn compile_errors_with_stdlib(dir: &Path, entry: &str, stdlib: &Path) -> Vec<Diagnostic> {
-    let resolver = ModuleResolver::new(dir, stdlib);
+pub fn compile_errors(dir: &Path, entry: &str) -> Vec<Diagnostic> {
+    let resolver = ModuleResolver::new(dir, dir.join("stdlib"));
     let result = reify_compiler::module_dag::compile_project(&dir.join(entry), &resolver);
     let modules = result.expect("compile_project should return Ok even with diagnostics");
     let last = modules.into_iter().last().expect("no modules returned");
@@ -50,17 +48,6 @@ pub fn compile_errors_with_stdlib(dir: &Path, entry: &str, stdlib: &Path) -> Vec
         .into_iter()
         .filter(|d| d.severity == Severity::Error)
         .collect()
-}
-
-/// Compile the named entry file within `dir` using `dir/stdlib` as the stdlib
-/// root and return the Error-severity diagnostics from the last (entry) module.
-///
-/// Delegates to [`compile_errors_with_stdlib`] with the conventional default
-/// stdlib path `dir.join("stdlib")`.  Panics if `compile_project` returns
-/// `Err` or yields no modules.
-#[allow(dead_code)] // used by some, but not all, test binaries that include this module
-pub fn compile_errors(dir: &Path, entry: &str) -> Vec<Diagnostic> {
-    compile_errors_with_stdlib(dir, entry, &dir.join("stdlib"))
 }
 
 /// Assert that `diag` emits exactly two labels with the prelude-collision shape:

@@ -86,47 +86,30 @@ impl ModuleResolver {
     }
 }
 
-/// Tracks which stdlib source was committed on the first `std.*` resolution.
+/// Which compile entry a [`ModuleDag`] serves, and the unit regime that comes
+/// with it.
 ///
-/// All `std.*` modules within a single `ModuleDag` instance must come from the
-/// same source. Mixing filesystem-resolved and embedded modules is unsafe because
-/// the embedded stdlib was compiled as a unit; using an embedded `std.materials.mechanical`
-/// alongside a filesystem-resolved `std.units` can produce downstream type/trait mismatches.
+/// In both regimes every cfg-satisfied import is followed, a unit sees
+/// builtins plus its import tier, nothing else (stdlib-namespace NS-V1), and a
+/// `std.*` path is followed from the embedded stdlib (NS-M1).
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum StdlibMode {
-    /// All `std.*` modules resolved from the filesystem stdlib_root.
-    FileSystem,
-    /// All `std.*` modules resolved from the embedded compiled stdlib.
-    Embedded,
-}
-
-/// Where the units a [`ModuleDag`] compiles get their `std.*` modules from.
-///
-/// In both regimes every cfg-satisfied import is followed and a unit sees
-/// builtins plus its import tier, nothing else (stdlib-namespace NS-V1). Each
-/// variant decides together where a `std.*` path resolves, how a unit is
-/// parsed, and whether its NS-V2 fix-its are attached.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum StdlibVisibility {
-    /// `std.*` resolves filesystem first with an embedded fallback,
-    /// [`StdlibMode`] all-or-nothing, and units parse bare. An embedded
-    /// module is copied into [`ModuleDag::modules`], which its callers read.
-    /// Used by `compile_project*` until stdlib-namespace η #5500 deletes the
-    /// filesystem route.
-    Imported,
-    /// `std.*` resolves from the embedded stdlib only, never the resolver's
-    /// `stdlib_root`, and an embedded module is borrowed, never copied;
-    /// units parse with the stdlib enum names seeded, and each file-backed
-    /// unit carries its NS-V2 fix-its. Used by
+enum DagRegime {
+    /// Units parse bare, no NS-V2 fix-its are attached, and each embedded
+    /// std module followed is copied into [`ModuleDag::modules`], which the
+    /// callers read. Used by `compile_project*`.
+    Project,
+    /// Units parse with the stdlib enum names seeded, each file-backed unit
+    /// carries its NS-V2 fix-its, and each embedded std module followed is
+    /// borrowed into [`ModuleDag::embedded_std`]. Used by
     /// [`crate::program::compile_program`].
-    EmbeddedStd,
+    Program,
 }
 
-impl StdlibVisibility {
+impl DagRegime {
     fn parse(self, source: &str, module_path: reify_core::ModulePath) -> reify_ast::ParsedModule {
         match self {
-            Self::Imported => reify_syntax::parse(source, module_path),
-            Self::EmbeddedStd => crate::parse_with_stdlib(source, module_path),
+            Self::Project => reify_syntax::parse(source, module_path),
+            Self::Program => crate::parse_with_stdlib(source, module_path),
         }
     }
 
@@ -139,7 +122,7 @@ impl StdlibVisibility {
         cfg: &CfgSet,
     ) -> CompiledModule {
         let mut compiled = crate::compile_with_prelude_refs(parsed, imports);
-        if self == Self::EmbeddedStd {
+        if self == Self::Program {
             let fixits = crate::import_headers::std_import_fixits(parsed, &compiled, imports, cfg);
             compiled.diagnostics.extend(fixits);
         }
@@ -165,11 +148,11 @@ pub struct ModuleSource {
 /// Tracks compiled modules, detects cycles, and provides topological ordering.
 pub struct ModuleDag {
     /// Compiled modules keyed by canonical path: every module compiled from
-    /// a file, and every embedded stdlib module a DAG built by
-    /// [`ModuleDag::new`] or [`ModuleDag::with_cfg`] followed.
+    /// a file, and, in the [`DagRegime::Project`] regime, a copy of every
+    /// embedded stdlib module followed.
     pub modules: HashMap<String, CompiledModule>,
-    /// The embedded stdlib modules a [`StdlibVisibility::EmbeddedStd`] DAG
-    /// has followed, borrowed, keyed like `modules`.
+    /// The embedded stdlib modules a [`DagRegime::Program`] DAG has followed,
+    /// borrowed, keyed like `modules`.
     embedded_std: HashMap<String, &'static CompiledModule>,
     /// Post-order traversal (leaves first) — topological sort.
     pub topo_order: Vec<String>,
@@ -178,16 +161,14 @@ pub struct ModuleDag {
     /// the actual import chain, and the last entry is the module whose import
     /// is being followed.
     in_progress: IndexMap<String, PathBuf>,
-    /// Source committed on the first `std.*` resolution (all-or-nothing invariant).
-    stdlib_mode: Option<StdlibMode>,
     /// Active compile-time configuration for evaluating `#cfg(...)` predicates.
     /// `CfgSet::default()` means no cfg constraints — all imports are followed.
     cfg: CfgSet,
     /// Source of every module compiled from a file, keyed like `modules`.
     /// Embedded-stdlib modules have no entry.
     sources: HashMap<String, ModuleSource>,
-    /// How the stdlib becomes visible to the units this DAG compiles.
-    stdlib: StdlibVisibility,
+    /// The compile entry this DAG serves, and its unit regime.
+    regime: DagRegime,
     /// Each module's re-export edges (resolution-unification D-7), keyed like
     /// `modules`. For a file-compiled module, the `pub import` targets its
     /// walk followed (a cfg-gated-out import is never an edge); for an
@@ -211,107 +192,6 @@ fn diag_invalid_path(path: &str, e: ModulePathParseError) -> Vec<Diagnostic> {
     ))]
 }
 
-/// Identifies which call site triggered a filesystem-over-embedded partial overlay.
-///
-/// Carried by [`OverlayDirection::FsOverEmbedded`] so that the exact diagnostic
-/// wording for each call site lives inside [`partial_overlay_diag`] rather than
-/// being passed in as a free-form `&str` from the call sites.
-#[derive(Debug)]
-enum CommitSite {
-    /// Conflict detected at the entry guard (before any import recursion).
-    Entry,
-    /// Conflict detected after recursion: a transitive import committed Embedded
-    /// mode while the outer module was resolving from the filesystem.
-    Transitive,
-}
-
-/// Direction of a partial stdlib overlay conflict.
-///
-/// Used by [`partial_overlay_diag`] to select the appropriate diagnostic wording.
-/// The two directions warrant different user guidance:
-/// - [`FsOverEmbedded`]: filesystem module arrived after embedded was committed — user
-///   must populate *all* stdlib modules (adding just one won't cure the prior embedded
-///   commit) or remove the directory entirely.
-/// - [`EmbeddedOverFs`]: embedded fallback triggered after filesystem mode was committed
-///   because a module is missing from `stdlib_root` — user can fix by adding *that
-///   specific module*.
-#[derive(Debug)]
-enum OverlayDirection {
-    /// A `std.*` module resolved on the filesystem, but an earlier `std.*` import
-    /// was served from the embedded stdlib.
-    FsOverEmbedded { commit_site: CommitSite },
-    /// A `std.*` module was not found on the filesystem, but an earlier `std.*` import
-    /// was resolved from the filesystem.
-    EmbeddedOverFs,
-}
-
-/// Shared prefix for all partial-stdlib-overlay diagnostics.
-///
-/// Referenced by both match arms in [`partial_overlay_diag`] so the prefix
-/// string cannot drift between arms.
-const OVERLAY_PREFIX: &str = "partial stdlib overlay";
-
-/// Shared suffix for all partial-stdlib-overlay diagnostics.
-///
-/// Referenced by both match arms in [`partial_overlay_diag`] so the remediation
-/// tail cannot drift between arms.
-const OVERLAY_SUFFIX: &str = "or remove that directory to use the embedded stdlib exclusively";
-
-/// Build a "partial stdlib overlay" [`Diagnostic`].
-///
-/// Consolidates three call sites in `compile_module` — the entry guard
-/// (EmbeddedOverFs or FsOverEmbedded when Embedded is already committed) and the
-/// deferred-commit block (FsOverEmbedded when a transitive import committed Embedded
-/// during recursion). Each direction produces distinct remediation guidance; both share
-/// [`OVERLAY_PREFIX`] and [`OVERLAY_SUFFIX`], preventing future wording drift between
-/// sites.
-///
-/// The rendered message embeds a stable, machine-parsable kind marker immediately after
-/// the prefix: `(fs-over-embedded/entry)`, `(fs-over-embedded/transitive)`, or
-/// `(embedded-over-fs)`. The marker is structurally distinct from prose (slash+hyphen
-/// form, parenthesised) so tests and downstream tooling can match it without depending
-/// on natural-language phrasing.
-fn partial_overlay_diag(
-    module_path: &str,
-    direction: OverlayDirection,
-    stdlib_root: &Path,
-) -> Diagnostic {
-    match direction {
-        OverlayDirection::FsOverEmbedded { commit_site } => {
-            let (kind_marker, context) = match commit_site {
-                CommitSite::Entry => (
-                    "fs-over-embedded/entry",
-                    "earlier std.* imports were served from the embedded stdlib",
-                ),
-                CommitSite::Transitive => (
-                    "fs-over-embedded/transitive",
-                    "a transitive std.* import was served from the embedded stdlib",
-                ),
-            };
-            Diagnostic::error(format!(
-                "{} ({}): '{}' resolved on the filesystem but {}; \
-                 either populate all stdlib modules under '{}' {}",
-                OVERLAY_PREFIX,
-                kind_marker,
-                module_path,
-                context,
-                stdlib_root.display(),
-                OVERLAY_SUFFIX,
-            ))
-        }
-        OverlayDirection::EmbeddedOverFs => Diagnostic::error(format!(
-            "{} (embedded-over-fs): '{}' not found on the filesystem under '{}' \
-             but earlier std.* imports were resolved from the filesystem; either \
-             add the missing module to '{}' {}",
-            OVERLAY_PREFIX,
-            module_path,
-            stdlib_root.display(),
-            stdlib_root.display(),
-            OVERLAY_SUFFIX,
-        )),
-    }
-}
-
 impl Default for ModuleDag {
     fn default() -> Self {
         Self::new()
@@ -325,10 +205,9 @@ impl ModuleDag {
             embedded_std: HashMap::new(),
             topo_order: Vec::new(),
             in_progress: IndexMap::new(),
-            stdlib_mode: None,
             cfg: CfgSet::default(),
             sources: HashMap::new(),
-            stdlib: StdlibVisibility::Imported,
+            regime: DagRegime::Project,
             re_exports: ReExports::default(),
         }
     }
@@ -368,12 +247,12 @@ impl ModuleDag {
         Self { cfg, ..Self::new() }
     }
 
-    /// Construct a `ModuleDag` under `cfg` that resolves every `std.*` import
-    /// from the embedded stdlib only (see [`StdlibVisibility::EmbeddedStd`]).
-    pub(crate) fn with_embedded_std(cfg: CfgSet) -> Self {
+    /// Construct a `ModuleDag` under `cfg` for a program compile (see
+    /// [`DagRegime::Program`]).
+    pub(crate) fn for_program(cfg: CfgSet) -> Self {
         Self {
             cfg,
-            stdlib: StdlibVisibility::EmbeddedStd,
+            regime: DagRegime::Program,
             ..Self::new()
         }
     }
@@ -431,11 +310,11 @@ impl ModuleDag {
             let dotted = embedded.path.to_dotted();
             self.re_exports.record_compiled(embedded);
             self.topo_order.push(dotted.clone());
-            match self.stdlib {
-                StdlibVisibility::Imported => {
+            match self.regime {
+                DagRegime::Project => {
                     self.modules.insert(dotted, embedded.clone());
                 }
-                StdlibVisibility::EmbeddedStd => {
+                DagRegime::Program => {
                     self.embedded_std.insert(dotted, embedded);
                 }
             }
@@ -466,38 +345,17 @@ impl ModuleDag {
     ///
     /// Imports with `#cfg(...)` predicates that are not satisfied by `self.cfg`
     /// are skipped entirely (not recursed into, not included in the prelude).
-    /// A bare `std` path is refused before any resolution, in both regimes,
-    /// with a coded [`DiagnosticCode::BareStdImport`] Error.
-    /// Under [`StdlibVisibility::EmbeddedStd`] a `std.*` path resolves from the
-    /// embedded stdlib only, and an unknown one is a coded
-    /// [`DiagnosticCode::UnknownStdModule`] Error; the precedence rules below
-    /// apply to the `Imported` regime only.
-    ///
-    /// **Stdlib resolution precedence for `std.*` paths:**
-    ///
-    /// 1. The filesystem resolver is always tried first. If `stdlib_root` contains
-    ///    the module (e.g. a user-supplied override), the filesystem version wins.
-    /// 2. If the filesystem lookup fails, the DAG falls back to the pre-compiled
-    ///    modules returned by `stdlib_loader::load_stdlib()` (embedded copy). This
-    ///    ensures `import std.units` resolves correctly even when no local stdlib
-    ///    directory exists.
-    ///
-    /// **All-or-nothing invariant (enforced by `stdlib_mode`):**
-    ///
-    /// On the first `std.*` resolution, the DAG commits to one source (filesystem
-    /// or embedded). Any subsequent `std.*` import that would resolve via the other
-    /// source emits a `"partial stdlib overlay"` diagnostic naming the offending
-    /// module and the stdlib_root path. Users must either populate the stdlib dir
-    /// fully or remove it to use the embedded stdlib exclusively. This prevents
-    /// silent type/trait mismatches that arise when the embedded stdlib modules are
-    /// mixed with a partial filesystem overlay.
+    /// A std-rooted path is followed from the embedded stdlib in both regimes,
+    /// never from the filesystem: a bare `std` is a coded
+    /// [`DiagnosticCode::BareStdImport`] Error, and a `std.*` path the
+    /// embedded stdlib has no module for is a coded
+    /// [`DiagnosticCode::UnknownStdModule`] Error.
     ///
     /// **One-shot-on-error semantics:**
     ///
     /// When `compile_module` returns `Err`, the `ModuleDag` is left in a partially-
     /// populated state: any modules compiled *before* the error remain in
-    /// `self.modules` and `self.topo_order`, and `stdlib_mode` reflects whatever
-    /// was committed during the failed subtree. Callers should treat a `ModuleDag`
+    /// `self.modules` and `self.topo_order`. Callers should treat a `ModuleDag`
     /// that has ever returned `Err` as one-shot — discard it and construct a fresh
     /// `ModuleDag::new()` for subsequent attempts rather than retrying on the same
     /// instance.
@@ -529,74 +387,13 @@ impl ModuleDag {
             ))]);
         }
 
-        // A bare `std` is refused in both regimes, by `follow_std`'s gate.
-        let is_std_path = is_std_import_path(module_path);
-        if module_path == "std" || (is_std_path && self.stdlib == StdlibVisibility::EmbeddedStd) {
+        if is_std_import_path(module_path) {
             return self.follow_std(module_path);
         }
 
-        // Imported regime: the filesystem lookup is tried first and the
-        // embedded stdlib only when the filesystem cannot resolve the module
-        // (e.g., no stdlib_root directory on disk). This preserves the
-        // behaviour of compile_project_stdlib_unit_collision_mentions_stdlib,
-        // which places a real units.ri under stdlib_root and expects the
-        // filesystem version to win.
-
-        // `commit_fs_mode` is set to true in the Ok-and-std branch when we are
-        // about to commit filesystem mode for the first time. We defer the actual
-        // write to `self.stdlib_mode` until after the module body compiles
-        // successfully so that a parse or compile failure does not taint the mode
-        // for subsequent (legitimate) calls.
-        let mut commit_fs_mode = false;
-
-        // Resolve to filesystem path, with embedded-stdlib fallback for std.* paths.
-        let fs_path = match resolver.resolve_import_path(module_path) {
-            Ok(path) if is_std_path => {
-                // Filesystem resolved a std.* path.
-                // All-or-nothing invariant: if a prior std.* was served from the
-                // embedded stdlib, mixing in a filesystem-resolved module is unsafe.
-                if self.stdlib_mode == Some(StdlibMode::Embedded) {
-                    return Err(vec![partial_overlay_diag(
-                        module_path,
-                        OverlayDirection::FsOverEmbedded {
-                            commit_site: CommitSite::Entry,
-                        },
-                        &resolver.stdlib_root,
-                    )]);
-                }
-                // Defer committing filesystem mode until after successful compile so
-                // that a parse/compile failure does not taint the mode (a failed
-                // compile produces no DAG entry, so no std.* module was actually
-                // loaded from the filesystem yet).
-                commit_fs_mode = self.stdlib_mode.is_none();
-                path
-            }
-            Ok(path) => path,
-            Err(fs_err) if is_std_path => {
-                // Filesystem lookup failed for a std.* path.
-                // All-or-nothing invariant: if a prior std.* was served from the
-                // filesystem, falling back to embedded now would mix sources.
-                if self.stdlib_mode == Some(StdlibMode::FileSystem) {
-                    return Err(vec![partial_overlay_diag(
-                        module_path,
-                        OverlayDirection::EmbeddedOverFs,
-                        &resolver.stdlib_root,
-                    )]);
-                }
-                // Consult the embedded stdlib. Embedded mode is committed only
-                // once the module is found there, so an unknown std.* path (e.g.
-                // a typo like "std.unknonwn") does not taint the mode for
-                // subsequent valid imports; it surfaces the original fs error.
-                if !self.insert_embedded_std(module_path)? {
-                    return Err(vec![fs_err]);
-                }
-                if self.stdlib_mode.is_none() {
-                    self.stdlib_mode = Some(StdlibMode::Embedded);
-                }
-                return Ok(());
-            }
-            Err(fs_err) => return Err(vec![fs_err]),
-        };
+        let fs_path = resolver
+            .resolve_import_path(module_path)
+            .map_err(|e| vec![e])?;
 
         // Read and parse
         let source = std::fs::read_to_string(&fs_path).map_err(|e| {
@@ -610,7 +407,7 @@ impl ModuleDag {
 
         let module =
             ModulePath::from_dotted(module_path).map_err(|e| diag_invalid_path(module_path, e))?;
-        let parsed = self.stdlib.parse(&source, module.clone());
+        let parsed = self.regime.parse(&source, module.clone());
 
         // One coded, file-attributed Error per parse error: the failure surfaces
         // on the importing entry, so it must name the file it came from.
@@ -672,7 +469,7 @@ impl ModuleDag {
                             .expect("invariant: import compiled before prelude collection")
                     })
                     .collect();
-                self.stdlib.compile_unit(&parsed, &preludes, &self.cfg)
+                self.regime.compile_unit(&parsed, &preludes, &self.cfg)
             };
             Ok((compiled, pub_targets))
         })();
@@ -685,33 +482,9 @@ impl ModuleDag {
         // Propagate error after cleanup
         let (mut compiled, pub_targets) = result?;
 
-        // Commit filesystem mode now that the module has compiled successfully.
-        // Deferred from the Ok-and-std match arm above so that a parse/compile
-        // failure does not taint stdlib_mode (no std.* module was actually inserted
-        // into self.modules on a failed compile). Also reject the case where a
-        // transitive std.* import committed Embedded mode during recursion;
-        // overwriting would silently mix sources.
-        if commit_fs_mode {
-            // During import recursion, a transitive std.* import may have fallen
-            // back to the embedded stdlib (because it was missing from stdlib_root)
-            // and committed Embedded mode. Overwriting with FileSystem here would
-            // silently mix stdlib sources — exactly the partial-overlay scenario
-            // the all-or-nothing invariant exists to reject.
-            if self.stdlib_mode == Some(StdlibMode::Embedded) {
-                return Err(vec![partial_overlay_diag(
-                    module_path,
-                    OverlayDirection::FsOverEmbedded {
-                        commit_site: CommitSite::Transitive,
-                    },
-                    &resolver.stdlib_root,
-                )]);
-            }
-            self.stdlib_mode = Some(StdlibMode::FileSystem);
-        }
-
-        // Enforce module-path declaration (spec §7.1/§7.2, task γ), std modules
-        // included. Embedded stdlib modules are inserted above and never reach
-        // here; the stdlib build checked their headers already.
+        // Enforce module-path declaration (spec §7.1/§7.2, task γ). Std modules
+        // are followed from the embedded stdlib above and never reach here;
+        // the stdlib build checked their headers already.
         attach_module_path_diag(&mut compiled, &parsed, ExpectedPathOrigin::FileLocation);
 
         // Record in post-order (only on success)
@@ -735,75 +508,6 @@ impl ModuleDag {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
-
-    #[track_caller]
-    fn assert_fs_over_embedded(diag: &Diagnostic, expected_marker: &str, forbidden_marker: &str) {
-        assert!(diag.message.contains("std.foo"));
-        assert!(diag.message.contains("/tmp/stdlib"));
-        assert!(diag.message.contains("resolved on the filesystem"));
-        assert!(diag.message.contains("embedded stdlib"));
-        assert!(
-            diag.message.contains(expected_marker),
-            "diagnostic must contain the structural marker '{}', got: {}",
-            expected_marker,
-            diag.message
-        );
-        assert!(
-            !diag.message.contains(forbidden_marker),
-            "diagnostic must NOT contain the forbidden marker '{}', got: {}",
-            forbidden_marker,
-            diag.message
-        );
-    }
-
-    #[test]
-    fn partial_overlay_diag_fs_over_embedded_format() {
-        let stdlib_root = std::path::PathBuf::from("/tmp/stdlib");
-
-        // Entry variant
-        let entry_diag = partial_overlay_diag(
-            "std.foo",
-            OverlayDirection::FsOverEmbedded {
-                commit_site: CommitSite::Entry,
-            },
-            &stdlib_root,
-        );
-        assert_fs_over_embedded(
-            &entry_diag,
-            "(fs-over-embedded/entry)",
-            "(fs-over-embedded/transitive)",
-        );
-
-        // Transitive variant
-        let transitive_diag = partial_overlay_diag(
-            "std.foo",
-            OverlayDirection::FsOverEmbedded {
-                commit_site: CommitSite::Transitive,
-            },
-            &stdlib_root,
-        );
-        assert_fs_over_embedded(
-            &transitive_diag,
-            "(fs-over-embedded/transitive)",
-            "(fs-over-embedded/entry)",
-        );
-    }
-
-    #[test]
-    fn partial_overlay_diag_embedded_over_fs_format() {
-        let stdlib_root = std::path::PathBuf::from("/tmp/stdlib");
-        let diag = partial_overlay_diag("std.bar", OverlayDirection::EmbeddedOverFs, &stdlib_root);
-        assert!(diag.message.contains("std.bar"));
-        assert!(diag.message.contains("/tmp/stdlib"));
-        assert!(diag.message.contains("not found on the filesystem"));
-        assert!(diag.message.contains("resolved from the filesystem"));
-        // Structural kind marker assertion
-        assert!(
-            diag.message.contains("(embedded-over-fs)"),
-            "embedded-over-fs diagnostic must contain the structural marker '(embedded-over-fs)', got: {}",
-            diag.message
-        );
-    }
 
     #[test]
     fn diag_invalid_path_formats_message() {

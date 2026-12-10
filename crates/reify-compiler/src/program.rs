@@ -298,7 +298,7 @@ fn compile_entry(
     cfg: &CfgSet,
     checker: &dyn ConstraintChecker,
 ) -> CompiledProgram {
-    let mut dag = ModuleDag::with_embedded_std(cfg.clone());
+    let mut dag = ModuleDag::for_program(cfg.clone());
 
     // Computed once and shared by the compile loop, the prelude and the
     // returned units, so they cannot drift.
@@ -383,7 +383,7 @@ pub fn followed_imports<'p>(
     parsed: &'p reify_ast::ParsedModule,
     cfg: &CfgSet,
 ) -> Vec<&'p reify_ast::ImportDecl> {
-    followed_direct_imports(parsed, &ModuleDag::with_embedded_std(cfg.clone()))
+    followed_direct_imports(parsed, &ModuleDag::for_program(cfg.clone()))
 }
 
 /// The imports [`compile_program`] would follow under `cfg` that
