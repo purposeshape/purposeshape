@@ -770,6 +770,11 @@ mod cli {
             serde_json::Value::Array(findings.clone())
         );
         assert!(
+            !stderr.contains("pre-done posture:"),
+            "a sweep never consults the pre-done posture, so it must not print one; \
+             stderr:\n{stderr}"
+        );
+        assert!(
             out.status.code().unwrap_or(0) >= 1,
             "a sweep High must still exit non-zero with the break-glass set; got {:?}\n\
              stdout: {}\nstderr: {}",
@@ -879,6 +884,100 @@ mod cli {
             "armed default must exit non-zero; got {:?}",
             out.status.code()
         );
+    }
+
+    /// PRD B13: every `--pre-done` run prints its effective posture once, as
+    /// one `reify-audit: pre-done posture: refusal=<v>` line ahead of the
+    /// findings array (the hook's head clip and the array parser both rely on
+    /// that order), and the refusal's severity follows the printed value. Only
+    /// the literal `1` selects warn-only.
+    #[test]
+    fn pre_done_run_prints_its_effective_posture_once() {
+        const POSTURE_PREFIX: &str = "reify-audit: pre-done posture: ";
+        let tmp = tempfile::tempdir().expect("create tempdir");
+        let dir = tmp.path();
+        let root = repo_root();
+
+        let tasks = vec![task_fixture_with_files(
+            "63451",
+            "in-progress",
+            None,
+            None,
+            &["crates/reify-audit-ghost/src/lib.rs"],
+        )];
+        let tasks_file = write_tasks_json(dir, &tasks);
+        let runs_db = write_empty_runs_db(dir);
+
+        let bin = test_package::bin_exe("reify-audit");
+        let cases = [
+            (None, "refuse", "High"),
+            (Some("1"), "warn-only", "Low"),
+            (Some("true"), "refuse", "High"),
+        ];
+        for (warn_only, posture, severity) in cases {
+            let mut cmd = Command::new(&bin);
+            cmd.args([
+                "--task",
+                "63451",
+                "--pre-done",
+                "--tasks-file",
+                tasks_file.to_str().unwrap(),
+                "--runs-db",
+                runs_db.to_str().unwrap(),
+                "--project-root",
+                root.to_str().unwrap(),
+            ]);
+            match warn_only {
+                Some(value) => cmd.env("REIFY_AUDIT_PREDONE_WARN_ONLY", value),
+                None => cmd.env_remove("REIFY_AUDIT_PREDONE_WARN_ONLY"),
+            };
+            let out = cmd.output().expect("invoke reify-audit --pre-done");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let label = format!("REIFY_AUDIT_PREDONE_WARN_ONLY={warn_only:?}");
+
+            let posture_lines: Vec<&str> =
+                stderr.lines().filter(|l| l.starts_with(POSTURE_PREFIX)).collect();
+            assert_eq!(
+                posture_lines,
+                vec![format!("{POSTURE_PREFIX}refusal={posture}")],
+                "{label}: expected exactly one posture line naming {posture:?}; \
+                 stderr:\n{stderr}"
+            );
+            let posture_at = stderr.find(POSTURE_PREFIX).expect("posture line located above");
+            let array_at = find_findings_array_start(&stderr)
+                .unwrap_or_else(|| panic!("{label}: no findings array; stderr:\n{stderr}"));
+            assert!(
+                posture_at < array_at,
+                "{label}: the posture line must precede the findings array; \
+                 stderr:\n{stderr}"
+            );
+
+            let findings = parse_findings_from_stderr(&stderr);
+            let refusal = findings
+                .iter()
+                .find(|f| {
+                    f["pattern"].as_str() == Some("P5PhantomDone")
+                        && f["subject_key"].as_str() == Some("63451")
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: expected the P5PhantomDone refusal; got:\n{:#}",
+                        serde_json::Value::Array(findings.clone())
+                    )
+                });
+            assert_eq!(
+                refusal["severity"].as_str(),
+                Some(severity),
+                "{label}: the refusal's severity must follow the printed posture; got:\n{refusal:#}"
+            );
+            let exit = out.status.code();
+            let exit_ok = if severity == "High" {
+                exit.unwrap_or(0) >= 1
+            } else {
+                exit == Some(0)
+            };
+            assert!(exit_ok, "{label}: unexpected exit {exit:?} for a {severity} refusal");
+        }
     }
 
     /// The pre-done gate must ACCEPT a task whose declared deliverable was
