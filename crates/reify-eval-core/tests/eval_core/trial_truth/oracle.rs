@@ -7,13 +7,17 @@
 //! test; it is asked as a host asks, and opens no view at the reads K1
 //! compares.
 //!
-//! What an oracle core answers on an edited snapshot depends only on the
-//! filling, the snapshot a route has edited it to, the slots on trial and
-//! the substitution, never on the problem, the order of reads or the rest
-//! of the route; what it answers on the snapshot itself depends on the
-//! filling and the route's edit, and where a place reads the opener on the
-//! opener's decision as well (`Surrounding`). So `Oracles`, one per filling
-//! and opener, asks each once and shares it.
+//! What an oracle core answers on an edited snapshot that holds every
+//! place its trial supposes depends only on the filling, the snapshot a
+//! route has edited it to, the slots on trial and the substitution, never
+//! on the problem, the order of reads or the rest of the route. An edit
+//! that leaves a supposed place as it is, its parent worked out by no read
+//! of the trial, leaves there a node that may read the opener, so what it
+//! answers depends on the whole design (`EditedKey`). What an oracle core
+//! answers on the snapshot itself depends on the filling and the route's
+//! edit, and where a place reads the opener on the opener's decision as
+//! well (`Surrounding`). So `Oracles`, one per filling and opener, asks
+//! each once and shares it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -38,6 +42,11 @@ pub type Sights = BTreeMap<ModelPath, Sight>;
 /// A substitution: the part supposed at each place on trial.
 type Substitution = Vec<(ModelPath, Part)>;
 
+/// What an oracle core's answers on an edited snapshot depend on: the
+/// snapshot a route edited the design to, the substitution, and where the
+/// edit leaves a place the trial supposes as it is, the design.
+type EditedKey = (OnSnapshot, Substitution, Option<Inputs>);
+
 /// What `Fresh(S, q)` at a family's reads depends on beside the filling.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Surrounding {
@@ -58,7 +67,7 @@ pub struct Oracles {
     oracle_core: fn() -> Core,
     reads: Vec<ModelPath>,
     surrounding: BTreeMap<(OnSnapshot, Surrounding), Rc<Sights>>,
-    edited: BTreeMap<(OnSnapshot, Substitution), Rc<Sights>>,
+    edited: BTreeMap<EditedKey, Rc<Sights>>,
     runs: u64,
 }
 
@@ -181,6 +190,9 @@ impl Oracles {
     ) -> Option<Edited> {
         let edit = EditedSnapshot::of(design, trial)?;
         let compared = compared(trial, opener, &edit).reads;
+        let replaced: usize = edit.replaced().values().map(BTreeSet::len).sum();
+        let leaves_one = replaced < trial.supposed().count();
+        let key = (key.0, key.1, leaves_one.then(|| design.clone()));
         let sights = match self.edited.get(&key) {
             Some(sights) => Rc::clone(sights),
             None => {
@@ -236,4 +248,56 @@ pub fn fresh(
         (read.clone(), sight.clone())
     };
     reads.iter().map(sight_at).collect()
+}
+
+mod tests {
+    use super::{Asked, Oracles, Surrounding};
+    use crate::probe::Sight;
+    use crate::sequences::design::Part;
+    use crate::sequences::edited_snapshot::fresh_core;
+    use crate::sequences::under_r::at;
+    use crate::trial_truth::families::opener_inside_an_instance::an_opener_inside_an_instance;
+    use crate::trial_truth::route::OnSnapshot;
+    use crate::trial_truth::template::{Designed, Filling, KindOfFamily, OpenerDeclared};
+
+    /// The toy solve of "an opener inside an instance", Tw = [a], deciding
+    /// by [a, inst/w] and then by [inst/u], with a = -40 and u = 8 supposed:
+    /// the first trial reads only a, so no read of it works inst out and
+    /// its edit leaves u as it is, a part of the solve, which no candidate
+    /// satisfies there. The second trial's edit holds u at 8, whatever the
+    /// oracles answered for the first.
+    #[test]
+    fn an_edit_that_leaves_a_supposed_place_as_it_is_is_answered_apart_from_one_that_holds_it() {
+        let family = an_opener_inside_an_instance();
+        let filling = Filling(vec![0]);
+        let candidates = [vec![Part::Int(-40), Part::Int(8)]];
+        let opener = family.opener(KindOfFamily::Solve);
+        let unknowns = family.unknowns(&[0, 1]);
+        let mut oracles = Oracles::new(fresh_core, &family.reads);
+        let u = at(&["inst", "u"]);
+        let mut at_u = |deciding: &[_]| {
+            let designed = Designed {
+                filling: &filling,
+                on_trial: &[0, 1],
+                candidates: &candidates,
+                reads: deciding,
+                deciding,
+                declared: OpenerDeclared::AsItsKind,
+            };
+            let design = family.design(KindOfFamily::Solve, &designed);
+            let truth = oracles.truth(Asked {
+                design: &design,
+                interpreted: &design,
+                on: &OnSnapshot::default(),
+                opener: &opener,
+                unknowns: &unknowns,
+                candidates: &candidates,
+                surrounding: Surrounding::TheFilling,
+            });
+            let edited = truth.edited[0].as_ref().expect("an edited snapshot");
+            edited.sights[&u].clone()
+        };
+        assert_ne!(at_u(&[at(&["a"]), at(&["inst", "w"])]), Sight::Int(8));
+        assert_eq!(at_u(std::slice::from_ref(&u)), Sight::Int(8));
+    }
 }

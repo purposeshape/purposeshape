@@ -7,13 +7,9 @@
 //! exposes the per-parent face/edge correspondence plus the cap-face
 //! identification (start/end caps from FirstShape/LastShape).
 //!
-//! Mirrors the structure of `boolean_op_history_integration.rs`: gated on
-//! `OCCT_AVAILABLE` and `#![cfg(has_occt)]` so non-OCCT builds skip without
-//! linker errors.
+//! Mirrors the structure of `boolean_op_history_integration.rs`.
 
-#![cfg(has_occt)]
-
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 use reify_ir::GeometryQuery;
 
 /// 10×10mm rectangular face profile, expressed in SI metres.
@@ -59,10 +55,6 @@ fn make_rect_profile(kernel: &mut OcctKernelHandle) -> reify_ir::GeometryHandleI
 /// until the FFI primitive + Rust handle method ship.
 #[test]
 fn extrude_with_history_reports_caps_and_side_face_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let profile_id = make_rect_profile(&mut kernel);
 

@@ -3,7 +3,7 @@
 
 use crate::sequences::design::{Part, PartType, cell, divided};
 use crate::sequences::under_r::{at, read};
-use crate::trial_truth::template::{Family, Filling, K1Bound, Member, Seat, Slot, Template};
+use crate::trial_truth::template::{Family, Filling, K1Bound, Member, Scope, Seat, Slot, Template};
 
 use super::shared::{Over, every_filling, hole_over, reads};
 
@@ -39,7 +39,7 @@ pub fn a_failure_by_value() -> Family {
     let int_slot = |name, held, outcomes: [i64; 3]| Slot {
         name,
         of_type: PartType::Int,
-        seat: Seat::OfR { held },
+        seat: Seat::Member { of: Scope::R, held },
         outcomes: outcomes.map(Part::Int).to_vec(),
     };
     Family {
@@ -47,6 +47,7 @@ pub fn a_failure_by_value() -> Family {
         template: Template {
             holes: vec![hole_over("D", &DIVISORS)],
             members: Box::new(members),
+            opener_in: Scope::R,
         },
         slots: vec![int_slot("a", 4, [0, 6, -7]), int_slot("b", 3, [0, 9, -11])],
         i_holds: 84,

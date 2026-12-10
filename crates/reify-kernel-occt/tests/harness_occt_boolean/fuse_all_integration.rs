@@ -18,12 +18,6 @@
 //! [-0.5, +0.5] on each axis; `Translate` produces a fresh, independent handle
 //! (the source is left unmodified), which the disjoint/overlapping fixtures use
 //! to place copies.
-//!
-//! `#![cfg(has_occt)]` gates the whole file to hosts where the OCCT shared
-//! libraries are present — the same gate every other kernel integration-test
-//! file in this crate uses; the verify pipeline always sets it.
-
-#![cfg(has_occt)]
 
 use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;

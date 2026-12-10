@@ -4,10 +4,10 @@
  * Pure-render Solid component showing live CG solver iteration progress.
  * Renders nothing when `progress` is null (no solve in flight).
  * When non-null, renders a fixed-position card with solver kind, iteration
- * count, residual norm, optional ETA, and a Cancel button.
+ * count, residual norm, and a Cancel button.
  *
- * Subscription lifecycle owner is a follow-on task; this component is
- * props-driven matching the FeaCasePickerDropdown precedent.
+ * Props-driven, matching the FeaCasePickerDropdown precedent: the engineStore
+ * drives its props.
  *
  * Per PRD §2.2 task ζ and docs/gui-event-channels/solver-progress.md.
  */
@@ -58,14 +58,6 @@ function formatResidual(r: number): string {
   return r.toExponential(2);
 }
 
-/** Format ETA: seconds when >= 1000 ms, otherwise milliseconds. */
-function formatEta(eta_ms: number): string {
-  if (eta_ms >= 1000) {
-    return `${(eta_ms / 1000).toFixed(1)} s`;
-  }
-  return `${eta_ms} ms`;
-}
-
 /**
  * Solver progress overlay card.
  *
@@ -97,12 +89,6 @@ export function SolverProgressOverlay(props: SolverProgressOverlayProps): JSX.El
             <span class={styles.label}>Residual</span>
             <span class={styles.value}>{formatResidual(p().residual)}</span>
           </div>
-          <Show when={p().eta_ms !== undefined}>
-            <div class={styles.row}>
-              <span class={styles.label}>ETA</span>
-              <span class={styles.value}>{formatEta(p().eta_ms!)}</span>
-            </div>
-          </Show>
           <Show when={(props.trace?.length ?? 0) >= 2}>
             <svg
               data-testid="solver-progress-chart"

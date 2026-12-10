@@ -4,17 +4,14 @@
 //! A binary of its own because `tbb::global_control` is process-global;
 //! `SERIAL` keeps the restore assertion from observing the other test's scope.
 
-#[cfg(has_openvdb)]
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(has_openvdb)]
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn single_thread_scope_limits_and_restores_tbb_parallelism() {
     use reify_kernel_openvdb::tbb_scope::{TbbSingleThreadScope, tbb_max_allowed_parallelism};
@@ -49,7 +46,6 @@ fn single_thread_scope_limits_and_restores_tbb_parallelism() {
 /// inside it; it does not show the scope is NECESSARY (this grid may well be
 /// reproducible multi-threaded too). The scope's own effect is pinned by
 /// `single_thread_scope_limits_and_restores_tbb_parallelism`.
-#[cfg(has_openvdb)]
 #[test]
 fn fresh_kernels_tessellate_bitwise_identically_under_single_thread_scope() {
     use reify_ir::{GeometryKernel, Mesh};

@@ -3,12 +3,8 @@
 //! For each real OCCT-tessellated fixture: produce → validate(α) →
 //! consume (`ManifoldKernel::ingest_mesh`) → re-validate. See
 //! `docs/prds/kernel-seam-contracts.md` §5 for the producer×consumer matrix
-//! this crate implements.
-//!
-//! File-level gate: `has_occt` only — Manifold is an unconditional consumer
-//! (no native-dep gate of its own); OCCT is the producer under test.
-
-#![cfg(has_occt)]
+//! this crate implements. OCCT is the producer under test; Manifold is the
+//! consumer.
 
 mod common;
 

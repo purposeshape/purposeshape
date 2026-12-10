@@ -6,10 +6,8 @@
 
 use reify_compiler::{BooleanOp, CompiledGeometryOp, GeomRef, PrimitiveKind};
 use reify_core::{Diagnostic, Type};
-use reify_ir::{
-    ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel,
-    GeometryOp, GeometryQuery, Mesh, QueryError, TessError, Value,
-};
+use reify_ir::{ExportFormat, GeometryOp, Value};
+use reify_test_support::kernel_doubles::AllErrorKernel;
 use reify_test_support::*;
 
 
@@ -221,50 +219,14 @@ fn build_returns_no_geometry_when_all_ops_fail_to_compile() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// FailingExportMockGeometryKernel — execute AND export both return Err
-// ---------------------------------------------------------------------------
-
-/// A mock whose execute() fails and export() also fails.
-/// Used to verify that export is never attempted when all ops fail.
-struct FailingExportMockGeometryKernel;
-
-impl GeometryKernel for FailingExportMockGeometryKernel {
-    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(
-            "simulated kernel failure".into(),
-        ))
-    }
-
-    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Ok(Value::Real(0.0))
-    }
-
-    fn export(
-        &self,
-        _handle: GeometryHandleId,
-        _format: ExportFormat,
-        _writer: &mut dyn std::io::Write,
-    ) -> Result<(), ExportError> {
-        Err(ExportError::InvalidHandle(GeometryHandleId(0)))
-    }
-
-    fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        Ok(Mesh {
-            vertices: vec![],
-            indices: vec![],
-            normals: None,
-        })
-    }
-}
-
 /// When all ops fail, export should never be attempted — so there should be
-/// NO 'export error' diagnostic even if the kernel's export would fail.
+/// NO 'export error' diagnostic. `AllErrorKernel` fails every execute, and its
+/// export also fails, so an export attempt would surface as that diagnostic.
 #[test]
 fn build_no_export_error_when_all_ops_fail() {
     let module = module_with_box_realization();
     let checker = MockConstraintChecker::new();
-    let kernel = FailingExportMockGeometryKernel;
+    let kernel = AllErrorKernel;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     let result = engine.build(&module, ExportFormat::Step);
 

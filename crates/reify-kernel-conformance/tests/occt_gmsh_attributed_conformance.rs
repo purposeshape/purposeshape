@@ -8,11 +8,11 @@
 //! `docs/prds/kernel-seam-contracts.md` §5 for the producer×consumer matrix
 //! this crate implements.
 //!
-//! File-level gate: `has_occt` (producer) + `has_gmsh` (consumer) +
-//! `feature = "mesh-morph"` (the attributed producer's own gate — see
-//! `kernel_real.rs`'s `mesh_surface_to_volume_attributed` override).
+//! File-level gate: `feature = "mesh-morph"` (the attributed producer's own
+//! gate — see `kernel_real.rs`'s `mesh_surface_to_volume_attributed`
+//! override).
 
-#![cfg(all(has_occt, has_gmsh, feature = "mesh-morph"))]
+#![cfg(feature = "mesh-morph")]
 
 mod common;
 

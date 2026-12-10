@@ -1,0 +1,22 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod annotation_after_member_lowering_tests;
+mod auto_binding_sites_lowering_tests;
+mod aux_at_lowering_tests;
+mod binder_body_precedence_lowering_tests;
+mod enum_named_field_lowering_tests;
+mod enum_type_param_lowering_tests;
+mod fault_backstop_lowering_tests;
+mod imaginary_literal_lowering_tests;
+mod joint_with_lowering_tests;
+mod method_call_rejection_lowering_tests;
+mod namespaced_ref_lowering_tests;
+mod numeric_separators_lowering_tests;
+mod purpose_application_lowering_tests;
+mod radix_literals_lowering_tests;
+mod relate_at_auto_lowering_tests;
+mod sketch_block_lowering_tests;
+mod trait_assoc_fn_call_lowering_tests;
+mod trait_assoc_fn_member_lowering_tests;
+mod unit_expr_lowering_tests;
+mod value_pow_lowering_tests;

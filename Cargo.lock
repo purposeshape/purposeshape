@@ -4835,6 +4835,7 @@ dependencies = [
  "reify-test-support",
  "serde",
  "serde_json",
+ "strum 0.26.3",
  "tokio",
  "tower-lsp",
  "tracing",

@@ -9,8 +9,6 @@
 //! kernels by their outward direction, read off the bounding boxes so the
 //! mapping does not depend on either kernel's `FaceNormal` sign convention.
 
-#![cfg(has_occt)]
-
 mod common;
 #[path = "../../reify-kernel-manifold/tests/support/query_wire.rs"]
 mod query_wire;

@@ -15,7 +15,7 @@ Each finding also carries its `kind` (the kind's token) and its subject, in two 
 | `P1` | `P1ProducerOrphan`, `P1TaskUnexamined` | yes | `task`; `run` for the run-level unexamined finding | §2 P1 template; §2 unexamined-task note |
 | `P2` | `P2ConsumerStub` | yes | `task` | §2 P2 template |
 | `P5` | `P5PhantomDone`, `P5MetadataFilesGitignored`, `P5TestsAssertEmpty`, `P5LivePathStranded`, `P5LivePathUnexamined` | yes | `task`; `run` for the run-level unexamined finding | §2 P5 note; §2 unexamined-task note |
-| `PTODO` | `PTodo` | yes | `path` for the structural, liveness and G-allow lanes, which include every High kind; `task` for the inverse lane (task-cites-deleted-path / task-cites-renamed-path) | §2 PTODO |
+| `PTODO` | `PTodo` | yes | `path` for the structural, liveness and G-allow lanes, which include every High kind; `task` for the inverse lane (task-cites-deleted-path / task-cites-renamed-path / task-cites-deprecated-dir) | §2 PTODO |
 | `PDSSENTINEL` | `PDsSentinel` | yes | `path` | §2 PDSSENTINEL |
 | `PDEAD` | `PDeadCode`, `PDeadCodeUnexamined` | no | `path` (the symbol's file); `run` for the corpus-level unexamined finding | §2 P-* note; §2 corpus-level unexamined note |
 | `PUNTESTED` | `PUntested`, `PUntestedUnexamined` | no | `path` (the symbol's file); `run` for the corpus-level unexamined finding | §2 P-* note; §2 corpus-level unexamined note |
@@ -144,12 +144,13 @@ After either of the last two, the proposal stays as submitted; report its `task_
 
 P5 findings never reach Medium in the periodic sweep context, so no Medium title template is needed for P5. (In the D-1 pre-done hook context P5 findings exit non-zero, but that context does not go through this skill's severity routing.)
 
-**PTODO title template:** Substitute `<kind>` with `finding.kind` (e.g. `untracked`, `malformed-cite`, `orphaned`, `bare-ignore`, `unknown-id`, `phantom-tracking`, `task-cites-deleted-path`, `task-cites-renamed-path`). Substitute `<path>` with the first `finding.evidence` entry's `path`. Substitute `<id>` with `finding.subject_key`. For `orphaned` violations include the dead task id in the title: `Track orphaned cite (#<dead> at <path> in task <id>)`.
+**PTODO title template:** Substitute `<kind>` with `finding.kind` (e.g. `untracked`, `malformed-cite`, `orphaned`, `bare-ignore`, `unknown-id`, `phantom-tracking`, `task-cites-deleted-path`, `task-cites-renamed-path`, `task-cites-deprecated-dir`). Substitute `<path>` with the first `finding.evidence` entry's `path`. Substitute `<id>` with `finding.subject_key`. For `orphaned` violations include the dead task id in the title: `Track orphaned cite (#<dead> at <path> in task <id>)`.
 
 **PTODO taxonomy note (post-η, task #4559):** PTODO is deterministic (grep, plus task statuses read through the task API; no jcodemunch) and runs in the default sweep. Severity is split by kind. The High kinds are listed once, in `references/modes.md` §4 PTODO notes; every other kind is **Medium** → file deferred follow-up task per §1. Per-kind notes:
 - High kinds → escalate per the High row above. These emit a non-zero exit code (= High count). That exit code is **not** what gates the merge — the real-tree gate is the severity-blind fingerprint ratchet in `tests/infra/test_reify_audit_ptodo.sh`, which never observes the High count; see SKILL.md §PTODO ("What actually gates verify") and `docs/prds/reify-audit-ptodo-detector.md` §8.4. The structural High kinds fire everywhere; the status-lane ones fire only where task statuses are available.
 - `unknown-id` stays Medium because a sync race (a freshly-filed cite not yet in the task store's statuses) must not raise a High finding.
 - `task-cites-renamed-path`: the summary already names the new path, so the follow-up is a repoint of `metadata.files`, not an investigation.
+- `task-cites-deprecated-dir`: the summary names the deprecated glob and the standard that deprecated it, and the finding's second `evidence` entry (`File`) names the sanctioned directory, so the follow-up is a repoint of `metadata.files` to the location that evidence names, not an investigation.
 
 **PDEAD / PUNTESTED severity note:** These two advisory patterns pin `Severity::Low` in the detector implementation and are **never promoted** to Medium or High. Their `…Unexamined` variants are Low too (corpus-level unexamined note above). No Medium title template exists for them — they always route to the Low/logged path (`action_taken: "logged"`) with no follow-up task filed and no escalation triggered. This is intentional: jcodemunch's Rust accuracy is unproven, so these detectors are advisory/log-only pending validation.
 
@@ -202,7 +203,7 @@ Every PDOCCOVER finding then records `action_taken: "escalated"` with that one `
 - For PCITE, `symbol_or_path` comes from the `FileLine` evidence (always its only evidence entry): its `symbol` for `fabricated-cite`, and `<path>:<line>` for `allow-missing-reason`, whose `symbol` is null. Keying on the manifest path alone would collide two phantom cites in one manifest.
 - For PLINECITE `line-cite`, `symbol_or_path` is `finding.subject_key`, the citing file, not the cite in its evidence: that matches the per-file grouping in §2, so one file's cites share one key.
 
-**The key is kind-agnostic:** `audit_cluster` is the PATTERN (`"PTODO"`), not the finding kind, so two PTODO findings on the same task+path collide on one key regardless of kind. No change is needed for the two inverse kinds — `task-cites-deleted-path` and `task-cites-renamed-path` are mutually exclusive by construction (a cited path either resolves to a rename target still tracked at HEAD, or it does not), so they can never both be emitted for the same task+path. Stated here so a future reader does not have to re-derive it.
+**The key is kind-agnostic:** `audit_cluster` is the PATTERN (`"PTODO"`), not the finding kind, so two PTODO findings on the same task+path collide on one key regardless of kind. No change is needed for the three inverse kinds. `task-cites-deleted-path` and `task-cites-renamed-path` are mutually exclusive by construction (a cited path either resolves to a rename target still tracked at HEAD, or it does not), and `task-cites-deprecated-dir` is checked first and moves on to the next path once emitted, so no two inverse kinds are ever emitted for the same task+path. Stated here so a future reader does not have to re-derive it.
 
 **Lookup procedure (before filing any medium finding):**
 

@@ -204,7 +204,7 @@ when omitted, the first populated viewport is targeted.
 
 | Tool | Args | Returns |
 |------|------|---------|
-| `load_fixture` | `{name}` | `{ok}` — loads a named fixture from debug_server.rs catalogue |
+| `load_fixture` | `{name}` | `{ok}` — loads a named fixture from debug_protocol.rs catalogue |
 | `open_file` | `{path}` | `{ok}` — opens an arbitrary .ri path |
 | `inject_diagnostics` | `{diagnostics:[…], source}` | `{ok}` |
 | `reset_app_state` | `{}` | `{ok}` — clears openFiles + selection, resets the camera view, injected diagnostics and layout pane dimensions, turns the edges-in-black toggle off (persisted), and clears the Start view's document and mode errors (the Recent list and the mode stay, and so does an in-flight attempt's `pending` path) |

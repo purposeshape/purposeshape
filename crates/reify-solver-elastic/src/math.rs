@@ -18,9 +18,7 @@
 //! Both items were originally defined locally in `assembly/tet.rs` and then
 //! duplicated into `result.rs` and `interpolation.rs` with comments noting
 //! "extract when a third consumer appears". Task 3719 executed that extraction
-//! once the third consumer (interpolation) was confirmed; PRD task #21
-//! (diagnostics) will supersede `MIN_JACOBIAN_DET` with a mesh-scale-aware
-//! degeneracy detector.
+//! once the third consumer (interpolation) was confirmed.
 
 /// Conservative lower bound on `|det J|` for the debug-mode
 /// degenerate-element guard used across assembly, stress recovery, and
@@ -30,9 +28,14 @@
 /// and trips a `debug_assert!` rather than silently dividing by it (which
 /// would propagate `±∞` / `NaN` through the inverse Jacobian). `1e-30` is
 /// far below any plausible real-world element volume even in micrometre
-/// meshes, so the check should never false-positive on valid inputs. PRD
-/// task #21 (diagnostics) will replace this placeholder with a proper
-/// mesh-scale-aware degeneracy detector.
+/// meshes, so the check should never false-positive on valid inputs.
+///
+/// A deliberate floor, not a mesh-quality check: `|det J|` scales with
+/// element size cubed, so no absolute floor can tell a degenerate element
+/// from a small one. The scale-independent check for P1 tet meshes is
+/// [`crate::diagnostics::find_degenerate_tet`], which the elastic-static
+/// solve runs before assembly; this floor only stops a debug build from
+/// dividing by a near-zero determinant.
 pub(crate) const MIN_JACOBIAN_DET: f64 = 1.0e-30;
 
 /// Return `(M⁻¹)ᵀ = M⁻ᵀ` for a 3×3 matrix via the standard cofactor /
@@ -52,10 +55,8 @@ pub(crate) const MIN_JACOBIAN_DET: f64 = 1.0e-30;
 ///
 /// # Preconditions
 ///
-/// `det != 0`. For a degenerate / inverted element with `det == 0` the
-/// result is non-finite (division by zero); diagnosing that condition is
-/// PRD task #21's job. Callers should check with `MIN_JACOBIAN_DET` before
-/// calling this function.
+/// `det != 0`: with `det == 0` the result is non-finite (division by
+/// zero). Callers guard the call with [`MIN_JACOBIAN_DET`].
 #[allow(clippy::needless_range_loop)]
 pub(crate) fn inverse_transpose_3x3(m: &[[f64; 3]; 3], det: f64) -> [[f64; 3]; 3] {
     let mut inv_t = [[0.0_f64; 3]; 3];

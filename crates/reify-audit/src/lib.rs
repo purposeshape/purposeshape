@@ -12,9 +12,10 @@
 //! and §10 (T-1 single-crate, narrow-lock-friendly), all side effects are
 //! abstracted behind three seams:
 //!
-//! 1. **`&rusqlite::Connection`** — production opens
-//!    `data/orchestrator/runs.db`; tests use [`rusqlite::Connection::open_in_memory`]
-//!    seeded with the schema embedded in `tests/p5.rs`.
+//! 1. **[`task_rows::RunsDb`]** — the context's runs.db handle. Production
+//!    opens `<project-root>/data/orchestrator/runs.db` read-only; tests hand
+//!    [`task_rows::RunsDb::from_connection`] an in-memory connection seeded
+//!    with the schema in `tests/common/schema.rs`.
 //! 2. **[`GitOps`] trait** — production uses [`RealGitOps`] which shells out
 //!    to `git`; tests use [`MockGitOps`] (gated behind the `test-support`
 //!    feature) with HashMap-backed canned answers.

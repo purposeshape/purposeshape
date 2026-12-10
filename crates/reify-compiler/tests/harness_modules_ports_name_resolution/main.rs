@@ -1,4 +1,4 @@
-//! Name-resolution integration tests, split from harness_modules_ports by #11283; layout: docs/contributor/harness-layout-contract.md.
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
 mod import_headers_stdlib_tests;
 mod import_headers_tests;

@@ -1,0 +1,11 @@
+module hidden_binder_main
+
+import hidden_payload
+
+structure def Entry {
+    sub h = Holder()
+    let r = match h.o {
+        Round { radius: x } => x + 1.0,
+        Bare => 0.0
+    }
+}

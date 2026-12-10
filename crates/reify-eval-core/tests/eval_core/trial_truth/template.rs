@@ -2,18 +2,22 @@
 //! family is a template with what each hole ranges over, the slots a view
 //! may suppose and the outcomes each may hold, its reads, the lists of
 //! reads that decide a solve, and what it expects of the edited snapshot.
-//! From a filling, the slots on trial, a problem and the opener's reads, a
+//! The template seats the opener in r or in an instance it declares, a
+//! scope that is a member of r, which then holds the opener and the slots
+//! seated there and passes down to them the places outside it. From a
+//! filling, the slots on trial, a problem and the opener's reads, a
 //! family gives the design as its kind of family declares it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use reify_eval_core::{Link, StepKey};
+use reify_eval_core::{Link, Step, StepKey};
 
 use crate::sequences::design::{
-    Decl, Inputs, Key, ModelPath, Part, PartType, ToyKind, Val, cell, constant, declarer, input,
-    int, named, probe, problem, solve, solved_flag, solved_int,
+    Bind, Decl, Inputs, Key, ModelPath, Part, PartType, ToyKind, Val, cell, constant, declarer,
+    input, int, members, named, passed, probe, problem, scope, solve, solved_flag, solved_int,
+    step,
 };
-use crate::sequences::under_r::{at, r, read};
+use crate::sequences::under_r::{at, r};
 
 /// A hole of a template, with a label for each choice it ranges over.
 pub struct Hole {
@@ -35,7 +39,8 @@ impl Filling {
     }
 }
 
-/// A member of r: its name, its declaration, the declaration in words,
+/// A member of r, or of the opener's instance: its name, its declaration,
+/// the declaration in words,
 /// and the inputs of the design its declaration names beside the family's
 /// own (the members input of a scope or a guard, a call's sites, a
 /// collection's element).
@@ -57,6 +62,31 @@ impl Member {
             inputs: Vec::new(),
         }
     }
+
+    /// The members the member holds in its members input
+    /// (`members_input_of`), where it has one.
+    fn held(&self) -> Option<&BTreeMap<Step, Decl>> {
+        let key = named(&members_input_of(self.name));
+        self.inputs.iter().find_map(|(at, val)| match val {
+            Val::Members(held) if *at == key => Some(held),
+            _ => None,
+        })
+    }
+
+    /// `held`, to seat more members in.
+    fn held_mut(&mut self) -> Option<&mut BTreeMap<Step, Decl>> {
+        let key = named(&members_input_of(self.name));
+        self.inputs.iter_mut().find_map(|(at, val)| match val {
+            Val::Members(held) if *at == key => Some(held),
+            _ => None,
+        })
+    }
+}
+
+/// The name of the members input a member `name` of r that holds members,
+/// an instance or a guard, holds them in: "`name`.m".
+pub fn members_input_of(name: &str) -> String {
+    format!("{name}.m")
 }
 
 /// The template's own members of r for a filling.
@@ -66,6 +96,9 @@ pub type MembersOf = dyn Fn(&Filling) -> Vec<Member>;
 pub struct Template {
     pub holes: Vec<Hole>,
     pub members: Box<MembersOf>,
+    /// Where the design declares its opener: in r, or in an instance among
+    /// the template's own members.
+    pub opener_in: Scope,
 }
 
 impl Template {
@@ -118,22 +151,108 @@ pub enum Fillings {
 /// The input the cell i reads.
 const I_INPUT: &str = "i0";
 
+/// Where a member sits, and so how it names a place: r, or the instance
+/// `name`, a member of r that the template declares as a scope over the
+/// members input "`name`.m".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    R,
+    Instance(&'static str),
+}
+
+impl Scope {
+    pub fn path(self) -> ModelPath {
+        match self {
+            Scope::R => at(&[]),
+            Scope::Instance(name) => at(&[name]),
+        }
+    }
+
+    /// How a member of the scope names `place`: where the place is the
+    /// scope or below it, by its declarer, the place's steps below the
+    /// scope; else by the binding the scope passes down for it.
+    pub fn names(self, place: &ModelPath) -> Bind {
+        match self.below(place) {
+            Some(steps) => declarer(steps.iter().cloned()),
+            None => passed(&passed_down_as(place), []),
+        }
+    }
+
+    /// The instance as a member of r: a scope over its members input
+    /// (`members_input_of`) holding `held`, which `holding` says in words.
+    ///
+    /// # Panics
+    ///
+    /// Where the scope is r, which is no member of itself.
+    pub fn declared_holding(
+        self,
+        held: impl IntoIterator<Item = (Step, Decl)>,
+        holding: &str,
+    ) -> Member {
+        let Scope::Instance(name) = self else {
+            panic!("r is the root scope, not a member of r: only an instance is declared")
+        };
+        let input = members_input_of(name);
+        let words = format!("a scope over the members input \"{input}\" holding {holding}");
+        Member {
+            name,
+            decl: scope(&input),
+            words,
+            inputs: vec![(named(&input), members(held))],
+        }
+    }
+
+    /// The bindings the scope, a member of r, passes down for `places`:
+    /// for each outside it, as `passed_down` gives it.
+    fn passes_down<'a>(
+        self,
+        places: impl IntoIterator<Item = &'a ModelPath>,
+    ) -> BTreeMap<String, Bind> {
+        let outside = places
+            .into_iter()
+            .filter(|place| self.below(place).is_none());
+        outside.map(passed_down).collect()
+    }
+
+    /// The steps of `place` below the scope, where it is the scope or below
+    /// it.
+    fn below(self, place: &ModelPath) -> Option<&[Step]> {
+        let scope = self.path();
+        let steps = place.steps.strip_prefix(scope.steps.as_slice());
+        steps.filter(|_| place.root == scope.root)
+    }
+}
+
+/// The binding a member of r that declares members (an instance, a guard,
+/// a collection) passes down to them for `place`, outside it: its name,
+/// the place's steps below r, and what it binds, the place as a member of
+/// r names it.
+pub fn passed_down(place: &ModelPath) -> (String, Bind) {
+    (passed_down_as(place), Scope::R.names(place))
+}
+
+/// The name of the binding an instance passes down for `place`, outside
+/// it: the place's steps below r.
+fn passed_down_as(place: &ModelPath) -> String {
+    steps_shown(place).collect::<Vec<_>>().join("/")
+}
+
 /// Where a slot is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Seat {
-    /// A member of r named as the slot is: in the snapshot a plain cell
-    /// over the input "`name`0" holding `held`; on trial in a solve family,
-    /// a part of the solve.
-    OfR { held: i64 },
-    /// The place `at` below a member of r, which the template declares: on
-    /// trial as a probe family only, since only a member of r can be a part
-    /// of the solve.
+    /// A member of the scope `of`, r or the opener's instance, named as
+    /// the slot is: in the snapshot a plain cell over the input "`name`0"
+    /// holding `held`; on trial in a solve family, a part of the solve.
+    Member { of: Scope, held: i64 },
+    /// The place `at` below a member, which the template declares: on
+    /// trial as a probe family only, since only a member of r or of the
+    /// opener's instance can be a part of the solve.
     Below { at: ModelPath },
 }
 
 /// A place a view may suppose, named `name` in words; the type it answers
-/// in a solve family, where a member of r on trial is a part read as that
-/// type; where it is; and the outcomes a trial may suppose there.
+/// in a solve family, where a member on trial is a part read as that type;
+/// where it is; and the outcomes a trial may suppose there.
 pub struct Slot {
     pub name: &'static str,
     pub of_type: PartType,
@@ -144,31 +263,33 @@ pub struct Slot {
 impl Slot {
     pub fn place(&self) -> ModelPath {
         match &self.seat {
-            Seat::OfR { .. } => at(&[self.name]),
+            Seat::Member { of, .. } => of.path().child(step(self.name)),
             Seat::Below { at } => at.clone(),
         }
     }
 
-    /// The input a member of r reads as a plain cell, and what it holds.
+    /// The input a member reads as a plain cell, and what it holds.
     fn held_input(&self) -> Option<(String, i64)> {
         match self.seat {
-            Seat::OfR { held } => Some((format!("{}0", self.name), held)),
+            Seat::Member { held, .. } => Some((format!("{}0", self.name), held)),
             Seat::Below { .. } => None,
         }
     }
 
-    /// A member of r as a plain cell over its own input.
+    /// A member as a plain cell over its own input.
     fn plain(&self) -> Option<Member> {
         let (input_name, held) = self.held_input()?;
         let words = format!("a cell over the input \"{input_name}\" = {held}");
         Some(Member::of(self.name, cell([input(&input_name)]), words))
     }
 
-    /// A member of r as part `part` of the solve s, read as its type.
-    fn solved(&self, part: usize) -> Member {
+    /// A member of `of` as part `part` of the solve at `opener`, which it
+    /// names as `of` names it, read as its type.
+    fn solved(&self, of: Scope, part: usize, opener: &ModelPath) -> Member {
+        let solve = of.names(opener);
         let (decl, as_type) = match self.of_type {
-            PartType::Int => (solved_int(read(&["s"]), part as i64), "an int"),
-            PartType::Flag => (solved_flag(read(&["s"]), part as i64), "a flag"),
+            PartType::Int => (solved_int(solve, part as i64), "an int"),
+            PartType::Flag => (solved_flag(solve, part as i64), "a flag"),
         };
         let words = format!("part {part} of the solve s, as {as_type}");
         Member::of(self.name, decl, words)
@@ -262,7 +383,8 @@ pub enum IntInput {
     I,
     /// The input of the slot at this index, which its plain cell reads.
     Slot(usize),
-    /// The input of the first slot on trial, a member of r: every read
+    /// The input of the first slot on trial, a member of r or of the
+    /// opener's instance: every read
     /// through the view sees the slot supposed, so no read of a trial
     /// reaches it but through a view-opener that answers as in the
     /// surrounding state; in a solve family no node reads it.
@@ -291,10 +413,11 @@ pub enum OpenerDeclared {
 }
 
 impl KindOfFamily {
-    pub fn opener(self) -> ModelPath {
+    /// The name the design declares its opener under.
+    fn opener_name(self) -> &'static str {
         match self {
-            KindOfFamily::Probe => at(&["p"]),
-            KindOfFamily::Solve => at(&["s"]),
+            KindOfFamily::Probe => "p",
+            KindOfFamily::Solve => "s",
         }
     }
 
@@ -311,20 +434,20 @@ impl KindOfFamily {
         }
     }
 
-    /// Whether `slot` goes on trial: in a solve family only a member of r,
+    /// Whether `slot` goes on trial: in a solve family only a member,
     /// which can be a part of the solve.
     pub fn puts_on_trial(self, slot: &Slot) -> bool {
         match (self, &slot.seat) {
-            (KindOfFamily::Probe, _) | (KindOfFamily::Solve, Seat::OfR { .. }) => true,
+            (KindOfFamily::Probe, _) | (KindOfFamily::Solve, Seat::Member { .. }) => true,
             (KindOfFamily::Solve, Seat::Below { .. }) => false,
         }
     }
 
-    /// The type the place of `slot` answers: in a probe family a member of
-    /// r is a plain cell, an int.
+    /// The type the place of `slot` answers: in a probe family a member is
+    /// a plain cell, an int.
     pub fn answers_at(self, slot: &Slot) -> PartType {
         match (self, &slot.seat) {
-            (KindOfFamily::Probe, Seat::OfR { .. }) => PartType::Int,
+            (KindOfFamily::Probe, Seat::Member { .. }) => PartType::Int,
             _ => slot.of_type,
         }
     }
@@ -346,20 +469,24 @@ impl KindOfFamily {
         }
     }
 
-    /// The slot as a member of r: on trial as part `part` of the opener, or
-    /// not on trial; none for a place below a member, which the template
-    /// declares.
-    fn slot(self, slot: &Slot, part: Option<usize>) -> Option<Member> {
-        match (self, part, &slot.seat) {
-            (_, _, Seat::Below { .. }) => None,
-            (KindOfFamily::Solve, Some(part), Seat::OfR { .. }) => Some(slot.solved(part)),
-            (KindOfFamily::Probe, _, _) | (KindOfFamily::Solve, None, _) => slot.plain(),
-        }
+    /// The slot as a member of the scope it sits in, with that scope: on
+    /// trial as part `part` of the opener at `opener`, or not on trial;
+    /// none for a place below a member, which the template declares.
+    fn slot(self, slot: &Slot, part: Option<usize>, opener: &ModelPath) -> Option<(Scope, Member)> {
+        let Seat::Member { of, .. } = slot.seat else {
+            return None;
+        };
+        let member = match (self, part) {
+            (KindOfFamily::Solve, Some(part)) => slot.solved(of, part, opener),
+            (KindOfFamily::Probe, _) | (KindOfFamily::Solve, None) => slot.plain()?,
+        };
+        Some((of, member))
     }
 
-    /// The opener of `designed`, over the places `unknowns`.
-    fn opener_member(self, unknowns: &[ModelPath], designed: &Designed) -> Member {
-        let binding = |place: &ModelPath| declarer(place.steps.iter().cloned());
+    /// The opener of `designed`, a member of `scope`, over the places
+    /// `unknowns`, naming each place as `scope` names it.
+    fn opener_member(self, scope: Scope, unknowns: &[ModelPath], designed: &Designed) -> Member {
+        let binding = |place: &ModelPath| scope.names(place);
         let named_steps = |places: &[ModelPath]| {
             let shown: Vec<_> = places.iter().map(shown).collect();
             shown.join(", ")
@@ -368,7 +495,7 @@ impl KindOfFamily {
         let reading = designed.reads.iter().map(binding);
         match self {
             KindOfFamily::Probe => Member::of(
-                "p",
+                self.opener_name(),
                 probe(input("problem"), supposing, reading),
                 format!(
                     "the probe of the problem at \"problem\", supposing {}, reading {}",
@@ -392,7 +519,7 @@ impl KindOfFamily {
                     named_steps(designed.reads),
                     named_steps(designed.deciding)
                 );
-                Member::of("s", decl, words)
+                Member::of(self.opener_name(), decl, words)
             }
         }
     }
@@ -402,20 +529,24 @@ impl KindOfFamily {
 /// chain of its call sites in angle brackets, each iteration index in
 /// square ones.
 pub fn shown(place: &ModelPath) -> String {
+    [place.root.clone()]
+        .into_iter()
+        .chain(steps_shown(place))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Each step of `place`, as `shown` shows it.
+fn steps_shown(place: &ModelPath) -> impl Iterator<Item = String> + '_ {
     let link = |link: &Link| match link {
         Link::Site(site) => site.to_string(),
         Link::Iteration(index) => format!("[{index}]"),
     };
-    let steps = place.steps.iter().map(|step| match step.key() {
+    place.steps.iter().map(move |step| match step.key() {
         StepKey::Name(name) => name.to_string(),
         StepKey::Index(index) => format!("[{index}]"),
         StepKey::Chain(links) => format!("<{}>", links.iter().map(link).collect::<String>()),
-    });
-    [place.root.clone()]
-        .into_iter()
-        .chain(steps)
-        .collect::<Vec<_>>()
-        .join("/")
+    })
 }
 
 /// One design of a family: a filling, the slots on trial, the candidates
@@ -441,13 +572,25 @@ impl Designed<'_> {
 }
 
 impl Family {
+    /// Where the design declares its opener: in the scope the template
+    /// seats it in, under its kind's name.
+    pub fn opener(&self, kind: KindOfFamily) -> ModelPath {
+        let scope = self.template.opener_in.path();
+        scope.child(step(kind.opener_name()))
+    }
+
+    /// How the opener names `place`: as the scope it sits in names it.
+    pub fn opener_names(&self, place: &ModelPath) -> Bind {
+        self.template.opener_in.names(place)
+    }
+
     /// The places the slots on trial are, in order.
     pub fn unknowns(&self, on_trial: &OnTrial) -> Vec<ModelPath> {
         on_trial.iter().map(|at| self.slots[*at].place()).collect()
     }
 
     /// Every int input of the family's designs: "i0" and that of each slot
-    /// that is a member of r.
+    /// that is a member of r or of the opener's instance.
     pub fn int_inputs(&self) -> Vec<IntInput> {
         let slots = self.slots.iter().enumerate();
         let of_r = slots.filter(|(_, slot)| slot.held_input().is_some());
@@ -464,7 +607,7 @@ impl Family {
     pub fn int_input(&self, input: IntInput, on_trial: &OnTrial) -> String {
         let of_slot = |at: usize| {
             let held = self.slots[at].held_input();
-            let (name, _) = held.expect("a slot with an input of its own is a member of r");
+            let (name, _) = held.expect("a slot with an input of its own is a member");
             name
         };
         match input {
@@ -511,19 +654,109 @@ impl Family {
         }
     }
 
-    /// Every member of r in the design, in words, the opener last.
+    /// Every member of r in the design, in words, the opener last where it
+    /// is a member of r. Where the template seats the opener in an
+    /// instance, that member of r holds the opener and the slots seated
+    /// there (`seated_in`).
+    ///
+    /// # Panics
+    ///
+    /// Where a slot is seated in an instance that is not the opener's.
     pub fn members(&self, kind: KindOfFamily, designed: &Designed) -> Vec<Member> {
         let on_trial = designed.on_trial;
+        let opener_in = self.template.opener_in;
+        let opener_at = self.opener(kind);
         let slots = self.slots.iter().enumerate();
         let slots = slots.filter_map(|(at, slot)| {
             let part = on_trial.iter().position(|on| *on == at);
-            kind.slot(slot, part)
+            kind.slot(slot, part, &opener_at)
         });
+        let (of_r, seated): (Vec<_>, Vec<_>) = slots.partition(|(of, _)| *of == Scope::R);
+        let seated = seated.into_iter().map(|(of, member)| {
+            assert_eq!(
+                of, opener_in,
+                "the family {} seats the slot {} in {of:?}, which is not the opener's scope: a \
+                 slot is a member of r or of the opener's instance",
+                self.name, member.name
+            );
+            member
+        });
+        let opener = kind.opener_member(opener_in, &self.unknowns(on_trial), designed);
+        let seated: Vec<Member> = seated.chain([opener]).collect();
         let words = format!("a cell over the input \"{I_INPUT}\" = {}", self.i_holds);
         let i = Member::of("i", cell([input(I_INPUT)]), words);
+        let of_r = of_r.into_iter().map(|(_, member)| member).chain([i]);
         let own = (self.template.members)(designed.filling);
-        let opener = kind.opener_member(&self.unknowns(on_trial), designed);
-        slots.chain([i]).chain(own).chain([opener]).collect()
+        match opener_in {
+            Scope::R => of_r.chain(own).chain(seated).collect(),
+            Scope::Instance(name) => of_r.chain(self.seated_in(name, own, seated)).collect(),
+        }
+    }
+
+    /// The template's own members `own`, the instance `name` among them
+    /// holding `seated` beside its own members and passing down a binding
+    /// for each place outside it that the family reads or puts on trial,
+    /// whatever a case's opener reads; its words list what it holds,
+    /// `seated` last.
+    ///
+    /// # Panics
+    ///
+    /// Where `own` holds no member `name` with the members input
+    /// "`name`.m", a member of `seated` is named as one of the instance's
+    /// own members, or a binding the instance passes down is one its
+    /// template gives it.
+    fn seated_in(
+        &self,
+        name: &'static str,
+        mut own: Vec<Member>,
+        seated: Vec<Member>,
+    ) -> Vec<Member> {
+        let family = self.name;
+        let found = own.iter_mut().find(|member| member.name == name);
+        let instance = found.unwrap_or_else(|| {
+            panic!(
+                "the family {family} seats its opener in {name}, which its template does not \
+                 declare"
+            )
+        });
+        let Some(held) = instance.held_mut() else {
+            panic!(
+                "the family {family} seats its opener in {name}, which has no members input \
+                 \"{}\": an instance is a scope over a members input of its own",
+                members_input_of(name)
+            )
+        };
+        for member in &seated {
+            let clash = held.insert(step(member.name), member.decl.clone());
+            assert!(
+                clash.is_none(),
+                "the family {family} seats {} in {name}, which its template gives a member of \
+                 that name",
+                member.name
+            );
+        }
+        let slots: Vec<ModelPath> = self.slots.iter().map(Slot::place).collect();
+        let passing = Scope::Instance(name).passes_down(self.reads.iter().chain(&slots));
+        for (binding, bind) in &passing {
+            let clash = instance.decl.bindings.insert(binding.clone(), bind.clone());
+            assert!(
+                clash.is_none(),
+                "the family {family}: {name} passes down {binding}, a binding its template gives \
+                 it"
+            );
+        }
+        let passed: Vec<&str> = passing.keys().map(String::as_str).collect();
+        let holding: Vec<String> = seated
+            .iter()
+            .map(|member| format!("{} = {}", member.name, member.words))
+            .collect();
+        instance.words = format!(
+            "{}; passing down [{}]; holding also {}",
+            instance.words,
+            passed.join(", "),
+            holding.join(", ")
+        );
+        own
     }
 
     /// The design's inputs.
@@ -555,26 +788,43 @@ impl Family {
 
     fn assert_every_member_read(&self, kind: KindOfFamily, members: &[Member]) {
         let reads: BTreeSet<&ModelPath> = self.reads.iter().collect();
+        let opener = self.opener(kind);
         let unread: Vec<_> = members
             .iter()
-            .map(|member| at(&[member.name]))
-            .filter(|place| *place != kind.opener() && !reads.contains(place))
+            .flat_map(|member| self.places_of(member))
+            .filter(|place| *place != opener && !reads.contains(place))
             .collect();
         assert!(
             unread.is_empty(),
-            "the family {} reads no member {unread:?}: a family reads every member of r but \
-             the opener",
+            "the family {} reads no member {unread:?}: a family reads every member of r and of \
+             the opener's instance but the opener",
             self.name
         );
+    }
+
+    /// The place of `member`, a member of r, and where it is the opener's
+    /// instance, the place of each member it holds.
+    fn places_of(&self, member: &Member) -> Vec<ModelPath> {
+        let place = at(&[member.name]);
+        let held = match self.template.opener_in {
+            Scope::Instance(name) if name == member.name => member.held(),
+            Scope::R | Scope::Instance(_) => None,
+        };
+        let held = held.into_iter().flat_map(BTreeMap::keys);
+        let held: Vec<ModelPath> = held.map(|step| place.child(step.clone())).collect();
+        [place].into_iter().chain(held).collect()
     }
 }
 
 mod tests {
-    use super::{Designed, Filling, Hole, KindOfFamily, Member, OpenerDeclared, Seat, Template};
+    use super::{
+        Designed, Filling, Hole, KindOfFamily, Member, OpenerDeclared, Scope, Seat, Template,
+    };
     use crate::sequences::design::*;
     use crate::sequences::under_r::{at, r, read};
     use crate::trial_truth::families::cells::cells_over_the_unknowns;
     use crate::trial_truth::families::guard::a_guard_on_trial;
+    use crate::trial_truth::families::opener_inside_an_instance::an_opener_inside_an_instance;
 
     fn two_holes() -> Template {
         let labels = |count: usize| (0..count).map(|at| at.to_string()).collect();
@@ -592,6 +842,7 @@ mod tests {
                 },
             ],
             members: Box::new(|_: &Filling| Vec::<Member>::new()),
+            opener_in: Scope::R,
         }
     }
 
@@ -652,7 +903,96 @@ mod tests {
             ],
         );
         assert_eq!(family.design(KindOfFamily::Probe, &designed), by_hand);
-        assert_eq!(KindOfFamily::Probe.opener(), at(&["p"]));
+        assert_eq!(family.opener(KindOfFamily::Probe), at(&["p"]));
+    }
+
+    /// The filling Tw = [a, u] of "an opener inside an instance", a and u
+    /// on trial: the opener and u are members of inst, which passes down a
+    /// and i; inst's members name them by those bindings, and the opener
+    /// names inst itself and its members by their declarer.
+    #[test]
+    fn a_filling_of_an_opener_inside_an_instance_gives_the_designs_written_by_hand() {
+        let family = an_opener_inside_an_instance();
+        let fillings = family.template.fillings();
+        let filling = fillings
+            .into_iter()
+            .find(|filling| family.template.described(filling) == "Tw = [a, u]")
+            .expect("a filling Tw = [a, u]");
+        let reads = family.reads.clone();
+        let candidates = [vec![Part::Int(7), Part::Int(8)]];
+        let deciding = [at(&["a"]), at(&["inst", "w"])];
+        let designed = |deciding, declared| Designed {
+            filling: &filling,
+            on_trial: &[0, 1],
+            candidates: &candidates,
+            reads: &reads,
+            deciding,
+            declared,
+        };
+        let unknowns = || [passed("a", []), read(&["u"])];
+        let constraints = || {
+            [
+                passed("a", []),
+                passed("i", []),
+                read(&[]),
+                read(&["u"]),
+                read(&["none"]),
+                read(&["w"]),
+            ]
+        };
+        let by_hand = |a: Decl, u: Decl, opener: (&str, Decl)| {
+            let mut inst = scope("inst.m");
+            inst.bindings.insert("a".to_owned(), read(&["a"]));
+            inst.bindings.insert("i".to_owned(), read(&["i"]));
+            let w = cell([passed("a", []), read(&["u"])]);
+            r(
+                [("a", a), ("i", cell([input("i0")])), ("inst", inst)],
+                [
+                    (
+                        named("inst.m"),
+                        members([(step("u"), u), (step("w"), w), (step(opener.0), opener.1)]),
+                    ),
+                    (named("a0"), int(2)),
+                    (named("u0"), int(3)),
+                    (named("i0"), int(1000)),
+                    (named("problem"), problem(candidates.clone(), 6)),
+                ],
+            )
+        };
+        let probe_by_hand = by_hand(
+            cell([input("a0")]),
+            cell([input("u0")]),
+            ("p", probe(input("problem"), unknowns(), constraints())),
+        );
+        let as_a_probe = designed(&[], OpenerDeclared::AsItsKind);
+        assert_eq!(
+            family.design(KindOfFamily::Probe, &as_a_probe),
+            probe_by_hand
+        );
+        assert_eq!(family.opener(KindOfFamily::Probe), at(&["inst", "p"]));
+        let solve_by_hand = |kind| {
+            let mut opener = solve(input("problem"), unknowns(), constraints());
+            opener.kind = kind;
+            opener
+                .bindings
+                .insert("deciding".to_owned(), constant(int(0b100001)));
+            by_hand(
+                solved_int(read(&["inst", "s"]), 0),
+                solved_int(read(&["s"]), 1),
+                ("s", opener),
+            )
+        };
+        let solve_family =
+            |declared| family.design(KindOfFamily::Solve, &designed(&deciding, declared));
+        assert_eq!(
+            solve_family(OpenerDeclared::AsItsKind),
+            solve_by_hand(ToyKind::Solve)
+        );
+        assert_eq!(
+            solve_family(OpenerDeclared::AsAProbe),
+            solve_by_hand(ToyKind::Probe)
+        );
+        assert_eq!(family.opener(KindOfFamily::Solve), at(&["inst", "s"]));
     }
 
     #[test]

@@ -8,7 +8,6 @@ tests/infra/test_trampoline_decode_ratchet.sh. Later S15 leaves add their rows t
 this file. Run this file directly to print each row's measured count.
 """
 
-import fnmatch
 import re
 import sys
 import unittest
@@ -22,7 +21,7 @@ sys.path.insert(0, str(INFRA_DIR))
 
 import rust_construct_ratchet as rcr  # noqa: E402
 from rust_construct_ratchet_fixtures import (  # noqa: E402
-    TempRoot, cfg_test_module, rust_fn, write_file)
+    TempRoot, appended_sample, cfg_test_module, reverted_edit, rust_fn, write_file)
 
 RUST_SOURCES = "crates/*/src/**/*.rs"
 GUI_SOURCES = "gui/src-tauri/src/**/*.rs"
@@ -167,28 +166,10 @@ def result_type_write(structure):
                       + r'(?:\.(?:to_string|to_owned|into)\(\))?\s*,')
 
 
-def _is_excluded(path, excluded, excluded_names):
-    name = path.rsplit("/", 1)[-1]
-    return (any(path.startswith(entry) if entry.endswith("/") else path == entry
-                for entry in excluded)
-            or any(fnmatch.fnmatchcase(name, pattern) for pattern in excluded_names))
-
-
-def scan_set(root, globs, excluded, excluded_names=()):
-    """Repo-relative posix paths the globs match, minus each path equal to an
-    excluded file entry or under an excluded directory entry (ending in '/'),
-    and minus each path whose file name matches an excluded name pattern."""
-    root = Path(root)
-    matched = {path.relative_to(root).as_posix()
-               for glob in globs for path in root.glob(glob) if path.is_file()}
-    return tuple(sorted(path for path in matched
-                        if not _is_excluded(path, excluded, excluded_names)))
-
-
 def reify_eval_production(root, excluded=()):
     """reify-eval's src/ files minus its test-only files (a `#[cfg(test)] mod`
     declared from a parent, which the lexer cannot see) and `excluded`."""
-    return scan_set(root, (REIFY_EVAL_SOURCES,), excluded, SRC_TEST_ONLY_NAMES)
+    return rcr.scan_set(root, (REIFY_EVAL_SOURCES,), excluded, SRC_TEST_ONLY_NAMES)
 
 
 def param_literal(param):
@@ -228,7 +209,7 @@ def decoded_param_read_row(production, row_id, param, lowered_by):
                    construct=param_literal(param),
                    view=rcr.View.STARTS_IN_CODE,
                    paths=tuple(path for path in production
-                               if not _is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()), ())),
+                               if not rcr.is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()))),
                    baseline=baseline, target=target, lowered_by=lowered_by)
 
 
@@ -260,8 +241,8 @@ def result_type_literal_rows(root):
     The scan drops the test-only trees and every `#[cfg(test)]`-declared
     `*tests.rs` / `*test_support*.rs` file, which the lexer cannot see."""
     # One scan for every row: the rows differ only by their owner.
-    production = scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
-                          SRC_TEST_ONLY_NAMES)
+    production = rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
+                              SRC_TEST_ONLY_NAMES)
     return tuple(result_type_literal_row(production, row_id, structure, owner, lowered_by)
                  for row_id, structure, owner, lowered_by in RESULT_TYPE_LITERALS)
 
@@ -281,7 +262,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-literal",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
+                paths=rcr.scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
                 baseline=1, target=0,
                 lowered_by="#9899 lowers modal_ops.rs's DisplacementTimeHistory literal; "
                            "ε #8690, ζ₀ #9287 and ζ #8693 lowered it"),
@@ -294,7 +275,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-gui",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=scan_set(root, (GUI_SOURCES,), GUI_TEST_ONLY),
+                paths=rcr.scan_set(root, (GUI_SOURCES,), GUI_TEST_ONLY),
                 baseline=2, target=2,
                 lowered_by="exempt gui display defaults; S25 splits engine.rs, "
                            "#7867 retires the field"),
@@ -333,9 +314,9 @@ def rows(root):
         rcr.Row(row_id="grid-index",
                 construct=GRID_INDEX,
                 view=rcr.View.CODE,
-                paths=scan_set(root, (RUST_SOURCES, GUI_SOURCES),
-                               (SAMPLED_FIELD_LAYOUT_OWNER,) + GUI_TEST_ONLY,
-                               SRC_TEST_ONLY_NAMES),
+                paths=rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES),
+                                   (SAMPLED_FIELD_LAYOUT_OWNER,) + GUI_TEST_ONLY,
+                                   SRC_TEST_ONLY_NAMES),
                 baseline=4, target=2,
                 lowered_by="#8789 routes resample.rs's classify_grid_misses read and gui "
                            "engine.rs's sample_stride_field_nearest read; hold: "
@@ -403,13 +384,6 @@ def write_clean_twin(root):
             write_file(root, sample_file(row.row_id), rust_fn(*samples), mode="a")
 
 
-def append_sample(root, rel, line):
-    """Append one sample to `rel`; return its 'path:line'."""
-    start = (root / rel).read_text(encoding="utf-8").count("\n")
-    write_file(root, rel, rust_fn(line), mode="a")
-    return f"{rel}:{start + 2}"
-
-
 def evaluate_by_id(root):
     return {result.row.row_id: result for result in rcr.evaluate(rows(root), root)}
 
@@ -443,14 +417,16 @@ class ScanSet(TempRoot):
                    "crates/reify-eval/src/engine_eval.rs")
         for rel in kept + dropped:
             self.write(rel, rust_fn())
-        self.assertEqual(scan_set(self.root, (RUST_SOURCES,), EXCLUSIONS), tuple(sorted(kept)))
+        self.assertEqual(rcr.scan_set(self.root, (RUST_SOURCES,), EXCLUSIONS),
+                         tuple(sorted(kept)))
 
     def test_gui_scan_keeps_production_and_drops_the_test_tree(self):
         kept = ("gui/src-tauri/src/engine.rs", "gui/src-tauri/src/debug_server/tools.rs")
         dropped = ("gui/src-tauri/src/tests/engine_tests.rs",)
         for rel in kept + dropped:
             self.write(rel, rust_fn())
-        self.assertEqual(scan_set(self.root, (GUI_SOURCES,), GUI_TEST_ONLY), tuple(sorted(kept)))
+        self.assertEqual(rcr.scan_set(self.root, (GUI_SOURCES,), GUI_TEST_ONLY),
+                         tuple(sorted(kept)))
 
     def test_reify_eval_production_drops_test_only_names_and_other_crates(self):
         kept = (MODAL_OPS, ELASTIC_STATIC, STDLIB_INPUTS + "mod.rs")
@@ -482,12 +458,11 @@ class RowsFlagAndClear(TempRoot):
                 self.assertIsNone(result.violation, result.violation)
 
     def test_one_more_in_a_scanned_file_reds(self):
+        write_clean_twin(self.root)
         for row_id, line in FIXTURE_LINES.items():
             with self.subTest(row_id):
-                root = self.fresh_root()
-                write_clean_twin(root)
-                location = append_sample(root, sample_file(row_id), line)
-                result = evaluate_row(root, row_id)
+                with appended_sample(self.root, sample_file(row_id), line) as location:
+                    result = evaluate_row(self.root, row_id)
                 self.assertEqual(result.count, result.row.baseline + 1)
                 self.assertIsNotNone(result.violation)
                 self.assertIn(row_id, result.violation)
@@ -787,11 +762,13 @@ COUNTED = {
 
 class RowExclusions(TempRoot):
 
+    def setUp(self):
+        super().setUp()
+        write_clean_twin(self.root)
+
     def evaluate_case(self, row_id, case):
-        root = self.fresh_root()
-        write_clean_twin(root)
-        write_file(root, case.rel or sample_file(row_id), case.text, mode="a")
-        return evaluate_row(root, row_id)
+        with reverted_edit(self.root, case.rel or sample_file(row_id), case.text):
+            return evaluate_row(self.root, row_id)
 
     def test_excluded_spellings_do_not_count(self):
         for row_id, cases in NOT_COUNTED.items():
@@ -820,16 +797,17 @@ class LiveTree(unittest.TestCase):
                 self.assertTrue((REPO_ROOT / entry).exists(), f"{entry} names no path")
 
     def test_every_allowlisted_pair_still_spells_its_param(self):
-        for param, rels in PARAM_LABEL_ALLOWLIST.items():
-            for rel in rels:
-                with self.subTest(param=param, rel=rel):
-                    probe = rcr.Row(row_id=f"allowlist-probe-{param}",
-                                    construct=param_literal(param),
-                                    view=rcr.View.STARTS_IN_CODE, paths=(rel,),
-                                    baseline=0, target=0, lowered_by="allowlist liveness")
-                    (result,) = rcr.evaluate((probe,), REPO_ROOT)
-                    self.assertGreater(result.count, 0,
-                                       f"stale allowlist entry: {rel} no longer spells {param!r}")
+        pairs = tuple((param, rel) for param, rels in PARAM_LABEL_ALLOWLIST.items()
+                      for rel in rels)
+        probes = tuple(rcr.Row(row_id=f"allowlist-probe-{param}-{rel}",
+                               construct=param_literal(param),
+                               view=rcr.View.STARTS_IN_CODE, paths=(rel,),
+                               baseline=0, target=0, lowered_by="allowlist liveness")
+                       for param, rel in pairs)
+        for (param, rel), result in zip(pairs, rcr.evaluate(probes, REPO_ROOT), strict=True):
+            with self.subTest(param=param, rel=rel):
+                self.assertGreater(result.count, 0,
+                                   f"stale allowlist entry: {rel} no longer spells {param!r}")
 
     def test_every_row_sits_exactly_at_its_baseline(self):
         for result in rcr.evaluate(rows(REPO_ROOT), REPO_ROOT):

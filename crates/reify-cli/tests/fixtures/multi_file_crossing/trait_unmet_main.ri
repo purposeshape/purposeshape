@@ -1,0 +1,11 @@
+module trait_unmet_main
+
+import seals
+
+structure def Washer : Seal {
+    param width : Length = 2mm
+}
+
+structure def Entry {
+    sub w = Washer()
+}

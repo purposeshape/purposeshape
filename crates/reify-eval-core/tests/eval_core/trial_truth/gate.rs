@@ -12,6 +12,7 @@ use super::families::count::a_count_on_trial;
 use super::families::failure::a_failure_by_value;
 use super::families::guard::a_guard_on_trial;
 use super::families::instance::an_instance_given_an_argument;
+use super::families::opener_inside_an_instance::an_opener_inside_an_instance;
 use super::families::opener_met::an_opener_met_under_the_trial;
 use super::families::shape::a_shape_under_the_trial;
 use super::fixed::ring::{self, a_ring_at_the_opener};
@@ -265,6 +266,46 @@ pub const INSTANCE_AS_A_SOLVE_FAMILY: [Count; 13] = [
     Count::NotDepended,
     Count::ArgumentOnTrialThroughADeclarerThatDidNot,
     Count::ThroughADeclarerThatDepended,
+    Count::Decided,
+    Count::DecidedNotAtTheFirst,
+    Count::NoCandidateHolds,
+    Count::ComparedByK8,
+    Count::ComparedByK9,
+];
+
+/// What the family "an opener inside an instance" as a probe family must
+/// reach: a trial whose first read through its view names a passed
+/// binding; an argument on trial read through a declarer that did not
+/// depend; and reads K1 leaves out, of the instance whose members input
+/// the edit replaced u in.
+pub const OPENER_INSIDE_AS_A_PROBE_FAMILY: [Count; 11] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::LeftOutByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::ArgumentOnTrialThroughADeclarerThatDidNot,
+    Count::FirstReadThroughAViewNamingAPassedBinding,
+];
+
+/// What the family "an opener inside an instance" as a solve family must
+/// reach: as a probe family, with each slot on trial a part of the solve
+/// inside the instance, and the counts of a solve deciding past its first
+/// candidate and of none holding.
+pub const OPENER_INSIDE_AS_A_SOLVE_FAMILY: [Count; 14] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::LeftOutByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::ArgumentOnTrialThroughADeclarerThatDidNot,
+    Count::FirstReadThroughAViewNamingAPassedBinding,
     Count::Decided,
     Count::DecidedNotAtTheFirst,
     Count::NoCandidateHolds,
@@ -537,6 +578,28 @@ fn a_solve_s_trials_over_an_instance_given_an_argument_are_the_truth_about_the_d
         KindOfFamily::Solve,
         &solve_gate_cold_and(&[]),
         &INSTANCE_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+fn a_probe_s_reads_from_inside_an_instance_through_passed_bindings_are_the_truth_about_the_supposed_design()
+ {
+    walked(
+        &an_opener_inside_an_instance(),
+        KindOfFamily::Probe,
+        &probe_gate_cold_and(&[]),
+        &OPENER_INSIDE_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_solve_s_trials_from_inside_an_instance_through_passed_bindings_are_the_truth_about_the_decided_design()
+ {
+    walked(
+        &an_opener_inside_an_instance(),
+        KindOfFamily::Solve,
+        &solve_gate_cold_and(&[]),
+        &OPENER_INSIDE_AS_A_SOLVE_FAMILY,
     );
 }
 

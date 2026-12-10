@@ -615,8 +615,6 @@ fk-9e9f9b36fbcc, x_finding_part fk-e2a244cfb575).
 - Root prose → one `//!` pointer line (D5). In β₄ the one member citing esc-5056-11 gets the same pointer.
 - β₅ also points `tests/infra/test_heavy_filter_atoms.sh` at `harness_fea_solver_e2e/main.rs` and deletes
   harness_geometry's stale "~700 lines" claim with the rest of the prose.
-- `tests/infra/affected-crates-direct-sets.tsv` rows that name old root paths are a pinned input corpus, not a
-  tree oracle. Leave them; #9319 retires B13.
 - **Done when:**
   - BT1: record the `cargo nextest list -p <crate>` test count in the commit message;
   - BT3 compiles;
@@ -744,8 +742,7 @@ review-all-reify-20261010; rulings R4, R6).
 - **Done when:**
   - BT12 and BT13 are green;
   - `tests/infra/test_harness_kloc_cap.sh` does not exist;
-  - `git grep -n test_harness_kloc_cap -- scripts tests .config ':!tests/infra/affected-crates-direct-sets.tsv'` is
-    empty;
+  - `git grep -n test_harness_kloc_cap -- scripts tests .config` is empty;
   - the delivered-check re-scan is done, widening #8700's `kloc-warn-ratchet-deleted` if a dependent of #8700 is
     still open.
 

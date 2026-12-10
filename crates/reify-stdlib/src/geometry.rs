@@ -378,7 +378,66 @@ fn affine_mat3_inv(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     ])
 }
 
+/// The exact set of names `eval_geometry` evaluates: the dispatcher declines any
+/// name not listed here, so an arm without an entry is dead. reify-eval's
+/// `registry_drift_tests` pins this list against the compiler's builtin
+/// families.
+pub const GEOMETRY_DISPATCH_NAMES: &[&str] = &[
+    "determined",
+    "undetermined",
+    "constrained",
+    "partially_determined",
+    "frame3_identity",
+    "frame3",
+    "transform3",
+    "transform3_identity",
+    "affine_identity",
+    "affine_scale",
+    "affine_shear_xy",
+    "affine_shear_xz",
+    "affine_shear_yx",
+    "affine_shear_yz",
+    "affine_shear_zx",
+    "affine_shear_zy",
+    "affine_translate",
+    "affine_map",
+    "affine_from_transform",
+    "frame_to_frame",
+    "transform_exp",
+    "transform_log",
+    "transform_inverse",
+    "transform_compose",
+    "plane_xy",
+    "plane_xz",
+    "plane_yz",
+    "axis_x",
+    "axis_y",
+    "axis_z",
+    "midplane",
+    "axis_through",
+    "plane_through",
+    "offset",
+    "frame_at",
+    "bbox",
+    "bbox_size",
+    "bbox_center",
+    "point2",
+    "point3",
+    "vec2",
+    "vec3",
+    "sample",
+    "gradient",
+    "divergence",
+    "curl",
+    "project",
+    "affine_compose",
+    "affine_inverse",
+];
+
 pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
+    if !GEOMETRY_DISPATCH_NAMES.contains(&name) {
+        return None;
+    }
     Some(match name {
         // --- Determinacy predicates (stubs) ---
         "determined" => Value::Undef,
@@ -2542,7 +2601,7 @@ fn diagnose_bbox_corners(min: &Value, max: &Value) -> Option<reify_core::Diagnos
 mod tests {
     use std::sync::Arc;
 
-    use super::construct_point_or_vector;
+    use super::{GEOMETRY_DISPATCH_NAMES, construct_point_or_vector, eval_geometry};
     use crate::eval_builtin;
     use reify_core::DimensionVector;
     use reify_ir::Value;
@@ -9803,6 +9862,17 @@ mod tests {
                 "{label}: the arity-3 offset is the γ relation, not this gate's \
                  to reject; got {:?}",
                 super::diagnose("offset", &args)
+            );
+        }
+    }
+
+    #[test]
+    fn every_listed_name_is_claimed_by_eval_geometry() {
+        for &name in GEOMETRY_DISPATCH_NAMES {
+            assert!(
+                eval_geometry(name, &[]).is_some(),
+                "GEOMETRY_DISPATCH_NAMES carries {name:?} but eval_geometry \
+                 has no arm for it"
             );
         }
     }
