@@ -280,7 +280,7 @@ pub fn per_joint_jacobian_local(joint: &Value) -> Option<[f64; 6]> {
 ///
 /// For each `i ∈ free_indices`, the joint at `values[i]` contributes
 /// `JointValue::as_f64_slice().len()` columns (1 for Scalar, 2 for Cyl, 3 for
-/// Planar, 4 for Sphere — equal to `JointKind::flat_len()`).  Each column
+/// Planar, 4 for Sphere — equal to `JointKind::storage_width()`).  Each column
 /// perturbs one storage f64 by `±eps`, evaluates `chain_transform` at both
 /// perturbed values, and computes
 /// `transform_log(transform_inverse(T_minus) ⋅ T_plus) / (2*eps)` to recover
@@ -294,7 +294,7 @@ pub fn per_joint_jacobian_local(joint: &Value) -> Option<[f64; 6]> {
 /// `chain.len() != values.len()`, or any `chain_transform` along the way
 /// produces `None`.
 ///
-/// Sphere slots contribute 4 raw-storage columns (matching `flat_len = 4`).
+/// Sphere slots contribute 4 raw-storage columns (matching `storage_width = 4`).
 /// This is the shipped, PRD-ratified contract (§5.3) — no switch to 3
 /// body-frame angular tangent columns is pending.  The redundant fourth
 /// column reflects the off-manifold direction in unit-quaternion storage;
@@ -590,7 +590,7 @@ pub fn extract_loop_closure_chains(
     // `append_body` produces: it means a hand-built chain_a carrying such a
     // link would still resolve.
     //
-    // Free-variable membership is `is_driving_kind`, so `fixed` and
+    // Free-variable membership is `JointKind::is_driving`, so `fixed` and
     // `coupling` never get a free variable.  A coupling's slot carries its
     // parent's value; when that parent is free, the solver keeps chain_b's
     // coupled slots in step with it (`propagate_to_couplings`).  chain_a is
@@ -620,7 +620,7 @@ pub fn extract_loop_closure_chains(
             // KIND, not by the resolved value: a genuinely free prismatic
             // whose range midpoint happens to be 0.0 must stay free, so
             // matching on `JointValue::Scalar(0.0)` would be wrong.
-            if joint_kind(joint).is_some_and(is_driving_kind) {
+            if joint_kind(joint).is_some_and(JointKind::is_driving) {
                 free_b.push(i);
             }
         }
@@ -652,25 +652,6 @@ pub(crate) fn joint_kind(joint: &Value) -> Option<JointKind> {
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// Whether a joint of `kind` has a motion variable of its own, and so may be a
-/// loop-closure free variable: a `coupling` takes its parent's motion and a
-/// `fixed` link has none.
-///
-/// The typed twin of `joints::is_driving_joint`, which gates `bind` / `dim` /
-/// `sweep`. It is not called from here because `joints` sits in a module cycle
-/// this module stays out of (`scripts/assert-module-scc.py`);
-/// `is_driving_kind_agrees_with_is_driving_joint` pins the two together.
-pub(crate) fn is_driving_kind(kind: JointKind) -> bool {
-    match kind {
-        JointKind::Prismatic
-        | JointKind::Revolute
-        | JointKind::Cylindrical
-        | JointKind::Planar
-        | JointKind::Spherical => true,
-        JointKind::Coupling | JointKind::Fixed => false,
     }
 }
 

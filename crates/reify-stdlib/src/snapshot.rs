@@ -252,7 +252,7 @@ pub(crate) fn eval_snapshot(name: &str, args: &[Value]) -> Option<Value> {
             // Per-loop converged free-variable values, threaded into the
             // Snapshot Map's `free_values` key (task 2678 step-6).  Outer
             // List length == loop_closures.len(); inner List length == the
-            // loop's flat Newton-state width (sum of `JointKind::flat_len`,
+            // loop's flat Newton-state width (sum of `JointKind::storage_width`,
             // Sphere = 4), not its free-joint count; leaves are
             // `Value::Real` carrying SI-unit values (matches the warm-start
             // arg shape in step-8).

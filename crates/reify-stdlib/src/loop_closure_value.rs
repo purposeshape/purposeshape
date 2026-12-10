@@ -2,16 +2,14 @@
 //!
 //! This module is the foundation of the kinematic-constraints-completion PRD.
 //! It introduces the typed motion-value enum [`JointValue`] (which packs the
-//! 1/2/3/4-component DOF storage for the seven joint kinds), the typed
-//! shape-descriptor enum [`JointKind`], and [`unflatten_dofs`], which converts a
-//! flat `&[f64]` buffer back into a `Vec<JointValue>` for the chain production
-//! functions in [`crate::loop_closure`] / [`crate::loop_closure_solver`].
+//! 1/2/3/4-component DOF storage for the seven joint kinds) and
+//! [`unflatten_dofs`], which converts a flat `&[f64]` buffer back into a
+//! `Vec<JointValue>` for the chain production functions in
+//! [`crate::loop_closure`] / [`crate::loop_closure_solver`]. The kind facts
+//! live on [`reify_ir::JointKind`], re-exported here.
 //!
-//! Correctness invariant — storage vs DOF:
-//!   * the *manifold* DOF per kind is 1 / 2 / 3 / 3.
-//!   * `JointKind::flat_len()` is the *storage* width (1, 1, 1, 1, 2, 3, 4).
-//!     Sphere stores 4 quaternion components but only has 3 rotational DOF, so
-//!     flatten/unflatten arithmetic uses `flat_len`, never the manifold count.
+//! Flatten/unflatten arithmetic uses `JointKind::storage_width`, never
+//! `JointKind::motion_dof`: Sphere stores 4 quaternion components for 3 DOF.
 //!
 //! The chain production functions (`chain_transform`, `loop_residual_twist`,
 //! `chain_jacobian_fd`, `solve_loop_closure`, `solve_loop_closure_with_diagnostics`)
@@ -36,26 +34,13 @@ pub enum JointValue {
     Sphere([f64; 4]),
 }
 
-/// Shape descriptor for a joint, mirroring `joints::JOINT_KINDS` 1:1.
-///
-/// Used by [`JointValue::from_slice`] and [`unflatten_dofs`] to drive the
-/// per-kind storage-width consumption from a flat `&[f64]` buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JointKind {
-    Prismatic,
-    Revolute,
-    Coupling,
-    Fixed,
-    Cylindrical,
-    Planar,
-    Spherical,
-}
+pub use reify_ir::JointKind;
 
 /// Failure modes for the fallible bridge constructors
 /// [`JointValue::from_slice`] and [`unflatten_dofs`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlattenError {
-    /// `dofs.len()` did not match `kind.flat_len()` in `from_slice`.
+    /// `dofs.len()` did not match `kind.storage_width()` in `from_slice`.
     WrongLen {
         kind: JointKind,
         expected: usize,
@@ -103,7 +88,7 @@ impl std::error::Error for FlattenError {}
 
 impl JointValue {
     /// Borrow the underlying storage as a contiguous slice of f64s.  Length
-    /// matches `JointKind::flat_len` for the corresponding kind (1, 2, 3, or 4).
+    /// matches `JointKind::storage_width` for the corresponding kind (1, 2, 3, or 4).
     pub fn as_f64_slice(&self) -> &[f64] {
         match self {
             JointValue::Scalar(x) => std::slice::from_ref(x),
@@ -114,9 +99,9 @@ impl JointValue {
     }
 
     /// Construct from a flat `&[f64]` slice keyed by `kind`.  Returns
-    /// `Err(FlattenError::WrongLen)` if `dofs.len() != kind.flat_len()`.
+    /// `Err(FlattenError::WrongLen)` if `dofs.len() != kind.storage_width()`.
     pub fn from_slice(kind: JointKind, dofs: &[f64]) -> Result<Self, FlattenError> {
-        let expected = kind.flat_len();
+        let expected = kind.storage_width();
         if dofs.len() != expected {
             return Err(FlattenError::WrongLen {
                 kind,
@@ -124,7 +109,7 @@ impl JointValue {
                 actual: dofs.len(),
             });
         }
-        // Length is now guaranteed to match flat_len for each kind, so the
+        // Length is now guaranteed to match storage_width for each kind, so the
         // array indexing below cannot panic.
         Ok(match kind {
             JointKind::Prismatic
@@ -138,55 +123,13 @@ impl JointValue {
     }
 }
 
-impl JointKind {
-    /// Map a canonical kind string from `joints::JOINT_KINDS` to a variant.
-    /// Returns `None` for any string not in that set.
-    ///
-    /// The 7 accepted strings mirror `crate::joints::JOINT_KINDS` exactly —
-    /// if a new kind is added there, a variant must be added here too.
-    ///
-    /// Not an impl of `std::str::FromStr`: that trait's signature is
-    /// `Result<Self, Self::Err>`, but the PRD §5.1 surface specifies an
-    /// `Option<JointKind>` return so unknown-kind callers can pattern-match
-    /// directly without dragging an error type through the API.
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Option<JointKind> {
-        match s {
-            "prismatic" => Some(JointKind::Prismatic),
-            "revolute" => Some(JointKind::Revolute),
-            "coupling" => Some(JointKind::Coupling),
-            "fixed" => Some(JointKind::Fixed),
-            "cylindrical" => Some(JointKind::Cylindrical),
-            "planar" => Some(JointKind::Planar),
-            "spherical" => Some(JointKind::Spherical),
-            _ => None,
-        }
-    }
-
-    /// Storage width (number of f64s `JointValue` of this kind occupies in
-    /// the flat buffer) — 1 for prismatic/revolute/coupling/fixed, 2 for
-    /// cylindrical, 3 for planar, **4** for spherical (quaternion).
-    pub fn flat_len(&self) -> usize {
-        match self {
-            JointKind::Prismatic
-            | JointKind::Revolute
-            | JointKind::Coupling
-            | JointKind::Fixed => 1,
-            JointKind::Cylindrical => 2,
-            JointKind::Planar => 3,
-            // Quaternion storage: w, x, y, z (not the manifold-DOF 3).
-            JointKind::Spherical => 4,
-        }
-    }
-}
-
 /// Total storage width of a flat buffer holding one `JointValue` per shape:
 /// the loop-closure Newton-state and warm-start width.
 pub fn flat_width(shapes: &[JointKind]) -> usize {
-    shapes.iter().map(JointKind::flat_len).sum()
+    shapes.iter().map(|k| k.storage_width()).sum()
 }
 
-/// Walk `shapes` in order and consume `kind.flat_len()` f64s from `dofs`
+/// Walk `shapes` in order and consume `kind.storage_width()` f64s from `dofs`
 /// per shape via [`JointValue::from_slice`].  Returns
 /// `Err(FlattenError::BufferTooShort)` on shortfall and
 /// `Err(FlattenError::BufferTooLong)` if trailing f64s remain.
@@ -194,7 +137,7 @@ pub fn unflatten_dofs(dofs: &[f64], shapes: &[JointKind]) -> Result<Vec<JointVal
     let mut out = Vec::with_capacity(shapes.len());
     let mut cursor: usize = 0;
     for (i, kind) in shapes.iter().enumerate() {
-        let width = kind.flat_len();
+        let width = kind.storage_width();
         if cursor + width > dofs.len() {
             return Err(FlattenError::BufferTooShort {
                 consumed: cursor,
@@ -202,7 +145,7 @@ pub fn unflatten_dofs(dofs: &[f64], shapes: &[JointKind]) -> Result<Vec<JointVal
             });
         }
         let chunk = &dofs[cursor..cursor + width];
-        // `chunk.len() == width == kind.flat_len()` so from_slice cannot fail
+        // `chunk.len() == width == kind.storage_width()` so from_slice cannot fail
         // here — the WrongLen branch is unreachable by construction.
         out.push(JointValue::from_slice(*kind, chunk)?);
         cursor += width;
