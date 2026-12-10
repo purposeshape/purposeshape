@@ -43,7 +43,7 @@ def production(root, globs, excluded=()):
 MODULE_PATH_FROM_NAME = re.compile(r'\bModulePath::single\((?!\s*")')
 STDLIB_ROOT_LITERAL = re.compile(r'"crates/reify-compiler/stdlib"')
 IMPORT_RESOLVER_CALL = re.compile(r'\.resolve_import_path\(')
-LSP_METHOD_LITERAL = re.compile(r'"(?:textDocument/[A-Za-z]*|initialized?|shutdown)"')
+LSP_METHOD_LITERAL = re.compile(r'"(?:textDocument/[A-Za-z/]*|initialized?|shutdown|exit)"')
 # A single-line arm reading its own binding's member list; `\b` keeps
 # `CompiledDeclaration` out, and the lazy `.*?` ends each match at its own arm.
 MEMBER_LIST_ARM = re.compile(r'\bDeclaration::[A-Z]\w*\(\s*(\w+)\s*\)\s*=>.*?\b\1\.members\b')
@@ -62,8 +62,8 @@ def rows(root):
                 view=rcr.View.CODE,
                 paths=production(root, (CLI_SOURCES,)),
                 baseline=1, target=0,
-                lowered_by="reify-cli's module_path_for_file onto γ #8778's "
-                           "module_path_for_entry (follow-up filed from #8755)"),
+                lowered_by="#11574 (reify-cli's module_path_for_file onto γ #8778's "
+                           "module_path_for_entry)"),
         rcr.Row(row_id="stdlib-root-literal",
                 construct=STDLIB_ROOT_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
@@ -178,9 +178,10 @@ class RowsFlagAndClear(TempRoot):
 
 
 class VacuityFloor(TempRoot):
-    """Every row's baseline is above 0, so a twin short of it reds every row."""
+    """A twin short of a row's positive baseline reds that row; a row lowered
+    to 0 has no floor and stays green."""
 
-    def test_a_twin_below_every_baseline_reds_every_row(self):
+    def test_a_twin_short_of_a_positive_baseline_reds_that_row(self):
         for short_by in (1, 10**6):
             with self.subTest(short_by=short_by):
                 root = self.fresh_root()
@@ -188,8 +189,11 @@ class VacuityFloor(TempRoot):
                 results = evaluate_by_id(root)
                 self.assertEqual(sorted(results), sorted(FIXTURE_LINES))
                 for row_id, result in results.items():
-                    with self.subTest(row_id):
-                        self.assertIn("below baseline", result.violation or "")
+                    with self.subTest(row_id, baseline=result.row.baseline):
+                        if result.row.baseline > 0:
+                            self.assertIn("below baseline", result.violation or "")
+                        else:
+                            self.assertIsNone(result.violation, result.violation)
 
 
 class Case(NamedTuple):
@@ -235,9 +239,11 @@ NOT_COUNTED = {
     ),
     "lsp-method-literal": (
         Case(rust_fn("    // " + HOVER_ARM)),
-        Case(rust_fn(r'    let s = "\"textDocument/hover\"";')),
+        # The raw line matches from the escaped quote, inside the literal.
+        Case(rust_fn(r'    let s = "\"textDocument/hover";')),
         Case(rust_fn('    let s = r#"method: "textDocument/hover""#;')),
         Case(rust_fn('    let a = ("initializeParams", "shutdownRequested");')),
+        Case(rust_fn('    let key = "exitCode";')),
         Case(cfg_test_module(HOVER_ARM)),
         Case(rust_fn("    " + HOVER_ARM), rel=LSP_METHOD_HOME),
         Case(rust_fn("    " + HOVER_ARM), rel="gui/src-tauri/src/tests/lsp_lane_routing_tests.rs"),
@@ -288,6 +294,7 @@ COUNTED = {
                          '"textDocument/didOpen"];'))),
         (1, Case(rust_fn("    " + HOVER_ARM), rel="gui/src-tauri/src/lsp_bridge.rs")),
         (1, Case(rust_fn('    let is_document = method.starts_with("textDocument/");'))),
+        (2, Case(rust_fn('    let (a, b) = ("textDocument/semanticTokens/full", "exit");'))),
     ),
     "member-list-arm": (
         (1, Case(rust_fn("        reify_ast::Declaration::Purpose(p) => "
