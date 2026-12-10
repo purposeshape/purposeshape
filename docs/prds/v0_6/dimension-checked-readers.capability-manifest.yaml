@@ -8,18 +8,22 @@ tasks:
     variants'
   capabilities:
   - name: reify-ir-is-a-reachable-home-for-both-crates
-    binding: grep — reify-ir/Cargo.toml deps reify-core + reify-ast; `pub enum Value`
+    binding: 'grep — reify-ir/Cargo.toml deps reify-core + reify-ast; `pub enum Value`
       at crates/reify-ir/src/value.rs:993; `pub struct StructureInstanceData` at :1277;
       `DiagnosticCode` ALREADY imported at value.rs:6; crates/reify-stdlib/Cargo.toml
       already deps reify-ir; crates/reify-eval/Cargo.toml:51 normal-deps reify-stdlib
       (edge runs eval -> stdlib, so stdlib can never reach reify-eval). Verified at
-      decompose HEAD efba5a8036.
+      decompose HEAD efba5a8036. CORRECTED 2026-12-10 by #11702: kernel-interface α₄
+      (#8933) moves value.rs into the crates/reify-ir/src/value/ directory module;
+      delivered_check.paths names both shapes and a grep row matches when any path
+      matches. Pattern and expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: pub struct StructureInstanceData
       paths:
       - crates/reify-ir/src/value.rs
+      - crates/reify-ir/src/value
       expect: present
   - name: relocation-landed-with-self-paths-rewritten
     binding: 'FALSIFIES PRD §3 Leg A / §6 decision 8 / §5 seam row, all of which say
