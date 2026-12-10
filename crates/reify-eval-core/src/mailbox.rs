@@ -55,6 +55,15 @@ pub struct Viewed<T: ?Sized> {
     pub depended: bool,
 }
 
+impl<T: ?Sized> Clone for Viewed<T> {
+    fn clone(&self) -> Self {
+        Self {
+            outcome: self.outcome.clone(),
+            depended: self.depended,
+        }
+    }
+}
+
 pub(crate) enum Posted {
     Ask(Ask),
     Nothing,

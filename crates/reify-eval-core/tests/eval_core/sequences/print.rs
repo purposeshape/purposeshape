@@ -7,7 +7,8 @@ use reify_eval_core::{Limit, Link, Space, Step, StepKey};
 use super::case::{Case, HostEvent, Then};
 use super::design::{
     Bind, Decl, Key, ModelPath, PartType, Site, ToyKind, Val, call, cell, collection, constraint,
-    guard, measure, picker, probe, scope, shape, solve, solved_flag, solved_int, unknown,
+    guard, measure, nondet_shape, picker, probe, scope, shape, solve, solved_flag, solved_int,
+    unknown,
 };
 use crate::toy;
 
@@ -158,6 +159,7 @@ fn bind_text(bind: &Bind) -> String {
 
 fn kind_text(kind: ToyKind) -> String {
     match kind {
+        ToyKind::Shape(claim) => format!("ToyKind::Shape(Claim::{claim:?})"),
         ToyKind::Solved(part_type) => format!("ToyKind::Solved(PartType::{part_type:?})"),
         kind => format!("ToyKind::{kind:?}"),
     }
@@ -217,10 +219,13 @@ fn decl_text(decl: &Decl) -> String {
     {
         return format!("collection({}, {})", bind_text(&count), bind_text(&element));
     }
-    if let Some(side) = bound("side")
-        && *decl == shape(side.clone())
-    {
-        return format!("shape({})", bind_text(&side));
+    if let Some(side) = bound("side") {
+        if *decl == shape(side.clone()) {
+            return format!("shape({})", bind_text(&side));
+        }
+        if *decl == nondet_shape(side.clone()) {
+            return format!("nondet_shape({})", bind_text(&side));
+        }
     }
     if let Some(of) = bound("shape")
         && *decl == measure(of.clone())
@@ -424,6 +429,7 @@ mod tests {
                         ),
                         (step("m8"), solved_int(declarer([step("m7")]), 0)),
                         (step("m9"), solved_flag(declarer([step("m7")]), 1)),
+                        (step("m11"), nondet_shape(input("i"))),
                         (
                             step("m10"),
                             probe(
@@ -452,6 +458,10 @@ mod tests {
                 (
                     root("odd"),
                     declaration(decl(ToyKind::Collection, [("count", input("n"))])),
+                ),
+                (
+                    root("sideless"),
+                    declaration(decl(ToyKind::Shape(Claim::NotDeterministic), [])),
                 ),
                 (
                     root("k"),
@@ -523,13 +533,14 @@ fn printed_case() {
             (root("k"), declaration(when(call([input("i"), constant(int(2))], input("calls")), input("f")))),
             (root("odd"), declaration(decl(ToyKind::Collection, [("count", input("n"))]))),
             (root("r"), declaration(scope("s"))),
+            (root("sideless"), declaration(decl(ToyKind::Shape(Claim::NotDeterministic), []))),
             (root("solved"), declaration(decl(ToyKind::Solved(PartType::Flag), [("solve", input("f"))]))),
             (named("calls"), calls_value([site(&[1, 7], true, -1, cell([input("x")])), Site { sites: vec![2], each: false, offset: 0, argument: String::from("given"), callee: cell([]) }])),
             (named("e"), declaration(cell([input("x")]))),
             (named("f"), flag(true)),
             (named("i"), int(-3)),
             (named("problem"), problem([vec![Part::Int(-1), Part::Flag(true)], vec![]], 2)),
-            (named("s"), members([(step("m0"), cell([input("i"), declarer([step("m1"), index(2)]), passed("count", [index(0)])])), (step("m1"), collection(input("n"), input("e"))), (step("m10"), probe(input("problem"), [declarer([step("m0")])], [declarer([step("m0")])])), (step("m2"), picker(input("i"), declarer([step("m1")]))), (step("m3"), divided(cell([input("i")]), declarer([step("m0")]))), (step("m4"), shape(input("i"))), (step("m5"), measure(declarer([step("m4")]))), (step("m7"), solve(input("problem"), [declarer([step("m8")]), declarer([step("m9")])], [declarer([step("m0")])])), (step("m8"), solved_int(declarer([step("m7")]), 0)), (step("m9"), solved_flag(declarer([step("m7")]), 1)), (reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Name("m6".into())), shape(input("i")))])),
+            (named("s"), members([(step("m0"), cell([input("i"), declarer([step("m1"), index(2)]), passed("count", [index(0)])])), (step("m1"), collection(input("n"), input("e"))), (step("m10"), probe(input("problem"), [declarer([step("m0")])], [declarer([step("m0")])])), (step("m11"), nondet_shape(input("i"))), (step("m2"), picker(input("i"), declarer([step("m1")]))), (step("m3"), divided(cell([input("i")]), declarer([step("m0")]))), (step("m4"), shape(input("i"))), (step("m5"), measure(declarer([step("m4")]))), (step("m7"), solve(input("problem"), [declarer([step("m8")]), declarer([step("m9")])], [declarer([step("m0")])])), (step("m8"), solved_int(declarer([step("m7")]), 0)), (step("m9"), solved_flag(declarer([step("m7")]), 1)), (reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Name("m6".into())), shape(input("i")))])),
         ]),
         events: vec![
             HostEvent::Edit { from: 0, changes: vec![(named("i"), Some(int(4))), (named("f"), None)] },

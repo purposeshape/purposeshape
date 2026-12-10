@@ -142,7 +142,16 @@ impl Core {
 
     /// A new store holding each result `keep` accepts, with what leads to
     /// it, sharing those results with this core, which is left as it was.
-    /// `keep` sees every stored result once.
+    /// `keep` sees every stored result once, with its kind and whether it
+    /// was claimed deterministic (PRD 5.2): a host can hand a new core the
+    /// results that were not, so that the new core evaluates as this one
+    /// did given those results. A view-opener whose trials took a result
+    /// that is not deterministic is not deterministic, whatever its body
+    /// claims, so it is among them. A result that holds a thing inside a
+    /// resource stays good only where a resource can reach that thing, as
+    /// with `into_store`: a host that hands such a result to another core
+    /// gives that core such a resource, or leaves the result out. The core
+    /// does not check this (Leo's ruling of esc-10571-3, contract Part C).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }

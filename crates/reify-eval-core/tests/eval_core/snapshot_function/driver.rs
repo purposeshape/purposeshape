@@ -264,8 +264,8 @@ pub struct Driver<'f> {
 impl<'f> Driver<'f> {
     /// A host of `family`'s initial snapshot, made whole, on a core of
     /// `kinds`, the probe, the debug mode and the toy kernel, on an empty
-    /// store, as `sequences::session::core_with_probe` builds it. Its runs
-    /// are not logged.
+    /// store, as `sequences::session::core_with_probe` builds it but for
+    /// its re-runs of determinism claims. Its runs are not logged.
     pub fn new(family: &'f Family, kinds: Builder) -> Self {
         Self::with_kinds::<Plain>(family, kinds, false)
     }
@@ -634,6 +634,12 @@ impl<'f> Driver<'f> {
                     path,
                     rederived: format!("{rederived:?}"),
                 }),
+                Event::ClaimFailed { .. } => {
+                    unreachable!(
+                        "the driver's kinds claim determinism truly, and its core is not set to \
+                         re-run claims"
+                    )
+                }
                 Event::Progress { .. } => {}
             }
         }

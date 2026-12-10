@@ -83,7 +83,7 @@ impl Kind for Gather {
     async fn run(cx: &Cx) -> Produced<Self::Out> {
         let refs = ["input", "unset", "node", "node", "wrong"]
             .map(|name| Wanted::from(Ref::binding(name)));
-        Produced::Outcome(Outcome::of(cx.read_all::<i64>(&refs).await))
+        Produced::Deterministic(Outcome::of(cx.read_all::<i64>(&refs).await))
     }
 }
 
@@ -146,7 +146,7 @@ impl Kind for ReadsNothing {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<usize> {
-        Produced::Outcome(Outcome::of(cx.read_all::<i64>(&[]).await.len()))
+        Produced::Deterministic(Outcome::of(cx.read_all::<i64>(&[]).await.len()))
     }
 }
 

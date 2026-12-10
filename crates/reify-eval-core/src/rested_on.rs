@@ -295,6 +295,10 @@ pub(crate) struct Recording<N> {
     /// Whether what the trials rested on cannot be recorded, so the run
     /// is filed nowhere.
     unfileable: bool,
+    /// Whether the trials took an answer not claimed deterministic, which
+    /// makes the opener's result not deterministic. It survives `refuse`,
+    /// since a refused opener still answers, and enters no record.
+    took_nondeterministic: bool,
 }
 
 impl<N> Default for Recording<N> {
@@ -309,6 +313,7 @@ impl<N> Default for Recording<N> {
             recipes: BTreeSet::new(),
             declared_by_independent_runs: BTreeSet::new(),
             unfileable: false,
+            took_nondeterministic: false,
         }
     }
 }
@@ -489,6 +494,18 @@ impl<N: Ord + Copy> Recording<N> {
     /// Notes that what the trials rested on cannot be recorded.
     pub fn refuse(&mut self) {
         self.unfileable = true;
+    }
+
+    /// Notes that the trials took an answer not claimed deterministic.
+    pub fn took_nondeterministic(&mut self) {
+        self.took_nondeterministic = true;
+    }
+
+    /// Whether the trials took an answer not claimed deterministic, so
+    /// that the opener's result is not deterministic either (contract
+    /// 5.6), whatever its body claims.
+    pub fn trials_took_nondeterministic(&self) -> bool {
+        self.took_nondeterministic
     }
 
     /// The record of what the run of the opener at `opener`, declared as

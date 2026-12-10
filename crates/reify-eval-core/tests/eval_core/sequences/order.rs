@@ -51,7 +51,7 @@ mod tests {
                     turns.0 - 1
                 })
                 .await;
-            Produced::Outcome(Outcome::of(before))
+            Produced::Deterministic(Outcome::of(before))
         }
     }
 
@@ -126,11 +126,11 @@ mod tests {
 
         async fn run(cx: &Cx) -> Produced<i64> {
             let Outcome::Value(shape) = cx.read::<BoxShape>(&Ref::binding("shape")).await else {
-                return Produced::Outcome(Outcome::Absent);
+                return Produced::Deterministic(Outcome::Absent);
             };
             cx.exclusive(move |kernel: &mut ToyKernel, _| kernel.mark(shape.handle.0))
                 .await;
-            Produced::Outcome(Outcome::of(1))
+            Produced::Deterministic(Outcome::of(1))
         }
     }
 
@@ -145,12 +145,12 @@ mod tests {
 
         async fn run(cx: &Cx) -> Produced<i64> {
             let Outcome::Value(shape) = cx.read::<BoxShape>(&Ref::binding("shape")).await else {
-                return Produced::Outcome(Outcome::Absent);
+                return Produced::Deterministic(Outcome::Absent);
             };
             let marked = cx
                 .exclusive(move |kernel: &mut ToyKernel, _| kernel.is_marked(shape.handle.0))
                 .await;
-            Produced::Outcome(Outcome::of(i64::from(marked)))
+            Produced::Deterministic(Outcome::of(i64::from(marked)))
         }
     }
 
