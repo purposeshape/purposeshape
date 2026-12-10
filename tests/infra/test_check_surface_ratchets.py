@@ -23,7 +23,62 @@ import rust_construct_ratchet as rcr  # noqa: E402
 from rust_construct_ratchet_fixtures import (  # noqa: E402
     TempRoot, appended_sample, cfg_test_module, reverted_edit, rust_fn, write_file)
 
-ROWS = ()
+LSP = "crates/reify-lsp/src/diagnostics.rs"
+CHECKER = "crates/reify-constraints/src/lib.rs"
+ENGINE_CONSTRAINTS = "crates/reify-eval/src/engine_constraints.rs"
+UNMEASURED = "crates/reify-eval/src/unmeasured_attribution.rs"
+TOLERANCE_COMBINE = "crates/reify-eval/src/tolerance_combine.rs"
+GRAPH = "crates/reify-eval/src/graph.rs"
+INVARIANTS = "crates/reify-eval/src/invariants.rs"
+GUI_ENGINE = "gui/src-tauri/src/engine.rs"
+
+ROWS = (
+    # §8 C3: the LSP's rebuilt-message skip-set.
+    rcr.Row(row_id="C3",
+            construct=re.compile(r"\bviolated_messages\b"),
+            view=rcr.View.CODE,
+            paths=(LSP,),
+            baseline=2, target=2,
+            lowered_by="frozen: no S12 leaf lowers it (PRD §8, rulings of 2026-11-26)"),
+    # §8 C4: verdict-grammar format strings.
+    rcr.Row(row_id="C4",
+            construct=re.compile(r'"constraint \{[^"{}]*\} (?:violated|indeterminate)\b'),
+            view=rcr.View.STARTS_IN_CODE,
+            paths=(CHECKER, ENGINE_CONSTRAINTS, UNMEASURED, LSP),
+            baseline=7, target=7,
+            lowered_by="frozen: β #9024 cancelled, γ #9025 narrowed "
+                       "(PRD §8, rulings of 2026-11-26)"),
+    # §8 C5: the achieved table's string-keyed membership test.
+    rcr.Row(row_id="C5",
+            construct=re.compile(r"\brealization_belongs_to\b"),
+            view=rcr.View.CODE,
+            paths=(TOLERANCE_COMBINE,),
+            baseline=2, target=0, lowered_by="ε2 #9020"),
+    # §8 C8: guard-value Bool(true|false) match arms.
+    rcr.Row(row_id="C8",
+            construct=re.compile(r"\bBool\((?:true|false)\)\)?\s*=>"),
+            view=rcr.View.CODE,
+            paths=(ENGINE_CONSTRAINTS, GRAPH, INVARIANTS),
+            baseline=6, target=0, lowered_by="κ #9029"),
+    # §8 C9: inline trait_registry / template_by_name inserts.
+    rcr.Row(row_id="C9",
+            construct=re.compile(r"\b(?:trait_registry|template_by_name)\.insert\("),
+            view=rcr.View.CODE,
+            paths=(ENGINE_CONSTRAINTS,),
+            baseline=0, target=0, lowered_by="#5524 step 6 (7d3fff1eec), before α"),
+    # §8 C11: the GUI's free-string diagnostic codes.
+    rcr.Row(row_id="C11",
+            construct=re.compile(r'"(?:unresolved-source|hot-reload-error)"'),
+            view=rcr.View.STARTS_IN_CODE,
+            paths=(GUI_ENGINE,),
+            baseline=3, target=0, lowered_by="δ #9028"),
+    # §8 C13: "DFMSeverity" recognition.
+    rcr.Row(row_id="C13",
+            construct=re.compile(r'"DFMSeverity"'),
+            view=rcr.View.STARTS_IN_CODE,
+            paths=(ENGINE_CONSTRAINTS,),
+            baseline=2, target=1, lowered_by="θ #9027"),
+)
 
 LSP_TESTS = "crates/reify-lsp/src/diagnostics/tests.rs"
 TOLERANCE_COMBINE_TESTS = (
