@@ -97,7 +97,7 @@ axis.
 
 **Why a tempfile?** The CLI writes the human-readable summary to stdout and the JSON array to stderr in a single run. A tempfile sink for stderr survives multi-line pretty-printed JSON without the LLM needing to parse a mixed stream inline. `mktemp` generates a collision-free name (`XXXXXX` entropy), safer than a `$$`-based name (which reuses the parent shell PID in long-lived shells and risks stale-file cross-contamination across runs). The `trap 'rm -f "$TMPFILE"' EXIT` guard ensures cleanup even on early exit (parse failure, exception, `Ctrl-C`).
 
-**Source:** The JSON-on-stderr convention is documented in `crates/reify-audit/src/bin/reify-audit.rs` lines 29–41 and in the `--help` output:
+**Source:** The JSON-on-stderr convention is documented in the module doc of `crates/reify-audit/src/bin/reify-audit.rs` (`## Output`) and in the `--help` output:
 
 > `stderr: JSON array of Finding objects`  
 > `stdout: human-readable summary`
@@ -111,21 +111,14 @@ If you need JSON on stdout (for piping to `jq` in a one-off shell session), redi
 | Exit code | Meaning | Skill action |
 |-----------|---------|--------------|
 | `0` | No High-severity findings | Parse findings (may still contain Medium/Low); proceed with severity routing |
-| `1`–`124`, `126`–`254` | Count of High-severity findings (capped at 254) | Parse findings; route each by severity (§6 in severity-routing.md) |
-| `125`* | Ambiguous: infra/setup error **or** exactly 125 High findings | Disambiguate via tempfile parse — see §3.1 |
+| `1`–`123` | Exact count of High-severity findings | Parse findings; route each by severity (§6 in severity-routing.md) |
+| `124` | 124 or more High-severity findings: the count saturates, so take it from the findings array's length | Parse findings; route each by severity (§6 in severity-routing.md) |
+| `125` | Infrastructure/setup error; no findings array is written | Surface the message and stop — see §4 |
+| `255` | `--require-tasks-db` refusal: task statuses unavailable to a status-reading detector | Surface the cause and stop — see §4.1 |
 
-\* Exit code `125` collides with a literal count of 125 High findings because `high_severity_exit_code` returns `count.min(254)`. The disambiguator in §3.1 resolves the ambiguity without requiring any change to the CLI.
+Exit codes `126`–`254` are never produced.
 
-### §3.1 Disambiguating exit code 125
-
-When `exit_code == 125`, the skill **MUST** attempt to parse the tempfile as a JSON array before treating it as an infra error:
-
-- **Parse succeeds** (tempfile contains a valid JSON array): additionally verify that `len(findings) == 125` and every element has `severity == "High"`. If both checks pass, treat as **125 High findings** — route each via `references/severity-routing.md`. This is NOT an infra error. If either check fails (unexpected array length or non-High severity present), the tempfile may contain a JSON array from an unexpected code path — fall through to the infra-error branch.
-- **Parse fails or tempfile is empty**: treat as an **infra error** — surface the tempfile contents verbatim to the user and stop.
-
-**Why this works:** The CLI's successful runs always emit a JSON array on stderr (via `serde_json::to_writer_pretty`). Error paths emit human-readable text via `eprintln!` and never produce parseable JSON. A non-empty JSON array on stderr always wins over the `exit_code == 125` infra-error reading.
-
-**Why this is arm (b):** The CLI in task 3672 does NOT remap a literal-125-count to 124 or 126 (that would be arm (a), requiring changes to `crates/reify-audit/src/bin/reify-audit.rs::high_severity_exit_code` — T-4 territory, outside this task's scope). Arm (b) keeps all disambiguation inside the skill: zero coupling to the CLI's exit-code remapping. Future re-evaluation could move to arm (a) if the boundary case appears in practice.
+`124` is also the exit code of `timeout(1)` when its limit fires. A caller that wraps `reify-audit` in `timeout` cannot tell a timeout from a saturated High count by the code alone; it must check another way, such as whether stderr parses as a findings array.
 
 ---
 
@@ -140,7 +133,6 @@ Each failure mode yields exit code 125. The skill should surface the human-reada
 | Unknown flag or missing value | `error: unknown flag '…'` or `error: --<flag> requires a value` | Bug in skill argv construction — check `references/modes.md` |
 | Unusable jcodemunch index (**conditional**) | `E_JC_INDEX_STALE` / `E_JC_INDEX_EMPTY` / `E_JC_INDEX_UNREADABLE`, or a token-less `cannot verify jcodemunch index freshness for …` | Only refuses on an all-jcodemunch `--pattern` set; a mixed or pattern-less run fail-softs instead. Codes, remedies and the two-arm rule: §4.1 |
 | Empty task corpus (**conditional**) | `the task corpus is empty and every selected detector needs it; refusing …` | Only refuses when every selected detector needs the corpus (PPRDSTATUS, POLDCORE), as in `--pattern PPRDSTATUS`, `--pattern POLDCORE` or both; a mixed run prints a breadcrumb for each such detector instead (§4.1). Confirm fused-memory actually holds tasks for this `--project-root` |
-| Literal 125 High findings (boundary) | tempfile contains a JSON array of 125 Finding objects | NOT an infra error — route as findings per §3.1 disambiguator |
 
 ### §4.1 jcodemunch unreachable — fail-soft (NOT an infra error)
 
@@ -186,7 +178,7 @@ When the jcodemunch MCP server is unreachable (the common case — jcodemunch is
   ```
   The first means start a serve; the second means check what is listening on that port.
 
-**This breadcrumb is NOT exit 125** — the exit code is determined by findings severity (0 = none, 1+ = findings), same as a normal run. The §3.1 disambiguator applies normally. The freshness gate below does **not** fire on this path: with no serve there is no corpus to be misled by, so there is nothing to refuse.
+**This breadcrumb is NOT exit 125** — the exit code is determined by findings severity (0 = none, 1+ = findings), same as a normal run. The freshness gate below does **not** fire on this path: with no serve there is no corpus to be misled by, so there is nothing to refuse.
 
 #### The other arm: serve reachable, index not usable
 
@@ -195,7 +187,7 @@ After a **successful** handshake, a freshness gate probes the index for this che
 - An **all-jcodemunch** pattern set — any comma set drawn only from `P1`, `PDEAD`, `PUNTESTED` — **hard-exits 125** with the refusal on stderr (carrying a marker token in three of the four cases tabulated below). Nothing in the run set could have survived a refusal, so nothing is salvaged.
 - A **mixed or pattern-less** run — including any set that selects `P5`, whose other passes never read the index — fail-softs exactly as the unreachable-serve path does: the jcodemunch-backed passes run on the inert stub, P1 and P5's H2 pass each record one run-level unexamined finding, PDEAD/PUNTESTED yield zero findings, every other selected detector still runs, and the findings array is still emitted. The breadcrumb and the unexamined findings' summaries repeat the refusal message verbatim, so a run that would have carried a marker token on the hard arm carries the same one here — and the token-less HEAD case below stays token-less on both arms.
 
-The refusal returns **before any findings array is serialized**, so it emits no parseable JSON. That is precisely what lets the existing §3.1 disambiguator classify it correctly: the tempfile does not parse as a JSON array, so it is routed as an infra error rather than as 125 High findings. §3.1 needs no change for this — do not edit it.
+The refusal returns **before any findings array is serialized**, so it emits no parseable JSON, and its exit 125 is an infra error like any other (§3).
 
 **Codes and remedies.** These are emitted by `reify-audit` itself and fire on **any** run, not only a `--pre-done` flip:
 
@@ -425,20 +417,20 @@ Note the SWEEP deliberately still emits nothing for a provenance-less `done`
 task (guard A1) — that is what keeps the 4075/4464 false-positive storm closed.
 The two modes diverge on purpose.
 
-### 125 legitimate High findings (boundary collision)
+### Saturated High count (125 High findings, exit 124)
 
 ```
 $ reify-audit --project-root "$REPO_ROOT" 2>/tmp/out.json; echo "exit=$?"
 reify-audit: 125 finding(s):
   [High] P1OrphanExport task=3100: exported symbol has no downstream consumer
   … (124 more High findings)
-exit=125
+exit=124
 
 $ jq 'length' /tmp/out.json
 125
 ```
 
-Skill behaviour: `exit_code == 125` triggers the disambiguator (§3.1): skill parses `/tmp/out.json`, sees a JSON array of 125 Finding objects — parse succeeds. Classifies as **125 High findings** (not infra error), routes each via `references/severity-routing.md`.
+Skill behaviour: exit `124` means 124 or more High findings (§3). The findings array holds the real count (125); route each via `references/severity-routing.md`.
 
 ### Infrastructure error (exit 125)
 
@@ -448,4 +440,4 @@ reify-audit: error connecting to fused-memory at 'http://localhost:8002/mcp': MC
 exit=125
 ```
 
-Skill behaviour: `exit_code == 125` triggers the disambiguator (§3.1): skill attempts to parse `/tmp/out.json` as a JSON array. The tempfile does not parse as a JSON array (it is human-readable text), so the disambiguator confirms infra error. Surface the error message to the user; stop — do NOT write a per-run JSON artifact.
+Skill behaviour: exit `125` is always an infra error (§3), and `/tmp/out.json` holds the human-readable message, not a findings array. Surface the error message to the user; stop — do NOT write a per-run JSON artifact.

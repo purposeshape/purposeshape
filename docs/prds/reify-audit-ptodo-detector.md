@@ -376,7 +376,7 @@ PTODO reports its DB-backed lanes degraded (`ScanStats.tasks_db == Absent`), whe
 is missing or holds a file that opens but is not a tasks DB, the run exits **255** naming the
 resolved path and emits no findings array. A path that cannot be opened at all is refused the
 same way before any detector runs. "Never exit 125 for DB absence" still holds: 255 is not 125
-and lies outside the 1–254 High-count band. The flag guards the PTODO lanes only, so a run set
+and lies outside the 0–124 High-count channel. The flag guards the PTODO lanes only, so a run set
 without PTODO (`--pre-done`, or a `--pattern` that omits it) rejects it as an argument conflict
 (125) rather than accepting a requirement it cannot check. Without the flag nothing changes.
 `g_allow_repo_wide_hard_gate_live` and `engine_seam_g_allow_owner_cites_resolve_live_real_db`
@@ -736,7 +736,8 @@ DB-sync artifact must not hard-fail verify); `task-cites-deleted-path` stays
 advisory; `malformed-cite` / `phantom-tracking` stay **Medium**.
 
 Exit **255** is `--require-tasks-db`'s refusal when the PTODO lanes cannot use the task DB
-(§6.7 amendment, task #7787); it never collides with the High count, which is capped at 254.
+(§6.7 amendment, task #7787); it never collides with the High count, which saturates at 124
+(PRD v0_6/reify-audit-typed-findings-and-registry-lanes D13).
 
 **Correction — the exit code is not the real-tree gate; the §6.6 ratchet is
 (2026-08-27, esc-6088-2 ruling; task 6088 cancelled as vacuous).** *This paragraph is
