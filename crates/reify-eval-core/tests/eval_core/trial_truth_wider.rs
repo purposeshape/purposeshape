@@ -2,12 +2,12 @@
 //! family walked as each kind of family over every filling and every set
 //! of slots on trial, every problem read every way, one view at a time and
 //! with views held together, on every route over every int input and, in
-//! a solve family, every deciding list. A walk whose whole extent passes
-//! the case budget plays the narrowed extent instead (trial_truth/extents.rs,
-//! `probe_wider` and `solve_wider`). The families of fixed designs have no
-//! wider walk: the gate plays each of them whole. The walks cost too much
-//! for the task and merge gates, so they run in the offline deep-test
-//! lane, whose heavy filterset names this module
+//! a solve family, every deciding list. A walk whose whole extent is over
+//! the case budget (`WIDER_CASES_AT_MOST`) plays the narrowed extent instead
+//! (trial_truth/extents.rs, `probe_wider` and `solve_wider`). The families
+//! of fixed designs have no wider walk: the gate plays each of them whole.
+//! The walks cost too much for the task and merge gates, so they run in
+//! the offline deep-test lane, whose heavy filterset names this module
 //! (scripts/heavy-test-filter-lib.sh), and by hand with `--ignored`, in
 //! release:
 //!
