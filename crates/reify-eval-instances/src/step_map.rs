@@ -38,7 +38,11 @@
 //! reader reaches it only through a `constrained` state test. A purpose
 //! instance an instance applies is in space `purpose`, keyed by its
 //! position `k` among the instance's applications, apart from its
-//! constraints. There is no `/braces` node: a typed `/braces` and the step after it are one core
+//! constraints. A sub's placement cell, `/at[name]`, is in space `at`,
+//! keyed by the sub's name, apart from the member. A connector sub is in
+//! space `connect`, keyed by its connect's position `k` among the table's
+//! connects; one written in a sub's braces in space `braces-connect`.
+//! There is no `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
 //! `definition:Name`. A kind reads a core step back to a typed name here,
@@ -73,6 +77,9 @@ const OPEN: Space = Space::Named("open");
 const AUTO: Space = Space::Named("auto");
 const CONSTRAINED: Space = Space::Named("constrained");
 const PURPOSE: Space = Space::Named("purpose");
+const AT: Space = Space::Named("at");
+const CONNECT: Space = Space::Named("connect");
+const BRACES_CONNECT: Space = Space::Named("braces-connect");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -338,6 +345,50 @@ pub(crate) fn purpose_index(step: &Step) -> Option<u64> {
     }
 }
 
+/// The placement cell of the sub called `sub`.
+pub(crate) fn at(sub: &PathName) -> Step {
+    Step::new(AT, StepKey::Name(sub.as_str().into()))
+}
+
+/// The sub whose placement cell `step` is the step of; none for a step of
+/// another space.
+pub(crate) fn at_name(step: &Step) -> Option<PathName> {
+    match (step.space(), step.key()) {
+        (AT, StepKey::Name(text)) => PathName::new(&**text).ok(),
+        _ => None,
+    }
+}
+
+/// The connector sub of the connect at position `k` among an instance's
+/// connects.
+pub(crate) fn connect(k: u64) -> Step {
+    Step::new(CONNECT, StepKey::Index(k))
+}
+
+/// The position of the connect whose connector sub `step` is the step of;
+/// none for a step of another space.
+pub(crate) fn connect_index(step: &Step) -> Option<u64> {
+    match (step.space(), step.key()) {
+        (CONNECT, StepKey::Index(k)) => Some(*k),
+        _ => None,
+    }
+}
+
+/// The connector sub of the connect at position `k` among those written in
+/// a sub's braces.
+pub(crate) fn braces_connect(k: u64) -> Step {
+    Step::new(BRACES_CONNECT, StepKey::Index(k))
+}
+
+/// The position of the braces connect whose connector sub `step` is the
+/// step of; none for a step of another space.
+pub(crate) fn braces_connect_index(step: &Step) -> Option<u64> {
+    match (step.space(), step.key()) {
+        (BRACES_CONNECT, StepKey::Index(k)) => Some(*k),
+        _ => None,
+    }
+}
+
 /// The guard cell `k` of an instance.
 pub(crate) fn guard(k: u64) -> Step {
     Step::new(GUARD, StepKey::Index(k))
@@ -457,12 +508,14 @@ pub(crate) fn core_steps(steps: &[PathStep]) -> Result<Vec<Step>, &PathStep> {
 
 /// The core step of `/braces` followed by `after`: `.name`, a braces
 /// member; `/constraint[k]`, a braces constraint; `/guard[k]`, a braces
-/// guard cell; none after any other step.
+/// guard cell; `/connect[k]`, a braces connector sub; none after any other
+/// step.
 pub(crate) fn braces_child(after: &PathStep) -> Option<Step> {
     match after {
         PathStep::Member(name) => Some(braces_member(name)),
         PathStep::Constraint(k) => Some(braces_constraint(*k)),
         PathStep::Guard(k) => Some(braces_guard(*k)),
+        PathStep::Connect(k) => Some(braces_connect(*k)),
         PathStep::Element(_)
         | PathStep::AsValue
         | PathStep::Defs(_)
@@ -502,14 +555,17 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Solves => Some(vec![solves()]),
         PathStep::Auto(site) => Some(vec![auto(site)]),
         PathStep::Purpose(k) => Some(vec![purpose(*k)]),
-        PathStep::Braces | PathStep::At(_) => None,
+        PathStep::At(sub) => Some(vec![at(sub)]),
+        PathStep::Connect(k) => Some(vec![connect(*k)]),
+        PathStep::Braces => None,
     }
 }
 
 /// The typed steps of `step`, one of the steps a problem holds below its
 /// instance: a member, a constraint, a guard cell, a count cell, an
-/// element, an unknown with no name of its own, or a braces member,
-/// constraint or guard cell, which is two.
+/// element, an unknown with no name of its own, a placement cell, a
+/// connector sub, or a braces member, constraint, guard cell or connector
+/// sub, which is two.
 /// Panics on any other, which no problem holds.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
@@ -530,6 +586,12 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Braces, PathStep::Constraint(k)]
     } else if let Some(k) = braces_guard_index(step) {
         vec![PathStep::Braces, PathStep::Guard(k)]
+    } else if let Some(sub) = at_name(step) {
+        vec![PathStep::At(sub)]
+    } else if let Some(k) = connect_index(step) {
+        vec![PathStep::Connect(k)]
+    } else if let Some(k) = braces_connect_index(step) {
+        vec![PathStep::Braces, PathStep::Connect(k)]
     } else {
         panic!("a problem holds no step of {step:?}'s space")
     }

@@ -5727,6 +5727,20 @@ pub enum DiagnosticCode {
     /// Severity: Error.
     ConnectEndNotAPlace,
     /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; section 15 item 7).
+    ///
+    /// Emitted when an end of a `connect` written in a sub's braces is
+    /// reached through the writer, `self`: it is then a port of a sibling of
+    /// the sub or of the writer, not of the sub's instance or of one of its
+    /// subs or elements.
+    ///
+    /// Canonical message: ``"a connect written in the braces of `<sub>` must
+    /// join ports of `<sub>` or of its subs or elements; `<end>` is reached
+    /// through `self`; write the connect in `<Parent>`"``.
+    ///
+    /// Severity: Error.
+    ConnectEndOutsideDeclarer,
+    /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
     /// Emitted when a guard's condition reads the very member it guards. A
