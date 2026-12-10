@@ -62,7 +62,7 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::traits_phase::build_trait_registry;
 use crate::entity::AutoClause;
 use crate::name_env;
-use crate::type_resolution::{substitute_expr_result_types, substitute_type_params};
+use crate::template_substitution::substituted_template;
 use crate::types::{
     AutoTypeSubstitution, SubComponentDecl, TopologyTemplate, ValueCellKind, mangle_monomorph_name,
     monomorph_name_would_collide,
@@ -107,40 +107,6 @@ impl ConstraintChecker for CompileTimeIndeterminateChecker {
     /// design rationale (task 4616 §CHECKER PATH).
     fn is_compile_time_stub(&self) -> bool {
         true
-    }
-}
-
-/// Apply `substitute_type_params` and `substitute_expr_result_types` to every
-/// `ValueCellDecl` in a collection: rewrites `cell_type` and, when present,
-/// the root expr and all descendant nodes' `result_type` in `default_expr`.
-///
-/// Factored out so the same logic can be applied uniformly to
-/// `value_cells`, `guarded_groups.members/else_members`, and `ports.members`
-/// without repetition.
-fn substitute_value_cell_collection(
-    cells: &mut Vec<crate::types::ValueCellDecl>,
-    sigma: &std::collections::HashMap<String, reify_core::Type>,
-) {
-    for cell in cells {
-        cell.cell_type = substitute_type_params(&cell.cell_type, sigma);
-        if let Some(expr) = &mut cell.default_expr {
-            substitute_expr_result_types(expr, sigma);
-        }
-    }
-}
-
-/// Apply `substitute_expr_result_types` to every `CompiledConstraint.expr` in
-/// a collection.
-///
-/// Factored out so the same logic can be applied uniformly to
-/// `constraints`, `guarded_groups.constraints/else_constraints`, and
-/// `ports.constraints` without repetition.
-fn substitute_constraint_collection(
-    constraints: &mut Vec<crate::types::CompiledConstraint>,
-    sigma: &std::collections::HashMap<String, reify_core::Type>,
-) {
-    for constraint in constraints {
-        substitute_expr_result_types(&mut constraint.expr, sigma);
     }
 }
 
@@ -538,40 +504,7 @@ pub(crate) fn phase_auto_type_param_resolution(
                 if created_monomorphs.insert(mono_name.clone()) {
                     // First use-site for this (generic, candidates) pair — build
                     // the monomorph template.
-                    let mut mono = target.clone();
-                    mono.name = mono_name.clone();
-                    // A monomorph has no free type parameters — it is concrete.
-                    mono.type_params.clear();
-                    // Substitute TypeParam→StructureRef in top-level value_cells.
-                    substitute_value_cell_collection(&mut mono.value_cells, &sigma);
-                    // Substitute TypeParam in top-level constraint expressions.
-                    substitute_constraint_collection(&mut mono.constraints, &sigma);
-                    // Substitute TypeParam in guarded-group members, else_members,
-                    // constraints, else_constraints, and guard_expr.
-                    // This covers `if guard { param seal : T }` patterns (invariant 1).
-                    for group in &mut mono.guarded_groups {
-                        substitute_expr_result_types(&mut group.guard_expr, &sigma);
-                        substitute_value_cell_collection(&mut group.members, &sigma);
-                        substitute_constraint_collection(&mut group.constraints, &sigma);
-                        substitute_value_cell_collection(&mut group.else_members, &sigma);
-                        substitute_constraint_collection(&mut group.else_constraints, &sigma);
-                    }
-                    // Substitute TypeParam in port members and constraints.
-                    for port in &mut mono.ports {
-                        substitute_value_cell_collection(&mut port.members, &sigma);
-                        substitute_constraint_collection(&mut port.constraints, &sigma);
-                        if let Some(expr) = &mut port.frame_expr {
-                            substitute_expr_result_types(expr, &sigma);
-                        }
-                    }
-                    // Substitute TypeParam in sub-component type_args so that nested
-                    // generic instantiations like `sub inner = Inner<T>()` become
-                    // `Inner<StructureRef(c)>` in the monomorph.
-                    for sub in &mut mono.sub_components {
-                        for arg in &mut sub.type_args {
-                            *arg = substitute_type_params(arg, &sigma);
-                        }
-                    }
+                    let mut mono = substituted_template(target, mono_name.clone(), &sigma);
                     // δ synthesis: for each top-level Param cell whose ORIGINAL type
                     // (pre-substitution, from `target.value_cells`) is
                     // `Type::TypeParam(name)` with `name ∈ sigma` and no
@@ -654,23 +587,13 @@ pub(crate) fn phase_auto_type_param_resolution(
                             }
                         }
                     }
-                    // α partial-coverage: the following collections are NOT
-                    // substituted and are documented as known gaps for M-013 α.
-                    // They are only relevant when a generic body carries TypeParam
-                    // in these positions, which is uncommon in current practice.
-                    // β/γ tasks (constraint-aware selection, value population)
-                    // can extend coverage as needed:
-                    //   - sub_components[*].args  (CompiledExpr call-site values)
-                    //   - realizations, connections, objective (geometry/eval exprs)
-                    //   - match_arm_groups, forall_templates, assoc_fns, assoc_types
-                    //
                     // Defensive invariant pin (#6854): the guard above now
                     // guarantees every declared type parameter of `target` is
                     // in `sigma`, so no top-level `value_cells` entry should
                     // retain a direct, unsubstituted `Type::TypeParam` for one
                     // of `target`'s own params. Deliberately scoped to
                     // top-level `value_cells` and to the direct variant only —
-                    // the α partial-coverage note directly above lists the
+                    // `substituted_template`'s α partial-coverage note lists the
                     // collections (sub_components[*].args, realizations,
                     // connections, objective, match_arm_groups,
                     // forall_templates, assoc_fns, assoc_types) that are

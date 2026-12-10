@@ -4,7 +4,9 @@
 //! group, and a group nothing outside it uses holds default roots. A `@test`
 //! definition is never a root and its uses do not count; a definition that
 //! needs type arguments is never a root, though its uses count. If that
-//! leaves no root, every entry definition that is neither is one.
+//! leaves no root, every entry definition that is neither is one. A
+//! specialisation is no declaration the entry file writes, so it is never
+//! judged.
 
 use std::collections::HashMap;
 
@@ -19,6 +21,7 @@ pub fn default_roots(definitions: &DefinitionList) -> Vec<DefinitionName> {
         .iter()
         .filter(|definition| {
             definition.name.module().is_none()
+                && definition.name.type_arguments().is_empty()
                 && definition.form == DefinitionForm::Structure
                 && !definition.marks.test
         })

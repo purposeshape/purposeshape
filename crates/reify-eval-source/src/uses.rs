@@ -17,6 +17,7 @@ use reify_core::{DefinitionName, Type};
 use crate::definition_list::DefinitionForm;
 use crate::member_table::{DeclaredType, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::structure_names::StructureNames;
 use crate::unit::PendingUnit;
 
 /// The definitions `definition` uses, each once, in the order first met: the
@@ -28,7 +29,7 @@ use crate::unit::PendingUnit;
 /// A value type's structure name resolves as the module the member is
 /// written in binds a sub's target: the declaring trait's for an inherited
 /// member, else the definition's; one that names no definition there is no
-/// use.
+/// use. A specialisation's registered name resolves to the specialisation.
 /// A constructor call is the definition the scope its unit compiled in bound
 /// it to.
 ///
@@ -41,13 +42,14 @@ pub(crate) fn uses(
     type_arguments: &[DefinitionName],
     pending: &[PendingUnit],
     modules: &ModuleSet<'_, '_>,
+    names: &StructureNames,
 ) -> Vec<DefinitionName> {
     if let DefinitionForm::Purpose(_) = form {
         return Vec::new();
     }
     let declaring = declaring_module(modules, definition);
     let mut uses = Uses::default();
-    uses.of_members(members, declaring, modules);
+    uses.of_members(members, declaring, modules, names);
     for name in type_arguments {
         uses.add(name.clone());
     }
@@ -77,24 +79,33 @@ impl Uses {
         members: &MemberTable,
         declaring: &'p ModuleContext<'m>,
         modules: &ModuleSet<'p, 'm>,
+        names: &StructureNames,
     ) {
         for member in members {
             match &member.declared_type {
-                DeclaredType::Definition(name) => self.add(name.clone()),
+                DeclaredType::Definition(name) => {
+                    self.add(name.clone());
+                    if !name.type_arguments().is_empty() {
+                        self.add(name.unspecialised());
+                    }
+                }
+                DeclaredType::UnresolvedTypeArgument(unresolved) => {
+                    self.add(unresolved.definition.clone())
+                }
                 DeclaredType::Value(ty) => {
                     let written_in = member.written_in(declaring, modules);
                     let mut written = Vec::new();
                     structures_named(ty, &mut written);
                     for name in written {
-                        if let Some(target) = written_in.sub_target(name) {
-                            self.add(target.name);
+                        if let Some(definition) = names.definition(name, written_in) {
+                            self.add(definition);
                         }
                     }
                 }
                 DeclaredType::None | DeclaredType::Written(_) => {}
             }
             for held in member.held_tables() {
-                self.of_members(held, declaring, modules);
+                self.of_members(held, declaring, modules, names);
             }
         }
     }

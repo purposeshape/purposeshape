@@ -455,6 +455,8 @@ pub(crate) struct WrittenInstance<'d> {
     pub(crate) of: &'d str,
     /// The name the instance's definition is written with.
     pub(crate) definition: &'d str,
+    /// Where that sub, or that collection, is written.
+    pub(crate) span: SourceSpan,
     /// The arguments written in the call's parentheses, each
     /// `(parameter, value)`; a keyed entry writes none.
     pub(crate) call: &'d [(String, Expr)],
@@ -471,6 +473,7 @@ impl<'d> WrittenInstance<'d> {
         Self {
             of: &sub.name,
             definition: &sub.structure_name,
+            span: sub.span,
             call: &sub.args,
             assignments: sub.guarded_spec_param_overrides().collect(),
             members: sub.body.as_deref(),
@@ -482,6 +485,7 @@ impl<'d> WrittenInstance<'d> {
         Self {
             of: &collection.name,
             definition: element_written(collection),
+            span: collection.span,
             call: &[],
             assignments: entry.guarded_param_overrides().collect(),
             members: Some(&entry.overrides),

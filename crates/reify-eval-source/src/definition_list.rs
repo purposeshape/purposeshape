@@ -3,7 +3,7 @@
 //! and the definitions it uses, keyed by its qualified name.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use reify_ast::{Annotation, Declaration, MemberDecl, PurposeDef, TraitBoundRef, TypeParamDecl};
 use reify_core::{
@@ -17,6 +17,8 @@ use crate::purpose_body;
 use crate::purpose_definition;
 use crate::purpose_parameters::PurposeParameters;
 use crate::refusal::SourceRefusal;
+use crate::specialisation::Substitution;
+use crate::specialisation_reports::report_unrepeated;
 use crate::unit::Units;
 
 /// One structure or occurrence definition, or one purpose.
@@ -66,8 +68,9 @@ impl Marks {
 }
 
 /// The program's definitions, each once, by its qualified name: the entry
-/// module's, then the user modules', then the standard library's, each
-/// module's in source order.
+/// module's, then the user modules', each module's in source order; then the
+/// specialisations they reach, in the order first reached; then the standard
+/// library's.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DefinitionList {
     definitions: Vec<Definition>,
@@ -228,8 +231,14 @@ pub(crate) fn lower_module<'p, 'm>(
                 bounds: source.bounds,
                 members: source.members,
             };
-            let table =
-                member_table::lower_definition(&body, template, module, modules, diagnostics);
+            let table = member_table::lower_definition(
+                &body,
+                template,
+                &Substitution::none(),
+                module,
+                modules,
+                diagnostics,
+            );
             Ok(LoweredDefinition {
                 name,
                 table,
@@ -238,6 +247,86 @@ pub(crate) fn lower_module<'p, 'm>(
             })
         })
         .collect()
+}
+
+/// Lower, after `lowered`, each specialisation its tables name, and each
+/// one those name in turn, once, in the order first reached; one `listed`
+/// already holds is not lowered again. It ends, since every type argument
+/// is a definition with no type parameters, so the specialisations are
+/// finitely many.
+pub(crate) fn lower_specialisations<'p, 'm>(
+    lowered: &mut Vec<LoweredDefinition>,
+    listed: &[Definition],
+    modules: &ModuleSet<'p, 'm>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(), SourceRefusal> {
+    let mut known: HashSet<DefinitionName> = lowered
+        .iter()
+        .map(|definition| definition.name.clone())
+        .chain(listed.iter().map(|definition| definition.name.clone()))
+        .collect();
+    let mut queue: VecDeque<DefinitionName> = lowered
+        .iter()
+        .flat_map(|definition| definition.table.specialisations.iter().cloned())
+        .collect();
+    while let Some(name) = queue.pop_front() {
+        if !known.insert(name.clone()) {
+            continue;
+        }
+        let specialised = lower_specialisation(name, modules, diagnostics)?;
+        queue.extend(specialised.table.specialisations.iter().cloned());
+        lowered.push(specialised);
+    }
+    Ok(())
+}
+
+/// The specialisation `name`: its generic's body, lowered over the generic's
+/// template with the type arguments substituted.
+fn lower_specialisation<'p, 'm>(
+    name: DefinitionName,
+    modules: &ModuleSet<'p, 'm>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<LoweredDefinition, SourceRefusal> {
+    let written = name.name().as_str();
+    let module = modules.module(name.module()).unwrap_or_else(|| {
+        panic!("the generic `{written}` is declared in a module of the program")
+    });
+    let source = module
+        .parsed()
+        .declarations
+        .iter()
+        .filter_map(DefinitionSource::of)
+        .find(|source| source.name == written)
+        .unwrap_or_else(|| panic!("the generic `{written}` is declared in its module"));
+    let Some(generic) = module.own_template(written) else {
+        return Err(SourceRefusal::TemplateMissing { definition: name });
+    };
+    let substitution = Substitution::of(&name, generic, module);
+    let template = substitution.template(generic);
+    let body = DefinitionBody {
+        name: &name,
+        bounds: source.bounds,
+        members: source.members,
+    };
+    let mut found = Vec::new();
+    let table = member_table::lower_definition(
+        &body,
+        &template,
+        &substitution,
+        module,
+        modules,
+        &mut found,
+    );
+    report_unrepeated(diagnostics, found);
+    Ok(LoweredDefinition {
+        marks: Marks {
+            needs_type_arguments: false,
+            ..source.marks
+        },
+        name,
+        table,
+        form: DefinitionForm::Structure,
+    })
 }
 
 /// The structure and occurrence definitions and the purposes `module`
