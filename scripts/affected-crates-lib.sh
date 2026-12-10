@@ -34,12 +34,6 @@
 #                              per line; or the literal ALL (C5) when cargo
 #                              fails or a seed names no workspace package.
 #                              No seeds: prints nothing. Always returns 0.
-#   direct_crates_per_path <file>...
-#                              prints `<file>\t<route>` per file: the direct
-#                              route affected_crates' precedence gives that
-#                              file alone, before any closure. Consumed by
-#                              the B13 corpus parity check in
-#                              tests/infra/test_affected_crates_lib.sh.
 #
 # Unprefixed names are the declared interface. A leading underscore means
 # private to this file — do not add a consumer outside it without promoting
@@ -113,31 +107,6 @@ _routed_record() {
     else
         _rr_route=ALL
     fi
-}
-
-# _sorted_union <out-var> <crates> <crates> — the union of two of the module's
-# crate sets (sorted, comma-joined, `-` when empty) as one bytewise-sorted,
-# space-joined list: direct_crates_per_path's crate column, sorted like the
-# corpus rows it is compared with. A fork-free merge, because B13 runs it over
-# every tracked path.
-_sorted_union() {
-    local -n _su_out="$1"
-    local LC_ALL=C IFS=' '
-    local -a left=() right=() merged=()
-    [ "$2" = - ] || IFS=, read -r -a left <<<"$2"
-    [ "$3" = - ] || IFS=, read -r -a right <<<"$3"
-    local i=0 j=0
-    while [ "$i" -lt "${#left[@]}" ] && [ "$j" -lt "${#right[@]}" ]; do
-        if [[ "${left[i]}" < "${right[j]}" ]]; then
-            merged+=("${left[i]}"); i=$((i + 1))
-        elif [[ "${right[j]}" < "${left[i]}" ]]; then
-            merged+=("${right[j]}"); j=$((j + 1))
-        else
-            merged+=("${left[i]}"); i=$((i + 1)); j=$((j + 1))
-        fi
-    done
-    merged+=("${left[@]:i}" "${right[@]:j}")
-    _su_out="${merged[*]}"
 }
 
 # affected_crates_closure <crate>... — emit the cargo-accurate affected
@@ -235,37 +204,6 @@ affected_crates_closure() {
 # `sort`, not this shell; `|| true` keeps affected_crates' always-return-0.
 _emit_affected() {
     printf '%s\n' "$@" | sort -u || true
-}
-
-# direct_crates_per_path <file>... — print `<file>\t<route>` per file, in argv
-# order: the route affected_crates' precedence (_routed_record) gives that
-# file on its own — ALL, empty, or the file's seed crates ∪ unioned crates
-# (bytewise-sorted, space-joined) — before any reverse closure. One module
-# call for the whole list. Returns non-zero, printing nothing, if the module
-# cannot classify the list.
-#
-# Its consumer is the B13 parity check in tests/infra/test_affected_crates_lib.sh,
-# which compares it with the pinned corpus tests/infra/affected-crates-direct-sets.tsv.
-# It is public so that check reads the precedence through the lib's interface
-# and never through _routed_record.
-direct_crates_per_path() {
-    [ "$#" -gt 0 ] || return 0
-    local -a records
-    _load_attribution_records records "$@" || {
-        echo "affected-crates-lib.sh: reify_path_attribution.py attribute failed or returned a record count other than $#" >&2
-        return 1
-    }
-    local -A facts=()
-    local rec route crates
-    for rec in "${records[@]}"; do
-        _routed_record "$rec" route facts
-        case "$route" in
-            ALL)   crates=ALL ;;
-            NONE)  crates="" ;;
-            SEEDS) _sorted_union crates "${facts[seeds]}" "${facts[unioned]}" ;;
-        esac
-        printf '%s\t%s\n' "${facts[path]}" "$crates"
-    done
 }
 
 # affected_crates <file>... — print the affected workspace crate set, one name

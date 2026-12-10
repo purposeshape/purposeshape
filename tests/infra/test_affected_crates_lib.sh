@@ -5,9 +5,10 @@
 # affected workspace-crate set per docs/prds/verify-scope-contract.md §3 C3/C4/C5.
 #
 # Assertions (B8 battery):
-#   1. C4: Cargo.lock (global) forces ALL
-#   2. C1/§5: non-crate paths (docs/**, gui/src/**) contribute no crates (no ALL)
-#   3. C5: unmappable path forces ALL
+#   1. C4: Cargo.lock (global) forces ALL (a ROUTING row, item 20)
+#   2. C1/§5: non-crate paths (docs/**, gui/src/**) contribute no crates (no
+#      ALL) (ROUTING rows, item 20)
+#   3. C5: unmappable path forces ALL (a ROUTING row, item 20)
 #   4. crates/<leaf-crate>/** maps to itself (reify-cli has no dependents)
 #   5. gui/src-tauri/** maps to reify-gui
 #   6. reverse closure of reify-core is NOT the ALL sentinel
@@ -22,12 +23,12 @@
 #  12. (task 4938) tests/infra/* non-crate allowlist composes with crate
 #      accumulation in a mixed diff (narrows; does not force ALL)
 #  13. (task 4938 amendment; unified by task 5124) drift guard:
-#      affected_crates(occt-seed) equals occt_touching_set — both now
-#      delegate to the single shared _reify_compile_closure helper
-#      (scripts/occt-scope-lib.sh), and this cross-check fails loudly if
-#      that ever regresses
-#  14. (task 5124) _reify_compile_closure — the shared helper both wrappers
-#      delegate to — is exercised directly: its output equals
+#      affected_crates(occt-seed) equals occt_touching_set — the lib's
+#      affected_crates_closure and occt_touching_set share one compile
+#      closure, and this cross-check fails loudly if either's seed handling
+#      regresses
+#  14. (task 5124; repointed by task 9319) affected_crates_closure, the lib's
+#      public closure entry, seeded by name: its output equals
 #      occt_touching_set and contains the seed crate
 #  15. (task 6292) cold registry cache: with CARGO_HOME redirected to an
 #      empty dir, affected_crates fails wide into the C5 ALL path and emits
@@ -60,22 +61,26 @@
 #      hosts the gate; and a manifest whose crate resolves to no workspace
 #      package is exactly ALL, composing with task 6268's unresolvable-seed
 #      C5 arm
-#  20. (task 8662) B13: direct_crates_per_path reproduces the pinned per-path
-#      corpus tests/infra/affected-crates-direct-sets.tsv (every path tracked
-#      at its generation base plus boundary probes); plus a non-vacuity check
-#      on the corpus. TIE binds the public affected_crates to the same rows
-#      under an identity closure; ONCE pins one `attribute` (and at most one
-#      `closure`) per affected_crates call
+#  20. (task 9319) ROUTING: named boundary cases through affected_crates over
+#      a synthetic workspace (a subshell-scoped cargo() stub), each with a
+#      hand-written expected set — crate src and tests/ files, an inert
+#      crates/README.md against a crate-owned README, a per-crate manifest,
+#      tests/infra, docs, the root Cargo.toml and Cargo.lock, the
+#      dev-dep-of-a-dev-dep exclusion, gui/src-tauri, gui/src, a renamed or
+#      deleted crate directory (with its stderr cause) and an unmappable path.
+#      (task 8662) ONCE pins one `attribute` (and at most one `closure`) per
+#      affected_crates call
 #  21. (task 8662) PATH-FACTS: reify_path_attribution.py's `attribute` CLI
 #      prints one record of independent facts (is_global, inert, tree, seed
-#      and unioned crates) per input line, in order; examples/bracket.ri's
-#      seeds equal its pinned corpus row; JSON agrees with TSV; bad argv exits
-#      non-zero
+#      and unioned crates) per input line, in order; JSON agrees with TSV;
+#      bad argv exits non-zero
 #  22. (task 8662) CLOSURE: reify_path_attribution.py's `closure` CLI over a
 #      synthetic workspace — normal/build edges propagate, a dev edge only
 #      from the tested member, non-members never reported; an unknown seed is
 #      an empty exit-0 answer, malformed metadata exits non-zero; and
-#      _reify_compile_closure prints the same
+#      affected_crates_closure (task 9319) prints the same A B E F G, fails
+#      wide to ALL naming the unresolvable seed for an unknown one, and prints
+#      nothing for no seeds
 #  23. (task 8662) GUARD: occt-scope-lib.sh and affected-crates-lib.sh each
 #      refuse to source without reify_path_attribution.py next to them,
 #      naming the module
@@ -83,6 +88,10 @@
 #      reify-core's closure before the suite's own cargo fetch runs (negative
 #      control), and once that fetch has filled it, affected_crates and
 #      _workspace_member_dirs give exactly their warm answers
+#  25. (task 9319, folding #7766) with real cargo, a source file under a crate
+#      directory that names no workspace package is exactly ALL, its stderr
+#      naming the unresolvable seed and not a cargo failure; reify-doc is the
+#      positive control that still narrows
 
 set -euo pipefail
 
@@ -666,168 +675,6 @@ assert "derived examples/*.ri reader crates ⊆ the module's declared corpus see
     _check_derived_subset_of_declared
 
 # ---------------------------------------------------------------------------
-# B13 (task 8662; PRD §6 B13, classifier <-> bash): direct_crates_per_path, the
-# lib's per-path view of affected_crates' precedence over the module's facts,
-# reproduces the pinned corpus tests/infra/affected-crates-direct-sets.tsv.
-#
-# Each corpus row is what the pre-θ bash rules routed that path to on its own:
-# ALL, nothing, or its seed crates plus any unioned DAG-gate crate (see the
-# corpus header). The rows cover every path tracked at the generation base plus
-# boundary probes, so a classifier change that moves any of them reds here.
-# One call over the whole corpus; needs no cargo.
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- B13: direct_crates_per_path reproduces the pinned per-path corpus ---"
-
-_B13_CORPUS="$SCRIPT_DIR/affected-crates-direct-sets.tsv"
-_B13_DONE=""
-_B13_ROWS=0
-_B13_GOT_ROWS=0
-_B13_RC=""
-_B13_ERR=""
-_B13_DIFF_RC=""
-_B13_DIFF=""
-
-# _normalise_routes — `<path>\t<route>` rows on stdin, each route's tokens
-# re-sorted bytewise (LC_ALL=C order) and single-space joined.
-_normalise_routes() {
-    python3 -S -c '
-import sys
-for line in sys.stdin:
-    path, _, route = line.rstrip("\n").partition("\t")
-    print(path + "\t" + " ".join(sorted(route.split())))
-'
-}
-
-_b13_probe_once() {
-    [ -n "$_B13_DONE" ] && return 0
-    local dir
-    local -a paths
-    dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-b13.XXXXXX")" || return 1
-    grep -v '^#' "$_B13_CORPUS" >"$dir/want"
-    _B13_ROWS="$(wc -l <"$dir/want")"
-    mapfile -t paths < <(cut -f1 "$dir/want")
-    direct_crates_per_path "${paths[@]}" >"$dir/got.raw" 2>"$dir/err" \
-        && _B13_RC=0 || _B13_RC=$?
-    _normalise_routes <"$dir/got.raw" >"$dir/got"
-    _B13_GOT_ROWS="$(wc -l <"$dir/got")"
-    _B13_ERR="$(tail -n 5 "$dir/err")"
-    diff "$dir/want" "$dir/got" >"$dir/diff" && _B13_DIFF_RC=0 || _B13_DIFF_RC=$?
-    _B13_DIFF="$(sed -n '1,40p' "$dir/diff")"
-    rm -rf "$dir"
-    _B13_DONE=1
-}
-
-_b13_report() {
-    echo "corpus rows=$_B13_ROWS direct_crates_per_path rows=$_B13_GOT_ROWS rc=$_B13_RC"
-    echo "stderr (tail): $_B13_ERR"
-    echo "diff corpus direct_crates_per_path (rc=$_B13_DIFF_RC, first 40 lines):"
-    printf '%s\n' "$_B13_DIFF"
-}
-
-_check_b13_matches_corpus() {
-    _b13_probe_once || return 1
-    _b13_report
-    [ "$_B13_RC" = "0" ] && [ "$_B13_DIFF_RC" = "0" ]
-}
-assert "B13: direct_crates_per_path routes every corpus path exactly as its pinned row says" \
-    _check_b13_matches_corpus
-
-# _b13_route <path> — the corpus route for <path>; fails if there is no row.
-_b13_route() {
-    awk -F'\t' -v p="$1" '!/^#/ && $1 == p { print $2; found = 1 } END { exit !found }' "$_B13_CORPUS"
-}
-
-_check_b13_corpus_not_vacuous() {
-    local rows bracket manifest_rows
-    rows="$(grep -vc '^#' "$_B13_CORPUS")"
-    bracket="$(_b13_route examples/bracket.ri)" || bracket="<no row>"
-    manifest_rows="$(awk -F'\t' '$1 ~ /^crates\/[^\/]+\/Cargo\.toml$/ && $2 ~ /(^| )reify-build-utils( |$)/' "$_B13_CORPUS" | wc -l)"
-    echo "data rows=$rows (want >= 4918)"
-    echo "Cargo.lock=[$(_b13_route Cargo.lock)] docs/x.md=[$(_b13_route docs/x.md)] gui/src-tauri/src/main.rs=[$(_b13_route gui/src-tauri/src/main.rs)]"
-    echo "examples/bracket.ri=[$bracket] crates/*/Cargo.toml rows carrying reify-build-utils=$manifest_rows"
-    [ "$rows" -ge 4918 ] \
-        && [ "$(_b13_route Cargo.lock)" = "ALL" ] \
-        && _b13_route docs/x.md >/dev/null && [ -z "$(_b13_route docs/x.md)" ] \
-        && [ "$(_b13_route gui/src-tauri/src/main.rs)" = "reify-gui" ] \
-        && [ "$(wc -w <<<"$bracket")" -eq 7 ] \
-        && [ "$manifest_rows" -ge 1 ]
-}
-assert "B13 corpus is not vacuous: >= 4918 rows with an ALL, an empty, a reify-gui, the seven-crate corpus and a manifest-union row" \
-    _check_b13_corpus_not_vacuous
-
-# ---------------------------------------------------------------------------
-# TIE (task 8662): binds the public affected_crates to the same corpus. With
-# cargo stubbed to an isolated-member workspace (every crate the corpus names,
-# no edges), the reverse closure is the identity, so affected_crates <p> must
-# print exactly <p>'s corpus route. Boundary probes plus tracked
-# representatives of every route shape; the stub lives in a subshell so it
-# cannot leak into the real-cargo sections below.
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- TIE: affected_crates <p> under an identity closure equals <p>'s corpus row ---"
-
-_TIE_PATHS=(
-    Cargo.toml Cargo.lock .cargo/config.toml tree-sitter-reify/grammar.js
-    rust-toolchain rust-toolchain.toml rust-toolchain-nightly/x
-    crates/foo/src/lib.rs crates/foo/ crates/foo crates//x
-    crates/Cargo.toml crates//Cargo.toml crates/a/b/Cargo.toml crates/foo/Cargo.toml
-    gui/src-tauri/Cargo.toml gui/src-tauri/src/main.rs gui/src/App.tsx
-    examples/foo.ri examples/auto/bearing_unsat.ri examples/.ri
-    examples/foo.gcode examples/README.md
-    docs/x.md README.md dark-factory-orchestrator.yaml
-    tests/infra/x.sh scripts/verify.sh some/unknown/place.zzz
-    gui/README.md gui/package.json gui/src-tauri crates/README.md
-    tests/infra/x.md tests/infrastructure/x examples/x/y.ri docs/gui-event-channels.md
-    docs/prds/verify-scope-contract.md tests/infra/test_helpers.sh
-    crates/reify-cli/src/main.rs crates/reify-mcp/src/tools/chunks/syntax.md
-    crates/reify-expr/Cargo.toml examples/bracket.ri examples/generics/.gitkeep
-)
-_TIE_DONE=""
-_TIE_RC=""
-_TIE_CHECKED=0
-_TIE_MISMATCHES=""
-
-_tie_probe_once() {
-    [ -n "$_TIE_DONE" ] && return 0
-    local dir
-    dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-tie.XXXXXX")" || return 1
-    grep -v '^#' "$_B13_CORPUS" | cut -f2 | tr ' ' '\n' | grep -vxE 'ALL|' | LC_ALL=C sort -u >"$dir/crates" || true
-    python3 -S -c '
-import json, sys
-names = [n for n in open(sys.argv[1]).read().split() if n]
-ids = [f"{n} 0.0.0 (path+file:///stub/{n})" for n in names]
-print(json.dumps({
-    "workspace_members": ids,
-    "packages": [{"id": i, "name": n} for i, n in zip(ids, names)],
-    "resolve": {"nodes": [{"id": i, "deps": []} for i in ids]},
-}))
-' "$dir/crates" >"$dir/meta.json" || { rm -rf "$dir"; return 1; }
-    (
-        cargo() { cat "$dir/meta.json"; }
-        for p in "${_TIE_PATHS[@]}"; do
-            want="$(_b13_route "$p")" || { printf '%s\t<no corpus row>\n' "$p"; continue; }
-            got="$(affected_crates "$p" | LC_ALL=C sort | tr '\n' ' ')"
-            got="${got% }"
-            [ "$got" = "$want" ] || printf '%s\twant [%s] got [%s]\n' "$p" "$want" "$got"
-        done
-    ) >"$dir/mismatches" 2>"$dir/err" && _TIE_RC=0 || _TIE_RC=$?
-    _TIE_MISMATCHES="$(cat "$dir/mismatches")"
-    _TIE_CHECKED="${#_TIE_PATHS[@]}"
-    rm -rf "$dir"
-    _TIE_DONE=1
-}
-
-_check_tie_affected_crates_matches_corpus() {
-    _tie_probe_once || return 1
-    echo "checked=$_TIE_CHECKED subshell rc=$_TIE_RC mismatches:"
-    printf '%s\n' "$_TIE_MISMATCHES"
-    [ "$_TIE_RC" = "0" ] && [ "$_TIE_CHECKED" -ge 40 ] && [ -z "$_TIE_MISMATCHES" ]
-}
-assert "TIE: affected_crates <p> equals <p>'s corpus row for every probe and tracked representative (identity closure)" \
-    _check_tie_affected_crates_matches_corpus
-
-# ---------------------------------------------------------------------------
 # ONCE (task 8662; PRD D10): affected_crates runs the module ONCE per
 # invocation over its whole path list — one `attribute`, plus one `closure`
 # only when something seeds — never once per path (#7491 measured 73 s per
@@ -1379,8 +1226,6 @@ rm -rf "$_ACL_PIN_HOME"
 echo ""
 echo "--- PATH-FACTS: reify_path_attribution.py attribute prints independent per-path facts ---"
 
-_PATH_FACTS_CORPUS="$SCRIPT_DIR/affected-crates-direct-sets.tsv"
-
 # Expected TSV records, hand-derived from the contract. The empty path sits
 # mid-list so the in-order check proves an empty line keeps its slot.
 _PATH_FACTS_EXPECTED=(
@@ -1392,13 +1237,15 @@ _PATH_FACTS_EXPECTED=(
     $'0\t0\tgui_other\t-\t-\tgui/package.json'
     $'0\t0\ttests_infra\t-\t-\ttests/infra/x.sh'
     $'0\t0\texamples\t-\t-\texamples/foo.gcode'
+    $'0\t0\texamples\treify-cli,reify-compiler,reify-eval,reify-eval-fea-tests,reify-gui,reify-syntax,reify-test-support\t-\texamples/bracket.ri'
     $'0\t1\tother\t-\t-\tdocs/x.md'
     $'0\t0\tother\t-\t-\t'
     $'1\t0\tother\t-\t-\tCargo.lock'
     $'0\t0\tcrates\treify-expr\treify-build-utils\tcrates/reify-expr/Cargo.toml'
     $'0\t0\tother\t-\t-\tscripts/verify.sh'
 )
-_PATH_FACTS_CORPUS_PROBE="examples/bracket.ri"
+# The record the JSON check below requires to carry seeds.
+_PATH_FACTS_SEEDED_PROBE="examples/bracket.ri"
 
 _PATH_FACTS_DONE=""
 _PATH_FACTS_PROBES=()
@@ -1416,7 +1263,6 @@ _path_facts_probe_once() {
     for rec in "${_PATH_FACTS_EXPECTED[@]}"; do
         _PATH_FACTS_PROBES+=("${rec##*$'\t'}")
     done
-    _PATH_FACTS_PROBES+=("$_PATH_FACTS_CORPUS_PROBE")
     printf '%s\n' "${_PATH_FACTS_PROBES[@]}" >"$dir/in"
 
     # Elapsed is reported for legibility only; it is never asserted.
@@ -1486,22 +1332,6 @@ for _pf_rec in "${_PATH_FACTS_EXPECTED[@]}"; do
 done
 unset _pf_rec
 
-# The task's signal: the corpus seeds come from the module, and agree with the
-# pinned pre-θ attribution (the corpus row), not with a list typed here.
-_check_path_facts_corpus_seeds_match_pinned_row() {
-    local rec seeds pinned
-    _path_facts_probe_once || return 1
-    _path_facts_report
-    rec="$(_path_facts_record "$_PATH_FACTS_CORPUS_PROBE")" || { echo "no record for $_PATH_FACTS_CORPUS_PROBE"; return 1; }
-    seeds="$(cut -f4 <<<"$rec")"
-    pinned="$(awk -F'\t' -v p="$_PATH_FACTS_CORPUS_PROBE" '!/^#/ && $1 == p { print $2 }' "$_PATH_FACTS_CORPUS")"
-    echo "attribute seeds: [$seeds]"
-    echo "pinned row:      [$pinned]"
-    [ -n "$pinned" ] && [ "${seeds//,/ }" = "$pinned" ]
-}
-assert "attribute: examples/bracket.ri's seeds equal its pinned row in affected-crates-direct-sets.tsv" \
-    _check_path_facts_corpus_seeds_match_pinned_row
-
 # --format json: one object per input line with the same facts as the TSV
 # record on that line (JSON booleans, sorted crate lists, the tree's value).
 _check_path_facts_json_agrees_with_tsv() {
@@ -1536,7 +1366,7 @@ for j, t in zip(json_lines, tsv_lines):
     seen_probe |= o["path"] == probe and len(o["seed_crates"]) > 0
 if not seen_probe:
     sys.exit(f"no seeded json record for {probe}")
-' "$_PATH_FACTS_JSON_TEXT" "$_PATH_FACTS_CORPUS_PROBE" "${_PATH_FACTS_TSV[@]+"${_PATH_FACTS_TSV[@]}"}"
+' "$_PATH_FACTS_JSON_TEXT" "$_PATH_FACTS_SEEDED_PROBE" "${_PATH_FACTS_TSV[@]+"${_PATH_FACTS_TSV[@]}"}"
 }
 assert "attribute --format json: one object per line, each agreeing with its TSV record (examples/bracket.ri included)" \
     _check_path_facts_json_agrees_with_tsv

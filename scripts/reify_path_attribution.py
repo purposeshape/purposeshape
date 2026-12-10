@@ -9,10 +9,9 @@ cargo-accurate compile closure over ``cargo metadata``. Rules and rationale:
 docs/prds/verify-scope-contract.md §3.
 
 Consumers:
-  - scripts/affected-crates-lib.sh — affected_crates and
-    direct_crates_per_path, via ``attribute``;
+  - scripts/affected-crates-lib.sh — affected_crates, via ``attribute``;
   - scripts/occt-scope-lib.sh — _reify_compile_closure (occt_touching_set and
-    affected_crates' reverse closure), via ``closure``;
+    affected-crates-lib.sh's affected_crates_closure), via ``closure``;
   - scripts/reify_overlap_detector.py — imports ``attribute``;
   - scripts/reify_verify/scope.py — decide_scope's planner, imports
     ``attribute``;
