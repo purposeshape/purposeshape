@@ -36,6 +36,7 @@ fn two_cells_one_reading_the_other_walked_as_a_chain() {
 fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
     two_cells_one_reading_the_other_four_snapshots_deep()
         .one_longer()
+        .one_longer()
         .walked();
 }
 
@@ -66,6 +67,7 @@ fn a_picker_leaving_a_costly_arm_walked_as_a_chain() {
 fn a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain() {
     a_picker_leaving_an_arm_over_a_shape_as_a_chain()
         .one_longer()
+        .one_longer()
         .walked();
 }
 
@@ -73,6 +75,7 @@ fn a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
 fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
     a_picker_beside_a_held_shape_after_a_held_edit()
+        .one_longer()
         .one_longer()
         .walked();
 }
@@ -96,7 +99,10 @@ fn a_reader_deferred_behind_an_earlier_read_walked_as_a_chain() {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
 fn a_measure_over_a_shape_walked_as_a_chain() {
-    a_measure_over_a_shape_as_a_chain().one_longer().walked();
+    a_measure_over_a_shape_as_a_chain()
+        .one_longer()
+        .one_longer()
+        .walked();
 }
 
 #[test]
@@ -115,6 +121,7 @@ fn a_measure_over_a_shape_walked_joined() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
 fn a_cell_past_a_depth_setting_walked_as_a_chain() {
     a_cell_past_a_depth_setting_as_a_chain()
+        .one_longer()
         .one_longer()
         .walked();
 }
