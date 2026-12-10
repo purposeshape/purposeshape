@@ -132,8 +132,9 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 ///
 /// `BucklingOptions.sigma` is honored: the solve returns the `n_modes` modes
 /// nearest σ, adds a `W_ShiftSkippedModes` Warning when that skips modes below
-/// σ, and fails with an `E_ShiftAtEigenvalue` Error when σ lies on an
-/// eigenvalue.
+/// σ, and fails with an `E_ShiftAtEigenvalue` Error on the eigensolver's
+/// singular-shift failure (whose meaning is bounded by the honesty limit on
+/// [`ShiftInvertFailure::ShiftAtEigenvalue`]).
 ///
 /// Returns a `BucklingResult`-shaped `Value::StructureInstance` with:
 /// - `modes`: `Value::List` of `BucklingMode` StructureInstances
@@ -555,8 +556,10 @@ pub fn solve_buckling_trampoline(
 
 /// The outcome of a buckling eigensolve that returned a domain failure.
 ///
-/// A σ on an eigenvalue fails the solve with the coded `E_ShiftAtEigenvalue`
-/// Error naming σ, so the author moves σ. A non-SPD K cannot arise here: the
+/// The eigensolver's singular-shift failure fails the solve with the coded
+/// `E_ShiftAtEigenvalue` Error naming σ. That failure does not prove σ sits on
+/// a mode: see the honesty limit on [`ShiftInvertFailure::ShiftAtEigenvalue`]
+/// (#7617). A non-SPD K cannot arise here: the
 /// column's hard-wired pin-pin BCs (lateral clamp at both end faces plus the
 /// axial anchor) make K SPD, so reaching that arm is a broken invariant.
 fn eigensolve_failure_outcome(failure: ShiftInvertFailure) -> ComputeOutcome {

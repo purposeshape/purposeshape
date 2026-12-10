@@ -396,7 +396,8 @@ fn solve_and_expand_modes(
 /// The eigensolve's domain failures, as [`try_solve_eigen_shift_invert`]
 /// reports them: [`ShiftInvertFailure::KNotSpd`] when `K` is not SPD (an
 /// under-constrained model), and [`ShiftInvertFailure::ShiftAtEigenvalue`] when
-/// `opts.sigma` lies on an eigenvalue so `K − σ(−K_g)` is singular.
+/// `K − σ(−K_g)` reads as singular at `opts.sigma`, bounded by that variant's
+/// honesty limit.
 ///
 /// # Panics
 ///

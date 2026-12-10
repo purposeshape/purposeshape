@@ -19,8 +19,9 @@ pub(crate) fn shift_skipped_modes_warning(sigma: f64) -> Diagnostic {
     .with_code(DiagnosticCode::ShiftSkippedModes)
 }
 
-/// `E_ShiftAtEigenvalue`: `K − σB` is singular at `sigma`, so the author must
-/// move σ.
+/// `E_ShiftAtEigenvalue`: the eigensolver's singular-shift failure at `sigma`,
+/// so the author must move σ. The message does not restate the honesty limit on
+/// [`reify_solver_elastic::ShiftInvertFailure::ShiftAtEigenvalue`] (#7617).
 pub(crate) fn shift_at_eigenvalue_error(sigma: f64) -> Diagnostic {
     Diagnostic::error(format!(
         "E_ShiftAtEigenvalue: the shift sigma = {sigma} lies on an \
