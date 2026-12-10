@@ -113,6 +113,12 @@ pub use ffi::ffi::{StepGuardFault, StepGuardProbeResult};
 /// type without reaching into the private bridge module.
 pub use ffi::ffi::VolumeMeasurement;
 
+/// Re-exported so tests can name
+/// [`OcctKernel::tolerance_and_pcurve_census_for_test`]'s return type.
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub use ffi::ffi::ToleranceAndPcurveCensus;
+
 /// Fixture for integration tests: runs only the post-sort/dedup helper on
 /// a synthetic flat-records input, without requiring real OCCT geometry.
 ///
@@ -1499,6 +1505,21 @@ impl OcctKernel {
         face: GeometryHandleId,
     ) -> Result<[f64; 3], QueryError> {
         query::face_outward_unit_normal(&self.store, face)
+    }
+
+    /// Max edge tolerance, max vertex tolerance and pcurve count of `handle`'s
+    /// shape: what an OCCT destructive boolean edits on its arguments, so a
+    /// test can prove a boolean left its operands untouched (task 7441).
+    ///
+    /// # Errors
+    ///
+    /// - `QueryError::InvalidHandle` — if the handle is unknown.
+    #[doc(hidden)]
+    pub fn tolerance_and_pcurve_census_for_test(
+        &self,
+        handle: GeometryHandleId,
+    ) -> Result<ToleranceAndPcurveCensus, QueryError> {
+        fixtures::tolerance_and_pcurve_census(&self.store, handle)
     }
 
     /// Create a circle face at the given z-height via the OCCT FFI and store

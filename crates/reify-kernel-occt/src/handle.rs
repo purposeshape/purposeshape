@@ -1257,6 +1257,27 @@ impl OcctKernelHandle {
             kernel.face_outward_unit_normal_for_test(face)
         })?
     }
+
+    /// Mirrors [`OcctKernel::tolerance_and_pcurve_census_for_test`] on the
+    /// dedicated kernel thread.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the kernel call's `QueryError`, and [`ChannelDied`]
+    /// (converted to a `QueryError`) if the kernel thread has exited.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from within a tokio async execution context.
+    #[doc(hidden)]
+    pub fn tolerance_and_pcurve_census_for_test(
+        &self,
+        handle: GeometryHandleId,
+    ) -> Result<crate::ToleranceAndPcurveCensus, QueryError> {
+        self.call("tolerance_and_pcurve_census_for_test", move |kernel| {
+            kernel.tolerance_and_pcurve_census_for_test(handle)
+        })?
+    }
 }
 
 /// The kernel thread's `OcctKernel` is stateless across warm starts, so the

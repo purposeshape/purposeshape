@@ -1,10 +1,10 @@
 //! The test-fixture shape constructors behind `OcctKernel`'s `*_for_test`
 //! facades, over the [`ShapeStore`] API.
 
-use reify_ir::{BRepKind, ExportError, GeometryError, GeometryHandleId};
+use reify_ir::{BRepKind, ExportError, GeometryError, GeometryHandleId, QueryError};
 
 use crate::ffi;
-use crate::ffi::ffi::{StepGuardFault, StepGuardProbeResult};
+use crate::ffi::ffi::{StepGuardFault, StepGuardProbeResult, ToleranceAndPcurveCensus};
 use crate::ffi_fault::FfiFault;
 use crate::shape_store::{ReprPolicy, ShapeStore};
 
@@ -42,6 +42,14 @@ pub(crate) fn step_guard_probe(
 ) -> Result<StepGuardProbeResult, ExportError> {
     let shape = store.get(handle)?;
     Ok(ffi::ffi::step_guard_probe_for_test(shape, schema, fault).map_err(FfiFault::from)?)
+}
+
+pub(crate) fn tolerance_and_pcurve_census(
+    store: &ShapeStore,
+    handle: GeometryHandleId,
+) -> Result<ToleranceAndPcurveCensus, QueryError> {
+    let shape = store.get(handle)?;
+    Ok(ffi::ffi::tolerance_and_pcurve_census_for_test(shape).map_err(FfiFault::from)?)
 }
 
 pub(crate) fn circle_face(store: &mut ShapeStore, radius: f64, z: f64) -> GeometryHandleId {

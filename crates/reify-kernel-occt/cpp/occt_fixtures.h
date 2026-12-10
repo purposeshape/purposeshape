@@ -9,6 +9,9 @@ namespace occt {
 /// Taken by `raise_fault_for_test`; defined by the cxx bridge (ffi.rs).
 /// Declared opaquely for the same reason as `StepGuardFault` (occt_wrapper.h).
 enum class FfiFaultInjection : ::std::uint8_t;
+/// Returned by `tolerance_and_pcurve_census_for_test`; defined by the cxx
+/// bridge (ffi.rs), which documents each field.
+struct ToleranceAndPcurveCensus;
 
 // --- Test fixture helpers ---
 // These functions build deliberately malformed or exotic shapes that are only
@@ -111,5 +114,10 @@ std::unique_ptr<OcctShape> make_triangle_face(
     double x2, double z2,
     double x3, double z3,
     double cy);
+
+/// Max edge tolerance, max vertex tolerance and curve-on-surface count over
+/// `shape`'s unique edges and vertices: what OCCT's destructive booleans edit
+/// on their arguments (task 7441). Throws a `ContractViolation` on null topology.
+ToleranceAndPcurveCensus tolerance_and_pcurve_census_for_test(const OcctShape& shape);
 
 } // namespace occt
