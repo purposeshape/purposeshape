@@ -100,6 +100,8 @@ pub enum OfTheFillings {
     Every,
     /// Those the family names its smallest (`Family::smallest`).
     TheSmallest,
+    /// Those the family does not name its smallest.
+    TheRest,
 }
 
 impl OfTheFillings {
@@ -109,6 +111,7 @@ impl OfTheFillings {
         match self {
             OfTheFillings::Every => true,
             OfTheFillings::TheSmallest => smallest,
+            OfTheFillings::TheRest => !smallest,
         }
     }
 }
@@ -532,9 +535,10 @@ mod tests {
 
     /// Over the first six fillings of `family`: each single slot on trial,
     /// each candidate alone, read in order, cold, by `first`, deciding by
-    /// `first_deciding`; and over the smallest of them, every set on trial,
-    /// the problem doubled, read in order and reversed, cold and after Q,
-    /// by `smallest`, deciding by `smallest_deciding`.
+    /// `first_deciding`; over the others than the smallest, the same with
+    /// the problem reversed read twice; and over the smallest, every set on
+    /// trial, the problem doubled, read in order and reversed, cold and
+    /// after Q, by `smallest`, deciding by `smallest_deciding`.
     fn a_small_extent(
         (first, first_deciding): (Opener, Deciding),
         (smallest, smallest_deciding): (Opener, Deciding),
@@ -554,6 +558,13 @@ mod tests {
                     sets: SetsOnTrial::Singles,
                     deciding: first_deciding,
                     plays: Play::cold(&[Problems::Alone], &[Reading::InOrder]),
+                },
+                Line {
+                    opener: first,
+                    fillings: OfTheFillings::TheRest,
+                    sets: SetsOnTrial::Singles,
+                    deciding: first_deciding,
+                    plays: Play::cold(&[Problems::Reversed], &[Reading::Twice]),
                 },
                 Line {
                     opener: smallest,

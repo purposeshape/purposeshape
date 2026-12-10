@@ -6,8 +6,8 @@ use super::openers::Opener;
 use super::problem::{Problems, SetsOnTrial};
 use super::reading::{Reading, Views};
 use super::route::{Requests, Route};
-use super::template::{Family, Fillings, IntInput};
-use super::walk::{Deciding, Extent, Line, OfTheFillings, Play};
+use super::template::{Family, Fillings, IntInput, KindOfFamily};
+use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, cases};
 
 /// The most cases a wider walk plays: .claude/skills/eval-core-trial-truth/SKILL.md, "Run it".
 pub const WIDER_CASES_AT_MOST: usize = 15_000;
@@ -107,16 +107,21 @@ pub fn probe_gate() -> Extent {
     }
 }
 
-/// Every route, the edits of every int input of `family` one up and one
-/// down, with the requests left live and ended.
-fn every_route(family: &Family) -> Vec<Route> {
+/// Every route but cold: those around Q, and the edits of every int input
+/// of `family` one up and one down, with the requests left live and ended.
+fn every_route_but_cold(family: &Family) -> Vec<Route> {
     let edits = Route::across_edits(&family.int_inputs(), &[1, -1], &Requests::EVERY);
-    [vec![Route::Cold], AROUND_Q.to_vec(), edits].concat()
+    [AROUND_Q.to_vec(), edits].concat()
 }
 
-/// The lines of a wider extent by `opener` deciding by `deciding`: every
-/// filling and every set on trial; every problem read in every order, one
-/// view at a time on every route of `family`, and, where the opener can
+/// Every route of `family`: cold, and `every_route_but_cold`.
+fn every_route(family: &Family) -> Vec<Route> {
+    [vec![Route::Cold], every_route_but_cold(family)].concat()
+}
+
+/// The lines of the whole wider extent by `opener` deciding by `deciding`:
+/// every filling and every set on trial; every problem read in every order,
+/// one view at a time on every route of `family`, and, where the opener can
 /// hold its views together, with views held together, cold.
 fn wider_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line> {
     let line = |plays| Line {
@@ -146,9 +151,80 @@ fn probe_whole(family: &Family) -> Extent {
     }
 }
 
-/// The wider extent for a probe family `family`: `probe_whole`.
+/// `line` over the fillings the family does not name its smallest.
+fn over_the_rest(line: Line) -> Line {
+    Line {
+        fillings: OfTheFillings::TheRest,
+        ..line
+    }
+}
+
+/// Over the family's smallest fillings, every set of slots on trial, every
+/// problem read in every order, `views`, cold.
+fn every_problem_read_every_way(opener: Opener, deciding: Deciding, views: Views) -> Line {
+    Line {
+        opener,
+        fillings: OfTheFillings::TheSmallest,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays: Play::each(&Problems::EVERY, &Reading::EVERY, views, &[Route::Cold]),
+    }
+}
+
+/// The lines of a narrowed wider extent by `opener` over the smallest
+/// fillings of `family`: every problem read in every order, one view at a
+/// time, cold, deciding by `deciding`; and deciding by `first`, the same
+/// with views held together where the opener can hold them, and the
+/// problem in order read in order on every route but cold.
+fn over_the_smallest(
+    family: &Family,
+    opener: Opener,
+    (deciding, first): (Deciding, Deciding),
+) -> Vec<Line> {
+    let cold = every_problem_read_every_way(opener, deciding, Views::OneAtATime);
+    let held = opener
+        .holds_views_together()
+        .then(|| every_problem_read_every_way(opener, first, Views::HeldTogether));
+    let routes = on_the_routes(opener, first, &every_route_but_cold(family));
+    [cold].into_iter().chain(held).chain([routes]).collect()
+}
+
+/// The narrowed wider extent for a probe family `family`: over the
+/// fillings it does not name its smallest, the gate's cold lines; over its
+/// smallest, `over_the_smallest`.
+fn narrowed_probe(family: &Family) -> Extent {
+    let rest = [
+        each_candidate_alone(Opener::Probe, Deciding::Nothing),
+        the_whole_domain(Opener::Probe, Deciding::Nothing),
+    ];
+    let rest = rest.map(over_the_rest);
+    let both = (Deciding::Nothing, Deciding::Nothing);
+    let smallest = over_the_smallest(family, Opener::Probe, both);
+    Extent {
+        fillings: Fillings::Every,
+        lines: rest.into_iter().chain(smallest).collect(),
+    }
+}
+
+/// `whole` where the walk of `family` as `kind` over it plays at most
+/// `WIDER_CASES_AT_MOST` cases, else `narrowed`.
+fn whole_or_narrowed(
+    family: &Family,
+    kind: KindOfFamily,
+    whole: Extent,
+    narrowed: impl FnOnce(&Family) -> Extent,
+) -> Extent {
+    match cases(family, kind, &whole) <= WIDER_CASES_AT_MOST {
+        true => whole,
+        false => narrowed(family),
+    }
+}
+
+/// The wider extent for a probe family `family`: `probe_whole` where its
+/// walk plays at most `WIDER_CASES_AT_MOST` cases, else `narrowed_probe`.
 pub fn probe_wider(family: &Family) -> Extent {
-    probe_whole(family)
+    let whole = probe_whole(family);
+    whole_or_narrowed(family, KindOfFamily::Probe, whole, narrowed_probe)
 }
 
 /// The gate's extent for a solve family: under the reading solve, as the
@@ -186,9 +262,34 @@ fn solve_whole(family: &Family) -> Extent {
     }
 }
 
-/// The wider extent for a solve family `family`: `solve_whole`.
+/// The narrowed wider extent for a solve family `family`: over the
+/// fillings it does not name its smallest, the gate's cold lines; over its
+/// smallest, `over_the_smallest` under the reading solve and under the toy
+/// solve, with every deciding list cold one view at a time and the first
+/// otherwise.
+fn narrowed_solve(family: &Family) -> Extent {
+    let rest = [
+        each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
+        the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
+        the_problem_in_order(Opener::ReadingSolve, Deciding::AllButTheFirst),
+        the_problem_in_order(Opener::ToySolve, Deciding::Every),
+    ];
+    let rest = rest.map(over_the_rest);
+    let openers = [Opener::ReadingSolve, Opener::ToySolve];
+    let deciding = (Deciding::Every, Deciding::TheFirst);
+    let smallest = openers.map(|opener| over_the_smallest(family, opener, deciding));
+    let smallest = smallest.into_iter().flatten();
+    Extent {
+        fillings: Fillings::Every,
+        lines: rest.into_iter().chain(smallest).collect(),
+    }
+}
+
+/// The wider extent for a solve family `family`: `solve_whole` where its
+/// walk plays at most `WIDER_CASES_AT_MOST` cases, else `narrowed_solve`.
 pub fn solve_wider(family: &Family) -> Extent {
-    solve_whole(family)
+    let whole = solve_whole(family);
+    whole_or_narrowed(family, KindOfFamily::Solve, whole, narrowed_solve)
 }
 
 /// The gate's extent for a probe family whose row needs no route but
