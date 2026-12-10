@@ -70,6 +70,43 @@ ts_print_captured() {
     echo "  --- end $1 ---"
 }
 
+# Predicates for `assert`: each returns 0 when its property holds, and otherwise
+# prints what it saw, for assert's FAIL dump.
+#
+# ts_rc_is <expected> <rc> [output] — <rc> is <expected>.
+ts_rc_is() {
+    [ "$2" -eq "$1" ] && return 0
+    echo "exited $2, expected $1"
+    [ "$#" -lt 3 ] || printf '%s\n' "$3"
+    return 1
+}
+
+# ts_text_is <expected> <actual>
+ts_text_is() {
+    [ "$1" = "$2" ] && return 0
+    echo "--- expected ---"
+    printf '%s\n' "$1"
+    echo "--- actual ---"
+    printf '%s\n' "$2"
+    return 1
+}
+
+# ts_text_has <text> <substring>
+ts_text_has() {
+    [[ "$1" == *"$2"* ]] && return 0
+    echo "does not contain: $2"
+    printf '%s\n' "$1"
+    return 1
+}
+
+# ts_text_lacks <text> <substring>
+ts_text_lacks() {
+    [[ "$1" != *"$2"* ]] && return 0
+    echo "contains: $2"
+    printf '%s\n' "$1"
+    return 1
+}
+
 # require_tree_sitter_cli || return 0
 #
 # SKIPs (not fails) when the tree-sitter CLI is not on PATH. The CLI is an

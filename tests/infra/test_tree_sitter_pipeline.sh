@@ -3336,38 +3336,45 @@ test_verify_plan_brackets_the_cargo_wave_with_freshness() {
     fi
 }
 
-test_freshness_guard_is_routed_by_infra_test_map() {
-    # A guard nothing selects is dead on arrival. verify.sh's select_infra_tests()
-    # (scripts/verify.sh:~1188) matches the changed-file list against the LEFT
-    # column of scripts/verify-pipeline-infra-tests.txt by EXACT path and appends
-    # the right column to SELECTED_INFRA_GLOBS. Without a row per artifact, a
-    # task-scope verify of a build.rs or scanner.c edit selects zero infra tests
-    # and never runs this file.
+test_each_tree_sitter_artifact_routes_to_its_members() {
+    # A guard nothing selects is dead on arrival.
+    # scripts/reify_verify/selection.py::select_infra matches the changed-file
+    # list against the LEFT column of scripts/verify-pipeline-infra-tests.txt by
+    # EXACT path and selects the right column. Without a row per artifact and
+    # member, a task-scope verify of an edit to that artifact never runs the
+    # member that exercises it.
     local map="$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt"
     assert_file_exists "$map" || return 1
 
-    local want="tests/infra/test_tree_sitter_pipeline.sh"
-    local artifact rc=0
+    # <artifact> <member>: every member with a case that exercises the artifact.
     # build_support.rs holds the generation and attestation predicates that
-    # build.rs include!s, so an edit to it alone must route here too.
-    for artifact in "tree-sitter-reify/build.rs" \
-                    "tree-sitter-reify/build_support.rs" \
-                    "tree-sitter-reify/src/scanner.c" \
-                    "scripts/tree-sitter-generate.sh" \
-                    "scripts/tree-sitter-freshness.sh"; do
+    # build.rs include!s, so an edit to it alone must route too.
+    local routes
+    routes=$(cat <<'ROUTES'
+tree-sitter-reify/build.rs tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_freshness.sh
+scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_pipeline.sh
+scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_pipeline.sh
+scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_freshness.sh
+ROUTES
+)
+    local artifact want rc=0
+    while read -r artifact want; do
         # A row that points at a path which no longer exists is a silently
-        # disabled route: select_infra_tests compares against real changed
-        # files, so a rename orphans the row with no other signal.
+        # disabled route: select_infra compares against real changed files, so a
+        # rename orphans the row with no other signal.
         if [ ! -f "$REPO_ROOT/$artifact" ]; then
             echo ""
             echo "  ASSERTION FAILED: routed artifact does not exist on disk: $artifact"
             rc=1
             continue
         fi
-        # Parse with select_infra_tests' OWN shape — the same comment/blank
-        # filter and the same `read -r artifact glob` two-field split — so this
-        # cannot pass on a row verify.sh would not actually parse (e.g. one
-        # commented out, or with the fields transposed).
+        # Parse with select_infra's OWN shape — the same comment/blank filter and
+        # the same two-field split — so this cannot pass on a row the selector
+        # would not actually parse (e.g. one commented out, or with the fields
+        # transposed).
         local _line _a _g found=0
         while IFS= read -r _line; do
             read -r _a _g <<< "$_line"
@@ -3382,10 +3389,10 @@ test_freshness_guard_is_routed_by_infra_test_map() {
             echo ""
             echo "  ASSERTION FAILED: no parseable row '$artifact -> $want' in"
             echo "  scripts/verify-pipeline-infra-tests.txt — a scoped edit to"
-            echo "  $artifact would run no tree-sitter guard at all."
+            echo "  $artifact would not run $want."
             rc=1
         fi
-    done
+    done <<< "$routes"
     return "$rc"
 }
 
