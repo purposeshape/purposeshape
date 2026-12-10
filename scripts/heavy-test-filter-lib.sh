@@ -48,7 +48,8 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # test-scoped -- task 2930} + reify-eval-core {eval_core::store_validity_wider,
 # test-scoped -- the wider store-validity walk} + reify-eval-core
 # {eval_core::snapshot_function_wider, test-scoped -- the wider
-# snapshot-function walk}.
+# snapshot-function walk} + reify-eval-core {eval_core::trial_truth_wider,
+# test-scoped -- the wider trial-truth walks}.
 # Positive expression only — the gate view derives
 # `not ($REIFY_HEAVY_NEXTEST_FILTER)` at the A4 consumer, so this is the one
 # place membership can ever change.
@@ -119,4 +120,12 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # They sit in the top-level module
 # crates/reify-eval-core/tests/eval_core/snapshot_function_wider.rs, so a
 # one-step stem names them, as the 9th's does.
-export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/))'
+#
+# The 11th atom is the wider walks of the evaluation core's trial-truth check
+# (.claude/skills/eval-core-trial-truth/SKILL.md): each template family
+# walked as a probe family and as a solve family at the wider extent. Its
+# tests are #[ignore]d, so only this lane's `--run-ignored all` release pass
+# runs them. They sit in the top-level module
+# crates/reify-eval-core/tests/eval_core/trial_truth_wider.rs, so a one-step
+# stem names them, as the 9th's and 10th's do.
+export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/))'

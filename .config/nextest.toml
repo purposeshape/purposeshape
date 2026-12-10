@@ -320,8 +320,8 @@ priority = 100
 # tier was originally sized for, but DF_VERIFY_ROLE=background — dark-factory's
 # main-tip cadence sweep — runs `--profile both --scope all` outside verify.sh's
 # task|merge heavy-exclusion and so runs every member that is not #[ignore]d
-# too (the store_validity_wider and snapshot_function_wider tests are, and only
-# offline passes --run-ignored all). The claim this
+# too (the store_validity_wider, snapshot_function_wider and trial_truth_wider
+# tests are, and only offline passes --run-ignored all). The claim this
 # comment carried until task 7552, that offline "is the only path that runs these
 # binaries — no gate path does", was false, and the 43200s ceiling it justified
 # was 12x background's binding 3600s debug wall: a hang there degraded to a bare
@@ -437,6 +437,11 @@ slow-timeout = { period = "120s", terminate-after = 18 }
 # The wider snapshot-function walks: TEST-scoped on eval_core for the same reason.
 [[profile.default.overrides]]
 filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The wider trial-truth walks: TEST-scoped on eval_core for the same reason.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/)'
 slow-timeout = { period = "120s", terminate-after = 18 }
 
 # The reduce gate shards: TEST-scoped, same eval_core binary. Unlike the wider
