@@ -28,6 +28,7 @@
 //! (`fused_memory_client::open_status_source`) sits one layer up and returns
 //! this lower type. [`RunsDb`] needs only rusqlite.
 
+use crate::git_ops::covers;
 use crate::{GitCommit, GitOps};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -255,10 +256,9 @@ pub fn runs_db_degraded<'s>(
     degraded(reads_runs_db, runs_db.unavailable_cause(), used)
 }
 
-/// Membership test shared by both lanes: `true` when `path` (trailing-slash-
-/// tolerant) is "present in the tracked set" — i.e. it equals a tracked file
-/// OR is a directory prefix of some tracked file (a tracked file starts with
-/// `path + "/"`). Strips at most one trailing `/` before the checks.
+/// Membership test shared by both lanes: `true` when `path` is "present in
+/// the tracked set", i.e. [`covers`] holds for `path` against some tracked
+/// file: it names one, or a directory holding one (trailing slash tolerated).
 ///
 /// This guard suppresses the critical FP class where a cited path names a
 /// DIRECTORY that still exists (e.g. `crates/reify-audit/tests`): a directory
@@ -271,19 +271,17 @@ pub fn runs_db_degraded<'s>(
 /// not here; a caller admitting such pathspecs must screen them out itself
 /// rather than read a `false` as "absent" (see `pdcheck::is_pathspec_magic`).
 pub(crate) fn path_present_in_tracked(path: &str, tracked: &HashSet<String>) -> bool {
-    // Strip at most one trailing slash for both exact-match and prefix checks.
-    let path = path.trim_end_matches('/');
+    // O(1) shortcut for the common exact-file cite: a member covers itself, so
+    // this can only answer what the scan below would.
     if tracked.contains(path) {
         return true;
     }
-    // Directory-prefix membership: some tracked file lives under `path/`.
     // O(n) scan over the tracked set — acceptable for current backlog sizes
-    // because most cited paths hit the O(1) exact-match branch above and only
-    // genuinely absent paths reach here. If the tracked set grows very large
-    // (tens of thousands of files), consider a sorted Vec<String> +
+    // because most cited paths hit the shortcut above and only directory cites
+    // and genuinely absent paths reach here. If the tracked set grows very
+    // large (tens of thousands of files), consider a sorted Vec<String> +
     // `partition_point`-based prefix search to reduce this to O(log n).
-    let prefix = format!("{}/", path);
-    tracked.iter().any(|f| f.starts_with(&prefix))
+    tracked.iter().any(|f| covers(path, f))
 }
 
 /// Per-run memo over what git knows about paths a lane has found absent.

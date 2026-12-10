@@ -864,7 +864,7 @@ mod tests {
     }
 
     /// Degenerate Cargo.lock-only case: when `metadata.files` contains ONLY
-    /// `Cargo.lock` (no other entries to corroborate), the `is_cargo_lock_only`
+    /// `Cargo.lock` (no other entries to corroborate), the `lone_cargo_lock`
     /// guard's precondition is violated — there are no "other entries" that
     /// were covered by the diff to validate the low-noise claim. Should NOT
     /// downgrade to Low; instead fall through to sibling-FF rescue (empty) and
@@ -4983,6 +4983,379 @@ mod tests {
             f.detail().starts_with("deliverable present on main"),
             "the answered rescue's own verdict, unprefixed; got {:?}",
             f.detail()
+        );
+    }
+
+    /// One sweep verdict as a comparable whole: severity, detail and evidence.
+    type Verdict = (Severity, String, Vec<EvidenceRef>);
+
+    fn verdict_of(findings: &[Finding]) -> Verdict {
+        assert_eq!(
+            findings.len(),
+            1,
+            "expected one P5PhantomDone; got {findings:?}"
+        );
+        let f = &findings[0];
+        (f.severity(), f.detail().to_string(), f.evidence().to_vec())
+    }
+
+    fn landing_commit(task_id: &str, sha: &str) -> GitCommit {
+        GitCommit {
+            sha: sha.to_string(),
+            subject: format!("Merge task/{task_id} into main ({sha})"),
+        }
+    }
+
+    fn cited(commit: &GitCommit) -> EvidenceRef {
+        EvidenceRef::Commit {
+            sha: commit.sha.clone(),
+            subject: commit.subject.clone(),
+        }
+    }
+
+    fn files_evidence(entries: &[&str]) -> EvidenceRef {
+        EvidenceRef::MetadataFiles {
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+        }
+    }
+
+    /// Without a task_completed event, the sweep asks its rescues in order:
+    /// the claimed commit's ancestry, then task-referencing commits on main,
+    /// then every declared file tracked on main. Case `first` enables rescue
+    /// `first` and every later one, so each row pins which rescue answers
+    /// first and exactly what it renders.
+    #[test]
+    fn the_no_completion_event_rescues_answer_in_order() {
+        const FILE: &str = "crates/x/a.rs";
+        let no_event_sweep = |task_id: &str, first: usize| -> (Vec<GitCommit>, Vec<Finding>) {
+            let claimed = format!("claimed_{task_id}");
+            let siblings = vec![
+                landing_commit(task_id, &format!("sib1_{task_id}")),
+                landing_commit(task_id, &format!("sib2_{task_id}")),
+            ];
+            let mut git = MockGitOps::new();
+            git.set_is_ancestor(&claimed, "main", first == 0);
+            git.set_log_grep(
+                "main",
+                task_id,
+                if first <= 1 { siblings.clone() } else { vec![] },
+            );
+            git.set_path_tracked_on("main", FILE, first <= 2);
+            let findings = sweep_phantom_done(
+                runs_db(seed_db()),
+                &git,
+                swept_meta(task_id, "merged", &claimed, &[FILE]),
+            );
+            (siblings, findings)
+        };
+
+        let (_, findings) = no_event_sweep("7100", 0);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "deliverable present (claimed commit is an ancestor of main); no \
+                 task_completed event in runs.db — stale/rebuilt provenance, not phantom-done"
+                    .to_string(),
+                vec![
+                    missing_event("7100"),
+                    EvidenceRef::Commit {
+                        sha: "claimed_7100".to_string(),
+                        subject: String::new(),
+                    },
+                ],
+            ),
+            "ancestry answers first"
+        );
+
+        let (siblings, findings) = no_event_sweep("7101", 1);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "task-id-referencing commit reachable on main (landed, not phantom-done); no \
+                 task_completed event in runs.db — stale/rebuilt provenance or reaped branch \
+                 (task 7101)"
+                    .to_string(),
+                vec![
+                    cited(&siblings[0]),
+                    cited(&siblings[1]),
+                    missing_event("7101")
+                ],
+            ),
+            "task-referencing commits answer second"
+        );
+
+        let (_, findings) = no_event_sweep("7102", 2);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "deliverable present on main (every metadata.files entry resolves to a tracked \
+                 path); no task_completed event in runs.db — stale/rebuilt provenance, not \
+                 phantom-done (task 7102)"
+                    .to_string(),
+                vec![files_evidence(&[FILE]), missing_event("7102")],
+            ),
+            "deliverables tracked on main answer third"
+        );
+
+        let (_, findings) = no_event_sweep("7103", 3);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::High,
+                MERGED_NO_EVENT.to_string(),
+                vec![missing_event("7103")]
+            ),
+            "no rescue answers"
+        );
+    }
+
+    /// With a task_completed event, a claim whose own delta leaves declared
+    /// entries uncovered is asked its rescues in order: Cargo.lock-only
+    /// divergence, then task-referencing commits (a convergent fast-forward
+    /// when their deltas cover every uncovered entry, the pure-reachability
+    /// Low otherwise), then every declared file tracked on main. Each case
+    /// enables every later rescue too, so each row pins the order.
+    #[test]
+    fn the_uncovered_delta_rescues_answer_in_order() {
+        struct Case<'a> {
+            task_id: &'a str,
+            files: &'a [&'a str],
+            primary: &'a [&'a str],
+            sibling_deltas: &'a [&'a [&'a str]],
+            tracked: bool,
+        }
+        let uncovered_sweep = |case: &Case| -> (Vec<GitCommit>, Vec<Finding>) {
+            let claimed = format!("claimed_{}", case.task_id);
+            let mut git = MockGitOps::new();
+            git.set_diff_changed_paths(
+                "main",
+                &claimed,
+                case.primary.iter().map(|p| p.to_string()).collect(),
+            );
+            let mut siblings = Vec::new();
+            for (n, delta) in case.sibling_deltas.iter().enumerate() {
+                let sibling = landing_commit(case.task_id, &format!("sib{n}_{}", case.task_id));
+                git.set_diff_changed_paths(
+                    "main",
+                    &sibling.sha,
+                    delta.iter().map(|p| p.to_string()).collect(),
+                );
+                siblings.push(sibling);
+            }
+            git.set_log_grep("main", case.task_id, siblings.clone());
+            for f in case.files {
+                git.set_path_tracked_on("main", f, case.tracked);
+            }
+            let conn = seed_db();
+            insert_task_completed_event(&conn, case.task_id);
+            let findings = sweep_phantom_done(
+                runs_db(conn),
+                &git,
+                swept_meta(case.task_id, "merged", &claimed, case.files),
+            );
+            (siblings, findings)
+        };
+
+        let (_, findings) = uncovered_sweep(&Case {
+            task_id: "7110",
+            files: &["crates/x/a.rs", "Cargo.lock"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[&["Cargo.lock"]],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "Cargo.lock-only divergence: every other metadata.files entry corroborates; \
+                 main absorbed an unrelated lockfile change after this task merged"
+                    .to_string(),
+                vec![files_evidence(&["Cargo.lock"])],
+            ),
+            "Cargo.lock-only answers first"
+        );
+
+        let (siblings, findings) = uncovered_sweep(&Case {
+            task_id: "7111",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[
+                &["crates/x/b.rs"],
+                &["crates/y/unrelated.rs"],
+                &["crates/x/c.rs"],
+            ],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "convergent fast-forward: claimed commit not reachable but sibling commit(s) \
+                 on main cover every missing metadata.files entry"
+                    .to_string(),
+                vec![
+                    cited(&siblings[0]),
+                    cited(&siblings[2]),
+                    files_evidence(&["crates/x/b.rs", "crates/x/c.rs"]),
+                ],
+            ),
+            "siblings covering every uncovered entry answer second, citing contributors only"
+        );
+
+        let (siblings, findings) = uncovered_sweep(&Case {
+            task_id: "7112",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[&["crates/y/unrelated.rs"], &["crates/x/b.rs"]],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "task-id-referencing commit reachable on main (not phantom-done); claimed \
+                 commit unresolvable / diff unreliable — 1 metadata.files entries not \
+                 confirmed in sibling diffs (task 7112)"
+                    .to_string(),
+                vec![cited(&siblings[1]), files_evidence(&["crates/x/c.rs"])],
+            ),
+            "siblings covering part of the uncovered set cite the contributors only"
+        );
+
+        let (siblings, findings) = uncovered_sweep(&Case {
+            task_id: "7113",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[&["crates/y/unrelated.rs"], &[]],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "task-id-referencing commit reachable on main (not phantom-done); claimed \
+                 commit unresolvable / diff unreliable — 2 metadata.files entries not \
+                 confirmed in sibling diffs (task 7113)"
+                    .to_string(),
+                vec![
+                    cited(&siblings[0]),
+                    cited(&siblings[1]),
+                    files_evidence(&["crates/x/b.rs", "crates/x/c.rs"]),
+                ],
+            ),
+            "siblings covering nothing are all cited"
+        );
+
+        let (_, findings) = uncovered_sweep(&Case {
+            task_id: "7114",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "deliverable present on main (every metadata.files entry resolves to a tracked \
+                 file or directory) but claimed provenance commit not reachable — \
+                 stale-provenance, not phantom-done"
+                    .to_string(),
+                vec![files_evidence(&["crates/x/b.rs", "crates/x/c.rs"])],
+            ),
+            "deliverables tracked on main answer third, citing the uncovered entries"
+        );
+
+        let (_, findings) = uncovered_sweep(&Case {
+            task_id: "7115",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[],
+            tracked: false,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::High,
+                DIFF_MISMATCH.to_string(),
+                vec![files_evidence(&[
+                    "crates/x/a.rs",
+                    "crates/x/b.rs",
+                    "crates/x/c.rs"
+                ])],
+            ),
+            "no rescue answers: every declared entry absent from main is listed"
+        );
+    }
+
+    /// Reproduces the defect PRD D12 names: a declared directory entry, with
+    /// or without a trailing slash, that the claimed commit's own delta
+    /// changed beneath was a High phantom-done, because the sweep matched
+    /// declared entries against the delta by exact string equality.
+    #[test]
+    fn a_declared_directory_the_claimed_commit_changed_beneath_is_corroborated() {
+        for (task_id, directory) in [("7120", "crates/x/feature/"), ("7121", "crates/x/feature")] {
+            let claimed = format!("claimed_{task_id}");
+            let conn = seed_db();
+            insert_task_completed_event(&conn, task_id);
+            let mut git = MockGitOps::new();
+            git.set_diff_changed_paths(
+                "main",
+                &claimed,
+                vec![
+                    "crates/x/feature/a.rs".to_string(),
+                    "crates/x/b.rs".to_string(),
+                ],
+            );
+
+            let findings = sweep_phantom_done(
+                runs_db(conn),
+                &git,
+                swept_meta(task_id, "merged", &claimed, &[directory, "crates/x/b.rs"]),
+            );
+            assert!(
+                findings.is_empty(),
+                "declared {directory:?} is covered by the claimed delta; got {findings:?}"
+            );
+        }
+    }
+
+    /// Reproduces the defect PRD D12 names on the sibling rescue: sibling
+    /// deltas that changed files beneath a declared directory cover it, so
+    /// the claim is a convergent fast-forward rather than the
+    /// pure-reachability Low that leaves the directory unconfirmed.
+    #[test]
+    fn sibling_commits_covering_a_declared_directory_are_a_convergent_fast_forward() {
+        let claimed = "claimed_7122";
+        let conn = seed_db();
+        insert_task_completed_event(&conn, "7122");
+        let sibling = landing_commit("7122", "sib_7122");
+        let mut git = MockGitOps::new();
+        git.set_diff_changed_paths("main", claimed, vec![]);
+        git.set_log_grep("main", "7122", vec![sibling.clone()]);
+        git.set_diff_changed_paths(
+            "main",
+            &sibling.sha,
+            vec!["crates/x/feature/a.rs".to_string()],
+        );
+
+        let findings = sweep_phantom_done(
+            runs_db(conn),
+            &git,
+            swept_meta("7122", "merged", claimed, &["crates/x/feature/"]),
+        );
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "convergent fast-forward: claimed commit not reachable but sibling commit(s) \
+                 on main cover every missing metadata.files entry"
+                    .to_string(),
+                vec![cited(&sibling), files_evidence(&["crates/x/feature/"])],
+            )
         );
     }
 
