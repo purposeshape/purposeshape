@@ -244,6 +244,25 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `_walked_with_budgets`, `_walked_four_snapshots_deep`, `_walked_after_a_held_edit`), and the module's
   other tests are witnesses taking about 1s or less.
 
+  The wider snapshot-function walks, `snapshot_function_wider::*` (the heavy filterset's tenth atom,
+  task 11502), are heavy members **measured short of the tier's 3x false-kill floor**. They are
+  `#[ignore]`d, so of the offline lane's two heavy passes only the release one runs them. Task 11502
+  ran all eighteen in release under nextest in one invocation on the main host, twice on 2026-12-10.
+  In the first run, `two_cells_one_reading_the_other_walked_as_requests` took 1182.3s and
+  `two_cells_apart_walked_with_budgets` 867.3s, at loadavg1 130.0 before and 181.8 after. In the
+  second, after five other walks had been lengthened by a move, they took 1043.1s and 945.8s, at 166.0
+  before and 183.6 after, and `two_cells_one_reading_the_other_walked_as_a_chain` took 666.9s. 2160s is
+  1.8x to 2.5x the first two. Both are above the M = 545.2s the ceiling was sized on (below). The walks
+  are single-threaded, and each run had about 0.3 to 0.4 core in all (362 to 403 CPU-seconds over 17.5
+  to 20 minutes of wall). Alone in release on 2026-12-08, the requests walk took about 46
+  CPU-seconds. Those runs were made from a task agent's session. The lane runs its heavy passes under
+  `nice -n 19 ionice -c3` (`DF_VERIFY_ROLE=offline scripts/verify.sh test --scope all --print-plan`),
+  so the runs measured the walks and not the lane: no runtime in the lane itself has been measured
+  yet. **Whether the heavy tier accepts that margin for them has not been ruled** (escalation
+  esc-11502-1). Until it is, the gate walks' rule applies: if a wider walk comes near the ceiling,
+  narrow or split it (its extension in `snapshot_function_wider.rs`, or its alphabet). Do not raise
+  the ceiling.
+
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
   `harness_fea_solver_e2e` heavy atoms. Before task 11244 those atoms ran first, because nextest's
   default order puts package `reify-eval` before `reify-eval-core`. They are the latest-starting atoms
