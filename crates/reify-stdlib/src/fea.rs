@@ -2825,6 +2825,47 @@ mod tests {
         assert!(eval_fea("envelope_max", &[map]).unwrap().is_undef());
     }
 
+    /// The per-case grid match ignores `SampledField::name`: cases solved on
+    /// one grid reduce whatever each field is called.
+    #[test]
+    fn envelope_max_cases_with_different_field_names_on_one_grid_reduce() {
+        let axis = vec![0.0, 1.0, 2.0];
+        let case_a = wrap_sampled_field(
+            make_sampled_1d("case_a", axis.clone(), vec![1.0, 6.0, 3.0]),
+            Type::dimensionless_scalar(),
+            Type::dimensionless_scalar(),
+        );
+        let case_b = wrap_sampled_field(
+            make_sampled_1d("case_b", axis.clone(), vec![4.0, 2.0, 5.0]),
+            Type::dimensionless_scalar(),
+            Type::dimensionless_scalar(),
+        );
+        let map = make_envelope_map(&[("a", case_a), ("b", case_b)]);
+
+        let result = eval_fea("envelope_max", &[map]).unwrap();
+
+        assert_eq!(extract_sampled(&result).data, vec![4.0, 6.0, 5.0]);
+    }
+
+    /// Two cases on one grid whose payloads differ in length (stride 1 vs 2)
+    /// cannot be index-paired, so the envelope is Undef.
+    #[test]
+    fn envelope_max_same_grid_different_data_length_returns_undef() {
+        let axis = vec![0.0, 1.0, 2.0];
+        let case_a = wrap_sampled_field(
+            make_sampled_1d("a", axis.clone(), vec![1.0, 2.0, 3.0]),
+            Type::dimensionless_scalar(),
+            Type::dimensionless_scalar(),
+        );
+        let case_b = wrap_sampled_field(
+            make_sampled_1d("b", axis, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+            Type::dimensionless_scalar(),
+            Type::dimensionless_scalar(),
+        );
+        let map = make_envelope_map(&[("a", case_a), ("b", case_b)]);
+        assert!(eval_fea("envelope_max", &[map]).unwrap().is_undef());
+    }
+
     // ── argument-shape negative paths ───────────────────────────────────────
     //
     // Each branch of the argument-shape contract gets its own focused test
@@ -4334,6 +4375,39 @@ mod tests {
         );
         let case_a = make_fixture_elastic_result_with_fields(shared.clone(), a_stress);
         let case_b = make_fixture_elastic_result_with_fields(shared, b_stress);
+        let mcr = multi_case_result_value(&[("A", case_a), ("B", case_b)]);
+        let mut wm = BTreeMap::new();
+        wm.insert(Value::String("A".to_string()), Value::Real(1.0));
+        wm.insert(Value::String("B".to_string()), Value::Real(1.0));
+        assert!(
+            eval_fea("linear_combine", &[mcr, Value::Map(wm)])
+                .unwrap()
+                .is_undef()
+        );
+    }
+
+    /// Per-case stress fields on one grid whose payloads differ in length
+    /// (stride 1 vs 2) cannot be superposed, so the combination is Undef.
+    #[test]
+    fn linear_combine_stress_same_grid_different_data_length_returns_undef() {
+        let axis = vec![0.0, 1.0, 2.0];
+        let shared_disp = wrap_sampled_field(
+            make_sampled_1d("d", axis.clone(), vec![1.0, 2.0, 3.0]),
+            Type::dimensionless_scalar(),
+            Type::dimensionless_scalar(),
+        );
+        let a_stress = wrap_sampled_field(
+            make_sampled_1d("sa", axis.clone(), vec![10.0, 20.0, 30.0]),
+            Type::dimensionless_scalar(),
+            Type::dimensionless_scalar(),
+        );
+        let b_stress = wrap_sampled_field(
+            make_sampled_1d("sb", axis, vec![10.0, 11.0, 20.0, 21.0, 30.0, 31.0]),
+            Type::dimensionless_scalar(),
+            Type::dimensionless_scalar(),
+        );
+        let case_a = make_fixture_elastic_result_with_fields(shared_disp.clone(), a_stress);
+        let case_b = make_fixture_elastic_result_with_fields(shared_disp, b_stress);
         let mcr = multi_case_result_value(&[("A", case_a), ("B", case_b)]);
         let mut wm = BTreeMap::new();
         wm.insert(Value::String("A".to_string()), Value::Real(1.0));
