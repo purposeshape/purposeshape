@@ -1828,9 +1828,12 @@ fn applications(table: &MemberTable) -> Vec<&Member> {
     found
 }
 
+/// Each subject of an application, with the steps of the place it binds.
+type Bound<'m> = Vec<(&'m str, Vec<PathStep>)>;
+
 /// The purpose an application applies, and each subject with the steps of
 /// the place it binds; `None` for an application that records no purpose.
-fn applied(member: &Member) -> Option<(DefinitionName, Vec<(&str, Vec<PathStep>)>)> {
+fn applied(member: &Member) -> Option<(DefinitionName, Bound<'_>)> {
     let applied = member.applied.as_ref()?;
     let subjects = applied
         .subjects
@@ -1938,7 +1941,12 @@ fn an_application_of_a_purpose_with_no_parameter_records_nothing_to_bind() {
         "purpose impossible() { constraint false }\n\
          structure def Asm { param t : Length = 1mm   purpose impossible() }\n",
     );
-    assert_eq!(error_codes(&output), Vec::new(), "{:#?}", output.diagnostics);
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "{:#?}",
+        output.diagnostics
+    );
     let found = applications(table(&output, "Asm"));
     let [application] = found.as_slice() else {
         panic!("one application: {found:#?}");
@@ -1952,30 +1960,41 @@ fn an_application_of_a_purpose_with_no_parameter_records_nothing_to_bind() {
 
 #[test]
 fn an_application_of_a_stdlib_purpose_names_it_under_its_std_module() {
-    let output = accepted(
-        "structure def Asm { param t : Length = 1mm   purpose simulation_ready(self) }\n",
+    let output =
+        accepted("structure def Asm { param t : Length = 1mm   purpose simulation_ready(self) }\n");
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "{:#?}",
+        output.diagnostics
     );
-    assert_eq!(error_codes(&output), Vec::new(), "{:#?}", output.diagnostics);
     let found = applications(table(&output, "Asm"));
     assert_eq!(
         found.iter().map(|m| applied(m)).collect::<Vec<_>>(),
         vec![Some((
-            module_definition("std.determinacy_purposes", "simulation_ready"),
+            module_definition("std.determinacy.purposes", "simulation_ready"),
             vec![("subject", vec![])]
         ))]
     );
 }
 
 /// An `auto` written as a value argument is unruled: it has no unit, is
-/// reported nowhere, and the applier's `problem` cannot list it.
+/// reported nowhere, and the applier's `problem` cannot list it. Only a
+/// named argument may be written `auto`: the grammar's positional argument
+/// is an expression, which `auto` is not.
 #[test]
 fn an_auto_value_argument_has_no_unit_and_is_an_unlisted_unknown() {
     let output = accepted(
         "structure def Bracket { param t : Length = 2mm }\n\
          purpose thin_below(subject : Structure, limit : Length) { constraint subject.t < limit }\n\
-         structure def Asm { sub b : Bracket   purpose thin_below(self.b, auto) }\n",
+         structure def Asm { sub b : Bracket   purpose thin_below(self.b, limit: auto) }\n",
     );
-    assert_eq!(error_codes(&output), Vec::new(), "{:#?}", output.diagnostics);
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "{:#?}",
+        output.diagnostics
+    );
     let asm = table(&output, "Asm");
     let found = applications(asm);
     let [application] = found.as_slice() else {

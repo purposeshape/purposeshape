@@ -32,6 +32,7 @@ mod member_table;
 mod module_context;
 mod objective;
 mod program_modules;
+mod purpose_application;
 mod purpose_body;
 mod purpose_definition;
 mod purpose_parameters;
@@ -40,6 +41,7 @@ mod recursion;
 mod reference_table;
 mod refusal;
 mod stdlib_modules;
+mod subject_path;
 mod table_collections;
 mod table_reads;
 mod unit;
@@ -66,6 +68,7 @@ pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
 };
 pub use objective::Sense;
+pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;

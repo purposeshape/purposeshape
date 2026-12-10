@@ -31,8 +31,10 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, identifier};
 use crate::objective::Sense;
+use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
+use crate::subject_path::InstanceOf;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
 use crate::table_reads::{TableReads, UnlistedUnknown};
 use crate::unit::{
@@ -74,8 +76,13 @@ pub struct Member {
     pub constructor_autos: Vec<ConstructorAuto>,
     /// The sense of an objective; `None` for every other form.
     pub objective: Option<Sense>,
-    /// The arguments a sub or an applied constraint definition writes.
+    /// The arguments a sub, an applied constraint definition or an applied
+    /// purpose writes; a purpose's subjects are none of them.
     pub arguments: Vec<Argument>,
+    /// What a `purpose Name(args)` line applies, and where it binds each
+    /// subject; `None` for every other form, and for an application that is
+    /// reported.
+    pub applied: Option<AppliedPurpose>,
     /// What a collection, a count constraint or a forall block says of
     /// collections; `None` for every other kind, and for a member the braces
     /// it is written in reject.
@@ -462,6 +469,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         constructor_autos: Vec::new(),
         objective: None,
         arguments: Vec::new(),
+        applied: None,
         collection: None,
         branches: Vec::new(),
         braces: None,
@@ -763,12 +771,18 @@ impl Lowering<'_> {
                 (None, unit)
             }
         };
-        let (arguments, braces) = match decl {
-            _ if rejected => (Vec::new(), None),
+        let (arguments, braces, applied) = match decl {
+            _ if rejected => (Vec::new(), None, None),
             MemberDecl::Sub(sub) if !sub.is_collection && sub.keyed_members.is_empty() => {
-                self.written_instance(&WrittenInstance::of_sub(sub), written, own)
+                let (arguments, braces) =
+                    self.written_instance(&WrittenInstance::of_sub(sub), written, own);
+                (arguments, braces, None)
             }
-            _ => (self.arguments(decl, own), None),
+            MemberDecl::PurposeApplication(application) => {
+                let lowered = self.application(application, written, own);
+                (lowered.arguments, None, lowered.applied)
+            }
+            _ => (self.arguments(decl, own), None, None),
         };
         if let MemberDecl::Sub(sub) = decl
             && written.braces.is_none()
@@ -797,6 +811,7 @@ impl Lowering<'_> {
             constructor_autos: Vec::new(),
             objective: objective(decl).filter(|_| self.purpose().is_none()),
             arguments,
+            applied,
             collection,
             branches: form.branches,
             braces,
@@ -989,6 +1004,35 @@ impl Lowering<'_> {
             ),
             _ => Vec::new(),
         }
+    }
+
+    /// The application `application`, written here in the definition's own
+    /// text, whose value arguments' units compile only when the member's do,
+    /// which `own` gives the scope of. Only a definition's own text applies
+    /// a purpose: a sub's braces, a purpose's body and a trait reject the
+    /// line before it is lowered.
+    fn application(
+        &mut self,
+        application: &PurposeApplicationDecl,
+        written: &WrittenIn<'_, '_>,
+        own: Option<&UnitScope<'_, '_>>,
+    ) -> Application {
+        let Some(template) = self.names.template() else {
+            return Application::default();
+        };
+        let applier = InstanceOf {
+            definition: self.definition.clone(),
+            template,
+            module: written.names,
+        };
+        purpose_application::lower(
+            application,
+            applier,
+            self.modules,
+            own,
+            self.diagnostics,
+            &mut self.units,
+        )
     }
 
     /// The arguments `instance`, a single sub or a keyed entry, writes, then

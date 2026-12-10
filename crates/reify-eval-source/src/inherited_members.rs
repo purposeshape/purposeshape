@@ -55,6 +55,32 @@ pub(crate) fn inherited_members<'p, 'm>(
     merged(members, &refinements)
 }
 
+/// Whether `definition`, declared in `module` and written to conform to the
+/// traits `bounds` names there, conforms to the trait `wanted`: one of them,
+/// or one they refine, directly or through other traits. A bound naming no
+/// trait is reported where the definition's members are lowered, not here.
+pub(crate) fn conforms_to<'p, 'm>(
+    definition: &DefinitionName,
+    bounds: &[String],
+    module: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+    wanted: &DefinitionName,
+) -> bool {
+    let mut reported_elsewhere = Vec::new();
+    let mut walk = Walk {
+        definition,
+        modules,
+        visited: Vec::new(),
+        refinements: Refinements::default(),
+        members: Vec::new(),
+        diagnostics: &mut reported_elsewhere,
+    };
+    for bound in bounds {
+        walk.visit(module, bound, SourceSpan::empty(0));
+    }
+    walk.visited.contains(wanted)
+}
+
 /// `members` with each cell a different trait already declared alike folded
 /// into that declaration, at the earlier one's place: the one that supplies
 /// a value stands for both, a refining trait's over a trait it refines, else

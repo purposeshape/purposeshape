@@ -857,8 +857,9 @@ fn unlisted(frame: Frame<'_>, table: &MemberTable, anchored: &Anchored) -> Vec<U
     found
 }
 
-/// The unknowns written as an applied constraint definition's `auto`
-/// argument, or as a constructor's that has no anchor in `anchored`, in the
+/// The unknowns written as an applied constraint definition's or an applied
+/// purpose's `auto` argument, or as a constructor's that has no anchor in
+/// `anchored`, in the
 /// units of `table`'s members, in `frame`, and with `arguments` those its
 /// subs' arguments write.
 fn unlisted_in_units(
@@ -879,6 +880,17 @@ fn unlisted_in_units(
                 }
                 units.extend(argument_units(argument));
             }
+        }
+        if member.kind == MemberKind::AppliedPurpose {
+            found.extend(
+                member
+                    .arguments
+                    .iter()
+                    .filter(|argument| argument.unknown)
+                    .map(|argument| UnlistedUnknown::PurposeArgument {
+                        parameter: argument.parameter.clone(),
+                    }),
+            );
         }
         if arguments {
             for written in written_instances(member) {
