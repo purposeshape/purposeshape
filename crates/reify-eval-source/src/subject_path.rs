@@ -87,6 +87,28 @@ where
     })
 }
 
+/// The place `steps` reach from the applying instance, as a subject naming
+/// it is written: `self`, then each sub and element.
+pub(crate) fn written(steps: &[PathStep]) -> String {
+    let mut written = String::from("self");
+    for step in steps {
+        match step {
+            PathStep::Member(name) => {
+                written.push('.');
+                written.push_str(name.as_str());
+            }
+            PathStep::Element(PathElement::Index(index)) => {
+                written.push_str(&format!("[{index}]"));
+            }
+            PathStep::Element(PathElement::Key(key)) => {
+                written.push_str(&format!("[\"{}\"]", key.as_str()));
+            }
+            other => panic!("a subject's place steps only to subs and elements, not {other:?}"),
+        }
+    }
+    written
+}
+
 /// Adds to `into` the steps `argument` writes from the applying instance;
 /// whether it is written as a place at all.
 fn steps_written<'e>(argument: &'e Expr, into: &mut Vec<Written<'e>>) -> bool {

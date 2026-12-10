@@ -1237,7 +1237,9 @@ mod private_let_at_application {
             "{error:?}"
         );
         assert!(
-            error.message.contains("the purpose `big_enough`, applied in `Asm` to `self.p`")
+            error
+                .message
+                .contains("the purpose `big_enough`, applied in `Asm` to `self.p`")
                 && error.message.contains("reads `area`, a `let` of `Plate`"),
             "{}",
             error.message

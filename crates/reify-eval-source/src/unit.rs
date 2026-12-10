@@ -43,6 +43,8 @@ pub struct Unit {
     /// through one that does.
     pub functions: Arc<[CompiledFunction]>,
     pub(crate) unresolved_call: Option<String>,
+    /// The unit's expression, where a report about what it reads points.
+    pub(crate) span: SourceSpan,
 }
 
 impl PartialEq for Unit {

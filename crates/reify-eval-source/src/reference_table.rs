@@ -183,10 +183,13 @@ pub(crate) enum ElementOf {
 }
 
 /// Where a unit's reads that it may not make are reported: the unit, in
-/// words, and its expression.
+/// words, and its expression; or, for a read a purpose's application makes
+/// through a subject (PRD 12.5), the application in words and its line,
+/// with the purpose's expression that reads as `read_in`.
 pub(crate) struct ForbiddenReads<'d> {
     pub(crate) reader: String,
     pub(crate) span: SourceSpan,
+    pub(crate) read_in: Option<SourceSpan>,
     pub(crate) diagnostics: &'d mut Vec<Diagnostic>,
 }
 
@@ -207,15 +210,19 @@ impl ForbiddenReads<'_> {
 
     /// A read of `definition`'s `let` `name`, which is not `pub`.
     pub(crate) fn private_let(&mut self, name: &str, definition: &DefinitionName) {
-        self.diagnostics.push(
-            Diagnostic::error(format!(
-                "{} reads `{name}`, a `let` of `{}` that is not `pub`",
-                self.reader,
-                definition.name().as_str()
-            ))
-            .with_code(DiagnosticCode::PrivateLetReadFromAnotherDefinition)
-            .with_label(DiagnosticLabel::new(self.span, "this expression")),
-        );
+        let report = Diagnostic::error(format!(
+            "{} reads `{name}`, a `let` of `{}` that is not `pub`",
+            self.reader,
+            definition.name().as_str()
+        ))
+        .with_code(DiagnosticCode::PrivateLetReadFromAnotherDefinition);
+        let report = match self.read_in {
+            None => report.with_label(DiagnosticLabel::new(self.span, "this expression")),
+            Some(read_in) => report
+                .with_label(DiagnosticLabel::new(self.span, "this application"))
+                .with_label(DiagnosticLabel::new(read_in, "read here, in the purpose")),
+        };
+        self.diagnostics.push(report);
     }
 }
 
@@ -290,14 +297,7 @@ fn walked<'w, 'd, T: Tables>(
     tables: &'w T,
     reports: &'w mut ForbiddenReads<'d>,
 ) -> (ReferenceRoot, Walk<'w, 'd, T>) {
-    let mut walk = Walk {
-        steps: Vec::new(),
-        standing: Standing::Opaque,
-        outside: false,
-        braces_at: None,
-        tables,
-        reports,
-    };
+    let mut walk = Walk::new(tables, reports);
     let mut steps = steps;
     let root = match root {
         WrittenRoot::Own => {
@@ -368,6 +368,45 @@ fn walked<'w, 'd, T: Tables>(
     (root, walk)
 }
 
+/// What a walk of `steps`, a typed reference's or a purpose subject's
+/// place's, from `standing` stands at once they are taken; `outside` when
+/// the walk starts outside the instance whose text wrote them. A step to a
+/// private `let` from outside is reported to `reports`, as [`typed`]
+/// reports it. The steps are those a walk from [`Standing::Opaque`] types,
+/// one to one with the steps written, so a walk of a reference rooted at a
+/// subject typed `Structure` or a trait reruns at what an application binds
+/// the subject to; a step no such walk types ends it.
+pub(crate) fn rewalked(
+    standing: Standing,
+    outside: bool,
+    steps: &[PathStep],
+    tables: &impl Tables,
+    reports: &mut ForbiddenReads<'_>,
+) -> Standing {
+    let mut walk = Walk::new(tables, reports);
+    walk.standing = standing;
+    walk.outside = outside;
+    for step in steps {
+        match step {
+            PathStep::Member(name) => walk.step(&SourceStep::Member(name.as_str().to_string())),
+            PathStep::Element(PathElement::Index(index)) => {
+                let written = i64::try_from(*index)
+                    .unwrap_or_else(|_| panic!("a typed index was written as an `i64`: {index}"));
+                walk.step(&SourceStep::Index(written));
+            }
+            PathStep::Element(PathElement::Key(key)) => {
+                walk.step(&SourceStep::Key(key.as_str().to_string()));
+            }
+            PathStep::Count(collection) => {
+                walk.step(&SourceStep::Member(collection.as_str().to_string()));
+                walk.step(&SourceStep::Count);
+            }
+            _ => return Standing::Opaque,
+        }
+    }
+    walk.standing
+}
+
 /// A sub written with braces that declare `let`s, as the last step of a walk
 /// reached it.
 struct BracesAt {
@@ -391,7 +430,19 @@ struct Walk<'w, 'd, T> {
     reports: &'w mut ForbiddenReads<'d>,
 }
 
-impl<T: Tables> Walk<'_, '_, T> {
+impl<'w, 'd, T: Tables> Walk<'w, 'd, T> {
+    /// A walk that has taken no step, standing at what it does not see into.
+    fn new(tables: &'w T, reports: &'w mut ForbiddenReads<'d>) -> Self {
+        Self {
+            steps: Vec::new(),
+            standing: Standing::Opaque,
+            outside: false,
+            braces_at: None,
+            tables,
+            reports,
+        }
+    }
+
     /// Take `step`. A count step is the step to its collection's count
     /// cell, which stands in for the step to the collection before it.
     fn step(&mut self, step: &SourceStep) {

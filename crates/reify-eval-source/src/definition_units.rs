@@ -18,6 +18,7 @@ use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visib
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reached_functions::ReachedFunctions;
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
+use crate::subject_reads::{self, SubjectCheck};
 use crate::unit::{PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
@@ -37,6 +38,7 @@ pub(crate) fn finish<'p, 'm>(
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
     let mut used = Vec::with_capacity(lowered.len());
+    let mut subject_checks: Vec<SubjectCheck> = Vec::new();
     for LoweredDefinition {
         name,
         table,
@@ -49,7 +51,9 @@ pub(crate) fn finish<'p, 'm>(
             pending: units,
             type_arguments,
             sub_edges: _,
+            subject_checks: checks,
         } = table;
+        subject_checks.extend(checks);
         used.push(uses::uses(
             &name,
             &form,
@@ -91,6 +95,19 @@ pub(crate) fn finish<'p, 'm>(
             )
         })
         .collect();
+    let units_by_name: HashMap<&DefinitionName, &Units> = tables
+        .iter()
+        .map(|(name, _, _, _)| name)
+        .zip(&units)
+        .chain(stdlib.iter().map(|d| (&d.name, &d.units)))
+        .collect();
+    subject_reads::check(
+        &subject_checks,
+        |purpose| units_by_name.get(purpose).copied(),
+        &index,
+        diagnostics,
+    );
+    drop(units_by_name);
     let mut definitions: Vec<Definition> = tables
         .into_iter()
         .zip(units)
@@ -136,6 +153,7 @@ fn finished<'m>(
     let mut reports = ForbiddenReads {
         reader: reader_words(form, &reader, &frame.instance),
         span,
+        read_in: None,
         diagnostics,
     };
     let (references, standings) =
@@ -167,6 +185,7 @@ fn finished<'m>(
         sites,
         functions: reached.of_unit(&walked.reached),
         unresolved_call: walked.unresolved_call,
+        span,
     }
 }
 

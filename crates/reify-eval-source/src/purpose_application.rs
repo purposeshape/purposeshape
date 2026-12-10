@@ -17,6 +17,7 @@ use crate::inherited_members::conforms_to;
 use crate::module_context::{ModuleSet, ResolvedPurpose};
 use crate::purpose_parameters::{self, Classified, SubjectType};
 use crate::subject_path::{self, InstanceOf};
+use crate::subject_reads::SubjectCheck;
 use crate::unit::{self, Argument, UnitScope, UnitSink};
 
 /// What a well-formed application applies: the purpose, and each of its
@@ -29,12 +30,15 @@ pub struct AppliedPurpose {
 }
 
 /// An application line, lowered: what it applies, `None` for one that is
-/// reported, and its value arguments, in the order of the purpose's
-/// parameters, none for one that is reported.
+/// reported; its value arguments, in the order of the purpose's
+/// parameters; and its subjects typed `Structure` or a trait, whose reads
+/// are checked once every unit is typed. The last two are empty for one
+/// that is reported.
 #[derive(Default)]
 pub(crate) struct Application {
     pub(crate) applied: Option<AppliedPurpose>,
     pub(crate) arguments: Vec<Argument>,
+    pub(crate) subject_checks: Vec<SubjectCheck>,
 }
 
 /// The application `decl`, written in the text of `applier`, whose value
@@ -63,6 +67,7 @@ where
         return Application::default();
     };
     let mut subjects = Vec::new();
+    let mut subject_checks = Vec::new();
     let mut values = Vec::new();
     let mut value_types = Vec::new();
     let mut well_formed = true;
@@ -74,6 +79,16 @@ where
             Classified::Subject(subject, _) => {
                 match subject_path::place(argument, applier.clone(), modules) {
                     Ok(place) if fits(&subject.declared, &place.instance, modules) => {
+                        if !matches!(subject.declared, SubjectType::Definition(_)) {
+                            subject_checks.push(SubjectCheck {
+                                applier: applier.definition.clone(),
+                                purpose: purpose.name.clone(),
+                                subject: subject.name.clone(),
+                                place: place.steps.clone(),
+                                written: subject_path::written(&place.steps),
+                                span: decl.span,
+                            });
+                        }
                         subjects.push((subject.name.clone(), place.steps));
                     }
                     Ok(place) => {
@@ -115,6 +130,7 @@ where
             subjects,
         }),
         arguments,
+        subject_checks,
     }
 }
 

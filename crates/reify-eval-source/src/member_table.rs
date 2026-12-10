@@ -35,6 +35,7 @@ use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
 use crate::subject_path::InstanceOf;
+use crate::subject_reads::SubjectCheck;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
 use crate::table_reads::{TableReads, UnlistedUnknown};
 use crate::unit::{
@@ -326,6 +327,9 @@ pub(crate) struct LoweredTable {
     pub(crate) type_arguments: Vec<DefinitionName>,
     /// Its single subs whose definition resolves, in table order.
     pub(crate) sub_edges: Vec<SubEdge>,
+    /// The subjects typed `Structure` or a trait of the purposes it
+    /// applies, which are checked once every unit is typed.
+    pub(crate) subject_checks: Vec<SubjectCheck>,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -367,6 +371,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         next_guard: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
+        subject_checks: Vec::new(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -439,6 +444,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         next_guard: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
+        subject_checks: Vec::new(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -644,6 +650,7 @@ struct Lowering<'l> {
     next_guard: u64,
     type_arguments: Vec<DefinitionName>,
     sub_edges: Vec<SubEdge>,
+    subject_checks: Vec<SubjectCheck>,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -681,6 +688,7 @@ impl Lowering<'_> {
             pending: self.units.into_pending(),
             type_arguments: self.type_arguments,
             sub_edges: self.sub_edges,
+            subject_checks: self.subject_checks,
         }
     }
 
@@ -1025,14 +1033,16 @@ impl Lowering<'_> {
             template,
             module: written.names,
         };
-        purpose_application::lower(
+        let mut lowered = purpose_application::lower(
             application,
             applier,
             self.modules,
             own,
             self.diagnostics,
             &mut self.units,
-        )
+        );
+        self.subject_checks.append(&mut lowered.subject_checks);
+        lowered
     }
 
     /// The arguments `instance`, a single sub or a keyed entry, writes, then

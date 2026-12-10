@@ -42,6 +42,7 @@ mod reference_table;
 mod refusal;
 mod stdlib_modules;
 mod subject_path;
+mod subject_reads;
 mod table_collections;
 mod table_reads;
 mod unit;
