@@ -82,6 +82,7 @@ impl LspMethod {
     /// The queries each take the state read lock, clone what they need and
     /// drop it; none mutates the document set. `Rename` is a query too: its
     /// edit is version-stamped, and a stale one is refused client-side.
+    // G-allow: consumed by reify-gui lsp_bridge::lane_for_method (outside the audit scope)
     pub const fn concurrency(self) -> LspConcurrency {
         match self {
             LspMethod::Initialize
@@ -123,23 +124,23 @@ impl LspMethod {
     }
 
     /// The prefix of the error a malformed params payload for this method
-    /// produces. The bridge's shutdown arm reads no params.
-    pub const fn params_error_prefix(self) -> &'static str {
+    /// produces, or `None` for a method whose handler reads no params.
+    pub const fn params_error_prefix(self) -> Option<&'static str> {
         match self {
-            LspMethod::Initialize => "initialize params error",
-            LspMethod::Initialized => "initialized params error",
-            LspMethod::DidOpen => "didOpen params error",
-            LspMethod::DidChange => "didChange params error",
-            LspMethod::DidClose => "didClose params error",
-            LspMethod::Completion => "completion params error",
-            LspMethod::Hover => "hover params error",
-            LspMethod::Definition => "definition params error",
-            LspMethod::DocumentSymbol => "documentSymbol params error",
-            LspMethod::DocumentHighlight => "documentHighlight params error",
-            LspMethod::PrepareRename => "prepareRename params error",
-            LspMethod::Rename => "rename params error",
-            LspMethod::References => "references params error",
-            LspMethod::Shutdown => "shutdown params error",
+            LspMethod::Initialize => Some("initialize params error"),
+            LspMethod::Initialized => Some("initialized params error"),
+            LspMethod::DidOpen => Some("didOpen params error"),
+            LspMethod::DidChange => Some("didChange params error"),
+            LspMethod::DidClose => Some("didClose params error"),
+            LspMethod::Completion => Some("completion params error"),
+            LspMethod::Hover => Some("hover params error"),
+            LspMethod::Definition => Some("definition params error"),
+            LspMethod::DocumentSymbol => Some("documentSymbol params error"),
+            LspMethod::DocumentHighlight => Some("documentHighlight params error"),
+            LspMethod::PrepareRename => Some("prepareRename params error"),
+            LspMethod::Rename => Some("rename params error"),
+            LspMethod::References => Some("references params error"),
+            LspMethod::Shutdown => None,
         }
     }
 }
@@ -172,11 +173,6 @@ pub struct UnsupportedLspMethod {
 impl UnsupportedLspMethod {
     /// The start of this error's message, which continues with the name.
     pub const MESSAGE_PREFIX: &'static str = "unsupported LSP method:";
-
-    /// The rejected method name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
 }
 
 impl fmt::Display for UnsupportedLspMethod {
@@ -231,6 +227,37 @@ mod tests {
         ];
         for (method, wire) in table {
             assert_eq!(method.as_str(), wire, "{method:?}");
+        }
+        let tabled: HashSet<LspMethod> = table.iter().map(|(m, _)| *m).collect();
+        assert_eq!(tabled, members_where(|_| true));
+    }
+
+    #[test]
+    fn params_error_prefixes_are_todays_text() {
+        let table = [
+            (LspMethod::Initialize, Some("initialize params error")),
+            (LspMethod::Initialized, Some("initialized params error")),
+            (LspMethod::DidOpen, Some("didOpen params error")),
+            (LspMethod::DidChange, Some("didChange params error")),
+            (LspMethod::DidClose, Some("didClose params error")),
+            (LspMethod::Completion, Some("completion params error")),
+            (LspMethod::Hover, Some("hover params error")),
+            (LspMethod::Definition, Some("definition params error")),
+            (
+                LspMethod::DocumentSymbol,
+                Some("documentSymbol params error"),
+            ),
+            (
+                LspMethod::DocumentHighlight,
+                Some("documentHighlight params error"),
+            ),
+            (LspMethod::PrepareRename, Some("prepareRename params error")),
+            (LspMethod::Rename, Some("rename params error")),
+            (LspMethod::References, Some("references params error")),
+            (LspMethod::Shutdown, None),
+        ];
+        for (method, prefix) in table {
+            assert_eq!(method.params_error_prefix(), prefix, "{method:?}");
         }
         let tabled: HashSet<LspMethod> = table.iter().map(|(m, _)| *m).collect();
         assert_eq!(tabled, members_where(|_| true));

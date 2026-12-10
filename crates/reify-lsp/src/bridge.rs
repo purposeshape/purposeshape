@@ -20,8 +20,17 @@ use crate::server::{NoOpSink, NotificationSink, ReifyLanguageServer};
 
 /// Deserialize an LSP params payload into `T`. On failure the error starts
 /// with `method`'s [`LspMethod::params_error_prefix`].
+///
+/// # Panics
+///
+/// If `method` reads no params: dispatch routes only params-reading methods
+/// here, and the prefix is looked up before the payload so every call to a
+/// misrouted method panics, not only a malformed one.
 fn parse_params<T: DeserializeOwned>(params: Value, method: LspMethod) -> Result<T, String> {
-    serde_json::from_value(params).map_err(|e| format!("{}: {e}", method.params_error_prefix()))
+    let prefix = method
+        .params_error_prefix()
+        .unwrap_or_else(|| panic!("{method} reads no params, so dispatch must not parse them"));
+    serde_json::from_value(params).map_err(|e| format!("{prefix}: {e}"))
 }
 
 /// Answer a request: parse its params, await `handler`, serialize the result.
@@ -216,7 +225,9 @@ mod tests {
     fn parse_params_includes_label_in_error() {
         let result = parse_params::<InitializeParams>(json!(42), LspMethod::Initialize);
         let err = result.expect_err("expected Err for malformed params, got Ok");
-        let prefix = LspMethod::Initialize.params_error_prefix();
+        let prefix = LspMethod::Initialize
+            .params_error_prefix()
+            .expect("initialize reads params");
         assert!(
             err.contains(prefix),
             "error should contain '{prefix}', got: {err}"
