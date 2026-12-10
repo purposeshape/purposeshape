@@ -556,8 +556,8 @@ fn detached_unit_hint(binding: &str, number: &str, gap: &str, unit: &str) -> Str
 ///
 /// Mirrors `harness_syntax/parse_error_lookup.rs::only_error_starting_with` over
 /// `parse_shape_spanned`'s tuples.  This binary includes nothing from outside its
-/// own module directory (see `harness_syntax_lowering.rs`), so it cannot share
-/// that copy.
+/// own module directory (see WHICH HARNESS in
+/// `docs/contributor/harness-layout-contract.md`), so it cannot share that copy.
 #[track_caller]
 fn only_error_starting_with(
     errors: &[(String, reify_core::SourceSpan)],

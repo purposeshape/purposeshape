@@ -53,7 +53,7 @@ const ENUMERATION_NODE_BUDGET: usize = 100_000;
 /// separation directly ("truncation never affects optimality") because
 /// conflating the two is the natural implementation slip: a list that got
 /// shorter LOOKS like a search that stopped early, and it is not one.
-const RANKED_CANDIDATE_CAP: usize = 16;
+pub(crate) const RANKED_CANDIDATE_CAP: usize = 16;
 
 /// A discrete constraint solver using backtracking search with forward-checking.
 ///
@@ -372,18 +372,33 @@ struct SearchContext<'a> {
 /// count the callback maintained and reported back would let a caller — by
 /// forgetting to increment, or by counting only the models it kept — silently
 /// disable the cap and with it the `complete` flag every honesty claim in this
-/// module is conjoined with.
+/// module is conjoined with. The consumer reports only a [`LeafDecision`]; the
+/// search turns that into the count, so a rejected leaf (the mixed loop's
+/// infeasible residual) keeps the walk going without the consumer ever
+/// touching the number the cap and `complete` are read from.
 struct SolutionSink<'a> {
-    emit: &'a mut dyn FnMut(HashMap<ValueCellId, Value>),
+    emit: &'a mut dyn FnMut(HashMap<ValueCellId, Value>) -> LeafDecision,
     count: usize,
 }
 
 impl SolutionSink<'_> {
-    /// Hand one completed model to the consumer, counting it first.
+    /// Hand one completed leaf to the consumer, counting it iff it is accepted.
     fn accept(&mut self, solution: HashMap<ValueCellId, Value>) {
-        self.count += 1;
-        (self.emit)(solution);
+        if let LeafDecision::Accepted = (self.emit)(solution) {
+            self.count += 1;
+        }
     }
+}
+
+/// What a leaf consumer made of one completed assignment of the searched autos.
+///
+/// Only an `Accepted` leaf counts toward the search's solution `cap`. Every
+/// whole-problem consumer accepts every leaf, because each leaf IS a model; the
+/// mixed outer loop (PRD2 §4.3) rejects a leaf whose residual sub-problem has no
+/// solution, which is pruning evidence rather than a model.
+pub(crate) enum LeafDecision {
+    Accepted,
+    Rejected,
 }
 
 /// The owned half of a search's inputs — what [`build_search_inputs`] produces
@@ -490,11 +505,23 @@ fn derived_from_exact_cells(
 }
 
 /// Why a CP-SAT search cannot start.
-enum SearchRefusal {
+pub(crate) enum SearchRefusal {
     /// `domain_spec` rejected an auto param: CP-SAT cannot build its domain.
     NotEnumerable(String),
     /// The domain producer proved the constraints infeasible before any search.
     Refuted(Refuted),
+}
+
+impl SearchRefusal {
+    /// The [`SolveResult`] a refused search answers with: the rejection reason
+    /// verbatim as `NoProgress`, or the refutation's own `Infeasible`. The one
+    /// home of that mapping, for `solve` and the mixed outer loop alike.
+    pub(crate) fn into_solve_result(self) -> SolveResult {
+        match self {
+            SearchRefusal::NotEnumerable(reason) => SolveResult::NoProgress { reason },
+            SearchRefusal::Refuted(refuted) => refuted.into_solve_result(),
+        }
+    }
 }
 
 /// Build the inputs a CP-SAT search needs, or report why it cannot.
@@ -509,10 +536,22 @@ enum SearchRefusal {
 /// no dispatch (cpsat has no compute-dispatch plumbing of its own). A
 /// refutation stops the search before it starts; otherwise `domain_spec`'s
 /// rejections are the only other refusal.
-fn build_search_inputs(problem: &ResolutionProblem) -> Result<SearchInputs<'_>, SearchRefusal> {
+///
+/// Only the autos `searched` admits become search variables. The rest — the
+/// mixed outer loop's residual autos (PRD2 §4.3) — are never assigned, yet they
+/// stay in `auto_param_ids`: that keeps a constraint reading one from ever
+/// counting as fully assigned, so it never prunes, and it strips their stale
+/// seeds along with every other auto's.
+fn build_search_inputs<'p>(
+    problem: &'p ResolutionProblem,
+    searched: &dyn Fn(&AutoParam) -> bool,
+) -> Result<SearchInputs<'p>, SearchRefusal> {
     let table = crate::solver::derive_domains(problem, None).map_err(SearchRefusal::Refuted)?;
     let mut variables = Vec::with_capacity(problem.auto_params.len());
     for (param, domain) in table.for_autos(&problem.auto_params) {
+        if !searched(param) {
+            continue;
+        }
         variables.push(Variable {
             id: param.id.clone(),
             domain: build_variable_domain(param, &problem.constraints, domain)
@@ -520,7 +559,7 @@ fn build_search_inputs(problem: &ResolutionProblem) -> Result<SearchInputs<'_>, 
         });
     }
 
-    // Collect auto param IDs for forward-checking
+    // Collect EVERY auto param ID, searched or not, for forward-checking
     let auto_param_ids: HashSet<ValueCellId> =
         problem.auto_params.iter().map(|ap| ap.id.clone()).collect();
 
@@ -589,6 +628,12 @@ fn build_search_inputs(problem: &ResolutionProblem) -> Result<SearchInputs<'_>, 
         assignment,
         dependent_cells,
     })
+}
+
+/// The `searched` predicate of a whole-problem search: every auto is a
+/// search variable.
+fn every_auto(_: &AutoParam) -> bool {
+    true
 }
 
 /// Recursive backtracking search with forward-checking, collecting EVERY
@@ -849,21 +894,30 @@ impl CpSatSolver {
         cap: usize,
         node_budget: usize,
     ) -> Result<(Vec<HashMap<ValueCellId, Value>>, bool), SearchRefusal> {
-        // COLLECTING is one consumer of [`CpSatSolver::enumerate_with_budget`],
+        // COLLECTING is one consumer of [`CpSatSolver::enumerate_leaves`],
         // not the search's own behaviour — see [`SolutionSink`]. The `Vec` is
         // built here, where a caller asked for the whole set, and nowhere else.
         let mut solutions = Vec::new();
         // Bound the sink's borrow of `solutions` to this block, so the result
         // below can move it.
         let complete = {
-            let mut collect = |solution| solutions.push(solution);
-            self.enumerate_with_budget(problem, cap, node_budget, &mut collect)?
+            let mut collect = |solution| {
+                solutions.push(solution);
+                LeafDecision::Accepted
+            };
+            self.enumerate_leaves(problem, &every_auto, cap, node_budget, &mut collect)?
         };
         Ok((solutions, complete))
     }
 
-    /// THE enumeration: run the search and hand every model to `on_solution` as
-    /// it is found.
+    /// THE enumeration: run the search over the autos `searched` admits and
+    /// hand every completed assignment of them to `on_leaf` as it is found.
+    ///
+    /// Whole-problem callers search every auto and accept every leaf, so each
+    /// leaf is a model. The mixed outer loop (PRD2 §4.3) searches only the
+    /// enumerable autos and rejects a leaf whose residual has no solution; see
+    /// [`build_search_inputs`] for how an unsearched auto stays unassigned and
+    /// non-prunable, and [`SolutionSink`] for why `cap` counts accepted leaves.
     ///
     /// Returns `Ok(complete)` — `true` iff the space was EXHAUSTED, exactly as
     /// [`SolveAllResult::Enumerated::complete`] documents — or the
@@ -874,26 +928,27 @@ impl CpSatSolver {
     /// # Why the streaming form is the primitive
     ///
     /// Both shapes are needed and only one of them can be built from the other
-    /// without cost: collecting is `enumerate_with_budget` plus a `Vec::push`,
+    /// without cost: collecting is `enumerate_leaves` plus a `Vec::push`,
     /// whereas streaming from a `Vec` is not streaming at all — the peak is
     /// already paid by the time the first model is visible. So the streaming
     /// form is the primitive and the collecting form is its specialization, in
     /// the direction that keeps ONE backtracker (PRD2 §3.9 G7) and lets the
     /// ranked path retain sixteen models out of ~1e5 without holding ~1e5.
     ///
-    /// `on_solution` is a `&mut dyn FnMut` rather than a generic parameter on
+    /// `on_leaf` is a `&mut dyn FnMut` rather than a generic parameter on
     /// purpose: it is called once per LEAF, so the indirection is amortised over
     /// a whole root-to-leaf descent plus a scoring pass, and a generic would
     /// monomorphise the entire recursive search once per call site for no
     /// measurable gain.
-    fn enumerate_with_budget(
+    pub(crate) fn enumerate_leaves(
         &self,
         problem: &ResolutionProblem,
+        searched: &dyn Fn(&AutoParam) -> bool,
         cap: usize,
         node_budget: usize,
-        on_solution: &mut dyn FnMut(HashMap<ValueCellId, Value>),
+        on_leaf: &mut dyn FnMut(HashMap<ValueCellId, Value>) -> LeafDecision,
     ) -> Result<bool, SearchRefusal> {
-        let mut inputs = build_search_inputs(problem)?;
+        let mut inputs = build_search_inputs(problem, searched)?;
 
         let ctx = SearchContext {
             variables: &inputs.variables,
@@ -906,7 +961,7 @@ impl CpSatSolver {
         };
 
         let mut sink = SolutionSink {
-            emit: on_solution,
+            emit: on_leaf,
             count: 0,
         };
         let mut nodes = 0usize;
@@ -989,8 +1044,7 @@ impl CpSatSolver {
         // derivation must not perturb the thing it derives from). Pinned by
         // `deriving_unique_does_not_change_which_model_solve_returns`.
         match self.collect_with_budget(problem, 2, node_budget) {
-            Err(SearchRefusal::NotEnumerable(reason)) => SolveResult::NoProgress { reason },
-            Err(SearchRefusal::Refuted(refuted)) => refuted.into_solve_result(),
+            Err(refusal) => refusal.into_solve_result(),
             Ok((solutions, complete)) => {
                 // Read the count BEFORE the `into_iter` consumes the vector.
                 let model_count = solutions.len();
@@ -1167,7 +1221,7 @@ impl CpSatSolver {
                     if first_unscored.is_none() {
                         first_unscored = Some(solution);
                     }
-                    return;
+                    return LeafDecision::Accepted;
                 };
 
                 // Exact `==` on f64 is deliberate: the question is whether two
@@ -1196,6 +1250,7 @@ impl CpSatSolver {
                 if retained.len() > RANKED_CANDIDATE_CAP {
                     retained.pop();
                 }
+                LeafDecision::Accepted
             };
             // `cap = usize::MAX`: on this path the NODE budget is the only
             // bound, and it is the only one that ever could be. A solution is
@@ -1206,7 +1261,13 @@ impl CpSatSolver {
             // `ENUMERATION_SOLUTION_CAP = 100_000` here, equal to
             // `ENUMERATION_NODE_BUDGET`; it read as a second, independent bound
             // and was inert, and nothing pinned it because nothing could.
-            self.enumerate_with_budget(problem, usize::MAX, node_budget, &mut on_solution)
+            self.enumerate_leaves(
+                problem,
+                &every_auto,
+                usize::MAX,
+                node_budget,
+                &mut on_solution,
+            )
         };
 
         let complete = match outcome {
@@ -1378,7 +1439,7 @@ impl Eq for ScoredModel {}
 /// `Infeasible` and `NoProgress` go through `into_ranked_pass_through`,
 /// reify-ir's canonical anti-drift seam for exactly these two arms
 /// (constraint.rs:349) — the same one the trait default lift uses.
-fn lift_feasibility(solved: SolveResult) -> RankedSolveResult {
+pub(crate) fn lift_feasibility(solved: SolveResult) -> RankedSolveResult {
     match solved {
         SolveResult::Solved { values, unique } => RankedSolveResult::Ranked {
             candidates: vec![RankedCandidate {
@@ -4487,6 +4548,139 @@ mod solve_ranked_override_tests {
             ),
             "a one-point space is exhausted by definition, so the verdict may \
              not be `BestFound` — nothing was left unexplored; got {optimality:?}",
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PRD2 ζ (task #5472) — SUBSET ENUMERATION, the mixed outer loop's plug-in.
+//
+// A mixed component is answered by enumerating its discrete autos with THIS
+// backtracker and solving the remaining autos per leaf (PRD2 §4.3). These units
+// pin the two things that plug-in must guarantee, through
+// `CpSatSolver::enumerate_leaves`:
+//
+//   * an unsearched auto is never assigned, and a constraint reading it is never
+//     evaluated — its stale seed must not prune, and its absence must not be
+//     mistaken for a value;
+//   * the solution `cap` counts ACCEPTED leaves, so a consumer that rejects a
+//     leaf (an infeasible residual) keeps the search walking, while the search
+//     still owns the count and with it the `complete` flag.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod subset_enumeration_tests {
+    use super::cpsat_test_fixtures::*;
+    use super::*;
+    use crate::test_entity::{real, real_auto, real_ref};
+    use reify_test_support::conditional_expr;
+    use std::collections::HashMap;
+
+    /// Every leaf `enumerate_leaves` hands over, in order, plus its `complete`
+    /// flag — or a panic naming the refusal.
+    fn walk(
+        p: &ResolutionProblem,
+        searched: &dyn Fn(&AutoParam) -> bool,
+        cap: usize,
+        mut decide: impl FnMut(usize) -> LeafDecision,
+    ) -> (Vec<HashMap<ValueCellId, Value>>, bool) {
+        let mut leaves = Vec::new();
+        let outcome = {
+            let mut on_leaf = |leaf: HashMap<ValueCellId, Value>| {
+                let decision = decide(leaves.len());
+                leaves.push(leaf);
+                decision
+            };
+            CpSatSolver.enumerate_leaves(p, searched, cap, ENUMERATION_NODE_BUDGET, &mut on_leaf)
+        };
+        match outcome {
+            Ok(complete) => (leaves, complete),
+            Err(SearchRefusal::NotEnumerable(reason)) => {
+                panic!("expected the subset search to run; it refused: {reason}")
+            }
+            Err(SearchRefusal::Refuted(_)) => {
+                panic!("expected the subset search to run; the problem was refuted")
+            }
+        }
+    }
+
+    fn bools(leaf: &HashMap<ValueCellId, Value>) -> (Value, Value) {
+        (at(leaf, "a"), at(leaf, "b"))
+    }
+
+    #[test]
+    fn a_subset_enumeration_never_assigns_an_unsearched_auto_nor_prunes_on_a_constraint_reading_it()
+    {
+        let floor = CompiledExpr::binop(
+            reify_ir::BinOp::Ge,
+            real_ref("t"),
+            conditional_expr(bref("a"), real(3.0), real(5.0)),
+            Type::Bool,
+        );
+        let mut stale = seed("t", Value::Real(0.0));
+        stale.insert(ValueCellId::new("S", "a"), Value::Bool(false));
+        let p = problem_with_seed(
+            vec![bool_auto("a"), bool_auto("b"), real_auto("t")],
+            vec![
+                (ConstraintNodeId::new("S", 0), or(bref("a"), bref("b"))),
+                (ConstraintNodeId::new("S", 1), floor),
+            ],
+            Vec::new(),
+            stale,
+        );
+        let t = ValueCellId::new("S", "t");
+
+        let (leaves, complete) = walk(&p, &|ap| ap.id != t, usize::MAX, |_| LeafDecision::Accepted);
+
+        assert_eq!(
+            leaves.iter().map(bools).collect::<Vec<_>>(),
+            vec![
+                (Value::Bool(true), Value::Bool(true)),
+                (Value::Bool(true), Value::Bool(false)),
+                (Value::Bool(false), Value::Bool(true)),
+            ],
+            "`a or b` must still prune (false, false) away, and the floor reading the \
+             unsearched t must prune nothing — its stale seed t = 0.0 would refute \
+             every branch if it were evaluated",
+        );
+        assert!(
+            leaves.iter().all(|leaf| !leaf.contains_key(&t)),
+            "an unsearched auto is never assigned, so no leaf carries it; got {leaves:?}",
+        );
+        assert!(
+            complete,
+            "three leaves under an unbounded cap exhaust the space"
+        );
+    }
+
+    #[test]
+    fn a_rejected_leaf_does_not_count_toward_the_cap() {
+        let p = problem(vec![bool_auto("a"), bool_auto("b")], Vec::new(), Vec::new());
+
+        let (leaves, complete) = walk(&p, &every_auto, 1, |index| {
+            if index == 0 {
+                LeafDecision::Rejected
+            } else {
+                LeafDecision::Accepted
+            }
+        });
+        assert_eq!(
+            leaves.len(),
+            2,
+            "the rejected first leaf leaves the cap of 1 unfilled, so the search walks \
+             on to the second leaf and stops there; got {leaves:?}",
+        );
+        assert!(!complete, "stopping at the cap is a truncation");
+
+        let (leaves, complete) = walk(&p, &every_auto, 1, |_| LeafDecision::Rejected);
+        assert_eq!(
+            leaves.len(),
+            4,
+            "no leaf is accepted, so the cap never fills and every point is visited; \
+             got {leaves:?}",
+        );
+        assert!(
+            complete,
+            "an unfilled cap over an exhausted space is complete"
         );
     }
 }

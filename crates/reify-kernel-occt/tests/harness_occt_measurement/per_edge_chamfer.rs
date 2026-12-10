@@ -8,19 +8,14 @@
 //!
 //! The exact chamfer parallel of `per_edge_fillet.rs` (task 3205 / α).
 //!
-//! Gated on `OCCT_AVAILABLE` and `#![cfg(has_occt)]` so non-OCCT builds skip
-//! without linker errors (mirrors `per_edge_fillet.rs`).
-//!
 //! Compilation/linkage of this test pins step-2: it will FAIL TO BUILD until
 //! the `chamfer_edges_with_history` FFI primitive + handle method ship (a valid
 //! RED for a method-existence + behavior pin, exactly as `per_edge_fillet.rs`
 //! does for `fillet_edges_with_history`).
 
-#![cfg(has_occt)]
-
 use crate::common::{self, BBox};
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 
 /// Chamfer setback: 1 mm. Small enough that a 1 mm chamfer on every edge of a
 /// 20×10×15 mm box (10 mm minimum dimension) stays geometrically valid, yet
@@ -62,9 +57,6 @@ fn volume_of(kernel: &OcctKernelHandle, id: GeometryHandleId) -> f64 {
 /// face Generated/Modified seam.
 #[test]
 fn chamfer_edges_with_history_curated_subset_volume_ordering_and_seam() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
 
     let box_id = build_box(&kernel);
@@ -256,9 +248,6 @@ fn assert_setbacks_1_2(setbacks: &[f64]) {
 /// ~1 mm value and a ~2 mm value under any reference-face assignment).
 #[test]
 fn chamfer_asymmetric_distinct_setbacks() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     let box_id = build_box(&kernel);
     let top4 = top4_edges(&kernel, box_id);
@@ -279,9 +268,6 @@ fn chamfer_asymmetric_distinct_setbacks() {
 /// to the asymmetric primitive (not symmetric chamfer or the all-edges path).
 #[test]
 fn chamfer_asymmetric_execute_routes_distinct_setbacks() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     let box_id = build_box(&kernel);
     let top4 = top4_edges(&kernel, box_id);
@@ -305,9 +291,6 @@ fn chamfer_asymmetric_execute_routes_distinct_setbacks() {
 /// same finite-positive contract the symmetric path enforces.
 #[test]
 fn chamfer_asymmetric_zero_distance_errors() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     let box_id = build_box(&kernel);
     let edges = kernel
@@ -339,9 +322,6 @@ fn chamfer_asymmetric_zero_distance_errors() {
 /// β parallel of `per_edge_fillet.rs::fillet_empty_edges_matches_all_edges_back_compat`.
 #[test]
 fn chamfer_empty_edges_matches_all_edges_back_compat() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     let box_id = build_box(&kernel);
 
@@ -382,9 +362,6 @@ fn chamfer_empty_edges_matches_all_edges_back_compat() {
 /// curated primitive, not the all-edges fall-through.
 #[test]
 fn chamfer_execute_routes_curated_edges_volume_ordering() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     let box_id = build_box(&kernel);
     let vol_box = volume_of(&kernel, box_id);

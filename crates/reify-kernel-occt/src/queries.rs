@@ -3,7 +3,6 @@
 //! This module provides `pub(crate)` wrappers that call into the cxx-bridge
 //! and map FFI errors to [`reify_types::QueryError`].
 //!
-//! Compiled only when `has_occt` is set (the C++ FFI exists).
 //! The public API surface exposed to integration tests is the handle-based
 //! [`crate::OcctKernel`] methods that call these helpers.
 //!
@@ -15,7 +14,7 @@ use crate::Transform3;
 use reify_ir::QueryError;
 
 /// Conversion from `Transform3` (always-compiled public type) to the cxx-bridge
-/// `Transform3Props` POD (available only under `has_occt`).
+/// `Transform3Props` POD.
 ///
 /// Both structs have identical field order `{ qw, qx, qy, qz, tx, ty, tz }`, so
 /// this `From` impl is the single enforced coupling point — any future field addition

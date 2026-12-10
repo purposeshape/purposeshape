@@ -1858,7 +1858,7 @@ fn prod<'a>(s: &'a str, r: f64) -> &'a str {
 fn scanner_masks_test_gated_items() {
     let src = snippet(
         r#"
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 #[allow(clippy::needless_range_loop)]
 mod tests {
     fn t(x: f64) {
@@ -2009,7 +2009,7 @@ fn scanner_keeps_production_cfg_items() {
 fn f(a: f64) {
     if !(a.is_finite() && a > 0.0) {}
 }
-#[cfg(has_occt)]
+#[cfg(unix)]
 fn g(b: f64) {
     if !(b.is_finite() && b > 0.0) {}
 }
@@ -2247,7 +2247,7 @@ fn serve() {
     // radius.as_f64() was the old decode
     let _hint = "use .as_f64() in the kernel";
 }
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 mod tests {
     fn t(v: &Value) -> Option<f64> {
         v.as_f64()
@@ -2353,7 +2353,7 @@ fn extrude_with_history() {
     // ffi::ffi::sweep_op_history_records(&history)
     let _hint = "sweep_op_history_records";
 }
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 mod tests {
     fn t(h: &SweepOpHistory) -> FfiSweepOpHistoryRecords {
         ffi::ffi::sweep_op_history_records(h)
@@ -2762,7 +2762,7 @@ fn q() {
     // .map_err(|_| QueryError::InvalidHandle(id)) was the old erasure
     let _hint = ".map_err(|_| TessError::InvalidHandle(id))";
 }
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 mod tests {
     fn t(k: &OcctKernel, id: GeometryHandleId) -> Result<(), QueryError> {
         k.store.get(id).map_err(|_| QueryError::InvalidHandle(id))?;

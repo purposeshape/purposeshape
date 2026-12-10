@@ -3,6 +3,7 @@
 use super::core::{SolveMeta, SolveRegime, solve_core};
 use super::cost::build_centrality_objective;
 use crate::domain::DomainTable;
+use crate::progress::ProgressMeter;
 use crate::trial::{build_scoring_values, ctx_with};
 use reify_core::{DimensionVector, Type};
 use reify_ir::{
@@ -132,6 +133,7 @@ pub(super) fn solve_cost_robustness_tradeoff(
     initial: &[f64],
     lambda: f64,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+    progress: Option<&ProgressMeter>,
 ) -> (SolveResult, SolveMeta) {
     // `.expect` below asserts only non-emptiness — never violated, because
     // entity.rs's `MemberDecl::Minimize` arm sets `cost_robustness_lambda` in
@@ -172,6 +174,7 @@ pub(super) fn solve_cost_robustness_tradeoff(
         initial,
         SolveRegime::TradeoffBlend,
         dispatch,
+        progress,
     );
     // `cost_unique` is carried into BOTH degenerate-fallback returns below
     // instead of hardcoding `true` — the cost anchor's own uniqueness
@@ -208,6 +211,7 @@ pub(super) fn solve_cost_robustness_tradeoff(
         initial,
         SolveRegime::TradeoffBlend,
         dispatch,
+        progress,
     );
     let x_rob = match rob_result {
         SolveResult::Solved { values, .. } => values,
@@ -303,6 +307,7 @@ pub(super) fn solve_cost_robustness_tradeoff(
         initial,
         SolveRegime::TradeoffBlend,
         dispatch,
+        progress,
     )
 }
 

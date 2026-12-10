@@ -37,10 +37,15 @@ _VIEW_SPAWN = (
     'source "$1" && prog="$RUST_PRODUCTION_VIEW_AWK\n$3" && file="$2" '
     '&& shift 3 && awk "$@" "$prog" "$file"'
 )
+# $1 = lib, $2 = driver; the remaining args are the file operands.
+_VIEW_FILES_SPAWN = (
+    'source "$1" && prog="$RUST_PRODUCTION_VIEW_AWK\n$2" && shift 2 && awk "$prog" "$@"'
+)
 
 PRINT_CODE = "{ print _strip_line($0) }"
 PRINT_TAIL = "{ _strip_line($0); print comment_tail }"
 PRINT_OPEN_STATE = '{ _strip_line($0) } END { print "<" _lexer_open_state() ">" }'
+PRINT_FILE_LINE = '{ print FILENAME ":" FNR }'
 
 CODE_VIEW_CASES = [
     ("let x = a / b;", "let x = a / b;"),
@@ -199,6 +204,10 @@ SELF_TERMINATING_MOD_CASES = [
     ("#[cfg(test)]\n#[allow(dead_code)]\nmod tests;\nmod production_mod {\n" + PROD_MOD_BODY,
      [1, 2, 3, 4, 5, 6, 7]),
 ]
+DANGLING_TEST_GATE = "pub fn a() {}\n#[cfg(test)]\n"
+PRODUCTION_MOD = "mod helpers {\n    fn f() {}\n}\n"
+OPEN_STRING_AT_EOF = 'pub fn open() {\n    let s = "open\n'
+BALANCED_FN = "fn b() {\n    let x = 1;\n}\n"
 ARMING_MATRIX = (
     [(attr, ARMED_VISIBLE) for attr in ARMING_ATTRS]
     + [(attr, UNARMED_VISIBLE) for attr in NON_ARMING_ATTRS]
@@ -226,6 +235,14 @@ def run_view(driver, path, *awk_args, env=None):
     """RUST_PRODUCTION_VIEW_AWK + driver over a real FILE (FILENAME is set)."""
     return subprocess.run(
         ["bash", "-c", _VIEW_SPAWN, "_", str(LIB), str(path), driver, *awk_args],
+        capture_output=True, text=True, env=env,
+    )
+
+
+def run_view_files(driver, paths, env=None):
+    """RUST_PRODUCTION_VIEW_AWK + driver over several FILE operands in one awk."""
+    return subprocess.run(
+        ["bash", "-c", _VIEW_FILES_SPAWN, "_", str(LIB), driver, *map(str, paths)],
         capture_output=True, text=True, env=env,
     )
 
@@ -259,6 +276,15 @@ class TempDirCase(unittest.TestCase):
         env = dict(os.environ)
         env["PATH"] = f"{shim}{os.pathsep}{env.get('PATH', '')}"
         return env
+
+
+def write_dangling_gate_pair(case):
+    """A file ending in a lone test gate, then a production mod: the two paths
+    and every `path:line` the view must show."""
+    first = case.write("a.rs", DANGLING_TEST_GATE)
+    second = case.write("b.rs", PRODUCTION_MOD)
+    expected = [f"{first}:1", f"{first}:2", f"{second}:1", f"{second}:2", f"{second}:3"]
+    return (first, second), expected
 
 
 class TestLexerCodeView(unittest.TestCase):
@@ -370,6 +396,36 @@ class TestProductionView(TempDirCase):
     def test_balanced_file_does_not_warn(self):
         path = self.write("closed.rs", "pub fn closed() {\n}\n")
         result = run_view("{ }", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+
+class TestSeveralFiles(TempDirCase):
+    """Each file operand of one awk run is lexed as if it ran alone."""
+
+    def test_a_dangling_test_gate_does_not_arm_the_next_file(self):
+        paths, expected = write_dangling_gate_pair(self)
+        result = run_view_files(PRINT_FILE_LINE, paths)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(lines_of(result), expected)
+        self.assertEqual(result.stderr, "")
+
+    def test_an_unbalanced_file_warns_naming_itself_and_the_next_file_lexes_clean(self):
+        first = self.write("a.rs", OPEN_STRING_AT_EOF)
+        second = self.write("b.rs", BALANCED_FN)
+        result = run_view_files('{ print FILENAME "|" code }', (first, second))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        second_code = [line.split("|", 1)[1] for line in lines_of(result)
+                       if line.startswith(f"{second}|")]
+        self.assertEqual(second_code, BALANCED_FN.split("\n")[:-1])
+        self.assertIn("lexer state unbalanced at EOF", result.stderr)
+        self.assertIn(str(first), result.stderr)
+        self.assertNotIn(str(second), result.stderr)
+
+    def test_a_balanced_pair_does_not_warn(self):
+        first = self.write("a.rs", BALANCED_FN)
+        second = self.write("b.rs", PRODUCTION_MOD)
+        result = run_view_files("{ }", (first, second))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
 
@@ -491,6 +547,14 @@ class TestPortability(TempDirCase):
         for text, expected in SKIPPER_DECISION_CASES:
             with self.subTest(text=text):
                 self.assert_view_agrees_under_mawk(text, expected)
+
+    def test_a_dangling_test_gate_in_one_of_several_files_agrees_under_mawk(self):
+        paths, expected = write_dangling_gate_pair(self)
+        default = run_view_files(PRINT_FILE_LINE, paths)
+        mawk = run_view_files(PRINT_FILE_LINE, paths, env=self.mawk_env)
+        self.assertEqual(mawk.returncode, 0, mawk.stderr)
+        self.assertEqual(mawk.stdout, default.stdout)
+        self.assertEqual(lines_of(mawk), expected)
 
     def test_the_shim_really_selects_mawk(self):
         result = subprocess.run(

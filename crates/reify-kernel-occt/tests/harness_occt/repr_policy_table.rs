@@ -15,8 +15,6 @@
 //!
 //! Lengths are SI metres. `GeometryOp::Box` is centred on the origin.
 
-#![cfg(has_occt)]
-
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, TAU};
 
 use reify_ir::{BRepKind, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, Value};

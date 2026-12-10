@@ -39,7 +39,7 @@ use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::defs_phase::build_constraint_def_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
-use crate::compile_builder::traits_phase::build_trait_registry;
+use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
 use crate::conformance::{
     ConformanceRegistries, check_expr_mechanism_joint_bound, check_fn_arg_conformance,
     check_param_default_conformance, check_trait_arg_conformance,
@@ -159,12 +159,15 @@ pub(crate) fn phase_entities(
     let prelude_template_registry: HashMap<String, &TopologyTemplate> =
         name_env::prelude_ctor_view(prelude);
 
+    let trait_home_enums = trait_home_enum_names(&ctx.trait_defs, prelude);
+
     // One bundle for the entity-compile recursion, so the two same-typed maps
     // cannot be transposed at a call site (they are read by field name).
     let prelude_registries = PreludeRegistries {
         ctor: &prelude_template_registry,
         sub_target: &prelude_sub_target_registry,
         local_entity_names: &local_entity_names,
+        trait_home_enums: &trait_home_enums,
     };
 
     // ── Ambient-default file-scope pre-pass (ambient-default-material task B) ──

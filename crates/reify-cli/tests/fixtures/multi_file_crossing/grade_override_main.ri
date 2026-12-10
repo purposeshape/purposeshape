@@ -1,0 +1,19 @@
+module grade_override_main
+
+import grade_fns
+import hidden
+
+structure def Pad : Graded {
+    param thickness : Length = 2mm
+    fn grade(self) -> Real {
+        match Pick.Left {
+            Left => 1.0,
+            Right => 2.0
+        }
+    }
+}
+
+structure def Entry {
+    sub pad : Pad
+    let v = pad.(Graded::grade)()
+}

@@ -7,14 +7,11 @@
 //! correspondence for face and edge topology.
 //!
 //! Mirrors the structure of `fillet_with_history_integration.rs` (and
-//! `boolean_op_history_integration.rs`): gated on `OCCT_AVAILABLE` and
-//! `#![cfg(has_occt)]` so non-OCCT builds skip without linker errors.
-
-#![cfg(has_occt)]
+//! `boolean_op_history_integration.rs`).
 
 use crate::common;
 
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 
 /// Chamfer distance: 1 mm. Small enough that every edge gets a chamfer face
 /// without geometric collapse on a 10mm cube.
@@ -29,9 +26,6 @@ const CHAMFER_DISTANCE_M: f64 = 1.0e-3;
 /// until the FFI primitive + Rust handle method ship (already done in step-2).
 #[test]
 fn chamfer_with_history_reports_face_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     common::run_local_feature_reports_face_records(
         &kernel,
@@ -55,9 +49,6 @@ fn chamfer_with_history_reports_face_records() {
 /// task 2821 amendment).
 #[test]
 fn chamfer_with_history_rejects_non_solid_input() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let kernel = OcctKernelHandle::spawn();
     common::run_local_feature_rejects_non_solid_input(
         &kernel,

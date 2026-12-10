@@ -19,9 +19,9 @@
 //!
 //! # What this test covers
 //!
-//! Given a registry that includes the OCCT registration (stub-mode skips):
+//! Given a registry that includes the OCCT registration:
 //! - `registry()` contains the key `"occt"` (proves the `inventory::submit!`
-//!   fired under `cfg(has_occt)`).
+//!   fired).
 //! - `dispatcher::dispatch(...)` for `(Convert{from: BRep}, Mesh)` with
 //!   `BRep` as the sole available repr selects `"occt"` with one conversion
 //!   stage `("occt", BRep, Mesh)`. The BFS seeds at `BRep`, expands via
@@ -40,32 +40,15 @@ use reify_ir::{CapabilityDescriptor, KernelId, Operation, ReprKind};
 
 /// Proves that `reify_eval::kernel_registry::registry()` contains `"occt"`
 /// when the OCCT adapter is linked in (i.e. the `inventory::submit!` in
-/// `register.rs` fires under `cfg(has_occt)`).
+/// `register.rs` fires).
 ///
 /// Then asserts that calling `dispatcher::dispatch(...)` for
 /// `(Convert{from: BRep}, Mesh)` with `{BRep}` as the available-repr set
 /// produces a `DispatchPlan` that routes to `"occt"` with a single
 /// `("occt", BRep, Mesh)` conversion stage — one Convert hop from BRep to
 /// Mesh through OCCT tessellation.
-///
-/// # Stub-mode skip
-///
-/// The test early-returns when `!reify_kernel_occt::OCCT_AVAILABLE` (i.e.
-/// `cfg(has_occt)` not set — stub-mode build). The `inventory::submit!` in
-/// `register.rs` is gated on `cfg(has_occt)`, so in stub mode the registry
-/// is empty and the dispatch assertion would fail with a misleading message.
-/// The `eprintln!` makes the skip visible in CI output rather than silently
-/// passing.
 #[test]
 fn occt_dispatches_for_brep_to_mesh_tessellation_conversion() {
-    if !reify_kernel_occt::OCCT_AVAILABLE {
-        eprintln!(
-            "skipping occt_dispatches_for_brep_to_mesh_tessellation_conversion: \
-             OCCT unavailable (cfg(has_occt) not set — stub-mode build)"
-        );
-        return;
-    }
-
     // Linker anchor: call `occt_capability_descriptor` and assert the
     // result is non-empty. This serves two purposes:
     //

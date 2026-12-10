@@ -1,0 +1,222 @@
+//! The extents of the walks: which combinations of openers, fillings, sets
+//! of slots on trial, problems, readings, views and routes each walk plays,
+//! as data, for the gate's walks and for the wider walks.
+
+use super::openers::Opener;
+use super::problem::{Problems, SetsOnTrial};
+use super::reading::{Reading, Views};
+use super::route::{Requests, Route};
+use super::template::{Family, Fillings, IntInput};
+use super::walk::{Deciding, Extent, Line, OfTheFillings, Play};
+
+/// Each set of slots on trial, each candidate alone, read in order, cold.
+fn each_candidate_alone(opener: Opener, deciding: Deciding) -> Line {
+    Line {
+        opener,
+        fillings: OfTheFillings::Every,
+        sets: SetsOnTrial::Singles,
+        deciding,
+        plays: Play::cold(&[Problems::Alone], &[Reading::InOrder]),
+    }
+}
+
+/// Every set of slots on trial; the problem in order read in every order,
+/// and the problem reversed and doubled read in order; cold.
+fn the_whole_domain(opener: Opener, deciding: Deciding) -> Line {
+    let in_order = Play::cold(&[Problems::InOrder], &Reading::EVERY);
+    let others = Play::cold(
+        &[Problems::Reversed, Problems::Doubled],
+        &[Reading::InOrder],
+    );
+    Line {
+        opener,
+        fillings: OfTheFillings::Every,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays: in_order.into_iter().chain(others).collect(),
+    }
+}
+
+/// Every set of slots on trial, the problem in order read in order, cold.
+fn the_problem_in_order(opener: Opener, deciding: Deciding) -> Line {
+    Line {
+        opener,
+        fillings: OfTheFillings::Every,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays: Play::cold(&[Problems::InOrder], &[Reading::InOrder]),
+    }
+}
+
+/// The routes on which Q, every read of the family, is asked beside the
+/// opener: after it, before it, and with it.
+const AROUND_Q: [Route; 3] = [Route::AfterTheRest, Route::BeforeTheRest, Route::Together];
+
+/// The gate's routes other than cold: those around Q; across an edit of
+/// "i0" one up and one down, the requests left live; and across an edit of
+/// an input no read reaches one up, the requests live and ended.
+fn the_gates_routes() -> Vec<Route> {
+    let i = Route::across_edits(&[IntInput::I], &[1, -1], &[Requests::Live]);
+    let unreached = Route::across_edits(&[IntInput::OfTheFirstOnTrial], &[1], &Requests::EVERY);
+    [AROUND_Q.to_vec(), i, unreached].concat()
+}
+
+/// Over the family's smallest fillings, every set of slots on trial, the
+/// problem in order read in order, one view at a time, on each of
+/// `routes`: what a route varies is what the core holds when the opener
+/// is asked, not the shape of the design.
+fn on_the_routes(opener: Opener, deciding: Deciding, routes: &[Route]) -> Line {
+    let in_order = [Problems::InOrder];
+    Line {
+        opener,
+        fillings: OfTheFillings::TheSmallest,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays: Play::each(&in_order, &[Reading::InOrder], Views::OneAtATime, routes),
+    }
+}
+
+/// Over the family's smallest fillings, every set of slots on trial, the
+/// problem in order read in order, views held together, cold.
+fn views_held_together(opener: Opener, deciding: Deciding) -> Line {
+    Line {
+        opener,
+        fillings: OfTheFillings::TheSmallest,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays: Play::views_held(&[Problems::InOrder], &[Reading::InOrder]),
+    }
+}
+
+/// The gate's extent for a probe family: the gate's fillings; each single
+/// slot on trial, each candidate alone, read in order; `the_whole_domain`;
+/// and over the smallest fillings, the problem in order on every route
+/// but cold, and with views held together.
+pub fn probe_gate() -> Extent {
+    Extent {
+        fillings: Fillings::TheGates,
+        lines: vec![
+            each_candidate_alone(Opener::Probe, Deciding::Nothing),
+            the_whole_domain(Opener::Probe, Deciding::Nothing),
+            on_the_routes(Opener::Probe, Deciding::Nothing, &the_gates_routes()),
+            views_held_together(Opener::Probe, Deciding::Nothing),
+        ],
+    }
+}
+
+/// Every route, the edits of every int input of `family` one up and one
+/// down, with the requests left live and ended.
+fn every_route(family: &Family) -> Vec<Route> {
+    let edits = Route::across_edits(&family.int_inputs(), &[1, -1], &Requests::EVERY);
+    [vec![Route::Cold], AROUND_Q.to_vec(), edits].concat()
+}
+
+/// The lines of a wider extent by `opener` deciding by `deciding`: every
+/// filling and every set on trial; every problem read in every order, one
+/// view at a time on every route of `family`, and, where the opener can
+/// hold its views together, with views held together, cold.
+fn wider_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line> {
+    let line = |plays| Line {
+        opener,
+        fillings: OfTheFillings::Every,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays,
+    };
+    let routes = every_route(family);
+    let one_at_a_time = Play::each(
+        &Problems::EVERY,
+        &Reading::EVERY,
+        Views::OneAtATime,
+        &routes,
+    );
+    let held = Play::views_held(&Problems::EVERY, &Reading::EVERY);
+    let held = opener.holds_views_together().then(|| line(held));
+    [line(one_at_a_time)].into_iter().chain(held).collect()
+}
+
+/// The wider extent for a probe family `family`: `wider_lines`.
+pub fn probe_wider(family: &Family) -> Extent {
+    Extent {
+        fillings: Fillings::Every,
+        lines: wider_lines(family, Opener::Probe, Deciding::Nothing),
+    }
+}
+
+/// The gate's extent for a solve family: under the reading solve, as the
+/// probe family's gate with the first deciding list, and each other
+/// deciding list on the problem in order read in order, cold; under the
+/// toy solve, each deciding list on the problem in order. A deciding list
+/// changes the decision and nothing a trial reads, so the routes and views
+/// held together are played with the first only.
+pub fn solve_gate() -> Extent {
+    Extent {
+        fillings: Fillings::TheGates,
+        lines: vec![
+            each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
+            the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
+            the_problem_in_order(Opener::ReadingSolve, Deciding::AllButTheFirst),
+            on_the_routes(
+                Opener::ReadingSolve,
+                Deciding::TheFirst,
+                &the_gates_routes(),
+            ),
+            views_held_together(Opener::ReadingSolve, Deciding::TheFirst),
+            the_problem_in_order(Opener::ToySolve, Deciding::Every),
+        ],
+    }
+}
+
+/// The wider extent for a solve family `family`: `wider_lines` with every
+/// deciding list, under the reading solve and under the toy solve.
+pub fn solve_wider(family: &Family) -> Extent {
+    let openers = [Opener::ReadingSolve, Opener::ToySolve];
+    let lines = openers.map(|opener| wider_lines(family, opener, Deciding::Every));
+    Extent {
+        fillings: Fillings::Every,
+        lines: lines.into_iter().flatten().collect(),
+    }
+}
+
+/// The gate's extent for a probe family whose row needs no route but
+/// `routes` beside cold: the gate's fillings; each single slot on trial,
+/// each candidate alone, read in order; `the_whole_domain`; and over the
+/// smallest fillings, the problem in order on each of `routes`.
+pub fn probe_gate_cold_and(routes: &[Route]) -> Extent {
+    Extent {
+        fillings: Fillings::TheGates,
+        lines: vec![
+            each_candidate_alone(Opener::Probe, Deciding::Nothing),
+            the_whole_domain(Opener::Probe, Deciding::Nothing),
+            on_the_routes(Opener::Probe, Deciding::Nothing, routes),
+        ],
+    }
+}
+
+/// The gate's extent for a solve family whose row needs no route but
+/// `routes` beside cold: under the reading solve, as the probe family's
+/// with the first deciding list, and each other deciding list on the
+/// problem in order read in order, cold; under the toy solve, each
+/// deciding list on the problem in order.
+pub fn solve_gate_cold_and(routes: &[Route]) -> Extent {
+    Extent {
+        fillings: Fillings::TheGates,
+        lines: vec![
+            each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
+            the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
+            the_problem_in_order(Opener::ReadingSolve, Deciding::AllButTheFirst),
+            on_the_routes(Opener::ReadingSolve, Deciding::TheFirst, routes),
+            the_problem_in_order(Opener::ToySolve, Deciding::Every),
+        ],
+    }
+}
+
+/// The first filling of a family, each candidate of a single slot alone,
+/// read in order, cold, by `opener` with what `deciding` names: enough for
+/// a wrong kind to show.
+pub(super) fn one_filling(opener: Opener, deciding: Deciding) -> Extent {
+    Extent {
+        fillings: Fillings::TheFirst(1),
+        lines: vec![each_candidate_alone(opener, deciding)],
+    }
+}

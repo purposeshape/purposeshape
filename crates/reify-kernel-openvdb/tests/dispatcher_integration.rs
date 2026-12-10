@@ -232,10 +232,9 @@ fn openvdb_two_stage_chain_voxelize_primitive_executes() {
     let r = GeometryKernel::ingest_mesh(&mut k, &cube);
 
     // Under the real kernel: ingest_mesh must succeed (voxelises the closed mesh).
-    #[cfg(has_openvdb)]
     assert!(
         r.is_ok(),
-        "ingest_mesh must succeed for a valid closed box under cfg(has_openvdb), got {:?}",
+        "ingest_mesh must succeed for a valid closed box, got {:?}",
         r,
     );
 }
@@ -328,10 +327,9 @@ fn openvdb_realize_mesh_from_voxel_and_options_hash_thread_correctly() {
     let mut k = OpenVdbKernel::new();
     let ingest = GeometryKernel::ingest_mesh(&mut k, &cube);
 
-    #[cfg(has_openvdb)]
     {
         let handle = ingest
-            .expect("ingest_mesh must succeed for a valid closed box under cfg(has_openvdb)")
+            .expect("ingest_mesh must succeed for a valid closed box")
             .id;
 
         let mesh = GeometryKernel::realize_mesh_from_voxel(&k, handle, 0.0, false)

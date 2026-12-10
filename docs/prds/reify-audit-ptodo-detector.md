@@ -158,6 +158,13 @@ error, or a rename target that is itself no longer tracked → the deleted kind.
 failure can therefore only ever cause a MISSED reclassification, never a false renamed
 finding. Copies (`C` status) are not resolved — only `-M` is passed. See §17.
 
+**Deprecated directories (2026-12-10, task #6933).** A never-existed path still passes as
+to-be-created UNLESS its directory is on the deprecated-locations list
+(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/deprecated_dir.rs`; today one entry,
+`docs/prds/**/fixtures/`). A cite under a deprecated directory is reported as
+`task-cites-deprecated-dir` whatever its git history: the check runs first, reads no git,
+and the path is then not considered for the renamed or deleted kinds. See §22.
+
 ### 6.4 Citation grammar — **canonical `#NNNN`, strict from day one, one migration sweep**
 
 Canonical forms (normative spec in §8): `TODO(#NNNN):` for comment markers; `#NNNN`
@@ -661,6 +668,7 @@ cite_grammar.rs`'s `prd_relative_cite` rustdoc points here rather than restating
 | `orphaned` | cited task status ∈ {done, cancelled} — reported with cited id + status | liveness |
 | `task-cites-deleted-path` | non-terminal task `metadata.files` path absent from tracked set but present in git history | inverse |
 | `task-cites-renamed-path` | non-terminal task `metadata.files` path absent from tracked set, whose last-touching commit renamed it to a path still tracked at HEAD — reported with both paths + the commit | inverse |
+| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
 | `parked-on-anchor` | cited task is non-terminal but `metadata.do_not_complete == true` (a permanently-parked / never-completing anchor) and no other cite on the marker is genuinely live | liveness |
 
 **`#[ignore]` reason policy:** reasons containing a cite → liveness-checked; reasons
@@ -797,6 +805,10 @@ cleanup prompt, not a blocker. The two kinds are mutually exclusive by construct
 cited path either resolves to a rename target still tracked at HEAD, or it does not), so
 adding the kind changes no exit class and no finding count. See §17.
 
+`task-cites-deprecated-dir` emits **Medium** (advisory, exit-neutral) like the other two
+inverse kinds, and is mutually exclusive with them per cited path: it is checked first, and
+a path it reports is not considered for the renamed or deleted kinds. See §22.
+
 ## 9. Boundary-test sketch
 
 Fixture-driven, both directions across the detector↔repo and detector↔DB seams
@@ -826,6 +838,9 @@ Fixture-driven, both directions across the detector↔repo and detector↔DB sea
 | 18 | Inverse: renamed path, target itself absent | same, but the rename target is not tracked either (renamed again / later deleted) | `task-cites-deleted-path` (never advertise a target that is itself gone) |
 | 19 | Inverse: genuine delete (regression pin) | metadata.files names a deleted path, no rename target resolvable (also the merge-commit and git-error shapes) | `task-cites-deleted-path`, unchanged — and carrying no `File` evidence ref |
 | 20 | δ-B over-fire guard (committed fixture) | `tests/fixtures/ptodo/scenario20_delta_b_cited_deferral.rs` — identifier-class, PRD-relative, cite-free-deferral, G-allow and benign-explanatory lines, with **every** cite it carries seeded TERMINAL | **no findings** |
+| 23 | Inverse: never-existed cite under a deprecated directory | non-terminal task metadata.files names `docs/prds/v0_6/fixtures/<name>.ri`, which git has never seen | one `task-cites-deprecated-dir` Medium finding naming the path, the glob and the standard, with `tests/prd-gate/fixtures/` as `File` evidence |
+| 24 | Inverse: deprecated beats renamed/deleted | the deprecated path was renamed to a target tracked at HEAD (or deleted) | `task-cites-deprecated-dir` only; no `task-cites-renamed-path` or `task-cites-deleted-path` |
+| 25 | Inverse: sanctioned fixture directory | the same name cited under `tests/prd-gate/fixtures/`, never existed | no finding |
 
 ## 10. Cross-PRD relationship (G4)
 
@@ -1785,3 +1800,70 @@ approximation of rule (S) with the PRD-relative filter off (so this is an upper 
 
 Effect: the bound drops **zero** measured lines, so §21's 53 / 45 / 4 / 4 counts stand. It
 is prospective FP control. Widening the reach falls under the "Any widening" rule above.
+
+## 22. Amendment 2026-12-10 (task #6933): inverse lane flags cites of deprecated directories
+
+**DECISION: the ζ inverse lane reports a non-terminal task's `metadata.files` entry that lies
+under a deprecated directory as its own kind, `task-cites-deprecated-dir`, whatever the path's
+git history. The deprecated directories are one named list, `DEPRECATED_DIRS` in
+`crates/reify-audit/src/ptodo/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
+
+**(a) Motivating evidence.** Before this amendment the lane could not see a cite in the wrong
+directory: a path that never existed is presumed to-be-created and passes (§6.3). Found
+2026-08-21: task #5485 named four fixtures under `docs/prds/v0_6/fixtures/`
+(`indexed_sub_self_member_misrouted.ri`, `indexed_sub_self_member_nogeom_unsupported.ri`,
+`indexed_sub_oob_literal_silent_undef.ri`, `indexed_sub_oob_computed_silent_undef.ri`) that
+exist verbatim under `tests/prd-gate/fixtures/`, with no commit ever at the cited paths, so
+neither the deleted nor the renamed kind could report them. An implementer following
+`metadata.files` would have created duplicates at the wrong path. The cause was at decompose
+time: commit `ba7bbcfb53` (2026-07-25) landed 24 `.ri` fixtures under
+`tests/prd-gate/fixtures/` while the tasks it was filed with pointed at
+`docs/prds/v0_6/fixtures/`. Task #6431 then emptied the deprecated directory and made the
+standard explicit: `tests/prd-gate/README.md` → "Where fixtures live" declares
+`docs/prds/**/fixtures/` DEPRECATED. What makes such a cite wrong is that ruling, not a git
+fact, so the rule keys on the directory.
+
+**(b) Live-corpus measurement (2026-12-10T00:42Z–00:49Z).** `reify-audit --pattern PTODO
+--require-tasks-db --no-jcodemunch --project-root /home/leo/src/reify`, the §19(b)
+invocation, run against live fused-memory with the binary built from task #6933's branch,
+main checkout at `3205038e74`: exit 0, 7 min 2 s wall clock, 78 findings, every one
+`task-cites-deleted-path`, and **0** `task-cites-deprecated-dir`. That matches #6431's
+metadata sweep having repointed the population, the #5485 cite included. The kind therefore
+lands with no live findings. Its value is prospective: the next cite filed under a
+deprecated directory goes red in the §19(b) sweep instead of passing as to-be-created.
+
+**(c) Fail-safe argument.** The check is the first statement of `resolve_inverse`'s per-path
+loop. It reads only the cited path string; the status census has already chosen the
+non-terminal tasks. It consults neither git nor the tracked set, so no git failure can
+manufacture or suppress it. After emitting it moves to the next path, so the three inverse
+kinds are mutually exclusive per cited path and §8.4's exit class is unchanged. The cost: a
+deprecated path that git renamed is not reported with its rename target. The finding carries
+the entry's sanctioned directory as `File` evidence instead, as the renamed kind carries its
+target.
+
+The matcher is component-wise. A glob is literal `/`-separated components plus `**` (zero
+or more components), and its trailing `/` means the directory or anything under it. Empty
+and `.` components of the cited path are dropped. So `docs/prds/fixtures/x.ri` matches
+(`**` spans zero components), while `docs/prds/v0_6/fixtures.md` and
+`docs/prds/v0_6/fixtures_old/x.ri` do not (no substring matching).
+
+**(d) Adding a deprecation.** Add one `DeprecatedDir { glob, sanctioned, standard }` entry to
+`DEPRECATED_DIRS`, where `sanctioned` is the directory that replaces the deprecated one and
+`standard` names the document that deprecated it, and note it in the §8.3 row. The module's
+well-formedness unit test checks every entry's glob grammar, that its sanctioned home is a
+repo-relative directory not itself deprecated, and that its standard is non-empty. No kind,
+baseline or sweep change is needed.
+
+**(e) Sweep and baseline.** Dark-factory 5796's sweep (`ptodo_liveness_sweep.py`) keeps every
+PTODO finding whose kind is outside its `STRUCTURAL_KINDS` set, so it picks the kind up with
+no edit, and §19(b)'s "every DB-dependent kind" already covers it; §19's ruling text is not
+edited. Only the sweep's healing rubric (`_RUBRIC`) has no line for the kind yet: that is
+dark-factory task 13417. The finding is task-keyed, so `ptodo-baseline-gen` (path-keyed findings
+only) and `baseline_is_well_formed` (structural kinds only) exclude it, and
+`ptodo-baseline.txt` is untouched. Scenarios 23/24/25 (§9) pin the rule.
+
+**(f) Revisit condition.** Revisit if the §19(b) sweep reports this kind for a task that must
+cite a deprecated directory, such as one whose deliverable is removing it. The fix there is
+an exemption for that task, not a narrower glob. Revisit too if a deprecation needs more than
+a directory glob (a file-name pattern, say); that is a grammar change to the matcher and its
+well-formedness test, not a new kind.

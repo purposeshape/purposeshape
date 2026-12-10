@@ -12,7 +12,7 @@
 //! so we stay inside the Rust OcctKernel API rather than calling OCCT
 //! constructors directly.
 
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use std::f64::consts::TAU;
 

@@ -66,9 +66,11 @@ use crate::overload_resolution::{
     resolve_function_overload, try_default_padding,
 };
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
+use crate::type_resolution::nameable_enums;
 use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
+use reify_ir::ReflectiveQueryKind;
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -1150,26 +1152,6 @@ fn resolve_cluster_inner_member(
 /// Also used by the general method-call path to infer result types for collection methods.
 const COLLECTION_AGGREGATION_MEMBERS: &[&str] = &["count", "sum", "keys", "values"];
 
-/// Reflective aggregation member names for purpose subjects.
-///
-/// When a purpose body accesses `subject.<name>` where `subject` has type
-/// `StructureRef(_)` and `<name>` is in this list, the compiler emits an empty
-/// `ListLiteral` with `result_type = Type::List(Box::new(Type::dimensionless_scalar()))`.
-///
-/// Semantics:
-/// - Compile-time only: runtime expansion of the list elements against the bound
-///   entity's actual params is deferred to a follow-up task.
-/// - The empty list means `forall p in subject.params: ...` evaluates vacuously
-///   true at eval time, which is safe and anti-cascade-consistent.
-/// - `Type::dimensionless_scalar()` element type is future-proof; a later task can refine to
-///   `List<ParamRef>` without changing call-site patterns.
-///
-/// Deferred names (documented in `crates/reify-mcp/src/tools/chunks/purposes.md`
-/// but not yet exercised by `examples/m5_purpose.ri`): `sub_entities`, `ports`,
-/// `constraints`. Add them here and to the activation-time expansion when ready.
-const PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS: &[&str] =
-    &["params", "geometric_params", "material_params"];
-
 /// Structural-query accessor names on `self` in entity scope.
 ///
 /// When a structure body accesses `self.<name>` where `<name>` is in this list
@@ -1218,24 +1200,24 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
     }
 }
 
-/// Map a determinacy-intrinsic name to its reflective member name.
+/// Map a determinacy-intrinsic name to the reflective query it desugars over.
 ///
-/// Returns the `PurposeReflectiveAggregation` member name for the two
+/// Returns the `PurposeReflectiveAggregation` query kind for the two
 /// compiler-sugar intrinsics (task-4197 α):
 ///
-/// - `"AllParamsDetermined"`   → `Some("params")`
-/// - `"AllGeometryDetermined"` → `Some("geometric_params")`
+/// - `"AllParamsDetermined"`   → `Some(ReflectiveQueryKind::Params)`
+/// - `"AllGeometryDetermined"` → `Some(ReflectiveQueryKind::GeometricParams)`
 /// - anything else             → `None`
 ///
-/// This is the **single source of truth** for the intrinsic→member mapping.
+/// This is the **single source of truth** for the intrinsic→query mapping.
 /// It is consulted by:
-/// 1. `traits.rs::desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
+/// 1. `traits.rs::try_desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
 /// 2. `expr.rs::compile_expr_guarded` FunctionCall arm — scope guard that fires
 ///    for any intrinsic call that reaches `compile_expr` without desugaring.
-pub(crate) fn determinacy_intrinsic_member(name: &str) -> Option<&'static str> {
+pub(crate) fn determinacy_intrinsic_query(name: &str) -> Option<ReflectiveQueryKind> {
     match name {
-        "AllParamsDetermined" => Some("params"),
-        "AllGeometryDetermined" => Some("geometric_params"),
+        "AllParamsDetermined" => Some(ReflectiveQueryKind::Params),
+        "AllGeometryDetermined" => Some(ReflectiveQueryKind::GeometricParams),
         _ => None,
     }
 }
@@ -1576,15 +1558,17 @@ pub(crate) fn compile_expr_guarded_with_expected(
 
 /// The enum `object` names when `object.member` is an enum access: the
 /// parser's own rule (an identifier naming a known enum, then `.V`), applied
-/// with the compile env's bound enum set. The parser knows only the enum names
-/// it was seeded with, so an imported enum's `E.V` arrives here as a member
-/// access (PRD resolution-unification D-9).
+/// with the compile env's [`nameable_enums`]. The parser knows only the enum
+/// names it was seeded with, so an imported enum's `E.V` arrives here as a
+/// member access (PRD resolution-unification D-9).
 fn enum_access_type_name<'e>(
     object: &'e reify_ast::Expr,
     enum_defs: &[reify_ir::EnumDef],
 ) -> Option<&'e str> {
     match &object.kind {
-        reify_ast::ExprKind::Ident(name) if enum_defs.iter().any(|e| e.name == *name) => Some(name),
+        reify_ast::ExprKind::Ident(name) if nameable_enums(enum_defs).any(|e| e.name == *name) => {
+            Some(name)
+        }
         _ => None,
     }
 }
@@ -1598,8 +1582,7 @@ fn compile_enum_access(
     enum_defs: &[reify_ir::EnumDef],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // Look up the enum type in the registry
-    if let Some(enum_def) = enum_defs.iter().find(|e| e.name == type_name) {
+    if let Some(enum_def) = nameable_enums(enum_defs).find(|e| e.name == type_name) {
         if enum_def.contains_variant(variant) {
             CompiledExpr::literal(
                 Value::enum_unit(type_name, variant),
@@ -2521,7 +2504,7 @@ fn compile_expr_guarded_with_expected_inner(
             // (e.g. inside a structure or function body).  Emit
             // `E_DETERMINACY_INTRINSIC_SCOPE` and return a non-cascading poison
             // literal; do NOT fall through to overload resolution (invariant A3).
-            if determinacy_intrinsic_member(name).is_some() {
+            if determinacy_intrinsic_query(name).is_some() {
                 return make_poison_literal(
                     diagnostics,
                     Diagnostic::error(format!(
@@ -7441,21 +7424,17 @@ fn member_access_on_structure_like(
         && !scope.is_entity_scope
         && let Some(param_root) = scope.purpose_param_root(&id.member)
     {
-        if PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS.contains(&member) {
+        if let Some(query_kind) = ReflectiveQueryKind::from_member_name(member) {
             // Reflective-aggregation placeholder (task-2289).
             //
             // Emits the marker variant `PurposeReflectiveAggregation`,
             // which `Engine::activate_purpose` (in
             // `crates/reify-eval/src/engine_purposes.rs`) walks and
             // replaces with a populated `ListLiteral` of `ValueRef`s
-            // built from `CompiledPurpose.resolved_queries`. For the
-            // currently-resolved `params` query that yields the bound
-            // entity's param cells, flipping `forall p in
-            // subject.params: determined(p)` from a vacuous-true
-            // result to a real check. For `geometric_params`/
-            // `material_params` the activation walk currently emits an
-            // empty list (no resolved query — task-1904 follow-up
-            // territory), preserving today's vacuous-true behaviour.
+            // built from `CompiledPurpose.resolved_queries`. Each
+            // reflective query yields the bound entity's admitted cells,
+            // flipping `forall p in subject.params: determined(p)` from
+            // a vacuous-true result to a real check.
             //
             // The compile-time placeholder element type stays
             // `List<Real>`; activation refines each element's
@@ -7466,7 +7445,7 @@ fn member_access_on_structure_like(
             // `crates/reify-eval/tests/purpose_activation.rs`.
             return CompiledExpr::purpose_reflective_aggregation(
                 id.member.clone(),
-                member.to_string(),
+                query_kind,
                 Type::List(Box::new(Type::dimensionless_scalar())),
             );
         } else {

@@ -73,6 +73,13 @@ gui-reload-pipeline | check_with_solve_slot\( | gui/src-tauri/src/engine.rs | 2 
 # auditcontext-struct-literal: the constructor in crates/reify-audit/src/model.rs
 # is the only struct literal; detectors, bins and tests build through AuditContext::new.
 auditcontext-struct-literal | AuditContext [{] | crates/reify-audit/**/*.rs | 1 | β #8807
+# p5-runsdb-literal: P5 spells the completion-event evidence once, in
+# runs_db_completion_evidence; the other two are model.rs's own with_evidence
+# unit tests.
+p5-runsdb-literal | EvidenceRef::RunsDb [{] | crates/reify-audit/src/**/*.rs | 3 | η #8813
+# p5-sibling-rescue-call: the definition, the pre-done landing scan, and the one
+# sweep rescue step both of the sweep's ordered rescue lists share.
+p5-sibling-rescue-call | try_task_referencing_commits[(] | crates/reify-audit/src/**/*.rs | 3 | η #8813
 # test-path-baked-at-compile-time{,-gui,-tree-sitter}: a test source that bakes
 # a path with env!() is relinked by every warm-lane seed; the ERE mirrors
 # scripts/seed-warm-lane.sh's _ENV_PATH_MACRO_RE. Remedy: read the path at run
@@ -128,19 +135,46 @@ native-env-rerun-literal-crates | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | cr
 native-env-rerun-literal-gui | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | gui/src-tauri/build.rs | 0 | β₁ #8935
 native-find-call-crates | reify_build_utils::find[(] | crates/*/build.rs | 0 | β₁ #8935
 native-find-call-gui | reify_build_utils::find[(] | gui/src-tauri/build.rs | 0 | β₁ #8935
+# native-cfg-gate-*: kernel-interface PRD R5 (β₂ #8936). The native deps are
+# always present, so these crates read no has_occt/has_gmsh/has_openvdb cfg;
+# β₃ #8957 sweeps the remaining crates. reify-build-utils is excluded: β₃ takes
+# it with the native-deps.toml `cfg` column (R12). The engine skips '#'-led
+# lines, so these rows count cfg!() calls, string literals and the continuation
+# lines of a multi-line attribute, never a Rust attribute gate itself (#11523).
+# At merge time an attribute gate is caught only by unexpected_cfgs under the
+# clippy gate's -D warnings, and only in a crate that declares no has_* cfg.
+# The occt, gmsh and openvdb build scripts still declare theirs through
+# reify_build_utils::require, so a reintroduced #[cfg(has_*)] in those three
+# crates passes every merge gate until β₃ #8957 or #11523 lands. The
+# kernel-cfgs-gone delivered check runs once, not at merge.
+native-cfg-gate-kernel-occt | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-occt/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-gmsh | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-gmsh/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-openvdb | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-openvdb/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-manifold | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-manifold/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-fidget | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-fidget/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-kernel-conformance | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-kernel-conformance/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-geometry | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-geometry/**/*.rs | 0 | β₂ #8936
+native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test-support/**/*.rs | 0 | β₂ #8936
 # bespoke-kernel-double-{eval,geometry,mesh-morph}: hand-written GeometryKernel
-# test doubles, counted per crate. δ₆ #8963 ships the shared building blocks
+# impls, counted per crate. δ₆ #8963 shipped the shared building blocks
 # (AllErrorKernel, ObservingKernel and impl_all_error_kernel!) in
-# crates/reify-test-support/src/kernel_doubles.rs; δ₇ #8964 migrates the
-# replaceable doubles onto them and lowers each ceiling. The pattern counts
-# every GeometryKernel impl, not only doubles: the geometry row also counts the
-# production SingleKernelHolder (crates/reify-geometry/src/lib.rs) and the
-# forwarding guard's reference kernels RecordingKernel and Unregistered, so
-# its floor is not zero. Only Unregistered can move, onto
-# impl_all_error_kernel!(Unregistered, NO_KERNEL), which yields the same four
-# refusals.
-bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 44 | δ₇ #8964
-bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
+# crates/reify-test-support/src/kernel_doubles.rs; δ₇ #8964 migrated every
+# replaceable double outside the old-evaluation-core hold (#10510) onto them
+# or onto a MockGeometryKernel configuration, and set each ceiling to its
+# measured residual. The residual is the ten doubles in held files, the PRD's
+# named hook-subject doubles, and the doubles whose subject no rule arm covers
+# (mesh ingest that mints handles, query/query_many or make_compound
+# observation, staged or computed replies, closest_point_on_shape projectors).
+# Four of the held ten are replaceable under the rule: NamedRecordingKernel,
+# CountingTessellateKernel and RecordingTessellationKernel in
+# crates/reify-eval/src/engine_build/tests.rs, and DensifyAlwaysFailKernel in
+# crates/reify-eval/src/realization_content.rs. Migrating them lowers the eval
+# floor to 27. The geometry row also counts the production SingleKernelHolder
+# (crates/reify-geometry/src/lib.rs) and the forwarding guard's reference
+# RecordingKernel, so its floor is not zero. The per-double ledger, with a
+# verdict for each held double, is in δ₇'s commit messages.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 31 | δ₇ #8964
+bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
 # reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
 reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811

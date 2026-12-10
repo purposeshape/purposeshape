@@ -1083,7 +1083,7 @@ mod cli {
         let dir = tmp.path();
 
         // Task 9999 has files=[] so P5's git-diff check trivially passes
-        // (files_missing_from(&[], &[]) is empty). The task_completed event
+        // (the git-diff leg has nothing to corroborate). The task_completed event
         // satisfies the runs.db corroboration leg; together these ensure 9999
         // produces no P5 finding even though we don't have a real git repo.
         let task_9999 = serde_json::json!({

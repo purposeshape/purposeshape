@@ -1,0 +1,7 @@
+module hidden_construct_main
+
+import hidden_payload
+
+structure def Entry {
+    let o = Round { radius: 1mm }
+}

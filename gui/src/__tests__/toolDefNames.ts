@@ -1,5 +1,5 @@
 /**
- * The ToolDef-name extraction over gui/src-tauri/src/debug_server.rs —
+ * The ToolDef-name extraction over the debug-MCP Rust source —
  * one home, hoisted here from two drifting copies (task 6065).
  *
  * WHY THIS MODULE EXISTS.  `./debugParity.test.ts` (the cross-language parity
@@ -25,14 +25,14 @@
 import { readTauriSrc } from './tauriSource';
 
 /**
- * Extract the tool names advertised by `tool_defs()` in debug_server.rs.
+ * Extract the tool names advertised by `tool_defs()` in debug_protocol.rs.
  *
  * The regex is carried over verbatim from debugParity.test.ts, the longest
  * standing copy, so both importers keep exactly the semantics they already
  * depend on:
  *
  *   - `\s` spans the newline between `ToolDef {` and `name:`, which is how
- *     every literal in debug_server.rs is actually written.
+ *     every literal in debug_protocol.rs is actually written.
  *   - `struct ToolDef {`'s own field `name: &'static str` is UNQUOTED, so it is
  *     never captured — only string-literal name fields are.  That is not a
  *     happy accident but the identity `analyzeToolDefs` leans on when it
@@ -110,9 +110,12 @@ export function analyzeToolDefs(rustSource: string): ToolDefExtraction {
 }
 
 /**
- * Read gui/src-tauri/src/debug_server.rs via the shared `readTauriSrc`, which
- * owns the one path computation (see ./tauriSource.ts).
+ * Read the debug-MCP server's Rust source, which spans two files: the gated
+ * gui/src-tauri/src/debug_server.rs (HTTP transport, `dispatch_tool`) and the
+ * ungated debug_protocol.rs (`tool_defs()`, `dispatch_stateless_tool`).  Both
+ * go through the shared `readTauriSrc`, which owns the one path computation
+ * (see ./tauriSource.ts).
  */
 export function readDebugServerSource(): string {
-  return readTauriSrc('debug_server.rs');
+  return readTauriSrc('debug_server.rs') + '\n' + readTauriSrc('debug_protocol.rs');
 }

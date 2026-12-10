@@ -7,8 +7,6 @@
 //! signatures, with none of the cxx-features OpenVDB needs (smart pointers,
 //! C++ classes, exception translation).
 //!
-//! Only compiled when `cfg(has_gmsh)` is set by `build.rs`.
-//!
 //! # Error mapping
 //!
 //! Every gmsh API takes a `*mut c_int ierr` final argument; `ierr != 0`

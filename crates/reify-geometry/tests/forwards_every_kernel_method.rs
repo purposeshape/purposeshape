@@ -579,28 +579,7 @@ struct Unregistered;
 
 const NO_KERNEL: &str = "no geometry kernel registered";
 
-impl GeometryKernel for Unregistered {
-    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(NO_KERNEL.to_string()))
-    }
-
-    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed(NO_KERNEL.to_string()))
-    }
-
-    fn export(
-        &self,
-        _handle: GeometryHandleId,
-        _format: ExportFormat,
-        _writer: &mut dyn std::io::Write,
-    ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(NO_KERNEL.to_string()))
-    }
-
-    fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        Err(TessError::TessellationFailed(NO_KERNEL.to_string()))
-    }
-}
+reify_test_support::impl_all_error_kernel!(Unregistered, NO_KERNEL);
 
 /// One call per `GeometryKernel` method, in trait order, labelled with the
 /// method's name and Debug-rendered (the outputs share no `PartialEq`).

@@ -4,8 +4,6 @@
 //! `BRepKind::Face` on valid input and rejects malformed grids/knot vectors
 //! with a Rust-guard `GeometryError::ContractViolation`.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryOp};
 

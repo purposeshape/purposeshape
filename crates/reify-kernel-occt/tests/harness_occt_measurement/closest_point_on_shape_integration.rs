@@ -14,8 +14,6 @@
 //! - Unknown handle → `QueryError::InvalidHandle`.
 //! - Interior origin (0,0,0) → shell-fallback witness on box face at distance ≈5.0 (regression sentinel for `dist < 1e-10` path).
 
-#![cfg(has_occt)]
-
 use crate::common::{Xyz, parse_xyz};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};

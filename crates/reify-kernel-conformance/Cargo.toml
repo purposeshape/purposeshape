@@ -39,10 +39,10 @@ reify-eval.workspace = true
 strum.workspace = true
 # Self-dev-dep: activates THIS crate's own `mesh-morph` feature (declared
 # above) for its own test binaries, so `occt_gmsh_attributed_conformance.rs`'s
-# `#![cfg(all(has_occt, has_gmsh, feature = "mesh-morph"))]` file gate
-# actually evaluates true. Identical trick to `reify-kernel-gmsh`'s and
-# `reify-kernel-occt`'s own self-dev-deps (each activates its own
-# same-named feature for its in-crate integration tests).
+# `#![cfg(feature = "mesh-morph")]` file gate actually evaluates true.
+# Identical trick to `reify-kernel-gmsh`'s and `reify-kernel-occt`'s own
+# self-dev-deps (each activates its own same-named feature for its in-crate
+# integration tests).
 reify-kernel-conformance = { path = ".", features = ["mesh-morph"] }
 
 [build-dependencies]

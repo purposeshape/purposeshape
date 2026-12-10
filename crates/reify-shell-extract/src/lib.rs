@@ -138,6 +138,7 @@
 //!     MedialError::GridValidation(GridValidationError::EmptyAxisGrid { axis: 0 });
 //! ```
 
+pub(crate) mod grid;
 pub(crate) mod grid_validation;
 pub mod medial;
 pub mod mesher;

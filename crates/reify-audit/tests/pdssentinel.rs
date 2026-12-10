@@ -23,7 +23,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, GitMethod, MockGitOps, MockJCodemunchOps, Pattern, RealGitOps,
     Severity, TrackedFiles,
 };
-use rusqlite::Connection;
 use std::path::Path;
 
 /// The tracked-file listing a test hands the detector.
@@ -128,9 +127,8 @@ fn test_helper(diagnostics: &mut Vec<Diagnostic>) -> Type {
     let git = MockGitOps::new();
     let tracked = tracked(&[entity_path, functions_path, ice_path, tests_path]);
 
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
     let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
 
@@ -213,9 +211,8 @@ fn check_returns_empty_for_clean_scoped_files() {
     let git = MockGitOps::new();
     let tracked = tracked(&["crates/reify-compiler/src/traits.rs"]);
 
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
     let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
     assert!(
@@ -250,9 +247,8 @@ Type::dimensionless_scalar()
         "crates/reify-compiler/src/entity.rs",
     ]);
 
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
     let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
 
@@ -301,9 +297,8 @@ Type::dimensionless_scalar()
     git.fail(GitMethod::LsFiles);
     let tracked = tracked(&[entity_path]);
 
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
     let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
 
@@ -343,9 +338,8 @@ fn zero_on_main_scoped_files_have_no_unmarked_offenders() {
         .expect("canonicalize repo root");
 
     let git = RealGitOps::new(&repo_root);
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(repo_root.clone(), &conn, &git, &jc);
+    let ctx = AuditContext::new(repo_root.clone(), &git, &jc);
 
     // Guard against vacuous pass: outside a git work-tree (e.g. an
     // exported/vendored tree without a git index) there is no listing to
