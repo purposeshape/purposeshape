@@ -10,6 +10,7 @@
 //! (D-1 dependency row).
 
 use crate::caller_lookup::CallerLookups;
+use crate::git_ops::covers;
 use crate::kind::{Kind, UnexaminedScope};
 use crate::task_rows::DbUse;
 use crate::{
@@ -1130,13 +1131,14 @@ fn check_pre_done_landing(
             Vec::new()
         });
         let before = still_absent.len();
-        // Prefix-aware, mirroring `path_tracked_on`'s directory handling
-        // (`git ls-tree main -- <dir>` resolves a directory entry). A declared
-        // entry naming a DIRECTORY the landing commit removed or renamed away
-        // never appears verbatim in a `--name-only` delta, which lists the
-        // individual files beneath it — matching by exact string equality alone
-        // would refuse that flip.
-        still_absent.retain(|p| !covered.iter().any(|c| covers_path(c, p)));
+        // Through [`covers`], not exact string equality: a declared entry
+        // naming a DIRECTORY the landing commit removed or renamed away never
+        // appears verbatim in a `--name-only` delta, which lists the individual
+        // files beneath it, so equality alone would refuse that flip. Nor does
+        // the healthy `path_tracked_on` leg mask it: `git ls-tree main --
+        // crates/x/gone/` returns nothing for a directory the landing commit
+        // removed.
+        still_absent.retain(|p| !covered.iter().any(|c| covers(p, c)));
         if still_absent.len() < before {
             contributing.push(c);
         }
@@ -1170,42 +1172,6 @@ fn check_pre_done_landing(
         "incomplete: sibling scan hit PRE_DONE_SIBLING_SCAN_CAP before exhausting candidates",
     ));
     Some(pre_done_refusal(meta, &still_absent, &contributing, advisory))
-}
-
-/// True iff the changed path `changed` accounts for the declared entry
-/// `declared` — either verbatim, or as a file beneath it when `declared` names
-/// a directory.
-///
-/// Mirrors [`crate::GitOps::path_tracked_on`]'s directory handling
-/// (`git ls-tree main -- <dir>` resolves a directory entry). A `--name-only`
-/// delta lists the individual files under a removed directory and never the
-/// directory itself, so exact string equality alone would miss it. The `/`
-/// check anchors the prefix: `crates/x/gone_too/a.rs` must NOT satisfy a
-/// declared `crates/x/gone`. Allocation-free on purpose — this runs inside the
-/// per-sibling loop on the write-lock-held pre-done path.
-///
-/// A declared entry may be written WITH a trailing slash (`crates/x/gone/`) —
-/// `metadata.files` is hand-authored and nothing normalises it. That form must
-/// be trimmed before the prefix compare, or the anchor check indexes the byte
-/// AFTER the slash (`'a'` of `a.rs`), never sees `/`, and the entry is reported
-/// as still-absent. The healthy `path_tracked_on` leg does NOT mask this:
-/// `git ls-tree main -- crates/x/gone/` returns nothing for a directory the
-/// landing commit removed, so a removal/rename task declaring a trailing-slash
-/// directory reaches this rescue and would be wrongly refused for work that
-/// did land.
-///
-/// An entry that trims to empty names no deliverable, so nothing can cover it
-/// — returning `false` there also preserves the pre-normalisation behaviour
-/// (a repo-relative `changed` never begins with `/`).
-fn covers_path(changed: &str, declared: &str) -> bool {
-    let declared = declared.trim_end_matches('/');
-    if declared.is_empty() {
-        return false;
-    }
-    changed == declared
-        || (changed.len() > declared.len()
-            && changed.starts_with(declared)
-            && changed.as_bytes()[declared.len()] == b'/')
 }
 
 /// One-fork probe that `MAIN_BASE` resolves in this repository:
@@ -1547,7 +1513,7 @@ fn check_one(
         Some(commit) => changed_paths_for_claim(ctx, commit, &mut ancestry).unwrap_or_default(),
         None => Vec::new(),
     };
-    let missing = files_missing_from(&meta.files, &primary_covered);
+    let missing = uncovered_by(&meta.files, &primary_covered);
     if missing.is_empty() {
         return None;
     }
@@ -1605,12 +1571,12 @@ fn check_one(
             // present every outcome below is Low, so it degrades no High.
             let diff = changed_paths_for_claim(ctx, &c.sha, &mut ancestry).unwrap_or_default();
             // Only cite siblings that contribute to closing the missing set.
-            if diff.iter().any(|p| missing.contains(p)) {
+            if diff.iter().any(|p| missing.iter().any(|m| covers(m, p))) {
                 contributing.push(c);
             }
             sibling_covered.extend(diff);
         }
-        let still_missing = files_missing_from(&missing, &sibling_covered);
+        let still_missing = uncovered_by(&missing, &sibling_covered);
         if still_missing.is_empty() {
             let mut evidence: Vec<EvidenceRef> = contributing
                 .iter()
@@ -1784,11 +1750,11 @@ fn completed_task_ids(conn: &rusqlite::Connection) -> rusqlite::Result<HashSet<S
     stmt.query_map([], |row| row.get(0))?.collect()
 }
 
-/// Returns the subset of `files` not present in `covered`.
-fn files_missing_from(files: &[String], covered: &[String]) -> Vec<String> {
-    files
+/// The declared entries no `landed` path [`covers`].
+fn uncovered_by(declared: &[String], landed: &[String]) -> Vec<String> {
+    declared
         .iter()
-        .filter(|f| !covered.contains(f))
+        .filter(|d| !landed.iter().any(|l| covers(d, l)))
         .cloned()
         .collect()
 }
