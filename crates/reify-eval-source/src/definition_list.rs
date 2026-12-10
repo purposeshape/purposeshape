@@ -13,6 +13,7 @@ use reify_core::{
 use crate::auto_placement;
 use crate::member_table::{self, DefinitionBody, LoweredTable, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::purpose_body;
 use crate::purpose_definition;
 use crate::purpose_parameters::PurposeParameters;
 use crate::refusal::SourceRefusal;
@@ -200,6 +201,9 @@ pub(crate) fn lower_module<'p, 'm>(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<LoweredDefinition>, SourceRefusal> {
     diagnostics.extend(auto_placement::rejections(&module.parsed().declarations));
+    diagnostics.extend(purpose_body::trait_rejections(
+        &module.parsed().declarations,
+    ));
     first_declarations(module, diagnostics)
         .into_iter()
         .map(|declared| {

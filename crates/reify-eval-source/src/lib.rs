@@ -32,6 +32,7 @@ mod member_table;
 mod module_context;
 mod objective;
 mod program_modules;
+mod purpose_body;
 mod purpose_definition;
 mod purpose_parameters;
 mod reached_functions;

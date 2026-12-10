@@ -229,8 +229,8 @@ fn form_name(decl: &MemberDecl) -> &'static str {
 }
 
 /// Where the first `auto` the member `decl` writes in its own expressions
-/// is.
-fn written_auto(decl: &MemberDecl) -> Option<SourceSpan> {
+/// is. A purpose's body is judged by the same walk (`purpose_body`).
+pub(crate) fn written_auto(decl: &MemberDecl) -> Option<SourceSpan> {
     own_expressions(decl)
         .into_iter()
         .flat_map(subexpressions)

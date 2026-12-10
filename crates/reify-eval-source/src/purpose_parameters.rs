@@ -16,7 +16,7 @@ use crate::module_context::{ModuleContext, ModuleSet, identifier};
 const ANY_DEFINITION: &str = "Structure";
 
 /// The kinds a purpose's parameter may not be of (PRD 5.7). A parameter of
-/// one is neither a subject nor a value.
+/// one is reported, and is neither a subject nor a value.
 const REFUSED_KINDS: [&str; 2] = ["Constraint", "Field"];
 
 /// A purpose's parameters, each in the order written.
@@ -56,8 +56,8 @@ pub(crate) enum Classified<'p> {
 
 /// Each of `params`, of the purpose `purpose` declared in `module`, with
 /// the type parameters `type_params`, classified by the kind it is written
-/// with. A value whose type does not resolve is reported and typed
-/// [`Type::Error`].
+/// with. A parameter of a refused kind is reported; a value whose type does
+/// not resolve is reported and typed [`Type::Error`].
 pub(crate) fn classified<'a, 'p, 'm>(
     purpose: &str,
     params: &'a [PurposeParam],
@@ -72,6 +72,7 @@ pub(crate) fn classified<'a, 'p, 'm>(
             let kind = param.entity_kind.as_str();
             let name = identifier(&param.name);
             if REFUSED_KINDS.contains(&kind) {
+                diagnostics.push(refused(param));
                 return Classified::Refused;
             }
             if let Some(declared) = subject_type(kind, module, modules) {
@@ -128,6 +129,15 @@ impl PurposeParameters {
         }
         parameters
     }
+}
+
+fn refused(param: &PurposeParam) -> Diagnostic {
+    Diagnostic::error(format!(
+        "a purpose's parameter may not be of kind {}",
+        param.entity_kind
+    ))
+    .with_code(DiagnosticCode::PurposeParameterKindRefused)
+    .with_label(DiagnosticLabel::new(param.span, "this parameter"))
 }
 
 fn unresolved(purpose: &str, param: &PurposeParam) -> Diagnostic {

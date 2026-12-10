@@ -31,6 +31,7 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, identifier};
 use crate::objective::Sense;
+use crate::purpose_body;
 use crate::recursion::SubEdge;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
 use crate::table_reads::{TableReads, UnlistedUnknown};
@@ -88,10 +89,11 @@ pub struct Member {
     /// which are its arguments, lowered as a definition's members are; `None`
     /// for a sub with no braces and for every other form.
     pub braces: Option<MemberTable>,
-    /// Whether the sub's braces the member is written in cannot hold it, or
-    /// a member that holds it (PRD 5.7): it is listed with its branches
-    /// alone, with no units, arguments, collection or braces. Always `false`
-    /// for a definition's own or inherited member.
+    /// Whether the body the member is written in cannot hold it, or a member
+    /// that holds it (PRD 5.7): a sub's braces, or a purpose's body. It is
+    /// listed with its branches alone, with no units, arguments, collection
+    /// or braces. Always `false` for a structure or occurrence definition's
+    /// own or inherited member.
     pub rejected: bool,
 }
 
@@ -638,6 +640,15 @@ struct Lowering<'l> {
 }
 
 impl Lowering<'_> {
+    /// The name of the purpose whose body is being lowered; `None` for a
+    /// definition's.
+    fn purpose(&self) -> Option<&str> {
+        match self.own_names {
+            SourceUnitNames::Purpose { .. } => Some(self.definition.name().as_str()),
+            SourceUnitNames::Own | SourceUnitNames::Braces { .. } => None,
+        }
+    }
+
     /// The table of `members`, with the unknowns `written` lists in its
     /// syntax, once every member is lowered; a count rule its collections
     /// break is reported.
@@ -682,17 +693,19 @@ impl Lowering<'_> {
     /// `let` types, never the definition's; one the braces cannot hold is
     /// reported and listed with its branches alone, with no units, arguments,
     /// collection or braces, and what it holds is rejected with it,
-    /// unreported.
+    /// unreported. So is a member a purpose's body cannot hold.
     fn member(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> Member {
         let name = member_name(decl);
-        let rejected = written.held_by_rejected
-            || written.braces.is_some_and(|braces| {
-                let rejection =
-                    braces::rejection(decl, braces.sub, self.definition.name().as_str());
-                let rejected = rejection.is_some();
-                self.diagnostics.extend(rejection);
-                rejected
-            });
+        let rejection = match (written.braces, self.purpose()) {
+            _ if written.held_by_rejected => None,
+            (Some(braces), _) => {
+                braces::rejection(decl, braces.sub, self.definition.name().as_str())
+            }
+            (None, Some(purpose)) => purpose_body::rejection(decl, purpose),
+            (None, None) => None,
+        };
+        let rejected = written.held_by_rejected || rejection.is_some();
+        self.diagnostics.extend(rejection);
         let definition_scope = UnitScope {
             local: own_scope(self.scope, self.own_names, written),
             definitions: self.names,
@@ -782,7 +795,7 @@ impl Lowering<'_> {
             unit,
             unknown: !rejected && is_unknown(decl),
             constructor_autos: Vec::new(),
-            objective: objective(decl),
+            objective: objective(decl).filter(|_| self.purpose().is_none()),
             arguments,
             collection,
             branches: form.branches,
