@@ -3,9 +3,10 @@
 //! Layout: toy.rs holds what several tests share (the toy kinds, the toy
 //! kernel, host-side helpers); probe.rs holds the probe, the logging
 //! view-opener several tests share; fold.rs holds the fold several tests
-//! share; constant.rs holds the constant kind the edited snapshots share;
-//! each other module holds the tests of one subject, with any kind only one
-//! of its tests uses.
+//! share; logged.rs holds the wrapper kind that logs runs; constant.rs
+//! holds the constant kind the edited snapshots share; each other module
+//! holds the tests of one subject, with any kind only one of its tests
+//! uses.
 
 mod belonging;
 mod bindings;
@@ -31,6 +32,7 @@ mod joining;
 mod last_waiter;
 mod limit_changes;
 mod limits;
+mod logged;
 mod must_not_compile;
 mod nested_views;
 mod outside;

@@ -244,6 +244,20 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `_walked_with_budgets`, `_walked_four_snapshots_deep`, `_walked_after_a_held_edit`), and the module's
   other tests are witnesses taking about 1s or less.
 
+  Since task 10952 (2026-12-10) the run checks of the skill `eval-core-no-extra-work` are judged
+  inside these walks, and cost a walk 1.07 to 1.9 times its CPU. They are held to one rule so that
+  this tier's sizing stands: **the run checks may not make a test the slowest of its tier.** Measured
+  with main's test binary and the task branch's side by side, each walk alone in its own process, at
+  loadavg1 160 to 285: the slowest gate walk, `two_cells_one_reading_the_other_walked_as_a_chain`,
+  took 67 CPU-seconds before and 72 after, because it judges the run checks one move short of its
+  longest sessions (79 where it judged them throughout); the next, `_walked_as_requests`, went from
+  45 to 64; the eighteen walks together from 279 to 379. Eight more walks, of six families added for
+  the run checks, are in `snapshot_function::gate_runs::`, outside this tier's filter and under the
+  default ceiling: 34 CPU-seconds together, the largest 11. The wider walks follow the same rule: in
+  release, each alone, the slowest (`two_cells_one_reading_the_other_walked_as_requests`) took 100
+  CPU-seconds before and 107 after, and `two_cells_apart_walked_with_budgets` 75 and 79. Which walks
+  stop short, and how to time one, is in that skill ("What the run checks cost").
+
   The wider snapshot-function walks, `snapshot_function_wider::*` (the heavy filterset's tenth atom,
   task 11502), are heavy members **measured short of the tier's 3x false-kill floor**. They are
   `#[ignore]`d, so of the offline lane's two heavy passes only the release one runs them. Task 11502

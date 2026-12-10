@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use reify_eval_core::{Core, Kind, Request, Snapshot, Store, StoredResult};
+use reify_eval_core::{Core, Kind, Request, Snapshot, Store};
 
 use super::family::{Ask, Family, State};
 use super::probe::{Probed, asked};
@@ -92,11 +92,8 @@ impl Session {
     /// of the toy kernel, which live in this core's resource; and how
     /// many results of the toy solve it holds.
     pub fn store(&self) -> (Store, usize) {
-        let mut solves = 0;
-        let store = self.core.selected_store(|result: &StoredResult| {
-            solves += usize::from(result.kind() == toy::Solve::ID);
-            result.kind() != toy::Shape::ID
-        });
-        (store, solves)
+        let solves = toy::Filed::in_store(&self.core).of(toy::Solve::ID);
+        let solves = usize::try_from(solves).expect("a count fits usize");
+        (toy::store_without_shapes(&self.core), solves)
     }
 }

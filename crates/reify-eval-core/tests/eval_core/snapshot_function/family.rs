@@ -1,14 +1,17 @@
 //! A family of snapshots of one small design, in the model of
 //! `sequences::design`: the inputs of its initial snapshot, the edits a
 //! host may make and the demands it may ask, each under a label, the paths
-//! the closing probe compares, and what its design holds. A snapshot
+//! the closing probe compares, what its design holds, and what it says of
+//! its work: which nodes are one computation, which rules of `runs` are
+//! asserted on it, and how many solve bodies an edit starts. A snapshot
 //! is its inputs. The snapshots a session made are numbered in the order
 //! made, the initial one first, and each is said in words by the edits that
 //! first made it from the initial one.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use reify_eval_core::{Link, Path, StepKey};
+use reify_eval_core::{KindId, Link, Path, StepKey};
 
 use crate::sequences::design::{Bind, Decl, Inputs, Key, ModelPath, ToyKind, Val};
 
@@ -21,6 +24,71 @@ pub struct Family {
     /// Every path the closing probe compares, demanded or not.
     pub compared: Vec<ModelPath>,
     pub design: Design,
+    /// The groups of nodes that are one computation in every snapshot the
+    /// family can reach, or across its snapshots.
+    pub one_computation: Vec<OneComputation>,
+    /// The rules of `runs` asserted on the family; the others are counted.
+    pub asserted: BTreeSet<Rule>,
+    /// For each edit of a family with a solve, how many solve bodies start
+    /// when the solve is asked again on a snapshot the edit makes (R7).
+    pub solve_runs: BTreeMap<EditId, u64>,
+}
+
+/// A rule of the work checks of `runs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rule {
+    /// A fresh evaluation runs a body for each node the reference works
+    /// out, one per computation.
+    R0,
+    /// Nothing is filed that no fresh evaluation of a held demand files.
+    R1,
+    /// Every body that completes files a result of its own.
+    R2,
+    /// No run is lost while the host has taken no demand away.
+    R3,
+    /// Exactly the bodies fresh evaluations need, each once.
+    R4,
+    /// Nothing wanted, nothing done.
+    R5,
+    /// A box is made once per stretch of need.
+    R6,
+    /// A solve runs as often as its family says.
+    R7,
+}
+
+impl Rule {
+    pub const ALL: [Rule; 8] = [
+        Rule::R0,
+        Rule::R1,
+        Rule::R2,
+        Rule::R3,
+        Rule::R4,
+        Rule::R5,
+        Rule::R6,
+        Rule::R7,
+    ];
+}
+
+/// Nodes that are one computation: equal kinds reading equal contents. A
+/// group of one path is a node that is one computation with itself on
+/// another snapshot.
+#[derive(Debug, Clone)]
+pub struct OneComputation {
+    pub paths: Vec<ModelPath>,
+    pub kind: KindId,
+    pub sort: Sort,
+}
+
+/// How the nodes of one computation come to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    /// They read the same places: the second lookup joins or follows the
+    /// first run, and one body runs.
+    Joining,
+    /// Two of them can be bodies at once: twins, one reading the other and
+    /// asked for the reader first; passers, whose equal reads resolve to
+    /// places answered at different times; or as the family says.
+    MayRunTogether,
 }
 
 /// What a family's design holds, which decides how far its walks are
@@ -163,6 +231,30 @@ impl Family {
             };
         }
         edited
+    }
+
+    /// The groups of nodes that are one computation.
+    pub fn one_computation(&self) -> &[OneComputation] {
+        &self.one_computation
+    }
+
+    /// Whether `rule` is asserted on the family's walks.
+    pub fn asserts(&self, rule: Rule) -> bool {
+        self.asserted.contains(&rule)
+    }
+
+    /// How many solve bodies start when the solve is asked again on a
+    /// snapshot `edit` makes, where the family says.
+    pub fn solve_runs(&self, edit: EditId) -> Option<u64> {
+        self.solve_runs.get(&edit).copied()
+    }
+
+    /// Whether `kind` is the kind of a group whose members may run
+    /// together, which the rules that judge each kind leave out.
+    pub fn exempts(&self, kind: KindId) -> bool {
+        let groups = self.one_computation().iter();
+        let mut together = groups.filter(|group| group.sort == Sort::MayRunTogether);
+        together.any(|group| group.kind == kind)
     }
 
     /// Whether a node of the design, as it starts or as an edit makes it,

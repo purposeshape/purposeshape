@@ -1,9 +1,9 @@
 //! A walk: every session of a setup followed by 0 to N
 //! offered moves, shortest first, each played on a core of its own and
-//! closed by the probe, every step judged (P1 to P6, and the work checks)
-//! and counted, and each session's moves held against what they showed
-//! when its prefix was walked (P0). The first mismatch ends the walk, so it
-//! is one of the shortest.
+//! closed by the probe, every step judged (P1 to P6, the work checks and
+//! the run checks) and counted, and each session's moves held against what
+//! they showed when its prefix was walked (P0). The first mismatch ends the
+//! walk, so it is one of the shortest.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +15,7 @@ use super::judge::{Fault, Mismatch, judged, replayed};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
+use super::runs::{Oracle, RunsCheck};
 use super::work::WorkCheck;
 use crate::toy;
 
@@ -51,18 +52,41 @@ impl Walk {
     }
 }
 
-/// Walks `walk` on cores with every toy kind: what it reached, or the
-/// first mismatch.
+/// Walks `walk` on cores with every toy kind, their runs logged: what it
+/// reached, or the first mismatch.
 pub fn walk(walk: &Walk) -> Result<Reached, Box<Mismatch>> {
-    walk_on(walk, toy::with_every_kind)
+    walk_judging_runs(walk, walk.longest)
 }
 
-/// Walks `walk` on cores with the kinds `kinds` registers.
+/// Walks `walk` as `walk` does, but logs and judges the runs only of the
+/// sessions of at most `runs_judged` moves after the setup: a longer one is
+/// played on cores with every toy kind, not logged, as `walk_on` plays it.
+pub fn walk_judging_runs(walk: &Walk, runs_judged: usize) -> Result<Reached, Box<Mismatch>> {
+    walked(walk, Kinds::Logged, runs_judged)
+}
+
+/// Walks `walk` on cores with the kinds `kinds` registers, their runs not
+/// logged.
 pub fn walk_on(walk: &Walk, kinds: fn() -> Builder) -> Result<Reached, Box<Mismatch>> {
+    walked(walk, Kinds::Given(kinds), walk.longest)
+}
+
+/// The kinds each session's core registers beside the probe.
+#[derive(Clone, Copy)]
+enum Kinds {
+    /// Every toy kind, each and the probe logged.
+    Logged,
+    /// Those the builder registers, and the probe, none logged.
+    Given(fn() -> Builder),
+}
+
+fn walked(walk: &Walk, kinds: Kinds, runs_judged: usize) -> Result<Reached, Box<Mismatch>> {
     let mut walker = Walker {
         walk,
         kinds,
+        runs_judged,
         meaning: Meaning::default(),
+        oracle: Oracle::of(&walk.family),
         reached: Reached::default(),
         replays: Replays::default(),
     };
@@ -95,8 +119,12 @@ pub fn sessions<E>(
 
 struct Walker<'w> {
     walk: &'w Walk,
-    kinds: fn() -> Builder,
+    kinds: Kinds,
+    /// The most moves after the setup of a session played on `kinds`; a
+    /// longer one is played on every toy kind, not logged.
+    runs_judged: usize,
     meaning: Meaning,
+    oracle: Oracle,
     reached: Reached,
     replays: Replays,
 }
@@ -112,7 +140,12 @@ impl Walker<'_> {
             ..
         } = self.walk;
         let _printed = PrintedIfPanicking { family, moves };
-        let mut session = Session::new(family, (self.kinds)(), moves.len());
+        let kinds = if moves.len() - setup.len() > self.runs_judged {
+            Kinds::Given(toy::with_every_kind)
+        } else {
+            self.kinds
+        };
+        let mut session = Session::new(family, kinds, moves.len());
         let first = self.replays.of_prefix(moves, setup.len());
         let mut shown = Vec::new();
         for (at, step) in moves.iter().enumerate() {
@@ -126,7 +159,7 @@ impl Walker<'_> {
             shown.push(played.shown());
         }
         let offered = session.driver.offered(alphabet);
-        session.close(&mut self.meaning, &mut self.reached)?;
+        session.close(&mut self.meaning, &mut self.oracle, &mut self.reached)?;
         self.reached.add(Count::Sessions, 1);
         let moved = u64::try_from(moves.len()).expect("a count fits u64");
         self.reached.add(Count::Moves, moved);
@@ -151,6 +184,7 @@ struct Session<'f> {
     driver: Driver<'f>,
     census: Census,
     work: WorkCheck,
+    runs: RunsCheck,
     steps: Vec<Step>,
     /// How many of the steps are the session's moves; those after are the
     /// closing probe's.
@@ -158,11 +192,16 @@ struct Session<'f> {
 }
 
 impl<'f> Session<'f> {
-    fn new(family: &'f Family, kinds: Builder, moves: usize) -> Self {
+    fn new(family: &'f Family, kinds: Kinds, moves: usize) -> Self {
+        let driver = match kinds {
+            Kinds::Logged => Driver::logged(family),
+            Kinds::Given(kinds) => Driver::new(family, kinds()),
+        };
         Self {
-            driver: Driver::new(family, kinds),
+            driver,
             census: Census::default(),
             work: WorkCheck::default(),
+            runs: RunsCheck::default(),
             steps: Vec::new(),
             moves,
         }
@@ -182,6 +221,10 @@ impl<'f> Session<'f> {
             .work
             .step(&played, &self.driver, meaning, reached, &self.steps);
         worked.map_err(|fault| self.mismatch(fault))?;
+        let ran = self
+            .runs
+            .step(&played, &self.driver, meaning, reached, &self.steps);
+        ran.map_err(|fault| self.mismatch(fault))?;
         Ok(played)
     }
 
@@ -191,15 +234,25 @@ impl<'f> Session<'f> {
     }
 
     /// The closing probe (P6): the core run to rest, where the work checks
-    /// judge the boxes made; on each snapshot the host still holds, in the
-    /// order made, a request for every compared path, run to rest; every
-    /// request ended; the core drained.
-    fn close(&mut self, meaning: &mut Meaning, reached: &mut Reached) -> Result<(), Box<Mismatch>> {
+    /// judge the boxes made and the run checks what ran and was filed; on
+    /// each snapshot the host still holds, in the order made, a request for
+    /// every compared path, run to rest; every request ended; the core
+    /// drained.
+    fn close(
+        &mut self,
+        meaning: &mut Meaning,
+        oracle: &mut Oracle,
+        reached: &mut Reached,
+    ) -> Result<(), Box<Mismatch>> {
         self.play(Step::Move(Move::Run), meaning, reached)?;
         let boxes = self
             .work
             .at_rest_before_the_probe(&self.driver, meaning, reached);
         boxes.map_err(|fault| self.mismatch(fault))?;
+        let ran =
+            self.runs
+                .at_rest_before_the_probe(&self.driver, meaning, oracle, reached, &self.steps);
+        ran.map_err(|fault| self.mismatch(fault))?;
         for snapshot in self.driver.held() {
             self.play(Step::Probe(snapshot), meaning, reached)?;
             self.play(Step::Move(Move::Run), meaning, reached)?;
@@ -269,13 +322,14 @@ mod tests {
 
     use reify_eval_core::{Builder, Cx, Kind, KindId, Outcome, Produced};
 
-    use super::{Walk, sessions, walk_on};
+    use super::{Walk, sessions, walk, walk_judging_runs, walk_on};
     use crate::sequences::seen::Seen;
     use crate::snapshot_function::driver::Driver;
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
-    use crate::snapshot_function::family::{DemandId, EditId, SnapshotNo};
+    use crate::snapshot_function::family::{DemandId, EditId, Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo, Step};
+    use crate::snapshot_function::reached::Count;
     use crate::toy;
 
     #[test]
@@ -341,6 +395,35 @@ mod tests {
         assert!(!walk.enumerates(&too_long), "too long");
         let ended_twice = [named[0], named[2], named[2]];
         assert!(!walk.enumerates(&ended_twice), "an end not offered");
+    }
+
+    /// The chain walk of two cells, one reading the other, of sessions of
+    /// up to `longest` moves.
+    fn two_cells_as_a_chain(longest: usize) -> Walk {
+        let family = two_cells_one_reading_the_other();
+        Walk {
+            alphabet: Alphabet::chain(&family),
+            family,
+            setup: Vec::new(),
+            longest,
+        }
+    }
+
+    #[test]
+    fn a_walk_whose_runs_are_judged_one_move_shorter_judges_them_in_the_shorter_walk_s_sessions() {
+        let longest = 2;
+        let walked = |longest| walk(&two_cells_as_a_chain(longest)).expect("the walk passes");
+        let (whole, shorter) = (walked(longest), walked(longest - 1));
+        let judged_shorter = walk_judging_runs(&two_cells_as_a_chain(longest), longest - 1);
+        let judged_shorter = judged_shorter.expect("the walk passes");
+        let sessions = Count::Sessions;
+        assert!(shorter.of(sessions) < whole.of(sessions));
+        assert_eq!(judged_shorter.of(sessions), whole.of(sessions));
+        assert_eq!(judged_shorter.times_judged(Rule::R1), shorter.of(sessions));
+        for rule in Rule::ALL {
+            let times = judged_shorter.times_judged(rule);
+            assert_eq!(times, shorter.times_judged(rule), "{rule:?}");
+        }
     }
 
     /// The toy cell, answering one more than the sum of its terms.
