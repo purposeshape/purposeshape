@@ -539,7 +539,7 @@ fn a_written_type_argument_names_one_specialisation_with_its_types_substituted()
     for cell in ["seal", "same"] {
         assert_eq!(
             member_named(&specialised.members, cell).declared_type,
-            structure("::GasketSeal"),
+            structure("GasketSeal"),
             "`{cell}` is typed by the type argument"
         );
     }
@@ -548,7 +548,7 @@ fn a_written_type_argument_names_one_specialisation_with_its_types_substituted()
     assert!(n.unit.is_some(), "`n`'s default is a unit");
     assert_eq!(
         member_named(braces_of(&specialised.members, "inner"), "kept").declared_type,
-        structure("::GasketSeal"),
+        structure("GasketSeal"),
         "a braces `let` written with the type parameter is typed by the type argument"
     );
     assert_eq!(
@@ -572,7 +572,7 @@ fn a_written_type_argument_names_one_specialisation_with_its_types_substituted()
 
     assert_eq!(
         member_named(&top.members, "through").declared_type,
-        structure("::GasketSeal"),
+        structure("GasketSeal"),
         "the owner reads through the sub with the specialisation's types"
     );
     assert!(top.uses.contains(&holder_gasket), "{:?}", top.uses);
@@ -623,7 +623,7 @@ structure def Top {
     );
     assert_eq!(
         member_named(braces_of(&top.members, "o"), "s").declared_type,
-        structure("::GasketSeal"),
+        structure("GasketSeal"),
         "a braces read through the target's own sub is typed through its specialisation"
     );
 
@@ -635,7 +635,7 @@ structure def Top {
     );
     assert_eq!(
         member_named(&listed(&output, &defaulted).members, "seal").declared_type,
-        structure("::GasketSeal")
+        structure("GasketSeal")
     );
     assert_no_error(&output);
 }
@@ -911,14 +911,24 @@ structure def H<U: Seal> { sub y : A }
     }
 }
 
-/// The program whose entry file `main.ri` writes `main` and whose module
-/// `lib.ri` writes `lib`, compiled through `main.ri`. The entry file's
-/// definitions have no module, whatever its `module` line says.
-fn two_modules(lib: &str, main: &str) -> SourceOutput {
+/// The program whose entry file `main.ri` writes `main` and whose every
+/// `(module, text)` of `modules` is written to `<module>.ri` beside it,
+/// compiled through `main.ri`. The entry file's definitions have no module,
+/// whatever its `module` line says.
+fn modules_beside_main(modules: &[(&str, &str)], main: &str) -> SourceOutput {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    std::fs::write(dir.path().join("lib.ri"), lib).expect("lib.ri written");
+    for (module, text) in modules {
+        std::fs::write(dir.path().join(format!("{module}.ri")), text)
+            .unwrap_or_else(|e| panic!("{module}.ri written: {e}"));
+    }
     std::fs::write(dir.path().join("main.ri"), main).expect("main.ri written");
     accepted(&dir.path().join("main.ri"), main)
+}
+
+/// The program whose entry file `main.ri` writes `main` and whose module
+/// `lib.ri` writes `lib`, compiled through `main.ri`.
+fn two_modules(lib: &str, main: &str) -> SourceOutput {
+    modules_beside_main(&[("lib", lib)], main)
 }
 
 /// The steps of the one reference the unit of `definition`'s member
@@ -1101,6 +1111,148 @@ structure def Top { sub h = Holder<MySeal>(seal: MySeal()) }
         holder.uses
     );
     assert_no_error(&output);
+}
+
+/// Reproduces declared defect review:10660:119a39ca8631 (ruling
+/// esc-10660-15): a type argument spelled only by its registered name failed
+/// every overload typed by the argument's written name.
+#[test]
+fn a_type_argument_is_spelled_plainly_where_the_scope_binds_its_name() {
+    let source = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+fn kind_of(s: GasketSeal) -> Int { 1 }
+structure def Holder<S: Seal> {
+    param seal : S
+    let k = kind_of(seal)
+}
+structure def Top {
+    sub h : Holder<GasketSeal>
+    let k = kind_of(h.seal)
+}
+";
+    let output = accepted(Path::new("spelled_plainly.ri"), source);
+    let int = DeclaredType::Value(Type::Int);
+    assert_eq!(
+        member_named(&listed(&output, &entry_definition("Top")).members, "k").declared_type,
+        int,
+        "the owner's call takes the value read through the sub as a `GasketSeal`"
+    );
+    let holder_gasket = spec("Holder", vec![entry_definition("GasketSeal")]);
+    assert_eq!(
+        member_named(&listed(&output, &holder_gasket).members, "k").declared_type,
+        int,
+        "the specialisation's own call takes its `seal` as a `GasketSeal`"
+    );
+    let unmatched = coded(&output, DiagnosticCode::NoMatchingOverload);
+    assert!(unmatched.is_empty(), "{unmatched:#?}");
+    assert_no_error(&output);
+}
+
+/// Reproduces declared defect review:10660:222e470f672d (ruling
+/// esc-10660-15): with the argument spelled by its registered name, a
+/// trait-typed overload won at the trait-object wildcard, with no diagnostic.
+#[test]
+fn an_overload_typed_by_the_argument_is_chosen_over_a_trait_typed_one() {
+    let source = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+fn kind_of(s: GasketSeal) -> Int { 1 }
+fn kind_of(s: Seal) -> Bool { true }
+structure def Holder<S: Seal> { param seal : S }
+structure def Top {
+    sub h : Holder<GasketSeal>
+    let k = kind_of(h.seal)
+}
+";
+    let output = accepted(Path::new("overload_by_argument.ri"), source);
+    assert_eq!(
+        member_named(&listed(&output, &entry_definition("Top")).members, "k").declared_type,
+        DeclaredType::Value(Type::Int),
+        "the overload typed by `GasketSeal` is chosen, not the one typed by `Seal`"
+    );
+    assert_no_error(&output);
+}
+
+/// The invariant of ruling esc-10660-15: no scope gains a binding under a
+/// written name, so a library generic's call keeps naming its own function.
+#[test]
+fn a_name_a_library_generic_calls_stays_its_own_function() {
+    let lib = "module lib
+pub trait Seal {}
+fn Gasket() -> Real { 1.0 }
+pub structure def Holder<S: Seal> {
+    param seal : S
+    let g = Gasket()
+}
+";
+    let main = "module main
+import lib
+structure def Gasket : Seal { param thickness : Real = 2.0 }
+structure def Top { sub h : Holder<Gasket> }
+";
+    let output = two_modules(lib, main);
+    let specialised = listed(
+        &output,
+        &module_definition("lib", "Holder").with_type_arguments(vec![entry_definition("Gasket")]),
+    );
+    let generic = listed(&output, &module_definition("lib", "Holder"));
+    let g = &member_named(&specialised.members, "g").declared_type;
+    assert_eq!(
+        g,
+        &member_named(&generic.members, "g").declared_type,
+        "the specialisation's `g` calls lib's `Gasket` as the generic's own entry does"
+    );
+    assert!(
+        !matches!(g, DeclaredType::Value(Type::StructureRef(_))),
+        "`Gasket()` is lib's function, not a construction of the user's structure: {g:?}"
+    );
+    assert_no_error(&output);
+}
+
+/// Skeptic point 2 of ruling esc-10660-15: an import's private namesake is
+/// in the module's constructor view but not in its sub targets, so the
+/// argument read through the specialisation stays the public definition.
+#[test]
+fn a_read_through_a_type_argument_reads_its_definition_not_an_imports_private_namesake() {
+    let a = "module a
+structure def MySeal { let thickness = 1 }
+";
+    let b = "module b
+pub trait Seal {}
+pub structure def MySeal : Seal { param thickness : Real = 2.0 }
+";
+    let main = "module main
+import a
+import b
+structure def Holder<S: Seal> { param seal : S }
+structure def Top {
+    sub h : Holder<MySeal>
+    let deep = h.seal.thickness
+}
+";
+    let output = modules_beside_main(&[("a", a), ("b", b)], main);
+    let bs = module_definition("b", "MySeal");
+    let holder = entry_definition("Holder").with_type_arguments(vec![bs.clone()]);
+    let top = listed(&output, &entry_definition("Top"));
+    assert_eq!(
+        member_named(&top.members, "h").declared_type,
+        DeclaredType::Definition(holder.clone())
+    );
+    assert!(
+        coded(&output, DiagnosticCode::PrivateLetReadFromAnotherDefinition).is_empty(),
+        "`deep` reads b's `param`, not a's private `let`"
+    );
+    assert_no_error(&output);
+    assert_eq!(
+        &member_named(&top.members, "deep").declared_type,
+        &member_named(&listed(&output, &bs).members, "thickness").declared_type
+    );
+    let uses = &listed(&output, &holder).uses;
+    assert!(
+        uses.contains(&bs) && !uses.contains(&module_definition("a", "MySeal")),
+        "the argument is b's `MySeal`, not a's private one: {uses:?}"
+    );
 }
 
 /// Reproduces defect `explore:20261201T132751:1`: a definition declared twice
