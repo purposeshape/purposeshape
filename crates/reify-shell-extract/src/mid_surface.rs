@@ -695,6 +695,7 @@ pub fn extract_mid_surface(
 mod tests {
     use super::*;
     use crate::grid_validation::GridValidationError;
+    use crate::grid_validation::test_fields::{minimal_3d_field, one_d_field, two_d_field};
     use crate::medial::MedialMask;
     use reify_ir::value::{InterpolationKind, SampledField, SampledGridKind};
     use std::sync::atomic::AtomicBool;
@@ -713,55 +714,6 @@ mod tests {
             axis_grids: vec![vec![0.0], vec![0.0], vec![0.0]],
             interpolation: InterpolationKind::Linear,
             data: vec![1.0],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Build a Regular1D SampledField (for rejection tests).
-    fn one_d_field() -> SampledField {
-        SampledField {
-            name: "test-1d".to_string(),
-            kind: SampledGridKind::Regular1D,
-            bounds_min: vec![0.0],
-            bounds_max: vec![2.0],
-            spacing: vec![1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0, -1.0, 1.0],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Build a Regular2D SampledField over a 3×3 grid (for rejection tests).
-    fn two_d_field() -> SampledField {
-        SampledField {
-            name: "test-2d".to_string(),
-            kind: SampledGridKind::Regular2D,
-            bounds_min: vec![0.0, 0.0],
-            bounds_max: vec![2.0, 2.0],
-            spacing: vec![1.0, 1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0; 9],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Minimal valid Regular3D field: 3×3×3 at unit spacing, all φ = +1.
-    fn minimal_3d_field() -> SampledField {
-        SampledField {
-            name: "test-3x3x3".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0, 0.0, 0.0],
-            bounds_max: vec![2.0, 2.0, 2.0],
-            spacing: vec![1.0, 1.0, 1.0],
-            axis_grids: vec![
-                vec![0.0, 1.0, 2.0],
-                vec![0.0, 1.0, 2.0],
-                vec![0.0, 1.0, 2.0],
-            ],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0; 27],
             oob_emitted: AtomicBool::new(false),
         }
     }

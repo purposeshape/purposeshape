@@ -1085,6 +1085,7 @@ pub(crate) fn surface_patches_distinct(
 mod tests {
     use super::*;
     use crate::grid_validation::GridValidationError;
+    use crate::grid_validation::test_fields::{geometry_test_field, one_d_field, two_d_field};
     use reify_ir::value::{InterpolationKind, SampledGridKind};
     use std::sync::atomic::AtomicBool;
 
@@ -1140,39 +1141,8 @@ mod tests {
             MedialError::GridValidation(GridValidationError::EmptyAxisGrid { axis: 0 });
     }
 
-    /// Build a Regular1D `SampledField` with three nodes along x. The
-    /// medial-axis test is intrinsically 3D; 1D inputs must be
-    /// rejected up front rather than silently producing an empty
-    /// mask.
-    fn one_d_field() -> SampledField {
-        SampledField {
-            name: "test-1d".to_string(),
-            kind: SampledGridKind::Regular1D,
-            bounds_min: vec![0.0],
-            bounds_max: vec![2.0],
-            spacing: vec![1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0, -1.0, 1.0],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Build a Regular2D `SampledField` over a 3×3 grid.
-    fn two_d_field() -> SampledField {
-        SampledField {
-            name: "test-2d".to_string(),
-            kind: SampledGridKind::Regular2D,
-            bounds_min: vec![0.0, 0.0],
-            bounds_max: vec![2.0, 2.0],
-            spacing: vec![1.0, 1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0; 9],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
+    /// The medial-axis test is intrinsically 3D, so a 1D input is rejected
+    /// up front rather than silently producing an empty mask.
     #[test]
     fn compute_medial_mask_rejects_regular1d_grids() {
         let sdf = one_d_field();
@@ -1704,26 +1674,6 @@ mod tests {
             err,
             MedialError::GridValidation(GridValidationError::EmptyAxisGrid { axis: 0 })
         );
-    }
-
-    /// Helper: build a 2×2×2 Regular3D SampledField with the given
-    /// per-axis spacing and bounds overrides.
-    fn geometry_test_field(
-        spacing: [f64; 3],
-        bounds_min: [f64; 3],
-        bounds_max: [f64; 3],
-    ) -> SampledField {
-        SampledField {
-            name: "test-geom".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: bounds_min.to_vec(),
-            bounds_max: bounds_max.to_vec(),
-            spacing: spacing.to_vec(),
-            axis_grids: vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 1.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![0.0; 8],
-            oob_emitted: AtomicBool::new(false),
-        }
     }
 
     /// T13 seam test: NaN spacing on axis 0 reaches `compute_medial_mask`'s
