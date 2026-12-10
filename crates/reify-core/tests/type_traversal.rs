@@ -1,9 +1,17 @@
 //! Pins `Type`'s traversal classification (which variants carry inner types,
 //! in what order) and the reify-core predicates built on it.
+//!
+//! The expected variant set is `TypeDiscriminants::iter()`, so a new `Type`
+//! variant fails `corpus_has_an_exemplar_for_every_variant` until the corpus
+//! gains an exemplar for it, and that exemplar pins its children.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 use reify_core::Type;
 use reify_core::overload::{type_carries_dim_param, type_carries_type_param};
-use reify_core::ty::SelectorKind;
+use reify_core::ty::{SelectorKind, TypeDiscriminants};
+use strum::IntoEnumIterator;
 
 fn t(name: &str) -> Type {
     Type::TypeParam(name.to_string())
@@ -309,4 +317,137 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
             "{label}: type_carries_dim_param"
         );
     }
+}
+
+/// A labelled leaf standing in for a direct child.
+fn c(i: usize) -> Type {
+    enumeration(&format!("c{i}"))
+}
+
+/// One exemplar per `Type` variant, with its direct children written by hand.
+fn exemplars() -> Vec<(Type, Vec<Type>)> {
+    vec![
+        (list(c(0)), vec![c(0)]),
+        (set(c(0)), vec![c(0)]),
+        (keyed(c(0)), vec![c(0)]),
+        (option(c(0)), vec![c(0)]),
+        (complex(c(0)), vec![c(0)]),
+        (range(c(0)), vec![c(0)]),
+        (point(c(0)), vec![c(0)]),
+        (vector3(c(0)), vec![c(0)]),
+        (tensor(c(0)), vec![c(0)]),
+        (matrix(c(0)), vec![c(0)]),
+        (map(c(0), c(1)), vec![c(0), c(1)]),
+        (field(c(0), c(1)), vec![c(0), c(1)]),
+        (function(vec![c(0), c(1)], c(2)), vec![c(0), c(1), c(2)]),
+        (union(vec![c(0), c(1), c(2)]), vec![c(0), c(1), c(2)]),
+        (applied("C", vec![c(0), c(1)]), vec![c(0), c(1)]),
+        (projection(c(0), "M"), vec![c(0)]),
+        (Type::Bool, vec![]),
+        (Type::Int, vec![]),
+        (Type::String, vec![]),
+        (scalar(), vec![]),
+        (enumeration("E"), vec![]),
+        (t("T"), vec![]),
+        (structure("S"), vec![]),
+        (trait_object("Tr"), vec![]),
+        (Type::Geometry, vec![]),
+        (Type::Feature, vec![]),
+        (Type::Orientation(3), vec![]),
+        (Type::Frame(3), vec![]),
+        (Type::Transform(3), vec![]),
+        (Type::AffineMap(3), vec![]),
+        (Type::Plane, vec![]),
+        (Type::Axis, vec![]),
+        (Type::Direction, vec![]),
+        (Type::BoundingBox, vec![]),
+        (q("Q"), vec![]),
+        (Type::Error, vec![]),
+        (Type::Selector(SelectorKind::Face), vec![]),
+        (Type::AnySelector, vec![]),
+        (Type::Relation, vec![]),
+    ]
+}
+
+#[test]
+fn corpus_has_an_exemplar_for_every_variant() {
+    let covered: HashSet<TypeDiscriminants> = exemplars()
+        .iter()
+        .map(|(ty, _)| TypeDiscriminants::from(ty))
+        .collect();
+    let missing: Vec<TypeDiscriminants> = TypeDiscriminants::iter()
+        .filter(|variant| !covered.contains(variant))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "type_traversal corpus has no exemplar for Type variant(s) {missing:?}; \
+         add one whose direct children are labelled leaves"
+    );
+}
+
+#[test]
+fn children_yield_each_variants_direct_inner_types_in_order() {
+    for (ty, expected) in exemplars() {
+        let children: Vec<Type> = ty.children().cloned().collect();
+        assert_eq!(
+            children,
+            expected,
+            "{:?}: children",
+            TypeDiscriminants::from(&ty)
+        );
+    }
+}
+
+/// `Function([List<c0>, c1]) -> Map<c2, C<[c3]>>`
+fn nested() -> Type {
+    function(vec![list(c(0)), c(1)], map(c(2), applied("C", vec![c(3)])))
+}
+
+/// Every type in `nested()`, self first, then each child subtree in order.
+fn nested_pre_order() -> Vec<Type> {
+    vec![
+        nested(),
+        list(c(0)),
+        c(0),
+        c(1),
+        map(c(2), applied("C", vec![c(3)])),
+        c(2),
+        applied("C", vec![c(3)]),
+        c(3),
+    ]
+}
+
+/// Runs `any_descendant` over `nested()` with a predicate that records each type
+/// it sees and matches `target`; returns the answer and the recorded sequence.
+fn record_any_descendant(target: Option<&Type>) -> (bool, Vec<Type>) {
+    let seen = RefCell::new(Vec::new());
+    let found = nested().any_descendant(&|ty: &Type| {
+        seen.borrow_mut().push(ty.clone());
+        Some(ty) == target
+    });
+    (found, seen.into_inner())
+}
+
+#[test]
+fn any_descendant_visits_self_then_each_child_subtree_in_order() {
+    let (found, seen) = record_any_descendant(None);
+    assert!(!found);
+    assert_eq!(seen, nested_pre_order());
+}
+
+#[test]
+fn any_descendant_tests_self_and_stops_at_the_first_match() {
+    let (found, seen) = record_any_descendant(Some(&nested()));
+    assert!(found, "a predicate matching the root");
+    assert_eq!(seen, vec![nested()], "a predicate matching the root");
+
+    let (found, seen) = record_any_descendant(Some(&c(1)));
+    assert!(found, "a predicate matching c1");
+    assert_eq!(seen, nested_pre_order()[..4], "a predicate matching c1");
+
+    let (found, _) = record_any_descendant(Some(&c(3)));
+    assert!(found, "a predicate matching the deepest leaf c3");
+
+    let (found, _) = record_any_descendant(Some(&c(9)));
+    assert!(!found, "a predicate matching nothing");
 }
