@@ -101,7 +101,7 @@ pub struct MedialOptions {
     ///
     /// **This field sets the extractor's UPPER resolution edge.** A
     /// wall's medial plane sits at `|φ| = half-thickness`, so the band
-    /// filter (this file, ~:617) admits it only while
+    /// filter (step (a) of [`compute_medial_mask`]'s voxel loop) admits it only while
     ///
     /// ```text
     /// voxels-per-thickness ≤ 2 × narrow_band_half_width_voxels
@@ -170,71 +170,10 @@ impl Default for MedialOptions {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MedialError {
-    /// A structural validation error produced by the shared
-    /// [`crate::grid_validation::validate_regular3d`] check. Covers
-    /// unsupported grid kind, axis-vector length mismatch, and empty
-    /// axis-grid — see [`GridValidationError`] variants for details.
+    /// The input grid violates the shared Regular3D structural invariant set
+    /// checked by [`crate::grid_validation::validate_regular3d`]; see
+    /// [`GridValidationError`] for the conditions.
     GridValidation(GridValidationError),
-    /// A per-axis geometry invariant is violated. Covers two related
-    /// classes of caller-side construction error:
-    ///
-    /// - **Non-positive / non-finite spacing** (`!(spacing > 0.0 &&
-    ///   spacing.is_finite())`): zero → divide-by-zero in
-    ///   `sample_at_world`; negative → flipped index direction in
-    ///   trilinear interpolation; NaN or ±Inf → NaN propagation through
-    ///   fractional-index math. The `is_finite` guard in `sample_at_world`
-    ///   would silently discard all of these as OOB rather than surfacing
-    ///   them as a typed error.
-    /// - **Inverted bounds** (`bounds_min > bounds_max`): `world_at_index`
-    ///   and `sample_at_world` produce geometrically nonsensical results;
-    ///   the `is_finite` guard masks them as OOB. (Equal bounds —
-    ///   zero-extent axis — is allowed: a 1-voxel axis is a valid
-    ///   degenerate-but-legal configuration.)
-    ///
-    /// Carries all four per-axis data fields so callers (and the Display
-    /// impl) can determine which condition fired without sub-enum
-    /// scaffolding.
-    InvalidAxisGeometry {
-        /// Index of the offending axis (0/1/2 for x/y/z).
-        axis: usize,
-        /// The `spacing` value on the offending axis.
-        spacing: f64,
-        /// The `bounds_min` value on the offending axis.
-        bounds_min: f64,
-        /// The `bounds_max` value on the offending axis.
-        bounds_max: f64,
-    },
-    /// The flat `data` vector length does not match `nx * ny * nz`
-    /// (where `nx/ny/nz = axis_grids[i].len()`). Defends the inner
-    /// triple-nested loop's `sample_at_index` (a `data` read at
-    /// [`SampledField::flat_index_3d`]) from a caller-side construction
-    /// error that would otherwise produce an opaque out-of-bounds panic
-    /// mid-iteration.
-    DataLengthMismatch {
-        /// The required flat-data length: `nx * ny * nz`.
-        expected: usize,
-        /// The actual length of `sdf.data`.
-        found: usize,
-    },
-    /// The product `nx * ny * nz` (where `nx/ny/nz = axis_grids[i].len()`)
-    /// overflows `usize` when computing the expected flat-data length.
-    ///
-    /// Defends the `DataLengthMismatch` check (and the downstream `data`
-    /// reads at [`SampledField::flat_index_3d`]) from a wrapped-product
-    /// false-positive: without this variant, an overflow would fall back to
-    /// `unwrap_or(usize::MAX)` and surface as a spurious
-    /// `DataLengthMismatch { expected: usize::MAX, found: actual }` — a
-    /// confusing sentinel that lies about which condition
-    /// fired. The dedicated variant carries the actual extent values so
-    /// callers can report precisely why the product cannot fit in `usize`.
-    AxisExtentsOverflow {
-        /// Length of `axis_grids[0]`.
-        nx: usize,
-        /// Length of `axis_grids[1]`.
-        ny: usize,
-        /// Length of `axis_grids[2]`.
-        nz: usize,
-    },
 }
 
 impl From<GridValidationError> for MedialError {
@@ -247,58 +186,6 @@ impl std::fmt::Display for MedialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MedialError::GridValidation(inner) => write!(f, "compute_medial_mask: {inner}"),
-            MedialError::InvalidAxisGeometry {
-                axis,
-                spacing,
-                bounds_min,
-                bounds_max,
-            } => {
-                let sp_bad = !(spacing.is_finite() && *spacing > 0.0);
-                let bn_bad =
-                    !bounds_min.is_finite() || !bounds_max.is_finite() || bounds_min > bounds_max;
-                match (sp_bad, bn_bad) {
-                    (true, true) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis} has invalid spacing {spacing} \
-                         AND invalid bounds (bounds_min={bounds_min}, bounds_max={bounds_max}): \
-                         spacing must be finite and positive; \
-                         bounds must be finite and non-inverted"
-                    ),
-                    (true, false) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis} has invalid spacing {spacing}: \
-                         spacing must be finite and positive (got {spacing}); \
-                         bounds_min={bounds_min}, bounds_max={bounds_max}"
-                    ),
-                    (false, true) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis} has invalid bounds: \
-                         bounds_min={bounds_min}, bounds_max={bounds_max} \
-                         (bounds must be finite and bounds_min ≤ bounds_max; \
-                         spacing={spacing})"
-                    ),
-                    (false, false) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis}: no violation detected \
-                         (spacing={spacing}, bounds_min={bounds_min}, \
-                         bounds_max={bounds_max}) \
-                         — variant was constructed outside the validator"
-                    ),
-                }
-            }
-            MedialError::DataLengthMismatch { expected, found } => write!(
-                f,
-                "Regular3D SampledField data length mismatch: \
-                 expected {expected} values (nx*ny*nz) but found {found} \
-                 (caller-side construction error: flat data does not match axis grid extents)"
-            ),
-            MedialError::AxisExtentsOverflow { nx, ny, nz } => write!(
-                f,
-                "Regular3D SampledField axis extents nx={nx}, ny={ny}, nz={nz} \
-                 overflow usize when computing the flat data length nx*ny*nz \
-                 (caller-side construction error: axis grid lengths are individually valid \
-                 but their product cannot fit in usize)"
-            ),
         }
     }
 }
@@ -588,58 +475,19 @@ pub fn compute_medial_mask(
     sdf: &SampledField,
     options: &MedialOptions,
 ) -> Result<MedialMask, MedialError> {
-    // (1) Structural Regular3D validation: kind, axis-vector lengths, non-empty
-    // axis grids. The `?` converts GridValidationError → MedialError via the
-    // From impl above, preserving the existing variant names and PartialEq
-    // contract for all callers.
+    // Structural Regular3D validation (kind, axis-vector lengths, non-empty
+    // axes, axis geometry, flat-data length). The `?` wraps the error in
+    // MedialError::GridValidation via the From impl above.
     validate_regular3d(sdf)?;
 
-    // (2) Geometry validity: spacing must be finite and positive, and
-    // bounds must not be inverted. Safe here because validate_regular3d
-    // confirmed all axis vectors have length 3, so sdf.spacing[axis] /
-    // sdf.bounds_min[axis] / sdf.bounds_max[axis] are all in-bounds.
-    //
-    // Spacing rule — rejects zero (divide-by-zero in sample_at_world),
-    // negative (flipped index direction), NaN and +Inf (NaN propagation
-    // through fractional-index math). The single predicate
-    // `is_finite() && > 0.0` covers all four classes.
-    //
-    // Bound rule — rejects non-finite bounds (NaN bounds bypass the
-    // `bmin > bmax` comparison via IEEE-754 false return) and inverted
-    // bounds (geometrically inverted grid). Equal bounds (zero-extent,
-    // single-voxel axis) is explicitly allowed because the existing
-    // doctest and one_voxel_field fixture both use that configuration.
-    //
-    // Both failures produce the same variant because they arise from
-    // the same root cause (corrupt axis geometry) and both have the
-    // same symptom (sample_at_world's is_finite guard silently masking
-    // the corruption as OOB).
-    for axis in 0..3 {
-        let sp = sdf.spacing[axis];
-        let bmin = sdf.bounds_min[axis];
-        let bmax = sdf.bounds_max[axis];
-        if !(sp.is_finite() && sp > 0.0 && bmin.is_finite() && bmax.is_finite() && bmin <= bmax) {
-            return Err(MedialError::InvalidAxisGeometry {
-                axis,
-                spacing: sp,
-                bounds_min: bmin,
-                bounds_max: bmax,
-            });
-        }
-    }
-
+    // Safe: validate_regular3d proved every axis vector has length 3, every
+    // axis grid is non-empty, and `data.len() == nx * ny * nz`.
     let spacing = [sdf.spacing[0], sdf.spacing[1], sdf.spacing[2]];
     let origin = [sdf.bounds_min[0], sdf.bounds_min[1], sdf.bounds_min[2]];
 
     let nx = sdf.axis_grids[0].len();
     let ny = sdf.axis_grids[1].len();
     let nz = sdf.axis_grids[2].len();
-
-    // (3) Validate the flat data vector covers exactly nx*ny*nz voxels.
-    // Delegates to `validate_flat_data_length` which handles both overflow
-    // (returns AxisExtentsOverflow) and size mismatch (returns
-    // DataLengthMismatch), replacing the old unwrap_or(usize::MAX) sentinel.
-    validate_flat_data_length(nx, ny, nz, sdf.data.len())?;
 
     // Narrow band threshold uses the smallest axis spacing so that
     // anisotropic grids still cover the full thickness band.
@@ -850,27 +698,6 @@ pub fn compute_medial_mask(
 /// numerically consistent avoids a class of "exact-zero comparison"
 /// fragility issues.
 pub(crate) const ZERO_PHI_EPSILON: f64 = 1e-30;
-
-/// Check that `data_len == nx * ny * nz`; see [`MedialError::AxisExtentsOverflow`]
-/// for the overflow path and [`MedialError::DataLengthMismatch`] for the mismatch path.
-fn validate_flat_data_length(
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    data_len: usize,
-) -> Result<(), MedialError> {
-    let expected = nx
-        .checked_mul(ny)
-        .and_then(|p| p.checked_mul(nz))
-        .ok_or(MedialError::AxisExtentsOverflow { nx, ny, nz })?;
-    if data_len != expected {
-        return Err(MedialError::DataLengthMismatch {
-            expected,
-            found: data_len,
-        });
-    }
-    Ok(())
-}
 
 /// Convert integer voxel indices to world coordinates via
 /// `bounds_min[i] + idx[i] * spacing[i]`. Pulls from `axis_grids`

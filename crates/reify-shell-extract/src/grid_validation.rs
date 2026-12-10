@@ -1,7 +1,9 @@
 //! Shared Regular3D input validation for `reify-shell-extract` algorithms.
 //!
-//! Extracted from the duplicated validation prelude in `medial.rs` and
-//! `mid_surface.rs`. See design decisions in the task plan.
+//! This module holds the whole Regular3D structural invariant set — grid
+//! kind, axis-vector lengths, non-empty axes, axis geometry and flat-data
+//! length — that every entry point in this crate enforces through
+//! [`validate_regular3d`] before it indexes the field.
 
 use reify_ir::value::{SampledField, SampledGridKind};
 
@@ -40,6 +42,66 @@ pub enum GridValidationError {
         /// Index of the offending axis (0 / 1 / 2 for x / y / z).
         axis: usize,
     },
+    /// A per-axis geometry invariant is violated. Covers two related
+    /// classes of caller-side construction error:
+    ///
+    /// - **Non-positive / non-finite spacing** (`!(spacing > 0.0 &&
+    ///   spacing.is_finite())`): zero → divide-by-zero in
+    ///   `sample_at_world`; negative → flipped index direction in
+    ///   trilinear interpolation; NaN or ±Inf → NaN propagation through
+    ///   fractional-index math. The `is_finite` guard in `sample_at_world`
+    ///   would silently discard all of these as OOB rather than surfacing
+    ///   them as a typed error.
+    /// - **Inverted bounds** (`bounds_min > bounds_max`): `world_at_index`
+    ///   and `sample_at_world` produce geometrically nonsensical results;
+    ///   the `is_finite` guard masks them as OOB. (Equal bounds —
+    ///   zero-extent axis — is allowed: a 1-voxel axis is a valid
+    ///   degenerate-but-legal configuration.)
+    ///
+    /// Carries all four per-axis data fields so callers (and the Display
+    /// impl) can determine which condition fired without sub-enum
+    /// scaffolding.
+    InvalidAxisGeometry {
+        /// Index of the offending axis (0/1/2 for x/y/z).
+        axis: usize,
+        /// The `spacing` value on the offending axis.
+        spacing: f64,
+        /// The `bounds_min` value on the offending axis.
+        bounds_min: f64,
+        /// The `bounds_max` value on the offending axis.
+        bounds_max: f64,
+    },
+    /// The flat `data` vector length does not match `nx * ny * nz`
+    /// (where `nx/ny/nz = axis_grids[i].len()`). Defends the inner
+    /// triple-nested loop's `sample_at_index` (a `data` read at
+    /// [`SampledField::flat_index_3d`]) from a caller-side construction
+    /// error that would otherwise produce an opaque out-of-bounds panic
+    /// mid-iteration.
+    DataLengthMismatch {
+        /// The required flat-data length: `nx * ny * nz`.
+        expected: usize,
+        /// The actual length of `sdf.data`.
+        found: usize,
+    },
+    /// The product `nx * ny * nz` (where `nx/ny/nz = axis_grids[i].len()`)
+    /// overflows `usize` when computing the expected flat-data length.
+    ///
+    /// Defends the `DataLengthMismatch` check (and the downstream `data`
+    /// reads at [`SampledField::flat_index_3d`]) from a wrapped-product
+    /// false-positive: without this variant, an overflow would fall back to
+    /// `unwrap_or(usize::MAX)` and surface as a spurious
+    /// `DataLengthMismatch { expected: usize::MAX, found: actual }` — a
+    /// confusing sentinel that lies about which condition
+    /// fired. The dedicated variant carries the actual extent values so
+    /// callers can report precisely why the product cannot fit in `usize`.
+    AxisExtentsOverflow {
+        /// Length of `axis_grids[0]`.
+        nx: usize,
+        /// Length of `axis_grids[1]`.
+        ny: usize,
+        /// Length of `axis_grids[2]`.
+        nz: usize,
+    },
 }
 
 impl std::fmt::Display for GridValidationError {
@@ -67,6 +129,58 @@ impl std::fmt::Display for GridValidationError {
                 "Regular3D SampledField axis_grids[{axis}] is empty \
                  (a non-empty per-axis grid is required)"
             ),
+            GridValidationError::InvalidAxisGeometry {
+                axis,
+                spacing,
+                bounds_min,
+                bounds_max,
+            } => {
+                let sp_bad = !(spacing.is_finite() && *spacing > 0.0);
+                let bn_bad =
+                    !bounds_min.is_finite() || !bounds_max.is_finite() || bounds_min > bounds_max;
+                match (sp_bad, bn_bad) {
+                    (true, true) => write!(
+                        f,
+                        "Regular3D SampledField axis {axis} has invalid spacing {spacing} \
+                         AND invalid bounds (bounds_min={bounds_min}, bounds_max={bounds_max}): \
+                         spacing must be finite and positive; \
+                         bounds must be finite and non-inverted"
+                    ),
+                    (true, false) => write!(
+                        f,
+                        "Regular3D SampledField axis {axis} has invalid spacing {spacing}: \
+                         spacing must be finite and positive (got {spacing}); \
+                         bounds_min={bounds_min}, bounds_max={bounds_max}"
+                    ),
+                    (false, true) => write!(
+                        f,
+                        "Regular3D SampledField axis {axis} has invalid bounds: \
+                         bounds_min={bounds_min}, bounds_max={bounds_max} \
+                         (bounds must be finite and bounds_min ≤ bounds_max; \
+                         spacing={spacing})"
+                    ),
+                    (false, false) => write!(
+                        f,
+                        "Regular3D SampledField axis {axis}: no violation detected \
+                         (spacing={spacing}, bounds_min={bounds_min}, \
+                         bounds_max={bounds_max}) \
+                         — variant was constructed outside the validator"
+                    ),
+                }
+            }
+            GridValidationError::DataLengthMismatch { expected, found } => write!(
+                f,
+                "Regular3D SampledField data length mismatch: \
+                 expected {expected} values (nx*ny*nz) but found {found} \
+                 (caller-side construction error: flat data does not match axis grid extents)"
+            ),
+            GridValidationError::AxisExtentsOverflow { nx, ny, nz } => write!(
+                f,
+                "Regular3D SampledField axis extents nx={nx}, ny={ny}, nz={nz} \
+                 overflow usize when computing the flat data length nx*ny*nz \
+                 (caller-side construction error: axis grid lengths are individually valid \
+                 but their product cannot fit in usize)"
+            ),
         }
     }
 }
@@ -79,6 +193,14 @@ impl std::error::Error for GridValidationError {}
 /// 1. `sdf.kind == Regular3D` (returns [`GridValidationError::UnsupportedGridKind`])
 /// 2. All four axis vectors have length 3 (returns [`GridValidationError::AxisLengthMismatch`])
 /// 3. No `axis_grids[i]` is empty (returns [`GridValidationError::EmptyAxisGrid`])
+/// 4. Every axis has finite, positive spacing and finite, non-inverted bounds
+///    (returns [`GridValidationError::InvalidAxisGeometry`])
+/// 5. `data.len() == nx * ny * nz` over the `axis_grids` extents (returns
+///    [`GridValidationError::AxisExtentsOverflow`] when the product overflows,
+///    else [`GridValidationError::DataLengthMismatch`])
+///
+/// Each check relies on the ones before it: (4) and (5) index the
+/// 3-element vectors and the axis grids that (2) and (3) proved present.
 pub(crate) fn validate_regular3d(sdf: &SampledField) -> Result<(), GridValidationError> {
     // (1) Reject non-3D inputs up front.
     if sdf.kind != SampledGridKind::Regular3D {
@@ -107,6 +229,57 @@ pub(crate) fn validate_regular3d(sdf: &SampledField) -> Result<(), GridValidatio
         }
     }
 
+    // (4) Axis geometry. Spacing rule — the single predicate
+    // `is_finite() && > 0.0` rejects zero (divide-by-zero in
+    // sample_at_world), negative (flipped index direction), NaN and ±Inf
+    // (NaN propagation through fractional-index math). Bound rule — rejects
+    // non-finite bounds (NaN bounds bypass the `bmin > bmax` comparison via
+    // IEEE-754 false return) and inverted bounds. Equal bounds (zero-extent,
+    // single-voxel axis) stay legal: the crate doctests use that
+    // configuration.
+    for axis in 0..3 {
+        let sp = sdf.spacing[axis];
+        let bmin = sdf.bounds_min[axis];
+        let bmax = sdf.bounds_max[axis];
+        if !(sp.is_finite() && sp > 0.0 && bmin.is_finite() && bmax.is_finite() && bmin <= bmax) {
+            return Err(GridValidationError::InvalidAxisGeometry {
+                axis,
+                spacing: sp,
+                bounds_min: bmin,
+                bounds_max: bmax,
+            });
+        }
+    }
+
+    // (5) The flat data vector covers exactly nx*ny*nz samples, so every
+    // in-range `flat_index_3d` read is in bounds.
+    validate_flat_data_length(
+        sdf.axis_grids[0].len(),
+        sdf.axis_grids[1].len(),
+        sdf.axis_grids[2].len(),
+        sdf.data.len(),
+    )
+}
+
+/// Check that `data_len == nx * ny * nz`; see
+/// [`GridValidationError::AxisExtentsOverflow`] for the overflow path and
+/// [`GridValidationError::DataLengthMismatch`] for the mismatch path.
+fn validate_flat_data_length(
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    data_len: usize,
+) -> Result<(), GridValidationError> {
+    let expected = nx
+        .checked_mul(ny)
+        .and_then(|p| p.checked_mul(nz))
+        .ok_or(GridValidationError::AxisExtentsOverflow { nx, ny, nz })?;
+    if data_len != expected {
+        return Err(GridValidationError::DataLengthMismatch {
+            expected,
+            found: data_len,
+        });
+    }
     Ok(())
 }
 

@@ -83,10 +83,9 @@ impl Default for MidSurfaceOptions {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MidSurfaceError {
-    /// A structural validation error produced by the shared
-    /// [`crate::grid_validation::validate_regular3d`] check. Covers
-    /// unsupported grid kind, axis-vector length mismatch, and empty
-    /// axis-grid — see [`GridValidationError`] variants for details.
+    /// The input grid violates the shared Regular3D structural invariant set
+    /// checked by [`crate::grid_validation::validate_regular3d`]; see
+    /// [`GridValidationError`] for the conditions.
     GridValidation(GridValidationError),
     /// A voxel in `mask.voxels` lies outside the SDF grid extent
     /// `[0, nx) × [0, ny) × [0, nz)`. Voxels outside this range would
