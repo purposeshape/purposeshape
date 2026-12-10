@@ -351,10 +351,10 @@ fn empty_tet_indices_returns_empty_vec() {
 
 /// Shared scaffold for the three non-finite-centroid guard tests.
 ///
-/// Primes the tracing callsite cache, builds a single-P1-tet `VolumeMesh`
-/// whose first vertex has `coord` for all three coordinates (the remaining
-/// three vertices are the finite slab corners), runs `through_thickness_check`
-/// under a WARN-counting subscriber, and asserts:
+/// Builds a single-P1-tet `VolumeMesh` whose first vertex has `coord` for
+/// all three coordinates (the remaining three vertices are the finite slab
+/// corners), runs `through_thickness_check` under a WARN-counting
+/// subscriber, and asserts:
 ///
 /// - (a) the returned `Vec` is empty — a non-finite centroid signals upstream
 ///   pathology, not an under-resolved region,
