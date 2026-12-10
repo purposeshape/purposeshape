@@ -456,7 +456,6 @@ fn connect_body_malformed_mapping_emits_diagnostic() {
     // sets has_error() on the connect_statement (has_error propagates from
     // descendants). lower_connect_body skips the faulty mapping in silence,
     // so the connect leaf's `lower_guarded` refusal speaks: "invalid connect: ...".
-    // Body-level diagnostics are tested directly in ts_parser::tests.
     let (_decls, errors) =
         parse_decls("structure S { port a : out T  port b : in T  connect a -> b { shaft -> } }");
     assert!(
@@ -478,7 +477,6 @@ fn connect_body_malformed_param_emits_diagnostic() {
     // recovery sets has_error() on the connect_statement (has_error propagates
     // from descendants). lower_connect_body skips the faulty parameter in silence,
     // so the connect leaf's `lower_guarded` refusal speaks: "invalid connect: ...".
-    // Body-level diagnostics are tested directly in ts_parser::tests.
     let (_decls, errors) = parse_decls(
         "structure S { port a : out T  port b : in T  connect a -> b : BoltSet { grade = } }",
     );
@@ -502,7 +500,6 @@ fn connect_body_error_node_emits_diagnostic() {
     // propagates from descendants). The connect leaf's `lower_guarded` lowers
     // the body first, so lower_connect_body's ERROR arm reports
     // "syntax error in connect body: ...", and the connect is then refused.
-    // Body-level diagnostics are tested directly in ts_parser::tests.
     //
     // NOTE: `>=` as the first token inside `{` avoids a GLR ambiguity
     // introduced by the variant_construction grammar production (step-6,
