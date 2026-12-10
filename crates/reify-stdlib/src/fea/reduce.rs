@@ -8,10 +8,10 @@
 //!
 //! The per-grid-point reduction in `envelope_reduce` mirrors the
 //! NaN-skip + `total_cmp` + first-occurrence-wins discipline documented
-//! on `reify-expr::field_reductions::argmax_argmin_index` (around
-//! line 198): non-finite values are skipped via `is_finite()`, extrema
-//! are selected via IEEE 754 `total_cmp`, and the first finite case at
-//! each index wins on ties (strict `is_lt`/`is_gt`, not `is_le`/`is_ge`).
+//! on `reify-expr::field_reductions::argmax_argmin_index`: non-finite
+//! values are skipped via `is_finite()`, extrema are selected via IEEE 754
+//! `total_cmp`, and the first finite case at each index wins on ties
+//! (strict `is_lt`/`is_gt`, not `is_le`/`is_ge`).
 
 use std::sync::Arc;
 
@@ -87,7 +87,7 @@ pub(super) fn envelope_reduce(args: &[Value], find_min: bool) -> Value {
     //      with `lambda.as_ref() == Value::SampledField(_)` — non-Field
     //      values, non-Sampled sources, and lambda-slot mismatches all
     //      reject to `Value::Undef` (defensive arms in the loops below
-    //      mirror `field_reductions.rs:96-99`).
+    //      mirror `field_reductions::compute_extremum`'s defensive arm).
     if args.len() != 1 {
         return Value::Undef;
     }
@@ -273,7 +273,7 @@ pub(super) fn envelope_argreduce(args: &[Value], find_min: bool) -> Value {
             None => return Value::Undef,
         };
         if let Some(ref_sf) = ref_sf_opt {
-            // Reject mismatched grids/types — identical to envelope_reduce (fea.rs:1604).
+            // Reject mismatched grids/types — identical to `envelope_reduce`.
             if !metadata_matches(
                 ref_sf,
                 sf,
@@ -319,7 +319,7 @@ pub(super) fn envelope_argreduce(args: &[Value], find_min: bool) -> Value {
                 Some(_prev_c) => {
                     let cmp = v.total_cmp(&best_val[i]);
                     // Strict first-occurrence-wins: is_gt for argmax, is_lt for argmin.
-                    // Mirrors envelope_reduce (fea.rs:1647) and argmax_argmin_index.
+                    // Mirrors `envelope_reduce` and argmax_argmin_index.
                     // On equal total_cmp the existing winner is kept — combined with
                     // BTreeMap lex-order iteration this yields deterministic lex-first
                     // tie-break, pinned by envelope_argmax_tie_breaks_to_lex_first_case.
@@ -1301,7 +1301,7 @@ mod tests {
     fn assert_sampled_with_non_sampledfield_lambda_returns_undef(name: &str) {
         // Defensive check — a Sampled-source Field whose lambda is NOT a
         // SampledField rejects to Undef. Mirrors the defensive arms in
-        // field_reductions.rs:96-99 ("a Sampled source must carry a
+        // `field_reductions::compute_extremum` ("a Sampled source must carry a
         // SampledField in its lambda slot").
         let axis = vec![0.0, 1.0, 2.0];
         let case_a = wrap_sampled_field(

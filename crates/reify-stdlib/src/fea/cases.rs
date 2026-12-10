@@ -11,8 +11,8 @@ use reify_ir::Value;
 /// `Value::StructureInstance` (the shape that `solve_load_cases` emits at
 /// runtime, task 4088).
 ///
-/// Mirrors the e2e dual-shape accessor in
-/// `crates/reify-eval/tests/buckling_mode_shape.rs:77-83`.
+/// Mirrors the e2e dual-shape accessor `extract_field` in
+/// `crates/reify-eval-fea-tests/tests/buckling_mode_shape.rs`.
 ///
 /// Returns `Some(&value)` when `case_val` is a Map or StructureInstance that
 /// contains `field`, `None` otherwise.  Returning `Option<&Value>` (not a

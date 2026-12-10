@@ -76,8 +76,8 @@ impl TensorShape {
 ///
 /// Used by both `envelope_reduce` and `linear_combine` to avoid duplicating
 /// the three-level match pattern. Returning borrows avoids cloning the
-/// (potentially large) data buffer — callers only clone lightweight metadata
-/// (`bounds_min/max`, `spacing`, `axis_grids`) when constructing output.
+/// (potentially large) data buffer — callers build output fields on the same
+/// grid through `SampledField::with_data`.
 pub(super) fn as_sampled_field(v: &Value) -> Option<(&Type, &Type, &SampledField)> {
     match v {
         Value::Field {

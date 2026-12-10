@@ -151,7 +151,8 @@ pub(super) fn make_fixture_elastic_result_with_fields(displacement: Value, stres
 /// Field-typed displacement and stress fields. Parallel to
 /// `make_fixture_elastic_result_with_fields` but emits
 /// `Value::StructureInstance` — matching the shape that `solve_load_cases`
-/// (task 4088, multi_case.rs:214-249) emits for each per-case result at
+/// (task 4088, `compute_targets::multi_case::solve_multi_case_trampoline`)
+/// emits for each per-case result at
 /// runtime.
 pub(super) fn make_elastic_result_si_with_fields(displacement: Value, stress: Value) -> Value {
     let fields: PersistentMap<String, Value> = [

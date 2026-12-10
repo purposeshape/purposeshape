@@ -372,7 +372,7 @@ fn to_global_negative_paths_return_undef() {
     // correct stride, so build the malformed field directly via the
     // length-agnostic `make_sampled_1d` (grid has 2 points → valid len 18;
     // supply 17 = 2*9 - 1). The field still passes `as_sampled_field`, the
-    // 3×3-codomain gate, and grid-count equality, so it reaches line 486.
+    // 3×3-codomain gate, and grid-count equality, so it reaches the stride guard.
     let matrix3x3_cod = Type::Matrix {
         m: 3,
         n: 3,
@@ -534,8 +534,8 @@ fn linear_combine_single_case_weight_two_doubles_displacement_and_stress() {
 /// SHARED mesh (grid-equality already enforced on displacement/stress), so
 /// inheriting one case's frame is well-defined; summing rotations is not.
 ///
-/// RED before step-6: `linear_combine` hard-codes `frame: Value::Undef`
-/// (fea.rs:364), so the non-Undef assertion fails. The frame-less companion
+/// RED before step-6: `linear_combine` hard-coded `frame: Value::Undef`
+/// in its result map, so the non-Undef assertion failed. The frame-less companion
 /// (`frame == Undef`) is covered by
 /// `linear_combine_single_case_weight_two_doubles_displacement_and_stress`.
 #[test]
@@ -1269,7 +1269,7 @@ fn linear_combine_combined_stress_with_nan_yields_finite_max_von_mises() {
 fn linear_combine_all_nonfinite_stress_yields_undef_max_von_mises() {
     // When all combined stress data is non-finite (e.g. all NaN), the
     // max_von_mises slot must be Value::Undef — not Value::Real(0.0).
-    // RED: current fold(0.0, f64::max) at fea.rs:220-224 collapses the
+    // RED: `linear_combine`'s former fold(0.0, f64::max) collapsed the
     // empty/all-non-finite filter result to Real(0.0), which is
     // indistinguishable from genuine zero stress.
     // After step-5 lands the reduce(f64::max) returns None → Undef.
@@ -1477,8 +1477,8 @@ fn linear_combine_nan_weight_returns_undef() {
 #[test]
 fn linear_combine_inf_weight_returns_undef() {
     // ±Inf weights would poison the accumulator just as NaN does.
-    // This is a regression-pin test: the existing is_finite() guard at
-    // fea.rs:132 already rejects ±Inf, so it passes against current code.
+    // This is a regression-pin test: `linear_combine`'s is_finite() weight
+    // guard already rejects ±Inf, so it passes against current code.
     // It locks the guard in place before the weight-extraction rewrite in
     // step-3 (dimensionless-only Scalar match).
     let axis = vec![0.0, 1.0, 2.0];
@@ -1524,7 +1524,7 @@ fn linear_combine_inf_weight_returns_undef() {
 #[test]
 fn linear_combine_dimensionful_scalar_weight_returns_undef() {
     // A Value::Scalar with a non-dimensionless dimension (e.g. 1.4 m) must
-    // reject to Undef. RED: current weight_val.as_f64() at fea.rs:127-130
+    // reject to Undef. RED: `linear_combine`'s former weight_val.as_f64()
     // silently accepts the SI-numeric component (1.4) regardless of dimension,
     // so the call succeeds and returns a Map. After step-3 lands the explicit
     // pattern match rejects non-dimensionless Value::Scalar.
@@ -1822,7 +1822,7 @@ fn diagnose_linear_combine_incompatible_meshes() {
 // amend (task 3029): regression guard for the reviewer-flagged ordering
 // divergence. A weight entry naming an EXISTING case whose value is a
 // non-Map (e.g. a bare Int, not an ElasticResult struct) is where
-// linear_combine bails — undiagnosed — at fea.rs:168-171, BEFORE it
+// linear_combine bails — undiagnosed — at its case-container check, BEFORE it
 // examines any later weight entry. diagnose must mirror that per-entry bail:
 // visiting the non-Map case 'aaa' first (BTreeMap key order: 'aaa' < 'zzz')
 // must yield None, NOT a spurious MultiLoadUnknownCaseInWeights for the

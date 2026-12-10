@@ -42,9 +42,9 @@ use super::grid::{TensorShape, as_sampled_field, metadata_matches};
 ///     that frame is a structurally-valid Sampled rotation field: a stride-9 3×3
 ///     matrix (`data.len == grid*9`, 3×3 codomain) whose grid-point count matches
 ///     the combined stress grid. `Value::Undef` when the cases carry no frame
-///     (tet-elastic convention per solver_elastic.ri:282-289) or the reference
-///     frame is non-Sampled / non-3×3 / stride-violating / grid-inconsistent
-///     with its stress.
+///     (the tet-elastic convention on solver_elastic.ri's `ElasticResult.frame`
+///     param) or the reference frame is non-Sampled / non-3×3 /
+///     stride-violating / grid-inconsistent with its stress.
 ///   - `max_von_mises`: `Value::Real(max(|combined_stress.data|))` over finite data,
 ///     or `Value::Undef` when the stress buffer is empty or contains no finite values
 ///   - `converged`:   `Value::Bool(true)`
@@ -207,8 +207,8 @@ pub(super) fn linear_combine(args: &[Value]) -> Value {
     // Scalar interpretation (pre-task-#3117); finite-only for NaN-safety.
     // Uses reduce(f64::max) rather than fold(0.0, f64::max) so that an empty
     // or all-non-finite filter yields None → Value::Undef, distinguishing
-    // "no finite data" from "genuine zero stress". Mirrors envelope_reduce's
-    // NaN-sentinel discipline at fea.rs:517-524.
+    // "no finite data" from "genuine zero stress". Mirrors
+    // `reduce::envelope_reduce`'s NaN-sentinel discipline.
     let mvm: Option<f64> = combined_stress
         .iter()
         .filter(|v| v.is_finite())
@@ -300,8 +300,8 @@ pub(super) fn linear_combine(args: &[Value]) -> Value {
     // a solver-converged-on-iter-0 result. Distinct from the `frame` field
     // above, which is now inherited from the reference case (Undef only when the
     // cases carry no frame), not unconditionally Undef.
-    // .ri audit (task 3246): fea_multi_case.ri:143 doc-comment is stale
-    // (says "0"; doc alignment deferred per FILES_TO_MODIFY scope).
+    // .ri audit (task 3246): fea_multi_case.ri's `linear_combine` doc lists
+    // `iterations` as `Undef` to match.
     // solver_elastic.ri's `iterations : Int` field belongs to the
     // solver-produced ElasticResult, not to linear_combine's synthesised
     // output — no runtime .ri code pattern-matches Int on this field.
@@ -483,7 +483,7 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<Diagnostic> {
     }
 
     // Phase 1 — single pass over weights in BTreeMap key order, mirroring
-    // linear_combine's first validation loop (fea.rs:140-173). The FIRST entry
+    // linear_combine's first validation loop (its weights pass). The FIRST entry
     // to fail ANY of these checks is exactly where linear_combine bails, so the
     // diagnosed (or undiagnosed) cause matches the real Undef cause:
     //   - non-String key                     → undiagnosed (None)
@@ -544,7 +544,7 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<Diagnostic> {
     }
 
     // Phase 2 — incompatible-mesh check, mirroring linear_combine's reference
-    // resolution (fea.rs:180-196) + per-case loop (fea.rs:209-250). Resolve the
+    // resolution + per-case `metadata_matches` loop. Resolve the
     // first weighted case as the reference, then walk the rest IN ORDER,
     // resolving each case's displacement+stress and immediately comparing its
     // metadata against the reference — bailing at the first case that fails,
