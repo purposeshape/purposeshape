@@ -545,12 +545,13 @@ mod tests {
     };
 
     use super::{
-        arguments, as_value, auto, auto_site, braces_constraint, braces_constraint_index,
-        braces_guard, braces_guard_index, braces_member, braces_member_name, constrained,
-        constrained_name, constraint, constraint_index, core_steps, count, count_name, definition,
-        definition_name, defs, element, element_of, guard, guard_index, made, made_by, made_list,
-        member, member_name, open, open_chain, problem, purpose, purpose_index, root, solves,
-        summary, typed,
+        arguments, as_value, at, at_name, auto, auto_site, braces_connect, braces_connect_index,
+        braces_constraint, braces_constraint_index, braces_guard, braces_guard_index,
+        braces_member, braces_member_name, connect, connect_index, constrained, constrained_name,
+        constraint, constraint_index, core_steps, count, count_name, definition, definition_name,
+        defs, element, element_of, guard, guard_index, made, made_by, made_list, member,
+        member_name, open, open_chain, problem, purpose, purpose_index, root, solves, summary,
+        typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -844,8 +845,89 @@ mod tests {
             core_steps(&[PathStep::Braces, PathStep::Purpose(0)]),
             Err(&PathStep::Braces)
         );
-        let at = PathStep::At(t.clone());
-        assert_eq!(core_steps(&[at.clone(), PathStep::Member(t)]), Err(&at));
+        assert_eq!(
+            core_steps(&[PathStep::Braces, PathStep::At(t.clone())]),
+            Err(&PathStep::Braces)
+        );
+        assert_eq!(
+            core_steps(&[PathStep::At(t.clone()), PathStep::Member(t.clone())]),
+            Ok(vec![at(&t), member(&t)])
+        );
+    }
+
+    /// A sub's placement cell is in a space of its own, keyed by the sub's
+    /// name, so `/at[b]` is no member, count or constrained step of `b`.
+    #[test]
+    fn an_at_step_reads_back_as_its_sub_in_a_space_of_its_own() {
+        for n in member_names() {
+            let step = at(&n);
+            assert_eq!(step.space(), Space::Named("at"), "{n:?}");
+            assert_eq!(at_name(&step), Some(n.clone()), "{n:?}");
+            assert_eq!(core_steps(&[PathStep::At(n.clone())]), Ok(vec![step.clone()]));
+            assert_eq!(typed(&step), [PathStep::At(n.clone())], "{n:?}");
+            for other in [member(&n), count(&n), constrained(&n), braces_member(&n)] {
+                assert_ne!(other, step, "{other:?}");
+                assert_eq!(at_name(&other), None, "{other:?}");
+            }
+            assert_eq!(member_name(&step), None, "{n:?}");
+            assert_eq!(count_name(&step), None, "{n:?}");
+        }
+    }
+
+    /// A connector sub is in a space of its own, keyed by its connect's
+    /// `k`; written in braces, `/braces` and `/connect[k]` are one core
+    /// step, as a braces constraint is.
+    #[test]
+    fn a_connect_step_reads_back_as_its_k_in_a_space_of_its_own() {
+        for k in POSITIONS {
+            let step = connect(k);
+            assert_eq!(step.space(), Space::Named("connect"), "{k}");
+            assert_eq!(connect_index(&step), Some(k));
+            assert_eq!(core_steps(&[PathStep::Connect(k)]), Ok(vec![step.clone()]));
+            assert_eq!(typed(&step), [PathStep::Connect(k)], "{k}");
+            let in_braces = braces_connect(k);
+            assert_eq!(braces_connect_index(&in_braces), Some(k));
+            assert_eq!(
+                core_steps(&[PathStep::Braces, PathStep::Connect(k)]),
+                Ok(vec![in_braces.clone()])
+            );
+            assert_eq!(
+                typed(&in_braces),
+                [PathStep::Braces, PathStep::Connect(k)],
+                "{k}"
+            );
+            assert_ne!(in_braces, step, "{k}");
+            assert_eq!(connect_index(&in_braces), None, "{k}");
+            assert_eq!(braces_connect_index(&step), None, "{k}");
+            for other in [
+                constraint(k),
+                guard(k),
+                purpose(k),
+                braces_constraint(k),
+                braces_guard(k),
+                element(&PathElement::Index(k)),
+            ] {
+                assert_ne!(other, step, "{other:?}");
+                assert_ne!(other, in_braces, "{other:?}");
+                assert_eq!(connect_index(&other), None, "{other:?}");
+                assert_eq!(braces_connect_index(&other), None, "{other:?}");
+            }
+        }
+        assert_eq!(
+            core_steps(&[PathStep::Connect(0), PathStep::Member(name("len"))]),
+            Ok(vec![connect(0), member(&name("len"))])
+        );
+    }
+
+    #[test]
+    fn at_connect_purpose_and_a_member_are_four_distinct_core_steps() {
+        let b = name("b");
+        let steps = [at(&b), connect(0), purpose(0), member(&b)];
+        for (i, one) in steps.iter().enumerate() {
+            for other in &steps[i + 1..] {
+                assert_ne!(one, other);
+            }
+        }
     }
 
     /// A purpose instance is in a space of its own, keyed by its `k`, so

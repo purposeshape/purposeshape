@@ -121,6 +121,14 @@ fn scenario_h1() {
             "Asm/purpose[0]/constraint[0]",
             path(asm(), vec![PathStep::Purpose(0), PathStep::Constraint(0)]),
         ),
+        ("Asm/connect[0]", path(asm(), vec![PathStep::Connect(0)])),
+        (
+            "Asm.p/braces/connect[2]",
+            path(
+                asm(),
+                vec![member("p"), PathStep::Braces, PathStep::Connect(2)],
+            ),
+        ),
         (
             "Asm.b/arguments",
             path(asm(), vec![member("b"), PathStep::Arguments]),
@@ -274,6 +282,32 @@ fn scenario_h1() {
     }
 }
 
+/// A connector sub, `/connect[k]`, is told apart from the auto anchor
+/// `connect[k]` inside `/auto[...]` and from a member named `connect`.
+#[test]
+fn a_connector_step_is_apart_from_the_connect_anchor_and_a_member_named_connect() {
+    let asm = || entry("Asm");
+    assert_eq!(
+        "Asm/auto[connect[0].gain]".parse::<InstancePath>(),
+        Ok(path(
+            asm(),
+            vec![auto(AutoAnchor::Connect(0), vec![arg("gain")])]
+        ))
+    );
+    assert_eq!(
+        "Asm.connect[0]".parse::<InstancePath>(),
+        Ok(path(asm(), vec![member("connect"), index(0)]))
+    );
+    assert_ne!(
+        "Asm/connect[0]".parse::<InstancePath>(),
+        "Asm.connect[0]".parse::<InstancePath>()
+    );
+    assert_eq!(
+        refusal("Asm/connect").problem(),
+        &PathTextProblem::Expected("[")
+    );
+}
+
 // ── generated round trip ─────────────────────────────────────────────────────
 
 const GENERATED_PATHS: usize = 5000;
@@ -360,6 +394,7 @@ choices!(STEPS, step_kind, PathStep {
     PathStep::Guard(_) => |rng| Some(PathStep::Guard(draw_number(rng))),
     PathStep::Count(_) => |rng| Some(PathStep::Count(draw_name(rng))),
     PathStep::At(_) => |rng| Some(PathStep::At(draw_name(rng))),
+    PathStep::Connect(_) => |rng| Some(PathStep::Connect(draw_number(rng))),
     PathStep::Auto(_) => |rng| Some(PathStep::Auto(draw_site(rng)?)),
     PathStep::MadeList => |_| Some(PathStep::MadeList),
     PathStep::Made(_) => |rng| Some(PathStep::Made(draw_chain(rng))),
@@ -570,6 +605,8 @@ fn text_that_is_not_canonical_is_refused_where_it_goes_wrong() {
         ("Asm/auto[a#0#1.t]", 3),
         ("Asm/auto[vents[0].w]", 15),
         ("Asm/defs[a.b]", 10),
+        ("Asm/connect", 11),
+        ("Asm/connect[]", 12),
         ("::Asm", 0),
         ("lib::", 5),
         ("a::b::C", 4),
