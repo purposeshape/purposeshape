@@ -1864,7 +1864,9 @@ mod tests {
                 | GeometryQuery::EdgeTangent(id)
                 | GeometryQuery::FaceNormal(id)
                 | GeometryQuery::SurfaceArea(id)
-                | GeometryQuery::BoundingBox(id)
+                // Selectors filter on the conservative box (PRD §11 Q7);
+                // `BoundingBox` is left unanswered so a selector reading the
+                // tight box fails here.
                 | GeometryQuery::ConservativeBoundingBox(id)
                 // Task 3523: v2 leaf-predicate query variants — Centroid
                 // (extremal_by_centroid), FaceSurfaceKind (faces_by_surface_kind),
