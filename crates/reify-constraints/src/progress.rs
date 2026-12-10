@@ -30,6 +30,7 @@ pub enum SolverKind {
 
 impl SolverKind {
     /// The kind's wire tag.
+    // G-allow: wire tag for the solver-progress channel's solver_kind; consumer is the GUI hop forwarding the solve kind's progress (#10551, #10610); exercised by tests/nelder_mead_progress.rs
     pub fn tag(self) -> &'static str {
         match self {
             SolverKind::NelderMead => "nelder-mead",

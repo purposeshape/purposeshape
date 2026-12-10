@@ -108,6 +108,7 @@ impl DimensionalSolver {
 
     /// [`ConstraintSolver::solve_with_dispatch`], reporting the solve's
     /// Nelder-Mead progress to `progress` as it runs.
+    // G-allow: production caller is the new engine's solve kind (#10610), which hands the solver its progress callback; GUI hop to the solver-progress channel is #10551; exercised by tests/nelder_mead_progress.rs
     pub fn solve_with_progress(
         &self,
         problem: &ResolutionProblem,
@@ -120,6 +121,7 @@ impl DimensionalSolver {
 
     /// [`ConstraintSolver::solve_ranked_with_dispatch`], reporting the solve's
     /// Nelder-Mead progress to `progress` as it runs.
+    // G-allow: production caller is the new engine's solve kind (#10610), which hands the solver its progress callback; GUI hop to the solver-progress channel is #10551; exercised by tests/nelder_mead_progress.rs (multistart)
     pub fn solve_ranked_with_progress(
         &self,
         problem: &ResolutionProblem,
