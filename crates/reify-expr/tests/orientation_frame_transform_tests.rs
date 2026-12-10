@@ -1154,3 +1154,69 @@ fn direction_axis_reaching_eval_emits_nothing() {
         "a Direction axis must emit nothing; got {diagnostics:?}"
     );
 }
+
+/// Evaluates `rotation_about(point3(10mm, 0mm, 0mm), dir, 90deg)` as a
+/// compiled builtin call with a diagnostics sink attached. As in
+/// [`eval_axis_angle_with_diagnostics`], the `dir` literal is `Type::Error`-typed
+/// so the static Direction slot defers and a non-Direction reaches eval.
+fn eval_rotation_about_with_diagnostics(dir: Value) -> (Value, Vec<Diagnostic>) {
+    let pivot = Value::Point(vec![
+        Value::length(0.01),
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let call = CompiledExpr {
+        kind: CompiledExprKind::FunctionCall {
+            function: ResolvedFunction {
+                name: "rotation_about".to_string(),
+                qualified_name: "std::rotation_about".to_string(),
+            },
+            args: vec![
+                CompiledExpr::literal(pivot, Type::point3(Type::length())),
+                CompiledExpr::literal(dir, Type::Error),
+                CompiledExpr::literal(Value::angle(std::f64::consts::FRAC_PI_2), Type::angle()),
+            ],
+        },
+        result_type: Type::Transform(3),
+        content_hash: ContentHash::of(b"rotation_about"),
+    };
+    let values = ValueMap::new();
+    let diagnostics = RefCell::new(Vec::new());
+    let ctx = EvalContext::new(&values, &[]).with_runtime_diagnostics(&diagnostics);
+    let value = eval_expr(&call, &ctx);
+    (value, diagnostics.into_inner())
+}
+
+#[test]
+fn vector_dir_reaching_rotation_about_eval_emits_arg_type_mismatch_into_the_sink() {
+    let dir = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+    let (value, diagnostics) = eval_rotation_about_with_diagnostics(dir);
+
+    assert_eq!(value, Value::Undef);
+    let mismatches: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::ArgTypeMismatch))
+        .collect();
+    assert_eq!(
+        mismatches.len(),
+        1,
+        "expected one ArgTypeMismatch, got {diagnostics:?}"
+    );
+    assert_eq!(mismatches[0].severity, Severity::Error);
+    let message = &mismatches[0].message;
+    assert!(message.starts_with("rotation_about: dir: "), "{message}");
+}
+
+#[test]
+fn direction_dir_reaching_rotation_about_eval_emits_nothing() {
+    let (value, diagnostics) = eval_rotation_about_with_diagnostics(direction_val(0.0, 0.0, 1.0));
+
+    assert!(
+        matches!(value, Value::Transform { .. }),
+        "expected a Transform, got {value:?}"
+    );
+    assert!(
+        diagnostics.is_empty(),
+        "a Direction dir must emit nothing; got {diagnostics:?}"
+    );
+}

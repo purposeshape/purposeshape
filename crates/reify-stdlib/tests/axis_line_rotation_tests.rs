@@ -5,13 +5,15 @@
 //! The contract is bit-equality with the hand-conjugated composition
 //! `translate(p) ∘ R(dir, angle) ∘ translate(−p)`; the geometric checks
 //! (fixed axis line, known images, C2 involution) guard against the built and
-//! hand values being wrong in the same way.
+//! hand values being wrong in the same way. A non-Direction `dir` that reaches
+//! eval is an `ArgTypeMismatch` from `axis_line_rotation_diagnose`, never a
+//! bare Undef (direction-typing C11).
 
 use std::f64::consts::PI;
 
-use reify_core::DimensionVector;
+use reify_core::{DiagnosticCode, DimensionVector, Severity};
 use reify_ir::Value;
-use reify_stdlib::eval_builtin;
+use reify_stdlib::{axis_line_rotation_diagnose, eval_builtin};
 
 /// Inputs are ≤ 0.03 m; f64 quaternion trig plus three composed products carry
 /// ~1e-16 relative error (≲ 1e-17 m absolute), so 1e-12 m leaves ≥ 1e4 margin.
@@ -329,5 +331,148 @@ fn malformed_arguments_evaluate_to_undef() {
             result.is_undef(),
             "{name} ({why}) must be Undef, got {result:?}"
         );
+    }
+}
+
+// ── axis_line_rotation_diagnose: a non-Direction dir reaching eval ────────────
+
+/// The user-visible fix hint, hard-coded on purpose so a drift in the shared
+/// hint text reds here.
+const DIRECTION_HINT: &str = "write dir(x, y, z)";
+
+/// `axis_line_rotation_diagnose(name, args)` is one Error-severity
+/// `ArgTypeMismatch` starting `prefix`, naming the received `kind` and ending
+/// with the dir hint, worded exactly as orient_axis_angle's eval arm is.
+fn assert_dir_arg_error(name: &str, args: &[Value], prefix: &str, kind: &str) {
+    let diagnostic = axis_line_rotation_diagnose(name, args)
+        .unwrap_or_else(|| panic!("{name}({args:?}) should be diagnosed"));
+    assert_eq!(diagnostic.severity, Severity::Error, "{diagnostic:?}");
+    assert_eq!(
+        diagnostic.code,
+        Some(DiagnosticCode::ArgTypeMismatch),
+        "{diagnostic:?}"
+    );
+    let message = &diagnostic.message;
+    assert!(
+        message.starts_with(prefix),
+        "expected a message starting {prefix:?}: {message:?}"
+    );
+    assert!(
+        message.contains(kind),
+        "the message must name {kind}: {message:?}"
+    );
+    assert!(
+        message.ends_with(DIRECTION_HINT),
+        "the message must end with the hint: {message:?}"
+    );
+}
+
+fn assert_not_diagnosed(name: &str, args: &[Value], why: &str) {
+    let diagnostic = axis_line_rotation_diagnose(name, args);
+    assert!(
+        diagnostic.is_none(),
+        "{why}: {name}({args:?}) must stay silent, got {diagnostic:?}"
+    );
+}
+
+#[test]
+fn diagnose_a_vector_dir_names_the_dir_param() {
+    let pivot = len_point(0.01, 0.0, 0.0);
+    assert_dir_arg_error(
+        "rotation_about",
+        &[pivot.clone(), real_vec(0.0, 0.0, 1.0), deg(90.0)],
+        "rotation_about: dir: ",
+        "Vector",
+    );
+    assert_dir_arg_error(
+        "c2_about",
+        &[pivot, real_vec(0.0, 0.0, 1.0)],
+        "c2_about: dir: ",
+        "Vector",
+    );
+}
+
+#[test]
+fn diagnose_a_string_dir_names_the_dir_param_and_its_kind() {
+    let pivot = len_point(0.01, 0.0, 0.0);
+    let z = Value::String("z".to_string());
+    assert_dir_arg_error(
+        "rotation_about",
+        &[pivot.clone(), z.clone(), deg(90.0)],
+        "rotation_about: dir: ",
+        "String",
+    );
+    assert_dir_arg_error("c2_about", &[pivot, z], "c2_about: dir: ", "String");
+}
+
+#[test]
+fn diagnose_stays_silent_unless_dir_is_a_non_direction_at_the_right_arity() {
+    let pivot = len_point(0.01, 0.0, 0.0);
+    let z = direction(0.0, 0.0, 1.0);
+    let vector = real_vec(0.0, 0.0, 1.0);
+    let quarter = deg(90.0);
+    let cases: Vec<(&str, &str, Vec<Value>)> = vec![
+        (
+            "rotation_about",
+            "a Direction dir",
+            vec![pivot.clone(), z.clone(), quarter.clone()],
+        ),
+        (
+            "c2_about",
+            "a Direction dir",
+            vec![pivot.clone(), z.clone()],
+        ),
+        (
+            "rotation_about",
+            "an Undef dir was reported where it arose",
+            vec![pivot.clone(), Value::Undef, quarter.clone()],
+        ),
+        (
+            "c2_about",
+            "an Undef dir was reported where it arose",
+            vec![pivot.clone(), Value::Undef],
+        ),
+        (
+            "rotation_about",
+            "arity 2",
+            vec![pivot.clone(), vector.clone()],
+        ),
+        (
+            "rotation_about",
+            "arity 4",
+            vec![
+                pivot.clone(),
+                vector.clone(),
+                quarter.clone(),
+                quarter.clone(),
+            ],
+        ),
+        (
+            "c2_about",
+            "arity 3",
+            vec![pivot.clone(), vector.clone(), quarter.clone()],
+        ),
+        ("c2_about", "arity 1", vec![vector.clone()]),
+        (
+            "rotation_about",
+            "a pivot shape fault with a good Direction dir",
+            vec![len_vec(0.01, 0.0, 0.0), z.clone(), quarter.clone()],
+        ),
+        (
+            "c2_about",
+            "a dimensionless pivot with a good Direction dir",
+            vec![
+                Value::Point(vec![Value::Real(0.01), Value::Real(0.0), Value::Real(0.0)]),
+                z.clone(),
+            ],
+        ),
+        (
+            "orient_axis_angle",
+            "another builtin's name",
+            vec![pivot.clone(), vector.clone(), quarter.clone()],
+        ),
+    ];
+    for (name, why, args) in cases {
+        assert_not_diagnosed(name, &args, why);
     }
 }
