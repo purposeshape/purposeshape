@@ -91,6 +91,30 @@ impl WrittenArguments {
         }
     }
 
+    /// The value arguments `writer` wrote on a purpose application line,
+    /// which names no member. None of them is an unknown with a site: an
+    /// application with an `auto` argument is never instantiated, and rule
+    /// F anchors no constructor `auto` of an application's arguments
+    /// (reify-eval-source's `auto_anchors`).
+    ///
+    /// # Panics
+    ///
+    /// If an argument is written `auto` or writes an anchored constructor
+    /// `auto`, which needs the member written for.
+    pub(crate) fn of_application(writer: DefinitionName, arguments: Vec<Argument>) -> Self {
+        assert!(
+            arguments
+                .iter()
+                .all(|argument| !argument.unknown && argument.constructor_autos.is_empty()),
+            "an application's arguments name no unknown with a site: {arguments:?}"
+        );
+        Self {
+            writer,
+            written_for: None,
+            arguments,
+        }
+    }
+
     /// The site of the unknown an `auto` written for `parameter` is: of
     /// the writer, at the member these arguments are written for.
     ///

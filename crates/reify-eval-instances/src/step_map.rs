@@ -35,8 +35,10 @@
 //! typed step names. Whether a member is constrained, `/constrained[name]`,
 //! is in space `constrained`, keyed by the member's name, apart from the
 //! member; no typed step names it, so a host cannot ask for one, and the
-//! reader reaches it only through a `constrained` state test. There is no
-//! `/braces` node: a typed `/braces` and the step after it are one core
+//! reader reaches it only through a `constrained` state test. A purpose
+//! instance an instance applies is in space `purpose`, keyed by its
+//! position `k` among the instance's applications, apart from its
+//! constraints. There is no `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
 //! `definition:Name`. A kind reads a core step back to a typed name here,
@@ -70,6 +72,7 @@ const MADE: Space = Space::Named("made");
 const OPEN: Space = Space::Named("open");
 const AUTO: Space = Space::Named("auto");
 const CONSTRAINED: Space = Space::Named("constrained");
+const PURPOSE: Space = Space::Named("purpose");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -321,6 +324,20 @@ pub(crate) fn constraint_index(step: &Step) -> Option<u64> {
     }
 }
 
+/// The purpose instance at position `k` among an instance's applications.
+pub(crate) fn purpose(k: u64) -> Step {
+    Step::new(PURPOSE, StepKey::Index(k))
+}
+
+/// The position of the purpose instance `step` is the step of; none for a
+/// step of another space.
+pub(crate) fn purpose_index(step: &Step) -> Option<u64> {
+    match (step.space(), step.key()) {
+        (PURPOSE, StepKey::Index(k)) => Some(*k),
+        _ => None,
+    }
+}
+
 /// The guard cell `k` of an instance.
 pub(crate) fn guard(k: u64) -> Step {
     Step::new(GUARD, StepKey::Index(k))
@@ -484,7 +501,8 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Open(Some(chain)) => Some(vec![open_chain(chain.indices())]),
         PathStep::Solves => Some(vec![solves()]),
         PathStep::Auto(site) => Some(vec![auto(site)]),
-        PathStep::Braces | PathStep::Purpose(_) | PathStep::At(_) => None,
+        PathStep::Purpose(k) => Some(vec![purpose(*k)]),
+        PathStep::Braces | PathStep::At(_) => None,
     }
 }
 

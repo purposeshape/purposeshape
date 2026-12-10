@@ -3,7 +3,9 @@
 //! so it is part of what every result below a root is stored under.
 //!
 //! `built()` holds the rows this crate builds: `sub`, to the instance kind,
-//! so one kind makes every instance, a root or a sub; `cell`, to the cell
+//! so one kind makes every instance, a root or a sub; an applied purpose,
+//! to the instance kind too, which makes the purpose instance over the
+//! purpose's table; `cell`, to the cell
 //! kind; `constraint` and an applied constraint definition, whose unit is
 //! its definition's predicates with its arguments substituted, to the
 //! constraint kind; `collection`, to the collection kind; a forall block,
@@ -38,6 +40,7 @@ impl MemberKinds {
         Self {
             rows: vec![
                 (MemberKind::Sub, kind_ids::INSTANCE),
+                (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
                 (MemberKind::Cell, kind_ids::CELL),
                 (MemberKind::Constraint, kind_ids::CONSTRAINT),
                 (

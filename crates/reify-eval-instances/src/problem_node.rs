@@ -15,6 +15,17 @@
 //! no unknown, and its constraints read it from outside. An instance a cell
 //! opens from a value is declared as a made one, and follows.
 //!
+//! A purpose only checks (PRD 5.6 item 10): nothing at or below a purpose
+//! instance belongs to any owner's problem, by path and by construction,
+//! with nothing filtered here. A problem lists only members that give a
+//! verdict, objectives, unknowns and children that are subs or
+//! collections, so neither an application nor its purpose's constraints
+//! are listed; reify-eval-source's `can_read` leaves an application's
+//! value arguments and the purpose's reads out of what the applier's
+//! constraints read; and a purpose instance is given no solve of its
+//! applier's. An instance a purpose's expression makes keeps its own
+//! problem and solve.
+//!
 //! The kind is every instance's fixed child `problem`, bound to its
 //! instance's table, definition, arguments and braces, or the arguments it
 //! was made with; it declares no children, and its result follows from
