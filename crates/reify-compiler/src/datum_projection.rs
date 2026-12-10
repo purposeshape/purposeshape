@@ -180,6 +180,7 @@ mod tests {
     use reify_core::ValueCellId;
     use reify_core::ty::TypeDiscriminants;
     use reify_expr::{EvalContext, eval_expr};
+    use reify_ir::datum_projection::{DatumMember, Disposition, ReceiverKind, disposition};
     use reify_ir::{CompiledExpr, Value, ValueMap};
     use reify_test_support::{
         axis_val, direction_val, frame_val, orientation_val, plane_val, point3,
@@ -277,7 +278,7 @@ mod tests {
     fn datum_projection_unavailable_hint_redirects_plane_dir_to_normal() {
         assert_eq!(
             datum_projection_unavailable_hint(&Type::Plane, "dir"),
-            Some(".normal"),
+            Some(DatumMember::Normal),
             "plane.dir should redirect to .normal"
         );
         assert_eq!(
@@ -347,37 +348,7 @@ mod tests {
         }
     }
 
-    /// DATUM_PROJECTION_MEMBERS gains "frame", "yz_plane", "zx_plane" (η self-datum +
-    /// frame principal-plane members) so the expr.rs gate routes them to the table.
-    /// RED until step 6 extends the const.
-    #[test]
-    fn datum_projection_members_contains_eta_additions() {
-        for m in ["frame", "yz_plane", "zx_plane"] {
-            assert!(
-                DATUM_PROJECTION_MEMBERS.contains(&m),
-                "DATUM_PROJECTION_MEMBERS should contain {m:?}"
-            );
-        }
-    }
-
     // ── task #6100: projection table ⇔ evaluator lockstep ──
-
-    /// Whether `v` has the kind of value `codomain` denotes, for every codomain a
-    /// datum receiver's `Resolved` arm yields. A codomain with no check here
-    /// panics, so a new codomain must extend this helper.
-    fn has_codomain_kind(v: &Value, codomain: &Type) -> bool {
-        match codomain {
-            Type::Direction => matches!(v, Value::Direction(_)),
-            Type::Plane => matches!(
-                v,
-                Value::Plane { normal, .. } if matches!(&**normal, Value::Direction(_))
-            ),
-            Type::Frame(_) => matches!(v, Value::Frame { .. }),
-            t if *t == point3_length() => matches!(v, Value::Point(c) if c.len() == 3),
-            t if *t == Type::dimensionless_scalar() => matches!(v, Value::Real(_)),
-            other => panic!("has_codomain_kind has no check for codomain {other}; extend it"),
-        }
-    }
 
     /// How the lockstep test below treats a receiver type.
     enum ReceiverFixture {
@@ -509,14 +480,13 @@ mod tests {
         for d in TypeDiscriminants::iter() {
             let fixture = receiver_fixture(d);
             let receiver_ty = fixture.ty();
-            let resolved: Vec<(&str, Type)> = DATUM_PROJECTION_MEMBERS
-                .iter()
-                .filter_map(
-                    |member| match datum_projection_result_type(receiver_ty, member) {
-                        DatumProjectionResolution::Resolved(codomain) => Some((*member, codomain)),
+            let resolved: Vec<(DatumMember, Type)> = DatumMember::iter()
+                .filter_map(|member| {
+                    match datum_projection_result_type(receiver_ty, member.as_str()) {
+                        DatumProjectionResolution::Resolved(codomain) => Some((member, codomain)),
                         _ => None,
-                    },
-                )
+                    }
+                })
                 .collect();
             match &fixture {
                 ReceiverFixture::NonDatum(_) => assert!(
@@ -533,16 +503,27 @@ mod tests {
                         "{receiver_ty} is fixtured Pure but resolves no projection"
                     );
                     for (member, codomain) in resolved {
+                        let name = member.as_str();
+                        let Disposition::Resolved(row) =
+                            disposition(ReceiverKind::of_type(receiver_ty), member)
+                        else {
+                            panic!("{receiver_ty}.{name} is typed {codomain} but has no table row");
+                        };
+                        assert_eq!(
+                            codomain,
+                            row.codomain.ty(),
+                            "{receiver_ty}.{name} is typed apart from its table row"
+                        );
                         let call = CompiledExpr::method_call(
                             receiver.clone(),
-                            member.to_string(),
+                            name.to_string(),
                             vec![],
                             codomain.clone(),
                         );
                         let value = eval_expr(&call, &ctx);
                         assert!(
-                            has_codomain_kind(&value, &codomain),
-                            "{receiver_ty}.{member} is typed {codomain} but evaluated to {value:?}"
+                            row.codomain.admits(&value),
+                            "{receiver_ty}.{name} is typed {codomain} but evaluated to {value:?}"
                         );
                     }
                 }
