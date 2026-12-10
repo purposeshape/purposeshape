@@ -85,6 +85,9 @@ pub enum ReferenceRoot {
     /// The element a forall block ranges over, which the block's variable
     /// names in its constraint's unit.
     Element,
+    /// The subject of this name of the purpose the unit is written in: the
+    /// place an application of the purpose binds it to.
+    Subject(PathName),
 }
 
 /// What a reference reads at the end of its steps.
@@ -163,6 +166,10 @@ pub(crate) struct Roots<'r> {
     /// What a forall block's variable names, in the unit of the block's
     /// constraint.
     pub(crate) element: Option<&'r ElementOf>,
+    /// The definition of each subject, by its name, of the purpose the unit
+    /// is written in that a definition types; one typed `Structure` or a
+    /// trait is not here, and stands at what the walk does not see into.
+    pub(crate) subjects: &'r BTreeMap<String, DefinitionName>,
 }
 
 /// What a forall block's variable names.
@@ -338,6 +345,21 @@ fn walked<'w, 'd, T: Tables>(
             };
             walk.outside = true;
             ReferenceRoot::Element
+        }
+        WrittenRoot::Subject => {
+            let [SourceStep::Member(name), after @ ..] = steps else {
+                panic!("a read of a purpose's subject steps first to the subject")
+            };
+            walk.standing = roots
+                .subjects
+                .get(name)
+                .map_or(Standing::Opaque, |definition| {
+                    Standing::Instance(definition.clone())
+                });
+            // A purpose is another definition's text (PRD D13 item 14).
+            walk.outside = true;
+            steps = after;
+            ReferenceRoot::Subject(identifier(name))
         }
     };
     for step in steps {

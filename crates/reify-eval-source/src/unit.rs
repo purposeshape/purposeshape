@@ -273,6 +273,9 @@ pub(crate) struct UnitFrame {
     /// What a forall block's variable names, when the unit is the block's
     /// constraint.
     pub(crate) element: Option<ElementOf>,
+    /// The definition of each subject a definition types, by its name, when
+    /// the unit is written in a purpose's body; empty elsewhere.
+    pub(crate) subjects: BTreeMap<String, DefinitionName>,
 }
 
 /// The units one definition's table lowering compiles, each given the id of

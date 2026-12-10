@@ -630,7 +630,9 @@ impl<'d> Pass<'d> {
                         read.writer.absorb(&names);
                     }
                 }
-                (_, ReferenceRoot::Element, _) => {}
+                // A purpose's read of its subject is no read of the table
+                // it is written in, and bears on no owner (PRD 5.6 item 10).
+                (_, ReferenceRoot::Element | ReferenceRoot::Subject(_), _) => {}
             }
         }
         read

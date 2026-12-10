@@ -39,6 +39,7 @@ mod problem;
 mod problem_node;
 mod step_map;
 mod structure_value;
+mod subject_bindings;
 mod summary;
 mod summary_result;
 mod table_site;

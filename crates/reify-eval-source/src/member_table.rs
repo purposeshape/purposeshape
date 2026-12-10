@@ -930,6 +930,7 @@ impl Lowering<'_> {
                         text: written.names.name().cloned(),
                         braces_lets: lets.by_name().clone(),
                         element: None,
+                        subjects: BTreeMap::new(),
                     },
                 });
         let units = own.and(braces_scope.as_ref());
@@ -995,6 +996,7 @@ impl Lowering<'_> {
             text: written.names.name().cloned(),
             braces_lets: BTreeMap::new(),
             element: None,
+            subjects: BTreeMap::new(),
         }
     }
 
