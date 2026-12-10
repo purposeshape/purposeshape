@@ -31,7 +31,8 @@ pub(crate) struct SubEdge {
 
 /// Report `RecursiveSubWithoutGuard` for each edge of `edges` that no guard
 /// holds and whose target reaches its declarer through `edges`, a sub of its
-/// declarer's own definition included.
+/// declarer's own definition included. A specialisation's reports follow
+/// every other, each dropped when one at its site is already reported.
 pub(crate) fn report_unguarded<'e>(
     edges: impl IntoIterator<Item = &'e SubEdge>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -44,6 +45,7 @@ pub(crate) fn report_unguarded<'e>(
             .or_default()
             .push(&edge.target);
     }
+    let mut specialisation_reports = Vec::new();
     for edge in edges.iter().filter(|edge| !edge.guarded) {
         if !reaches(&targets, &edge.target, &edge.declarer) {
             continue;
@@ -61,9 +63,10 @@ pub(crate) fn report_unguarded<'e>(
         if edge.declarer.type_arguments().is_empty() {
             diagnostics.push(report);
         } else {
-            report_unrepeated(diagnostics, [report]);
+            specialisation_reports.push(report);
         }
     }
+    report_unrepeated(diagnostics, specialisation_reports);
 }
 
 /// Whether `to` is `from`, or is reached from it through `targets`.

@@ -17,14 +17,15 @@ use crate::structure_names;
 /// substitution was built for.
 pub(crate) struct Substitution {
     arguments: Vec<SubstitutedParameter>,
+    /// Each type parameter with its argument's type: the structure named by
+    /// how a type the reader reads spells the argument
+    /// ([`structure_names::spelling`]).
+    types: HashMap<String, Type>,
 }
 
 struct SubstitutedParameter {
     parameter: String,
     argument: DefinitionName,
-    /// How a type the reader reads spells `argument`
-    /// ([`structure_names::spelling`]).
-    spelling: String,
 }
 
 impl Substitution {
@@ -32,6 +33,7 @@ impl Substitution {
     pub(crate) fn none() -> Self {
         Self {
             arguments: Vec::new(),
+            types: HashMap::new(),
         }
     }
 
@@ -44,17 +46,23 @@ impl Substitution {
         generic: &TopologyTemplate,
         reader: &ModuleContext<'_>,
     ) -> Self {
-        let arguments = generic
+        let arguments: Vec<SubstitutedParameter> = generic
             .type_params
             .iter()
             .zip(specialisation.type_arguments())
             .map(|(param, argument)| SubstitutedParameter {
                 parameter: param.name.clone(),
                 argument: argument.clone(),
-                spelling: structure_names::spelling(argument, reader),
             })
             .collect();
-        Self { arguments }
+        let types = arguments
+            .iter()
+            .map(|substituted| {
+                let spelling = structure_names::spelling(&substituted.argument, reader);
+                (substituted.parameter.clone(), Type::StructureRef(spelling))
+            })
+            .collect();
+        Self { arguments, types }
     }
 
     /// The argument the type parameter `parameter` is given.
@@ -79,32 +87,18 @@ impl Substitution {
             .map(|substituted| substituted.parameter.as_str())
     }
 
-    /// Each type parameter with its argument's type: the structure named by
-    /// the argument's spelling for the reader.
-    pub(crate) fn types(&self) -> HashMap<String, Type> {
-        self.arguments
-            .iter()
-            .map(|substituted| {
-                (
-                    substituted.parameter.clone(),
-                    Type::StructureRef(substituted.spelling.clone()),
-                )
-            })
-            .collect()
-    }
-
     /// `ty` with each type parameter replaced by its argument's type.
     pub(crate) fn substitute(&self, ty: &Type) -> Type {
-        if self.arguments.is_empty() {
+        if self.types.is_empty() {
             return ty.clone();
         }
-        substituted_type(ty, &self.types())
+        substituted_type(ty, &self.types)
     }
 
     /// `generic` with each type parameter replaced by its argument. It keeps
     /// the generic's own name, so a scope and a diagnostic read the
     /// definition as written.
     pub(crate) fn template(&self, generic: &TopologyTemplate) -> TopologyTemplate {
-        substituted_template(generic, generic.name.clone(), &self.types())
+        substituted_template(generic, generic.name.clone(), &self.types)
     }
 }
