@@ -6,6 +6,7 @@ exports; tested by tests/infra/test_rust_construct_ratchet.py.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -166,6 +167,27 @@ class RowResult:
         row = self.row
         return (f"{row.row_id} {self.count}/{row.baseline} "
                 f"(target {row.target}, lowered by {row.lowered_by})")
+
+
+def is_excluded(path: str, excluded, excluded_names=()) -> bool:
+    """Whether `path` equals an excluded file entry, lies under an excluded
+    directory entry (one ending in '/'), or has a file name matching an
+    excluded name pattern."""
+    name = path.rsplit("/", 1)[-1]
+    return (any(path.startswith(entry) if entry.endswith("/") else path == entry
+                for entry in excluded)
+            or any(fnmatch.fnmatchcase(name, pattern) for pattern in excluded_names))
+
+
+def scan_set(root, globs, excluded=(), excluded_names=()) -> tuple[str, ...]:
+    """The sorted repo-relative posix paths of the files the globs match, minus
+    every path is_excluded drops: a row's `paths` for a production scope the
+    lexer cannot cut, such as a file a parent declares `#[cfg(test)] mod x;`."""
+    root = Path(root)
+    matched = {path.relative_to(root).as_posix()
+               for glob in globs for path in root.glob(glob) if path.is_file()}
+    return tuple(sorted(path for path in matched
+                        if not is_excluded(path, excluded, excluded_names)))
 
 
 def _batch_label(paths: list[Path]) -> str:
