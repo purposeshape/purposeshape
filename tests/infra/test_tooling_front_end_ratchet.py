@@ -41,6 +41,8 @@ def production(root, globs, excluded=()):
 # In the CODE view a literal argument reads `""`, so the look-ahead keeps fixed
 # placeholder names ("test", "_target") out; an argument on the next line counts.
 MODULE_PATH_FROM_NAME = re.compile(r'\bModulePath::single\((?!\s*")')
+STDLIB_ROOT_LITERAL = re.compile(r'"crates/reify-compiler/stdlib"')
+IMPORT_RESOLVER_CALL = re.compile(r'\.resolve_import_path\(')
 
 
 def rows(root):
@@ -58,6 +60,20 @@ def rows(root):
                 baseline=1, target=0,
                 lowered_by="reify-cli's module_path_for_file onto γ #8778's "
                            "module_path_for_entry (follow-up filed from #8755)"),
+        rcr.Row(row_id="stdlib-root-literal",
+                construct=STDLIB_ROOT_LITERAL,
+                view=rcr.View.STARTS_IN_CODE,
+                paths=production(root, (RUST_SOURCES, GUI_SOURCES)),
+                baseline=6, target=1,
+                lowered_by="μ #8769 (reify_compiler::module_dag::dev_stdlib_root "
+                           "is the one home)"),
+        rcr.Row(row_id="stdlib-import-resolver",
+                construct=IMPORT_RESOLVER_CALL,
+                view=rcr.View.CODE,
+                paths=production(root, (LSP_SOURCES,)),
+                baseline=3, target=1,
+                lowered_by="μ #8769 (one import_resolver over the stdlib root "
+                           "resolved at initialize)"),
     )
 
 
