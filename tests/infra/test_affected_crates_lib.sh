@@ -354,34 +354,40 @@ assert "affected_crates(occt-seed) equals occt_touching_set (both delegate to th
     _check_occt_seed_matches_touching_set
 
 # ---------------------------------------------------------------------------
-# Task 5124: direct exercise of the extracted shared helper.
+# Task 5124 (repointed by task 9319): the lib's public closure entry, seeded
+# by NAME.
 #
-# _reify_compile_closure (scripts/occt-scope-lib.sh) is the single
-# implementation of the adj_normal/adj_dev + normal_closure model that both
-# occt_touching_set and _reverse_closure delegate to. This calls it directly
-# (bypassing both wrappers) to guard against a helper that silently returns
-# nothing — a regression the drift-guard assert above would miss if both
-# wrappers happened to be broken identically.
+# affected_crates_closure (scripts/affected-crates-lib.sh) takes seed crate
+# names on argv. The drift guard above reaches it through affected_crates'
+# path attribution; this seeds it with reify-kernel-occt directly and compares
+# it against occt-scope-lib.sh's independent public occt_touching_set. The
+# seed-membership check guards against a closure that loses its own seed on
+# both sides at once, which the equality alone would miss.
+#
+# Real cargo, so this stays ahead of every cargo() stub section below.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Task 5124: _reify_compile_closure direct exercise ---"
+echo "--- Task 5124: affected_crates_closure seeded by name ---"
 
-_check_compile_closure_matches_occt() {
-    local from_helper from_occt
-    from_helper="$(cargo metadata --format-version 1 2>/dev/null | _reify_compile_closure reify-kernel-occt | sort -u)"
+_check_closure_entry_matches_occt() {
+    local from_entry from_occt
+    from_entry="$(affected_crates_closure reify-kernel-occt | sort -u)"
     from_occt="$(occt_touching_set | sort -u)"
-    [ "$from_helper" = "$from_occt" ]
+    echo "affected_crates_closure reify-kernel-occt: [${from_entry//$'\n'/ }]"
+    echo "occt_touching_set:                         [${from_occt//$'\n'/ }]"
+    [ "$from_entry" = "$from_occt" ]
 }
-assert "_reify_compile_closure(reify-kernel-occt) equals occt_touching_set" \
-    _check_compile_closure_matches_occt
+assert "affected_crates_closure reify-kernel-occt equals occt_touching_set" \
+    _check_closure_entry_matches_occt
 
-_check_compile_closure_contains_seed() {
+_check_closure_entry_contains_seed() {
     local out
-    out="$(cargo metadata --format-version 1 2>/dev/null | _reify_compile_closure reify-kernel-occt)" || return 1
+    out="$(affected_crates_closure reify-kernel-occt)" || return 1
+    echo "affected_crates_closure reify-kernel-occt: [${out//$'\n'/ }]"
     grep -qx reify-kernel-occt <<< "$out"
 }
-assert "_reify_compile_closure(reify-kernel-occt) contains reify-kernel-occt (seed itself)" \
-    _check_compile_closure_contains_seed
+assert "affected_crates_closure reify-kernel-occt contains reify-kernel-occt (the seed itself)" \
+    _check_closure_entry_contains_seed
 
 # ---------------------------------------------------------------------------
 # Task 4938 Fix #2 composition guard: the tests/infra/* non-crate allowlist
@@ -1483,7 +1489,7 @@ _check_closure_of_unknown_seed_is_empty() {
     _closure_cli_run "$_CLOSURE_META" nope || return 1
     [ "$_CLOSURE_RUN_RC" = "0" ] && [ -z "$_CLOSURE_RUN_OUT" ]
 }
-assert "closure of a seed naming no package prints nothing and exits 0 (affected_crates' C5 rule owns that case)" \
+assert "closure of a seed naming no package prints nothing and exits 0 (affected_crates_closure owns the C5 rule for that case)" \
     _check_closure_of_unknown_seed_is_empty
 
 # Non-zero because the METADATA is bad, not because argv was refused: an
@@ -1497,16 +1503,53 @@ assert "closure exits non-zero on unparseable metadata ({)" \
 assert "closure exits non-zero on metadata missing its keys ({})" \
     _check_closure_rejects_metadata '{}'
 
-# occt_touching_set's entry point: the sourced shim prints what the CLI does.
-_check_sourced_compile_closure_matches() {
-    local out rc
+# The lib's public closure entry over the same workspace. The cargo() stub
+# lives in the command substitution's subshell, so it never leaks into a later
+# real-cargo block, and it answers only `metadata`, so a wrong invocation
+# fails instead of being served. Sets _CLOSURE_ENTRY_{RC,OUT,ERR}.
+_CLOSURE_ENTRY_RC=""
+_CLOSURE_ENTRY_OUT=""
+_CLOSURE_ENTRY_ERR=""
+_closure_entry_run() {
+    local errf
     _closure_meta_once || return 1
-    out="$(_reify_compile_closure A <<<"$_CLOSURE_META")" && rc=0 || rc=$?
-    echo "_reify_compile_closure A -> rc=$rc out=[${out//$'\n'/ }]"
-    [ "$rc" = "0" ] && [ "$out" = "$_CLOSURE_EXPECTED" ]
+    errf="$(mktemp "${TMPDIR:-/tmp}/reify-closure-entry-err.XXXXXX")" || return 1
+    _CLOSURE_ENTRY_OUT="$(
+        cargo() { [ "${1:-}" = metadata ] || return 1; printf '%s\n' "$_CLOSURE_META"; }
+        affected_crates_closure "$@" 2>"$errf"
+    )" && _CLOSURE_ENTRY_RC=0 || _CLOSURE_ENTRY_RC=$?
+    _CLOSURE_ENTRY_ERR="$(cat "$errf")"
+    rm -f "$errf"
+    echo "affected_crates_closure $* -> rc=$_CLOSURE_ENTRY_RC out=[${_CLOSURE_ENTRY_OUT//$'\n'/ }] stderr=[$_CLOSURE_ENTRY_ERR]"
 }
-assert "occt-scope-lib.sh's _reify_compile_closure A prints the same A B E F G" \
-    _check_sourced_compile_closure_matches
+
+_check_closure_entry_of_seed_is_exact() {
+    _closure_entry_run A || return 1
+    [ "$_CLOSURE_ENTRY_RC" = "0" ] && [ "$_CLOSURE_ENTRY_OUT" = "$_CLOSURE_EXPECTED" ]
+}
+assert "affected_crates_closure A over the synthetic workspace prints exactly A B E F G, exit 0" \
+    _check_closure_entry_of_seed_is_exact
+
+_check_closure_entry_of_unknown_seed_is_ALL() {
+    _closure_entry_run nope || return 1
+    [ "$_CLOSURE_ENTRY_RC" = "0" ] && [ "$_CLOSURE_ENTRY_OUT" = "ALL" ]
+}
+assert "affected_crates_closure of a seed naming no package prints exactly ALL (C5), exit 0" \
+    _check_closure_entry_of_unknown_seed_is_ALL
+
+_check_closure_entry_of_unknown_seed_names_cause() {
+    _closure_entry_run nope || return 1
+    [[ "$_CLOSURE_ENTRY_ERR" == *"seed crate(s) resolved to no workspace package — falling back to ALL"* ]]
+}
+assert "affected_crates_closure of a seed naming no package names the unresolvable-seed cause on stderr" \
+    _check_closure_entry_of_unknown_seed_names_cause
+
+_check_closure_entry_of_no_seeds_is_empty() {
+    _closure_entry_run || return 1
+    [ "$_CLOSURE_ENTRY_RC" = "0" ] && [ -z "$_CLOSURE_ENTRY_OUT" ]
+}
+assert "affected_crates_closure with no seeds prints nothing and exits 0" \
+    _check_closure_entry_of_no_seeds_is_empty
 
 # ---------------------------------------------------------------------------
 # GUARD (task 8662): a lib that runs the module refuses to load without it,
@@ -1626,13 +1669,13 @@ echo "--- Amendment (tasks 6277/6292): cargo metadata invoked with --locked --of
 # same captured argv rather than re-stubbing and re-running per flag.
 _RECORDED_CARGO_ARGV=""
 
-_record_reverse_closure_cargo_argv() {
+_record_closure_cargo_argv() {
     [ -n "$_RECORDED_CARGO_ARGV" ] && return 0
     local argv_file
     argv_file="$(mktemp "${TMPDIR:-/tmp}/reify-cargo-argv.XXXXXX")" || return 1
-    # shellcheck disable=SC2317  # invoked indirectly, via _reverse_closure
+    # shellcheck disable=SC2317  # invoked indirectly, via affected_crates_closure
     cargo() { printf '%s\n' "$*" >"$argv_file"; return 1; }
-    affected_crates crates/reify-core/src/lib.rs >/dev/null
+    affected_crates_closure reify-core >/dev/null
     _RECORDED_CARGO_ARGV="$(cat "$argv_file" 2>/dev/null)"
     rm -f "$argv_file"
     return 0
@@ -1645,23 +1688,23 @@ _recorded_cargo_argv_report() {
 }
 
 _check_cargo_invoked_with_locked() {
-    _record_reverse_closure_cargo_argv || return 1
+    _record_closure_cargo_argv || return 1
     _recorded_cargo_argv_report
     case "$_RECORDED_CARGO_ARGV" in
         metadata*--locked*) return 0 ;;
         *) return 1 ;;
     esac
 }
-assert "_reverse_closure invokes cargo metadata with --locked" _check_cargo_invoked_with_locked
+assert "affected_crates_closure invokes cargo metadata with --locked" _check_cargo_invoked_with_locked
 
 _check_cargo_invoked_with_offline() {
-    _record_reverse_closure_cargo_argv || return 1
+    _record_closure_cargo_argv || return 1
     _recorded_cargo_argv_report
     case "$_RECORDED_CARGO_ARGV" in
         metadata*--offline*) return 0 ;;
         *) return 1 ;;
     esac
 }
-assert "_reverse_closure invokes cargo metadata with --offline" _check_cargo_invoked_with_offline
+assert "affected_crates_closure invokes cargo metadata with --offline" _check_cargo_invoked_with_offline
 
 test_summary
