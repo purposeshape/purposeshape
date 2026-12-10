@@ -556,9 +556,9 @@ runs against P1's landed net)
   enums. A local trait's defaults, the importer's ambient defaults and a conformer's
   override bodies keep the importer's full hidden set, and an imported trait's default
   still cannot name a third module's non-pub enum. The pins are the esc-5525-9 tests in
-  `cli_cross_kind_crossing.rs`. `Type::Enum`
-  still names an enum without its module, so a same-named enum can capture the
-  type-directed lookup and an enum two imports deep misses it; that is task #11339. A variant-payload field is a type position: before λ, a
+  `cli_cross_kind_crossing.rs`. `Type::Enum` still names an enum without its module, so a
+  same-named enum can capture the type-directed lookup and an enum two imports deep misses
+  it; that is task #11339. A variant-payload field is a type position: before λ, a
   non-generic enum's payload type that resolved to nothing became `Type::Error` without
   a diagnostic, so the narrowing would have surfaced as a silent `undef` field; it now
   draws the same `unresolved type` Error a `param` type does. The pin the 2026-11-23
