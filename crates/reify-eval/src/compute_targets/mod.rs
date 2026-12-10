@@ -214,7 +214,7 @@ pub(crate) fn sampled_rotation_field(sf: SampledField) -> Value {
 /// Derive the `rotation` [`SampledField`] from the `curl` one: ω = ∇×u / 2.
 ///
 /// Halves every `data` entry onto a `"rotation"` field on curl's grid (see
-/// [`sampled_field_on_grid_of`]), so the rotation channel shares the curl
+/// [`SampledField::with_data`]), so the rotation channel shares the curl
 /// channel's Regular3D grid exactly — no extra BVH resample pass, and
 /// bit-identical node coordinates.
 ///
@@ -234,11 +234,7 @@ pub(crate) fn sampled_rotation_field(sf: SampledField) -> Value {
 /// reconstruct with a correct `.rotation`. [`shear_angles_sf_from_gradient`]
 /// follows the same rule.
 pub(crate) fn rotation_sf_from_curl(curl_sf: &SampledField) -> SampledField {
-    sampled_field_on_grid_of(
-        curl_sf,
-        "rotation",
-        curl_sf.data.iter().map(|c| c / 2.0).collect(),
-    )
+    curl_sf.with_data("rotation", curl_sf.data.iter().map(|c| c / 2.0).collect())
 }
 
 /// Derive the `shear_angles` [`SampledField`] from the stride-9 row-major
@@ -246,7 +242,7 @@ pub(crate) fn rotation_sf_from_curl(curl_sf: &SampledField) -> SampledField {
 /// (γ_yz, γ_zx, γ_xy) with γ_ij = g_ij + g_ji = 2·ε_ij.
 ///
 /// A linear projection of each node's ∇u, so it lands on gradient's grid (see
-/// [`sampled_field_on_grid_of`]) with no extra BVH pass. Derived at wrap time
+/// [`SampledField::with_data`]) with no extra BVH pass. Derived at wrap time
 /// and persisted nowhere, for the same reason as [`rotation_sf_from_curl`].
 ///
 /// `None` when `grad_sf.data` is not stride-9: the slab may come from a decoded
@@ -261,26 +257,7 @@ pub(crate) fn shear_angles_sf_from_gradient(grad_sf: &SampledField) -> Option<Sa
         .chunks_exact(9)
         .flat_map(|g| [g[5] + g[7], g[6] + g[2], g[1] + g[3]])
         .collect();
-    Some(sampled_field_on_grid_of(grad_sf, "shear_angles", shears))
-}
-
-/// A new `data` payload named `name` on `source`'s grid: every grid-metadata
-/// field is carried through verbatim, without cloning `source.data`.
-///
-/// The one constructor behind every wrap-time derived channel. The exhaustive
-/// struct literal makes a new [`SampledField`] field a compile error here.
-fn sampled_field_on_grid_of(source: &SampledField, name: &str, data: Vec<f64>) -> SampledField {
-    SampledField {
-        name: name.to_string(),
-        kind: source.kind,
-        bounds_min: source.bounds_min.clone(),
-        bounds_max: source.bounds_max.clone(),
-        spacing: source.spacing.clone(),
-        axis_grids: source.axis_grids.clone(),
-        interpolation: source.interpolation,
-        data,
-        oob_emitted: std::sync::atomic::AtomicBool::new(false),
-    }
+    Some(grad_sf.with_data("shear_angles", shears))
 }
 
 /// Wrap a [`SampledField`] as a `shear_angles` `Value::Field`.

@@ -86,8 +86,6 @@
 //! by the existing `is_finite()` reduction, matching
 //! `solve_elastic_static_e2e.rs`'s window-skip logic.
 
-use std::sync::atomic::AtomicBool;
-
 use reify_core::Type;
 use reify_ir::{FieldSourceKind, SampledField, Value};
 
@@ -757,8 +755,8 @@ fn compute_extremum(field_val: &Value, find_min: bool) -> Value {
 ///
 /// # Result
 ///
-/// Returns a fresh `SampledField` copying `sf`'s grid metadata with
-/// `data = projected_scalars` and `oob_emitted: AtomicBool::new(false)`.
+/// Returns `sf.with_data(sf.name, projected_scalars)`: a fresh stride-1
+/// `SampledField` on `sf`'s grid (see [`SampledField::with_data`]).
 fn project_sampled_windows(
     sf: &SampledField,
     stride: usize,
@@ -775,17 +773,7 @@ fn project_sampled_windows(
         projected.push(project_fn(&sf.data[i * stride..i * stride + stride]));
     }
 
-    Some(SampledField {
-        name: sf.name.clone(),
-        kind: sf.kind,
-        bounds_min: sf.bounds_min.clone(),
-        bounds_max: sf.bounds_max.clone(),
-        spacing: sf.spacing.clone(),
-        axis_grids: sf.axis_grids.clone(),
-        interpolation: sf.interpolation,
-        data: projected,
-        oob_emitted: AtomicBool::new(false),
-    })
+    Some(sf.with_data(sf.name.clone(), projected))
 }
 
 /// Generic: project a Sampled tensor field's 9-float windows to a stride-1
@@ -816,8 +804,8 @@ fn project_sampled_windows(
 ///
 /// # Result
 ///
-/// Returns a fresh `SampledField` copying `sf`'s grid metadata with
-/// `data = projected_scalars` and `oob_emitted: AtomicBool::new(false)`.
+/// Returns `sf.with_data(sf.name, projected_scalars)`: a fresh stride-1
+/// `SampledField` on `sf`'s grid (see [`SampledField::with_data`]).
 fn project_sampled_tensor_windows(
     tensor_field: &Value,
     project_fn: impl Fn(&[f64]) -> f64,

@@ -33,7 +33,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use reify_core::{Diagnostic, DiagnosticCode, Type};
 use reify_ir::{FieldSourceKind, SampledField, Value};
@@ -348,30 +347,9 @@ fn linear_combine(args: &[Value]) -> Value {
         None => Value::Undef,
     };
 
-    // Build output SampledFields: clone only lightweight metadata from reference;
-    // the accumulated data buffers are moved directly into the output.
-    let out_disp_sf = SampledField {
-        name: "linear_combine".to_string(),
-        kind: ref_disp_sf.kind,
-        bounds_min: ref_disp_sf.bounds_min.clone(),
-        bounds_max: ref_disp_sf.bounds_max.clone(),
-        spacing: ref_disp_sf.spacing.clone(),
-        axis_grids: ref_disp_sf.axis_grids.clone(),
-        interpolation: ref_disp_sf.interpolation,
-        data: combined_disp,
-        oob_emitted: AtomicBool::new(false),
-    };
-    let out_stress_sf = SampledField {
-        name: "linear_combine".to_string(),
-        kind: ref_stress_sf.kind,
-        bounds_min: ref_stress_sf.bounds_min.clone(),
-        bounds_max: ref_stress_sf.bounds_max.clone(),
-        spacing: ref_stress_sf.spacing.clone(),
-        axis_grids: ref_stress_sf.axis_grids.clone(),
-        interpolation: ref_stress_sf.interpolation,
-        data: combined_stress,
-        oob_emitted: AtomicBool::new(false),
-    };
+    // The accumulated data buffers move onto the reference cases' grids.
+    let out_disp_sf = ref_disp_sf.with_data("linear_combine", combined_disp);
+    let out_stress_sf = ref_stress_sf.with_data("linear_combine", combined_stress);
 
     let out_disp_field = Value::Field {
         domain_type: ref_disp_dom.clone(),
@@ -545,17 +523,7 @@ fn to_global(args: &[Value]) -> Value {
     }
 
     // Carry the stress field's grid metadata; only the data buffer is new.
-    let out_sf = SampledField {
-        name: "to_global".to_string(),
-        kind: stress_sf.kind,
-        bounds_min: stress_sf.bounds_min.clone(),
-        bounds_max: stress_sf.bounds_max.clone(),
-        spacing: stress_sf.spacing.clone(),
-        axis_grids: stress_sf.axis_grids.clone(),
-        interpolation: stress_sf.interpolation,
-        data: out_data,
-        oob_emitted: AtomicBool::new(false),
-    };
+    let out_sf = stress_sf.with_data("to_global", out_data);
     Value::Field {
         domain_type: stress_dom.clone(),
         codomain_type: stress_cod.clone(),
@@ -1133,25 +1101,7 @@ fn envelope_tensor_projection(
         // Construct a per-case projected SampledField with stride-1 scalar
         // codomain. Grid metadata propagates unchanged from the input — only
         // the data buffer length changes (grid_count * stride → grid_count).
-        //
-        // `oob_emitted: AtomicBool::new(false)` is a fresh diagnostic flag,
-        // not inherited from the source `sf`: the projected field is an
-        // internal-only intermediary handed straight to `envelope_reduce`
-        // and never directly OOB-queried by user code, so there is no
-        // user-visible duplicate-warning surface to suppress. Keeping the
-        // flag fresh preserves the simple "one diagnostic per
-        // distinctly-instantiated SampledField" mental model.
-        let projected_sf = SampledField {
-            name: sf.name.clone(),
-            kind: sf.kind,
-            bounds_min: sf.bounds_min.clone(),
-            bounds_max: sf.bounds_max.clone(),
-            spacing: sf.spacing.clone(),
-            axis_grids: sf.axis_grids.clone(),
-            interpolation: sf.interpolation,
-            data: scalar_data,
-            oob_emitted: AtomicBool::new(false),
-        };
+        let projected_sf = sf.with_data(sf.name.clone(), scalar_data);
         let projected_field = Value::Field {
             domain_type: dom.clone(),
             codomain_type: scalar_quantity,
@@ -1674,17 +1624,7 @@ fn envelope_reduce(args: &[Value], find_min: bool) -> Value {
         }
     }
 
-    let result_sf = SampledField {
-        name: "envelope".to_string(),
-        kind: ref_sf.kind,
-        bounds_min: ref_sf.bounds_min.clone(),
-        bounds_max: ref_sf.bounds_max.clone(),
-        spacing: ref_sf.spacing.clone(),
-        axis_grids: ref_sf.axis_grids.clone(),
-        interpolation: ref_sf.interpolation,
-        data: out_data,
-        oob_emitted: AtomicBool::new(false),
-    };
+    let result_sf = ref_sf.with_data("envelope", out_data);
 
     // codomain_type and domain_type are propagated unchanged from the
     // validated reference case — pinned by
