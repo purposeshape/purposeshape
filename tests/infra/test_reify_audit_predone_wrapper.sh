@@ -620,18 +620,23 @@ posture_run() {
     set -e
 }
 
+# posture_lines <file>: the file's posture lines, i.e. the lines that START
+# with the prefix (the usage text mentions the line indented, which is not one).
+posture_lines() {
+    awk -v p="$POSTURE_PREFIX" 'index($0, p) == 1' "$1"
+}
+
 # posture_lines_are <stderr-file> <expected-line>: the file holds exactly one
 # posture line, and it is <expected-line>.
 posture_lines_are() {
-    [ "$(grep -cF -- "$POSTURE_PREFIX" "$1")" -eq 1 ] \
-        && [ "$(grep -F -- "$POSTURE_PREFIX" "$1")" = "$2" ]
+    [ "$(posture_lines "$1")" = "$2" ]
 }
 
 # posture_precedes_marker <stderr-file>: the posture line comes before the
 # stub detector's marker line.
 posture_precedes_marker() {
     local posture_at marker_at
-    posture_at=$(grep -nF -m1 -- "$POSTURE_PREFIX" "$1" | cut -d: -f1)
+    posture_at=$(awk -v p="$POSTURE_PREFIX" 'index($0, p) == 1 { print NR; exit }' "$1")
     marker_at=$(grep -nxF -m1 -- "stub-detector-stderr" "$1" | cut -d: -f1)
     [ -n "$posture_at" ] && [ -n "$marker_at" ] && [ "$posture_at" -lt "$marker_at" ]
 }
@@ -653,14 +658,15 @@ assert "11b: under STRICT=1 the posture line precedes the detector's own stderr"
     posture_precedes_marker "$POSTURE_TMPDIR/strict.err"
 
 posture_run "$POSTURE_TMPDIR/help.err" -u REIFY_AUDIT_FRESHNESS_STRICT -- --help
-assert "11c: --help prints no posture line" \
-    bash -c '! grep -qF -- "$1" "$2"' -- "$POSTURE_PREFIX" "$POSTURE_TMPDIR/help.err"
+bash "$WRAPPER" --help > "$POSTURE_TMPDIR/help.out" 2>/dev/null || true
+assert "11c: --help prints no posture line on stderr" \
+    test -z "$(posture_lines "$POSTURE_TMPDIR/help.err")"
 assert "11c: --help's usage text (stdout) prints no posture line either" \
-    bash -c '! bash "$1" --help 2>/dev/null | grep -qF -- "$2"' -- "$WRAPPER" "$POSTURE_PREFIX"
+    test -z "$(posture_lines "$POSTURE_TMPDIR/help.out")"
 
 posture_run "$POSTURE_TMPDIR/notask.err" -u REIFY_AUDIT_FRESHNESS_STRICT -- --pre-done
 assert "11c: the missing---task error path prints no posture line" \
-    bash -c '! grep -qF -- "$1" "$2"' -- "$POSTURE_PREFIX" "$POSTURE_TMPDIR/notask.err"
+    test -z "$(posture_lines "$POSTURE_TMPDIR/notask.err")"
 assert "11c: the missing---task error path still says why" \
     bash -c 'grep -qF "requires --task" "$1"' -- "$POSTURE_TMPDIR/notask.err"
 
