@@ -9876,4 +9876,164 @@ mod tests {
             );
         }
     }
+
+    // ── typed transform primitives (S6 ε) ──────────────────────────────────────
+
+    use super::{compose_transforms, transform_identity, transform_inverse, transform_log};
+
+    fn zero_norm_quat_transform() -> Value {
+        make_transform(
+            Value::Orientation {
+                w: 0.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+            0.0,
+        )
+    }
+
+    fn dimensionless_translation_transform() -> Value {
+        make_transform_with_translation([Value::Real(1.0), Value::Real(2.0), Value::Real(3.0)])
+    }
+
+    fn assert_vec3_of_zeros(v: &Value, dimension: DimensionVector, label: &str) {
+        let Value::Vector(items) = v else {
+            panic!("{label}: expected a Vector3, got {v:?}");
+        };
+        assert_eq!(items.len(), 3, "{label}: expected 3 components, got {items:?}");
+        for (i, item) in items.iter().enumerate() {
+            assert!(
+                matches!(item, Value::Scalar { .. }) && item.dimension() == dimension,
+                "{label}[{i}] must be a {dimension:?} Scalar, got {item:?}"
+            );
+            assert_eq!(item.as_f64(), Some(0.0), "{label}[{i}] must be zero");
+        }
+    }
+
+    #[test]
+    fn typed_transform_identity_is_the_builtin_identity() {
+        let identity = transform_identity();
+        assert!(identity == eval_builtin("transform3_identity", &[]));
+        let spelled = Value::Transform {
+            rotation: Box::new(Value::Orientation {
+                w: 1.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            }),
+            translation: Box::new(Value::Vector(vec![
+                Value::length(0.0),
+                Value::length(0.0),
+                Value::length(0.0),
+            ])),
+        };
+        assert!(identity == spelled, "got {identity:?}");
+    }
+
+    #[test]
+    fn typed_transform_inverse_composes_to_identity() {
+        let t = make_transform(make_rot90z(), 1.0, 2.0, 3.0);
+        let composed = compose_transforms(&t, &transform_inverse(&t));
+        let Value::Transform {
+            rotation,
+            translation,
+        } = composed
+        else {
+            panic!("expected Transform, got {composed:?}");
+        };
+        assert_orientation_approx!(*rotation, 1.0, 0.0, 0.0, 0.0, sign_insensitive = 1e-12);
+        let Value::Vector(items) = *translation else {
+            panic!("expected Vector3 translation");
+        };
+        assert_eq!(items.len(), 3);
+        for (i, item) in items.iter().enumerate() {
+            assert!(
+                matches!(item, Value::Scalar { .. }) && item.dimension() == DimensionVector::LENGTH,
+                "translation[{i}] must be a LENGTH Scalar, got {item:?}"
+            );
+            let v = item.as_f64().unwrap();
+            assert!(v.abs() < 1e-12, "translation[{i}] = {v}, expected ~0");
+        }
+    }
+
+    #[test]
+    fn typed_transform_inverse_rejects_what_the_builtin_rejects() {
+        for (label, operand) in [
+            ("non-Transform", Value::Real(1.0)),
+            ("zero-norm quaternion", zero_norm_quat_transform()),
+            ("dimensionless translation", dimensionless_translation_transform()),
+        ] {
+            assert!(
+                transform_inverse(&operand).is_undef(),
+                "{label}: transform_inverse must be Undef"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_transform_log_of_identity_is_zero_twist() {
+        let twist = transform_log(&transform_identity());
+        let Value::Map(m) = &twist else {
+            panic!("expected a twist Map, got {twist:?}");
+        };
+        let angular = m
+            .get(&Value::String("angular".to_string()))
+            .expect("twist has an angular half");
+        let linear = m
+            .get(&Value::String("linear".to_string()))
+            .expect("twist has a linear half");
+        assert_vec3_of_zeros(angular, DimensionVector::ANGLE, "angular");
+        assert_vec3_of_zeros(linear, DimensionVector::LENGTH, "linear");
+    }
+
+    #[test]
+    fn typed_transform_log_rejects_non_length_translation() {
+        assert!(transform_log(&dimensionless_translation_transform()).is_undef());
+        assert!(transform_log(&Value::Real(1.0)).is_undef());
+    }
+
+    #[test]
+    fn typed_primitives_match_their_builtins() {
+        let corpus = [
+            ("identity", transform_identity()),
+            (
+                "rot90z with translation",
+                make_transform(make_rot90z(), 1.0, 0.0, 0.0),
+            ),
+            (
+                "non-unit quaternion",
+                make_transform(
+                    Value::Orientation {
+                        w: 2.0,
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    1.0,
+                    -2.0,
+                    0.5,
+                ),
+            ),
+            (
+                "dimensionless translation",
+                dimensionless_translation_transform(),
+            ),
+            ("zero-norm quaternion", zero_norm_quat_transform()),
+            ("non-Transform", Value::Real(1.0)),
+        ];
+        for (label, operand) in corpus {
+            let operand_slice = std::slice::from_ref(&operand);
+            assert!(
+                transform_inverse(&operand) == eval_builtin("transform_inverse", operand_slice),
+                "{label}: transform_inverse drifted from its builtin"
+            );
+            assert!(
+                transform_log(&operand) == eval_builtin("transform_log", operand_slice),
+                "{label}: transform_log drifted from its builtin"
+            );
+        }
+    }
 }
