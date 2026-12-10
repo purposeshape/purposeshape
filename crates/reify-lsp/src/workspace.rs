@@ -193,6 +193,30 @@ mod tests {
         assert_eq!(resolve("missing"), None);
     }
 
+    #[test]
+    fn locate_finds_std_under_the_stdlib_root_and_never_in_the_workspace() {
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-ws-locate-");
+        let root = guard.path().join("root");
+        let custom_std = guard.path().join("custom-std");
+        std::fs::create_dir_all(root.join("std")).unwrap();
+        std::fs::create_dir_all(&custom_std).unwrap();
+        std::fs::write(root.join("parts.ri"), "parts").unwrap();
+        std::fs::write(root.join("std").join("units.ri"), "workspace std units").unwrap();
+        std::fs::write(custom_std.join("mymod.ri"), "std mymod").unwrap();
+        std::fs::write(custom_std.join("mod.ri"), "std root").unwrap();
+
+        let roots = WorkspaceRoots::resolve(root.clone(), Some(custom_std.clone()));
+
+        assert_eq!(roots.locate("std.mymod"), Some(custom_std.join("mymod.ri")));
+        assert_eq!(roots.locate("parts"), Some(root.join("parts.ri")));
+        assert_eq!(
+            roots.locate("std.units"),
+            None,
+            "a std path never lands in the workspace"
+        );
+        assert_eq!(roots.locate("std"), None, "a bare std names no module");
+    }
+
     /// `documents()` walks the workspace root recursively, collects only *.ri
     /// files, skips ignored directories, and serves a path present in the open
     /// buffers with its in-memory text instead of its on-disk content.
