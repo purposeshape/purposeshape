@@ -109,12 +109,12 @@ fn first_sub(members: &[MemberDecl]) -> SubDecl {
 }
 
 /// α headline signal, library-level: the committed target-surface fixture no
-/// longer trips the `check_and_lower!` "invalid sub" parse diagnostic.
+/// longer trips the leaf refusal's "invalid sub" parse diagnostic.
 ///
 /// The CLI renders this as `Parse error: invalid sub …`
-/// (`reify-cli/src/main.rs`), and the message itself is minted by the
-/// `check_and_lower!` macro in `ts_parser.rs` whenever the dispatched
-/// `sub_declaration` child `is_error()` or `has_error()`. Running
+/// (`reify-cli/src/main.rs`), and the message itself is minted by the leaf
+/// guard `lower_guarded` in `ts_parser.rs` when the dispatched `sub_declaration`
+/// child carries a CST fault its own lowering did not report. Running
 /// `reify_syntax::parse` directly gives the same signal without a binary build.
 ///
 /// Deliberately asserts only the ABSENCE of that one message — **not**
@@ -202,7 +202,7 @@ fn indexed_sub_emits_interim_unelaborated_diagnostic() {
     );
     assert!(
         !diag.message.contains("invalid sub"),
-        "the rejection must NOT reuse the `check_and_lower!` `invalid sub` \
+        "the rejection must NOT reuse the leaf refusal's `invalid sub` \
          wording — that string is the α headline signal asserted absent by \
          `surface_fixture_no_longer_emits_invalid_sub_parse_error`; got {:?}",
         diag.message
@@ -443,8 +443,8 @@ fn index_binder_and_domain_are_always_both_some_or_both_none() {
 /// see [`MALFORMED_DOMAIN_SOURCE`] for why `a.(b)` is the reproducer.
 ///
 /// The absence of `invalid sub` is asserted deliberately — that message is
-/// minted by `check_and_lower!` whenever the `sub_declaration` CST node
-/// `is_error()`/`has_error()`, so its absence is the in-crate proof that this
+/// minted by the leaf guard `lower_guarded` only when the `sub_declaration` CST
+/// node carries a fault, so its absence is the in-crate proof that this
 /// case is a genuine lowering failure over a clean CST rather than a
 /// parse-error artifact.
 #[test]
