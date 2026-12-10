@@ -24,10 +24,9 @@ pub fn module_name_from_uri(uri: &Url) -> &str {
 /// Return the declaration whose span contains `offset`,
 /// or `None` if the offset is outside all declarations.
 ///
-/// This is a free function that operates on `&[Declaration]` directly, so it can
-/// be used by callers that only have a `ParsedModule` (e.g., goto-def) without
-/// needing a full `AnalysisContext`.
-pub fn enclosing_decl_at(declarations: &[Declaration], offset: usize) -> Option<&Declaration> {
+/// Private: it is blind to purpose-nested structures, so callers asking which
+/// member list the cursor is in read [`innermost_member_scope_at`] instead.
+fn enclosing_decl_at(declarations: &[Declaration], offset: usize) -> Option<&Declaration> {
     for decl in declarations {
         let decl_span = match decl {
             Declaration::Structure(s) => s.span,
