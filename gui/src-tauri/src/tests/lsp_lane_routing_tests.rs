@@ -21,21 +21,15 @@ use reify_lsp::server::NotificationSink;
 /// being listed.
 const UNRECOGNISED_METHODS: [&str; 2] = ["textDocument/notAThing", ""];
 
-fn methods_of(concurrency: LspConcurrency) -> impl Iterator<Item = LspMethod> {
-    LspMethod::ALL
-        .into_iter()
-        .filter(move |method| method.concurrency() == concurrency)
-}
-
-/// (h) Order-sensitive methods — and every UNRECOGNISED method — route to the
-/// ORDERED lane.
+/// (h) Every UNRECOGNISED method routes to the ORDERED lane: an unclassified
+/// method must not acquire concurrency by not being listed.
 ///
 /// Compared by POINTER identity: two distinct lanes both answer a probe off the
-/// caller's thread, so only pointer equality says "the same queue". The
-/// unrecognised rows are what tell the structural default (unknown names are
-/// ordered) from the opposite spelling.
+/// caller's thread, so only pointer equality says "the same queue". Where each
+/// `LspMethod` goes is pinned by
+/// `every_method_takes_the_lane_its_concurrency_names`.
 #[test]
-fn order_sensitive_methods_route_to_the_ordered_lane() {
+fn unrecognised_methods_default_to_the_ordered_lane() {
     use crate::large_stack::LSP_LANE;
     use crate::lsp_bridge::lane_for_method;
 
@@ -46,16 +40,6 @@ fn order_sensitive_methods_route_to_the_ordered_lane() {
          would compare `None` to `None` and pass vacuously"
     );
 
-    for method in methods_of(LspConcurrency::Ordered) {
-        assert_eq!(
-            lane_for_method(method.as_str()).map(std::ptr::from_ref),
-            ordered,
-            "{method} mutates server-side state or is session lifecycle, so it \
-             must travel the single-consumer ORDERED lane — reordering two of \
-             these is corruption, not staleness"
-        );
-    }
-
     for method in UNRECOGNISED_METHODS {
         assert_eq!(
             lane_for_method(method).map(std::ptr::from_ref),
@@ -63,36 +47,6 @@ fn order_sensitive_methods_route_to_the_ordered_lane() {
             "{method:?} is not an arm `handle_request` accepts, so it must \
              default to the ORDERED lane. A future state-mutating method must \
              not acquire concurrency merely by not being classified."
-        );
-    }
-}
-
-/// (i) The read-only query methods route to the QUERY POOL — a different queue
-/// from the ordered lane, or (h) and (i) would both hold with nothing split.
-#[test]
-fn query_methods_route_to_the_query_pool() {
-    use crate::large_stack::{LSP_LANE, LSP_POOL};
-    use crate::lsp_bridge::lane_for_method;
-
-    let pool = LSP_POOL.sender().map(std::ptr::from_ref);
-    let ordered = LSP_LANE.sender().map(std::ptr::from_ref);
-    assert!(
-        pool.is_some(),
-        "precondition: the query pool must have started, or every row below \
-         would compare `None` to `None` and pass vacuously"
-    );
-    assert_ne!(
-        pool, ordered,
-        "the pool and the ordered lane must be DIFFERENT queues, or (h) and (i) \
-         would both hold with nothing actually split"
-    );
-
-    for method in methods_of(LspConcurrency::ConcurrentQuery) {
-        assert_eq!(
-            lane_for_method(method.as_str()).map(std::ptr::from_ref),
-            pool,
-            "{method} only reads server-side state, so it must travel the query \
-             pool — that is what bounds head-of-line blocking among queries"
         );
     }
 }
@@ -144,6 +98,12 @@ async fn the_classification_covers_every_dispatchable_method() {
 
 /// B4: every method takes the lane its concurrency class names. The class-to-lane
 /// mapping is pinned here; the method-to-class one is reify-lsp's.
+///
+/// `Ordered` names the single-consumer ordered lane, because reordering two
+/// state-mutating or lifecycle methods is corruption, not staleness.
+/// `ConcurrentQuery` names the query pool, a DIFFERENT queue, which is what
+/// bounds head-of-line blocking among queries. Compared by POINTER identity, as
+/// in (h).
 #[test]
 fn every_method_takes_the_lane_its_concurrency_names() {
     use crate::large_stack::{LSP_LANE, LSP_POOL};
@@ -511,15 +471,17 @@ impl ThreadNameSink {
 ///
 /// Asserted against `lsp_request_on_worker` itself: a wrapper gutted to
 /// `lsp_request_impl(..).await` would still return the right values, so (h),
-/// (i), (l) and (n) would all stay green. The observation is the sink:
+/// (l), (n) and `every_method_takes_the_lane_its_concurrency_names` would all
+/// stay green. The observation is the sink:
 /// `did_open` publishes diagnostics synchronously on whatever thread runs the
 /// handler, and broken source guarantees a publish.
 ///
 /// The query pool is covered by composition rather than observation, because no
 /// query publishes anything: `lsp_request_on_worker` is
-/// `lsp_request_on_lane(lane_for_method(&method), ..)` for every method, (i)
-/// shows `lane_for_method` returns `LSP_POOL`'s sender for every query,
-/// and (p) shows those consumers are real pool threads.
+/// `lsp_request_on_lane(lane_for_method(&method), ..)` for every method,
+/// `every_method_takes_the_lane_its_concurrency_names` shows `lane_for_method`
+/// returns `LSP_POOL`'s sender for every query, and (p) shows those consumers
+/// are real pool threads.
 #[tokio::test]
 async fn the_production_entry_point_runs_its_work_on_a_lane_thread() {
     use crate::large_stack::LSP_WORKER_THREAD_NAME;

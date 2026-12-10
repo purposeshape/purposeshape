@@ -253,10 +253,10 @@ async fn lsp_request_impl_null_literal_passes_json_parse_step() {
 // commands — these test the COMPOSITION the wrapper performs, not `main.rs`
 // source text.
 //
-// SCOPE: all fourteen of `InProcessLsp::handle_request`'s arms get the lane's
-// stack. Ten run inline in `handle_request`; the other four
-// (`textDocument/definition`, `prepareRename`, `rename`, `references`) run their
-// blocking work on the thread polling `handle_request`, because the bridge picks
+// SCOPE: every one of `InProcessLsp::handle_request`'s arms gets the lane's
+// stack. Those whose `LspMethod::runs_blocking_work` is false run inline in
+// `handle_request`; the rest run their blocking work on the thread polling
+// `handle_request`, because the bridge picks
 // `BlockingWorkPlacement::CallingThread` — pinned by
 // `lsp_bridge_answers_the_blocking_work_methods_with_the_blocking_pool_saturated`.
 //
@@ -292,9 +292,10 @@ fn lsp_bridge_arc_is_send_sync_and_static() {
 /// # Why the table spans the blocking-work arms too
 ///
 /// `hover` / `completion` / `documentSymbol` are the keystroke/cursor-frequency
-/// arms. `definition` and `references` are two of the four blocking-work arms,
-/// whose parse/compile work the bridge runs on the thread polling
-/// `handle_request` rather than on tokio's blocking pool (see
+/// arms. `definition` and `references` are blocking-work arms
+/// (`LspMethod::runs_blocking_work`), whose parse/compile work the bridge runs
+/// on the thread polling `handle_request` rather than on tokio's blocking pool
+/// (see
 /// `lsp_bridge_answers_the_blocking_work_methods_with_the_blocking_pool_saturated`),
 /// so through the lane they compute ON the lane. Including them pins that the
 /// deepest work the lane carries is just as invisible to the frontend.
@@ -503,13 +504,14 @@ fn lsp_bridge_answers_the_blocking_work_methods_with_the_blocking_pool_saturated
     }
 }
 
-/// Every query method of `blocking_work_requests` routes to `LSP_POOL`, as the
-/// placement test above assumes. Without this check, a handler that gained
-/// blocking work and a `blocking_work_requests` row but no `lane_for_method`
-/// arm would run that work on the size-1 ordered lane, and the placement test
-/// would still pass.
+/// Every method of `blocking_work_requests` routes to `LSP_POOL`, as the
+/// placement test above assumes. `LspMethod::runs_blocking_work` and
+/// `LspMethod::concurrency` are separate exhaustive matches: a method
+/// classified as running blocking work but `Ordered` would run that work on the
+/// size-1 ordered lane, and the placement test would still pass.
 ///
-/// Compared by pointer identity, as in `lsp_lane_routing_tests`' (i).
+/// Compared by pointer identity, as in `lsp_lane_routing_tests`'
+/// `every_method_takes_the_lane_its_concurrency_names`.
 #[test]
 fn blocking_work_methods_route_to_the_query_pool() {
     use reify_lsp::blocking_work::test_support::blocking_work_requests;

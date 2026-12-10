@@ -99,8 +99,9 @@ pub async fn lsp_request_impl(
 /// no depth cap) and `reify-compiler`'s recursive compile. A tokio worker gives
 /// that ~2 MiB of stack; a lane gives it
 /// [`crate::large_stack::COMPILE_STACK_SIZE`], on threads that live for the
-/// process. That covers every `handle_request` arm, the four blocking-work arms
-/// included (see [`LspBridge`]'s "Where blocking work runs").
+/// process. That covers every `handle_request` arm, those whose
+/// [`LspMethod::runs_blocking_work`] holds included (see [`LspBridge`]'s "Where
+/// blocking work runs").
 ///
 /// The lane is handed a FUTURE; choosing its driver is
 /// [`crate::large_stack::dispatch_async`]'s job.
