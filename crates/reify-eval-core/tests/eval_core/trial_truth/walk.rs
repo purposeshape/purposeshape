@@ -479,3 +479,83 @@ pub fn walk(
     }
     walk.failures.or_reached(walk.reached)
 }
+
+mod tests {
+    use super::{Deciding, Extent, Line, OfTheFillings, Play, cases, walk};
+    use crate::trial_truth::families::cells::cells_over_the_unknowns;
+    use crate::trial_truth::openers::Opener;
+    use crate::trial_truth::problem::{Problems, SetsOnTrial};
+    use crate::trial_truth::reached::Count;
+    use crate::trial_truth::reading::{Reading, Views};
+    use crate::trial_truth::route::Route;
+    use crate::trial_truth::template::{Family, Fillings, KindOfFamily};
+
+    /// Over the first six fillings of `family`: each single slot on trial,
+    /// each candidate alone, read in order, cold, by `first`, deciding by
+    /// `first_deciding`; and over the smallest of them, every set on trial,
+    /// the problem doubled, read in order and reversed, cold and after Q,
+    /// by `smallest`, deciding by `smallest_deciding`.
+    fn a_small_extent(
+        (first, first_deciding): (Opener, Deciding),
+        (smallest, smallest_deciding): (Opener, Deciding),
+    ) -> Extent {
+        let doubled = Play::each(
+            &[Problems::Doubled],
+            &[Reading::InOrder, Reading::Reversed],
+            Views::OneAtATime,
+            &[Route::Cold, Route::AfterTheRest],
+        );
+        Extent {
+            fillings: Fillings::TheFirst(6),
+            lines: vec![
+                Line {
+                    opener: first,
+                    fillings: OfTheFillings::Every,
+                    sets: SetsOnTrial::Singles,
+                    deciding: first_deciding,
+                    plays: Play::cold(&[Problems::Alone], &[Reading::InOrder]),
+                },
+                Line {
+                    opener: smallest,
+                    fillings: OfTheFillings::TheSmallest,
+                    sets: SetsOnTrial::SinglesAndPairs,
+                    deciding: smallest_deciding,
+                    plays: doubled,
+                },
+            ],
+        }
+    }
+
+    fn played(family: &Family, kind: KindOfFamily, extent: &Extent) -> u64 {
+        let walked = walk(family, kind, extent, &Opener::core);
+        let reached = walked.unwrap_or_else(|failures| panic!("{failures}"));
+        reached.of(Count::Cases)
+    }
+
+    #[test]
+    fn the_cases_an_extent_counts_are_the_cases_its_walk_plays() {
+        let family = cells_over_the_unknowns();
+        let fillings = family.fillings(Fillings::TheFirst(6));
+        let smallest = fillings.iter().filter(|filling| (family.smallest)(filling));
+        let smallest = smallest.count();
+        assert!(
+            smallest > 0 && smallest < fillings.len(),
+            "the fillings mix the smallest and others: {smallest} of {} smallest",
+            fillings.len()
+        );
+        let probe = a_small_extent(
+            (Opener::Probe, Deciding::Nothing),
+            (Opener::Probe, Deciding::Nothing),
+        );
+        let solve = a_small_extent(
+            (Opener::ReadingSolve, Deciding::TheFirst),
+            (Opener::ToySolve, Deciding::Every),
+        );
+        for (kind, extent) in [(KindOfFamily::Probe, probe), (KindOfFamily::Solve, solve)] {
+            let counted = cases(&family, kind, &extent) as u64;
+            let played = played(&family, kind, &extent);
+            assert!(played > 0, "{}: the walk played no case", kind.in_words());
+            assert_eq!(counted, played, "{}: counted against played", kind.in_words());
+        }
+    }
+}
