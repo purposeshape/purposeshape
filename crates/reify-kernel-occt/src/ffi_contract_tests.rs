@@ -183,6 +183,10 @@ fn occt_query_ffi_rejects_null_topology_shape() {
         ),
         ("query_bbox", fault_of(ffi::ffi::query_bbox(s))),
         (
+            "query_bbox_conservative",
+            fault_of(ffi::ffi::query_bbox_conservative(s)),
+        ),
+        (
             "query_inertia_tensor",
             fault_of(ffi::ffi::query_inertia_tensor(s, 1000.0)),
         ),
