@@ -7,7 +7,10 @@
 //! existing compile reports it. A `fn`, a `meta` block, a `match` with
 //! declarations, a `sketch` and an associated type are
 //! `MemberFormForbiddenInBraces`: each belongs to a definition, and the
-//! braces are none. An `auto` written anywhere in a member's own expressions
+//! braces are none. A `purpose` line is `PurposeApplicationMisplaced`: inside
+//! the braces `self` is the writer, so nothing there names the sub; the line
+//! belongs in the writer, with the sub as subject. An `auto` written anywhere
+//! in a member's own expressions
 //! is `AutoInSubBraces`: the `auto` is in the writer's text and the member
 //! would be the sub's, so it has no single owner. A `where` block's members
 //! are members of their own, each judged as it is lowered, unless the braces
@@ -36,6 +39,9 @@ enum Rejected<'d> {
     },
     /// Its form belongs to a definition, and the braces are none.
     Form(SourceSpan),
+    /// It applies the purpose `name`, which only the writer may apply to the
+    /// sub.
+    Purpose { name: &'d str, span: SourceSpan },
     /// It writes an `auto`, there, in its own expressions.
     Auto(SourceSpan),
 }
@@ -62,6 +68,13 @@ pub(crate) fn rejection(decl: &MemberDecl, sub: &str, writer: &str) -> Option<Di
             format!(
                 "a {} cannot be written in the braces of `{sub}`",
                 form_name(decl)
+            ),
+            span,
+        ),
+        Rejected::Purpose { name, span } => (
+            DiagnosticCode::PurposeApplicationMisplaced,
+            format!(
+                "a purpose applied in the braces of `{sub}`; write `purpose {name}(self.{sub})` in `{writer}`"
             ),
             span,
         ),
@@ -172,10 +185,13 @@ fn forbidden(decl: &MemberDecl) -> Option<Rejected<'_>> {
         MemberDecl::MatchArmDeclGroup(group) => Some(Rejected::Form(group.span)),
         MemberDecl::Sketch(sketch) => Some(Rejected::Form(sketch.span)),
         MemberDecl::AssociatedType(associated) => Some(Rejected::Form(associated.span)),
+        MemberDecl::PurposeApplication(applied) => Some(Rejected::Purpose {
+            name: &applied.name,
+            span: applied.span,
+        }),
         MemberDecl::Let(_)
         | MemberDecl::Constraint(_)
         | MemberDecl::ConstraintInst(_)
-        | MemberDecl::PurposeApplication(_)
         | MemberDecl::Minimize(_)
         | MemberDecl::Maximize(_)
         | MemberDecl::GuardedGroup(_)
@@ -213,8 +229,8 @@ fn form_name(decl: &MemberDecl) -> &'static str {
 }
 
 /// Where the first `auto` the member `decl` writes in its own expressions
-/// is.
-fn written_auto(decl: &MemberDecl) -> Option<SourceSpan> {
+/// is. A purpose's body is judged by the same walk (`purpose_body`).
+pub(crate) fn written_auto(decl: &MemberDecl) -> Option<SourceSpan> {
     own_expressions(decl)
         .into_iter()
         .flat_map(subexpressions)

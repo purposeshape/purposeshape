@@ -1859,7 +1859,7 @@ mod tests {
 
     /// An INLINE far operand naming an auto
     /// (`constraint t >= (if up then 3.0 else 5.0)` in
-    /// `tests/prd-gate/fixtures/discrete_mixed.ri`; pg-drift:allow — prose only; nothing compiled reads it) is read by HC4 as the HULL
+    /// `tests/prd-gate/fixtures/discrete_mixed.ri`) is read by HC4 as the HULL
     /// of its branches: the sound low end, whichever branch this trial takes.
     /// #6146's concern was mining the TRIAL SNAPSHOT of a moving quantity, so
     /// the branch order here discriminates: the taken branch (`up = 1.0`, the

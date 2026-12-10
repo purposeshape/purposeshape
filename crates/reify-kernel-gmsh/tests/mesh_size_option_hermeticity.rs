@@ -43,13 +43,6 @@
 //! itself. It used to, so that its numbers were a function of the clamp alone
 //! while #6212's trio leak was live; keeping that would have MASKED the very
 //! leak this binary now tests for.
-//!
-//! Only compiled and run when `cfg(has_gmsh)` is set by `build.rs` (i.e. when
-//! libgmsh was found at build time). On stub builds this file is empty and the
-//! test binary contains zero tests, preserving the all-OK posture of
-//! `cargo test -p reify-kernel-gmsh` on hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 // The clamp probe and its serialising mutex are shared verbatim with
 // `tests/refine_volume_tests.rs`, the other half of this discipline. Declared

@@ -172,7 +172,7 @@ impl Kind for True {
     const VERSION: u32 = 1;
 
     async fn run(_cx: &Cx) -> Produced<bool> {
-        Produced::Outcome(Outcome::of(true))
+        Produced::Deterministic(Outcome::of(true))
     }
 
     fn content(_out: &bool) -> Option<Hash128> {
@@ -189,7 +189,7 @@ impl Kind for One {
     const VERSION: u32 = 1;
 
     async fn run(_cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(Outcome::of(1))
+        Produced::Deterministic(Outcome::of(1))
     }
 
     fn content(_out: &i64) -> Option<Hash128> {
@@ -207,8 +207,8 @@ impl Kind for TenMore {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match cx.read::<i64>(&Ref::binding("x")).await {
-            Outcome::Value(x) => Produced::Outcome(Outcome::of(*x + 10)),
-            other => Produced::Outcome(other),
+            Outcome::Value(x) => Produced::Deterministic(Outcome::of(*x + 10)),
+            other => Produced::Deterministic(other),
         }
     }
 }

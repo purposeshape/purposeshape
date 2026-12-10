@@ -1,0 +1,17 @@
+module grade_members
+
+enum Grade { Soft, Hard }
+
+pub trait Rated {
+    param g : Grade = Grade.Hard
+    let code = match g {
+        Soft => 1.0,
+        Hard => 2.0
+    }
+    let soft = Grade.Soft
+    let rank : Real = match Grade.Soft {
+        Soft => 10.0,
+        Hard => 20.0
+    }
+    constraint g == Grade.Hard
+}

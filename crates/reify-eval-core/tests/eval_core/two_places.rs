@@ -10,8 +10,8 @@ use reify_eval_core::{
 };
 
 use crate::toy::{
-    self, BoxHandle, Call, Cell, Collection, Guard, Measure, Part, Scope, Shape, Solve, Solved,
-    ToyKernel, Watch,
+    self, BoxHandle, Call, Cell, Collection, Guard, Measure, NondetShape, Part, Scope, Shape,
+    Solve, Solved, ToyKernel, Watch,
 };
 
 /// One kind's case: the subject's declaration, the members beside it it
@@ -71,6 +71,11 @@ fn table() -> Vec<Entry> {
             same: same_as::<toy::Elements>,
         },
         shape_entry(),
+        Entry {
+            kind: NondetShape::ID,
+            subject: toy::nondet_shape("side"),
+            ..shape_entry()
+        },
         Entry {
             kind: Measure::ID,
             subject: toy::measure(toy::sibling(&["s"])),
@@ -190,7 +195,7 @@ impl Kind for Place {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<toy::Members> {
-        Produced::Outcome(cx.read::<toy::Members>(&Ref::binding("members")).await)
+        Produced::Deterministic(cx.read::<toy::Members>(&Ref::binding("members")).await)
     }
 
     fn declares(out: &toy::Members, step: &Step) -> Option<Declaration> {
@@ -315,14 +320,14 @@ impl Kind for LeakyShape {
     async fn run(cx: &Cx) -> Produced<LeakyBox> {
         let side = match cx.read::<i64>(&Ref::binding("side")).await {
             Outcome::Value(side) => *side,
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         let (handle, built_on) = cx
             .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
             .await;
         let minted = handle.0;
-        Produced::Outcome(Outcome::of(LeakyBox {
+        Produced::Deterministic(Outcome::of(LeakyBox {
             _handle: handle,
             minted,
             volume: side * side * side,

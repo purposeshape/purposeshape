@@ -79,7 +79,8 @@ use super::child_draws::ChildDraws;
 use super::design::{
     Bind, Decl, Inputs, Key, ModelPath, Site, ToyKind, Val, bound, call, call_step, calls_value,
     cell, collection, constant, declaration, declarer, divided, flag, guard, index, input, int,
-    measure, members, named, passed, path, picker, root, scope, shape, site, step, when,
+    measure, members, named, nondet_shape, passed, path, picker, root, scope, shape, site, step,
+    when,
 };
 use super::inherited_shapes::{inputs_read, readers};
 use super::limit_chain;
@@ -89,6 +90,11 @@ use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
 use super::rng::XorShift64Star;
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
+
+/// The seed of the stream the nondeterministic shapes feature draws each
+/// shape's mode from, mixed with the case's, so switching it on leaves
+/// every other draw as it was.
+const MODE_STREAM: u64 = 0x40DE_5EED_0DE5_40DE;
 
 /// The seeds the gate runs, each for `GATE_EVENTS` drawn host events.
 pub const GATE_SEEDS: RangeInclusive<u64> = 1..=64;
@@ -131,6 +137,9 @@ pub struct Features {
     pub divide: bool,
     /// Shapes and measures, on the toy kernel.
     pub kernel: bool,
+    /// With kernel on, shapes in either mode: the toy shape, claimed
+    /// deterministic, or its non-deterministic mode (leaf ο).
+    pub nondeterministic_shapes: bool,
     /// Member cells naming a sibling at their own ordinal or a later one.
     pub cycles: bool,
     /// Limit settings, in the initial design and set or removed by edits.
@@ -175,6 +184,7 @@ impl Features {
             collection: true,
             divide: false,
             kernel: false,
+            nondeterministic_shapes: false,
             cycles: false,
             limits: false,
             budgets: false,
@@ -196,6 +206,7 @@ impl Features {
         Self {
             divide: true,
             kernel: true,
+            nondeterministic_shapes: true,
             cycles: true,
             limits: true,
             budgets: true,
@@ -232,9 +243,15 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         paths: Vec::new(),
         kernel_paths: Vec::new(),
         named: 0,
-        solve: SolveDraws::new(seed, features.cycles, features.call),
+        solve: SolveDraws::new(
+            seed,
+            features.cycles,
+            features.call,
+            features.kernel && features.nondeterministic_shapes,
+        ),
         nested: NestedDraws::new(seed, features.cycles),
         child: ChildDraws::new(seed),
+        modes: XorShift64Star::new(seed ^ MODE_STREAM),
         probe: ProbeDraws::new(
             seed,
             Parts {
@@ -355,6 +372,9 @@ struct Generator {
     child: ChildDraws,
     /// The probe feature's draws, from a stream of their own.
     probe: ProbeDraws,
+    /// The nondeterministic shapes feature's draws, from a stream of their
+    /// own.
+    modes: XorShift64Star,
     /// The on-trial feature's draws, from a stream of their own.
     on_trial: OnTrialDraws,
 }
@@ -448,7 +468,7 @@ impl Generator {
             ToyKind::Scope => self.scope_at(&at, 0, needed),
             ToyKind::Guard => self.guard_at(&at, 0, None, needed),
             ToyKind::Collection => self.collection_at(&at, &[], needed),
-            ToyKind::Shape | ToyKind::Measure => unreachable!("a root is never on the kernel"),
+            ToyKind::Shape(_) | ToyKind::Measure => unreachable!("a root is never on the kernel"),
             ToyKind::Call => unreachable!("no call is drawn here"),
             ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
@@ -490,7 +510,7 @@ impl Generator {
             ToyKind::Guard => self.guard_at(&at, depth, Some(level.kind), needed),
             ToyKind::Collection => self.collection_at(&at, earlier, needed),
             ToyKind::Call => self.member_call(&at, level, earlier, needed),
-            ToyKind::Shape | ToyKind::Measure => unreachable!("the kernel takes a cell's place"),
+            ToyKind::Shape(_) | ToyKind::Measure => unreachable!("the kernel takes a cell's place"),
             ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
         }
@@ -607,13 +627,23 @@ impl Generator {
         iter::once(constant(int(0))).chain(others).collect()
     }
 
-    /// A measure of an earlier shape, or a shape over an int input.
+    /// A measure of an earlier shape of either mode, or a shape over an
+    /// int input, with nondeterministic shapes on at times in its
+    /// non-deterministic mode.
     fn on_kernel(&mut self, earlier: &[Sibling]) -> Decl {
-        let shapes = of_kind(earlier, ToyKind::Shape);
+        let shapes: Vec<usize> = earlier
+            .iter()
+            .filter(|(_, kind)| matches!(kind, ToyKind::Shape(_)))
+            .map(|(ordinal, _)| *ordinal)
+            .collect();
         if !shapes.is_empty() && self.rng.chance(1, 2) {
             return measure(declarer([member_step(*self.rng.choose(&shapes))]));
         }
-        shape(input(&self.some_int()))
+        let side = input(&self.some_int());
+        match self.features.nondeterministic_shapes && self.modes.chance(1, 2) {
+            true => nondet_shape(side),
+            false => shape(side),
+        }
     }
 
     /// A picker of an earlier collection, or a cell of terms, as a member

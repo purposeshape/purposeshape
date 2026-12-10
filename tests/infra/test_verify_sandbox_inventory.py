@@ -95,6 +95,7 @@ SANDBOX_BUILDER_SUITES = (
     "tests/infra/test_run_all_tiering.sh",
     "tests/infra/test_verify_gui_feature_check.sh",
     "tests/infra/test_verify_gui_feature_test_pass.sh",
+    "tests/infra/test_verify_ld_library_path_scope.sh",
 )
 PHANTOM_LIB = "__never_copied__.sh"
 PHANTOM_SIGNATURE = f"copy_verify_sandbox: missing inventory file scripts/{PHANTOM_LIB}"

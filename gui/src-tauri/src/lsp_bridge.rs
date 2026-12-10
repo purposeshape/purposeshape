@@ -4,10 +4,12 @@
 //! that can be used by Tauri command handlers without requiring the Tauri
 //! runtime (for testability).
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use reify_lsp::blocking_work::BlockingWorkPlacement;
 use reify_lsp::bridge::InProcessLsp;
+use reify_lsp::lsp_method::{LspConcurrency, LspMethod};
 use reify_lsp::server::{NoOpSink, NotificationSink};
 
 /// Tauri-side wrapper around the in-process LSP server.
@@ -97,8 +99,9 @@ pub async fn lsp_request_impl(
 /// no depth cap) and `reify-compiler`'s recursive compile. A tokio worker gives
 /// that ~2 MiB of stack; a lane gives it
 /// [`crate::large_stack::COMPILE_STACK_SIZE`], on threads that live for the
-/// process. That covers every `handle_request` arm, the four blocking-work arms
-/// included (see [`LspBridge`]'s "Where blocking work runs").
+/// process. That covers every `handle_request` arm, those whose
+/// [`LspMethod::runs_blocking_work`] holds included (see [`LspBridge`]'s "Where
+/// blocking work runs").
 ///
 /// The lane is handed a FUTURE; choosing its driver is
 /// [`crate::large_stack::dispatch_async`]'s job.
@@ -126,52 +129,31 @@ pub async fn lsp_request_on_worker(
 /// [`crate::large_stack::LSP_LANE`], or the QUERY POOL
 /// [`crate::large_stack::LSP_POOL`].
 ///
-/// This `matches!` arm is the AUTHORITATIVE classification; every other
-/// description of the split carries only counts and points here. The test
-/// copies, `lsp_lane_routing_tests`' `ORDERED_METHODS` / `QUERY_METHODS`, are
-/// driven through the real dispatcher by its (j), so an arm renamed or removed
-/// in `reify-lsp` reds there. An arm ADDED in `reify-lsp` is not caught: it takes
-/// the ordered-lane default until someone classifies it here.
-///
-/// The key is LSP PROTOCOL semantics — does this method mutate server-side
-/// document or session state? — not `reify-lsp`'s choice of which arms carry
-/// blocking work. Every query arm carries some and computes it on the thread
-/// that drives it, so routing one off the lanes would hand its deep work back
-/// to a ~2 MiB thread; the pool bounds their occupancy instead.
-///
-/// The arm lists the CONCURRENCY-SAFE set and defaults everything else,
-/// including every unrecognised method, to the ordered lane. The opposite
-/// spelling would hand concurrency to any method added later, state-mutating
-/// ones included. `lsp_lane_routing_tests`' (h) pins the default with
-/// unrecognised methods.
+/// [`LspMethod::concurrency`] is the one classification; this maps its class to
+/// a lane through [`lane_for_concurrency`]. A name that is not an [`LspMethod`]
+/// takes the ordered lane, so a method nobody classified never acquires
+/// concurrency; `handle_request` rejects it there.
 ///
 /// The ordering given up is query-versus-notification: a query may read text
 /// older than a concurrently-processing `didChange` — staleness, never
 /// corruption. What the shipped frontend does with a stale answer is on
 /// [`crate::large_stack::Lane`].
 pub(crate) fn lane_for_method(method: &str) -> Option<&'static crate::large_stack::JobSender> {
-    let concurrency_safe = matches!(
-        method,
-        // Read-only queries: each takes `state.read().await`, clones what it
-        // needs and drops the guard; none touches `eval_state` or mutates the
-        // document set.
-        "textDocument/completion"
-            | "textDocument/hover"
-            | "textDocument/definition"
-            | "textDocument/documentSymbol"
-            | "textDocument/documentHighlight"
-            | "textDocument/prepareRename"
-            // Its edit is version-stamped, and a stale one is refused client-side.
-            | "textDocument/rename"
-            | "textDocument/references"
-    );
+    let concurrency = LspMethod::from_str(method)
+        .map(LspMethod::concurrency)
+        .unwrap_or(LspConcurrency::Ordered);
+    lane_for_concurrency(concurrency)
+}
 
-    if concurrency_safe {
-        crate::large_stack::LSP_POOL.sender()
-    } else {
-        // The state-mutating and lifecycle methods, and anything
-        // `InProcessLsp::handle_request` does not recognise.
-        crate::large_stack::LSP_LANE.sender()
+/// The lane a concurrency class travels. Every query carries blocking work it
+/// computes on the thread that drives it, so queries stay on a large-stack
+/// lane too; the pool bounds their occupancy.
+pub(crate) fn lane_for_concurrency(
+    concurrency: LspConcurrency,
+) -> Option<&'static crate::large_stack::JobSender> {
+    match concurrency {
+        LspConcurrency::Ordered => crate::large_stack::LSP_LANE.sender(),
+        LspConcurrency::ConcurrentQuery => crate::large_stack::LSP_POOL.sender(),
     }
 }
 

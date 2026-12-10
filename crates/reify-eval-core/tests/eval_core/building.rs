@@ -17,7 +17,7 @@ impl Kind for Impostor {
     const VERSION: u32 = Cell::VERSION;
 
     async fn run(_: &Cx) -> Produced<i64> {
-        Produced::Outcome(Outcome::Absent)
+        Produced::Deterministic(Outcome::Absent)
     }
 }
 

@@ -581,36 +581,19 @@ mod tests {
 
     use crate::medial::MedialMask;
     use crate::mid_surface::{MidSurfaceOptions, extract_mid_surface};
-    use reify_ir::value::{InterpolationKind, SampledField, SampledGridKind};
-    use std::sync::atomic::AtomicBool;
+    use reify_ir::value::SampledField;
 
     /// Analytic-slab Regular3D SampledField: `φ(x,y,z) = |z| - half` on an
     /// N×N×N grid centred at the origin with unit spacing.
     fn slab_sdf_3d(half: f64, n: usize) -> SampledField {
-        let spacing = 1.0_f64;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &_x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    data.push(z.abs() - half);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-prune-h{half}-n{n}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        let bounds_min = -(n as f64 - 1.0) / 2.0;
+        SampledField::from_fn_3d(
+            format!("slab-prune-h{half}-n{n}"),
+            [bounds_min; 3],
+            [1.0; 3],
+            [n; 3],
+            |[_, _, z]| z.abs() - half,
+        )
     }
 
     /// Centerline MedialMask for a z-slab: every `(i, j, center_k)`.

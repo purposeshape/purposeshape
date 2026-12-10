@@ -1,0 +1,7 @@
+structure def Vent { param w : Length = 3mm }
+purpose wide(subject : Structure) { constraint subject.w > 2mm }
+structure def Asm {
+    sub vents : List<Vent>
+    constraint vents.count == 2
+    purpose wide(self.vents)
+}

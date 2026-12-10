@@ -616,12 +616,11 @@ fn the_git_seam_is_called_once_per_distinct_path() {
 /// and `source` is the run's status source.
 fn context_over<'a>(
     root: &std::path::Path,
-    conn: &'a rusqlite::Connection,
     git: &'a dyn GitOps,
     jc: &'a MockJCodemunchOps,
     source: StatusSource,
 ) -> AuditContext<'a> {
-    AuditContext::new(root.to_path_buf(), conn, git, jc)
+    AuditContext::new(root.to_path_buf(), git, jc)
         .with_tasks(corpus([task_with_checks(
             "5778",
             "deferred",
@@ -642,10 +641,9 @@ fn git_knowing_the_rename() -> MockGitOps {
 #[test]
 fn check_reads_the_open_status_source_and_reports_it_read_them() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
     let git = git_knowing_the_rename();
     let jc = MockJCodemunchOps::new();
-    let ctx = context_over(dir.path(), &conn, &git, &jc, open(&[("5778", "deferred")]));
+    let ctx = context_over(dir.path(), &git, &jc, open(&[("5778", "deferred")]));
 
     let (findings, used) = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
     assert_eq!(used, DbUse::Read, "an open source is read");
@@ -661,11 +659,10 @@ fn check_reads_the_open_status_source_and_reports_it_read_them() {
 #[test]
 fn check_without_statuses_reports_nothing_and_not_read() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
     let git = git_knowing_the_rename();
     let jc = MockJCodemunchOps::new();
 
-    let unopened = AuditContext::new(dir.path().to_path_buf(), &conn, &git, &jc).with_tasks(
+    let unopened = AuditContext::new(dir.path().to_path_buf(), &git, &jc).with_tasks(
         corpus([task_with_checks(
             "5778",
             "deferred",
@@ -674,7 +671,6 @@ fn check_without_statuses_reports_nothing_and_not_read() {
     );
     let unavailable = context_over(
         dir.path(),
-        &conn,
         &git,
         &jc,
         StatusSource::Unavailable { cause: "the test supplies none".to_string() },
@@ -706,10 +702,9 @@ fn check_ignores_a_tasks_db_under_the_project_root() {
                 .to_string(),
         )],
     );
-    let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
     let git = git_knowing_the_rename();
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(dir.path().to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(dir.path().to_path_buf(), &git, &jc);
 
     let (findings, used) = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
     assert_eq!(used, DbUse::NotRead, "a tasks.db on disk is not a status source");
@@ -725,9 +720,8 @@ fn pdcheck_reads_the_enumeration_it_is_handed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut git = git_knowing_the_rename();
     git.fail(GitMethod::LsFiles);
-    let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = context_over(dir.path(), &conn, &git, &jc, open(&[("5778", "deferred")]));
+    let ctx = context_over(dir.path(), &git, &jc, open(&[("5778", "deferred")]));
 
     let (findings, _) = reify_audit::pdcheck::check(&ctx, &listing(&[LIVE]));
 

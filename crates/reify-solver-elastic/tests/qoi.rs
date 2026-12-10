@@ -828,7 +828,7 @@ fn evaluate_is_the_volume_weighted_mean_over_elements_of_unequal_volume() {
 ///   inverted tet reports the same volume as its good twin and is
 ///   indistinguishable BY VOLUME — no volume guard can see it. The value
 ///   it yields is finite, plausible-looking, and wrong. That is mesh
-///   validity (PRD task #21), not C4.
+///   validity, which `find_degenerate_tet` checks, not C4.
 #[test]
 fn a_collapsed_element_yields_a_typed_error_rather_than_a_nan_ball_mean() {
     // Four COPLANAR nodes (every z = 0), i.e. a zero-volume "tet".

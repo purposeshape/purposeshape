@@ -295,14 +295,10 @@ mod tests {
     ///
     /// Derived BY HAND, once, from the eval dispatchers
     /// `reify_stdlib::orientation::eval_orientation` (13 arms: 10 producers + 3
-    /// decomposers) and `reify_stdlib::geometry::eval_geometry`. That derivation
-    /// is NOT enforced by any test: `reify-compiler` does not depend on
-    /// `reify-stdlib` (not even at dev scope) and `reify-stdlib` exports no
-    /// enumerable list of its dispatch arm names, so a new `orient_*` producer
-    /// added there would silently fall back to the first-arg mistyping this
-    /// module exists to fix. Closing that gap needs a `reify-stdlib` dev-dep and
-    /// an exported name list — both outside task 5344's file scope; filed as a
-    /// follow-up.
+    /// decomposers) and `reify_stdlib::geometry::eval_geometry`. Agreement with
+    /// those dispatchers is pinned cross-crate by reify-eval's
+    /// `registry_drift_tests`, against `reify_stdlib::ORIENTATION_DISPATCH_NAMES`
+    /// / `GEOMETRY_DISPATCH_NAMES`.
     const EXPECTED_NAMES: [&str; 18] = [
         // Orientation producers (10) → Type::Orientation(3)
         "orient_identity",

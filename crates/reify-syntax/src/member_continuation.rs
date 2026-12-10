@@ -70,7 +70,7 @@
 //!   `where cond { … }` block, and it accounts for every location the
 //!   depth-free rule reported across tracked `.ri` source. The standing sweep
 //!   `no_tracked_ri_source_trips_the_member_continuation_check`
-//!   (`crates/reify-syntax/tests/harness_syntax/member_continuation_ambiguity_tests.rs`)
+//!   (`crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs`)
 //!   is the live check on that claim; it re-measures on every run, which a
 //!   number written here would not.
 //!
@@ -173,7 +173,7 @@ use reify_core::SourceSpan;
 /// because the container is simply never visited. Both directions are caught
 /// by:
 ///   - `member_list_containers_cover_every_member_repeat_in_the_grammar`
-///     (`crates/reify-syntax/tests/harness_syntax/member_continuation_ambiguity_tests.rs`),
+///     (`crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs`),
 ///     which re-derives the sites from `grammar.js` and requires each to be
 ///     covered here or excluded below with a reason.
 ///   - a per-container test in the same file for EVERY entry below, which

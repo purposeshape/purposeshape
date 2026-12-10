@@ -27,7 +27,6 @@ mod common;
 
 use common::task_store;
 use reify_audit::{AuditContext, MockGitOps, MockJCodemunchOps, Severity, TrackedFiles};
-use rusqlite::Connection;
 use std::path::Path;
 
 /// Write `content` to relative `path` inside `root`, creating parent dirs.
@@ -126,9 +125,8 @@ fn g_allow_repo_wide_hard_gate_hermetic() {
     ])
     .expect("the fixture tracks five files");
 
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc).with_status_source(statuses);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc).with_status_source(statuses);
 
     let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -222,7 +220,6 @@ fn g_allow_repo_wide_hard_gate_live() {
     use reify_audit::fused_memory_client::{default_url, open_status_source};
     use reify_audit::task_rows::DbUse;
     use reify_audit::{AuditContext, GitOps, MockJCodemunchOps, RealGitOps};
-    use rusqlite::Connection;
 
     let ws_root = reify_test_support::workspace_root::workspace_root().to_path_buf();
 
@@ -244,9 +241,8 @@ fn g_allow_repo_wide_hard_gate_live() {
             ws_root.display()
         )
     });
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(ws_root.clone(), &conn, &git, &jc).with_status_source(source);
+    let ctx = AuditContext::new(ws_root.clone(), &git, &jc).with_status_source(source);
 
     let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
 

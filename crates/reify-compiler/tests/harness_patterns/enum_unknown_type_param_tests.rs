@@ -7,8 +7,9 @@
 //!       enum, nor one of the enum's own declared type parameters) emits
 //!       `DiagnosticCode::EnumUnknownTypeParam` — mirrors `FnUnknownTypeParam` for
 //!       generic function signatures.
-//!   (B) A non-generic enum's unknown payload field type stays silent (gating pin
-//!       — the "declared type parameter" concept only exists for generic enums).
+//!   (B) A non-generic enum's unknown payload field type draws
+//!       `unresolved type: <T>` (`UnresolvedType`), not `EnumUnknownTypeParam`
+//!       — the "declared type parameter" concept only exists for generic enums.
 //!   (C) A generic enum's own declared type parameter, and an in-scope sibling
 //!       enum, both resolve cleanly — no false positive.
 //!   (D) A bare `Scalar` payload field (anti-cascade case, already returns
@@ -93,14 +94,14 @@ fn generic_enum_undeclared_payload_type_emits_enum_unknown_type_param() {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// (B) GATING PIN — non-generic enum stays silent
+// (B) GATING PIN — non-generic enum draws `unresolved type`, not EnumUnknownTypeParam
 // ────────────────────────────────────────────────────────────────────────────
 
-/// A non-generic enum with an unknown payload field type must NOT emit
-/// `EnumUnknownTypeParam` — the "declared type parameter" concept only exists
-/// for generic enums (pre-existing silent-`Type::Error` behavior, unchanged).
+/// A non-generic enum has no declared type parameters, so an unknown payload
+/// field type gets the `param`-type text (`unresolved type: <T>`, as in
+/// `entity.rs`), not `EnumUnknownTypeParam`.
 #[test]
-fn nongeneric_enum_unknown_payload_type_stays_silent() {
+fn nongeneric_enum_unknown_payload_type_is_unresolved() {
     let source = r#"
         enum Shape {
             Circle { radius: Nonexistent },
@@ -108,14 +109,23 @@ fn nongeneric_enum_unknown_payload_type_stays_silent() {
     "#;
     let module = compile_source(source);
 
-    let found = module
+    let errors: Vec<_> = module
         .diagnostics
         .iter()
-        .find(|d| d.code == Some(DiagnosticCode::EnumUnknownTypeParam));
-    assert!(
-        found.is_none(),
-        "non-generic enum must not emit EnumUnknownTypeParam, got: {:?}",
-        found
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one Error for unknown payload type 'Nonexistent', got: {:?}",
+        module.diagnostics
+    );
+    assert_eq!(errors[0].message, "unresolved type: Nonexistent");
+    assert_eq!(
+        errors[0].code,
+        Some(DiagnosticCode::UnresolvedType),
+        "non-generic enum must draw UnresolvedType, not EnumUnknownTypeParam, got: {:?}",
+        errors[0]
     );
 }
 

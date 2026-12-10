@@ -285,7 +285,7 @@ pub(crate) fn update_source_impl(
 /// Does the caller's `requested` path name the session's `active` file?
 ///
 /// Pure (bar the `canonicalize` probe): the same headless-testability
-/// contract as `debug_server::filter_diagnostics_for_file`, so the
+/// contract as `debug_protocol::filter_diagnostics_for_file`, so the
 /// discrimination is pinned directly over path literals.
 ///
 /// Accepts three spellings of the SAME file and nothing else:
@@ -310,7 +310,7 @@ pub(crate) fn update_source_impl(
 /// **Call this with NO engine lock held.** The `canonicalize` fallback is
 /// filesystem I/O, and #5193 forbids holding the engine mutex across it.
 /// Both callers, the debug door
-/// (`debug_server::reify_update_source_on_engine_and_refresh_baseline`) and
+/// (`debug_protocol::reify_update_source_on_engine_and_refresh_baseline`) and
 /// [`refuse_unless_entry_file`], read `canonical_file_path()` in a short lock
 /// of their own and then evaluate this outside it.
 pub(crate) fn update_source_target_matches_active(
@@ -810,29 +810,12 @@ pub fn disk_reload_edit(engine: Arc<Mutex<EngineSession>>, path: PathBuf) -> Eva
     })
 }
 
-/// Every export-format spelling a GUI export surface accepts, paired with the
-/// format it names; `stp` is an alias of `step`.
-pub(crate) const EXPORT_FORMAT_SPELLINGS: [(&str, ExportFormat); 5] = [
-    ("step", ExportFormat::Step),
-    ("stp", ExportFormat::Step),
-    ("stl", ExportFormat::Stl),
-    ("obj", ExportFormat::Obj),
-    ("3mf", ExportFormat::ThreeMF),
-];
-
-/// The ONE map from an export-format spelling to the [`ExportFormat`] it
-/// names, read by every GUI export surface: [`export_impl`],
-/// `TauriToolContext::export`, and the `reify_export` debug tool.
-///
-/// It names every format. Whether a format can be WRITTEN is the geometry
-/// kernel's decision, refused by the kernel itself.
-///
-/// Callers surface the `Err` text verbatim.
+/// The GUI export surfaces' refusal wrapper over [`ExportFormat::from_spelling`],
+/// read by [`export_impl`], `TauriToolContext::export` and the `reify_export`
+/// debug tool; callers surface the `Err` text verbatim. Whether a format can be
+/// WRITTEN stays the geometry kernel's decision.
 pub fn parse_export_format(format: &str) -> Result<ExportFormat, String> {
-    EXPORT_FORMAT_SPELLINGS
-        .iter()
-        .find_map(|&(spelling, named)| (spelling == format).then_some(named))
-        .ok_or_else(|| format!("Unknown export format: {format}"))
+    ExportFormat::from_spelling(format).ok_or_else(|| format!("Unknown export format: {format}"))
 }
 
 /// Export geometry to a file.
@@ -954,7 +937,7 @@ impl UnresolvedGuiState {
 /// `EngineSession::load_file` (`FilePathUpdate::Set`).
 ///
 /// The debug open funnel's choke-point
-/// (`debug_server::open_source_into_engine_and_refresh_baseline`, behind the
+/// (`debug_protocol::open_source_into_engine_and_refresh_baseline`, behind the
 /// debug bridge's open_file/load_fixture tools). It refuses a source the
 /// engine rejects, so those MCP tools report it as an error; the GUI's own
 /// open adopts such a file instead, through
@@ -966,10 +949,6 @@ impl UnresolvedGuiState {
 /// [`UnresolvedGuiState::resolve`] to obtain a `GuiState` fit to hand to a
 /// caller. See that method's docs for why the step is separate rather than
 /// inlined here.
-///
-/// Gated to its consumer, the `#[cfg(feature = "gui")]` `debug_server`: in the
-/// default-feature build it would be dead code under clippy's `-D warnings`.
-#[cfg(feature = "gui")]
 pub(crate) fn load_file_into_engine(
     session: &mut EngineSession,
     canonical: &Path,

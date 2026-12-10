@@ -1,6 +1,6 @@
 //! Tests for the NodeAttachment producer: `EntityAttribution` construction and
-//! (when `has_gmsh`) the `mesh_surface_to_volume_with_attribution` entity-
-//! membership attribution pipeline (PRD `mesh-morphing-phase-2.md` §3.3 task γ).
+//! the `mesh_surface_to_volume_with_attribution` entity-membership
+//! attribution pipeline (PRD `mesh-morphing-phase-2.md` §3.3 task γ).
 //!
 //! File-level gate: requires the `mesh-morph` feature.  The self-dev-dep in
 //! `Cargo.toml` activates it for all integration test binaries automatically.
@@ -8,7 +8,7 @@
 
 // Crate-root re-exports (added by task 3763 / step-7).  If either import
 // fails, step-7 has not landed yet: add `pub use mesh_boundary::EntityAttribution`
-// (unconditional) and `#[cfg(has_gmsh)] pub use mesh_boundary::{BoundaryAttributedReport,
+// and `pub use mesh_boundary::{BoundaryAttributedReport,
 // mesh_surface_to_volume_with_attribution}` to lib.rs.
 use reify_kernel_gmsh::EntityAttribution;
 use reify_ir::{GeometryHandleId, NodeAttachment};
@@ -18,13 +18,6 @@ use reify_ir::{GeometryHandleId, NodeAttachment};
 // `reify_test_support::mesh_fixtures`; the assertions below are this file's own
 // contract. The module's file-level `#![allow(dead_code)]` covers the parts
 // this binary does not use.
-//
-// Call sites stay path-qualified rather than taking top-level `use`s the way
-// classify_feature_angle.rs takes `use common::entity_census;`: THAT file is
-// `#![cfg(has_gmsh)]` as a whole, this one is not. `common::entity_census`
-// exists only under `has_gmsh`, so a top-level `use` of it would fail to
-// resolve on a stub-host build; `prismatic_box_mesh` is called only from a
-// `has_gmsh` test, so a top-level `use` of it would be an unused import there.
 mod common;
 
 // ---------------------------------------------------------------------------
@@ -82,7 +75,6 @@ fn entity_attribution_stores_anchor_positions_and_handles() {
 ///   3. All 8 cube corners attach as `OnVertex` with 8 *distinct* handles, and
 ///      no other handle appears as `OnVertex` (spurious gmsh seam points fall
 ///      outside `match_tolerance` of every corner anchor).
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_surface_to_volume_with_attribution_attributes_surface_nodes_by_brep_entity() {
     use reify_kernel_gmsh::mesh_surface_to_volume_with_attribution;
@@ -185,7 +177,7 @@ fn mesh_surface_to_volume_with_attribution_attributes_surface_nodes_by_brep_enti
 }
 
 // ---------------------------------------------------------------------------
-// Edge/face attribution geometric correctness (characterization, has_gmsh)
+// Edge/face attribution geometric correctness (characterization)
 // ---------------------------------------------------------------------------
 
 /// Edge/face attribution geometric correctness: every attributed boundary
@@ -206,7 +198,6 @@ fn mesh_surface_to_volume_with_attribution_attributes_surface_nodes_by_brep_enti
 /// OnFace ≡ {101..=106}.  A gmsh version change that produces a different
 /// topology should be reflected here with a re-characterization comment
 /// (task 3763).
-#[cfg(has_gmsh)]
 #[test]
 fn attributed_boundary_nodes_lie_on_locus_of_attributed_handle() {
     use reify_kernel_gmsh::mesh_surface_to_volume_with_attribution;
@@ -340,7 +331,7 @@ fn attributed_boundary_nodes_lie_on_locus_of_attributed_handle() {
 }
 
 // ---------------------------------------------------------------------------
-// Over-decomposition property-witness (raw FFI, has_gmsh)
+// Over-decomposition property-witness (raw FFI)
 // ---------------------------------------------------------------------------
 
 /// Property-witness: `classify_surfaces` at the production
@@ -369,7 +360,6 @@ fn attributed_boundary_nodes_lie_on_locus_of_attributed_handle() {
 /// producer still attributes all 8 cube corners + 12 edges + 6 faces correctly
 /// (`tests/node_attachment_producer.rs` signal test and locus test — task
 /// 3763) before re-pinning.
-#[cfg(has_gmsh)]
 #[test]
 fn classify_surfaces_over_decomposes_unit_cube() {
     use reify_kernel_gmsh::{CLASSIFY_CURVE_ANGLE, CLASSIFY_FEATURE_ANGLE};
@@ -443,7 +433,6 @@ fn classify_surfaces_over_decomposes_unit_cube() {
 /// `prismatic_box_mesh(1.0, 0.1, 0.1)` already used in
 /// `classify_feature_angle.rs`: that was measured at (8, 14, 8), IDENTICAL to
 /// the welded unit cube, so `assert_ne!` against it is unsatisfiable.
-#[cfg(has_gmsh)]
 #[test]
 fn entity_census_tracks_its_surface_argument() {
     let subdivided = common::entity_census(&common::subdivided_unit_cube_surface(), "reify_6830_subdiv");
@@ -593,9 +582,8 @@ fn entity_attribution_available_at_crate_root() {
     assert_eq!(ea.faces.len(), 0);
 }
 
-/// cfg(has_gmsh): `BoundaryAttributedReport` and
+/// `BoundaryAttributedReport` and
 /// `mesh_surface_to_volume_with_attribution` resolve at the crate root.
-#[cfg(has_gmsh)]
 #[test]
 fn boundary_attributed_report_and_fn_available_at_crate_root() {
     use reify_kernel_gmsh::BoundaryAttributedReport;

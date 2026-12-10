@@ -837,7 +837,7 @@ fn resolved_and_call_runs_unbounded(case: &Case) -> (u64, u64) {
     let HostEvent::Evaluate { paths, .. } = &case.events[0] else {
         unreachable!("the case evaluates once")
     };
-    let mut core = toy_core(Store::default());
+    let mut core = toy_core(Store::default(), &toy::World::default());
     let snapshot = core.snapshot(to_core(&case.inputs));
     let demand = Demand::of(paths.iter().map(ModelPath::to_core));
     let request = core.evaluate(&snapshot, demand, Budget::unlimited());
@@ -970,7 +970,7 @@ impl Kind for ZeroCell {
     const VERSION: u32 = toy::Cell::VERSION;
 
     async fn run(_cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(Outcome::of(0))
+        Produced::Deterministic(Outcome::of(0))
     }
 }
 
@@ -987,7 +987,8 @@ impl Kind for OutsideCell {
     }
 }
 
-fn with_cell_kind<K: Kind>(store: Store) -> Core {
+/// A core of `K` and scopes on `store`; it has no kernel, so no world.
+fn with_cell_kind<K: Kind>(store: Store, _: &toy::World) -> Core {
     Builder::new()
         .kind::<K>()
         .and_then(|builder| builder.kind::<toy::Scope>())
@@ -1094,12 +1095,12 @@ impl Kind for CountingCell {
                 ran.0 - 1
             })
             .await;
-        Produced::Outcome(Outcome::of(before))
+        Produced::Deterministic(Outcome::of(before))
     }
 }
 
-fn counting_core(store: Store) -> Core {
-    let mut core = with_cell_kind::<CountingCell>(store);
+fn counting_core(store: Store, world: &toy::World) -> Core {
+    let mut core = with_cell_kind::<CountingCell>(store, world);
     core.add_resource(|| Ran(0));
     core
 }

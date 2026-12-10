@@ -73,7 +73,7 @@ fn open_through_debug_funnel(
         .expect("current-thread tokio runtime");
     let last_state = Mutex::new(None);
     runtime.block_on(
-        crate::debug_server::open_source_into_engine_and_refresh_baseline(
+        crate::debug_protocol::open_source_into_engine_and_refresh_baseline(
             engine,
             &last_state,
             &|_: &Path| {},

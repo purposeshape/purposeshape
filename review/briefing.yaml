@@ -132,9 +132,10 @@ phase2_scanners:
     triage: >
       Severity routes High→escalate, Medium→file task, Low→log; the
       tool never flips task status. Parse the JSON artifact under
-      data/audit-runs/ first — exit code 125 is overloaded (infra error
-      vs. literally 125 High findings). An empty ptodo-baseline.txt
-      means structural-only by construction, not a clean corpus.
+      data/audit-runs/ first — the exit code saturates at 124 High
+      findings (the array holds the count) and 125 is always an infra
+      error. An empty ptodo-baseline.txt means structural-only by
+      construction, not a clean corpus.
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Two gap registers are live:
@@ -615,7 +616,7 @@ subprojects:
     what_working_means:
       - "The app launches to app-layout (no stuck spinner), renders geometry, and the GTK thread stays responsive during a long evaluation"
       - "scripts/gui-test.sh (self-provisioning vitest runner) is green — a bare `cd gui && npm test` FAILS in a fresh lane at the pretest grammar build"
-      - "gui-only Rust (--features gui) IS executed on the merge gate via cargo nextest with no filterset, so debug_server/event_bus tests genuinely run — do not re-file this as a coverage gap. Residual: clippy runs WITHOUT --features gui (#5841)"
+      - "gui-only Rust (--features gui) IS executed on the merge gate via cargo nextest with no filterset, so debug_server/event_bus tests genuinely run — do not re-file this as a coverage gap. The gui-feature lint pass is clippy (`cargo clippy -p reify-gui --features gui --all-targets -- -D warnings`), so gui-gated Rust is lint-checked as well as executed"
 
     key_decisions:
       - decision: "SolidJS (not React); Tauri 2 + Three.js (not wgpu+egui); delta-based IPC"
@@ -638,12 +639,9 @@ subprojects:
       - what: "LSP-lane concurrency is serialized (one consumer per lane)"
         why: "Latency under parallel requests."
         tracking: "#6517; #7722"
-      - what: "Debug-server gating boundary PRD is committed but the debug_server module is still gated behind #[cfg(feature = \"gui\")] wholesale; debug/MCP engine closures bypass the eval queue"
-        why: "Leaves not landed."
-        tracking: "#6351 (deferred — confirm flip trigger), #6352 (pending)"
-      - what: "clippy does not run with --features gui, so gui-gated code is type-checked but not lint-checked"
-        why: "Residual of task 5076/6030."
-        tracking: "#5841 (deferred — confirm flip trigger)"
+      - what: "The debug-MCP protocol half is ungated in gui/src-tauri/src/debug_protocol.rs and only the axum/DebugBridge half of debug_server stays behind #[cfg(feature = \"gui\")], but no drift guard holds that boundary yet; debug/MCP engine closures bypass the eval queue"
+        why: "The boundary's drift-guard leaf has not landed, so a test added back inside debug_server.rs goes uncaught. The eval-queue bypass is a separate gap the boundary does not change."
+        tracking: "#6352 (pending)"
 
     exclude:
       - "gui/node_modules/, gui/sidecar/node_modules/ — third-party dependencies"

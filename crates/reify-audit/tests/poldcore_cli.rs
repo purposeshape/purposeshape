@@ -7,9 +7,10 @@
 //! whether the `--pattern POLDCORE` token reaches that detector, or whether
 //! the live fused-memory loader carries the facts it reads. This binary runs
 //! the real binary against a real git repo holding a hold list, and asserts
-//! on the exit code (the High-severity count) and the findings JSON on
-//! stderr. The corpus comes from a `--tasks-file`, or, in the `live_loader_*`
-//! case, from `tests/common/mcp_mock.rs` in fused-memory's wire shape.
+//! on the exit code (the High-severity count, saturating at 124) and the
+//! findings JSON on stderr. The corpus comes from a `--tasks-file`, or, in
+//! the `live_loader_*` case, from `tests/common/mcp_mock.rs` in fused-memory's
+//! wire shape.
 
 mod common;
 
@@ -21,6 +22,7 @@ use common::findings::{parse_findings_from_stderr, stderr_has_parseable_findings
 use common::fixtures::legacy_meta;
 use reify_audit::TaskMetadata;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -81,15 +83,19 @@ fn pending(id: &str, title: &str) -> TaskMetadata {
     }
 }
 
+fn healthy_holder() -> TaskMetadata {
+    TaskMetadata {
+        files: vec![],
+        has_deferred_watch: true,
+        ..pending(HOLDER, "[HOLDER] Old evaluation core")
+    }
+}
+
 /// The healthy holder, plus three tasks on the same held files: one missed,
 /// one released, one held by its edge on the holder.
 fn corpus() -> Vec<TaskMetadata> {
     vec![
-        TaskMetadata {
-            files: vec![],
-            has_deferred_watch: true,
-            ..pending(HOLDER, "[HOLDER] Old evaluation core")
-        },
+        healthy_holder(),
         pending(MISSED, MISSED_TITLE),
         TaskMetadata {
             has_old_core_release: true,
@@ -255,4 +261,42 @@ fn live_loader_carries_the_hold_facts_end_to_end() {
     ]));
 
     assert_only_missed(&out);
+}
+
+/// 125 High findings exit 124, the saturated count, never 125 (the infra
+/// error): the findings array, not the exit code, carries the real count.
+#[test]
+fn a_run_of_125_high_findings_exits_124_and_carries_all_125() {
+    let missed_ids: BTreeSet<String> = (1000..1125).map(|id| id.to_string()).collect();
+    let mut tasks = vec![healthy_holder()];
+    tasks.extend(
+        missed_ids
+            .iter()
+            .map(|id| pending(id, "Missed engine work")),
+    );
+
+    let out = run_poldcore(&tasks);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert_eq!(out.status.code(), Some(124), "stderr:\n{stderr}");
+    let findings = parse_findings_from_stderr(&stderr);
+    assert_eq!(findings.len(), 125, "stderr:\n{stderr}");
+    for finding in &findings {
+        assert_eq!(finding["severity"].as_str(), Some("High"), "{finding:#}");
+        assert_eq!(
+            finding["pattern"].as_str(),
+            Some("POldCoreHold"),
+            "{finding:#}"
+        );
+    }
+    let subject_keys: BTreeSet<String> = findings
+        .iter()
+        .map(|finding| {
+            finding["subject_key"]
+                .as_str()
+                .expect("a finding's subject_key is a string")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(subject_keys, missed_ids);
 }

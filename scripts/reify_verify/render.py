@@ -3,9 +3,10 @@
 render_text is `--print-plan`: byte-identical to scripts/verify.sh's print
 loop. render_json is `--print-plan=json`: one JSON record per text section
 item, each with "v": 1, and each env and step record's `render` the exact text
-line render_text prints for it. Every line it returns is printed with a trailing newline; the narrowing
-header keeps the closure's text verbatim, so it spans several physical lines
-when affected_crates printed one crate per line (PRD §2.4 defect 7).
+line render_text prints for it. Every line it returns is one physical line,
+printed with a trailing newline; the narrowing header comma-joins its crate
+lists, so it stays one line however many crates the closure holds (PRD §2.4
+defect 7).
 
 render_step is the one producer of a step's text. The kind decides the
 loader-path scrub: a TOOL step's text starts with it, a CARGO or BUILTIN
@@ -375,9 +376,13 @@ def _header(plan: Plan) -> tuple[str, ...]:
     )
     lines.append(
         f"# narrowing — NARROW_ACTIVE={int(narrowing.narrow_active)} "
-        f"affected={narrowing.affected_text} closure={narrowing.closure.text} "
+        f"affected={_crate_list(narrowing.affected)} closure={_crate_list(narrowing.closure.words)} "
         f"from_diff={int(narrowing.closure.from_diff)}"
     )
     if plan.heavy_partition is not None:
         lines.append(f"# heavy partition — HEAVY={plan.heavy_partition.value}")
     return tuple(lines)
+
+
+def _crate_list(words: tuple[str, ...]) -> str:
+    return ",".join(words)

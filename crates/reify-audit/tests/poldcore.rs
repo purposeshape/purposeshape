@@ -14,7 +14,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, Finding, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject,
     TaskMetadata,
 };
-use rusqlite::Connection;
 use std::collections::HashMap;
 use tempfile::TempDir;
 
@@ -83,9 +82,8 @@ impl Project {
 
     fn check(&self) -> Vec<Finding> {
         let git = MockGitOps::new();
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jcodemunch = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(self.root.path().to_path_buf(), &conn, &git, &jcodemunch)
+        let ctx = AuditContext::new(self.root.path().to_path_buf(), &git, &jcodemunch)
             .with_tasks(self.tasks.clone());
         reify_audit::poldcore::check(&ctx)
     }
@@ -530,7 +528,6 @@ fn holder_state_comes_first_then_missed_tasks_by_numeric_id() {
 fn the_tracked_hold_list_is_usable_and_holds_its_anchor() {
     let root = reify_test_support::workspace_root::workspace_root();
     let git = MockGitOps::new();
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jcodemunch = MockJCodemunchOps::new();
     let corpus = [
         healthy_holder(),
@@ -540,7 +537,7 @@ fn the_tracked_hold_list_is_usable_and_holds_its_anchor() {
     .into_iter()
     .map(|task| (task.task_id.clone(), task))
     .collect();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jcodemunch).with_tasks(corpus);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jcodemunch).with_tasks(corpus);
 
     let findings = reify_audit::poldcore::check(&ctx);
 

@@ -30,6 +30,13 @@
 //! child, and that edit, are drawn from a stream of their own, so the
 //! group's other draws stay as they were.
 //!
+//! With nondeterministic shapes on, a group's constraints read at times a
+//! measure of a box in its non-deterministic mode, which holds under every
+//! trial: a trial takes the box's result, which is not deterministic, so
+//! the solve's result is not deterministic either (contract 5.6), and G0's
+//! check 2 hands it to its fresh core. Whether it does is drawn from a
+//! stream of its own, so the group's other draws stay as they were.
+//!
 //! Beside the group, with solve on, every case declares a pair of sibling
 //! instances under a root of their own: two scopes over one members source
 //! holding a solve whose one constraint reads a passed argument, each
@@ -48,13 +55,17 @@ use reify_eval_core::{Space, Step, StepKey};
 
 use super::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, call, call_step, calls_value, cell, collection,
-    constant, declaration, declarer, flag, guard, index, input, int, members, named, passed, path,
-    problem, root, scope, site, solve, solved_flag, solved_int, step,
+    constant, declaration, declarer, flag, guard, index, input, int, measure, members, named,
+    nondet_shape, passed, path, problem, root, scope, site, solve, solved_flag, solved_int, step,
 };
 use super::rng::XorShift64Star;
 
 /// What the solve stream's seed is the case seed mixed with.
 const SOLVE_STREAM: u64 = 0x5017_E5EE_D5EE_D501;
+
+/// What the seed of the stream that draws whether a group's constraints
+/// read a measure of a non-deterministic box is the case seed mixed with.
+const NONDETERMINISTIC_TRIAL_STREAM: u64 = 0x0DE7_7A1A_0DE7_7A1A;
 
 /// What the sibling instances' stream's seed is the case seed mixed with.
 const INSTANCES_STREAM: u64 = 0x1257_A2CE_5EED_1257;
@@ -117,6 +128,9 @@ pub struct SolveDraws {
     /// Draws whether the last constraint reads the call's child, and the
     /// edits of the call's sites.
     call_child: XorShift64Star,
+    /// With nondeterministic shapes on, the stream that draws whether a
+    /// group's constraints read a measure of a non-deterministic box.
+    nondeterministic_trial: Option<XorShift64Star>,
     /// The path of the group's scope, once drawn.
     scope: Option<ModelPath>,
     instances: SiblingInstances,
@@ -134,7 +148,7 @@ struct SiblingInstances {
 impl SolveDraws {
     /// The solve feature's draws for the case `seed` gives, with rings
     /// through the solve if `cycles` and a call in the group if `call`.
-    pub fn new(seed: u64, cycles: bool, call: bool) -> Self {
+    pub fn new(seed: u64, cycles: bool, call: bool, nondeterministic_shapes: bool) -> Self {
         Self {
             rng: XorShift64Star::new(seed ^ SOLVE_STREAM),
             cycles,
@@ -146,6 +160,8 @@ impl SolveDraws {
             condition: None,
             sites: None,
             call_child: XorShift64Star::new(seed ^ CALL_CHILD_STREAM),
+            nondeterministic_trial: nondeterministic_shapes
+                .then(|| XorShift64Star::new(seed ^ NONDETERMINISTIC_TRIAL_STREAM)),
             scope: None,
             instances: SiblingInstances {
                 rng: XorShift64Star::new(seed ^ INSTANCES_STREAM),
@@ -235,6 +251,7 @@ impl SolveDraws {
             let place = self.rng.below(constraints.len() + 1);
             constraints.insert(place, read(&solved));
         }
+        constraints.extend(self.nondeterministic_trial_read(&mut group));
         constraints.push(last);
         let bound = u64::try_from(constraints.len()).expect("a count of constraints fits u64");
         let value = self.problem_value(bound);
@@ -375,6 +392,19 @@ impl SolveDraws {
             declarer([step("call")])
         };
         (reads, last)
+    }
+
+    /// At times, with nondeterministic shapes on, puts into `group` a box of
+    /// side 2 in its non-deterministic mode and a measure of it, and returns
+    /// the read of the measure, a constraint that holds under every trial.
+    fn nondeterministic_trial_read(&mut self, group: &mut BTreeMap<Step, Decl>) -> Option<Bind> {
+        if !self.nondeterministic_trial.as_mut()?.chance(1, 2) {
+            return None;
+        }
+        let (boxed, volume) = (step("box"), step("volume"));
+        group.insert(volume.clone(), measure(declarer([boxed.clone()])));
+        group.insert(boxed, nondet_shape(constant(int(2))));
+        Some(declarer([volume]))
     }
 
     /// The cell over the int unknown at `n`, adding to it an offset input

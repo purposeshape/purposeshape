@@ -20,6 +20,7 @@ use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
 use crate::produced::Produced;
 use crate::record::Answers;
+use crate::rerun::Transcript;
 use crate::rested_on::Recording;
 
 /// What a finished body leaves for its node's answer.
@@ -68,12 +69,20 @@ pub(crate) struct Task {
     /// task that is not owed a poll is stale: left by a dropped task whose
     /// successor has the same key.
     owed_poll: bool,
+    /// What it asked and was replied so far, where it is one of the runs
+    /// the debug mode samples to check a claim of determinism.
+    transcript: Option<Transcript>,
     body: Body,
 }
 
 impl Task {
-    /// Starts the body of `kind` for a node `declared` so.
-    pub fn start(kind: &dyn ErasedKind, declared: Declared) -> Self {
+    /// Starts the body of `kind` for a node `declared` so, recording what
+    /// it asks and is replied in `transcript`, if given one.
+    pub fn start(
+        kind: &dyn ErasedKind,
+        declared: Declared,
+        transcript: Option<Transcript>,
+    ) -> Self {
         let Declared {
             declaration,
             dependence,
@@ -96,6 +105,7 @@ impl Task {
             cancel,
             section: None,
             owed_poll: false,
+            transcript,
             body,
         }
     }
@@ -176,8 +186,25 @@ impl Task {
     }
 
     /// What the body asked for when it was last suspended.
-    pub fn take_posted(&self) -> Posted {
-        self.mailbox.take_posted()
+    pub fn take_posted(&mut self) -> Posted {
+        let posted = self.mailbox.take_posted();
+        if let (Some(transcript), Posted::Ask(ask)) = (&mut self.transcript, &posted) {
+            transcript.asked(ask);
+        }
+        posted
+    }
+
+    /// Replies to what the body asked for.
+    fn reply(&mut self, reply: Reply) {
+        if let Some(transcript) = &mut self.transcript {
+            transcript.replied(&reply);
+        }
+        self.mailbox.reply(reply);
+    }
+
+    /// What it asked and was replied, if it recorded that.
+    pub fn take_transcript(&mut self) -> Option<Transcript> {
+        self.transcript.take()
     }
 
     /// Replies to its read, which its chain and its reads record, with the
@@ -194,7 +221,7 @@ impl Task {
             let (wanted, contents) = (answers.wanted(), answers.contents());
             self.chain
                 .read_through_view(substitution, wanted, contents, &depended);
-            self.mailbox.reply(Reply::Viewed(answers.into_viewed()));
+            self.reply(Reply::Viewed(answers.into_viewed()));
             return;
         }
         self.dependence = self.dependence.max(answers.dependence());
@@ -202,7 +229,7 @@ impl Task {
         self.reads.extend(answers.places(own));
         self.chain
             .read(Arc::clone(answers.wanted()), answers.contents());
-        self.mailbox.reply(Reply::Outcomes(answers.into_outcomes()));
+        self.reply(Reply::Outcomes(answers.into_outcomes()));
     }
 
     pub fn begin_section(&mut self, serial: u64) {
@@ -212,7 +239,7 @@ impl Task {
     /// Gives the body what its section returned; it no longer waits.
     pub fn resume(&mut self, product: Product) {
         self.section = None;
-        self.mailbox.reply(Reply::Product(product));
+        self.reply(Reply::Product(product));
     }
 
     pub fn waits_on(&self, serial: u64) -> bool {

@@ -43,7 +43,7 @@ whose expected observation is a rejection. Nothing in the repo compiles this dir
 wholesale.
 
 The tracked-`.ri` parse guard
-(`crates/reify-syntax/tests/harness_syntax/tracked_ri_parse_guard.rs`) skips this
+(`crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs`) skips this
 directory's undeclared fixtures unread, so adding a fixture stays inert. A fixture listed
 in its `MUST_ERROR_RI_FIXTURES` is read and must keep showing its declared fault; such a
 fixture is Rust-coupled through that reference, like any other.

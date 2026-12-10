@@ -31,7 +31,7 @@ Use UTC (`Z` suffix). `ls data/audit-runs/` produces chronological order because
   "scope": { /* see scope examples below */ },
   "cli": {
     "argv": ["--runs-db", "…", "--project-root", "…"],  // exact argv passed to reify-audit
-    "exit_code": 0                           // 0, 1-254, or 125
+    "exit_code": 0                           // 0 or 1-124 (124 = 124 or more High; the count is findings' length)
   },
   "findings": [
     {

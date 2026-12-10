@@ -64,10 +64,6 @@
 //!   * `FfiShapeKind::CompSolid` ⇔ `BRepKind::Compound` **and** `IsWatertight == true`
 //!     (a bare `Compound` fails the `SOLID|COMPSOLID|SHELL` guard, so
 //!     watertightness is what separates the two).
-//!
-//! Gated on `has_occt` like the 44 sibling OCCT integration modules.
-
-#![cfg(has_occt)]
 
 use crate::common;
 use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, Value};

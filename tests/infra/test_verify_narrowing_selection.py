@@ -42,6 +42,7 @@ from scope_record_harness import (  # noqa: E402
     DOCS_PATH,
     ERROR_PREFIX,
     GATHER_FAILURES,
+    NARROWING_HEADER,
     STAGED_SCOPE,
     FailingGit,
     InClone,
@@ -52,10 +53,6 @@ from scope_record_harness import (  # noqa: E402
     scope_record,
 )
 
-NARROWING_HEADER = re.compile(
-    r"^# narrowing — NARROW_ACTIVE=(\d+) affected=(.*?) closure=(.*?) from_diff=(\d+)$",
-    re.MULTILINE | re.DOTALL,
-)
 RETRY_SPECS_MARK = "REIFY_GUI_RETRY_SPECS"
 SELECTED_LEAF = re.compile(
     r'\( for _vt in (\S+); do \[ -f "\$_vt" \] \|\| continue; '
@@ -75,17 +72,19 @@ def tearDownModule():
 
 
 def plan_narrowing(stdout):
-    """A text plan's `# narrowing —` header, read across lines (a crate list once held newlines: defect 7)."""
-    found = NARROWING_HEADER.findall(stdout)
-    assert len(found) == 1, f"{len(found)} narrowing headers"
-    narrow_active, affected, closure, from_diff = found[0]
+    """A text plan's one-line `# narrowing —` header, its crate lists comma-joined."""
+    fields = header_fields(stdout, NARROWING_HEADER)
     return {
-        "narrow_active": int(narrow_active),
-        "affected": affected.split(),
-        "closure": closure.split(),
-        "from_diff": int(from_diff),
+        "narrow_active": int(fields["NARROW_ACTIVE"]),
+        "affected": crate_list(fields["affected"]),
+        "closure": crate_list(fields["closure"]),
+        "from_diff": int(fields["from_diff"]),
         "run_gui_vitest": int(header_fields(stdout)["RUN_GUI_VITEST"]),
     }
+
+
+def crate_list(text):
+    return text.split(",") if text else []
 
 
 def plan_leaves(stdout):
@@ -119,6 +118,7 @@ class TestNarrowingMatchesPlanText(InClone):
     def test_staged_crate_computes_the_closure(self):
         narrowing, _, _ = self.assert_narrowing("staged", lambda c: c.stage(CLOSURE_WITHOUT_GUI))
         self.assertEqual((narrowing["from_diff"], narrowing["narrow_active"]), (1, 0))
+        self.assertGreater(len(narrowing["closure"]), 1, "premise: a multi-crate closure")
         self.assertIn("reify-doc", narrowing["closure"])
         self.assertEqual(narrowing["run_gui_vitest"], 0, "a closure without reify-gui skips vitest")
 
@@ -156,6 +156,7 @@ class TestNarrowingMatchesPlanText(InClone):
             "*": (1, ["*"], ["*"], 1),
             "ALL": (0, ["ALL"], [], 1),
             "reify-gui": (1, ["reify-gui"], ["reify-gui"], 1),
+            "reify-eval\nreify-gui": (1, ["reify-eval", "reify-gui"], ["reify-eval", "reify-gui"], 1),
         }
         for override, (narrow_active, affected, packages, run_gui_vitest) in expected.items():
             with self.subTest(override=override):

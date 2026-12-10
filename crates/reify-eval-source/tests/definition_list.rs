@@ -12,8 +12,9 @@ use reify_core::{
     Severity, Type,
 };
 use reify_eval_source::{
-    DeclaredType, Definition, DefinitionList, Marks, Member, MemberKind, MemberTable, SourceOutput,
-    SourceRefusal, TypeArgumentProblem, UnresolvedTypeArgument, compile_entry, default_roots,
+    DeclaredType, Definition, DefinitionForm, DefinitionList, Marks, Member, MemberKind,
+    MemberTable, PurposeParameters, ReferenceRoot, SourceOutput, SourceRefusal, Subject,
+    SubjectType, TypeArgumentProblem, UnresolvedTypeArgument, compile_entry, default_roots,
 };
 
 mod common;
@@ -64,11 +65,13 @@ fn the_list_holds_the_entry_files_definitions_by_qualified_name() {
         vec![
             entry_definition("Plate"),
             entry_definition("Event"),
+            entry_definition("ready"),
             entry_definition("Bracket"),
         ],
-        "the entry module's definitions are its structure and occurrence defs, in source order"
+        "the entry module's definitions are its structure and occurrence defs and its \
+         purposes, in source order"
     );
-    for not_a_definition in ["Marked", "Colour", "twice", "Positive", "ready"] {
+    for not_a_definition in ["Marked", "Colour", "twice", "Positive"] {
         assert!(
             output
                 .definitions
@@ -253,8 +256,9 @@ fn tables_are_send_and_sync() {
     check::<reify_eval_source::DefinitionList>();
 }
 
-/// Every structure and occurrence definition the standard library's sources
-/// write, in registration order, with whether it declares members of its own.
+/// Every structure and occurrence definition and every purpose the standard
+/// library's sources write, in registration order, with whether it declares
+/// members of its own.
 fn stdlib_definitions_written() -> Vec<(DefinitionName, bool)> {
     let mut written = Vec::new();
     for (registered, source) in stdlib_sources() {
@@ -270,6 +274,7 @@ fn stdlib_definitions_written() -> Vec<(DefinitionName, bool)> {
             let (definition, members) = match declaration {
                 Declaration::Structure(def) => (&def.name, &def.members),
                 Declaration::Occurrence(def) => (&def.name, &def.members),
+                Declaration::Purpose(def) => (&def.name, &def.members),
                 _ => continue,
             };
             written.push((
@@ -309,7 +314,8 @@ fn the_standard_library_lowers_with_no_error() {
     let expected: Vec<DefinitionName> = written.iter().map(|(name, _)| name.clone()).collect();
     assert_eq!(
         listed, expected,
-        "the list holds every stdlib structure and occurrence def, in registration order"
+        "the list holds every stdlib structure and occurrence def and purpose, in \
+         registration order"
     );
     for (definition, declares_members) in &written {
         let table = &output
@@ -1208,5 +1214,221 @@ fn an_explicit_std_import_lists_each_definition_once() {
         distinct.len(),
         listed.len(),
         "no qualified name is listed twice: {listed:?}"
+    );
+}
+
+const PURPOSES: &str = "
+trait Rated { param rating : Length }
+structure def Plate { param t : Length = 3mm }
+purpose thin(subject : Structure, limit : Length) {
+    let margin = limit - 1mm
+    constraint subject.t < limit
+    where limit > 1mm {
+        constraint subject.t > 0mm
+    }
+}
+purpose plated(subject : Plate) { constraint subject.t > 1mm }
+structure def Asm { sub p : Plate }
+purpose rated(subject : Rated) { constraint subject.rating > 1mm }
+";
+
+fn parameters<'o>(output: &'o SourceOutput, purpose: &str) -> &'o PurposeParameters {
+    let definition = output
+        .definitions
+        .get(&entry_definition(purpose))
+        .unwrap_or_else(|| panic!("`{purpose}` is listed"));
+    match &definition.form {
+        DefinitionForm::Purpose(parameters) => parameters,
+        DefinitionForm::Structure => panic!("`{purpose}` is listed as a purpose"),
+    }
+}
+
+fn subject(text: &str, declared: SubjectType) -> Subject {
+    Subject {
+        name: name(text),
+        declared,
+    }
+}
+
+/// PRD 5.2: every purpose reached is in the definition list, beside the
+/// definitions; D10(e): a parameter typed by a structure, a trait or
+/// `Structure` is a subject, any other a value.
+#[test]
+fn purposes_are_listed_with_their_parameters_classified() {
+    let output = accepted(Path::new("purposes.ri"), PURPOSES);
+    assert!(errors_of(&output).is_empty(), "{:#?}", output.diagnostics);
+    let entry: Vec<DefinitionName> = names(&output.definitions)
+        .into_iter()
+        .filter(|definition| definition.module().is_none())
+        .collect();
+    assert_eq!(
+        entry,
+        ["Plate", "thin", "plated", "Asm", "rated"].map(entry_definition)
+    );
+    for structure in ["Plate", "Asm"] {
+        let definition = output
+            .definitions
+            .get(&entry_definition(structure))
+            .expect("listed");
+        assert_eq!(definition.form, DefinitionForm::Structure, "{structure}");
+    }
+    assert_eq!(
+        parameters(&output, "thin"),
+        &PurposeParameters {
+            subjects: vec![subject("subject", SubjectType::Any)],
+            values: vec![(name("limit"), Type::length())],
+        }
+    );
+    assert_eq!(
+        parameters(&output, "plated").subjects,
+        vec![subject(
+            "subject",
+            SubjectType::Definition(entry_definition("Plate"))
+        )]
+    );
+    assert_eq!(
+        parameters(&output, "rated").subjects,
+        vec![subject(
+            "subject",
+            SubjectType::Trait(entry_definition("Rated"))
+        )]
+    );
+}
+
+/// Design decision 2: a value parameter is a `param` of the purpose's table
+/// with no unit; the body is lowered as a definition's, and a read of a
+/// subject is a reference rooted at the subject.
+#[test]
+fn a_purposes_table_holds_its_value_parameters_and_body() {
+    let output = accepted(Path::new("purposes.ri"), PURPOSES);
+    let thin = output
+        .definitions
+        .get(&entry_definition("thin"))
+        .expect("listed");
+    let shape: Vec<(Option<&str>, MemberKind, bool, bool, bool)> = thin
+        .members
+        .iter()
+        .map(|member| {
+            (
+                member.name.as_ref().map(PathName::as_str),
+                member.kind,
+                member.parameter,
+                member.unit.is_some(),
+                member.guard.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (Some("limit"), MemberKind::Cell, true, false, false),
+            (Some("margin"), MemberKind::Cell, false, true, false),
+            (None, MemberKind::Constraint, false, true, false),
+            (None, MemberKind::GuardedGroup, false, false, true),
+        ]
+    );
+    let constraint = thin.members.iter().nth(2).expect("the constraint");
+    let unit = thin.units.get(constraint.unit.expect("a unit"));
+    assert!(
+        unit.references
+            .iter()
+            .any(|reference| reference.root == ReferenceRoot::Subject(name("subject"))),
+        "{:?}",
+        unit.references
+    );
+    assert!(
+        thin.uses.is_empty(),
+        "a purpose's body is not walked for uses"
+    );
+}
+
+/// An untyped `let` of a purpose's body has the type of its value, compiled
+/// over the value parameters and the `let`s before it, so a `let` reading an
+/// earlier untyped one is typed through it.
+#[test]
+fn a_purposes_untyped_let_is_typed_over_the_lets_before_it() {
+    let source = "purpose roomy(subject : Structure, limit : Length) {\n\
+                  \x20   let margin = limit - 1mm\n\
+                  \x20   let doubled = margin * 2\n\
+                  \x20   let quadrupled = doubled * 2\n\
+                  \x20   constraint subject.t < quadrupled\n\
+                  }\n";
+    let output = accepted(Path::new("purposes.ri"), source);
+    assert!(errors_of(&output).is_empty(), "{:#?}", output.diagnostics);
+    let roomy = output
+        .definitions
+        .get(&entry_definition("roomy"))
+        .expect("listed");
+    for written in ["margin", "doubled", "quadrupled"] {
+        let member = roomy
+            .members
+            .iter()
+            .find(|member| member.name.as_ref().map(PathName::as_str) == Some(written))
+            .unwrap_or_else(|| panic!("`{written}` is a member"));
+        let unit = roomy.units.get(member.unit.expect("a unit"));
+        assert_eq!(unit.tree.result_type, Type::length(), "`{written}`");
+    }
+}
+
+#[test]
+fn the_standard_librarys_purposes_are_listed() {
+    let output = accepted(
+        Path::new("probe.ri"),
+        "structure def Probe { param x : Length = 1mm }\n",
+    );
+    for purpose in ["simulation_ready", "design_review"] {
+        let definition = output
+            .definitions
+            .get(&module_definition("std.determinacy.purposes", purpose))
+            .unwrap_or_else(|| panic!("`{purpose}` is listed"));
+        assert!(
+            matches!(definition.form, DefinitionForm::Purpose(_)),
+            "{purpose}: {:?}",
+            definition.form
+        );
+    }
+}
+
+/// Decisions D22 and PRD D13 item 9: a purpose is never a root, and a use in
+/// its body does not count.
+#[test]
+fn default_roots_never_name_a_purpose() {
+    let source = "
+structure def Plate { param t : Length = 3mm }
+purpose fits(subject : Structure) { constraint subject.w > Plate().t }
+structure def Asm {
+    param w : Length = 5mm
+    purpose fits(self)
+}
+";
+    let output = accepted(Path::new("roots.ri"), source);
+    assert_eq!(
+        default_roots(&output.definitions),
+        vec![entry_definition("Plate"), entry_definition("Asm")]
+    );
+}
+
+#[test]
+fn a_purpose_named_like_a_structure_of_its_module_is_a_duplicate() {
+    let source = "
+structure def thin { param t : Length = 3mm }
+purpose thin(subject : Structure) { constraint subject.t < 4mm }
+";
+    let output = accepted(Path::new("duplicate.ri"), source);
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::DuplicateDefinition)),
+        "{:#?}",
+        output.diagnostics
+    );
+    assert_eq!(
+        output
+            .definitions
+            .get(&entry_definition("thin"))
+            .map(|definition| &definition.form),
+        Some(&DefinitionForm::Structure),
+        "the first declaration is listed"
     );
 }

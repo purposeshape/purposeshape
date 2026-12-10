@@ -13,7 +13,8 @@ use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
-    TypeAliasRegistry, resolve_assoc_type_name, resolve_type_expr_with_aliases,
+    EnumNameScope, HiddenEnumNameScope, TypeAliasRegistry, resolve_assoc_type_name,
+    resolve_type_expr_with_aliases,
 };
 use crate::types::{
     CompiledAssocFn, CompiledAssocFnSig, CompiledAssocType, CompiledConstraint, CompiledTrait,
@@ -460,6 +461,7 @@ pub(super) fn check_phase_pre_register_default_types(
     structure_members: &HashMap<String, Type>,
     structure_name: &str,
     scope: &mut CompilationScope,
+    trait_home_enums: &HashMap<String, HashSet<String>>,
     enum_defs: &[reify_ir::EnumDef],
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
@@ -506,7 +508,7 @@ pub(super) fn check_phase_pre_register_default_types(
     // Pass 2: compile each unannotated Let the conformer does not override and register
     // its inferred type. The compiled expression is cached for advertisement and injection,
     // so it is never compiled twice.
-    for default in &ctx.defaults {
+    for (idx, default) in ctx.defaults.iter().enumerate() {
         let (
             Some(name),
             DefaultKind::Let {
@@ -520,9 +522,11 @@ pub(super) fn check_phase_pre_register_default_types(
         if structure_members.contains_key(name) {
             continue;
         }
-        let Some(compiled_expr) =
+        let inferred = {
+            let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
             compile_inferred_let(&let_decl.value, scope, enum_defs, functions, diagnostics)
-        else {
+        };
+        let Some(compiled_expr) = inferred else {
             // Poison the slot with the Type::Error anti-cascade sentinel, so a sibling
             // expression referencing this name compiles silently against it instead of
             // reporting a second "unresolved name"; `implicitly_converts_to(Error, _)` and
@@ -909,6 +913,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
     // built by the caller. Passed to `compile_assoc_function` so task 3941 ζ can
     // desugar bare member refs in assoc-fn bodies to `self.member`.
     conformer_members: &HashSet<String>,
+    trait_home_enums: &HashMap<String, HashSet<String>>,
     enum_defs: &[reify_ir::EnumDef],
     calls: crate::functions::CallTable<'_>,
     alias_registry: &TypeAliasRegistry,
@@ -934,7 +939,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
 
     // Default-providing assoc fns: the structure override beats the default body.
     // Iterate with index so we can look up the originating trait via
-    // `fn_default_trait_by_idx` (which replaced the old name-keyed map). (ε #3943)
+    // `default_trait_by_idx` (which replaced the old name-keyed map). (ε #3943)
     // NO per-iteration dedup check here: each entry in `ctx.defaults` is already
     // unique per (trait_name, fn_name, content_hash) by the merge-level
     // `seen_fn_default_keys`, so iterating them all is safe.
@@ -948,15 +953,13 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // Derive the default's sig to (a) record in covered_by_default so the
         // requirements loop can skip this (fn_name, params) combination, and
         // (b) reuse for the override sig-lock below.
-        let default_sig = derive_assoc_fn_sig_silent(
-            default_fn_def,
-            alias_registry,
-            structure_names,
-            trait_names,
-        );
+        let default_sig = {
+            let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            derive_assoc_fn_sig_silent(default_fn_def, alias_registry, structure_names, trait_names)
+        };
         covered_by_default.insert((fn_name.to_string(), default_sig.params.clone()));
         let trait_name = ctx
-            .fn_default_trait_by_idx
+            .default_trait_by_idx
             .get(&idx)
             .cloned()
             .unwrap_or_else(|| "<trait>".to_string());
@@ -975,18 +978,24 @@ pub(super) fn check_phase_resolve_assoc_fns(
         };
         // Compile unconditionally so a genuine body/type error in the chosen
         // body (default or override) is surfaced even when a signature mismatch
-        // keeps the override out of the table below.
-        let compiled = compile_assoc_function(
-            fn_def_to_compile,
-            conformer,
-            conformer_members,
-            enum_defs,
-            calls,
-            alias_registry,
-            structure_names,
-            trait_names,
-            diagnostics,
-        );
+        // keeps the override out of the table below. An override is the
+        // conformer's own code, so only the default body is trait-origin.
+        let compiled = {
+            let _trait_origin = (!is_override)
+                .then(|| trait_origin_scope(ctx, idx, trait_home_enums, enum_defs))
+                .flatten();
+            compile_assoc_function(
+                fn_def_to_compile,
+                conformer,
+                conformer_members,
+                enum_defs,
+                calls,
+                alias_registry,
+                structure_names,
+                trait_names,
+                diagnostics,
+            )
+        };
         // Override signature-lock (reviewer amendment): a default-providing assoc
         // fn imposes the default's signature on any structure override (PRD §5.4
         // exact-match-for-overrides). A default-only fn produces no
@@ -1585,11 +1594,12 @@ pub(super) fn check_phase_inject_defaults(
     value_cells: &mut Vec<ValueCellDecl>,
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
+    trait_home_enums: &HashMap<String, HashSet<String>>,
     enum_defs: &[reify_ir::EnumDef],
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    for default in &ctx.defaults {
+    for (idx, default) in ctx.defaults.iter().enumerate() {
         match &default.kind {
             DefaultKind::Param {
                 cell_type,
@@ -1613,10 +1623,10 @@ pub(super) fn check_phase_inject_defaults(
                     member: name.to_string(),
                 };
 
-                let default_expr = default_decl
-                    .default
-                    .as_ref()
-                    .map(|expr| compile_expr(expr, scope, enum_defs, functions, diagnostics));
+                let default_expr = default_decl.default.as_ref().map(|expr| {
+                    let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                    compile_expr(expr, scope, enum_defs, functions, diagnostics)
+                });
 
                 value_cells.push(ValueCellDecl {
                     id: cell_id,
@@ -1653,6 +1663,8 @@ pub(super) fn check_phase_inject_defaults(
 
                 let compiled_expr = match cell_type {
                     Some(_) => {
+                        let _trait_origin =
+                            trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
                         compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics)
                     }
                     None => match pre.take_inferred_let(name) {
@@ -1719,13 +1731,17 @@ pub(super) fn check_phase_inject_defaults(
                 let label = constraint_decl.label.as_deref();
                 let already_has = label.is_some_and(|l| structure_constraint_labels.contains(l));
                 if !already_has {
-                    let compiled_expr = compile_expr(
-                        &constraint_decl.expr,
-                        scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                    );
+                    let compiled_expr = {
+                        let _trait_origin =
+                            trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        compile_expr(
+                            &constraint_decl.expr,
+                            scope,
+                            enum_defs,
+                            functions,
+                            diagnostics,
+                        )
+                    };
 
                     let constraint_id = ConstraintNodeId {
                         entity: structure.name.to_string(),
@@ -1754,6 +1770,23 @@ pub(super) fn check_phase_inject_defaults(
             DefaultKind::AssocType(_) => {}
         }
     }
+}
+
+/// The name visibility default `idx`'s code compiles under when an imported trait supplies
+/// it: the conformer's hidden enums minus those the trait's defining module declares, since
+/// code written in a module may spell that module's own enums wherever it compiles
+/// (esc-5525-9). `None` keeps the conformer's full hidden set: a local trait's default, or an
+/// unattributed (ambient) one. `EnumNameScope` reads the hidden set when it is built, so it is
+/// rebuilt after the narrowing, over the one `entity.rs` installed for the conformer.
+fn trait_origin_scope(
+    ctx: &MergeContext,
+    idx: usize,
+    trait_home_enums: &HashMap<String, HashSet<String>>,
+    enum_defs: &[reify_ir::EnumDef],
+) -> Option<(HiddenEnumNameScope, EnumNameScope)> {
+    let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
+    let hidden = HiddenEnumNameScope::revealing(home);
+    Some((hidden, EnumNameScope::new(enum_defs)))
 }
 
 /// Whether the named default of `kind` is injected: exactly when its disposition is

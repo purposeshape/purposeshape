@@ -20,7 +20,10 @@ pub trait Kind: 'static {
     /// only by the version that produced it (contract 2.1, 2.2).
     const VERSION: u32;
 
-    /// The body, written `async fn run` by a kind.
+    /// The body, written `async fn run` by a kind. It returns its outcome
+    /// with its claim of determinism, which must be true (O8): a body that
+    /// cannot promise the same bits from the same reads says
+    /// `Produced::NotDeterministic`.
     fn run(cx: &Cx) -> impl Future<Output = Produced<Self::Out>> + Send;
 
     /// The content of a result where hashing it is cheap; `None`: not

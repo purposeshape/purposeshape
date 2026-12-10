@@ -1,11 +1,11 @@
-//! The definition list: every structure and occurrence definition of the
-//! program, each with its member table, its units of source and the
-//! definitions it uses, keyed by its qualified name.
+//! The definition list: every structure and occurrence definition and every
+//! purpose of the program, each with its member table, its units of source
+//! and the definitions it uses, keyed by its qualified name.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use reify_ast::{Annotation, Declaration, MemberDecl, TraitBoundRef, TypeParamDecl};
+use reify_ast::{Annotation, Declaration, MemberDecl, PurposeDef, TraitBoundRef, TypeParamDecl};
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, InstancePath, SourceSpan,
 };
@@ -13,23 +13,39 @@ use reify_core::{
 use crate::auto_placement;
 use crate::member_table::{self, DefinitionBody, LoweredTable, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::purpose_body;
+use crate::purpose_definition;
+use crate::purpose_parameters::PurposeParameters;
 use crate::refusal::SourceRefusal;
 use crate::specialisation::Substitution;
 use crate::specialisation_reports::report_unrepeated;
 use crate::unit::Units;
 
-/// One structure or occurrence definition.
+/// One structure or occurrence definition, or one purpose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
     pub name: DefinitionName,
+    pub form: DefinitionForm,
     pub members: MemberTable,
     /// The units its member table names by id.
     pub units: Units,
     /// The definitions it uses, each once, in the order first used. A
     /// constructor call counts only where it is written in a unit, so one in
-    /// a member or an argument that has none is absent.
+    /// a member or an argument that has none is absent. Empty for a purpose,
+    /// whose body is not walked (PRD D13 item 9).
     pub uses: Vec<DefinitionName>,
     pub marks: Marks,
+}
+
+/// What a definition is declared as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefinitionForm {
+    /// A structure or occurrence definition: the two are written alike and
+    /// lowered alike.
+    Structure,
+    /// A purpose, with its parameters. Its table holds its value parameters
+    /// and its body; its subjects are places, not members.
+    Purpose(PurposeParameters),
 }
 
 /// What a definition's declaration says of it beside its members.
@@ -108,6 +124,35 @@ impl<'l> IntoIterator for &'l DefinitionList {
     }
 }
 
+/// A declaration the list holds a definition for.
+enum Declared<'a> {
+    Definition(DefinitionSource<'a>),
+    Purpose(&'a PurposeDef),
+}
+
+impl<'a> Declared<'a> {
+    fn of(declaration: &'a Declaration) -> Option<Self> {
+        match declaration {
+            Declaration::Purpose(purpose) => Some(Self::Purpose(purpose)),
+            _ => DefinitionSource::of(declaration).map(Self::Definition),
+        }
+    }
+
+    fn name(&self) -> &'a str {
+        match self {
+            Self::Definition(source) => source.name,
+            Self::Purpose(purpose) => &purpose.name,
+        }
+    }
+
+    fn span(&self) -> SourceSpan {
+        match self {
+            Self::Definition(source) => source.span,
+            Self::Purpose(purpose) => purpose.span,
+        }
+    }
+}
+
 /// What the lowering reads of a structure or occurrence definition: the two
 /// are written alike and lowered alike.
 struct DefinitionSource<'a> {
@@ -146,21 +191,37 @@ pub(crate) struct LoweredDefinition {
     pub(crate) name: DefinitionName,
     pub(crate) table: LoweredTable,
     pub(crate) marks: Marks,
+    pub(crate) form: DefinitionForm,
 }
 
-/// The definitions `module` declares, in source order, the first of each
-/// name only; the traits they conform to may be declared in any of `modules`.
-/// Each `auto` the module writes where evaluation may skip or repeat it is
-/// reported first.
+/// The definitions and purposes `module` declares, in source order, the
+/// first of each name only; the traits they conform to may be declared in
+/// any of `modules`. Each `auto` the module writes where evaluation may skip
+/// or repeat it is reported first.
 pub(crate) fn lower_module<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<LoweredDefinition>, SourceRefusal> {
     diagnostics.extend(auto_placement::rejections(&module.parsed().declarations));
+    diagnostics.extend(purpose_body::trait_rejections(
+        &module.parsed().declarations,
+    ));
     first_declarations(module, diagnostics)
         .into_iter()
-        .map(|source| {
+        .map(|declared| {
+            let source = match declared {
+                Declared::Purpose(purpose) => {
+                    let lowered = purpose_definition::lower(purpose, module, modules, diagnostics);
+                    return Ok(LoweredDefinition {
+                        name: lowered.name,
+                        table: lowered.table,
+                        marks: Marks::of(&purpose.annotations, &purpose.type_params),
+                        form: DefinitionForm::Purpose(lowered.parameters),
+                    });
+                }
+                Declared::Definition(source) => source,
+            };
             let name = module.own_definition(source.name);
             let Some(template) = module.own_template(source.name) else {
                 return Err(SourceRefusal::TemplateMissing { definition: name });
@@ -182,6 +243,7 @@ pub(crate) fn lower_module<'p, 'm>(
                 name,
                 table,
                 marks: source.marks,
+                form: DefinitionForm::Structure,
             })
         })
         .collect()
@@ -263,32 +325,33 @@ fn lower_specialisation<'p, 'm>(
         },
         name,
         table,
+        form: DefinitionForm::Structure,
     })
 }
 
-/// The structure and occurrence definitions `module` declares, in source
-/// order, keeping the first of each name. Each later one is reported and left
-/// out, so it is never lowered against the first's template, the only one the
+/// The structure and occurrence definitions and the purposes `module`
+/// declares, in source order, keeping the first of each name: the three
+/// share the module's name space. Each later one is reported and left out,
+/// so it is never lowered against the first's template, the only one the
 /// existing compile keeps for the name.
 fn first_declarations<'m>(
     module: &ModuleContext<'m>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Vec<DefinitionSource<'m>> {
+) -> Vec<Declared<'m>> {
     let mut first_spans: HashMap<&str, SourceSpan> = HashMap::new();
     let mut first = Vec::new();
-    for source in module
-        .parsed()
-        .declarations
-        .iter()
-        .filter_map(DefinitionSource::of)
-    {
-        match first_spans.entry(source.name) {
+    for declared in module.parsed().declarations.iter().filter_map(Declared::of) {
+        match first_spans.entry(declared.name()) {
             Entry::Occupied(earlier) => {
-                diagnostics.push(defined_again(source.name, source.span, *earlier.get()));
+                diagnostics.push(defined_again(
+                    declared.name(),
+                    declared.span(),
+                    *earlier.get(),
+                ));
             }
             Entry::Vacant(slot) => {
-                slot.insert(source.span);
-                first.push(source);
+                slot.insert(declared.span());
+                first.push(declared);
             }
         }
     }
@@ -311,6 +374,7 @@ mod tests {
     fn definition(name: &str) -> Definition {
         Definition {
             name: DefinitionName::new(None, PathName::new(name).expect("an identifier")),
+            form: DefinitionForm::Structure,
             members: MemberTable::default(),
             units: Units::default(),
             uses: Vec::new(),

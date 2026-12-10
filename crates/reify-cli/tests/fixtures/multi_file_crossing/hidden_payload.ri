@@ -1,0 +1,7 @@
+module hidden_payload
+
+enum Outline { Round { radius: Length }, Bare }
+
+pub structure def Holder {
+    param o : Outline = Round { radius: 2mm }
+}

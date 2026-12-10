@@ -112,6 +112,7 @@ fn follow(
                 let found = Entry {
                     declaration: Some(declaration),
                     children_declared: children.into_record(),
+                    claim: Some(result.claim),
                     ..Entry::settled(result.outcome.clone(), result.content, entry.dependence)
                 };
                 let found = limit_check::children(found, index.limits(), kinds);

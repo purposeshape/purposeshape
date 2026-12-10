@@ -149,12 +149,10 @@ fn find_findings_array_start(stderr: &str) -> Option<usize> {
 /// Whether stderr carries a parseable findings array — non-panicking, for
 /// asserting the ABSENCE of one.
 ///
-/// This models the `/audit` skill's exit-125 disambiguator, which separates an
-/// infrastructure error from "125 High-severity findings" on exactly this
-/// property: successful runs always emit a JSON array on stderr, while error
-/// paths emit human-readable text and never produce parseable JSON. Tests that
-/// assert a refusal emits no array must therefore ask the same question the
-/// skill asks, rather than assuming a panic means absence.
+/// A run always writes a findings array on stderr, while an infrastructure
+/// refusal (exit 125) writes human-readable text and never one. A test that
+/// asserts a refusal emits no array therefore asks this question directly,
+/// rather than assuming a panic means absence.
 #[allow(dead_code)]
 fn stderr_has_parseable_findings_array(stderr: &str) -> bool {
     match find_findings_array_start(stderr) {
@@ -1085,7 +1083,7 @@ mod cli {
         let dir = tmp.path();
 
         // Task 9999 has files=[] so P5's git-diff check trivially passes
-        // (files_missing_from(&[], &[]) is empty). The task_completed event
+        // (the git-diff leg has nothing to corroborate). The task_completed event
         // satisfies the runs.db corroboration leg; together these ensure 9999
         // produces no P5 finding even though we don't have a real git repo.
         let task_9999 = serde_json::json!({
@@ -1574,7 +1572,7 @@ mod cli {
 
         // If the first (non-existent) --tasks-file won, the binary would
         // exit 125 ("error reading tasks-file: ..."). Any other exit code
-        // (0 or 1-254) means the last flag correctly won.
+        // (0 or 1-124) means the last flag correctly won.
         assert_ne!(
             out.status.code(),
             Some(125),
@@ -4637,11 +4635,9 @@ mod freshness_gate {
             s.repo_id
         );
 
-        // Load-bearing, not cosmetic. The `/audit` skill disambiguates
-        // exit-125-as-infra-error from exit-125-as-125-High-findings by
-        // parsing stderr for a JSON array. Because the refusal returns before
-        // any findings are serialized, it emits no array and the EXISTING
-        // disambiguator classifies it correctly with no skill-side change.
+        // Load-bearing, not cosmetic. The refusal returns before any findings
+        // are serialized, so stderr carries only its text and no array: a
+        // caller reading stderr can never mistake it for a completed run.
         assert!(
             !stderr_has_parseable_findings_array(&stderr),
             "a refusal must emit NO findings array; stderr:\n{stderr}"
@@ -4749,12 +4745,11 @@ mod freshness_gate {
             !stderr.contains("E_JC_INDEX_STALE") && !stderr.contains("E_JC_INDEX_EMPTY"),
             "an admitted run must emit NEITHER marker; stderr:\n{stderr}"
         );
-        // The same predicate the /audit skill's exit-125 disambiguator
-        // applies, and the exact inverse of what B4/B5/B5b assert. A bare
-        // `contains('[')` would be satisfied by any incidental diagnostic
-        // line — `git check-ignore exited Some(..)`, a PTODO
-        // `task statuses unavailable` breadcrumb — so it would still pass
-        // if the findings array were never serialized at all.
+        // The exact inverse of what B4/B5/B5b assert. A bare `contains('[')`
+        // would be satisfied by any incidental diagnostic line — `git
+        // check-ignore exited Some(..)`, a PTODO `task statuses unavailable`
+        // breadcrumb — so it would still pass if the findings array were
+        // never serialized at all.
         assert!(
             stderr_has_parseable_findings_array(&stderr),
             "an admitted run must emit a well-formed findings array; stderr:\n{stderr}"

@@ -97,13 +97,21 @@
 //! blocked, whatever its declarations' order, rather than leave it out.
 //! The summary is handed what it reads:
 //! each constraint, each forall block, each member that is an instance or a
-//! collection, every other named member, and each guard and count cell; it
-//! reads the verdict on arguments, a fixed child, untold.
+//! collection, every other named member, each guard and count cell, and
+//! each purpose instance; it reads the verdict on arguments, a fixed child,
+//! untold.
 //!
 //! Every instance declares `/constrained[name]` for each name of its
 //! definition's own table, never its braces' ([`crate::constrained`]): one
 //! node per name, answering from that table, so a sub, a made instance and
 //! an opened value of one definition agree on it (D3).
+//!
+//! An instance declares `/purpose[k]` for each purpose its definition's
+//! own table applies ([`crate::applied_purpose`]): the instance kind again,
+//! over the purpose's table. A purpose instance holds the names of its
+//! subjects, and passes each subject's binding on to every node it declares
+//! that runs a unit ([`crate::subject_bindings`]); every other instance
+//! holds none.
 
 use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
@@ -112,6 +120,7 @@ use reify_eval_source::{
     Member, MemberKind, MemberTable,
 };
 
+use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::auto_sites::AutosAt;
 use crate::constraint_form::ConstraintForm;
@@ -132,6 +141,7 @@ use crate::member_kinds::MemberKinds;
 use crate::member_lists::{self, Contained};
 use crate::placement::{Placement, each_member};
 use crate::step_map;
+use crate::subject_bindings::{SUBJECT_NAMES, SubjectNames};
 use crate::table_site::TableSite;
 use crate::unit_key;
 use crate::written_arguments::{WrittenArgument, WrittenArguments, WrittenFor};
@@ -142,7 +152,8 @@ pub(crate) struct InstanceKind;
 /// An instance: whether it is a root, what its definition's table
 /// declares, what the table written in its braces declares, the guard
 /// cells of its arguments among the braces', the parameters its declarer
-/// gave an argument, what its value reads, and its solve.
+/// gave an argument, what its value reads, its solve, and, for a purpose
+/// instance, its subjects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     at_root: bool,
@@ -151,6 +162,7 @@ pub(crate) struct PresentInstance {
     given: Vec<Given>,
     as_value: AsValueReads,
     solve: Solve,
+    subjects: SubjectNames,
 }
 
 /// The instance's solve: the kind its row of the table of member kinds
@@ -166,8 +178,8 @@ struct Solve {
 
 /// What one table declares: its members, its constraints, the `k`th at
 /// position `k`, the count cells of the list collections its count
-/// constraints give the count of, its guard cells, and the unknowns it
-/// writes as arguments.
+/// constraints give the count of, its guard cells, the unknowns it writes
+/// as arguments, and the purposes it applies, the `k`th at position `k`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Declared {
     members: Vec<DeclaredMember>,
@@ -175,6 +187,7 @@ struct Declared {
     counts: Vec<DeclaredCount>,
     guards: Vec<DeclaredGuard>,
     autos: Vec<ArgumentUnknown>,
+    purposes: Vec<DeclaredPurpose>,
 }
 
 /// A named member, how it is evaluated, the guard cells it is declared
@@ -257,7 +270,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -300,9 +313,13 @@ impl Kind for InstanceKind {
         {
             return Some(declarations::member_values(&out.own.member_values(query)));
         }
+        if let Some(k) = step_map::purpose_index(step) {
+            return applied_purpose::declaration(&out.own.purposes, k, out.at_root);
+        }
         let place = UnitPlace {
             at_root: out.at_root,
             step,
+            subjects: &out.subjects,
         };
         if let Some(k) = step_map::constraint_index(step) {
             return out.own.constraint(k, &place);
@@ -356,6 +373,7 @@ impl Kind for InstanceKind {
         defs.into_iter()
             .chain(members)
             .chain(constraints)
+            .chain(applied_purpose::steps(&out.own.purposes))
             .chain(out.count_steps())
             .chain(out.guard_steps())
             .chain(out.auto_steps())
@@ -391,6 +409,7 @@ impl PresentInstance {
                 .chain(self.auto_steps())
                 .collect(),
             blocks: steps_of(blocks),
+            purposes: applied_purpose::steps(&self.own.purposes).collect(),
         }
     }
 
@@ -534,25 +553,29 @@ async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>>
     let given_solves = core_seam::optional::<GivenSolves, _>(cx, &Ref::binding(GIVEN_SOLVES))
         .await?
         .is_some();
+    let subjects = core_seam::optional::<SubjectNames, _>(cx, &Ref::binding(SUBJECT_NAMES)).await?;
     let written = Written {
         definition: &definition,
         table: &table,
         arguments: GivenArguments::of(written_arguments.as_deref(), made.as_deref()),
         braces: braces.as_deref(),
         given_solves,
+        subjects: subjects.as_deref(),
     };
     Ok(written.present(at_root, &member_kinds))
 }
 
 /// What an instance is made from: its definition and that definition's
 /// table, and what its declarer gave it, the arguments, written or made
-/// with, the braces, and its own solve, which a root has none of.
+/// with, the braces, its own solve, which a root has none of, and, for a
+/// purpose instance, its subjects' names.
 struct Written<'w> {
     definition: &'w DefinitionName,
     table: &'w MemberTable,
     arguments: Option<GivenArguments<'w>>,
     braces: Option<&'w WrittenBraces>,
     given_solves: bool,
+    subjects: Option<&'w SubjectNames>,
 }
 
 impl Written<'_> {
@@ -620,6 +643,7 @@ impl Written<'_> {
                 given: self.given_solves,
                 in_braces: self.braces.is_some(),
             },
+            subjects: self.subjects.cloned().unwrap_or_default(),
             own,
             braces,
         }
@@ -635,6 +659,7 @@ impl Declared {
             counts: declared_counts(table, member_kinds, scope.site),
             guards: declared_guards(table, scope.site),
             autos: argument_unknowns::of_table(table, scope.site),
+            purposes: applied_purpose::declared(table, member_kinds, scope.site),
         }
     }
 
@@ -1225,6 +1250,7 @@ mod tests {
     use crate::member_kinds::MemberKinds;
     use crate::member_lists::{Listed, MemberValues};
     use crate::step_map;
+    use crate::subject_bindings::SubjectNames;
     use crate::test_support::{compiled, declared_steps, in_entry, member_of, written_by};
     use crate::unit_key;
     use crate::written_arguments::WrittenFor;
@@ -1266,6 +1292,7 @@ mod tests {
             arguments: None,
             braces: None,
             given_solves: false,
+            subjects: None,
         };
         written.present(at_root, &MemberKinds::built())
     }
@@ -1298,6 +1325,7 @@ mod tests {
             arguments: Some(GivenArguments::Written(&arguments)),
             braces: braces.as_ref(),
             given_solves: true,
+            subjects: None,
         };
         written.present(false, &MemberKinds::built())
     }
@@ -1486,6 +1514,7 @@ mod tests {
                 &UnitPlace {
                     at_root: true,
                     step: &step_map::count(&vents),
+                    subjects: SubjectNames::NONE,
                 }
             ))
         );
@@ -1518,6 +1547,7 @@ mod tests {
                 &UnitPlace {
                     at_root: true,
                     step: &member("t"),
+                    subjects: SubjectNames::NONE,
                 },
                 None
             ))
@@ -1541,6 +1571,7 @@ mod tests {
                     &UnitPlace {
                         at_root: false,
                         step: &member("len"),
+                        subjects: SubjectNames::NONE,
                     }
                 )),
                 "`{sub}`"
@@ -1589,6 +1620,7 @@ mod tests {
                 arguments: None,
                 braces: None,
                 given_solves,
+                subjects: None,
             }
             .present(!given_solves, &solves_row)
         };
@@ -1632,6 +1664,7 @@ mod tests {
                 &UnitPlace {
                     at_root: false,
                     step: &member(parameter),
+                    subjects: SubjectNames::NONE,
                 },
             ))
         };
@@ -1709,6 +1742,104 @@ mod tests {
                 InstanceKind::declares(&top, &step_map::structural_query(InstanceQuery::Children)),
                 Some(declarations::member_values(&children)),
                 "{first} then {second}"
+            );
+        }
+    }
+
+    /// A purpose applied three times: with no guard, under a trailing
+    /// `where`, the instance's guard 0, and in a `where` block, under its
+    /// guard 1; each to the sub `p`, so the three differ only in guards.
+    const PURPOSES: &str = "purpose thin(subject : Structure) { constraint subject.t < 4mm }\n\
+                            structure def P { param t : Length = 3mm }\nstructure def A { param \
+                            on : Bool = true  sub p : P  purpose thin(self.p)  purpose \
+                            thin(self.p) where on  where on { purpose thin(self.p) } }\n";
+
+    fn purpose_steps(instance: &PresentInstance) -> Vec<Step> {
+        declared_steps::<InstanceKind>(instance)
+            .into_iter()
+            .filter(|step| step_map::purpose_index(step).is_some())
+            .collect()
+    }
+
+    #[test]
+    fn an_instance_steps_through_its_purpose_instances_in_table_order() {
+        let a = instance_of(&compiled(PURPOSES), "A", true);
+        assert_eq!(
+            purpose_steps(&a),
+            [
+                step_map::purpose(0),
+                step_map::purpose(1),
+                step_map::purpose(2)
+            ]
+        );
+        for k in 0..3 {
+            assert_eq!(
+                kind_at(&a, &step_map::purpose(k)),
+                kind_ids::INSTANCE,
+                "/purpose[{k}]"
+            );
+        }
+        assert!(InstanceKind::declares(&a, &step_map::purpose(3)).is_none());
+    }
+
+    /// The guarded applications are declared as the unguarded one is, under
+    /// their guards, and keep their `k`s whatever those guards hold.
+    #[test]
+    fn a_guarded_purpose_instance_is_declared_under_its_guard_and_keeps_its_k() {
+        let a = instance_of(&compiled(PURPOSES), "A", true);
+        let unguarded = InstanceKind::declares(&a, &step_map::purpose(0))
+            .expect("the first application is declared");
+        assert_eq!(
+            InstanceKind::declares(&a, &step_map::purpose(1)),
+            Some(declarations::under_guards(
+                unguarded.clone(),
+                &[step_map::guard(0)]
+            ))
+        );
+        assert_eq!(
+            InstanceKind::declares(&a, &step_map::purpose(2)),
+            Some(declarations::under_guards(unguarded, &[step_map::guard(1)]))
+        );
+    }
+
+    #[test]
+    fn a_purpose_applied_in_an_else_branch_answers_no_kind_supplied_under_a_guard() {
+        const ELSE: &str = "purpose thin(subject : Structure) { constraint subject.t < 4mm }\n\
+                            structure def P { param t : Length = 3mm }\nstructure def A { param \
+                            on : Bool = true  sub p : P  where on { purpose thin(self.p) } else \
+                            { purpose thin(self.p) } }\n";
+        let a = instance_of(&compiled(ELSE), "A", true);
+        assert_eq!(
+            purpose_steps(&a),
+            [step_map::purpose(0), step_map::purpose(1)]
+        );
+        assert_eq!(
+            InstanceKind::declares(&a, &step_map::purpose(1)),
+            Some(declarations::unsupplied(&InstanceFailure::NoKindSupplied {
+                member: MemberKind::AppliedPurpose,
+                under_guard: true,
+            }))
+        );
+    }
+
+    /// A purpose line in a sub's braces is rejected, and the sub declares
+    /// no purpose instance for it; nor does an instance whose definition
+    /// applies none.
+    #[test]
+    fn braces_and_a_table_with_no_application_declare_no_purpose_instance() {
+        const IN_BRACES: &str = "purpose thin(subject : Structure) { constraint subject.t < 4mm \
+                                 }\nstructure def P { param t : Length = 3mm }\nstructure def \
+                                 Asm { sub p : P { purpose thin(self) } }\n";
+        let p = instance_of_sub(IN_BRACES, "p", "P");
+        assert_eq!(purpose_steps(&p), Vec::<Step>::new());
+        assert!(InstanceKind::declares(&p, &step_map::purpose(0)).is_none());
+
+        for at_root in [true, false] {
+            let a = instance_of_a(at_root);
+            assert_eq!(purpose_steps(&a), Vec::<Step>::new(), "at_root {at_root}");
+            assert!(
+                InstanceKind::declares(&a, &step_map::purpose(0)).is_none(),
+                "at_root {at_root}"
             );
         }
     }

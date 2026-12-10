@@ -104,22 +104,22 @@ impl<'p> DefEnv<'p> {
         self.resolve(name)
     }
 
-    // G-allow: resolution-unification §3.2 DefEnv; first production consumer is λ #5525
+    // G-allow: resolution-unification §3.2 DefEnv; no production consumer, formerly owned by λ #5525; disposition: #10969
     pub fn resolve_enum(&self, name: &str) -> Option<&'p EnumDef> {
         self.resolve(name)
     }
 
-    // G-allow: resolution-unification §3.2 DefEnv; first production consumer is λ #5525
+    // G-allow: resolution-unification §3.2 DefEnv; no production consumer, formerly owned by λ #5525; disposition: #10969
     pub fn resolve_unit(&self, name: &str) -> Option<&'p CompiledUnit> {
         self.resolve(name)
     }
 
-    // G-allow: resolution-unification §3.2 DefEnv; first production consumer is λ #5525
+    // G-allow: resolution-unification §3.2 DefEnv; no production consumer, formerly owned by λ #5525; disposition: #10969
     pub fn resolve_alias(&self, name: &str) -> Option<&'p CompiledTypeAlias> {
         self.resolve(name)
     }
 
-    // G-allow: resolution-unification §3.2 DefEnv; first production consumer is λ #5525
+    // G-allow: resolution-unification §3.2 DefEnv; no production consumer, formerly owned by λ #5525; disposition: #10969
     pub fn resolve_trait(&self, name: &str) -> Option<&'p CompiledTrait> {
         self.resolve(name)
     }
@@ -135,7 +135,7 @@ impl<'p> DefEnv<'p> {
 
     /// The function `name(param_types)` binds to: functions are keyed by name
     /// and parameter types. Lazy and allocation-free.
-    // G-allow: resolution-unification §3.2 DefEnv; first production consumer is λ #5525
+    // G-allow: resolution-unification §3.2 DefEnv; no production consumer, formerly owned by λ #5525; disposition: #10969
     pub fn resolve_function(
         &self,
         name: &str,
@@ -152,7 +152,7 @@ impl<'p> DefEnv<'p> {
 
     /// The bound functions named `name`, one per signature, in precedence
     /// order. Only `name`'s candidates are bound.
-    // G-allow: resolution-unification §3.2 DefEnv; first production consumer is λ #5525
+    // G-allow: resolution-unification §3.2 DefEnv; no production consumer, formerly owned by λ #5525; disposition: #10969
     pub fn overloads(&self, name: &str) -> Vec<&'p CompiledFunction> {
         program_scope::bind_program_where(self.root, self.prelude, |function: &CompiledFunction| {
             function.name == name

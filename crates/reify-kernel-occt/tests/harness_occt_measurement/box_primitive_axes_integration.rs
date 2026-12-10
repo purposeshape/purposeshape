@@ -4,8 +4,6 @@
 //! Each slot gets a distinct value, so any transposition of the slots on the way
 //! to `BRepPrimAPI_MakeBox` changes a measured span and fails.
 
-#![cfg(has_occt)]
-
 use crate::common::bbox_of;
 use reify_ir::{GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;

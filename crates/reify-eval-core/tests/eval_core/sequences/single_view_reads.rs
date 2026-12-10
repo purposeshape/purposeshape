@@ -227,7 +227,7 @@ fn out_type_name(kind: ToyKind) -> &'static str {
         ToyKind::Scope => out::<toy::Scope>(),
         ToyKind::Guard => out::<toy::Guard>(),
         ToyKind::Collection => out::<toy::Collection>(),
-        ToyKind::Shape => out::<toy::Shape>(),
+        ToyKind::Shape(_) => out::<toy::Shape>(),
         ToyKind::Measure => out::<toy::Measure>(),
         ToyKind::Call => out::<toy::Call>(),
         ToyKind::Solve => out::<toy::Solve>(),

@@ -325,7 +325,9 @@ impl SolverRegistry {
     ///   [`crate::ConstraintClassifier`]'s name table (classifier.rs)
     /// - Logical: `CpSatSolver`
     /// - CrossDomain fallback: `DiscreteFirstFallback` — an all-discrete
-    ///   component goes to CP-SAT, anything else to `DimensionalSolver`
+    ///   component goes to CP-SAT, a mixed one to the enumerate×residual loop
+    ///   (CP-SAT enumerates the discrete autos, `DimensionalSolver` solves the
+    ///   rest per leaf), an all-continuous one to `DimensionalSolver`
     pub fn production() -> Self {
         Self::with_solvers(
             Box::new(crate::DimensionalSolver),

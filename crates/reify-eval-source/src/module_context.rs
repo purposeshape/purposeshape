@@ -5,11 +5,12 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use reify_ast::{Declaration, MemberDecl, ParsedModule, TraitBoundRef, TraitDecl};
+use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef, TraitDecl};
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
-    CompiledModule, CompiledTrait, EntityKind, PreludeContext, TopologyTemplate, TraitContracts,
-    UnitEntry, UnitRegistry, WrittenTypes, module_trait_contracts, seed_prelude_units,
+    CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, EntityKind,
+    PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry, WrittenTypes,
+    is_known_builtin, module_trait_contracts, seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -25,6 +26,9 @@ pub(crate) struct ModuleContext<'m> {
     sub_targets: HashMap<&'m str, (&'m TopologyTemplate, Origin<'m>)>,
     /// The trait each name binds to, and where it is declared.
     traits: HashMap<&'m str, (&'m CompiledTrait, Origin<'m>)>,
+    /// Where the purpose each name binds to is declared: the module's own,
+    /// then its prelude's.
+    purposes: HashMap<&'m str, Origin<'m>>,
     /// The templates an expression's constructor call can name, each with
     /// where it is declared: the module's own, and every prelude structure
     /// that wins its name.
@@ -35,6 +39,10 @@ pub(crate) struct ModuleContext<'m> {
     bound_functions: Vec<(&'m CompiledFunction, Origin<'m>)>,
     /// The same functions, as the existing expression compiler takes them.
     functions: Vec<CompiledFunction>,
+    /// The constraint definition each name binds to, bound as the existing
+    /// compile binds its registry of them (`build_constraint_def_registry`):
+    /// the module's own, then each prelude module's `pub` ones.
+    constraint_defs: HashMap<&'m str, &'m CompiledConstraintDef>,
     /// The units a quantity written in the module can name: each prelude
     /// unit that wins its name, then the module's own.
     units: UnitRegistry,
@@ -107,6 +115,19 @@ impl<'m> ModuleContext<'m> {
                     (declared.name.as_str(), (declared, candidate.origin))
                 })
                 .collect();
+        let own_purposes = compiled
+            .compiled_purposes
+            .iter()
+            .filter(|purpose| !purpose.declaration_span.is_prelude());
+        let purposes = name_env::bind_scopes::<CompiledPurpose, _, _, _>(
+            own_purposes,
+            std::iter::empty(),
+            prelude.iter().copied(),
+        )
+        .winning_candidates()
+        .iter()
+        .map(|candidate| (candidate.definition.name.as_str(), candidate.origin))
+        .collect();
         let enums = name_env::bind::<EnumDef, _>(&compiled.enum_defs, prelude.iter().copied())
             .winners()
             .cloned()
@@ -121,6 +142,13 @@ impl<'m> ModuleContext<'m> {
             .iter()
             .map(|(function, _)| (*function).clone())
             .collect();
+        let constraint_defs = name_env::bind::<CompiledConstraintDef, _>(
+            &compiled.constraint_defs,
+            prelude.iter().copied(),
+        )
+        .winners()
+        .map(|def| (def.name.as_str(), def))
+        .collect();
         let units = unit_registry(compiled, &prelude);
         Self {
             name,
@@ -128,10 +156,12 @@ impl<'m> ModuleContext<'m> {
             compiled,
             sub_targets,
             traits,
+            purposes,
             templates,
             enums,
             bound_functions,
             functions,
+            constraint_defs,
             units,
             trait_contracts,
             compiled_against: compiled_against.to_vec(),
@@ -157,6 +187,21 @@ impl<'m> ModuleContext<'m> {
 
     pub(crate) fn functions(&self) -> &[CompiledFunction] {
         &self.functions
+    }
+
+    /// The constraint definition `written` names in the module's text.
+    pub(crate) fn constraint_def(&self, written: &str) -> Option<&'m CompiledConstraintDef> {
+        self.constraint_defs.get(written).copied()
+    }
+
+    /// Whether a call of `written` in the module's text calls a function: a
+    /// built-in, or one written in source the module binds.
+    pub(crate) fn calls_a_function(&self, written: &str) -> bool {
+        is_known_builtin(written)
+            || self
+                .bound_functions
+                .iter()
+                .any(|(function, _)| function.name == written)
     }
 
     /// The units the module's quantities can name.
@@ -235,6 +280,14 @@ impl<'m> ModuleContext<'m> {
         DefinitionName::new(module, identifier(name))
     }
 
+    /// The declaration of the purpose `name` this module declares.
+    fn own_purpose_decl(&self, name: &str) -> Option<&'m PurposeDef> {
+        self.parsed.declarations.iter().find_map(|decl| match decl {
+            Declaration::Purpose(declared) if declared.name == name => Some(declared),
+            _ => None,
+        })
+    }
+
     /// The declaration of the trait `name` this module declares.
     fn own_trait_decl(&self, name: &str) -> Option<&'m TraitDecl> {
         self.parsed.declarations.iter().find_map(|decl| match decl {
@@ -255,6 +308,15 @@ pub(crate) struct SubTarget<'m> {
 /// standard library.
 pub(crate) struct ModuleSet<'p, 'm> {
     modules: Vec<&'p ModuleContext<'m>>,
+}
+
+/// A purpose a written name binds to: its qualified name, its declaration,
+/// and the module that declares it, against which its parameters' kinds
+/// resolve.
+pub(crate) struct ResolvedPurpose<'p, 'm> {
+    pub(crate) name: DefinitionName,
+    pub(crate) decl: &'m PurposeDef,
+    pub(crate) module: &'p ModuleContext<'m>,
 }
 
 /// A trait a written name binds to: its qualified name, its declaration and
@@ -300,6 +362,29 @@ impl<'p, 'm> ModuleSet<'p, 'm> {
             name: module.qualified(origin, written),
             decl,
             compiled,
+            module: declaring,
+        })
+    }
+
+    /// The purpose `written` names in `module`, bound as the existing compile
+    /// binds it, with the declaration it was compiled from; `None` when the
+    /// name binds to no purpose.
+    pub(crate) fn purpose_named(
+        &self,
+        module: &'p ModuleContext<'m>,
+        written: &str,
+    ) -> Option<ResolvedPurpose<'p, 'm>> {
+        let origin = *module.purposes.get(written)?;
+        let declaring = self.declaring(module, origin, "purpose", written);
+        let decl = declaring.own_purpose_decl(written).unwrap_or_else(|| {
+            panic!(
+                "the compiled purpose `{written}` of `{}` has a declaration there",
+                declaring.path()
+            )
+        });
+        Some(ResolvedPurpose {
+            name: module.qualified(origin, written),
+            decl,
             module: declaring,
         })
     }

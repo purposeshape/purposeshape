@@ -1,0 +1,4 @@
+purpose snug(subject : Structure) {
+    let gap : Length = auto
+    constraint gap > 0mm
+}

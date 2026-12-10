@@ -5,8 +5,6 @@
 //! Driven in-process on the test thread, because the length-tripwire arm is
 //! thread-local and does not cross `OcctKernelHandle`'s worker thread.
 
-#![cfg(has_occt)]
-
 use reify_ir::{AttributeHistory, GeometryError, GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
 

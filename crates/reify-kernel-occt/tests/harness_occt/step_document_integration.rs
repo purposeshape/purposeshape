@@ -2,7 +2,7 @@
 //! §5 C1, boundary signal B1): the plain product tree, metre units, typed read
 //! failures, process-global unit-static hygiene, and each product's solids as
 //! kernel handles in product-local coordinates.
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

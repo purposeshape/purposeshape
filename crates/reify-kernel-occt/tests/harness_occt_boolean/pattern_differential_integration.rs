@@ -29,11 +29,6 @@
 //! places grid instance (i, j) at `i·spacing1·dir1 + j·spacing2·dir2` with the
 //! original at (0, 0); `arbitrary_pattern` realizes the original plus one copy
 //! per transform (so K transforms → K+1 instances).
-//!
-//! `#![cfg(has_occt)]` gates the whole file to hosts with OCCT — the same gate
-//! every kernel integration-test file in this crate uses.
-
-#![cfg(has_occt)]
 
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;

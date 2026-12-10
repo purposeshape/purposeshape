@@ -1,0 +1,6 @@
+structure def Bracket { param t : Length = 5mm }
+purpose thin(subject : Structure) { constraint subject.t < 4mm }
+structure def Asm {
+    sub b : Bracket
+    purpose thin(subject: self.b, limit: 4mm)
+}

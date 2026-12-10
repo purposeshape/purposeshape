@@ -39,6 +39,7 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from scope_record_harness import (  # noqa: E402
     CONCURRENT_READS,
+    NARROWING_HEADER,
     Clone,
     InClone,
     Outcome,
@@ -87,17 +88,18 @@ def role_label(role) -> str:
 
 # The profile each role plans when no --profile is given.
 ROLE_DEFAULT_PROFILE = {None: "debug", "merge": "both", "offline": "both", "background": "both"}
-WALL = re.compile(r"^timeout --kill-after=60 (\S+) ")
+WALL = re.compile(r"timeout --kill-after=60 (\S+) ")
 
 
 def wall_of(stdout: str, command: str) -> str:
-    """The outer wall of the one plan line that starts `command`'s run."""
+    """The outer wall of the one plan line that runs `command`: the last timeout ahead of it on that line,
+    so a guard such as the gui-crate `if test -f …; then` may open the line."""
     walls = [
-        match.group(1)
+        found[-1]
         for line in stdout.splitlines()
         if command in line
-        for match in [WALL.match(line)]
-        if match
+        for found in [WALL.findall(line[: line.index(command)])]
+        if found
     ]
     assert len(walls) == 1, f"{len(walls)} plan lines run {command!r}:\n{stdout}"
     return walls[0]
@@ -113,6 +115,15 @@ def run_shim(clone: Clone, scenario: Scenario) -> Outcome:
     env, cwd = prepared(clone, scenario)
     shim = os.path.join(".", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd))
     return run_command([shim, *scenario.argv], clone.child_env(env), cwd)
+
+
+def listed(value: str) -> str:
+    """An override's words, as the narrowing header lists them."""
+    return ",".join(value.split())
+
+
+def narrowing_headers(stdout: str) -> list[str]:
+    return [line for line in stdout.splitlines() if line.startswith(NARROWING_HEADER)]
 
 
 def plan_sections(stdout: str) -> dict[str, list[str]]:
@@ -300,6 +311,10 @@ PLAIN_GUI_PROJECT = f"{LD_SCRUB}if test -d gui; then (cd gui && "
 FULL_GUI_SUITE = "../scripts/gui-vitest-run.sh'); fi"
 VALID_GUI_SPECS = "src/__tests__/a.test.ts src/__tests__/b.test.ts"
 GUI_SPECS_REJECTED = "REIFY_GUI_RETRY_SPECS contains characters outside [A-Za-z0-9._/ -]"
+GUI_FEATURE_CLIPPY = "cargo clippy -p reify-gui --features gui"
+GUI_FEATURE_LINT = f"{GUI_FEATURE_CLIPPY} --all-targets -- -D warnings"
+SIDECAR_PLACEHOLDER = "./scripts/ensure-gui-sidecar-placeholder.sh && "
+LEGACY_GUI_FEATURE_CHECK = "cargo check -p reify-gui --features gui"
 
 
 class TestCommands(PlanCases):
@@ -341,12 +356,31 @@ class TestCommands(PlanCases):
         self.clone.stage(RUST_CHANGE)
         self.check(*(
             case
-            for value in ("reify-cli reify-eval", "ALL", "bad*name", "  ")
+            for value in ("reify-cli reify-eval", "reify-cli\nreify-eval", "ALL", "bad*name", "  ")
             for case in self.each_action(
                 f"REIFY_AFFECTED_CRATES_OVERRIDE={value!r}", ("--scope", "staged", "--narrow"), PLAN_ACTIONS,
-                {"REIFY_AFFECTED_CRATES_OVERRIDE": value}, stdout=(f"closure={value} ",),
+                {"REIFY_AFFECTED_CRATES_OVERRIDE": value},
+                stdout=(f"affected={listed(value)} closure={listed(value)} from_diff=0",),
             )
         ))
+
+    def test_the_narrowing_header_is_one_line(self):
+        self.clone.stage(RUST_CHANGE)
+        override = {"REIFY_AFFECTED_CRATES_OVERRIDE": "reify-cli\nreify-eval"}
+        overridden, from_diff = self.check(
+            Case(plan("newline-separated override", "lint", "--scope", "staged", "--narrow", env=override)),
+            Case(plan("from-diff closure", "lint", "--scope", "staged", "--narrow")),
+        )
+        for label, outcome in (("override", overridden), ("from diff", from_diff)):
+            with self.subTest(label):
+                self.assertEqual(len(narrowing_headers(outcome.stdout)), 1, outcome.stdout)
+                sections = plan_sections(outcome.stdout)
+                bare = [line for line in sections["header"] + sections["environment"] if not line.startswith("#")]
+                self.assertEqual(bare, [], "no bare continuation line above the commands")
+        self.assertEqual(
+            narrowing_headers(overridden.stdout),
+            ["# narrowing — NARROW_ACTIVE=1 affected=reify-cli,reify-eval closure=reify-cli,reify-eval from_diff=0"],
+        )
 
     def test_gui_only_change(self):
         self.clone.stage(GUI_CHANGE)
@@ -365,6 +399,23 @@ class TestCommands(PlanCases):
         ))
         self.assertEqual(wall_of(lint.stdout, "cargo clippy --workspace"), "7m")
         self.assertEqual(wall_of(typecheck.stdout, "cargo check --workspace --tests"), "11m")
+
+    def test_gui_feature_lint_pass_is_clippy(self):
+        """The gui-feature static pass is clippy, so the `#[cfg(feature = "gui")]` code the workspace pass cannot
+        see is linted, not only type-checked. It runs under the clippy knob's wall, and the test action plans none."""
+        lint, everything, walled, _ = self.check(
+            Case(plan("lint --scope all", "lint", "--scope", "all"), absent=(LEGACY_GUI_FEATURE_CHECK,)),
+            Case(plan("all --scope all", "all", "--scope", "all"), absent=(LEGACY_GUI_FEATURE_CHECK,)),
+            Case(plan("lint --scope all, clippy wall 7m", "lint", "--scope", "all",
+                      env={"REIFY_VERIFY_CLIPPY_TIMEOUT": "7m"})),
+            Case(plan("test --scope all", "test", "--scope", "all"), absent=(GUI_FEATURE_CLIPPY,)),
+        )
+        for label, outcome in (("lint", lint), ("all", everything)):
+            with self.subTest(label):
+                lines = [line for line in outcome.stdout.splitlines() if GUI_FEATURE_LINT in line]
+                self.assertEqual(len(lines), 1, outcome.stdout)
+                self.assertIn(SIDECAR_PLACEHOLDER, lines[0])
+        self.assertEqual(wall_of(walled.stdout, GUI_FEATURE_CLIPPY), "7m")
 
     def test_test_only_knobs_leave_lint_unchanged(self):
         plain, heavy, threads = self.check(
@@ -881,7 +932,10 @@ class TestRegionNarrowing(PlanCases):
             Case(
                 plan(f"REIFY_AFFECTED_CRATES_OVERRIDE={value!r}", "test", "--scope", "staged", "--narrow",
                      env={"REIFY_AFFECTED_CRATES_OVERRIDE": value}),
-                stdout=(f"closure={value} ", *((GUI_FEATURE_PASS,) if reaches_gui.get(value) else ())),
+                stdout=(
+                    f"affected={listed(value)} closure={listed(value)} from_diff=0",
+                    *((GUI_FEATURE_PASS,) if reaches_gui.get(value) else ()),
+                ),
                 absent=(GUI_FEATURE_PASS,) if reaches_gui.get(value) is False else (),
             )
             for value in ("reify-gui reify-eval", "reify-doc", "ALL", "bad*name", "  ")

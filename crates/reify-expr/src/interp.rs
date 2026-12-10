@@ -62,6 +62,7 @@
 //! `tests/interpolation_tests.rs`.
 
 use reify_core::{Diagnostic, DiagnosticCode};
+use reify_ir::sampled::flat_index_3d;
 
 /// Selected interpolation method.
 ///
@@ -555,20 +556,11 @@ fn cubic_2d(grid_x: &[f64], grid_y: &[f64], values: &[f64], query: (f64, f64)) -
 // Public 3D entry point
 // ---------------------------------------------------------------------------
 
-/// Row-major flat-index for a 3D grid with `ny` and `nz` columns/depths:
-/// `values[i * ny * nz + j * nz + k]` is the sample at
-/// `(grid_x[i], grid_y[j], grid_z[k])`.
-#[inline]
-fn index_3d(i: usize, j: usize, k: usize, ny: usize, nz: usize) -> usize {
-    i * ny * nz + j * nz + k
-}
-
 /// Interpolate a 3D scalar grid at `query = (x, y, z)`.
 ///
 /// `grid_x`, `grid_y`, `grid_z` must each be strictly ascending. `values` is a
-/// row-major flattened slice of shape `(grid_x.len(), grid_y.len(), grid_z.len())`
-/// using the layout `values[i * ny * nz + j * nz + k]` — i.e. `z` varies
-/// fastest, then `y`, then `x`.
+/// flattened slice of shape `(grid_x.len(), grid_y.len(), grid_z.len())` in
+/// [`flat_index_3d`]'s layout.
 ///
 /// Out-of-range queries clamp each axis independently to the nearest endpoint
 /// (constant extrapolation). `Rbf`/`Kriging` fall back to `Linear` and emit a
@@ -627,8 +619,9 @@ pub fn interpolate_3d(
             let i = nearest_index_on_axis(grid_x, query.0);
             let j = nearest_index_on_axis(grid_y, query.1);
             let k = nearest_index_on_axis(grid_z, query.2);
+            let counts = [grid_x.len(), grid_y.len(), grid_z.len()];
             InterpolationResult {
-                value: values[index_3d(i, j, k, grid_y.len(), grid_z.len())],
+                value: values[flat_index_3d(counts, [i, j, k])],
                 diagnostics: Vec::new(),
             }
         }
@@ -667,20 +660,19 @@ fn linear_3d(
     query: (f64, f64, f64),
 ) -> f64 {
     let (qx, qy, qz) = query;
-    let ny = grid_y.len();
-    let nz = grid_z.len();
+    let counts = [grid_x.len(), grid_y.len(), grid_z.len()];
     let (i, tx) = locate_cell_with_clamp(grid_x, qx);
     let (j, ty) = locate_cell_with_clamp(grid_y, qy);
     let (k, tz) = locate_cell_with_clamp(grid_z, qz);
     // Eight corner samples bracketing the query cell.
-    let v000 = values[index_3d(i, j, k, ny, nz)];
-    let v001 = values[index_3d(i, j, k + 1, ny, nz)];
-    let v010 = values[index_3d(i, j + 1, k, ny, nz)];
-    let v011 = values[index_3d(i, j + 1, k + 1, ny, nz)];
-    let v100 = values[index_3d(i + 1, j, k, ny, nz)];
-    let v101 = values[index_3d(i + 1, j, k + 1, ny, nz)];
-    let v110 = values[index_3d(i + 1, j + 1, k, ny, nz)];
-    let v111 = values[index_3d(i + 1, j + 1, k + 1, ny, nz)];
+    let v000 = values[flat_index_3d(counts, [i, j, k])];
+    let v001 = values[flat_index_3d(counts, [i, j, k + 1])];
+    let v010 = values[flat_index_3d(counts, [i, j + 1, k])];
+    let v011 = values[flat_index_3d(counts, [i, j + 1, k + 1])];
+    let v100 = values[flat_index_3d(counts, [i + 1, j, k])];
+    let v101 = values[flat_index_3d(counts, [i + 1, j, k + 1])];
+    let v110 = values[flat_index_3d(counts, [i + 1, j + 1, k])];
+    let v111 = values[flat_index_3d(counts, [i + 1, j + 1, k + 1])];
     // Collapse z, then y, then x.
     let v00 = lerp(v000, v001, tz);
     let v01 = lerp(v010, v011, tz);
@@ -707,11 +699,10 @@ fn cubic_3d(
     query: (f64, f64, f64),
 ) -> f64 {
     let (qx, qy, qz) = query;
-    let ny = grid_y.len();
-    let nz = grid_z.len();
+    let counts = [grid_x.len(), grid_y.len(), grid_z.len()];
     cubic_1d_kernel(grid_x, qx, |i| {
         cubic_2d_kernel(grid_y, grid_z, qy, qz, |j, k| {
-            values[index_3d(i, j, k, ny, nz)]
+            values[flat_index_3d(counts, [i, j, k])]
         })
     })
 }

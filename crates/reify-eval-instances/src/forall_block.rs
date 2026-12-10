@@ -5,7 +5,8 @@
 //! ([`guards::hold`]). It then reads its collection's elements: an absent
 //! collection makes the block absent, one of undetermined presence leaves
 //! the block's undetermined too, naming the collection, and a failed one
-//! blocks it.
+//! blocks it. In a purpose instance it is passed the subjects, and passes
+//! them on to each constraint ([`crate::subject_bindings`]).
 
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 
@@ -17,20 +18,24 @@ use crate::guards;
 use crate::kind_ids;
 use crate::presence::PresenceUndetermined;
 use crate::step_map;
+use crate::subject_bindings::{SUBJECT_NAMES, SubjectNames};
 
 pub(crate) struct ForallBlockKind;
 
 /// The step of each element of the collection a forall block ranges over,
-/// in order, at each of which it declares a constraint.
+/// in order, at each of which it declares a constraint, and the subjects
+/// it passes on to them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BlockElements {
     steps: Vec<Step>,
+    subjects: SubjectNames,
 }
 
 impl BlockElements {
-    pub(crate) fn of(elements: &Elements) -> Self {
+    pub(crate) fn of(elements: &Elements, subjects: SubjectNames) -> Self {
         Self {
             steps: elements.steps().collect(),
+            subjects,
         }
     }
 }
@@ -38,19 +43,24 @@ impl BlockElements {
 impl Kind for ForallBlockKind {
     type Out = BlockElements;
     const ID: KindId = kind_ids::FORALL_BLOCK;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<BlockElements> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
             return answered;
         }
+        let subjects =
+            match core_seam::optional::<SubjectNames, _>(cx, &Ref::binding(SUBJECT_NAMES)).await {
+                Ok(subjects) => subjects.as_deref().cloned().unwrap_or_default(),
+                Err(answered) => return answered,
+            };
         let at = Ref::binding(COLLECTION);
         let read = core_seam::read_each::<Elements>(cx, std::slice::from_ref(&at))
             .await
             .pop()
             .expect("one read gives one answer");
         match read {
-            Read::Value(elements) => core_seam::value(BlockElements::of(&elements)),
+            Read::Value(elements) => core_seam::value(BlockElements::of(&elements, subjects)),
             Read::Absent => core_seam::absent(),
             Read::PresenceUndetermined(class) => {
                 let undetermined = PresenceUndetermined {
@@ -76,7 +86,7 @@ impl Kind for ForallBlockKind {
         }
         out.steps
             .contains(step)
-            .then(|| declarations::element_constraint(step))
+            .then(|| declarations::element_constraint(step, &out.subjects))
     }
 
     fn steps(out: &BlockElements) -> impl Iterator<Item = Step> {
@@ -94,6 +104,7 @@ mod tests {
     use crate::elements::{Elements, ElementsBy};
     use crate::kind_ids;
     use crate::step_map;
+    use crate::subject_bindings::SubjectNames;
     use crate::test_support::{declared_steps, in_entry, written_for};
     use crate::written_arguments::WrittenArguments;
 
@@ -106,10 +117,13 @@ mod tests {
     }
 
     fn over(by: ElementsBy) -> BlockElements {
-        BlockElements::of(&Elements {
-            definition: in_entry("Vent"),
-            by,
-        })
+        BlockElements::of(
+            &Elements {
+                definition: in_entry("Vent"),
+                by,
+            },
+            SubjectNames::default(),
+        )
     }
 
     #[test]
@@ -121,7 +135,10 @@ mod tests {
         );
         let third = ForallBlockKind::declares(&block, &at(2)).expect("element 2 is declared");
         assert_eq!(third.kind(), kind_ids::CONSTRAINT);
-        assert_eq!(third, declarations::element_constraint(&at(2)));
+        assert_eq!(
+            third,
+            declarations::element_constraint(&at(2), SubjectNames::NONE)
+        );
         assert!(ForallBlockKind::declares(&block, &at(4)).is_none());
         assert_eq!(
             ForallBlockKind::declares(&block, &step_map::summary()),

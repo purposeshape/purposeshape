@@ -3,7 +3,7 @@
  *
  * Mirrors FeaCasePickerDropdown.test.tsx structurally:
  * - null progress → renders nothing
- * - non-null progress → overlay with iter/residual/solver_kind/ETA content
+ * - non-null progress → overlay with iter/residual/solver_kind content and no ETA
  * - Cancel button click → onCancel invoked
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -15,7 +15,6 @@ const sampleProgress: SolverProgress = {
   solver_kind: 'cg',
   iter: 42,
   residual: 1.234e-6,
-  eta_ms: 2500,
 };
 
 describe('SolverProgressOverlay', () => {
@@ -26,9 +25,11 @@ describe('SolverProgressOverlay', () => {
     expect(screen.queryByTestId('solver-progress-overlay')).toBeNull();
   });
 
-  it('(b) renders iter/residual/solver_kind and ETA when progress is provided', () => {
+  it('(b) renders iter/residual/solver_kind and no ETA row', () => {
+    // An older backend could still send a stray eta_ms; nothing renders it.
+    const withStrayEta = { ...sampleProgress, eta_ms: 2500 } as unknown as SolverProgress;
     render(() => (
-      <SolverProgressOverlay progress={sampleProgress} onCancel={vi.fn()} />
+      <SolverProgressOverlay progress={withStrayEta} onCancel={vi.fn()} />
     ));
     const overlay = screen.getByTestId('solver-progress-overlay');
     expect(overlay).toBeTruthy();
@@ -39,8 +40,7 @@ describe('SolverProgressOverlay', () => {
     expect(overlay.textContent).toContain('42');
     // residual in scientific notation (toExponential(2) → "1.23e-6")
     expect(overlay.textContent).toMatch(/1\.2[34]e-6/);
-    // ETA present (2500 ms = 2.5 s)
-    expect(overlay.textContent).toMatch(/2\.5\s*s|2500\s*ms/);
+    expect(overlay.textContent).not.toContain('ETA');
   });
 
   it('(c) clicking Cancel button invokes onCancel', () => {

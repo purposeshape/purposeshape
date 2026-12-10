@@ -4,7 +4,8 @@
 
 use std::sync::Mutex;
 
-use crate::debug_server::{BoundDebugListener, debug_endpoint_url};
+use crate::debug_protocol::debug_endpoint_url;
+use crate::debug_server::BoundDebugListener;
 
 type Serve = Box<dyn Fn(BoundDebugListener) + Send + Sync>;
 

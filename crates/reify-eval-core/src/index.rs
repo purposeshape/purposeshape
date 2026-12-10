@@ -21,6 +21,7 @@ use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
+use crate::produced::Claim;
 use crate::rested_on::{Outside, Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
 
@@ -119,6 +120,14 @@ pub(crate) struct Entry {
     pub height: u64,
     pub views: Views,
     pub run_declarers: RunDeclarers,
+    /// The claim of the result it answers with (contract 5.6), as its run
+    /// made it, or as the store holds it where a lookup found it: what the
+    /// opener of a view it is under takes in from it. None for an answer
+    /// no body produced, which the core works out from what was read (a
+    /// supposed value, a cycle, a declaration's failure or absence), and
+    /// for one taken from the state its view was opened in, which the
+    /// views read outside them.
+    pub claim: Option<Claim>,
 }
 
 impl Entry {
@@ -138,6 +147,7 @@ impl Entry {
             height: 0,
             views: Views::NoneOpened,
             run_declarers: RunDeclarers::default(),
+            claim: None,
         }
     }
 
