@@ -59,6 +59,9 @@ use crate::compute_targets::modal_result::{
 };
 use crate::compute_targets::point_support::{self, PointTarget, nearest_node};
 use crate::compute_targets::result_topology::carried_topology_from_result;
+use crate::compute_targets::shift_diagnostics::{
+    shift_at_eigenvalue_error, shift_skipped_modes_warning,
+};
 use crate::compute_targets::stdlib_inputs::{
     DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
     MechanismModalOptions, ModalOptions, PartitionedSupports, Target, partition_supports,
@@ -578,22 +581,15 @@ pub(crate) fn eigensolve_modal(
                  it. Add supports that remove all six rigid-body modes."
             )));
         }
-        // α's canonical template VERBATIM (`DiagnosticCode::ShiftAtEigenvalue`'s
-        // rustdoc), never a second wording: δ reuses that template, and two
-        // drifting messages for one condition is the SPOT violation this file
-        // guards against elsewhere. The message does NOT restate the honesty
-        // limit `ShiftInvertFailure::ShiftAtEigenvalue` records — this Error can
-        // also mean "converged nothing", not ruled out on this path and not
-        // observed on it either. Splitting the two causes is #7617's.
+        // The one shared template (`shift_diagnostics`), never a second
+        // wording: two drifting messages for one condition is the SPOT
+        // violation this file guards against elsewhere. The message does NOT
+        // restate the honesty limit `ShiftInvertFailure::ShiftAtEigenvalue`
+        // records — this Error can also mean "converged nothing", not ruled out
+        // on this path and not observed on it either. Splitting the two causes
+        // is #7617's.
         ModalSolveFault::ShiftAtEigenvalue(sigma) => {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "E_ShiftAtEigenvalue: the shift sigma = {sigma} lies on an \
-                     eigenvalue of the pencil, so K − sigma·B is singular; move \
-                     sigma off the eigenvalue"
-                ))
-                .with_code(DiagnosticCode::ShiftAtEigenvalue),
-            );
+            diagnostics.push(shift_at_eigenvalue_error(sigma));
         }
     }
 
@@ -621,25 +617,17 @@ pub(crate) fn eigensolve_modal(
     // contract — never from `eigen_opts.sigma`: a caller must not have to infer
     // which σ was applied.
     //
-    // The count is OMITTED from α's template. `EigenSolverResult` carries only
-    // the C5 BOOLEAN; there is no count field to read, and α's rustdoc records
-    // that omitting the count is always correct while including it is correct
-    // only on the dense path (the Lanczos path's Cholesky/LU discriminator
-    // yields a boolean, not an inertia count). Do not "improve" this into a
-    // fabricated number.
+    // The shared template (`shift_diagnostics`) OMITS the count.
+    // `EigenSolverResult` carries only the C5 BOOLEAN; there is no count field
+    // to read, and α's rustdoc records that omitting the count is always
+    // correct while including it is correct only on the dense path (the Lanczos
+    // path's Cholesky/LU discriminator yields a boolean, not an inertia count).
+    // Do not "improve" this into a fabricated number.
     //
     // Suppressed unless there is a result to describe — the rule and its three
     // empty-result channels live in [`shift_window_is_reportable`].
     if shift_window_is_reportable(eig.shift_skipped_modes, fault, frequencies.len()) {
-        diagnostics.push(
-            Diagnostic::warning(format!(
-                "W_ShiftSkippedModes: the shift sigma = {} skipped mode(s) below \
-                 it; the result is a window around sigma, not the bottom of the \
-                 spectrum",
-                eig.shift,
-            ))
-            .with_code(DiagnosticCode::ShiftSkippedModes),
-        );
+        diagnostics.push(shift_skipped_modes_warning(eig.shift));
     }
 
     ModalCoreResult {
