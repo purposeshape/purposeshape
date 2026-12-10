@@ -461,7 +461,7 @@ const TRI_TABLE: [[i8; 16]; 256] = [
 ///   ([`MidSurfaceError::GridValidation`]; see [`GridValidationError`])
 /// - `mask.spacing[i]` or `mask.origin[i]` is not within
 ///   `options.grid_alignment_tolerance` of the SDF value, including when
-///   either value or the tolerance is non-finite
+///   either value or the tolerance is NaN
 ///   (see [`MidSurfaceError::MaskGridMismatch`])
 /// - `mask.voxels` contains an index outside `[0, nx) × [0, ny) × [0, nz)`
 ///   (see [`MidSurfaceError::MaskVoxelOutOfBounds`])
@@ -1006,7 +1006,7 @@ mod tests {
     /// is a mismatch: NaN never proves the two grids align. `matches!`
     /// because the NaN fields defeat `assert_eq!`.
     #[test]
-    fn extract_mid_surface_rejects_non_finite_mask_alignment() {
+    fn extract_mid_surface_rejects_nan_mask_alignment() {
         let aligned = MedialMask {
             spacing: [1.0, 1.0, 1.0],
             origin: [0.0, 0.0, 0.0],
