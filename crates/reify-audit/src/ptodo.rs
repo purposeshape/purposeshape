@@ -34,6 +34,7 @@
 //! Reference: `docs/prds/reify-audit-ptodo-detector.md` §8 (normative grammar),
 //! §6.7 (liveness degradation contract).
 
+mod deprecated_dir;
 mod ignore_attribute;
 
 pub use crate::cite_grammar::PRD_RELATIVE_MAX_ID;
