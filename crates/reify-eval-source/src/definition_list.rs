@@ -56,7 +56,7 @@ pub struct Marks {
 }
 
 impl Marks {
-    pub(crate) fn of(annotations: &[Annotation], type_params: &[TypeParamDecl]) -> Self {
+    fn of(annotations: &[Annotation], type_params: &[TypeParamDecl]) -> Self {
         Self {
             test: reify_ast::has_test_annotation(annotations),
             needs_type_arguments: type_params.iter().any(|param| param.default.is_none()),
@@ -205,12 +205,13 @@ pub(crate) fn lower_module<'p, 'm>(
         .map(|declared| {
             let source = match declared {
                 Declared::Purpose(purpose) => {
-                    return Ok(purpose_definition::lower(
-                        purpose,
-                        module,
-                        modules,
-                        diagnostics,
-                    ));
+                    let lowered = purpose_definition::lower(purpose, module, modules, diagnostics);
+                    return Ok(LoweredDefinition {
+                        name: lowered.name,
+                        table: lowered.table,
+                        marks: Marks::of(&purpose.annotations, &purpose.type_params),
+                        form: DefinitionForm::Purpose(lowered.parameters),
+                    });
                 }
                 Declared::Definition(source) => source,
             };

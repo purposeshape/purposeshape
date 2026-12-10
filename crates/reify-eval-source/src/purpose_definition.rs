@@ -11,15 +11,21 @@ use reify_ast::{LetDecl, MemberDecl, PurposeDef};
 use reify_compiler::SourceUnitNames;
 use reify_core::{DefinitionName, Diagnostic, PathName, Type};
 
-use crate::definition_list::{DefinitionForm, LoweredDefinition, Marks};
 use crate::definition_scope::DefinitionNames;
 use crate::group::held_branches;
 use crate::inherited_members::trait_cell_types;
 use crate::local_scope::LocalScope;
-use crate::member_table::{self, PurposeBody};
+use crate::member_table::{self, LoweredTable, PurposeBody};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::purpose_parameters::{self, Classified, PurposeParameters, SubjectType};
 use crate::written_auto::is_auto;
+
+/// A purpose as its declaration's lowering leaves it.
+pub(crate) struct LoweredPurpose {
+    pub(crate) name: DefinitionName,
+    pub(crate) parameters: PurposeParameters,
+    pub(crate) table: LoweredTable,
+}
 
 /// The purpose `purpose`, declared in `module`, lowered; the traits its
 /// subjects are typed by may be declared in any of `modules`.
@@ -28,7 +34,7 @@ pub(crate) fn lower<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> LoweredDefinition {
+) -> LoweredPurpose {
     let name = module.own_definition(&purpose.name);
     let type_params: HashSet<String> = purpose
         .type_params
@@ -55,11 +61,10 @@ pub(crate) fn lower<'p, 'm>(
         subject_definitions: &subjects.definitions,
     };
     let table = member_table::lower_purpose(&body, &names, module, modules, diagnostics);
-    LoweredDefinition {
+    LoweredPurpose {
         name,
+        parameters,
         table,
-        marks: Marks::of(&purpose.annotations, &purpose.type_params),
-        form: DefinitionForm::Purpose(parameters),
     }
 }
 
