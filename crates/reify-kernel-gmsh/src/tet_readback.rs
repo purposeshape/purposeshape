@@ -34,31 +34,27 @@ pub(crate) fn read_tet_connectivity(
     caller: &str,
     element_order: ElementOrderTag,
 ) -> Result<Vec<u64>, GeometryError> {
-    let (elem_type, _) = tet_element_spec(element_order);
-    let (_elem_tags, elem_node_tags) = ffi::get_elements_by_type(elem_type)?;
+    let (_elem_tags, elem_node_tags) =
+        ffi::get_elements_by_type(gmsh_tet_element_type(element_order))?;
     verify_tet_readback(caller, &elem_node_tags, element_order)?;
     Ok(elem_node_tags)
 }
 
-/// The two numbers a tet's element order fixes: gmsh's element-type code for
-/// [`ffi::get_elements_by_type`], and the nodes-per-element stride of the flat
-/// buffer that call returns.
+/// gmsh's element-type code for a tet of `element_order`, as
+/// [`ffi::get_elements_by_type`] takes it.
 ///
-/// One table because for this readback they are one fact — gmsh numbers its
-/// element types by shape AND order (4 = 4-node tet, 11 = 10-node tet), so a
-/// site that asked gmsh for 10-node tets while validating against a 4-node
-/// stride would mis-slice the connectivity into plausible nonsense.
-///
-/// The gmsh type code is local to this crate. The stride is NOT: it is a
-/// fourth copy of P1→4 / P2→10, alongside `reify_ir::VolumeMesh::nodes_per_element`
-/// (the same table over a wider element family) and the `match` in each of
-/// [`crate::through_thickness`] and [`crate::fill_metrics`]. Collapsing those
-/// belongs next to the `reify_ir` element-order type that owns the fact, not
-/// here; #8972 does it.
-fn tet_element_spec(element_order: ElementOrderTag) -> (i32, usize) {
+/// gmsh numbers its element types by shape AND order (4 = 4-node tet, 11 =
+/// 10-node tet), so the code and the nodes-per-element stride the readback
+/// validates against are one fact: a site that asked gmsh for 10-node tets
+/// while validating against a 4-node stride would mis-slice the connectivity
+/// into plausible nonsense. [`read_tet_connectivity`] reads both from the same
+/// `element_order`, the code here and the stride from
+/// [`ElementOrderTag::nodes_per_tet`], so they cannot diverge per call. The
+/// code is the one element-order table local to this crate.
+fn gmsh_tet_element_type(element_order: ElementOrderTag) -> i32 {
     match element_order {
-        ElementOrderTag::P1 => (4, 4),
-        ElementOrderTag::P2 => (11, 10),
+        ElementOrderTag::P1 => 4,
+        ElementOrderTag::P2 => 11,
     }
 }
 
@@ -70,7 +66,7 @@ fn verify_tet_readback(
     elem_node_tags: &[u64],
     element_order: ElementOrderTag,
 ) -> Result<(), GeometryError> {
-    let (_, nodes_per_elem) = tet_element_spec(element_order);
+    let nodes_per_elem = element_order.nodes_per_tet();
     if !elem_node_tags.len().is_multiple_of(nodes_per_elem) {
         return Err(GeometryError::OperationFailed(format!(
             "{caller}: gmsh get_elements_by_type stride mismatch: \
