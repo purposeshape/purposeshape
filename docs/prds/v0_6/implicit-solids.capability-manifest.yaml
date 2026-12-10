@@ -651,9 +651,9 @@ tasks:
       - crates/reify-ir/src
   - name: ingest-dense-sdf-trait-method
     binding: 'producer-self (R19) — GeometryKernel::ingest_dense_sdf(&mut self, grid:
-      &DenseSdfGrid, opts: &ImplicitOptions) with a default Err on the trait. Path repointed
-      by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into the crates/reify-ir/src/geometry/
-      module.'
+      &DenseSdfGrid, opts: &ImplicitOptions) with a default Err on the trait. delivered_check
+      path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into
+      the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -765,8 +765,9 @@ tasks:
     verdict: PASS
   - name: operation-variant
     binding: 'producer-self — Operation::ImplicitSolid, a unit variant in the reify-ir
-      Operation enum (strum::EnumIter). Path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs
-      into the crates/reify-ir/src/geometry/ module.'
+      Operation enum (strum::EnumIter). delivered_check path repointed by #11674: task
+      8931 moved crates/reify-ir/src/geometry.rs into the crates/reify-ir/src/geometry/
+      module.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -776,9 +777,9 @@ tasks:
       - crates/reify-ir/src/geometry
   - name: geometry-op-variant
     binding: 'producer-self (R19) — GeometryOp::ImplicitSolid { grid: Arc<DenseSdfGrid>,
-      options: ImplicitOptions } with a manual Debug that elides the sample data. Path
-      repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into the crates/reify-ir/src/geometry/
-      module.'
+      options: ImplicitOptions } with a manual Debug that elides the sample data. delivered_check
+      path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into
+      the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -800,8 +801,8 @@ tasks:
       operation: Some(Operation::ImplicitSolid), parent_role: ParentRole::None, names:
       ["implicit"]} delivers geometry_op_to_operation / parent_handles_for_op / substitute_op_parents;
       plus the compiled_geometry_op_to_operation and classify_op_input_reprs arms.
-      Path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into
-      the crates/reify-ir/src/geometry/ module.'
+      delivered_check path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs
+      into the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep

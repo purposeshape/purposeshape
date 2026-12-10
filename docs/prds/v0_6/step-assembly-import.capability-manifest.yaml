@@ -68,9 +68,9 @@ tasks:
   capabilities:
   - name: geometryop-extension-guarded
     binding: 'substrate — GEOMETRY_OP_DESCRIPTORS completeness test + all_dispatch_functions_accounted_for
-      (crates/reify-compiler/src/geometry.rs) fail until fully wired. Path repointed
-      by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into the crates/reify-ir/src/geometry/
-      module.'
+      (crates/reify-compiler/src/geometry.rs) fail until fully wired. delivered_check
+      path repointed by #11674: task 8931 moved crates/reify-ir/src/geometry.rs into
+      the crates/reify-ir/src/geometry/ module.'
     verdict: PASS
     delivered_check:
       kind: grep
