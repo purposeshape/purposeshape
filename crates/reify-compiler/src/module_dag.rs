@@ -29,6 +29,12 @@ pub struct ModuleResolver {
     pub stdlib_root: PathBuf,
 }
 
+/// The stdlib directory of a reify source checkout rooted at `workspace_root`:
+/// the filesystem stdlib root a resolver takes when none is configured.
+pub fn dev_stdlib_root(workspace_root: &Path) -> PathBuf {
+    workspace_root.join("crates/reify-compiler/stdlib")
+}
+
 impl ModuleResolver {
     pub fn new(project_root: impl Into<PathBuf>, stdlib_root: impl Into<PathBuf>) -> Self {
         Self {

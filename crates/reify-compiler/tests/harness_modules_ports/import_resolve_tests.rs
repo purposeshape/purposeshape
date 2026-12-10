@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use reify_compiler::module_dag::ModuleResolver;
+use reify_compiler::module_dag::{ModuleResolver, dev_stdlib_root};
 use reify_test_support::TempDir;
 
 /// Panic-safe temp dir for this file's tests. Binding rules and the
@@ -106,4 +106,18 @@ fn resolve_prefers_file_over_directory() {
     assert!(result.is_ok());
     // Should prefer file.ri over dir/mod.ri
     assert_eq!(result.unwrap(), stdlib.join("math.ri"));
+}
+
+// ── The dev-checkout stdlib fallback ──────────────────────────────
+
+#[test]
+fn dev_stdlib_root_of_this_checkout_resolves_std_imports() {
+    let root = reify_test_support::workspace_root::workspace_root();
+    let resolver = ModuleResolver::new(root, dev_stdlib_root(root));
+    let result = resolver.resolve_import_path("std.units");
+    let path = result.unwrap_or_else(|d| panic!("std.units did not resolve: {d:?}"));
+    assert!(
+        path.is_file(),
+        "std.units resolved to {path:?}, which is not a file"
+    );
 }
