@@ -864,7 +864,7 @@ mod tests {
     }
 
     /// Degenerate Cargo.lock-only case: when `metadata.files` contains ONLY
-    /// `Cargo.lock` (no other entries to corroborate), the `is_cargo_lock_only`
+    /// `Cargo.lock` (no other entries to corroborate), the `lone_cargo_lock`
     /// guard's precondition is violated — there are no "other entries" that
     /// were covered by the diff to validate the low-noise claim. Should NOT
     /// downgrade to Low; instead fall through to sibling-FF rescue (empty) and

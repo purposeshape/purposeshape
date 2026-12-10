@@ -1525,7 +1525,7 @@ fn ancestor_of_main(claim: &Claim, cx: &CheckCtx) -> Result<Option<Rescue>, GitE
 
 /// Main absorbed an unrelated dependency bump after the task wrote its
 /// lockfile: the lone uncovered entry is a Cargo.lock and every other
-/// declared entry corroborates (see [`is_cargo_lock_only`] for why a task
+/// declared entry corroborates (see [`lone_cargo_lock`] for why a task
 /// declaring only Cargo.lock does not qualify). Listed only for an uncovered
 /// delta ([`Gap::rescues`]). Memory:
 /// `project_post_merge_equivalence_false_positive_cargo_lock.md`.
@@ -1533,9 +1533,9 @@ fn cargo_lock_only(claim: &Claim, _cx: &CheckCtx) -> Result<Option<Rescue>, GitE
     let Gap::Uncovered(missing) = &claim.gap else {
         unreachable!("Gap::rescues lists cargo_lock_only only under Gap::Uncovered");
     };
-    let lockfile_only = is_cargo_lock_only(missing, claim.meta.files.len());
-    Ok(lockfile_only.then(|| Rescue::CargoLockOnly {
-        lockfile: missing.clone(),
+    let lockfile = lone_cargo_lock(missing, claim.meta.files.len());
+    Ok(lockfile.map(|lockfile| Rescue::CargoLockOnly {
+        lockfile: lockfile.to_string(),
     }))
 }
 
@@ -1664,7 +1664,7 @@ fn uncovered_by(declared: &[String], landed: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// True iff the sole missing entry is a `Cargo.lock` file (top-level or
+/// The sole missing entry, when it is a `Cargo.lock` file (top-level or
 /// nested — e.g. `fuzz/Cargo.lock`, `examples/foo/Cargo.lock`). Matches by
 /// the path's final segment so nested lockfiles still benefit from the
 /// downgrade.
@@ -1672,13 +1672,19 @@ fn uncovered_by(declared: &[String], landed: &[String]) -> Vec<String> {
 /// Precondition: `total_files > 1`. At least one other `metadata.files` entry
 /// must exist for the "every other entry corroborates" justification to hold.
 /// Pass `meta.files.len()` at the call site; when the task claims only
-/// Cargo.lock, this returns `false` and the caller falls through to the
+/// Cargo.lock, this returns `None` and the caller falls through to the
 /// sibling-FF rescue path.
-fn is_cargo_lock_only(missing: &[String], total_files: usize) -> bool {
-    total_files > 1
-        && missing.len() == 1
-        && std::path::Path::new(&missing[0]).file_name()
-            == Some(std::ffi::OsStr::new("Cargo.lock"))
+fn lone_cargo_lock(missing: &[String], total_files: usize) -> Option<&str> {
+    match missing {
+        [lockfile]
+            if total_files > 1
+                && std::path::Path::new(lockfile).file_name()
+                    == Some(std::ffi::OsStr::new("Cargo.lock")) =>
+        {
+            Some(lockfile)
+        }
+        _ => None,
+    }
 }
 
 /// What the sweep concluded about a claim whose provenance does not
@@ -1710,7 +1716,7 @@ enum Rescue {
     /// on main.
     TrackedWithoutEvent { files: Vec<String> },
     /// The claimed delta covers every declared entry except one Cargo.lock.
-    CargoLockOnly { lockfile: Vec<String> },
+    CargoLockOnly { lockfile: String },
     /// The `contributing` task-referencing commits on main cover every entry
     /// the claimed delta left `missing`.
     ConvergentFastForward {
@@ -1786,7 +1792,9 @@ fn verdict_finding(task_id: &str, verdict: Verdict) -> Finding {
             "Cargo.lock-only divergence: every other metadata.files entry corroborates; main \
              absorbed an unrelated lockfile change after this task merged"
                 .to_string(),
-            vec![EvidenceRef::MetadataFiles { entries: lockfile }],
+            vec![EvidenceRef::MetadataFiles {
+                entries: vec![lockfile],
+            }],
         ),
         Verdict::Landed(Rescue::ConvergentFastForward {
             contributing,
