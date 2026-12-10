@@ -107,6 +107,8 @@ pub use entity::satisfies_trait_bound;
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 #[doc(hidden)]
 pub use expr::compile_expr;
+#[doc(hidden)]
+pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]

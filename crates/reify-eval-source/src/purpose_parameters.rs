@@ -6,14 +6,10 @@
 use std::collections::HashSet;
 
 use reify_ast::{PurposeParam, TypeExpr, TypeExprKind};
+use reify_compiler::WILDCARD_STRUCTURE_KIND;
 use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, PathName, Type};
 
 use crate::module_context::{ModuleContext, ModuleSet, identifier};
-
-/// The kind a subject of any definition is written with: the existing
-/// compile's wildcard (`WILDCARD_STRUCTURE_KIND`, crate-private to
-/// reify-compiler).
-const ANY_DEFINITION: &str = "Structure";
 
 /// The kinds a purpose's parameter may not be of (PRD 5.7). A parameter of
 /// one is reported, and is neither a subject nor a value.
@@ -104,7 +100,7 @@ fn subject_type<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
 ) -> Option<SubjectType> {
-    if kind == ANY_DEFINITION {
+    if kind == WILDCARD_STRUCTURE_KIND {
         return Some(SubjectType::Any);
     }
     if let Some(target) = module.sub_target(kind) {
