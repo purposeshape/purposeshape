@@ -977,6 +977,56 @@ mod tests {
         );
     }
 
+    /// Sweep a marker-free tree whose corpus holds pending task #5485 citing a
+    /// never-existed fixture under the deprecated `docs/prds/**/fixtures/`
+    /// directory, and return its `task-cites-deprecated-dir` findings.
+    /// `source` is the run's status source; `None` leaves none at all.
+    fn deprecated_dir_findings(source: Option<StatusSource>) -> Vec<Finding> {
+        const SANCTIONED: &str = "tests/prd-gate/fixtures/indexed_sub_self_member_misrouted.ri";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_file(root, SANCTIONED, "part p {}\n");
+
+        let (git, jc, tracked) = mock_ops(&[SANCTIONED]);
+        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc).with_tasks(
+            task_store::corpus([task_with_files(
+                "5485",
+                "pending",
+                &["docs/prds/v0_6/fixtures/indexed_sub_self_member_misrouted.ri"],
+            )]),
+        );
+        if let Some(source) = source {
+            ctx = ctx.with_status_source(source);
+        }
+        let (findings, _stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+        findings
+            .into_iter()
+            .filter(|f| f.kind() == Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir))
+            .collect()
+    }
+
+    /// End to end: with the task statuses read, the inverse lane reports the
+    /// deprecated cite once, keyed to the citing task.
+    #[test]
+    fn check_reports_a_cite_under_a_deprecated_dir() {
+        let findings = deprecated_dir_findings(Some(task_store::open(&[("5485", "pending")])));
+
+        assert_eq!(
+            findings.iter().map(Finding::subject_key).collect::<Vec<_>>(),
+            vec!["5485"],
+            "exactly one task-cites-deprecated-dir finding, for #5485; got {findings:?}"
+        );
+    }
+
+    /// The kind is DB-dependent (§6.7/§19): with no status source it degrades
+    /// with the other status lanes and reports nothing.
+    #[test]
+    fn check_without_a_status_source_reports_no_deprecated_dir_cite() {
+        let findings = deprecated_dir_findings(None);
+
+        assert!(findings.is_empty(), "no status source, no inverse lane; got {findings:?}");
+    }
+
     /// Sweep a tree on which every status lane has a finding to make — an
     /// orphaned cite (β), a G-allow owner cite to a terminal task, and a corpus
     /// task citing a deleted path (ζ) — beside one untracked marker (α).
@@ -1964,6 +2014,155 @@ mod inverse {
         assert!(
             findings.is_empty(),
             "a corpus task missing from the statuses must produce no finding; got {findings:?}"
+        );
+    }
+
+    // ── task-cites-deprecated-dir (task #6933, PRD §22) ──────────────────────
+
+    /// The #5485 shape: a fixture cited under the deprecated PRD-fixtures
+    /// directory, whose real home is [`SANCTIONED`].
+    const DEPRECATED: &str = "docs/prds/v0_6/fixtures/indexed_sub_self_member_misrouted.ri";
+    const SANCTIONED: &str = "tests/prd-gate/fixtures/indexed_sub_self_member_misrouted.ri";
+
+    /// Each finding's kind and the `metadata.files` entry it cites, in order.
+    fn kinds_and_cited_paths(findings: &[reify_audit::Finding]) -> Vec<(Kind, String)> {
+        findings
+            .iter()
+            .map(|f| {
+                let cited = match &f.evidence()[0] {
+                    EvidenceRef::MetadataFiles { entries } => entries.join(","),
+                    other => panic!("MetadataFiles must be the first evidence; got {other:?}"),
+                };
+                (f.kind(), cited)
+            })
+            .collect()
+    }
+
+    // Scenario 23 (PRD §9): the positive control. The cited path never
+    // existed, which is exactly the case the deleted/renamed arms pass as
+    // "to be created", so only the deprecated-directory rule can see it.
+    #[test]
+    fn never_existed_cite_under_a_deprecated_dir_emits_one_finding() {
+        let statuses = statuses(&[("5485", "pending")]);
+        let corpus = corpus([task_with_files("5485", "pending", &[DEPRECATED])]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert_eq!(findings.len(), 1, "exactly one finding; got {findings:?}");
+        let f = &findings[0];
+        assert_eq!(f.kind(), Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir));
+        assert_eq!(f.pattern(), Pattern::PTodo, "pattern: {f:?}");
+        assert_eq!(f.severity(), Severity::Medium, "severity: {f:?}");
+        assert_eq!(f.subject(), &Subject::Task("5485".to_string()));
+        let summary = f.summary();
+        assert!(
+            summary.starts_with("task-cites-deprecated-dir:"),
+            "summary must start with the kind prefix: {summary}"
+        );
+        for needle in [DEPRECATED, "docs/prds/**/fixtures/", "tests/prd-gate/README.md"] {
+            assert!(summary.contains(needle), "summary must name {needle:?}: {summary}");
+        }
+        assert!(
+            matches!(&f.evidence()[0], EvidenceRef::MetadataFiles { entries } if entries == &[DEPRECATED.to_string()]),
+            "MetadataFiles carrying exactly the cited path must be the first evidence: {:?}",
+            f.evidence(),
+        );
+    }
+
+    // Scenario 24 (PRD §9): a deprecated cite is reported as deprecated
+    // whatever git says about it, never also as renamed or deleted.
+    #[test]
+    fn deprecated_dir_takes_precedence_over_renamed_and_deleted() {
+        const DELETED_DEPRECATED: &str = "docs/prds/v0_7/fixtures/gone.ri";
+        let statuses = statuses(&[("60", "pending")]);
+        let corpus = corpus([task_with_files("60", "pending", &[DEPRECATED, DELETED_DEPRECATED])]);
+
+        let mut git = MockGitOps::new();
+        git.set_last_commit_for_path(DEPRECATED, mock_commit("abc123", "move fixtures"));
+        git.set_rename_target_for_path(DEPRECATED, "abc123", SANCTIONED);
+        git.set_last_commit_for_path(DELETED_DEPRECATED, mock_commit("def456", "drop gone.ri"));
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        let deprecated = Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir);
+        assert_eq!(
+            kinds_and_cited_paths(&findings),
+            vec![
+                (deprecated, DEPRECATED.to_string()),
+                (deprecated, DELETED_DEPRECATED.to_string()),
+            ],
+            "one deprecated finding per cited path, and no renamed or deleted one"
+        );
+    }
+
+    // The rule fires whatever the path's existence: a deprecated path still
+    // tracked at HEAD is reported too.
+    #[test]
+    fn tracked_cite_under_a_deprecated_dir_still_emits_finding() {
+        let statuses = statuses(&[("61", "pending")]);
+        let corpus = corpus([task_with_files("61", "pending", &[DEPRECATED])]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&[DEPRECATED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert_eq!(
+            kinds_and_cited_paths(&findings),
+            vec![(Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir), DEPRECATED.to_string())],
+        );
+    }
+
+    // Scenario 25 (PRD §9): the same fixture cited at its sanctioned home is
+    // a to-be-created path like any other, so it passes.
+    #[test]
+    fn sanctioned_fixture_dir_cite_no_finding() {
+        let statuses = statuses(&[("62", "pending")]);
+        let corpus = corpus([task_with_files("62", "pending", &[SANCTIONED])]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&["crates/alive.rs"]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert!(findings.is_empty(), "a sanctioned cite must pass; got {findings:?}");
+    }
+
+    #[test]
+    fn terminal_task_citing_a_deprecated_dir_no_finding() {
+        let statuses = statuses(&[("63", "done"), ("64", "cancelled")]);
+        let corpus = corpus([
+            task_with_files("63", "done", &[DEPRECATED]),
+            task_with_files("64", "cancelled", &[DEPRECATED]),
+        ]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert!(findings.is_empty(), "terminal tasks must not be reported; got {findings:?}");
+    }
+
+    // One task citing a deprecated path and a deleted one gets one finding of
+    // each kind, ordered by cited path.
+    #[test]
+    fn mixed_task_reports_deprecated_and_deleted_in_cited_path_order() {
+        let statuses = statuses(&[("65", "pending")]);
+        let corpus = corpus([task_with_files("65", "pending", &[DEPRECATED, "crates/deleted.rs"])]);
+
+        let mut git = MockGitOps::new();
+        git.set_last_commit_for_path("crates/deleted.rs", mock_commit("abc123", "rm deleted.rs"));
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert_eq!(
+            kinds_and_cited_paths(&findings),
+            vec![
+                (Kind::PTodo(PtodoKind::TaskCitesDeletedPath), "crates/deleted.rs".to_string()),
+                (Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir), DEPRECATED.to_string()),
+            ],
         );
     }
 }
