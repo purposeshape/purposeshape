@@ -1887,7 +1887,7 @@ impl<'a> Lowering<'a> {
 
         let MemberList {
             members, pragmas, ..
-        } = self.lower_members(node, &TRAIT_BODY);
+        } = self.lower_container_members(node, &TRAIT_BODY);
 
         Some(TraitDecl {
             name,
@@ -2050,7 +2050,7 @@ impl<'a> Lowering<'a> {
             pragmas,
             caller_owned,
             ..
-        } = self.lower_members(node, &CONSTRAINT_DEF_BODY);
+        } = self.lower_container_members(node, &CONSTRAINT_DEF_BODY);
         let mut params = Vec::new();
         let mut predicates = Vec::new();
         for child in caller_owned {
@@ -2371,7 +2371,7 @@ impl<'a> Lowering<'a> {
             members,
             pragmas,
             caller_owned,
-        } = self.lower_members(node, &PURPOSE_BODY);
+        } = self.lower_container_members(node, &PURPOSE_BODY);
         let mut defaults = Vec::new();
         let mut structures = Vec::new();
         for child in caller_owned {
@@ -2644,7 +2644,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Every member body of `container`, lowered under `spec` and concatenated in source order.
-    fn lower_members<'t>(
+    fn lower_container_members<'t>(
         &mut self,
         container: tree_sitter::Node<'t>,
         spec: &MemberListSpec,
@@ -2678,7 +2678,7 @@ impl<'a> Lowering<'a> {
     ) -> MemberList<'t> {
         let mut list = MemberList::default();
         let mut pending_annotations: Vec<Annotation> = Vec::new();
-        for child in body.members().iter().filter_map(|&item| spec.unwrap(item)) {
+        for child in body.members().iter().filter_map(|&item| spec.member_of(item)) {
             match child.kind() {
                 "annotation" => {
                     let annotation =
@@ -2749,6 +2749,9 @@ impl<'a> Lowering<'a> {
         annotations: Vec<Annotation>,
         spec: &MemberListSpec,
     ) {
+        if annotations.is_empty() {
+            return;
+        }
         match spec.annotations.slot(member) {
             Some(slot) => *slot = annotations,
             None => {
@@ -2766,6 +2769,9 @@ impl<'a> Lowering<'a> {
 
     /// Report each of `annotations`, which no member of the body followed.
     fn reject_unattached(&self, annotations: Vec<Annotation>, spec: &MemberListSpec) {
+        if annotations.is_empty() {
+            return;
+        }
         let placement = format!("followed by a member in {}", spec.context);
         for annotation in &annotations {
             self.reject_annotation(annotation, &placement);
@@ -2797,7 +2803,7 @@ impl<'a> Lowering<'a> {
 
         let MemberList {
             members, pragmas, ..
-        } = self.lower_members(node, &STRUCTURE_BODY);
+        } = self.lower_container_members(node, &STRUCTURE_BODY);
 
         let content_hash = self.content_hash(node);
 
@@ -2825,7 +2831,7 @@ impl<'a> Lowering<'a> {
         let trait_bounds = self.find_trait_bound_refs(node);
         let MemberList {
             members, pragmas, ..
-        } = self.lower_members(node, &OCCURRENCE_BODY);
+        } = self.lower_container_members(node, &OCCURRENCE_BODY);
         let content_hash = self.content_hash(node);
 
         Some(OccurrenceDef {
@@ -3212,7 +3218,7 @@ impl<'a> Lowering<'a> {
                         members: overrides,
                         caller_owned: assignments,
                         ..
-                    } = self.lower_specialization_body_members(overrides_node);
+                    } = self.lower_container_members(overrides_node, &SPECIALIZATION_BODY);
                     let (param_overrides, param_override_guards) =
                         self.lower_param_assignments(&assignments);
                     let span = self.span(entry);
@@ -3236,7 +3242,7 @@ impl<'a> Lowering<'a> {
                     members,
                     caller_owned: assignments,
                     ..
-                } = self.lower_specialization_body_members(body_node);
+                } = self.lower_container_members(body_node, &SPECIALIZATION_BODY);
                 (spec_param_overrides, spec_param_override_guards) =
                     self.lower_param_assignments(&assignments);
                 (Some(members), Vec::new())
@@ -3541,7 +3547,7 @@ impl<'a> Lowering<'a> {
             caller_owned,
             ..
         } = match body_node {
-            Some(body_node) => self.lower_members(body_node, &DERIVED_BODY),
+            Some(body_node) => self.lower_container_members(body_node, &DERIVED_BODY),
             None => MemberList::default(),
         };
 
@@ -3693,7 +3699,7 @@ impl<'a> Lowering<'a> {
         let name_node = node.child_by_field_name("name")?;
         let name = self.node_text(name_node).to_string();
 
-        let MemberList { members, .. } = self.lower_members(node, &SKETCH_BODY);
+        let MemberList { members, .. } = self.lower_container_members(node, &SKETCH_BODY);
 
         Some(SketchDecl {
             name,
@@ -3720,20 +3726,6 @@ impl<'a> Lowering<'a> {
             }
         }
         relations
-    }
-
-    /// Lower a `specialization_body` CST node (`{ repeat(param_assignment | _member) }`).
-    ///
-    /// Shared by the `specialization_body` path and the per-entry `overrides` path in
-    /// `keyed_member_block` lowering (task 3929) — both block forms parse via the same
-    /// `specialization_body` grammar rule and both lower via this helper. Its
-    /// `param_assignment` children come back unlowered as `caller_owned`, for
-    /// [`Self::lower_param_assignments`].
-    fn lower_specialization_body_members<'t>(
-        &mut self,
-        body_node: tree_sitter::Node<'t>,
-    ) -> MemberList<'t> {
-        self.lower_members(body_node, &SPECIALIZATION_BODY)
     }
 
     /// The `(name, value)` override of each `param_assignment` in `assignments`, and beside
@@ -3809,7 +3801,7 @@ impl<'a> Lowering<'a> {
             members,
             caller_owned,
             ..
-        } = self.lower_members(node, &PORT_BODY);
+        } = self.lower_container_members(node, &PORT_BODY);
         let mut body_direction = None;
         let mut frame_expr = None;
         for child in caller_owned {

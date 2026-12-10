@@ -379,7 +379,10 @@ pub(crate) fn member_bodies<'t>(container: tree_sitter::Node<'t>) -> Vec<MemberB
     bodies
 }
 
-fn is_body_member(child: tree_sitter::Node<'_>) -> bool {
+/// Whether `child` is a member of the body (or body item) it sits in: any named node except
+/// an extra (a comment). An `ERROR` counts although recovery may mark it extra, so its body
+/// reports it rather than skipping it.
+pub(crate) fn is_body_member(child: tree_sitter::Node<'_>) -> bool {
     child.is_named() && (child.is_error() || !child.is_extra())
 }
 

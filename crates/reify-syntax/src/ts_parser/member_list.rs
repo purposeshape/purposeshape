@@ -3,6 +3,8 @@
 
 use reify_ast::{Annotation, MemberDecl, Pragma};
 
+use crate::member_continuation::is_body_member;
+
 /// Which lowered members a body's annotations attach to.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum AnnotationTarget {
@@ -51,7 +53,9 @@ pub(super) struct MemberListSpec {
     pub wrapper: Option<&'static str>,
     /// Kinds lowered by `Lowering::lower_member`.
     pub members: &'static [&'static str],
-    /// Kinds handed back to the caller unlowered, in source order.
+    /// Kinds handed back to the caller unlowered, in source order. The caller lowers them
+    /// after the body's own reports are emitted, so a body's errors are grouped by that
+    /// split rather than source-ordered (`ParsedModule.errors` is in emission order).
     pub caller_owned: &'static [&'static str],
     pub annotations: AnnotationTarget,
     pub pragmas: PragmaPolicy,
@@ -60,14 +64,18 @@ pub(super) struct MemberListSpec {
 
 impl MemberListSpec {
     /// The member a body item stands for: the item itself, or, for a [`Self::wrapper`] node,
-    /// its first named non-extra child.
-    pub(super) fn unwrap<'t>(&self, item: tree_sitter::Node<'t>) -> Option<tree_sitter::Node<'t>> {
+    /// its first child that [`is_body_member`] admits, so an `ERROR` inside the wrapper is
+    /// reported like one directly in the body.
+    pub(super) fn member_of<'t>(
+        &self,
+        item: tree_sitter::Node<'t>,
+    ) -> Option<tree_sitter::Node<'t>> {
         if self.wrapper != Some(item.kind()) {
             return Some(item);
         }
         let mut cursor = item.walk();
-        item.named_children(&mut cursor)
-            .find(|child| !child.is_extra())
+        item.children(&mut cursor)
+            .find(|&child| is_body_member(child))
     }
 }
 
@@ -150,6 +158,8 @@ pub(super) const GUARDED_BLOCK: MemberListSpec = MemberListSpec {
     error_nodes: ErrorNodeReport::LetAnchored,
 };
 
+/// Its annotations attach to fns only: the `@deprecated` check in reify-compiler's
+/// `TraitStaticCall` dispatch arm (`compile_expr_guarded`) is their one consumer.
 pub(super) const TRAIT_BODY: MemberListSpec = MemberListSpec {
     context: "trait body",
     wrapper: Some("trait_member"),
@@ -160,8 +170,11 @@ pub(super) const TRAIT_BODY: MemberListSpec = MemberListSpec {
     error_nodes: ErrorNodeReport::LetAnchored,
 };
 
-/// R7′: a specialization body (also a keyed entry's override body) has neither a pragma nor
-/// an annotation slot. Its `param_assignment`s are the sub's overrides, lowered by the caller.
+/// R7′: a specialization body has neither a pragma nor an annotation slot. Its
+/// `param_assignment`s are the sub's overrides, lowered by the caller.
+///
+/// `lower_sub` lowers a keyed entry's override body under this spec too: the entry's
+/// `overrides` field is itself a `specialization_body` node, so both shapes obey one policy.
 pub(super) const SPECIALIZATION_BODY: MemberListSpec = MemberListSpec {
     context: "specialization body",
     wrapper: None,
