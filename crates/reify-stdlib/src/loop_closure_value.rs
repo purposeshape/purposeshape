@@ -16,6 +16,8 @@
 //! take typed `&[JointValue]` directly (widened by KCC-γ); callers no longer
 //! bridge through a flat `&[f64]` shim at the call boundary.
 
+pub use reify_ir::JointKind;
+
 /// Per-joint motion-value carrier.
 ///
 /// Variants store the per-kind STORAGE payload (Scalar=1 f64, Cyl=2 f64,
@@ -33,8 +35,6 @@ pub enum JointValue {
     /// 3-DOF (manifold), 4 f64 (storage) — spherical, quaternion [w, x, y, z].
     Sphere([f64; 4]),
 }
-
-pub use reify_ir::JointKind;
 
 /// Failure modes for the fallible bridge constructors
 /// [`JointValue::from_slice`] and [`unflatten_dofs`].

@@ -114,7 +114,10 @@ impl JointKind {
         }
     }
 
-    /// Whether a joint of this kind may mount a relate between two bodies.
+    /// Whether a joint cell of this kind can be associated with a relate-scope
+    /// mount and receive its solved origin (reify-eval
+    /// `relate_solve::mounted_joint_cell`). A coupling's constructor takes a
+    /// parent joint, not a body datum, so it never can.
     // G-allow: consumer is δ #8831's is_motion_joint_cell_type (with from_nominal_type_name)
     pub const fn accepts_relate_mount(self) -> bool {
         match self {
