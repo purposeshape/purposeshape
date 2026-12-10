@@ -58,11 +58,16 @@ impl<'m> ResolvedSubs<'m> {
     /// What each of `subs`, each written in its module in a body of the
     /// definition whose existing-compile template is `owner` and whose type
     /// parameters `substitution` gives, resolves to. A sub whose written
-    /// target binds to no definition is absent.
+    /// target binds to no definition is absent. Each specialisation's
+    /// template spells its type arguments for `reader`, the module whose
+    /// bindings fill the registry of the scope over the body, which is not
+    /// each sub's own module: a sub inherited from a trait is written in the
+    /// trait's.
     pub(crate) fn of<'s>(
         subs: impl IntoIterator<Item = (&'s SubDecl, &'s ModuleContext<'m>)>,
         owner: &TopologyTemplate,
         substitution: &Substitution,
+        reader: &ModuleContext<'_>,
         modules: &ModuleSet<'_, 'm>,
     ) -> Self
     where
@@ -93,9 +98,9 @@ impl<'m> ResolvedSubs<'m> {
                 match resolve(&written, &target, modules) {
                     Err(unresolved) => Resolution::Unresolved(unresolved),
                     Ok(name) if name.type_arguments().is_empty() => Resolution::Target(target),
-                    Ok(name) => {
-                        Resolution::Specialised(resolved.specialised_at(name, &target, modules))
-                    }
+                    Ok(name) => Resolution::Specialised(
+                        resolved.specialised_at(name, &target, reader, modules),
+                    ),
                 }
             };
             resolved
@@ -106,11 +111,13 @@ impl<'m> ResolvedSubs<'m> {
     }
 
     /// The position in `specialised` of `name`, which specialises `generic`,
-    /// building its template the first time it is named.
+    /// building its template the first time it is named, with its type
+    /// arguments spelled for `reader`.
     fn specialised_at(
         &mut self,
         name: DefinitionName,
         generic: &SubTarget<'m>,
+        reader: &ModuleContext<'_>,
         modules: &ModuleSet<'_, 'm>,
     ) -> usize {
         if let Some(at) = self
@@ -120,7 +127,7 @@ impl<'m> ResolvedSubs<'m> {
         {
             return at;
         }
-        let template = Substitution::of(&name, generic.template).template(generic.template);
+        let template = Substitution::of(&name, generic.template, reader).template(generic.template);
         for argument in name.type_arguments() {
             self.record_argument(argument, modules);
         }

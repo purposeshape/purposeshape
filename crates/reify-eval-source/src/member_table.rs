@@ -170,8 +170,10 @@ pub enum DeclaredType {
     /// The form declares no type.
     None,
     /// A cell's type. In a specialisation, a type parameter is substituted by
-    /// its argument's registered name (`structure_names::registered_name`),
-    /// which the reference walk and the uses resolve to the argument.
+    /// its argument's spelling for the scope (`structure_names::spelling`):
+    /// its written name where that scope binds it to the argument, else its
+    /// registered name. The reference walk and the uses resolve either to
+    /// the argument.
     Value(Type),
     /// The definition a sub instantiates, or a collection's element.
     Definition(DefinitionName),
@@ -376,6 +378,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         inherited_subs.chain(own_subs),
         template,
         substitution,
+        module,
         modules,
     );
     let names = DefinitionNames::own(template, module, &subs);
@@ -1149,7 +1152,7 @@ impl<'l> Lowering<'l> {
         };
         let target_subs = target
             .as_ref()
-            .and_then(|target| self.subs_of_target(target));
+            .and_then(|target| self.subs_of_target(target, written.names));
         let declaring = target
             .as_ref()
             .and_then(|target| self.modules.module(target.name.module()));
@@ -1220,13 +1223,19 @@ impl<'l> Lowering<'l> {
 
     /// What each sub `target`'s own body writes resolves to, over the type
     /// arguments its name gives: the subs a braces read through the target's
-    /// members walks into. `None` when the program declares no body for it.
-    fn subs_of_target(&self, target: &SubTarget<'_>) -> Option<ResolvedSubs<'l>> {
+    /// members walks into, with type arguments spelled for `text`, the
+    /// module the braces are written in. `None` when the program declares no
+    /// body for it.
+    fn subs_of_target(
+        &self,
+        target: &SubTarget<'_>,
+        text: &ModuleContext<'_>,
+    ) -> Option<ResolvedSubs<'l>> {
         let declaring = self.modules.module(target.name.module())?;
         let written = target.name.name().as_str();
         let (bounds, members) = declaring.own_body(written)?;
         let generic = declaring.own_template(written)?;
-        let substitution = Substitution::of(&target.name, generic);
+        let substitution = Substitution::of(&target.name, generic, text);
         let reported_where_lowered = &mut Vec::new();
         let inherited = inherited_members(
             &target.name,
@@ -1246,6 +1255,7 @@ impl<'l> Lowering<'l> {
             inherited_subs.chain(own_subs),
             target.template,
             &substitution,
+            text,
             self.modules,
         ))
     }

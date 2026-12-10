@@ -301,7 +301,7 @@ fn lower_specialisation<'p, 'm>(
     let Some(generic) = module.own_template(written) else {
         return Err(SourceRefusal::TemplateMissing { definition: name });
     };
-    let substitution = Substitution::of(&name, generic);
+    let substitution = Substitution::of(&name, generic, module);
     let template = substitution.template(generic);
     let body = DefinitionBody {
         name: &name,

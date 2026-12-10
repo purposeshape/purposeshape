@@ -71,7 +71,8 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     ///
     /// Each of `own`'s subs binds to its target as `subs` resolves it, and
     /// every type argument `own` or its subs' targets are substituted with
-    /// binds under its registered name.
+    /// binds under its registered name. A type argument spelled plainly
+    /// (`structure_names::spelling`) is a name `module` already binds to it.
     pub(crate) fn own(
         own: &'t TopologyTemplate,
         module: &'t ModuleContext<'m>,
@@ -122,7 +123,8 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// The writer's subs bind as `writer_subs` resolves them, and the
     /// target's as `target_subs` does. Every type argument the writer, the
     /// target or their subs' targets are substituted with binds under its
-    /// registered name.
+    /// registered name. A type argument spelled plainly
+    /// (`structure_names::spelling`) is a name the scope already binds to it.
     pub(crate) fn braces(
         target: &SubTarget<'m>,
         target_module: &'t ModuleContext<'m>,

@@ -181,6 +181,16 @@ impl<'m> ModuleContext<'m> {
         })
     }
 
+    /// The definition a constructor call of `written` names in the module,
+    /// as [`Self::constructors`] binds it.
+    pub(crate) fn constructor(&self, written: &str) -> Option<SubTarget<'m>> {
+        let (template, origin) = *self.templates.get(written)?;
+        Some(SubTarget {
+            name: self.qualified(origin, written),
+            template,
+        })
+    }
+
     pub(crate) fn enums(&self) -> &[EnumDef] {
         &self.enums
     }

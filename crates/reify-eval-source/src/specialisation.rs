@@ -1,17 +1,20 @@
 //! A specialisation of a generic definition: each of the generic's type
 //! parameters with the definition its name gives as the argument, and the
-//! generic's template with each substituted by its argument's registered
-//! name.
+//! generic's template with each substituted by its argument's spelling for
+//! the scope that reads it.
 
 use std::collections::HashMap;
 
 use reify_compiler::{TopologyTemplate, substituted_template, substituted_type};
 use reify_core::{DefinitionName, Type};
 
+use crate::module_context::ModuleContext;
 use crate::structure_names;
 
 /// Each type parameter of a definition, with its argument; none for a
-/// definition that is not specialised.
+/// definition that is not specialised. An argument's identity is its
+/// definition's name; only its spelling in a type depends on the reader the
+/// substitution was built for.
 pub(crate) struct Substitution {
     arguments: Vec<SubstitutedParameter>,
 }
@@ -19,6 +22,9 @@ pub(crate) struct Substitution {
 struct SubstitutedParameter {
     parameter: String,
     argument: DefinitionName,
+    /// How a type the reader reads spells `argument`
+    /// ([`structure_names::spelling`]).
+    spelling: String,
 }
 
 impl Substitution {
@@ -31,8 +37,13 @@ impl Substitution {
 
     /// The substitution `specialisation` names over its generic, whose
     /// existing-compile template is `generic`: each type parameter, in
-    /// order, with the type argument at its position.
-    pub(crate) fn of(specialisation: &DefinitionName, generic: &TopologyTemplate) -> Self {
+    /// order, with the type argument at its position, spelled for a scope
+    /// whose names bind in `reader`.
+    pub(crate) fn of(
+        specialisation: &DefinitionName,
+        generic: &TopologyTemplate,
+        reader: &ModuleContext<'_>,
+    ) -> Self {
         let arguments = generic
             .type_params
             .iter()
@@ -40,6 +51,7 @@ impl Substitution {
             .map(|(param, argument)| SubstitutedParameter {
                 parameter: param.name.clone(),
                 argument: argument.clone(),
+                spelling: structure_names::spelling(argument, reader),
             })
             .collect();
         Self { arguments }
@@ -68,14 +80,14 @@ impl Substitution {
     }
 
     /// Each type parameter with its argument's type: the structure named by
-    /// the argument's registered name ([`structure_names::registered_name`]).
+    /// the argument's spelling for the reader.
     pub(crate) fn types(&self) -> HashMap<String, Type> {
         self.arguments
             .iter()
             .map(|substituted| {
                 (
                     substituted.parameter.clone(),
-                    Type::StructureRef(structure_names::registered_name(&substituted.argument)),
+                    Type::StructureRef(substituted.spelling.clone()),
                 )
             })
             .collect()
