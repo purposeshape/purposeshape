@@ -3369,6 +3369,117 @@ structure Assembly {
         }
     }
 
+    /// goto-definition, prepareRename, references and rename all read an open
+    /// imported buffer over its disk copy: `Plate` exists only in the dirty
+    /// buffer of parts.ri, so each answer that reaches it proves that handler
+    /// resolved the import through the open buffer.
+    #[tokio::test]
+    async fn cross_file_requests_read_an_open_dirty_import_over_its_disk_copy() {
+        let (service, _socket) = test_service();
+        let server = service.inner();
+
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-dirty-import-");
+        let tmp_dir = guard.path().to_path_buf();
+        let disk_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
+        std::fs::write(tmp_dir.join("parts.ri"), disk_source).unwrap();
+
+        server
+            .initialize(InitializeParams {
+                root_uri: Some(Url::from_file_path(&tmp_dir).unwrap()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let open = |uri: &Url, text: &str| DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "reify".to_string(),
+                version: 1,
+                text: text.to_string(),
+            },
+        };
+        let parts_uri = Url::from_file_path(tmp_dir.join("parts.ri")).unwrap();
+        let dirty_parts = "structure Plate {\n    param width: Length = 5mm\n}\n\
+                           structure Hole {\n    param diameter: Length = 10mm\n}";
+        server.did_open(open(&parts_uri, dirty_parts)).await;
+        let main_uri = Url::from_file_path(tmp_dir.join("main.ri")).unwrap();
+        let main_source = "import parts.Plate\nstructure Assembly {\n    sub p = Plate()\n}";
+        server.did_open(open(&main_uri, main_source)).await;
+
+        // Cursor on the `Plate` use in `sub p = Plate()`.
+        let plate_use = Position::new(2, 12);
+        let in_parts = |uri: &Url| uri.path().ends_with("parts.ri");
+
+        let definition = server
+            .goto_definition(GotoDefinitionParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: main_uri.clone(),
+                    },
+                    position: plate_use,
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .await
+            .unwrap();
+        match definition {
+            Some(GotoDefinitionResponse::Scalar(loc)) => {
+                assert!(in_parts(&loc.uri), "goto-definition: {loc:?}");
+                assert_eq!(loc.range.start.line, 0, "goto-definition: {loc:?}");
+            }
+            other => panic!("goto-definition: expected a Scalar location, got {other:?}"),
+        }
+
+        let prepared = server
+            .prepare_rename(TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: main_uri.clone(),
+                },
+                position: plate_use,
+            })
+            .await
+            .unwrap();
+        match prepared {
+            Some(PrepareRenameResponse::RangeWithPlaceholder { placeholder, .. }) => {
+                assert_eq!(placeholder, "Plate");
+            }
+            other => panic!("prepareRename: expected RangeWithPlaceholder, got {other:?}"),
+        }
+
+        let locations = server
+            .references(ref_params(main_uri.clone(), plate_use, true))
+            .await
+            .unwrap()
+            .expect("references should resolve the buffer-only Plate");
+        assert!(
+            locations
+                .iter()
+                .any(|l| in_parts(&l.uri) && l.range.start.line == 0),
+            "references must include the parts.ri declaration on line 0, got {locations:?}"
+        );
+
+        let edit = server
+            .rename(rename_params(main_uri.clone(), 2, 12, "Slab"))
+            .await
+            .unwrap()
+            .expect("rename should resolve the buffer-only Plate");
+        let changes = edit
+            .changes
+            .expect("rename emits the unversioned changes map");
+        let parts_edits = changes
+            .iter()
+            .find(|(uri, _)| in_parts(uri))
+            .map(|(_, edits)| edits)
+            .unwrap_or_else(|| panic!("rename must edit parts.ri, got {changes:?}"));
+        assert_eq!(parts_edits.len(), 1, "parts.ri edits: {parts_edits:?}");
+        assert_eq!(
+            parts_edits[0].range.start.line, 0,
+            "parts.ri edits: {parts_edits:?}"
+        );
+    }
+
     // -------------------------------------------------------------------------
     // build_workspace_docs — unit tests (task 4466 step-9, RED)
     // -------------------------------------------------------------------------
