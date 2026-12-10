@@ -1617,7 +1617,7 @@ std::unique_ptr<OcctShape> apply_test_placement_for_test(
 /// the shape has been transferred. Each value names the defect it models and
 /// the guard arm it reaches on the `StepGuardFault` variant itself (declared in
 /// `src/ffi.rs`, generated into both languages); how it is injected is
-/// `apply_step_guard_fault` in `occt_wrapper.cpp`.
+/// `apply_step_guard_fault` in `step_io.cpp`.
 ///
 /// Throws (as a `ContractViolation`, i.e. surfacing as `"export_step: …"`) when
 /// the fault cannot be injected into this fixture — a fixture with nothing to
@@ -1635,7 +1635,7 @@ StepGuardProbeResult export_step_with_injected_fault_for_test(
 /// it (#6344). Test-only. It differs from
 /// `export_step_with_injected_fault_for_test` in its `StepGuardDisposition`
 /// and in nothing else; what that word covers is on the enum itself, in
-/// `occt_wrapper.cpp`.
+/// `step_io.cpp`.
 ///
 /// WHY IT EXISTS. On the refusing path the audit counts are reachable only as
 /// digits embedded in an English diagnostic, so every negative test had to

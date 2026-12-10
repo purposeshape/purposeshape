@@ -119,7 +119,7 @@ pub mod ffi {
     /// site is compile-checked and a misspelling cannot reach the C++ side at
     /// all. Each variant says WHICH defect it models and which guard arm it
     /// reaches; HOW it is injected is `apply_step_guard_fault` in
-    /// `cpp/occt_wrapper.cpp`, whose branches switch over exactly these
+    /// `cpp/step_io.cpp`, whose branches switch over exactly these
     /// variants.
     #[derive(Debug)]
     #[repr(u8)]
@@ -232,7 +232,7 @@ pub mod ffi {
     /// direct downcast reports zero on a file that carries three. They count
     /// (context, angular unit) ASSOCIATIONS rather than model-wide entities;
     /// the canonical statement of why is on `StepPlaneAngleAuditCounts` in
-    /// `cpp/occt_wrapper.cpp`, which this struct mirrors field for field.
+    /// `cpp/step_io.cpp`, which this struct mirrors field for field.
     struct StepGuardProbeResult {
         content: String,
         /// The guard's refusal text, empty iff the export was ACCEPTED.
@@ -1720,7 +1720,7 @@ pub mod ffi {
         ///
         /// The two hooks differ in their `StepGuardDisposition` and in nothing
         /// else; what that word covers is on the enum itself, in
-        /// `cpp/occt_wrapper.cpp`. This one exists so a test can read the
+        /// `cpp/step_io.cpp`. This one exists so a test can read the
         /// audit counts as NUMBERS on the refusing path, where they are
         /// otherwise reachable only as digits embedded in an English
         /// diagnostic. A refused export still writes nothing (`content` is
@@ -1742,7 +1742,7 @@ pub mod ffi {
         /// Refuse a `shape` that carries no topology, before any format is
         /// written. The predicate, its message and the shapes it deliberately
         /// leaves alone (an unbounded half-space is not empty) live at
-        /// `reject_empty_input_shape` in cpp/occt_wrapper.cpp.
+        /// `reject_empty_input_shape` in cpp/occt_common.h.
         fn reject_empty_export_shape(shape: &OcctShape) -> Result<()>;
 
         // --- STEP import (XDE) ---

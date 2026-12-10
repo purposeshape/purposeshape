@@ -32,6 +32,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_common.h");
+    println!("cargo:rerun-if-changed=cpp/step_io.cpp");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.h");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
@@ -41,6 +43,7 @@ fn main() {
     let mut build = cxx_build::bridge("src/ffi.rs");
     build
         .file("cpp/occt_wrapper.cpp")
+        .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
@@ -59,13 +62,13 @@ fn main() {
         // `flag_if_supported` drop would quietly reopen the divergence
         // risk this pin exists to close. Task #5241, follow-up to #5164.
         //
-        // This pins contraction off for the whole ~6000-line TU, but that's
-        // currently free: occt_wrapper.cpp is FFI marshalling glue and the
-        // heavy numeric work lives in the linked OCCT libraries, which this
-        // flag doesn't touch. If a hot numeric loop is ever added directly
-        // to this TU and FMA loss there matters, prefer narrowing the pin
-        // to just that block with `#pragma STDC FP_CONTRACT OFF` instead of
-        // relying on this TU-wide flag.
+        // This pins contraction off for every TU of this build, but that's
+        // currently free: the TUs are FFI marshalling glue and the heavy
+        // numeric work lives in the linked OCCT libraries, which this flag
+        // doesn't touch. If a hot numeric loop is ever added directly to a
+        // TU and FMA loss there matters, prefer narrowing the pin to just
+        // that block with `#pragma STDC FP_CONTRACT OFF` instead of relying
+        // on this build-wide flag.
         .flag("-ffp-contract=off");
 
     build.compile("reify_occt_wrapper");

@@ -1454,7 +1454,7 @@ impl OcctKernel {
     ///
     /// It differs from `export_step_with_injected_fault_for_test` in its
     /// `StepGuardDisposition` and in nothing else; what that word covers is on
-    /// the enum itself, in `cpp/occt_wrapper.cpp`.
+    /// the enum itself, in `cpp/step_io.cpp`.
     ///
     /// WHY BOTH EXIST. The refusing hook is the only place the production
     /// behaviour is observable — a guard violation must surface as Reify's
