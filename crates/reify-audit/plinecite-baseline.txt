@@ -517,7 +517,6 @@ crates/reify-mesh-morph/src/elasticity.rs :: laplacian.rs:263
 crates/reify-mesh-morph/src/elasticity.rs :: laplacian.rs:671
 crates/reify-mesh-morph/src/elasticity.rs :: laplacian.rs:725
 crates/reify-mesh-morph/src/elasticity.rs :: options.rs:148
-crates/reify-mesh-morph/src/elasticity.rs :: reify-solver-elastic/src/result.rs:39
 crates/reify-mesh-morph/src/laplacian.rs :: boundary.rs:635
 crates/reify-mesh-morph/src/options.rs :: elasticity.rs:537
 crates/reify-mesh-morph/src/quality.rs :: geometry.rs:2966
@@ -533,16 +532,12 @@ crates/reify-solver-elastic/src/adaptive.rs :: crates/reify-kernel-gmsh/tests/th
 crates/reify-solver-elastic/src/assembly/tet.rs :: crates/reify-solver-elastic/src/elements/tet_p2.rs:31
 crates/reify-solver-elastic/src/assembly/tet.rs :: lib.rs:19
 crates/reify-solver-elastic/src/constitutive.rs :: crates/reify-compiler/stdlib/materials_fea.ri:94
-crates/reify-solver-elastic/src/interpolation.rs :: assembly/tet.rs:182
 crates/reify-solver-elastic/src/joint_stiffness.rs :: assembly/global.rs:345
 crates/reify-solver-elastic/src/joint_stiffness.rs :: assembly/global.rs:60
 crates/reify-solver-elastic/src/joint_stiffness.rs :: modal_ops.rs:484
 crates/reify-solver-elastic/src/joint_stiffness.rs :: modal_ops.rs:515
 crates/reify-solver-elastic/src/mass_matrix.rs :: elements/mod.rs:117
 crates/reify-solver-elastic/src/progressive.rs :: progressive.rs:66
-crates/reify-solver-elastic/src/result.rs :: assembly/tet.rs:182
-crates/reify-solver-elastic/src/result.rs :: assembly/tet.rs:208
-crates/reify-solver-elastic/src/result.rs :: assembly/tet.rs:244
 crates/reify-solver-elastic/src/result.rs :: result.rs:78
 crates/reify-solver-elastic/src/shell_boundary.rs :: crates/reify-eval/src/kernel_registry.rs:915
 crates/reify-solver-elastic/src/sweep.rs :: crates/reify-eval/src/kernel_registry.rs:915
