@@ -4449,6 +4449,7 @@ dependencies = [
 name = "reify-core"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "serde",
  "serde_json",
  "strum 0.26.3",
