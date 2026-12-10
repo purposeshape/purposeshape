@@ -191,3 +191,8 @@ fn an_override_cannot_name_an_imports_non_pub_enum() {
         .stderr_has("unresolved name: Pick")
         .stderr_lacks("Grade");
 }
+
+#[test]
+fn an_override_cannot_name_the_trait_modules_non_pub_enum() {
+    Run::new("check", "grade_override_own_main.ri", 1).stderr_has("unresolved name: Grade");
+}
