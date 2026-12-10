@@ -102,8 +102,12 @@ impl LspMethod {
         }
     }
 
-    /// Whether the server's handler runs its parse/compile work through
-    /// `BlockingWorkPlacement`. Consumed by ι #8774.
+    /// `true`: the server's handler runs its parse/compile work through
+    /// `BlockingWorkPlacement`. `false`: the handler runs entirely on the task
+    /// polling it — didOpen/didChange by decision (PRD
+    /// `docs/prds/v0_6/tooling-front-end.md` §12 Q2).
+    /// `blocking_work::test_support` derives both placement rigs' method sets
+    /// from it.
     pub const fn runs_blocking_work(self) -> bool {
         match self {
             LspMethod::Initialize

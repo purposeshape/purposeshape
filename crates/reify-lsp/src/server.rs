@@ -302,6 +302,10 @@ impl ReifyLanguageServer {
     /// a sink implementation is arbitrary code (in the GUI it re-enters the
     /// Tauri event bus) and must not be run under any lock this server holds.
     /// See [`NotificationSink::log_message`].
+    ///
+    /// This runs on the handler's own task, not through `blocking_work`:
+    /// awaiting the pool here would let the next edit notification run first
+    /// and reorder edits. See PRD `docs/prds/v0_6/tooling-front-end.md` §12 Q2.
     fn evaluate_and_forward_logs(&self, text: &str, uri: &Url) -> Vec<Diagnostic> {
         let (diagnostics, log_messages) = {
             let mut eval_state = self.lock_eval_state();
