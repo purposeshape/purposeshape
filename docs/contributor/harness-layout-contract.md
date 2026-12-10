@@ -46,6 +46,16 @@ mod <file>;
 
 Nothing enforces this rule mechanically, and two older `harness_cli` members (`corpus_no_bare_scalar`, `units_length_boundary_ledger`) use no `tests/common/` helper, so an existing member's placement is not evidence of the rule.
 
+reify-kernel-occt's five units have an ordered placement rule too, where the first match wins:
+
+1. A test that uses any shared `crates/reify-kernel-occt/tests/common/` helper goes to `harness_occt_measurement`. That is the one reify-kernel-occt unit that includes `tests/common/`, so a `crate::common` use in any other unit fails to build.
+2. Else a test whose subject is an OCCT boolean operation (BRepAlgoAPI fuse/cut/common, the n-ary single-pass fuse that pattern realization runs on, the splitter), or a guard on how boolean builds run, goes to `harness_occt_boolean`.
+3. Else a test of the STEP export path goes to `harness_step_export`.
+4. Else a test that drives only `OcctKernel` / `OcctKernelHandle` pub methods, the `test-fixtures` `*_for_test` constructors and `reify_ir` goes to `harness_occt_kernel`.
+5. Else it goes to `harness_occt`.
+
+Only rule 1 is enforced, by the compiler and only in the direction stated: a `tests/common/` consumer placed elsewhere fails to build. The older `harness_occt_kernel` member `handle_step_export` is a STEP-export test, so an existing member's placement is not evidence of the rule.
+
 Then check headroom in the guard's own output: a unit listed in the advisory approaching-cap block that the live scan prints (Section 5) is near the cap, so split it by subtopic rather than add to it. The exact reading for one unit is the guard's measure:
 
 ```text
