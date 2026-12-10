@@ -97,27 +97,23 @@ use reify_ir::{
     StructureInstanceData, Value,
 };
 use reify_solver_elastic::{
-    BucklingKernelOptions, DirichletBc, ElementOrder, GridSpec, IsotropicElastic, StressElement,
-    assembly::test_support::promote_tets_to_p2, recover_nodal_stress_p1,
-    resample_multi_nodal_to_grid, solve_buckling_kernel, solve_buckling_kernel_p2, tet_volume_p1,
+    BucklingKernelOptions, DirichletBc, ElementOrder, GridSpec, IsotropicElastic,
+    ShiftInvertFailure, StressElement, assembly::test_support::promote_tets_to_p2,
+    recover_nodal_stress_p1, resample_multi_nodal_to_grid, solve_buckling_kernel,
+    solve_buckling_kernel_p2, tet_volume_p1,
 };
 
 mod column;
 
 use self::column::{ColumnEnd, ColumnMesh};
 use super::elastic_result::{ElasticResultParts, build_elastic_result};
+use super::shift_diagnostics::{shift_at_eigenvalue_error, shift_skipped_modes_warning};
 use super::stdlib_inputs::{
     BucklingMode, BucklingOptions, DecodeFailure, DecodeStdlibInput, DecodedLoads,
     InputDecodeError, LoadPath, LoadSpec, decode_loads, read_positional,
 };
 use crate::arg_acceptance::length_spec;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
-
-/// The kernel solves at σ = 0 on the column's hard-wired pin-pin BCs (lateral
-/// clamp at both end faces plus the axial anchor), which make K SPD, so neither
-/// eigensolve domain failure can occur.
-const SIGMA_ZERO_PIN_PIN_INVARIANT: &str =
-    "buckling eigensolve failed at sigma = 0 on pin-pin BCs, which make K SPD";
 
 /// Trampoline for `solver::buckling`.
 ///
@@ -133,6 +129,11 @@ const SIGMA_ZERO_PIN_PIN_INVARIANT: &str =
 /// [5] supports  : List<…>            (Value::List of FixedSupport StructureInstances)
 /// [6] options   : BucklingOptions    (Value::StructureInstance)
 /// ```
+///
+/// `BucklingOptions.sigma` is honored: the solve returns the `n_modes` modes
+/// nearest σ, adds a `W_ShiftSkippedModes` Warning when that skips modes below
+/// σ, and fails with an `E_ShiftAtEigenvalue` Error when σ lies on an
+/// eigenvalue.
 ///
 /// Returns a `BucklingResult`-shaped `Value::StructureInstance` with:
 /// - `modes`: `Value::List` of `BucklingMode` StructureInstances
@@ -219,7 +220,7 @@ pub fn solve_buckling_trampoline(
         eigen_max_iters: options.max_iters,
         cg_tolerance: 1e-10,
         cg_max_iter: 10_000,
-        sigma: 0.0,
+        sigma: options.sigma,
     };
 
     // ── (6/7/8) BCs + load + kernel — branched on element_order ──────────────
@@ -261,9 +262,18 @@ pub fn solve_buckling_trampoline(
             // ── P1: load — the end-face traction of the total load ────────────
             let f = column.end_load(total_load);
 
-            kernel_result =
-                solve_buckling_kernel(column.nodes(), column.tets(), &mat, &bcs, &f, &[], opts)
-                    .unwrap_or_else(|failure| panic!("{SIGMA_ZERO_PIN_PIN_INVARIANT}: {failure:?}"));
+            kernel_result = match solve_buckling_kernel(
+                column.nodes(),
+                column.tets(),
+                &mat,
+                &bcs,
+                &f,
+                &[],
+                opts,
+            ) {
+                Ok(result) => result,
+                Err(failure) => return eigensolve_failure_outcome(failure),
+            };
             active_nodes = column.nodes(); // borrow directly — no clone needed (P1 active mesh == column.nodes())
         }
 
@@ -309,9 +319,18 @@ pub fn solve_buckling_trampoline(
             let mut f = column.end_load(total_load);
             f.resize(3 * n_nodes_p2, 0.0);
 
-            kernel_result =
-                solve_buckling_kernel_p2(&nodes_p2_storage, &tets_p2, &mat, &bcs, &f, &[], opts)
-                    .unwrap_or_else(|failure| panic!("{SIGMA_ZERO_PIN_PIN_INVARIANT}: {failure:?}"));
+            kernel_result = match solve_buckling_kernel_p2(
+                &nodes_p2_storage,
+                &tets_p2,
+                &mat,
+                &bcs,
+                &f,
+                &[],
+                opts,
+            ) {
+                Ok(result) => result,
+                Err(failure) => return eigensolve_failure_outcome(failure),
+            };
             active_nodes = &nodes_p2_storage;
         }
     }
@@ -516,7 +535,13 @@ pub fn solve_buckling_trampoline(
     )));
 
     // ── (13) Return ComputeOutcome::Completed ────────────────────────────────
-    let diagnostics = buckling_unsupported_option_diagnostics(&options);
+    //
+    // The window warning names `kernel_result.shift`, the σ the solve actually
+    // used, never `options.sigma`.
+    let mut diagnostics = buckling_unsupported_option_diagnostics(&options);
+    if kernel_result.shift_skipped_modes {
+        diagnostics.push(shift_skipped_modes_warning(kernel_result.shift));
+    }
     ComputeOutcome::Completed {
         result,
         new_warm_state: None,
@@ -528,21 +553,39 @@ pub fn solve_buckling_trampoline(
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
+/// The outcome of a buckling eigensolve that returned a domain failure.
+///
+/// A σ on an eigenvalue fails the solve with the coded `E_ShiftAtEigenvalue`
+/// Error naming σ, so the author moves σ. A non-SPD K cannot arise here: the
+/// column's hard-wired pin-pin BCs (lateral clamp at both end faces plus the
+/// axial anchor) make K SPD, so reaching that arm is a broken invariant.
+fn eigensolve_failure_outcome(failure: ShiftInvertFailure) -> ComputeOutcome {
+    match failure {
+        ShiftInvertFailure::ShiftAtEigenvalue { sigma } => ComputeOutcome::Failed {
+            diagnostics: vec![shift_at_eigenvalue_error(sigma)],
+            structured_detail: vec![],
+        },
+        ShiftInvertFailure::KNotSpd => panic!(
+            "solve_buckling_trampoline: K is not SPD, but the column's hard-wired pin-pin \
+             BCs (lateral clamp at both end faces plus the axial anchor) make it SPD"
+        ),
+    }
+}
+
 /// Emit a `W_BucklingOptionUnsupported` Warning for each declared-but-unhonored
 /// `BucklingOptions` param whose value differs from its declared default; the
 /// solve continues with the kernel's own strategy (advisory Warning only).
 ///
-/// The three params and the default each is compared with:
+/// The two params and the default each is compared with:
 ///   - `mode`       — `"shift_invert"`; `"dense"` and `"lanczos_no_shift"` warn.
-///   - `sigma`      — `0.0`; any non-zero value warns.
 ///   - `auto_dense` — `true`; `false` warns.
 ///
 /// Firing on any non-default value, even a declared one such as
-/// `mode: "dense"`, is honest because the kernel honors none of them.
+/// `mode: "dense"`, is honest because the kernel honors neither of them.
 /// The comparands restate the `.ri` defaults; #7079 C3 replaces them with the
-/// ctor-evaluated declared default, and #7179 / #7263 honor the params.
+/// ctor-evaluated declared default, and #7179 honors them.
 fn buckling_unsupported_option_diagnostics(options: &BucklingOptions) -> Vec<Diagnostic> {
-    /// Central template so the three call sites cannot drift apart. `path` is
+    /// Central template so the two call sites cannot drift apart. `path` is
     /// the param's `BucklingOptions.<param>` path.
     fn unsupported_diag(
         path: &str,
@@ -566,15 +609,6 @@ fn buckling_unsupported_option_diagnostics(options: &BucklingOptions) -> Vec<Dia
             &format!("{:?}", options.mode.spelling()),
             "the buckling kernel has no mode-select input yet",
             &format!("{:?}", BucklingMode::ShiftInvert.spelling()),
-        ));
-    }
-
-    if options.sigma != 0.0 {
-        diags.push(unsupported_diag(
-            "BucklingOptions.sigma",
-            &options.sigma.to_string(),
-            "the buckling kernel has no shift-origin input yet",
-            "0.0",
         ));
     }
 

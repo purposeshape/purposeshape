@@ -43,6 +43,15 @@
 // 773.9321486005856}, plus a warning that BucklingOptions.sigma was declared but
 // not yet honored.
 //
+// MEASURED WITH γ (debug `reify eval` built from the task/7260 branch,
+// 2026-12-10): lam0 = 1095.3259696283653, lam1 = 1477.2378614550878,
+// conv = true, exit 0, and exactly one warning:
+//   warning: W_ShiftSkippedModes: the shift sigma = 1300 skipped mode(s) below
+//   it; the result is a window around sigma, not the bottom of the spectrum
+// Both values agree with the predicted {1095.3260, 1477.2379} to 3e-8
+// relative. min(shifted) / max(unshifted) = 1.4153; distances to sigma are
+// {204.67, 177.24} against the unshifted {777.75, 526.07}.
+//
 // GRAMMAR notes: `.ri` structure bodies are NEWLINE-separated with NO statement
 // terminators, and ctor args bind BY NAME (task 4522). `sigma:` sits on its own
 // line so the pair differs in exactly one model line.

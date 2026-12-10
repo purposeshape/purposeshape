@@ -152,7 +152,7 @@ pub(crate) struct BucklingOptions {
     pub(crate) max_iters: usize,
     pub(crate) element_order: ElementOrder,
     pub(crate) mode: BucklingMode,
-    /// The dimensionless load-multiplier shift.
+    /// The dimensionless load-multiplier shift; a non-finite value is refused.
     pub(crate) sigma: f64,
     pub(crate) auto_dense: bool,
 }
@@ -173,7 +173,7 @@ impl DecodeStdlibInput for BucklingOptions {
                 &BUCKLING_MODES,
                 &BUCKLING_MODE_NAMES,
             )?,
-            sigma: required_field(data, BUCKLING, "sigma", &dimensionless_spec())?,
+            sigma: required_finite_field(data, BUCKLING, "sigma", &dimensionless_spec())?,
             auto_dense: required_bool(data, BUCKLING, "auto_dense")?,
         })
     }

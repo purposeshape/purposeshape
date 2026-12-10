@@ -14,6 +14,9 @@
 //!
 //! Both solves run shift-invert Lanczos (n_indep 3806; the fixture headers give
 //! the arithmetic), so the dense QZ fallback is never what is being tested.
+//!
+//! Every band below is set against a debug `reify eval` measurement of these
+//! two files on 2026-12-10, recorded in each fixture's header.
 
 #[path = "common/fixture_pair.rs"]
 mod fixture_pair;
@@ -93,6 +96,9 @@ fn run_buckling_fixture(source: &str, structure: &str) -> BucklingRun {
 /// Leaf γ's end-to-end deliverable, asserted over the committed fixture pair.
 ///
 /// Both files in one test because the load-bearing claim is a COMPARISON.
+///
+/// NOT release-gated: MEASURED, the whole test (both 3806-DOF evals) finishes
+/// in 3.5 s in a debug build (2.4 s on the pre-wiring branch).
 #[test]
 fn shift_changes_the_buckling_mode_set_and_warns_once() {
     // (0) THE PREMISE: the pair differs in exactly the one literal under test.
@@ -101,8 +107,8 @@ fn shift_changes_the_buckling_mode_set_and_warns_once() {
     let unshifted = run_buckling_fixture(unshifted_source(), "ShiftInvertBucklingUnshifted");
     let shifted = run_buckling_fixture(shifted_source(), "ShiftInvertBucklingShifted");
 
-    // (1) MODE-SET DIFFERENCE — the signal. Predicted from the measured σ = 0
-    //     spectrum: unshifted max 773.93, shifted min 1095.33, ratio 1.415.
+    // (1) MODE-SET DIFFERENCE — the signal. Measured unshifted max 773.93 and
+    //     shifted min 1095.33: ratio 1.4153, so the 1.2 floor has ~15% headroom.
     let max_unshifted = unshifted.lam0.max(unshifted.lam1);
     let min_shifted = shifted.lam0.min(shifted.lam1);
     assert!(
@@ -115,7 +121,7 @@ fn shift_changes_the_buckling_mode_set_and_warns_once() {
     );
 
     // (2) CLUSTERING — every shifted eigenvalue is nearer σ than every unshifted
-    //     one: predicted distances {205, 177} against {778, 526}.
+    //     one: measured distances {204.67, 177.24} against {777.75, 526.07}.
     for lam_s in shifted.eigenvalues() {
         for lam_u in unshifted.eigenvalues() {
             assert!(
