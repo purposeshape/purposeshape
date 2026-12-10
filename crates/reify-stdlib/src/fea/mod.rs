@@ -5,7 +5,9 @@
 //! - `grid`: Sampled-field and codomain-shape adapters (`as_sampled_field`,
 //!   `metadata_matches`, `TensorShape`).
 //! - `cases`: `MultiCaseResult` / per-case `ElasticResult` container
-//!   accessors (`case_names`, `result_for`).
+//!   accessors: the shared per-case leaf that `envelope`, `combine` and
+//!   `buckling_cases` import (`extract_cases_map`, `case_field`,
+//!   `is_case_container`), and the `case_names` / `result_for` builtins.
 //! - `reduce`: per-grid-point extremum and arg-extremum across cases
 //!   (`envelope_max` / `envelope_min` / `envelope_argmax` / `envelope_argmin`).
 //! - `envelope`: per-case tensor and vector projections enveloped across

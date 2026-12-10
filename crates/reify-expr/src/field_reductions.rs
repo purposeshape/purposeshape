@@ -17,8 +17,8 @@
 //!   the lambda slot, each 9-float window is projected to a scalar via
 //!   `reify_stdlib::compute_von_mises_3x3`, and the resulting stride-1
 //!   scalar buffer is delegated to the existing Sampled reduction path.
-//!   This mirrors `reify_stdlib::fea::envelope_tensor_projection` (the
-//!   proven two-pass pattern in this codebase).
+//!   This mirrors `reify_stdlib::fea::envelope::envelope_tensor_projection`
+//!   (the proven two-pass pattern in this codebase).
 //! - **MaxShear** — same two-pass pattern via `reify_stdlib::compute_max_shear_3x3`
 //!   ((σ₁−σ₃)/2). Lambda slot = the original Sampled tensor `Value::Field`.
 //!   NaN windows (out-of-solid sentinel) yield NaN and are skipped.
@@ -670,7 +670,8 @@ fn compute_extremum(field_val: &Value, find_min: bool) -> Value {
         },
         // VonMises: project each 9-float tensor window in the backing Sampled
         // field to a scalar via `compute_von_mises_3x3`, then delegate to the
-        // existing Sampled reduction path. Mirrors fea.rs::envelope_tensor_projection.
+        // existing Sampled reduction path. Mirrors
+        // `reify_stdlib::fea::envelope::envelope_tensor_projection`.
         // NaN windows (out-of-solid sentinel) project to NaN and are skipped
         // by the is_finite() gate in argmax_argmin_index.
         FieldSourceKind::VonMises => match project_von_mises_sampled(lambda.as_ref()) {
