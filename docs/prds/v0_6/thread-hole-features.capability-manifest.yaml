@@ -6,15 +6,11 @@ tasks:
   title: 'thread-hole α: thread_solid dual-gender geometry builtin + envelope diagnostics'
   capabilities:
   - name: helix-geometry-op-exists
-    binding: capability→producer (substrate) — GeometryOp::Helix + make_helix_wire
-      wired in IR/ffi/eval production paths
+    binding: 'capability→producer (substrate) — reify_ir::geometry::GeometryOp::Helix
+      + make_helix_wire wired in IR/ffi/eval production paths. The Helix grep was dropped
+      by #11674 (esc-11674-1) as a vacuous live gate: the substrate was already on main,
+      so the check could only pass.'
     verdict: PASS
-    delivered_check:
-      kind: grep
-      pattern: Helix
-      paths:
-      - crates/reify-ir/src/geometry.rs
-      expect: present
   - name: helix-wire-sweepable
     binding: 'capability→producer (task-5342, upstream dep) — BuildCurves3d fix; #5342
       acceptance = sweep(posed circle, helix) non-Undef + volume band'
