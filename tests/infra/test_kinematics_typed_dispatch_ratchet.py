@@ -15,6 +15,7 @@ import functools
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -121,13 +122,35 @@ def lexer_stream(sources):
                    for rel, lines in sources.items())
 
 
+MULTIBYTE_PROBE = 'BEGIN { print length("é") }'
+
+
+def require_multibyte_awk(env, lexer_lib):
+    """The LOCALE CONTRACT's precondition: awk counts "é" as one character.
+    A byte-mode awk (mawk under any locale) mis-lexes non-ASCII char literals."""
+    try:
+        probe = subprocess.run(["awk", MULTIBYTE_PROBE.encode("utf-8")],
+                               capture_output=True, env=env, check=False)
+    except OSError as error:
+        raise ScanError(f"awk: could not start: {error}") from None
+    answer = probe.stdout.decode("utf-8", "replace").strip()
+    if probe.returncode != 0 or answer != "1":
+        found = shutil.which("awk", path=env.get("PATH")) or "awk"
+        raise ScanError(
+            f"{found}: {MULTIBYTE_PROBE!r} under {LEXER_LOCALE} printed {answer!r} "
+            f"(exit {probe.returncode}), not 1; the shared lexer needs a multibyte-aware "
+            f"awk such as gawk, per the LOCALE CONTRACT in {lexer_lib}")
+
+
 def lex(sources, lexer_lib):
     """Every file's lexed lines, from ONE run of the shared lexer."""
+    env = {**os.environ, **LEXER_LOCALE}
+    require_multibyte_awk(env, lexer_lib)
     try:
         result = subprocess.run(
             ["bash", "-c", LEXER_SPAWN, "bash", str(lexer_lib), LEXER_DRIVER],
             input=lexer_stream(sources).encode("utf-8", "surrogateescape"),
-            capture_output=True, env={**os.environ, **LEXER_LOCALE}, check=False)
+            capture_output=True, env=env, check=False)
     except OSError as error:
         raise ScanError(f"{lexer_lib}: could not start the lexer: {error}") from None
     stderr = result.stderr.decode("utf-8", "replace").strip()
@@ -849,6 +872,17 @@ class ScanRule(FixtureTree):
         self.write("crates/fixture/src/lib.rs", 'fn f() {}\n')
         with self.assertRaises(ScanError):
             scan_tree(self.root, lexer_lib=self.root / "no-such-lexer.sh")
+
+    def test_i_a_byte_mode_awk_fails_loud_naming_the_locale_contract(self):
+        self.write("crates/fixture/src/lib.rs", 'fn f() {}\n')
+        byte_mode_awk = self.write("bin/awk", '#!/bin/sh\necho 2\n')
+        byte_mode_awk.chmod(0o755)
+        path = f"{byte_mode_awk.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            with self.assertRaises(ScanError) as caught:
+                scan_tree(self.root)
+        self.assertIn("LOCALE CONTRACT", str(caught.exception))
+        self.assertIn(str(byte_mode_awk), str(caught.exception))
 
     def test_i_a_tree_with_no_rust_file_fails_loud(self):
         self.write("crates/fixture/README.md", "no rust here\n")
