@@ -106,8 +106,8 @@ Evidence: `step-assembly-import.evidence/` (README lists each file's claim).
 - **Units:** `Interface_Static::SetCVal("xstep.cascade.unit", "M")` before `ReadFile` converts
   every coordinate and location from the file's declared unit to metres (178 mm → 0.178).
   `STEPControl_Reader::SetSystemLengthUnit` had **no** observable effect for any value tried.
-  The static is **process-global** XSTEP state, like the writer's (`g_step_export_mutex` in
-  `occt_wrapper.cpp` documents that `XSAlgo` state is shared across kernel threads): the reader
+  The static is **process-global** XSTEP state, like the writer's (`g_xstep_global_state_mutex`
+  in `step_io.cpp` documents that `XSAlgo` state is shared across kernel threads): the reader
   takes the same mutex and restores nothing it did not set — boundary row B4.
 - **Link delta:** only `TKXCAF` and `TKLCAF` join `crates/reify-kernel-occt/build.rs`'s list
   (both present in `/usr/lib/x86_64-linux-gnu` as `.so.7.8`; `STEPCAFControl_*` already live in
@@ -350,9 +350,9 @@ update the mirror and the pin in the same diff.
 ### C1 — Kernel reader (reify-kernel-occt)
 
 - New FFI `read_step_document(path) -> StepDocument` on the OCCT kernel thread, holding
-  `g_step_export_mutex` for the duration of the read: sets `xstep.cascade.unit = "M"` under the
-  mutex, runs `STEPCAFControl_Reader` with name mode on, keeps the XCAF document alive inside the
-  kernel, keyed by source content hash (C4).
+  `g_xstep_global_state_mutex` (`step_io.cpp`) for the duration of the read: sets
+  `xstep.cascade.unit = "M"` under the mutex, runs `STEPCAFControl_Reader` with name mode on,
+  keeps the XCAF document alive inside the kernel, keyed by source content hash (C4).
 - `StepDocument` exposes a plain Rust **product tree** (no OCCT types cross the FFI):
   `ProductNode { name: String, dedupe_index: u32, kind: Assembly | Part { solid_count: u32 },
   components: Vec<Component> }`, `Component { product: (name, dedupe_index), instance_name:

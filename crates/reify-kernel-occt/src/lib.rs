@@ -122,18 +122,9 @@ pub use ffi::ffi::VolumeMeasurement;
 /// the stable sort), and returns the compacted buffer plus the count of
 /// dropped duplicates.
 ///
-/// Gated behind the `test-fixtures` feature so this Rust wrapper is not
-/// exposed on the crate's public surface in production builds.
-///
-/// Note: the gate is **Rust-side reachability only**. The underlying
-/// cxx-bridge declaration (`crate::ffi::ffi::revolve_synthesis_post_sort_for_test`)
-/// and its C++ implementation in `cpp/occt_wrapper.cpp` are compiled into
-/// every build of this crate — `cxx::bridge` does not currently support
-/// `cfg`-gating individual `extern "C++"` items without restructuring the
-/// whole bridge module. Removing the symbol from production binaries would
-/// require splitting the bridge into feature-gated sub-modules; the helper
-/// is small (~10 LOC, one std::vector copy) and we have intentionally
-/// accepted the binary cost in exchange for keeping the bridge layout flat.
+/// Gated behind the `test-fixtures` feature, as is its bridge declaration.
+/// The C++ definition stays in `cpp/occt_wrapper.cpp` beside the private
+/// helper it drives; without the feature it is compiled but unreferenced.
 ///
 /// Integration tests reach this function via the self-dev-dep entry in
 /// `Cargo.toml` (`features = ["test-fixtures"]`).
@@ -1454,7 +1445,7 @@ impl OcctKernel {
     ///
     /// It differs from `export_step_with_injected_fault_for_test` in its
     /// `StepGuardDisposition` and in nothing else; what that word covers is on
-    /// the enum itself, in `cpp/occt_wrapper.cpp`.
+    /// the enum itself, in `cpp/step_io.cpp`.
     ///
     /// WHY BOTH EXIST. The refusing hook is the only place the production
     /// behaviour is observable — a guard violation must surface as Reify's

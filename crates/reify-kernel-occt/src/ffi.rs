@@ -119,7 +119,7 @@ pub mod ffi {
     /// site is compile-checked and a misspelling cannot reach the C++ side at
     /// all. Each variant says WHICH defect it models and which guard arm it
     /// reaches; HOW it is injected is `apply_step_guard_fault` in
-    /// `cpp/occt_wrapper.cpp`, whose branches switch over exactly these
+    /// `cpp/step_io.cpp`, whose branches switch over exactly these
     /// variants.
     #[derive(Debug)]
     #[repr(u8)]
@@ -204,6 +204,7 @@ pub mod ffi {
 
     /// Which fault `raise_fault_for_test` throws, so each arm of the fault
     /// envelope (decoded by `crate::ffi_fault`) is driven by a real C++ throw.
+    #[cfg(feature = "test-fixtures")]
     #[derive(Debug)]
     #[repr(u8)]
     enum FfiFaultInjection {
@@ -232,7 +233,7 @@ pub mod ffi {
     /// direct downcast reports zero on a file that carries three. They count
     /// (context, angular unit) ASSOCIATIONS rather than model-wide entities;
     /// the canonical statement of why is on `StepPlaneAngleAuditCounts` in
-    /// `cpp/occt_wrapper.cpp`, which this struct mirrors field for field.
+    /// `cpp/step_io.cpp`, which this struct mirrors field for field.
     struct StepGuardProbeResult {
         content: String,
         /// The guard's refusal text, empty iff the export was ACCEPTED.
@@ -739,11 +740,6 @@ pub mod ffi {
         /// The loft's records, deep-copied at the FFI boundary.
         fn loft_op_history_records(history: &LoftOpHistory) -> FfiLoftOpHistoryRecords;
 
-        /// Test fixture: run the post-sort/dedup pass on a synthetic flat
-        /// `face_generated`-layout input. Returns the deduplicated triples and the
-        /// count of dropped duplicates. Used to test dedup logic without real OCCT.
-        fn revolve_synthesis_post_sort_for_test(input: &[u32]) -> RevolveSynthesisPostSortResult;
-
         /// Probe whether `a` and `b` are intersecting (non-positive minimum distance)
         /// via BRepExtrema_DistShapeShape. Returns true iff dist.Value() <= 0.0.
         /// Face-touching pairs count as intersecting.
@@ -1215,15 +1211,6 @@ pub mod ffi {
             cy: f64,
             cz: f64,
         ) -> Result<UniquePtr<OcctShape>>;
-        fn make_triangle_face(
-            x1: f64,
-            z1: f64,
-            x2: f64,
-            z2: f64,
-            x3: f64,
-            z3: f64,
-            cy: f64,
-        ) -> Result<UniquePtr<OcctShape>>;
 
         // --- Wire queries ---
         fn wire_start_tangent(wire: &OcctShape) -> Result<Point3>;
@@ -1615,9 +1602,75 @@ pub mod ffi {
         /// `query_volume`'s `ShapeType()` fallback) would SIGSEGV.
         fn shape_is_null(shape: &OcctShape) -> bool;
 
+        // --- Export ---
+        /// Export `shape` to STEP using the given kernel-neutral `schema`
+        /// (`"AP203"` / `"AP214"` / `"AP242"`, from `StepSchema::as_str()`).
+        /// The C++ side maps it to the OCCT `write.step.schema` token and,
+        /// for AP242, falls back to AP214 if the build rejects it (signalled
+        /// via `ExportStepResult::ap242_fell_back`).
+        fn export_step(shape: &OcctShape, schema: &str) -> Result<ExportStepResult>;
+        /// Refuse a `shape` that carries no topology, before any format is
+        /// written. The predicate, its message and the shapes it deliberately
+        /// leaves alone (an unbounded half-space is not empty) live at
+        /// `reject_empty_input_shape` in cpp/occt_common.h.
+        fn reject_empty_export_shape(shape: &OcctShape) -> Result<()>;
+
+        // --- STEP import (XDE) ---
+        /// Read a STEP file into an XCAF document with lengths in metres.
+        /// Expected failures come back in the document's status; `Err` carries
+        /// only an exception's text.
+        fn read_step_document(path: &str) -> Result<UniquePtr<OcctStepDocument>>;
+        fn step_document_tree(doc: &OcctStepDocument) -> StepTreeRecords;
+        /// The `body_index`-th solid (0-based, TopExp SOLID order) of a
+        /// product, in the product's local frame. `Err` on an out-of-range
+        /// index, which callers validate against the tree beforehand.
+        fn step_document_body(
+            doc: &OcctStepDocument,
+            product_index: u32,
+            body_index: u32,
+        ) -> Result<UniquePtr<OcctShape>>;
+
+        // --- BRep serialization ---
+        fn serialize_brep(shape: &OcctShape) -> Result<String>;
+        fn deserialize_brep(data: &CxxString) -> Result<UniquePtr<OcctShape>>;
+
+        // --- Tessellation ---
+        fn tessellate_shape(shape: &OcctShape, tolerance: f64) -> Result<TessResult>;
+
+        /// Unwelded per-face triangulations plus each edge occurrence's
+        /// polygon on them, from one meshing of `shape`, by `MapShapes`
+        /// ordinal. The Rust side welds them (`topological_weld`).
+        fn tessellate_shape_with_topology(
+            shape: &OcctShape,
+            tolerance: f64,
+        ) -> Result<TopologyTessResult>;
+
+        /// Sampled max facet-chord deviation (SI metres) of `mesh` from the
+        /// exact BRep `shape`.
+        ///
+        /// Samples 4 interior points per triangle (centroid + 3 edge midpoints)
+        /// and projects each onto `shape` via `BRepExtrema_DistShapeShape`,
+        /// returning the global maximum `dist.Value()` (metres).
+        ///
+        /// Mesh vertices lie on the surface by construction (deviation 0) and
+        /// are excluded; only interior samples reveal chord error.  This is a
+        /// sampled lower bound on the true Hausdorff distance (PRD §8.3).
+        ///
+        /// Returns `Ok(0.0)` for an empty `mesh.indices`.
+        /// Returns `Err` for out-of-range vertex indices or projection failure.
+        ///
+        /// No tolerance argument — the metric cannot echo the configured
+        /// deflection (structural anti-circularity, PRD §8.3 CRITICAL).
+        fn measure_mesh_deviation(shape: &OcctShape, mesh: &TessResult) -> Result<f64>;
+
+    }
+
+    // The test-only bridge surface, compiled only with `test-fixtures`.
+    #[cfg(feature = "test-fixtures")]
+    unsafe extern "C++" {
+        include!("occt_fixtures.h");
+
         // --- Test fixture helpers ---
-        // Exposed (not gated on cfg(test)) so integration-test crates can call them
-        // via OcctKernel::store_*_for_test helpers in lib.rs.
 
         /// Three faces sharing one edge → non-manifold compound.
         fn make_nonmanifold_compound_for_test() -> Result<UniquePtr<OcctShape>>;
@@ -1627,7 +1680,7 @@ pub mod ffi {
         /// tessellation fallback. The class boundary, the measured values and
         /// why `make_nonmanifold_compound_for_test` cannot serve here live in
         /// ONE place: the canonical note on this fixture's definition in
-        /// occt_wrapper.cpp. Production `make_compound` refuses empty input.
+        /// occt_fixtures.cpp. Production `make_compound` refuses empty input.
         fn make_empty_compound_for_test() -> Result<UniquePtr<OcctShape>>;
 
         /// 10×10×10 mm box missing one face → open shell inside a solid.
@@ -1720,7 +1773,7 @@ pub mod ffi {
         ///
         /// The two hooks differ in their `StepGuardDisposition` and in nothing
         /// else; what that word covers is on the enum itself, in
-        /// `cpp/occt_wrapper.cpp`. This one exists so a test can read the
+        /// `cpp/step_io.cpp`. This one exists so a test can read the
         /// audit counts as NUMBERS on the refusing path, where they are
         /// otherwise reachable only as digits embedded in an English
         /// diagnostic. A refused export still writes nothing (`content` is
@@ -1732,68 +1785,22 @@ pub mod ffi {
             fault: StepGuardFault,
         ) -> Result<StepGuardProbeResult>;
 
-        // --- Export ---
-        /// Export `shape` to STEP using the given kernel-neutral `schema`
-        /// (`"AP203"` / `"AP214"` / `"AP242"`, from `StepSchema::as_str()`).
-        /// The C++ side maps it to the OCCT `write.step.schema` token and,
-        /// for AP242, falls back to AP214 if the build rejects it (signalled
-        /// via `ExportStepResult::ap242_fell_back`).
-        fn export_step(shape: &OcctShape, schema: &str) -> Result<ExportStepResult>;
-        /// Refuse a `shape` that carries no topology, before any format is
-        /// written. The predicate, its message and the shapes it deliberately
-        /// leaves alone (an unbounded half-space is not empty) live at
-        /// `reject_empty_input_shape` in cpp/occt_wrapper.cpp.
-        fn reject_empty_export_shape(shape: &OcctShape) -> Result<()>;
-
-        // --- STEP import (XDE) ---
-        /// Read a STEP file into an XCAF document with lengths in metres.
-        /// Expected failures come back in the document's status; `Err` carries
-        /// only an exception's text.
-        fn read_step_document(path: &str) -> Result<UniquePtr<OcctStepDocument>>;
-        fn step_document_tree(doc: &OcctStepDocument) -> StepTreeRecords;
-        /// The `body_index`-th solid (0-based, TopExp SOLID order) of a
-        /// product, in the product's local frame. `Err` on an out-of-range
-        /// index, which callers validate against the tree beforehand.
-        fn step_document_body(
-            doc: &OcctStepDocument,
-            product_index: u32,
-            body_index: u32,
+        fn make_triangle_face(
+            x1: f64,
+            z1: f64,
+            x2: f64,
+            z2: f64,
+            x3: f64,
+            z3: f64,
+            cy: f64,
         ) -> Result<UniquePtr<OcctShape>>;
+
+        /// Test fixture: run the post-sort/dedup pass on a synthetic flat
+        /// `face_generated`-layout input. Returns the deduplicated triples and the
+        /// count of dropped duplicates. Used to test dedup logic without real OCCT.
+        fn revolve_synthesis_post_sort_for_test(input: &[u32]) -> RevolveSynthesisPostSortResult;
+
         /// The process-global `xstep.cascade.unit` static (test observability).
         fn xstep_cascade_unit_for_test() -> Result<String>;
-
-        // --- BRep serialization ---
-        fn serialize_brep(shape: &OcctShape) -> Result<String>;
-        fn deserialize_brep(data: &CxxString) -> Result<UniquePtr<OcctShape>>;
-
-        // --- Tessellation ---
-        fn tessellate_shape(shape: &OcctShape, tolerance: f64) -> Result<TessResult>;
-
-        /// Unwelded per-face triangulations plus each edge occurrence's
-        /// polygon on them, from one meshing of `shape`, by `MapShapes`
-        /// ordinal. The Rust side welds them (`topological_weld`).
-        fn tessellate_shape_with_topology(
-            shape: &OcctShape,
-            tolerance: f64,
-        ) -> Result<TopologyTessResult>;
-
-        /// Sampled max facet-chord deviation (SI metres) of `mesh` from the
-        /// exact BRep `shape`.
-        ///
-        /// Samples 4 interior points per triangle (centroid + 3 edge midpoints)
-        /// and projects each onto `shape` via `BRepExtrema_DistShapeShape`,
-        /// returning the global maximum `dist.Value()` (metres).
-        ///
-        /// Mesh vertices lie on the surface by construction (deviation 0) and
-        /// are excluded; only interior samples reveal chord error.  This is a
-        /// sampled lower bound on the true Hausdorff distance (PRD §8.3).
-        ///
-        /// Returns `Ok(0.0)` for an empty `mesh.indices`.
-        /// Returns `Err` for out-of-range vertex indices or projection failure.
-        ///
-        /// No tolerance argument — the metric cannot echo the configured
-        /// deflection (structural anti-circularity, PRD §8.3 CRITICAL).
-        fn measure_mesh_deviation(shape: &OcctShape, mesh: &TessResult) -> Result<f64>;
-
     }
 }
