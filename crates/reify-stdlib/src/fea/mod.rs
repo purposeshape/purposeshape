@@ -37,6 +37,14 @@ use std::sync::Arc;
 use reify_core::{Diagnostic, DiagnosticCode, Type};
 use reify_ir::{FieldSourceKind, SampledField, Value};
 
+mod cases;
+mod grid;
+#[cfg(test)]
+mod test_support;
+
+use cases::{case_field, case_names, extract_cases_map, is_case_container, result_for};
+use grid::{TensorShape, as_sampled_field, metadata_matches};
+
 /// Evaluate a multi-load-case FEA stdlib function by name.
 ///
 /// Returns `Some(value)` if the name is a recognised FEA function,
@@ -142,42 +150,6 @@ pub(crate) fn eval_fea(name: &str, args: &[Value]) -> Option<Value> {
 ///   - `converged`:   `Value::Bool(true)`
 ///   - `iterations`:  `Value::Undef` (synthesised, not solved — distinguishes from solver-converged-on-iter-0)
 ///
-/// Per-field accessor for a per-case ElasticResult value, handling both
-/// `Value::Map` (legacy / synthetic fixture shape) and
-/// `Value::StructureInstance` (the shape that `solve_load_cases` emits at
-/// runtime, task 4088).
-///
-/// Mirrors the e2e dual-shape accessor in
-/// `crates/reify-eval/tests/buckling_mode_shape.rs:77-83`.
-///
-/// Returns `Some(&value)` when `case_val` is a Map or StructureInstance that
-/// contains `field`, `None` otherwise.  Returning `Option<&Value>` (not a
-/// normalised `BTreeMap`) preserves borrows into the per-case value, so
-/// callers that return `&SampledField` / `&Type` references do not need to
-/// clone.
-///
-/// **Key layouts differ:**
-/// - `Value::Map` keys by `Value::String(field)` (BTreeMap<Value,Value>)
-/// - `Value::StructureInstance` keys by plain `String` (PersistentMap<String,Value>)
-fn case_field<'a>(case_val: &'a Value, field: &str) -> Option<&'a Value> {
-    match case_val {
-        Value::Map(m) => m.get(&Value::String(field.to_string())),
-        Value::StructureInstance(data) => data.fields.get(&field.to_string()),
-        _ => None,
-    }
-}
-
-/// True iff `case_val` is a valid per-case ElasticResult container:
-/// either `Value::Map` or `Value::StructureInstance`.
-///
-/// NOTE: any `StructureInstance` type_name is accepted here (mirrors the
-/// pre-existing any-`Map` behaviour). If a future diagnostic ever needs to
-/// distinguish a foreign struct (e.g. `BucklingResult` passed by mistake),
-/// gate on `data.type_name == "ElasticResult"` in this function.
-fn is_case_container(case_val: &Value) -> bool {
-    matches!(case_val, Value::Map(_) | Value::StructureInstance(_))
-}
-
 /// # Failure modes (silent-Undef per PRD task #10 deferral)
 ///
 /// - arity != 2
@@ -888,65 +860,6 @@ fn min_max_stress(args: &[Value]) -> Value {
     Value::Map(result_map)
 }
 
-/// Codomain shape for per-case Field validation in `envelope_tensor_projection`.
-#[derive(Clone, Copy)]
-enum TensorShape {
-    /// 3×3 row-major tensor: `Type::Matrix { m: 3, n: 3, .. }` or
-    /// `Type::Tensor { rank: 2, n: 3, .. }`. Stride 9 on the data buffer.
-    Matrix3x3,
-    /// 3-component vector: `Type::Vector { n: 3, .. }` or
-    /// `Type::Tensor { rank: 1, n: 3, .. }`. Stride 3 on the data buffer.
-    /// Used by `envelope_displacement_magnitude`.
-    Vector3,
-}
-
-impl TensorShape {
-    fn stride(self) -> usize {
-        match self {
-            TensorShape::Matrix3x3 => 9,
-            TensorShape::Vector3 => 3,
-        }
-    }
-
-    /// Returns `Some(quantity)` when `codomain` matches this tensor shape
-    /// (extracts the scalar quantity for the result codomain), `None`
-    /// otherwise. The result scalar codomain inherits the quantity (e.g.
-    /// `Pressure` from a `Matrix<3,3,Pressure>` becomes the result's
-    /// `Type::Scalar { dimension: PRESSURE }`; `Length` from a
-    /// `Vector<3,Length>` becomes the result's
-    /// `Type::Scalar { dimension: LENGTH }`).
-    fn extract_quantity(self, codomain: &Type) -> Option<Type> {
-        match (self, codomain) {
-            (
-                TensorShape::Matrix3x3,
-                Type::Matrix {
-                    m: 3,
-                    n: 3,
-                    quantity,
-                },
-            ) => Some((**quantity).clone()),
-            (
-                TensorShape::Matrix3x3,
-                Type::Tensor {
-                    rank: 2,
-                    n: 3,
-                    quantity,
-                },
-            ) => Some((**quantity).clone()),
-            (TensorShape::Vector3, Type::Vector { n: 3, quantity }) => Some((**quantity).clone()),
-            (
-                TensorShape::Vector3,
-                Type::Tensor {
-                    rank: 1,
-                    n: 3,
-                    quantity,
-                },
-            ) => Some((**quantity).clone()),
-            _ => None,
-        }
-    }
-}
-
 /// Per-grid scalar projection applied per-case before envelope_reduce.
 #[derive(Clone, Copy)]
 enum TensorProjection {
@@ -1158,128 +1071,6 @@ fn extract_per_case_sampled_field<'a>(
         return None;
     }
     Some((dom, cod, sf))
-}
-
-/// Extract the inner `cases` `BTreeMap` from a `MultiCaseResult` struct
-/// instance. The outer container is accepted in BOTH shapes:
-///   - `Value::Map { "cases" -> Value::Map }` (synthetic / fixture shape,
-///     field-keyed by `Value::String`)
-///   - `Value::StructureInstance { fields: { "cases" -> Value::Map } }` (the
-///     shape `solve_load_cases` emits at runtime, task 4088, field-keyed by
-///     plain `String`)
-///
-/// The inner `cases` container is a `Value::Map<case-name, per-case
-/// ElasticResult>` in both shapes — only the OUTER container type differs.
-///
-/// Returns `Some` with a reference to the inner BTreeMap when the shape
-/// matches, or `None` on any shape mismatch:
-///   - `arg` is neither `Value::Map` nor `Value::StructureInstance`
-///   - the outer container has no `"cases"` field
-///   - the `"cases"` value is not `Value::Map`
-///
-/// Factored out to avoid the four-step boilerplate duplicated between
-/// `case_names` and `result_for`. Every future accessor that reads `cases`
-/// from a `MultiCaseResult` instance should route through this helper. The
-/// StructureInstance arm is additive (the `Value::Map` path is unchanged), so
-/// all existing consumers (`case_names` / `result_for` / `envelope_*` /
-/// `worst_buckling_case` / `envelope_critical_load`) gain StructureInstance
-/// support from this single extension.
-fn extract_cases_map(arg: &Value) -> Option<&BTreeMap<Value, Value>> {
-    let cases_val = match arg {
-        Value::Map(m) => m.get(&Value::String("cases".to_string())),
-        Value::StructureInstance(d) => d.fields.get(&"cases".to_string()),
-        _ => return None,
-    };
-    match cases_val {
-        Some(Value::Map(m)) => Some(m),
-        _ => None,
-    }
-}
-
-/// Return the keys of the `cases` Map inside a `MultiCaseResult` struct
-/// instance as a `Value::List<Value::String>`, in BTreeMap lexicographic
-/// (alphabetical) order.
-///
-/// # Input shape
-///
-/// `args == [Value::Map { "cases" -> Value::Map<Value::String, Value> }]`
-///
-/// The outer Map is the `MultiCaseResult` struct instance (field-keyed by
-/// `Value::String`). The inner `"cases"` field holds the Map from case name
-/// to per-case `ElasticResult`.
-///
-/// # Output
-///
-/// `Value::List(Vec<Value::String>)` of the `cases` Map's keys in BTreeMap
-/// natural order (lexicographic on `Value::String`, which is deterministic
-/// and content-addressing-stable per `Value::Map`'s `BTreeMap` invariant).
-///
-/// # Failure modes
-///
-/// All argument-shape failures collapse to `Value::Undef` (silent-Undef
-/// discipline, mirroring `envelope_reduce`):
-///   - arity != 1
-///   - `args[0]` is not `Value::Map` or has no `"cases"` key mapping to a Map
-///
-/// Diagnostic emission is deferred to PRD task #10 (Diagnostic mapping for
-/// multi-case-specific failure modes).
-fn case_names(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Undef;
-    }
-    match extract_cases_map(&args[0]) {
-        Some(cases) => Value::List(cases.keys().cloned().collect()),
-        None => Value::Undef,
-    }
-}
-
-/// Look up a single case by name from a `MultiCaseResult` struct instance.
-///
-/// # Input shape
-///
-/// `args == [Value::Map { "cases" -> Value::Map<Value::String, Value> }, Value::String(key)]`
-///
-/// The first arg is the `MultiCaseResult` struct instance (field-keyed by
-/// `Value::String`). The second arg is the case name to look up.
-///
-/// # Output
-///
-/// The `Value` stored at `cases[key]` (an `ElasticResult` Map), or
-/// `Value::Undef` if the key is absent from the Map.
-///
-/// # Failure modes
-///
-/// All argument-shape failures collapse to `Value::Undef` (silent-Undef
-/// discipline, mirroring `envelope_reduce`):
-///   - arity != 2
-///   - `args[0]` is not `Value::Map`
-///   - `args[1]` is not `Value::String`
-///   - outer Map has no `"cases"` key
-///   - `"cases"` value is not `Value::Map`
-///   - key is absent from the `cases` Map (missing key → silent Undef
-///     per PRD task #10 deferral; matches the `envelope_*` convention)
-///
-/// Diagnostic emission is deferred to PRD task #10.
-fn result_for(args: &[Value]) -> Value {
-    if args.len() != 2 {
-        return Value::Undef;
-    }
-    // Validation order mirrors `case_names`: extract cases-map (args[0]) first,
-    // then validate the scalar `key` (args[1]). Functionally equivalent under
-    // silent-Undef discipline (any bad-args combination → Value::Undef regardless
-    // of order); the shared shape keeps the two accessors visually parallel.
-    let cases = match extract_cases_map(&args[0]) {
-        Some(c) => c,
-        None => return Value::Undef,
-    };
-    let key = match &args[1] {
-        Value::String(s) => s,
-        _ => return Value::Undef,
-    };
-    cases
-        .get(&Value::String(key.clone()))
-        .cloned()
-        .unwrap_or(Value::Undef)
 }
 
 // ── Buckling multi-case helpers ───────────────────────────────────────────────
@@ -1781,56 +1572,10 @@ fn envelope_argreduce(args: &[Value], find_min: bool) -> Value {
     Value::List(list)
 }
 
-/// Extract `(&domain_type, &codomain_type, &SampledField)` from a
-/// `Value::Field` whose `source` is `Sampled` and whose `lambda` slot holds
-/// a `Value::SampledField`. Returns `None` on any mismatch:
-///   - value is not `Value::Field`
-///   - `source` is not `FieldSourceKind::Sampled`
-///   - `lambda` does not hold a `Value::SampledField`
-///
-/// Used by both `envelope_reduce` and `linear_combine` to avoid duplicating
-/// the three-level match pattern. Returning borrows avoids cloning the
-/// (potentially large) data buffer — callers only clone lightweight metadata
-/// (`bounds_min/max`, `spacing`, `axis_grids`) when constructing output.
-fn as_sampled_field(v: &Value) -> Option<(&Type, &Type, &SampledField)> {
-    match v {
-        Value::Field {
-            source: FieldSourceKind::Sampled,
-            lambda,
-            domain_type,
-            codomain_type,
-        } => match lambda.as_ref() {
-            Value::SampledField(sf) => Some((domain_type, codomain_type, sf)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Composite metadata-equality predicate used by `envelope_reduce`'s and
-/// `linear_combine`'s per-case validation loops. Returns `false` on any of:
-///   - grid mismatch (`SampledField::same_grid` — kind, axis_grids, bounds,
-///     spacing, interpolation; field names are ignored)
-///   - data-length mismatch, so per-index pairing never truncates a payload
-///   - domain-type mismatch
-///   - codomain-type mismatch
-fn metadata_matches(
-    reference: &SampledField,
-    candidate: &SampledField,
-    ref_domain: &Type,
-    ref_codomain: &Type,
-    candidate_domain: &Type,
-    candidate_codomain: &Type,
-) -> bool {
-    candidate_domain == ref_domain
-        && candidate_codomain == ref_codomain
-        && reference.same_grid(candidate)
-        && reference.data.len() == candidate.data.len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::test_support::*;
 
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1933,92 +1678,6 @@ mod tests {
             data,
             oob_emitted: AtomicBool::new(false),
         }
-    }
-
-    /// Construct a 1-D `SampledField` from per-axis grid coords and data.
-    fn make_sampled_1d(name: &str, axis: Vec<f64>, data: Vec<f64>) -> SampledField {
-        let bounds_min = vec![*axis.first().expect("axis must be non-empty")];
-        let bounds_max = vec![*axis.last().expect("axis must be non-empty")];
-        let spacing = if axis.len() >= 2 {
-            vec![axis[1] - axis[0]]
-        } else {
-            vec![1.0]
-        };
-        SampledField {
-            name: name.to_string(),
-            kind: SampledGridKind::Regular1D,
-            bounds_min,
-            bounds_max,
-            spacing,
-            axis_grids: vec![axis],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Construct a 1-D `SampledField` carrying a 3×3 tensor codomain.
-    /// `tensors` is a list of per-grid-point row-major 9-float windows
-    /// (one window per axis grid point; `tensors.len() == axis.len()`).
-    /// The resulting `SampledField.data` has length `axis.len() * 9` —
-    /// the stride-9 layout established locally for envelope_von_mises /
-    /// envelope_max_principal in step-4 / step-6.
-    fn make_sampled_tensor_3x3_1d(
-        name: &str,
-        axis: Vec<f64>,
-        tensors: Vec<[f64; 9]>,
-    ) -> SampledField {
-        assert_eq!(
-            tensors.len(),
-            axis.len(),
-            "tensor count must match axis grid point count"
-        );
-        let mut data: Vec<f64> = Vec::with_capacity(axis.len() * 9);
-        for t in &tensors {
-            data.extend_from_slice(t);
-        }
-        // Reuse make_sampled_1d's grid-metadata derivation so the bounds /
-        // spacing handling stays single-sourced. The only difference is the
-        // data length — make_sampled_1d does not enforce data.len() ==
-        // axis.len(), so it accepts our stride-9 buffer unchanged.
-        make_sampled_1d(name, axis, data)
-    }
-
-    /// Construct a 1-D `SampledField` carrying a Vector3 codomain.
-    /// `vectors` is a list of per-grid-point [x, y, z] triples (one per
-    /// axis grid point). The resulting `SampledField.data` has length
-    /// `axis.len() * 3` — the stride-3 layout established locally for
-    /// envelope_displacement_magnitude in step-8.
-    fn make_sampled_vector3_1d(name: &str, axis: Vec<f64>, vectors: Vec<[f64; 3]>) -> SampledField {
-        assert_eq!(
-            vectors.len(),
-            axis.len(),
-            "vector count must match axis grid point count"
-        );
-        let mut data: Vec<f64> = Vec::with_capacity(axis.len() * 3);
-        for v in &vectors {
-            data.extend_from_slice(v);
-        }
-        make_sampled_1d(name, axis, data)
-    }
-
-    /// Wrap a `SampledField` in a `Value::Field { source: Sampled, .. }`.
-    fn wrap_sampled_field(sf: SampledField, domain: Type, codomain: Type) -> Value {
-        Value::Field {
-            domain_type: domain,
-            codomain_type: codomain,
-            source: FieldSourceKind::Sampled,
-            lambda: Arc::new(Value::SampledField(sf)),
-        }
-    }
-
-    /// Build a `Value::Map` from `(case_name, Value::Field)` pairs.
-    fn make_envelope_map(cases: &[(&str, Value)]) -> Value {
-        let mut map = BTreeMap::new();
-        for (name, field) in cases {
-            map.insert(Value::String((*name).to_string()), field.clone());
-        }
-        Value::Map(map)
     }
 
     // ── dispatcher-signal tests ─────────────────────────────────────────────
@@ -2408,21 +2067,6 @@ mod tests {
     }
 
     // ── two-case per-grid-point reductions ──────────────────────────────────
-
-    /// Helper: extract the inner SampledField from a Sampled Value::Field.
-    fn extract_sampled(v: &Value) -> &SampledField {
-        match v {
-            Value::Field {
-                source: FieldSourceKind::Sampled,
-                lambda,
-                ..
-            } => match lambda.as_ref() {
-                Value::SampledField(sf) => sf,
-                _ => panic!("expected SampledField in Sampled lambda slot"),
-            },
-            _ => panic!("expected Sampled Value::Field, got {:?}", v),
-        }
-    }
 
     #[test]
     fn envelope_max_two_sampled_real_codomain_returns_per_grid_max() {
@@ -3082,229 +2726,6 @@ mod tests {
         assert_eq!(sf.data[2], 3.0);
     }
 
-    // ── case_names helpers and tests ────────────────────────────────────────
-
-    /// Build a minimal fixture `ElasticResult`-shaped Map for case values.
-    ///
-    /// Field values are placeholders (Int(0) / Bool / Real) sufficient to
-    /// distinguish cases by value in assertions; the exact field semantics
-    /// don't matter for `case_names` / `result_for` tests.
-    fn make_fixture_elastic_result(iterations: i64) -> Value {
-        let mut m = BTreeMap::new();
-        m.insert(Value::String("displacement".to_string()), Value::Real(0.0));
-        m.insert(Value::String("stress".to_string()), Value::Real(0.0));
-        m.insert(Value::String("max_von_mises".to_string()), Value::Real(0.0));
-        m.insert(Value::String("converged".to_string()), Value::Bool(true));
-        m.insert(
-            Value::String("iterations".to_string()),
-            Value::Int(iterations),
-        );
-        Value::Map(m)
-    }
-
-    // ── case_names dispatcher signal ────────────────────────────────────────
-
-    #[test]
-    fn case_names_dispatcher_returns_some() {
-        // `case_names` must be a recognised FEA function name — `eval_fea`
-        // must return `Some(_)`, not `None`. The actual value may be Undef
-        // (wrong arity), but `None` would mean the arm is missing.
-        assert!(eval_fea("case_names", &[]).is_some());
-    }
-
-    // ── case_names happy path ────────────────────────────────────────────────
-
-    #[test]
-    fn case_names_returns_sorted_keys_as_list_of_strings() {
-        // Three cases with names that sort lexicographically:
-        //   "operating" < "overload" < "transport"
-        // BTreeMap natural order is lexicographic on Value::String, so the
-        // returned list must be in this order regardless of insertion order.
-        let er_op = make_fixture_elastic_result(10);
-        let er_ov = make_fixture_elastic_result(20);
-        let er_tr = make_fixture_elastic_result(30);
-        let mcr = multi_case_result_value(&[
-            ("transport", er_tr),
-            ("operating", er_op),
-            ("overload", er_ov),
-        ]);
-
-        let result = eval_fea("case_names", &[mcr]).unwrap();
-        assert_eq!(
-            result,
-            Value::List(vec![
-                Value::String("operating".to_string()),
-                Value::String("overload".to_string()),
-                Value::String("transport".to_string()),
-            ]),
-            "case_names should return keys in BTreeMap lexicographic order"
-        );
-    }
-
-    // ── case_names argument-shape negative paths ─────────────────────────────
-
-    #[test]
-    fn case_names_zero_args_returns_undef() {
-        assert!(eval_fea("case_names", &[]).unwrap().is_undef());
-    }
-
-    #[test]
-    fn case_names_two_args_returns_undef() {
-        let mcr = multi_case_result_value(&[]);
-        assert!(
-            eval_fea("case_names", &[mcr, Value::String("extra".to_string())])
-                .unwrap()
-                .is_undef()
-        );
-    }
-
-    #[test]
-    fn case_names_non_map_arg_returns_undef() {
-        assert!(
-            eval_fea("case_names", &[Value::Int(42)])
-                .unwrap()
-                .is_undef()
-        );
-    }
-
-    #[test]
-    fn case_names_map_without_cases_field_returns_undef() {
-        // A Map without a "cases" key is not a valid MultiCaseResult struct.
-        let mut m = BTreeMap::new();
-        m.insert(Value::String("other_field".to_string()), Value::Int(1));
-        assert!(eval_fea("case_names", &[Value::Map(m)]).unwrap().is_undef());
-    }
-
-    #[test]
-    fn case_names_cases_field_non_map_returns_undef() {
-        // A Map with "cases" key but non-Map value is malformed.
-        let mut m = BTreeMap::new();
-        m.insert(
-            Value::String("cases".to_string()),
-            Value::Int(99), // not a Map
-        );
-        assert!(eval_fea("case_names", &[Value::Map(m)]).unwrap().is_undef());
-    }
-
-    // ── result_for dispatcher signal ─────────────────────────────────────────
-
-    #[test]
-    fn result_for_dispatcher_returns_some() {
-        // `result_for` must be a recognised FEA function name — `eval_fea`
-        // must return `Some(_)`, not `None`. The actual value may be Undef
-        // (wrong arity), but `None` would mean the arm is missing.
-        assert!(eval_fea("result_for", &[]).is_some());
-    }
-
-    // ── result_for happy path ────────────────────────────────────────────────
-
-    #[test]
-    fn result_for_existing_key_returns_the_elastic_result_value() {
-        // Fixture: MCR with one case "operating" whose ElasticResult has
-        // iterations=42 as a recognisable distinguishing value.
-        let er_op = make_fixture_elastic_result(42);
-        let mcr = multi_case_result_value(&[("operating", er_op.clone())]);
-
-        let result =
-            eval_fea("result_for", &[mcr, Value::String("operating".to_string())]).unwrap();
-
-        assert_eq!(
-            result, er_op,
-            "result_for should return the exact ElasticResult value for the key"
-        );
-    }
-
-    #[test]
-    fn result_for_missing_key_returns_undef() {
-        let er_op = make_fixture_elastic_result(42);
-        let mcr = multi_case_result_value(&[("operating", er_op)]);
-
-        let result = eval_fea("result_for", &[mcr, Value::String("missing".to_string())]).unwrap();
-
-        assert!(
-            result.is_undef(),
-            "result_for with a missing key should return Undef (silent-Undef per PRD task #10)"
-        );
-    }
-
-    // ── result_for argument-shape negative paths ─────────────────────────────
-
-    #[test]
-    fn result_for_zero_args_returns_undef() {
-        assert!(eval_fea("result_for", &[]).unwrap().is_undef());
-    }
-
-    #[test]
-    fn result_for_one_arg_returns_undef() {
-        // arity must be exactly 2 (mcr, key)
-        let mcr = multi_case_result_value(&[]);
-        assert!(eval_fea("result_for", &[mcr]).unwrap().is_undef());
-    }
-
-    #[test]
-    fn result_for_three_args_returns_undef() {
-        let mcr = multi_case_result_value(&[]);
-        assert!(
-            eval_fea(
-                "result_for",
-                &[mcr, Value::String("k".to_string()), Value::Int(3)]
-            )
-            .unwrap()
-            .is_undef()
-        );
-    }
-
-    #[test]
-    fn result_for_non_map_first_arg_returns_undef() {
-        assert!(
-            eval_fea(
-                "result_for",
-                &[Value::Int(1), Value::String("k".to_string())]
-            )
-            .unwrap()
-            .is_undef()
-        );
-    }
-
-    #[test]
-    fn result_for_non_string_key_returns_undef() {
-        // Second arg must be Value::String — passing e.g. Value::Real rejects.
-        let mcr = multi_case_result_value(&[]);
-        assert!(
-            eval_fea("result_for", &[mcr, Value::Real(1.0)])
-                .unwrap()
-                .is_undef()
-        );
-    }
-
-    #[test]
-    fn result_for_map_without_cases_field_returns_undef() {
-        let mut m = BTreeMap::new();
-        m.insert(Value::String("other".to_string()), Value::Int(1));
-        assert!(
-            eval_fea(
-                "result_for",
-                &[Value::Map(m), Value::String("k".to_string())]
-            )
-            .unwrap()
-            .is_undef()
-        );
-    }
-
-    #[test]
-    fn result_for_cases_field_non_map_returns_undef() {
-        let mut m = BTreeMap::new();
-        m.insert(Value::String("cases".to_string()), Value::Int(99));
-        assert!(
-            eval_fea(
-                "result_for",
-                &[Value::Map(m), Value::String("k".to_string())]
-            )
-            .unwrap()
-            .is_undef()
-        );
-    }
-
     // ── linear_combine dispatcher signal ────────────────────────────────────
 
     #[test]
@@ -3457,23 +2878,6 @@ mod tests {
 
     // ── linear_combine test helpers ─────────────────────────────────────────
 
-    /// Build a fixture `ElasticResult`-shaped Map with Field-typed
-    /// displacement and stress fields. Used by linear_combine tests.
-    ///
-    /// Unlike `make_fixture_elastic_result` (which uses Value::Real(0.0)
-    /// placeholders), this variant accepts actual Field-typed Values for
-    /// displacement and stress — required for linear_combine which reads
-    /// and arithmetic-combines those Fields.
-    fn make_fixture_elastic_result_with_fields(displacement: Value, stress: Value) -> Value {
-        let mut m = BTreeMap::new();
-        m.insert(Value::String("displacement".to_string()), displacement);
-        m.insert(Value::String("stress".to_string()), stress);
-        m.insert(Value::String("max_von_mises".to_string()), Value::Real(0.0));
-        m.insert(Value::String("converged".to_string()), Value::Bool(true));
-        m.insert(Value::String("iterations".to_string()), Value::Int(0));
-        Value::Map(m)
-    }
-
     /// Build a fixture `ElasticResult`-shaped Map carrying a non-Undef Sampled
     /// `frame` field in addition to displacement and stress. Used by the
     /// `linear_combine` frame-derivation test (step-5/step-6): the combined
@@ -3491,52 +2895,6 @@ mod tests {
         m.insert(Value::String("converged".to_string()), Value::Bool(true));
         m.insert(Value::String("iterations".to_string()), Value::Int(0));
         Value::Map(m)
-    }
-
-    /// Build a fixture `ElasticResult`-shaped `Value::StructureInstance` with
-    /// Field-typed displacement and stress fields. Parallel to
-    /// `make_fixture_elastic_result_with_fields` but emits
-    /// `Value::StructureInstance` — matching the shape that `solve_load_cases`
-    /// (task 4088, multi_case.rs:214-249) emits for each per-case result at
-    /// runtime.
-    fn make_elastic_result_si_with_fields(displacement: Value, stress: Value) -> Value {
-        let fields: PersistentMap<String, Value> = [
-            ("displacement".to_string(), displacement),
-            ("stress".to_string(), stress),
-            ("max_von_mises".to_string(), Value::Real(0.0)),
-            ("converged".to_string(), Value::Bool(true)),
-            ("iterations".to_string(), Value::Int(0)),
-        ]
-        .into_iter()
-        .collect();
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields,
-        }))
-    }
-
-    /// Build a `MultiCaseResult`-shaped `Value::StructureInstance` from a slice
-    /// of `(case_name, per-case Value)` pairs. Parallel to
-    /// `reify_test_support::multi_case_result_value` (which emits the
-    /// `Value::Map` shape) but emits the `Value::StructureInstance` shape that
-    /// `solve_load_cases` produces at runtime — the OUTER mcr container. The
-    /// inner `cases` field is a `Value::Map<case-name, per-case>` in both shapes
-    /// (StructureInstance fields are keyed by plain `String`).
-    fn multi_case_result_si_value(cases: &[(&str, Value)]) -> Value {
-        let mut inner = BTreeMap::new();
-        for (name, val) in cases {
-            inner.insert(Value::String((*name).to_string()), val.clone());
-        }
-        let fields: PersistentMap<String, Value> =
-            [("cases".to_string(), Value::Map(inner))].into_iter().collect();
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "MultiCaseResult".to_string(),
-            version: 1,
-            fields,
-        }))
     }
 
     // ── to_global tests (step-3 / step-4) ───────────────────────────────────
@@ -4116,10 +3474,6 @@ mod tests {
     }
 
     // ── linear_combine multi-case LRFD happy path ───────────────────────────
-
-    fn approx_eq_slice(a: &[f64], b: &[f64], tol: f64) -> bool {
-        a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= tol)
-    }
 
     /// Shared body for the Map-shape and SI-shape LRFD weighted-sum tests.
     /// `make_er(displacement, stress)` builds one per-case ElasticResult;
@@ -5158,102 +4512,6 @@ mod tests {
         run_envelope_von_mises_two_case_round_trip(make_fixture_elastic_result_with_fields);
     }
 
-    /// step-7: `extract_cases_map` must accept a `Value::StructureInstance`
-    /// MultiCaseResult (the shape `solve_load_cases` emits at runtime, task
-    /// 4088) in addition to the `Value::Map` shape. Build the SAME two cases
-    /// into both an outer Map MCR and an outer StructureInstance MCR, and assert
-    /// two representative consumers — `case_names` and `envelope_von_mises` —
-    /// return identical, non-Undef results for both outer shapes. The six
-    /// `extract_cases_map` consumers all gain StructureInstance support from the
-    /// single helper extension.
-    ///
-    /// RED before step-8: `extract_cases_map` matches only `Value::Map`, so the
-    /// StructureInstance MCR cracks to `None` → both consumers return Undef,
-    /// failing the non-Undef and Map==SI equality assertions.
-    #[test]
-    fn extract_cases_map_accepts_structure_instance_outer_mcr() {
-        let grid = vec![0.0, 1.0, 2.0];
-        let domain = Type::dimensionless_scalar();
-        let pressure = Type::Scalar {
-            dimension: DimensionVector::PRESSURE,
-        };
-        let tensor_codomain = Type::Matrix {
-            m: 3,
-            n: 3,
-            quantity: Box::new(pressure),
-        };
-
-        // Distinct per-case stress so envelope_von_mises is non-trivial, making
-        // the Map==SI equality a meaningful check (not all-zero).
-        let a_stress = wrap_sampled_field(
-            make_sampled_tensor_3x3_1d(
-                "a_stress",
-                grid.clone(),
-                vec![
-                    [100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                    [0.0, 50.0, 0.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                    [200.0, 0.0, 0.0, 0.0, 200.0, 0.0, 0.0, 0.0, 200.0],
-                ],
-            ),
-            domain.clone(),
-            tensor_codomain.clone(),
-        );
-        let b_stress = wrap_sampled_field(
-            make_sampled_tensor_3x3_1d(
-                "b_stress",
-                grid.clone(),
-                vec![
-                    [50.0, 0.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 50.0],
-                    [200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                    [0.0, 100.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                ],
-            ),
-            domain.clone(),
-            tensor_codomain,
-        );
-        let disp = wrap_sampled_field(
-            make_sampled_1d("disp", grid.clone(), vec![0.0, 0.0, 0.0]),
-            domain.clone(),
-            domain,
-        );
-
-        let case_a = make_fixture_elastic_result_with_fields(disp.clone(), a_stress);
-        let case_b = make_fixture_elastic_result_with_fields(disp, b_stress);
-
-        let map_mcr = multi_case_result_value(&[("A", case_a.clone()), ("B", case_b.clone())]);
-        let si_mcr = multi_case_result_si_value(&[("A", case_a), ("B", case_b)]);
-
-        // case_names: identical sorted-key list from both outer shapes, non-Undef.
-        // from_ref borrows (no clone); the mcrs are moved into the envelope calls below.
-        let names_map = eval_fea("case_names", std::slice::from_ref(&map_mcr)).unwrap();
-        let names_si = eval_fea("case_names", std::slice::from_ref(&si_mcr)).unwrap();
-        assert!(
-            !names_map.is_undef(),
-            "Map-outer case_names must be non-Undef (control)"
-        );
-        assert!(!names_si.is_undef(), "SI-outer case_names must be non-Undef");
-        assert_eq!(
-            names_si, names_map,
-            "case_names must be identical for Map and SI outer MCR"
-        );
-
-        // envelope_von_mises: identical per-grid envelope Field from both, non-Undef.
-        let env_map = eval_fea("envelope_von_mises", &[map_mcr]).unwrap();
-        let env_si = eval_fea("envelope_von_mises", &[si_mcr]).unwrap();
-        assert!(
-            !env_map.is_undef(),
-            "Map-outer envelope_von_mises must be non-Undef (control)"
-        );
-        assert!(
-            !env_si.is_undef(),
-            "SI-outer envelope_von_mises must be non-Undef"
-        );
-        assert_eq!(
-            env_si, env_map,
-            "envelope_von_mises must be identical for Map and SI outer MCR"
-        );
-    }
-
     // ── min_max_stress (step-9 / step-10) ───────────────────────────────────
     //
     // `min_max_stress(mcr) -> Value::Map{"min" -> Field, "max" -> Field}` where,
@@ -5658,24 +4916,6 @@ mod tests {
             make_sampled_tensor_3x3_1d("valid_stress", grid.to_vec(), tensors),
             Type::dimensionless_scalar(),
             tensor_codomain,
-        )
-    }
-
-    /// Build a 3-vector displacement field with the right codomain and
-    /// a stride-3 buffer matching the given grid count.
-    fn make_valid_displacement_field_v3(grid: &[f64]) -> Value {
-        let length = Type::Scalar {
-            dimension: DimensionVector::LENGTH,
-        };
-        let vector_codomain = Type::Vector {
-            n: 3,
-            quantity: Box::new(length),
-        };
-        let vectors: Vec<[f64; 3]> = grid.iter().map(|_| [1.0, 0.0, 0.0]).collect();
-        wrap_sampled_field(
-            make_sampled_vector3_1d("valid_disp", grid.to_vec(), vectors),
-            Type::dimensionless_scalar(),
-            vector_codomain,
         )
     }
 
