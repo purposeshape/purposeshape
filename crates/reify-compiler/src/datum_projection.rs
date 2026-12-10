@@ -65,13 +65,7 @@ pub(crate) fn datum_projection_unavailable_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_core::ValueCellId;
     use reify_core::ty::TypeDiscriminants;
-    use reify_expr::{EvalContext, eval_expr};
-    use reify_ir::{CompiledExpr, Value, ValueMap};
-    use reify_test_support::{
-        axis_val, direction_val, frame_val, orientation_val, plane_val, point3,
-    };
     use strum::IntoEnumIterator;
 
     /// `Point3<Length>` codomain shorthand used by the `.origin` projections.
@@ -235,62 +229,30 @@ mod tests {
         }
     }
 
-    // ── task #6100: projection table ⇔ evaluator lockstep ──
+    // ── every `Type` variant is classified against the table ──
 
-    /// How the lockstep test below treats a receiver type.
-    enum ReceiverFixture {
-        /// A datum receiver whose projections reify-expr evaluates purely: the
-        /// expression the test projects from.
-        Pure(CompiledExpr),
-        /// A feature receiver: its projections are kernel-backed in reify-eval,
-        /// not pure, so the test does not evaluate them.
-        KernelBacked(Type),
-        /// A type the projection table gives no datum projection.
+    /// Whether the table gives a receiver type datum projections.
+    enum Receiver {
+        /// A type the table resolves at least one member on.
+        Datum(Type),
+        /// A type the table resolves no member on.
         NonDatum(Type),
     }
 
-    impl ReceiverFixture {
-        fn ty(&self) -> &Type {
-            match self {
-                Self::Pure(receiver) => &receiver.result_type,
-                Self::KernelBacked(ty) | Self::NonDatum(ty) => ty,
-            }
-        }
-    }
-
-    /// One receiver fixture per `Type` variant. EXHAUSTIVE, with NO `_` arm: a
-    /// new `Type` variant does not compile until it has a fixture here.
-    fn receiver_fixture(d: TypeDiscriminants) -> ReceiverFixture {
-        use ReceiverFixture::{KernelBacked, NonDatum, Pure};
+    /// One receiver per `Type` variant. EXHAUSTIVE, with NO `_` arm: a new
+    /// `Type` variant does not compile until it is classified here.
+    fn receiver(d: TypeDiscriminants) -> Receiver {
+        use Receiver::{Datum, NonDatum};
         use TypeDiscriminants as D;
-        let literal = |value: Value, ty: Type| Pure(CompiledExpr::literal(value, ty));
         match d {
-            D::Axis => literal(
-                axis_val(point3(1.0, 2.0, 3.0), direction_val(1.0, 0.0, 0.0)),
-                Type::Axis,
-            ),
-            D::Plane => literal(
-                plane_val(point3(0.0, 0.0, 0.0), direction_val(0.0, 0.0, 1.0)),
-                Type::Plane,
-            ),
-            D::Direction => literal(
-                Value::Direction(reify_ir::UnitVec3::from_vector([1.0, 0.0, 0.0]).unwrap()),
-                Type::Direction,
-            ),
-            // 120° about (1,1,1): frame x/y/z = world y/z/x.
-            D::Frame => literal(
-                frame_val(point3(4.0, 5.0, 6.0), orientation_val(0.5, 0.5, 0.5, 0.5)),
-                Type::Frame(3),
-            ),
-            // The `self` anchor, exactly as expr.rs lowers `self.<datum>`: a ref
-            // to the `__self` cell, which never exists at eval time.
-            D::StructureRef => Pure(CompiledExpr::value_ref(
-                ValueCellId::new("S", "__self"),
-                Type::StructureRef("S".to_string()),
-            )),
-            D::Geometry => KernelBacked(Type::Geometry),
-            D::Selector => KernelBacked(Type::Selector(reify_core::ty::SelectorKind::Face)),
-            D::AnySelector => KernelBacked(Type::AnySelector),
+            D::Axis => Datum(Type::Axis),
+            D::Plane => Datum(Type::Plane),
+            D::Direction => Datum(Type::Direction),
+            D::Frame => Datum(Type::Frame(3)),
+            D::StructureRef => Datum(Type::StructureRef("S".to_string())),
+            D::Geometry => Datum(Type::Geometry),
+            D::Selector => Datum(Type::Selector(reify_core::ty::SelectorKind::Face)),
+            D::AnySelector => Datum(Type::AnySelector),
             D::Bool => NonDatum(Type::Bool),
             D::Int => NonDatum(Type::Int),
             D::String => NonDatum(Type::String),
@@ -351,69 +313,37 @@ mod tests {
         }
     }
 
-    /// Every `Resolved` row of the projection table evaluates, through
-    /// reify-expr's public `eval_expr`, to a value of its codomain's kind, so a
-    /// member typed here without an eval arm reds instead of evaluating to a
-    /// silent `Undef` — the drift that left `Frame.yz_plane`/`.zx_plane` typed
-    /// `Plane` while they evaluated `Undef`. Every `Type` variant has a
-    /// [`receiver_fixture`], and a `NonDatum` one that starts resolving a
-    /// projection reds, so a new receiver arm cannot skip the lockstep. Feature
-    /// receivers (`Geometry`/`Selector`) are not evaluated: their projections
-    /// are kernel-backed in reify-eval, not pure.
+    /// Every `Type` variant is classified as a datum receiver or not, and the
+    /// typing agrees: a datum receiver resolves some member and any other type
+    /// resolves none, so a type the table starts projecting on cannot slip in
+    /// unclassified. Evaluating each resolved row is reify-eval's C3 parity
+    /// test, `every_resolved_datum_projection_row_evaluates_to_its_codomain_kind`.
     #[test]
-    fn every_resolved_datum_projection_evaluates_to_its_codomain_kind() {
-        let values = ValueMap::new();
-        let ctx = EvalContext::simple(&values);
+    fn every_type_variant_is_classified_as_a_datum_receiver_or_not() {
         for d in TypeDiscriminants::iter() {
-            let fixture = receiver_fixture(d);
-            let receiver_ty = fixture.ty();
-            let resolved: Vec<(DatumMember, Type)> = DatumMember::iter()
-                .filter_map(|member| {
-                    match datum_projection_result_type(receiver_ty, member.as_str()) {
-                        DatumProjectionResolution::Resolved(codomain) => Some((member, codomain)),
-                        _ => None,
-                    }
+            let (receiver_ty, is_datum) = match receiver(d) {
+                Receiver::Datum(ty) => (ty, true),
+                Receiver::NonDatum(ty) => (ty, false),
+            };
+            let resolved: Vec<&str> = DatumMember::iter()
+                .map(DatumMember::as_str)
+                .filter(|member| {
+                    matches!(
+                        datum_projection_result_type(&receiver_ty, member),
+                        DatumProjectionResolution::Resolved(_)
+                    )
                 })
                 .collect();
-            match &fixture {
-                ReceiverFixture::NonDatum(_) => assert!(
-                    resolved.is_empty(),
-                    "{receiver_ty} resolves {resolved:?}; give {d:?} a Pure or KernelBacked fixture"
-                ),
-                ReceiverFixture::KernelBacked(_) => assert!(
+            if is_datum {
+                assert!(
                     !resolved.is_empty(),
-                    "{receiver_ty} is fixtured KernelBacked but resolves no projection"
-                ),
-                ReceiverFixture::Pure(receiver) => {
-                    assert!(
-                        !resolved.is_empty(),
-                        "{receiver_ty} is fixtured Pure but resolves no projection"
-                    );
-                    for (member, codomain) in resolved {
-                        let name = member.as_str();
-                        let Disposition::Resolved(row) =
-                            disposition(ReceiverKind::of_type(receiver_ty), member)
-                        else {
-                            panic!("{receiver_ty}.{name} is typed {codomain} but has no table row");
-                        };
-                        assert_eq!(
-                            codomain,
-                            row.codomain.ty(),
-                            "{receiver_ty}.{name} is typed apart from its table row"
-                        );
-                        let call = CompiledExpr::method_call(
-                            receiver.clone(),
-                            name.to_string(),
-                            vec![],
-                            codomain.clone(),
-                        );
-                        let value = eval_expr(&call, &ctx);
-                        assert!(
-                            row.codomain.admits(&value),
-                            "{receiver_ty}.{name} is typed {codomain} but evaluated to {value:?}"
-                        );
-                    }
-                }
+                    "{receiver_ty} is classified Datum but resolves no projection"
+                );
+            } else {
+                assert!(
+                    resolved.is_empty(),
+                    "{receiver_ty} resolves {resolved:?}; classify {d:?} as Datum"
+                );
             }
         }
     }
