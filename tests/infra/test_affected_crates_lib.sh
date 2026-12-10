@@ -31,12 +31,12 @@
 #      occt_touching_set and contains the seed crate
 #  15. (task 6292) cold registry cache: with CARGO_HOME redirected to an
 #      empty dir, affected_crates fails wide into the C5 ALL path and emits
-#      the fallback diagnostic on stderr — i.e. _reverse_closure's
+#      the fallback diagnostic on stderr — i.e. affected_crates_closure's
 #      `cargo metadata` performs no network I/O — and does so inside a 5s
 #      wall-clock bound that separately guards the pre-commit-hook stall
 #      hazard (the ALL/diagnostic pair is what discriminates; see the
 #      "WHAT PROVES WHAT" note on that block)
-#  16. (task 6292) argv coverage: _reverse_closure invokes cargo metadata
+#  16. (task 6292) argv coverage: affected_crates_closure invokes cargo metadata
 #      with --offline alongside task 6277's --locked
 #  17. (task 7427) INERT-SPOT: the inert class (docs/**, *.md, *.yaml, *.yml)
 #      is ONE list shared with verify.sh's decide_scope, so a mixed
@@ -96,7 +96,7 @@ source "$SCRIPT_DIR/test_helpers.sh"
 source "$REPO_ROOT/scripts/affected-crates-lib.sh"
 
 # Also source occt-scope-lib.sh (read-only usage — sourcing, not editing) so
-# this file can cross-check _reverse_closure's ported compile-closure
+# this file can cross-check affected_crates_closure's ported compile-closure
 # algorithm against occt_touching_set's independent implementation of the
 # same model. See the drift-guard assertion below.
 [ -f "$REPO_ROOT/scripts/occt-scope-lib.sh" ] || { echo "ERROR: occt-scope-lib.sh not found at $REPO_ROOT/scripts/occt-scope-lib.sh"; exit 1; }
@@ -110,8 +110,9 @@ _ATTRIBUTION_CLI="$REPO_ROOT/scripts/reify_path_attribution.py"
 
 echo "=== affected-crates-lib drift tests ==="
 
-# The workspace's locked registry inputs, for every target: _reverse_closure's
-# and _workspace_member_dirs' unfiltered `cargo metadata --offline` needs them all.
+# The workspace's locked registry inputs, for every target:
+# affected_crates_closure's and _workspace_member_dirs' unfiltered
+# `cargo metadata --offline` needs them all.
 _acl_fetch_cargo_inputs() { cargo_inputs_fetch --manifest-path "$REPO_ROOT/Cargo.toml"; }
 
 echo ""
@@ -286,8 +287,9 @@ assert "reify-ir closure is NOT the ALL sentinel" _check_reify_ir_not_ALL
 # closure that walks ALL dep kinds (null/build/dev) transitively
 # over-approximates this.
 #
-# Ground-truth facts (independently known, not a clone of _reverse_closure's
-# algorithm — verified against scripts/occt-scope-lib.sh:occt_touching_set,
+# Ground-truth facts (independently known, not a clone of
+# affected_crates_closure's algorithm — verified against
+# scripts/occt-scope-lib.sh:occt_touching_set,
 # which computes the OCCT-touching set from the FORWARD direction):
 #   - reify-eval dev-deps reify-kernel-occt (crates/reify-eval/Cargo.toml) ->
 #     reify-eval's own tests DO compile OCCT.
@@ -332,7 +334,7 @@ assert "OCCT-seed closure contains reify-eval (direct dev-dependent whose own te
 # Amendment (code-review follow-up, task 4938; unified by task 5124): drift
 # guard between the two callers of the shared compile-closure model.
 #
-# _reverse_closure (scripts/affected-crates-lib.sh) and occt_touching_set
+# affected_crates_closure (scripts/affected-crates-lib.sh) and occt_touching_set
 # (scripts/occt-scope-lib.sh) both delegate to the single shared
 # `_reify_compile_closure` helper (scripts/occt-scope-lib.sh) for the
 # adj_normal/adj_dev + normal_closure algorithm (the PRD calls this "reused
@@ -999,7 +1001,7 @@ assert "C5 integrity: a manifest whose crate resolves to no workspace package ->
 # Amendment (code-review follow-up, task 6277): --locked non-mutation check.
 #
 # --locked's whole purpose is refusing to rewrite Cargo.lock rather than
-# silently updating it (scripts/affected-crates-lib.sh _reverse_closure).
+# silently updating it (scripts/affected-crates-lib.sh affected_crates_closure).
 # Must run against the REAL cargo, so it is placed here — before the
 # cargo-failure stub section below redefines cargo() for the rest of this
 # shell (see that section's own placement comment). This only holds while
@@ -1022,7 +1024,7 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # ---------------------------------------------------------------------------
 # Amendment (task 6292): cold-registry-cache containment.
 #
-# --offline, alongside task 6277's --locked, makes _reverse_closure's
+# --offline, alongside task 6277's --locked, makes affected_crates_closure's
 # `cargo metadata` hermetic: --locked only refuses to REWRITE Cargo.lock, it
 # does not forbid network I/O. With --offline, a cold registry cache must
 # fail FAST into the pre-existing C5 fail-wide ALL path
@@ -1034,7 +1036,7 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # cold registry. Deliberately does NOT set CARGO_NET_OFFLINE (or any offline
 # cargo config, or pass --offline from here): that would force the behaviour
 # under test from OUTSIDE the code and pass identically with or without the
-# flag in _reverse_closure's argv — a tautological green. RUSTUP_HOME is
+# flag in affected_crates_closure's argv — a tautological green. RUSTUP_HOME is
 # left untouched (it is independent of CARGO_HOME), so toolchain resolution
 # still works and cargo fails for the intended offline-resolution reason.
 #
@@ -1048,8 +1050,8 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # the flag — NOT the no-network proof it was originally documented as.
 # Measured on this host, two runs each: 0.15-0.35s with --offline, versus
 # 12.3-12.7s for the same cold probe with --offline stripped from
-# _reverse_closure's argv and the network reachable. The original 20s bound
-# sat above BOTH and so passed identically either way, i.e. it asserted
+# affected_crates_closure's argv and the network reachable. The original 20s
+# bound sat above BOTH and so passed identically either way, i.e. it asserted
 # nothing. 5s sits between them — ~14x over the slowest measured offline run,
 # ~2.4x under the fastest measured networked one — so it now fails on a
 # revert as well, and still catches an offline path that regresses into
@@ -1057,7 +1059,7 @@ assert "affected_crates leaves Cargo.lock byte-for-byte unchanged" _check_cargo_
 # before retuning it.
 #
 # `timeout` wraps the WHOLE affected_crates call, not just cargo: wrapping
-# only cargo would let _reverse_closure's `|| { echo ALL; return 0; }`
+# only cargo would let affected_crates_closure's `|| { echo ALL; return 0; }`
 # swallow the kill and FALSE-GREEN this assertion. Wrapping the whole call
 # makes a timeout yield rc=124 with empty output, which fails it instead.
 #
@@ -1135,8 +1137,8 @@ assert "cold CARGO_HOME: fails fast (<${_COLD_CACHE_MAX_MS}ms) — bounds the ho
     _check_cold_cache_fast
 
 # Pins only the stable `falling back to ALL` substring, NOT the parenthetical
-# cause wording, which _reverse_closure's diagnostic rewrites alongside the
-# flag. This proves the C5 fallback path is what fired.
+# cause wording, which affected_crates_closure's diagnostic rewrites alongside
+# the flag. This proves the C5 fallback path is what fired.
 _check_cold_cache_diagnostic() {
     _cold_cache_probe_once || return 1
     _cold_cache_report
@@ -1410,7 +1412,7 @@ assert "attribute rejects --format xml (non-zero exit)" \
 # ---------------------------------------------------------------------------
 # CLOSURE (task 8662): `reify_path_attribution.py closure SEED...` is the one
 # compile closure; occt-scope-lib.sh's _reify_compile_closure is its entry
-# point for occt_touching_set and _reverse_closure.
+# point for occt_touching_set and affected_crates_closure.
 #
 # Hermetic: synthetic `cargo metadata` JSON, no cargo. Workspace members A-G
 # and one NON-member X:
@@ -1585,7 +1587,7 @@ echo "--- C5: cargo metadata failure -> ALL; C4: global anywhere -> ALL ---"
 
 # Stub cargo as a shell function that returns 1 (failure).
 # The stub is defined locally so it shadows the real cargo only within the
-# subshell created by $(...), which is what _reverse_closure calls.
+# subshell created by $(...), which is what affected_crates_closure calls.
 _check_cargo_fail_all() {
     cargo() { return 1; }
     local result
@@ -1650,8 +1652,8 @@ assert "C4 precedence: a global path alongside a MANIFEST path -> exactly ALL (g
 # The C5 cargo-failure->ALL assertion above proves the fallback fires on any
 # cargo error, but it passes identically whether or not --locked/--offline
 # are on the invocation — a future revert of either flag would be silently
-# green here. This records the literal argv _reverse_closure hands to cargo
-# so a revert fails loudly and specifically.
+# green here. This records the literal argv affected_crates_closure hands to
+# cargo so a revert fails loudly and specifically.
 #
 # The --offline guard (task 6292) is the flag-level companion to the
 # cold-registry-cache assertion further up: unlike that one it needs neither

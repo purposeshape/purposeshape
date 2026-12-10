@@ -27,6 +27,13 @@
 #                              header. A per-crate manifest touch additionally
 #                              contributes the crate-DAG gate's host crate.
 #                              Always returns 0.
+#   affected_crates_closure <crate>...
+#                              prints the affected workspace crates for seed
+#                              crate NAMES: the seeds plus every member whose
+#                              test-compile closure reaches one, sorted, one
+#                              per line; or the literal ALL (C5) when cargo
+#                              fails or a seed names no workspace package.
+#                              No seeds: prints nothing. Always returns 0.
 #   direct_crates_per_path <file>...
 #                              prints `<file>\t<route>` per file: the direct
 #                              route affected_crates' precedence gives that
@@ -57,8 +64,8 @@ _AFFECTED_CRATES_ATTRIBUTION="$_AFFECTED_CRATES_LIB_DIR/reify_path_attribution.p
 [ -f "$_AFFECTED_CRATES_ATTRIBUTION" ] || { echo "affected-crates-lib.sh: ERROR — scripts/reify_path_attribution.py not found next to affected-crates-lib.sh" >&2; return 1; }
 
 # The compile closure's entry point (_reify_compile_closure), which
-# _reverse_closure below calls. occt-scope-lib.sh's own source guard makes
-# this a no-op if a caller already sourced it first.
+# affected_crates_closure below calls. occt-scope-lib.sh's own source guard
+# makes this a no-op if a caller already sourced it first.
 [ -f "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh" ] || { echo "affected-crates-lib.sh: ERROR — scripts/occt-scope-lib.sh not found next to affected-crates-lib.sh" >&2; return 1; }
 # shellcheck source=scripts/occt-scope-lib.sh
 source "$_AFFECTED_CRATES_LIB_DIR/occt-scope-lib.sh" || return 1
@@ -133,30 +140,28 @@ _sorted_union() {
     _su_out="${merged[*]}"
 }
 
-# _reverse_closure — read seed crate names from stdin (one per line), emit the
-# cargo-accurate affected workspace-crate set (seeds plus every workspace
-# crate whose test-compile-closure pulls in a seed), sorted-unique, one per
-# line.
+# affected_crates_closure <crate>... — emit the cargo-accurate affected
+# workspace-crate set for the seed crate NAMES on argv (seeds plus every
+# workspace crate whose test-compile-closure pulls in a seed), sorted-unique,
+# one per line. No seeds: prints nothing and never runs cargo.
 #
 # Delegates to _reify_compile_closure (scripts/occt-scope-lib.sh, sourced
 # above) — the entry point to compile_closure in
 # scripts/reify_path_attribution.py, the one implementation of the
 # normal/build vs dev-edge compile-closure model, also used by
 # occt_touching_set. This is the reverse ("which crates pull in a seed")
-# framing of that same model,
-# reached here by passing the stdin seed names as the helper's argv instead
-# of occt_touching_set's hardcoded seed.
+# framing of that same model, reached here by passing this function's seed
+# names as the helper's argv instead of occt_touching_set's hardcoded seed.
 #
-# tests/infra/test_affected_crates_lib.sh asserts affected_crates(occt-seed)
-# == occt_touching_set as a regression guard: since both now delegate to the
-# same helper, this fails loudly if either caller's seed handling regresses.
+# tests/infra/test_affected_crates_lib.sh asserts
+# affected_crates_closure(reify-kernel-occt) == occt_touching_set as a
+# regression guard: since both delegate to the same helper, this fails loudly
+# if either caller's seed handling regresses.
 #
 # On any cargo failure or malformed-metadata error from the shared helper,
-# prints ALL (C5).
-_reverse_closure() {
-    local seeds
-    seeds="$(cat)"
-    [ -n "$seeds" ] || return 0
+# prints ALL (C5). Always returns 0.
+affected_crates_closure() {
+    [ "$#" -gt 0 ] || return 0
 
     # Collect metadata once; guard failure -> ALL.
     #
@@ -197,14 +202,6 @@ _reverse_closure() {
     }
     [ -n "$meta" ] || { echo ALL; return 0; }
 
-    # Convert the newline-separated seeds into a bash array for safe argv
-    # expansion into _reify_compile_closure.
-    local seed_args=()
-    local s
-    while IFS= read -r s; do
-        [ -n "$s" ] && seed_args+=("$s")
-    done <<< "$seeds"
-
     # SEEDS IN, NOTHING OUT is a FAILURE to attribute, not an answer — so it is
     # C5, not an empty print. _reify_compile_closure resolves seed NAMES through
     # the metadata's name->id map and silently skips a name that maps to no
@@ -223,7 +220,7 @@ _reverse_closure() {
     # path whose crate did not resolve would arrive at that consumer wearing the
     # from-diff licence and be read as "provably zero crates".
     local closure
-    closure="$(printf '%s\n' "$meta" | _reify_compile_closure "${seed_args[@]}" 2>/dev/null)" || { echo ALL; return 0; }
+    closure="$(printf '%s\n' "$meta" | _reify_compile_closure "$@" 2>/dev/null)" || { echo ALL; return 0; }
     if [ -z "$closure" ]; then
         echo "affected-crates-lib.sh: seed crate(s) resolved to no workspace package — falling back to ALL" >&2
         echo ALL
@@ -281,10 +278,10 @@ direct_crates_per_path() {
 # every path was classified, none mapped to a crate, and an unmappable path
 # would have gone wide via C5 instead. It has exactly ONE producer — the
 # `${#direct[@]} -eq 0` early return below, which short-circuits BEFORE
-# _reverse_closure, so it never shells out to `cargo metadata` and is
-# reproducible in a workspace-less fixture. _reverse_closure holds up the other
-# half of that single-sourcing: a non-empty seed list that yields no closure is
-# C5, never an empty print (see its own header).
+# affected_crates_closure, so it never shells out to `cargo metadata` and is
+# reproducible in a workspace-less fixture. affected_crates_closure holds up
+# the other half of that single-sourcing: a non-empty seed list that yields no
+# closure is C5, never an empty print (see its own header).
 #
 # ONE module call classifies the whole list (PRD D10: never one per path); a
 # failed call, or one that does not return a record per path, cannot vouch for
@@ -336,14 +333,14 @@ affected_crates() {
     # Expand the direct crate set through the reverse-dependency closure, then
     # emit sorted-unique (one crate per line).
     local closure
-    closure="$(printf '%s\n' "${direct[@]}" | _reverse_closure)"
+    closure="$(affected_crates_closure "${direct[@]}")"
 
     # ALL is a sentinel, not a crate name, so a fail-wide closure is emitted
     # unchanged and never reaches the union below. The empty test is a
     # DELIBERATE second enforcement of the header's one-empty-print-producer
-    # invariant, unreachable while _reverse_closure keeps its own C5 rule (see
-    # its header). Not dead code: it stops a regression there from reaching
-    # the planner as "provably zero crates".
+    # invariant, unreachable while affected_crates_closure keeps its own C5
+    # rule (see its header). Not dead code: it stops a regression there from
+    # reaching the planner as "provably zero crates".
     if [ -z "$closure" ] || [ "$closure" = "ALL" ]; then
         _emit_affected ALL
         return 0
