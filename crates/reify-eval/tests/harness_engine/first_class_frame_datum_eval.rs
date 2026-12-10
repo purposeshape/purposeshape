@@ -8,6 +8,8 @@
 //! value, in SI metres.
 //! `tests/prd-gate/fixtures/s8_frame_datum_planes.ri` (S8 θ) is pinned the same way.
 
+use std::path::{Path, PathBuf};
+
 use reify_constraints::DimensionalSolver;
 use reify_core::{ValueCellId, VersionId};
 use reify_eval::{Engine, SolverPosture};
@@ -16,7 +18,7 @@ use reify_test_support::{
     MockConstraintChecker, collect_errors, compile_source_with_stdlib, make_engine,
 };
 
-fn example_path() -> std::path::PathBuf {
+fn example_path() -> PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("first_class_frame_datums.ri")
 }
 
@@ -24,16 +26,21 @@ const ENTITY: &str = "FirstClassFrameDatums";
 
 const EPS: f64 = 1e-12;
 
-fn compiled_example() -> reify_compiler::CompiledModule {
-    let source = std::fs::read_to_string(example_path())
-        .unwrap_or_else(|e| panic!("could not read {}: {e}", example_path().display()));
+fn compiled_module(path: &Path) -> reify_compiler::CompiledModule {
+    let source = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
     let module = compile_source_with_stdlib(&source);
     let errors = collect_errors(&module.diagnostics);
     assert!(
         errors.is_empty(),
-        "examples/first_class_frame_datums.ri should compile without errors: {errors:#?}"
+        "{} should compile without errors: {errors:#?}",
+        path.display()
     );
     module
+}
+
+fn compiled_example() -> reify_compiler::CompiledModule {
+    compiled_module(&example_path())
 }
 
 fn cell<'a>(values: &'a ValueMap, entity: &str, member: &str) -> &'a Value {
@@ -186,17 +193,13 @@ const PLANE_NORMALS: [(&str, [f64; 3]); 3] = [
 
 /// S8 θ's fixture: an identity frame and a `frame_at` frame built from
 /// `self.x`/`self.z` (`f`) and from the identity frame's `.x`/`.z` (`g`).
+/// Every frame here is world-aligned, so a basis normal and a world normal
+/// coincide; the example's rotated `r_*` frame tells them apart.
 #[test]
 fn s8_frame_datum_planes_fixture_projects_every_member_on_every_frame_path() {
-    let path = reify_test_support::workspace_root::workspace_root()
-        .join("tests/prd-gate/fixtures/s8_frame_datum_planes.ri");
-    let source = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
-    let module = compile_source_with_stdlib(&source);
-    let errors = collect_errors(&module.diagnostics);
-    assert!(
-        errors.is_empty(),
-        "s8_frame_datum_planes.ri should compile without errors: {errors:#?}"
+    let module = compiled_module(
+        &reify_test_support::workspace_root::workspace_root()
+            .join("tests/prd-gate/fixtures/s8_frame_datum_planes.ri"),
     );
 
     let result = make_engine().eval(&module);
