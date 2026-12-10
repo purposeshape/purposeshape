@@ -1088,10 +1088,6 @@ mod tests {
     /// still returns `Ok`.
     #[test]
     fn fidget_kernel_execute_box_bare_length_emits_tripwire_diagnostic() {
-        // Inoculate against tracing's per-callsite Interest cache — the
-        // documented requirement at `crates/reify-kernel-occt/src/lib.rs:6344-6361`.
-        reify_test_support::prime_tracing_callsite_cache();
-
         let mut kernel = FidgetKernel::new();
         let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
         let result = tracing::subscriber::with_default(subscriber, || {
@@ -1116,8 +1112,6 @@ mod tests {
     /// field in one message.
     #[test]
     fn fidget_kernel_execute_sphere_bare_radius_names_op_kind_and_field() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         let mut kernel = FidgetKernel::new();
         let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
         let result = tracing::subscriber::with_default(subscriber, || {
@@ -1140,8 +1134,6 @@ mod tests {
     /// every other assertion here.
     #[test]
     fn fidget_kernel_execute_dimensioned_length_emits_no_tripwire_diagnostic() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         let mut kernel = FidgetKernel::new();
         let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
         let result = tracing::subscriber::with_default(subscriber, || {
@@ -1187,8 +1179,6 @@ mod tests {
     /// the plain context-free `extract_f64` fails here.
     #[test]
     fn fidget_length_field_enumeration_is_complete() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         // (op under test, op kind token, field name) — a bare `Value::Real`
         // in the field under test, dimensioned LENGTH everywhere else, so the
         // single expected diagnostic is unambiguous.
@@ -1328,8 +1318,6 @@ mod tests {
     #[cfg(not(debug_assertions))]
     #[test]
     fn fidget_release_armed_bare_length_reports_without_panicking() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         let _g = reify_ir::arm_length_tripwire_assert();
         assert!(reify_ir::length_tripwire_assert_armed());
 

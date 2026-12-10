@@ -361,10 +361,6 @@ fn empty_tet_indices_returns_empty_vec() {
 /// - (b) exactly one WARN event is emitted at the
 ///   `reify_kernel_gmsh::through_thickness` target.
 fn assert_non_finite_first_vertex_returns_empty(coord: f32) {
-    // Prime the callsite cache so per-test with_default subscribers see events
-    // even if a prior test thread hit the callsite with no subscriber active.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let surface = slab_surface_mesh();
 
     // Single P1 tet whose first vertex uses `coord` for all three axes.

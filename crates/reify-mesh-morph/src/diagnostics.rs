@@ -364,7 +364,7 @@ mod tests {
     use crate::quality::QualityVerdict;
     use crate::types::{InversionDetails, SoftFailDetails};
     use crate::{BijectionFailure, NamingLayerErrorReason, SubShapeKind};
-    use reify_test_support::{CapturingSubscriberBuilder, prime_tracing_callsite_cache};
+    use reify_test_support::CapturingSubscriberBuilder;
     use tracing::Level;
 
     /// The default event target for `tracing` events emitted from this module —
@@ -684,15 +684,11 @@ mod tests {
     // ── Step-5: logging policy ────────────────────────────────────────────────
     //
     // Each recorder emits exactly one tracing event at its policy level,
-    // targeted at this module path. `prime_tracing_callsite_cache()` is
-    // mandatory before the count assertions: without it a sibling parallel test
-    // thread can poison the per-callsite Interest cache to `never`, silently
-    // bypassing `with_default` and capturing nothing.
+    // targeted at this module path.
 
     #[test]
     fn record_morphed_logs_at_trace() {
         with_locked_state(|| {
-            prime_tracing_callsite_cache();
             let (subscriber, capture) = CapturingSubscriberBuilder::new(Level::TRACE)
                 .target_prefix(TARGET)
                 .build();
@@ -710,7 +706,6 @@ mod tests {
     #[test]
     fn record_ineligible_logs_at_trace() {
         with_locked_state(|| {
-            prime_tracing_callsite_cache();
             let (subscriber, capture) = CapturingSubscriberBuilder::new(Level::TRACE)
                 .target_prefix(TARGET)
                 .build();
@@ -728,7 +723,6 @@ mod tests {
     #[test]
     fn record_quality_remesh_logs_at_info_mentioning_remesh() {
         with_locked_state(|| {
-            prime_tracing_callsite_cache();
             let (subscriber, capture) = CapturingSubscriberBuilder::new(Level::INFO)
                 .target_prefix(TARGET)
                 .build();
@@ -753,7 +747,6 @@ mod tests {
     #[test]
     fn record_panicked_logs_at_error_with_detail() {
         with_locked_state(|| {
-            prime_tracing_callsite_cache();
             let (subscriber, capture) = CapturingSubscriberBuilder::new(Level::ERROR)
                 .target_prefix(TARGET)
                 .build();
@@ -777,7 +770,6 @@ mod tests {
     #[test]
     fn record_solver_error_logs_at_warn_with_detail() {
         with_locked_state(|| {
-            prime_tracing_callsite_cache();
             let (subscriber, capture) = CapturingSubscriberBuilder::new(Level::WARN)
                 .target_prefix(TARGET)
                 .build();

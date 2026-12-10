@@ -1178,9 +1178,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_empty_bind_list() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // snapshot(m1, []) has an empty bind list — case (b) per the telemetry
     // refinement plan.  An empty list is valid stdlib usage and must NOT emit
     // a DEBUG event.
@@ -1235,9 +1232,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_one_arg_call() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for the args.len() < 2 carve-out.  A 1-arg snapshot()
     // call cannot contribute bind pairs and must NOT emit any telemetry at
     // the snapshot_bind_pairs target.
@@ -1298,9 +1292,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_args1_not_listliteral() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (a): snapshot() with a non-ListLiteral second
     // arg must emit exactly 1 DEBUG event at the snapshot_bind_pairs target.
     let mut session = make_session();
@@ -1349,9 +1340,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (c): non-empty bind list whose entries all fail
     // the bind(Ident, Ident) filter must emit exactly 1 DEBUG event.
     let mut session = make_session();
@@ -1387,9 +1375,6 @@ fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
 
 #[test]
 fn resolve_driving_params_emits_debug_for_param_checked_match() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Step 6 RED: SNAPSHOT_PARAM_BIND_SOURCE has bind(y_axis, y_pos) where
     // y_pos is a Param.  After step-7's impl, resolve_driving_params_from_ast
     // must emit exactly one DEBUG event when a Param-checked match resolves.
@@ -11074,10 +11059,6 @@ structure Kinematic {
 /// exactly 1 WARN at `reify_gui::engine::reserved_param_name`.
 #[test]
 fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     session
         .load_from_source(RESERVED_PARAM_NAME_SOURCE, "kinematic")
@@ -11105,9 +11086,6 @@ fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern
 /// warning — this test pins the no-false-positive contract.
 #[test]
 fn get_mechanism_descriptors_does_not_warn_for_normally_named_params() {
-    // Inoculate against tracing's per-callsite Interest cache.
-    reify_test_support::prime_tracing_callsite_cache();
-
     // SNAPSHOT_PARAM_BIND_SOURCE has `param y_pos: Length = 100mm` — no
     // __joint_* pattern match.
     let mut session = make_session();
@@ -11158,8 +11136,6 @@ structure Kinematic {
 /// AND emit exactly one DEBUG event at the `literal_bind` target.
 #[test]
 fn get_mechanism_descriptors_literal_bind_with_unsupported_unit_yields_none_and_logs_debug() {
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     // "50inch" may not parse as a valid Reify quantity — if load fails, skip the
     // test with a note rather than panicking.  If the source does load (the parser
