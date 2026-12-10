@@ -1,15 +1,16 @@
 //! `GeometryQuery::BoundingBox` is the tight user-visible box, and
 //! `GeometryQuery::ConservativeBoundingBox` is the tolerance-enlarged box the
 //! topology selectors filter with (PRD material-waste §11 Q7), measured on the
-//! real OCCT kernel.
+//! real OCCT kernel. A body with a triangulation-only face gets the
+//! conservative box from both queries.
 //!
 //! Numeric bases (task #8492's 2026-10-12 record): the tight box errs by at
 //! most ~1 ulp (4.3e-19 m) on analytic faces and keeps a ≈1e-7 m residual on a
 //! torus; the conservative box pads each extent by ~2e-7 m.
 
 use crate::common::{BBox, bbox_of};
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::OcctKernel;
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, ProductRef, Value};
+use reify_kernel_occt::{OcctKernel, StepDocument};
 
 /// Many ulps of slack over the measured ~1 ulp error on analytic faces, and
 /// five orders below the 2e-7 m padding signal.
@@ -60,6 +61,22 @@ fn torus_10_2(kernel: &mut OcctKernel) -> GeometryHandleId {
             minor_radius: Value::length(0.002),
         })
         .expect("torus creation should succeed")
+        .id
+}
+
+/// A 40×30×10 mm block whose only face is a triangulation with no surface,
+/// as OCCT's STEP reader builds from AP242 tessellated geometry.
+fn triangulation_only_block(kernel: &mut OcctKernel) -> GeometryHandleId {
+    let path = reify_test_support::test_package::manifest_dir()
+        .join("tests/fixtures/step_tessellated_block.step");
+    let doc = StepDocument::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let product = ProductRef {
+        name: "TessBlock".to_string(),
+        dedupe_index: 1,
+    };
+    kernel
+        .import_step_body(&doc, &product, 0)
+        .unwrap_or_else(|e| panic!("import {product} body 0: {e}"))
         .id
 }
 
@@ -165,4 +182,18 @@ fn conservative_bounding_box_keeps_the_tolerance_gap_on_a_box() {
             "{axis}: conservative extent {cons} exceeds exact {exact} by {gap} m, outside (0, {MAX_PADDING_M}]",
         );
     }
+}
+
+#[test]
+fn bounding_box_of_a_triangulation_only_body_is_the_conservative_box() {
+    let mut kernel = OcctKernel::new();
+    let h = triangulation_only_block(&mut kernel);
+    let tight = tight(&kernel, h);
+    assert_spans_within(
+        "triangulation-only block",
+        &tight,
+        (0.040, 0.030, 0.010),
+        MAX_PADDING_M,
+    );
+    assert_eq!(tight, conservative(&kernel, h));
 }

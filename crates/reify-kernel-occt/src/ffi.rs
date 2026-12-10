@@ -1303,7 +1303,9 @@ pub mod ffi {
         fn query_face_centroid(shape: &OcctShape) -> Result<Point3>;
         /// Tight box (`BRepBndLib::AddOptimal`, no triangulation, no shape
         /// tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
-        /// B-spline faces, independent of tessellation history.
+        /// B-spline faces, independent of tessellation history. A shape with a
+        /// surfaceless (triangulation-only) face gets the
+        /// `query_bbox_conservative` box instead.
         fn query_bbox(shape: &OcctShape) -> Result<BBox>;
         /// Tolerance-enlarged enclosing box (`BRepBndLib::Add`): the
         /// topology selectors' `GeometryQuery::ConservativeBoundingBox`.
