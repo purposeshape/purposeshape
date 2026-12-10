@@ -92,3 +92,18 @@ impl MemberKinds {
         content_of(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An applied constraint definition is one verdict, which the
+    /// constraint kind evaluates as it does a constraint written inline.
+    #[test]
+    fn built_maps_an_applied_constraint_definition_to_the_constraint_kind() {
+        assert_eq!(
+            MemberKinds::built().recipe(MemberKind::AppliedConstraintDefinition),
+            Some(kind_ids::CONSTRAINT)
+        );
+    }
+}

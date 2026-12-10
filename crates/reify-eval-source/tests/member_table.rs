@@ -2013,3 +2013,161 @@ fn an_auto_value_argument_has_no_unit_and_is_an_unlisted_unknown() {
         }]
     );
 }
+
+const APPLIED_CONSTRAINT_DEFINITIONS: &str = r#"
+constraint def AtMost {
+    param v : Length
+    param hi : Length
+    v <= hi
+}
+constraint def Between {
+    param v : Length
+    param lo : Length
+    param hi : Length
+    v >= lo
+    v <= hi
+}
+structure def Applied {
+    param t : Length = 5mm
+    constraint AtMost(v: t, hi: 8mm)
+}
+structure def Inline {
+    param t : Length = 5mm
+    constraint t <= 8mm
+}
+structure def AppliedTwice {
+    param t : Length = 5mm
+    constraint Between(v: t, lo: 1mm, hi: 8mm)
+}
+structure def Conjoined {
+    param t : Length = 5mm
+    constraint t >= 1mm && t <= 8mm
+}
+purpose thin(subject : Structure) {
+    constraint AtMost(v: subject.t, hi: 4mm)
+}
+"#;
+
+/// The one member of `table` that gives a verdict, applied or written
+/// inline, and the unit it has.
+fn verdict_unit<'o>(
+    output: &'o SourceOutput,
+    definition_name: &str,
+) -> (&'o Member, &'o reify_eval_source::Unit) {
+    let listed = definition(output, definition_name);
+    let verdicts: Vec<&Member> = listed
+        .members
+        .iter()
+        .filter(|m| m.kind.gives_verdict())
+        .collect();
+    let [verdict] = verdicts.as_slice() else {
+        panic!("`{definition_name}` writes one verdict: {verdicts:#?}");
+    };
+    let unit = verdict
+        .unit
+        .unwrap_or_else(|| panic!("the verdict of `{definition_name}` has a unit: {verdict:#?}"));
+    (verdict, listed.units.get(unit))
+}
+
+/// An applied constraint definition is one verdict: its unit is the
+/// definition's predicate with the arguments substituted, compiled in the
+/// applier's scope as a `Bool`, and so means what the inline constraint
+/// it stands for means.
+#[test]
+fn an_applied_constraint_definitions_unit_is_its_predicate_with_the_arguments_substituted() {
+    let output = accepted(APPLIED_CONSTRAINT_DEFINITIONS);
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "{:#?}",
+        output.diagnostics
+    );
+    let (applied, applied_unit) = verdict_unit(&output, "Applied");
+    assert_eq!(applied.kind, MemberKind::AppliedConstraintDefinition);
+    assert_eq!(applied_unit.tree.result_type, Type::Bool);
+    let (inline, inline_unit) = verdict_unit(&output, "Inline");
+    assert_eq!(inline.kind, MemberKind::Constraint);
+    assert_eq!(
+        applied_unit.content, inline_unit.content,
+        "`AtMost(v: t, hi: 8mm)` means `t <= 8mm`"
+    );
+}
+
+/// A constraint definition of several predicates applied once is one
+/// verdict, their conjunction.
+#[test]
+fn an_applied_constraint_definition_of_two_predicates_is_one_unit_their_conjunction() {
+    let output = accepted(APPLIED_CONSTRAINT_DEFINITIONS);
+    let (applied, applied_unit) = verdict_unit(&output, "AppliedTwice");
+    assert_eq!(applied.kind, MemberKind::AppliedConstraintDefinition);
+    assert_eq!(applied_unit.tree.result_type, Type::Bool);
+    let (_, conjoined_unit) = verdict_unit(&output, "Conjoined");
+    assert_eq!(
+        applied_unit.content, conjoined_unit.content,
+        "`Between(v: t, lo: 1mm, hi: 8mm)` means `t >= 1mm && t <= 8mm`"
+    );
+}
+
+/// In a purpose's body, `constraint Name(args)` whose callee names a
+/// constraint definition and no function applies that definition, though it
+/// parses as a constraint whose expression is a call; its unit reads the
+/// subject the argument names.
+#[test]
+fn a_purpose_body_applies_a_constraint_definition_reading_its_subject() {
+    let output = accepted(APPLIED_CONSTRAINT_DEFINITIONS);
+    let thin = table(&output, "thin");
+    assert_eq!(
+        shape(thin),
+        vec![(MemberKind::AppliedConstraintDefinition, None)],
+        "{thin:#?}"
+    );
+    let (applied, unit) = verdict_unit(&output, "thin");
+    assert_eq!(applied.declared_type, DeclaredType::Written(name("AtMost")));
+    assert_eq!(unit.tree.result_type, Type::Bool);
+    let parameters: Vec<&str> = applied
+        .arguments
+        .iter()
+        .map(|argument| argument.parameter.as_str())
+        .collect();
+    assert_eq!(parameters, ["v", "hi"], "its named arguments, as written");
+    assert!(
+        reads(definition(&output, "thin"), applied)
+            .contains(&(ReferenceRoot::Subject(name("subject")), vec![step("t")])),
+        "the unit reads `subject.t`: {:#?}",
+        unit.references
+    );
+}
+
+/// An applied constraint definition with an `auto` argument has no unit,
+/// and its `auto` stays an unknown the applier's `problem` cannot list.
+#[test]
+fn an_applied_constraint_definition_with_an_auto_argument_has_no_unit() {
+    let output = accepted(
+        "constraint def AtMost { param v : Length  param hi : Length  v <= hi }\n\
+         structure def A { param t : Length = 5mm   constraint AtMost(v: t, hi: auto) }\n",
+    );
+    let a = table(&output, "A");
+    let [applied] = of_kind(a, MemberKind::AppliedConstraintDefinition)[..] else {
+        panic!("one applied constraint definition: {a:#?}");
+    };
+    assert_eq!(applied.unit, None);
+    assert_eq!(
+        a.reads().unlisted,
+        [UnlistedUnknown::AppliedConstraintArgument {
+            parameter: name("hi")
+        }]
+    );
+}
+
+/// An applied constraint definition that names no constraint definition has
+/// no unit.
+#[test]
+fn an_unknown_applied_constraint_definition_has_no_unit() {
+    let output =
+        accepted("structure def A { param t : Length = 5mm   constraint Nonesuch(v: t) }\n");
+    let a = table(&output, "A");
+    let [applied] = of_kind(a, MemberKind::AppliedConstraintDefinition)[..] else {
+        panic!("one applied constraint definition: {a:#?}");
+    };
+    assert_eq!(applied.unit, None);
+}
