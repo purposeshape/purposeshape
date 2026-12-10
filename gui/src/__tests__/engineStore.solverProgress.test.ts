@@ -38,41 +38,91 @@ describe('engineStore solverProgress', () => {
     });
   });
 
-  it('(step-1c) visible stays false before debounce timer fires', () => {
-    createRoot((dispose) => {
-      const { state, applySolverProgress } = createEngineStore();
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-      expect(state.solverProgress.visible).toBe(false);
-      dispose();
-    });
-  });
-
-  it('(step-3a) visible becomes true after >1s debounce', () => {
+  it('(step-3b) subsequent ticks keep visible true once revealed', () => {
     vi.useFakeTimers();
     createRoot((dispose) => {
       const { state, applySolverProgress } = createEngineStore();
       applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-      expect(state.solverProgress.visible).toBe(false);
       vi.advanceTimersByTime(1000);
+      applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+      expect(state.solverProgress.visible).toBe(true);
+      applySolverProgress({ solver_kind: 'cg' as const, iter: 3, residual: 0.3 });
+      applySolverProgress({ solver_kind: 'cg' as const, iter: 4, residual: 0.1 });
       expect(state.solverProgress.visible).toBe(true);
       dispose();
     });
     vi.useRealTimers();
   });
 
-  it('(step-3b) subsequent ticks keep visible true once debounce fires', () => {
+  it('a single tick never reveals the overlay, however long the clock runs', () => {
     vi.useFakeTimers();
-    createRoot((dispose) => {
-      const { state, applySolverProgress } = createEngineStore();
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-      vi.advanceTimersByTime(1000);
-      expect(state.solverProgress.visible).toBe(true);
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.3 });
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 3, residual: 0.1 });
-      expect(state.solverProgress.visible).toBe(true);
-      dispose();
-    });
-    vi.useRealTimers();
+    try {
+      createRoot((dispose) => {
+        const { state, applySolverProgress } = createEngineStore();
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        expect(state.solverProgress.visible).toBe(false);
+        vi.advanceTimersByTime(5000);
+        expect(state.solverProgress.visible).toBe(false);
+        dispose();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("only a tick at least 1 s after the window's first tick reveals the overlay", () => {
+    vi.useFakeTimers();
+    try {
+      createRoot((dispose) => {
+        const { state, applySolverProgress } = createEngineStore();
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        vi.advanceTimersByTime(999);
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+        expect(state.solverProgress.visible).toBe(false);
+        vi.advanceTimersByTime(1);
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 3, residual: 0.3 });
+        expect(state.solverProgress.visible).toBe(true);
+        dispose();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a tick that arrives after idle cannot leave the overlay up', () => {
+    vi.useFakeTimers();
+    try {
+      createRoot((dispose) => {
+        const { state, applySolverProgress, setEvalStatus } = createEngineStore();
+        setEvalStatus({ phase: 'evaluating' });
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        setEvalStatus({ phase: 'idle' });
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+        vi.advanceTimersByTime(5000);
+        expect(state.solverProgress.visible).toBe(false);
+        dispose();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a new evaluation starts a fresh solve window', () => {
+    vi.useFakeTimers();
+    try {
+      createRoot((dispose) => {
+        const { state, applySolverProgress, setEvalStatus } = createEngineStore();
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        vi.advanceTimersByTime(2000);
+        setEvalStatus({ phase: 'evaluating' });
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        expect(state.solverProgress.visible).toBe(false);
+        expect(state.solverProgress.trace).toHaveLength(1);
+        dispose();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('(step-5) coarseReached flips true on first residual < 1e-2 and stays true', () => {
@@ -98,8 +148,9 @@ describe('engineStore solverProgress', () => {
       const { state, applySolverProgress, setEvalStatus } = createEngineStore();
       applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
       vi.advanceTimersByTime(1000);
+      applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
       expect(state.solverProgress.visible).toBe(true);
-      expect(state.solverProgress.trace).toHaveLength(1);
+      expect(state.solverProgress.trace).toHaveLength(2);
 
       setEvalStatus({ phase: 'idle' });
       expect(state.solverProgress).toEqual({ latest: null, trace: [], visible: false, coarseReached: false });
@@ -108,19 +159,22 @@ describe('engineStore solverProgress', () => {
     vi.useRealTimers();
   });
 
-  it('(step-7b) fast-solve: timer cleared when idle arrives before 1s, visible stays false', () => {
+  it('idle closes the solve window', () => {
     vi.useFakeTimers();
-    createRoot((dispose) => {
-      const { state, applySolverProgress, setEvalStatus } = createEngineStore();
-      applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-      expect(state.solverProgress.visible).toBe(false);
-      setEvalStatus({ phase: 'idle' });
-      vi.advanceTimersByTime(1000);
-      // Timer must have been cleared — visible stays false after reset
-      expect(state.solverProgress.visible).toBe(false);
-      dispose();
-    });
-    vi.useRealTimers();
+    try {
+      createRoot((dispose) => {
+        const { state, applySolverProgress, setEvalStatus } = createEngineStore();
+        setEvalStatus({ phase: 'evaluating' });
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        setEvalStatus({ phase: 'idle' });
+        vi.advanceTimersByTime(1000);
+        applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+        expect(state.solverProgress.visible).toBe(false);
+        dispose();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('(step-7c) resetSolverProgress() directly resets state', () => {
@@ -129,6 +183,7 @@ describe('engineStore solverProgress', () => {
       const { state, applySolverProgress, resetSolverProgress } = createEngineStore();
       applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
       vi.advanceTimersByTime(1000);
+      applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
       expect(state.solverProgress.visible).toBe(true);
       resetSolverProgress();
       expect(state.solverProgress).toEqual({ latest: null, trace: [], visible: false, coarseReached: false });
@@ -181,6 +236,7 @@ describe('engineStore solverProgress', () => {
       const store = createEngineStore();
       store.applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
       vi.advanceTimersByTime(1000);
+      store.applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
       expect(store.state.solverProgress.visible).toBe(true);
 
       await store.cancelSolve();
@@ -191,22 +247,28 @@ describe('engineStore solverProgress', () => {
     });
   });
 
-  it('(amend-1) cleanup() clears the pending debounce timer so visible never flips after teardown', async () => {
+  it('(amend-1) teardown hides a revealed overlay and closes its solve window', async () => {
     await createRoot(async (dispose) => {
       vi.useFakeTimers();
       try {
         const store = createEngineStore();
         const cleanup = await store.subscribeToEvents();
 
-        // Arm the debounce timer with one tick
         store.applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
-        expect(store.state.solverProgress.visible).toBe(false);
-
-        // Tear down before the timer fires
-        cleanup();
-
-        // Timer would fire at 1000ms — cleanup should have cancelled it
         vi.advanceTimersByTime(1000);
+        store.applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+        expect(store.state.solverProgress.visible).toBe(true);
+
+        cleanup();
+        expect(store.state.solverProgress).toEqual({
+          latest: null,
+          trace: [],
+          visible: false,
+          coarseReached: false,
+        });
+
+        vi.advanceTimersByTime(1000);
+        store.applySolverProgress({ solver_kind: 'cg' as const, iter: 3, residual: 0.3 });
         expect(store.state.solverProgress.visible).toBe(false);
       } finally {
         vi.useRealTimers();
