@@ -9,11 +9,11 @@
 //! true eigenpair of the pencil — not merely "a different set" from the σ=0
 //! solve, which a spurious Lanczos value would also satisfy. So the shifted
 //! eigenvalue is compared with a reference spectrum the same kernel computes by
-//! dense QZ: asking for half the independent DOFs as modes routes the solve to
-//! the dense fallback. σ sits three quarters of the way from the smallest
-//! positive eigenvalue p0 to the next one p1, so p1 is provably the nearest: any
-//! eigenvalue nearer σ would lie strictly between p0 and p1 and so appear in the
-//! reference spectrum.
+//! dense QZ: asking for half the independent DOFs (rounded up) as modes routes
+//! the solve to the dense fallback. σ sits three quarters of the way from the
+//! smallest positive eigenvalue p0 to the next one p1, so p1 is provably the
+//! nearest: any eigenvalue nearer σ would lie strictly between p0 and p1 and so
+//! appear in the reference spectrum.
 //!
 //! # Which solver path (PRD §5.5 trap)
 //!
@@ -41,6 +41,18 @@ const SHIFT_COLUMN_LOAD_N: f64 = 1000.0;
 /// Largest problem the eigensolver hands to dense QZ for a single mode
 /// (`2 · FAER_MIN_DIM` in `eigensolve::routes_to_dense_fallback`).
 const DENSE_FALLBACK_CEILING: usize = 64;
+
+/// Options for the σ = 0 dense-QZ reference solve over `n_indep` independent
+/// DOFs. The eigensolver routes to dense whenever `2 · n_modes ≥ n`
+/// (`eigensolve::routes_to_dense_fallback`), and rounding the half UP keeps
+/// that true for an odd `n_indep` too, so the reference can never silently
+/// become a Lanczos solve compared against Lanczos.
+fn dense_reference_options(n_indep: usize) -> BucklingKernelOptions {
+    BucklingKernelOptions {
+        n_modes: n_indep.div_ceil(2),
+        ..BucklingKernelOptions::default()
+    }
+}
 
 /// Agreement required between the shifted Lanczos eigenvalue and the QZ
 /// reference: two orders looser than BT2's 1e-8 dense/Lanczos agreement in
@@ -198,12 +210,16 @@ fn p1_shift_selects_the_true_eigenpair_nearest_sigma() {
     let f = shift_column_axial_load(nodes.len(), &top_face_nodes(&nodes));
     let material = shift_column_material();
 
-    let dense_opts = BucklingKernelOptions {
-        n_modes: n_indep / 2,
-        ..BucklingKernelOptions::default()
-    };
-    let reference = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], dense_opts)
-        .expect("σ = 0 dense reference");
+    let reference = solve_buckling_kernel(
+        &nodes,
+        &tets,
+        &material,
+        &bcs,
+        &f,
+        &[],
+        dense_reference_options(n_indep),
+    )
+    .expect("σ = 0 dense reference");
     let (p0, p1) = smallest_two_positive(&reference);
 
     let sigma = p0 + 0.75 * (p1 - p0);
@@ -236,12 +252,16 @@ fn p2_shift_selects_the_true_eigenpair_nearest_sigma() {
     let f = shift_column_axial_load(nodes.len(), &top_corners);
     let material = shift_column_material();
 
-    let dense_opts = BucklingKernelOptions {
-        n_modes: n_indep / 2,
-        ..BucklingKernelOptions::default()
-    };
-    let reference = solve_buckling_kernel_p2(&nodes, &tets, &material, &bcs, &f, &[], dense_opts)
-        .expect("σ = 0 dense reference");
+    let reference = solve_buckling_kernel_p2(
+        &nodes,
+        &tets,
+        &material,
+        &bcs,
+        &f,
+        &[],
+        dense_reference_options(n_indep),
+    )
+    .expect("σ = 0 dense reference");
     let (p0, p1) = smallest_two_positive(&reference);
 
     let sigma = p0 + 0.75 * (p1 - p0);
