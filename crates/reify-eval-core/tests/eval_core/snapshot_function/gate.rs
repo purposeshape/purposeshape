@@ -691,8 +691,13 @@ fn the_joined_measure_walk_ends_the_joined_run_s_request_and_replaces_the_joiner
 /// judged.
 pub(crate) fn a_cell_past_a_depth_setting_as_a_chain() -> GateWalk {
     let family = a_cell_past_a_depth_setting();
+    let labels = ["depth := 3", "depth := 2", "depth := 1", "u := 1"];
+    let alphabet = Alphabet {
+        edits: labels.map(|label| family.edit_labelled(label)).to_vec(),
+        ..Alphabet::chain(&family)
+    };
     let walk = Walk {
-        alphabet: Alphabet::chain(&family),
+        alphabet,
         family,
         setup: Vec::new(),
         longest: 5,
@@ -714,6 +719,45 @@ pub(crate) fn a_cell_past_a_depth_setting_as_a_chain() -> GateWalk {
 #[test]
 fn a_cell_past_a_depth_setting_walked_as_a_chain() {
     a_cell_past_a_depth_setting_as_a_chain().walked();
+}
+
+/// The same family, edits in a row from the latest snapshot, each request
+/// for [q]: the children setting set to 1, under which top, declaring two
+/// members, fails, and to 2, under which it does not, and u. An edit of
+/// the setting either way removes top from what the new snapshot inherits,
+/// because its check comes out otherwise (`limit_check`). No section, no
+/// budget, no `Forget`; not plain.
+pub(crate) fn a_cell_past_a_children_setting_as_a_chain() -> GateWalk {
+    let family = a_cell_past_a_depth_setting();
+    let labels = ["children := 1", "children := 2", "u := 1"];
+    let alphabet = Alphabet {
+        name: "chain over the children settings",
+        edits: labels.map(|label| family.edit_labelled(label)).to_vec(),
+        ..Alphabet::chain(&family)
+    };
+    let walk = Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 5,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::EditOntoIndexedSnapshot,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::QuietTurn,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_cell_past_a_children_setting_walked_as_a_chain() {
+    a_cell_past_a_children_setting_as_a_chain().walked();
 }
 
 /// q answered blocked, then asked under a depth setting of 3, which removes

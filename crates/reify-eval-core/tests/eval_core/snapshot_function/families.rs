@@ -9,8 +9,9 @@ use reify_eval_core::{Kind, KindId};
 use super::family::{Demand, Design, Edit, EditId, Family, OneComputation, Rule, Sort};
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, bound, call, call_step, calls_value, cell,
-    declaration, declarer, depth_limit, divided, flag, index, input, inputs, int, measure, members,
-    named, path, picker, probe, problem, root, scope, shape, site, solve, solved_int, step, when,
+    children_limit, declaration, declarer, depth_limit, divided, flag, index, input, inputs, int,
+    measure, members, named, path, picker, probe, problem, root, scope, shape, site, solve,
+    solved_int, step, when,
 };
 use crate::toy::{Cell, Scope, Shape, Solve, Solved};
 
@@ -223,12 +224,22 @@ fn set_depth(label: &'static str, depth: u64) -> Edit {
     }
 }
 
+/// The edit setting the children setting to `children`.
+fn set_children(label: &'static str, children: u64) -> Edit {
+    Edit {
+        label,
+        changes: vec![(children_limit(), Some(bound(children)))],
+    }
+}
+
 /// `top { g { t = cell[t0] }, q = cell[g/t] }`, t0 = 4, under a depth
 /// setting of 1, where g/t is too deep and q is blocked by it; nothing
 /// reads u. An edit of the setting removes from what a new snapshot
 /// inherits each entry whose check comes out otherwise, and leaves its
 /// readers dirty with no input of theirs changed. At depth 3, q and g/t
-/// are twins. Not plain.
+/// are twins. Under a children setting of 1, top, which declares two
+/// members, fails; under 2 it does not, so an edit between the two, either
+/// way, changes top's check. Not plain.
 pub fn a_cell_past_a_depth_setting() -> Family {
     let mut design = top(members([
         (step("g"), scope("g.members")),
@@ -253,6 +264,8 @@ pub fn a_cell_past_a_depth_setting() -> Family {
             set_depth("depth := 2", 2),
             set_depth("depth := 1", 1),
             set("u := 1", "u", 1),
+            set_children("children := 1", 1),
+            set_children("children := 2", 2),
         ],
         demands: vec![demand("[q]", &["q"])],
         compared,
