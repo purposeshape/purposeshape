@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use reify_core::{
-    DefinitionName, DiagnosticCode, DimensionVector, ModuleName, PathKey, PathName, PathStep,
-    Severity, Type,
+    DefinitionName, DiagnosticCode, DimensionVector, ModuleName, PathElement, PathKey, PathName,
+    PathStep, Severity, Type,
 };
 use reify_eval_source::{
     ArgumentScope, CollectionMember, DeclaredType, Guard, Member, MemberKind, MemberOrigin,
-    MemberTable, ReferenceRoot, SourceOutput, Visibility, compile_entry,
+    MemberTable, ReferenceRoot, SourceOutput, UnlistedUnknown, Visibility, compile_entry,
 };
 
 fn name(text: &str) -> PathName {
@@ -1782,5 +1782,215 @@ fn a_representation_within_constraint_is_a_bool_and_keeps_its_unit() {
     assert!(
         constraint[0].unit.is_some(),
         "the RepresentationWithin constraint keeps its unit"
+    );
+}
+
+const APPLICATIONS: &str = r#"
+structure def Bracket { param t : Length = 2mm }
+structure def Plate { param t : Length = 3mm }
+structure def Case {
+    param use : Bool = true
+    sub p : Plate where use
+}
+structure def Vent { param t : Length = 3mm }
+purpose robust(subject : Structure) { constraint subject.t >= 3mm }
+purpose thin_below(subject : Structure, limit : Length) {
+    constraint subject.t < limit
+}
+structure def Asm {
+    param on : Bool = true
+    param cap : Length = 4mm
+    sub b : Bracket
+    sub c : Case
+    sub vents : Keyed<Vent> {
+        "a" => { t = 1mm }
+    }
+    purpose robust(self) where on
+    purpose thin_below(self.c.p, cap)
+    where on {
+        purpose thin_below(limit: 5mm, subject: self.vents["a"])
+    }
+    purpose thin_below(b, limit: cap * 2)
+}
+"#;
+
+/// The applications of `table`, in table order, into its groups' branches.
+fn applications(table: &MemberTable) -> Vec<&Member> {
+    let mut found = Vec::new();
+    for member in table {
+        if member.kind == MemberKind::AppliedPurpose {
+            found.push(member);
+        }
+        for branch in &member.branches {
+            found.extend(applications(branch));
+        }
+    }
+    found
+}
+
+/// The purpose an application applies, and each subject with the steps of
+/// the place it binds; `None` for an application that records no purpose.
+fn applied(member: &Member) -> Option<(DefinitionName, Vec<(&str, Vec<PathStep>)>)> {
+    let applied = member.applied.as_ref()?;
+    let subjects = applied
+        .subjects
+        .iter()
+        .map(|(subject, steps)| (subject.as_str(), steps.clone()))
+        .collect();
+    Some((applied.purpose.clone(), subjects))
+}
+
+fn step(member: &str) -> PathStep {
+    PathStep::Member(name(member))
+}
+
+/// An application records the purpose it applies, its guard, each subject
+/// bound to a place path from the applying instance, and each value
+/// argument as a call-form argument of the applier's text, positional and
+/// named alike, in table order through its groups' branches.
+#[test]
+fn an_application_records_its_purpose_subjects_and_value_arguments() {
+    let output = accepted(APPLICATIONS);
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "every application here is well formed: {:#?}",
+        output.diagnostics
+    );
+    let asm = definition(&output, "Asm");
+    let found = applications(&asm.members);
+    let recorded: Vec<_> = found.iter().map(|m| applied(m)).collect();
+    assert_eq!(
+        recorded,
+        vec![
+            Some((entry_definition("robust"), vec![("subject", vec![])])),
+            Some((
+                entry_definition("thin_below"),
+                vec![("subject", vec![step("c"), step("p")])]
+            )),
+            Some((
+                entry_definition("thin_below"),
+                vec![(
+                    "subject",
+                    vec![
+                        step("vents"),
+                        PathStep::Element(PathElement::Key(PathKey::new("a")))
+                    ]
+                )]
+            )),
+            Some((
+                entry_definition("thin_below"),
+                vec![("subject", vec![step("b")])]
+            )),
+        ],
+        "{found:#?}"
+    );
+
+    let guards: Vec<_> = found.iter().map(|m| numbered(m.guard)).collect();
+    assert_eq!(
+        guards,
+        [Some((0, true)), None, None, None],
+        "the first has a trailing guard, numbered first; the one in the block is held by the \
+         block's guard, not its own"
+    );
+
+    let robust = found[0];
+    assert!(robust.arguments.is_empty(), "a subject is no argument");
+    for application in &found[1..] {
+        let [limit] = application.arguments.as_slice() else {
+            panic!("one value argument: {application:#?}");
+        };
+        assert_eq!(limit.parameter, name("limit"));
+        assert_eq!(limit.written, ArgumentScope::Call);
+        assert!(!limit.unknown);
+        let unit = limit
+            .unit
+            .unwrap_or_else(|| panic!("the value argument has a unit: {limit:#?}"));
+        assert_eq!(asm.units.get(unit).tree.result_type, Type::length());
+    }
+    let cap_read: Vec<_> = asm
+        .units
+        .get(found[1].arguments[0].unit.expect("a unit"))
+        .references
+        .iter()
+        .map(|reference| (reference.root.clone(), reference.steps.clone()))
+        .collect();
+    assert_eq!(
+        cap_read,
+        [(ReferenceRoot::Instance, vec![step("cap")])],
+        "a value argument reads the applier's own names"
+    );
+
+    assert!(
+        asm.members
+            .reads()
+            .written
+            .iter()
+            .all(|written| ["b", "c", "vents"].contains(&written.sub.as_str())),
+        "no application is an instance the table writes: {:#?}",
+        asm.members.reads().written
+    );
+}
+
+#[test]
+fn an_application_of_a_purpose_with_no_parameter_records_nothing_to_bind() {
+    let output = accepted(
+        "purpose impossible() { constraint false }\n\
+         structure def Asm { param t : Length = 1mm   purpose impossible() }\n",
+    );
+    assert_eq!(error_codes(&output), Vec::new(), "{:#?}", output.diagnostics);
+    let found = applications(table(&output, "Asm"));
+    let [application] = found.as_slice() else {
+        panic!("one application: {found:#?}");
+    };
+    assert_eq!(
+        applied(application),
+        Some((entry_definition("impossible"), vec![]))
+    );
+    assert!(application.arguments.is_empty());
+}
+
+#[test]
+fn an_application_of_a_stdlib_purpose_names_it_under_its_std_module() {
+    let output = accepted(
+        "structure def Asm { param t : Length = 1mm   purpose simulation_ready(self) }\n",
+    );
+    assert_eq!(error_codes(&output), Vec::new(), "{:#?}", output.diagnostics);
+    let found = applications(table(&output, "Asm"));
+    assert_eq!(
+        found.iter().map(|m| applied(m)).collect::<Vec<_>>(),
+        vec![Some((
+            module_definition("std.determinacy_purposes", "simulation_ready"),
+            vec![("subject", vec![])]
+        ))]
+    );
+}
+
+/// An `auto` written as a value argument is unruled: it has no unit, is
+/// reported nowhere, and the applier's `problem` cannot list it.
+#[test]
+fn an_auto_value_argument_has_no_unit_and_is_an_unlisted_unknown() {
+    let output = accepted(
+        "structure def Bracket { param t : Length = 2mm }\n\
+         purpose thin_below(subject : Structure, limit : Length) { constraint subject.t < limit }\n\
+         structure def Asm { sub b : Bracket   purpose thin_below(self.b, auto) }\n",
+    );
+    assert_eq!(error_codes(&output), Vec::new(), "{:#?}", output.diagnostics);
+    let asm = table(&output, "Asm");
+    let found = applications(asm);
+    let [application] = found.as_slice() else {
+        panic!("one application: {found:#?}");
+    };
+    let [limit] = application.arguments.as_slice() else {
+        panic!("one value argument: {application:#?}");
+    };
+    assert_eq!(limit.parameter, name("limit"));
+    assert!(limit.unknown);
+    assert_eq!(limit.unit, None);
+    assert_eq!(
+        asm.reads().unlisted,
+        [UnlistedUnknown::PurposeArgument {
+            parameter: name("limit")
+        }]
     );
 }

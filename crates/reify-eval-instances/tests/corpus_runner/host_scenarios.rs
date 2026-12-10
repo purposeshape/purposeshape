@@ -1163,3 +1163,23 @@ mod purpose_declarations {
         );
     }
 }
+
+mod purpose_applications {
+    use super::*;
+
+    /// A subject declared of one definition, bound to an instance of
+    /// another, is reported once.
+    #[test]
+    fn a_subject_of_the_wrong_definition_is_reported_once() {
+        compiled_with(
+            "structure def Bracket { param t : Length = 5mm }\n\
+             structure def Plate { param t : Length = 3mm }\n\
+             purpose flat(subject : Plate) { constraint subject.t < 4mm }\n\
+             structure def Asm {\n\
+             \x20   sub b : Bracket\n\
+             \x20   purpose flat(self.b)\n\
+             }\n",
+            &[DiagnosticCode::ArgTypeMismatch],
+        );
+    }
+}
