@@ -1,4 +1,4 @@
-//! The git seam: the [`GitOps`] trait every detector reads git through, its production [`RealGitOps`] impl, and (in `mock`) the test-support `MockGitOps`.
+//! The git seam: the [`GitOps`] trait every detector reads git through, its production [`RealGitOps`] impl, and (in `mock`) the test-support `MockGitOps`, plus the path predicates that model git's pathspec semantics ([`TrackedFiles`], [`covers`]).
 
 use crate::git_history::{BranchMessages, FirstParentChanges, parse_tip, tip_argv};
 use serde::{Deserialize, Serialize};
