@@ -483,6 +483,26 @@ pub struct DoneProvenance {
     pub note: Option<String>,
 }
 
+/// The pre-done landing refusal's severity posture: `Refuse` blocks at High
+/// (the armed default), `WarnOnly` emits the same refusal at Low as an
+/// advisory. Consulted by that one finding only, never by the sweep. The
+/// break-glass's operational limits: `docs/architecture-audit/f-infra-design.md`
+/// §11.1.4 and `.claude/skills/audit/references/cli-invocation.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreDonePosture {
+    Refuse,
+    WarnOnly,
+}
+
+impl std::fmt::Display for PreDonePosture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PreDonePosture::Refuse => "refuse",
+            PreDonePosture::WarnOnly => "warn-only",
+        })
+    }
+}
+
 /// Read-only execution context threaded into each detector's `check(...)`.
 ///
 /// Its process seams are borrowed from the caller (D-1 hook path or periodic
@@ -498,6 +518,7 @@ pub struct AuditContext<'a> {
     runs_db: RunsDb,
     target_task_id: Option<String>,
     now: i64,
+    pre_done_posture: PreDonePosture,
 }
 
 impl<'a> AuditContext<'a> {
@@ -519,6 +540,7 @@ impl<'a> AuditContext<'a> {
             runs_db: RunsDb::not_opened(),
             target_task_id: None,
             now: system_clock_epoch_seconds(),
+            pre_done_posture: PreDonePosture::Refuse,
         }
     }
 
@@ -543,6 +565,12 @@ impl<'a> AuditContext<'a> {
     /// Restricts the sweep entry points to the single task `task_id`.
     pub fn targeting(mut self, task_id: impl Into<String>) -> Self {
         self.target_task_id = Some(task_id.into());
+        self
+    }
+
+    /// The pre-done refusal's severity posture; `Refuse` unless set.
+    pub fn with_pre_done_posture(mut self, posture: PreDonePosture) -> Self {
+        self.pre_done_posture = posture;
         self
     }
 
@@ -601,6 +629,10 @@ impl<'a> AuditContext<'a> {
     /// dep-set minimal (no chrono/time) per `f-infra-design.md` §12.
     pub fn now(&self) -> i64 {
         self.now
+    }
+
+    pub fn pre_done_posture(&self) -> PreDonePosture {
+        self.pre_done_posture
     }
 
     /// Contents of tracked file `path` (root-relative), or `None` when it

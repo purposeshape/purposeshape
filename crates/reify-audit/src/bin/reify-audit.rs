@@ -68,7 +68,8 @@ use std::process::ExitCode;
 // still carries its own (see that doc). The library's `MockJCodemunchOps`
 // remains test-only via the `test-support` feature.
 use reify_audit::{
-    AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
+    AuditContext, EnumerationError, Finding, PreDonePosture, RealGitOps, Severity, TaskMetadata,
+    TrackedFiles,
     fused_memory_client::{self, FusedMemoryClient},
     task_rows::{
         self, DbUse, Degradation, RunsDb, StatusSource, runs_db_degraded, tasks_db_degraded,
@@ -1099,6 +1100,16 @@ fn p5_sweep(ctx: &AuditContext<'_>) -> DetectorOutput {
     DetectorOutput::reading_runs_db(p5_phantom_done::check_with_runs_db_use(ctx))
 }
 
+/// The run's pre-done posture, from the one reader of the break-glass
+/// `REIFY_AUDIT_PREDONE_WARN_ONLY`: only the literal `1` selects `WarnOnly`.
+fn pre_done_posture_from_env() -> PreDonePosture {
+    if std::env::var("REIFY_AUDIT_PREDONE_WARN_ONLY").is_ok_and(|v| v == "1") {
+        PreDonePosture::WarnOnly
+    } else {
+        PreDonePosture::Refuse
+    }
+}
+
 /// The `--pre-done` run: P5's single-task check of `task_id`, its runs.db
 /// degradation reported as the P5 row's.
 fn pre_done(
@@ -1406,7 +1417,8 @@ fn main() -> ExitCode {
     let ctx = AuditContext::new(PathBuf::from(&args.project_root), &git, seam.ops())
         .with_runs_db(runs_db)
         .with_tasks(task_metadata)
-        .with_status_source(status_source);
+        .with_status_source(status_source)
+        .with_pre_done_posture(pre_done_posture_from_env());
     let ctx = match args.task_id.as_deref() {
         Some(id) => ctx.targeting(id),
         None => ctx,
