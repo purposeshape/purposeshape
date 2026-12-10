@@ -151,7 +151,7 @@ pub(crate) fn make_sub_handle(
 /// `"EdgeLength"`, `"SurfaceArea"`) so the error message names what the
 /// kernel returned an unexpected payload for. Used by the scalar-window
 /// selectors (`edges_by_length`, `faces_by_area`); `edges_at_height` reads
-/// a JSON BoundingBox payload via a dedicated parser instead.
+/// a JSON ConservativeBoundingBox payload via a dedicated parser instead.
 fn expect_real(
     query_label: &'static str,
     id: GeometryHandleId,
@@ -884,7 +884,9 @@ pub fn edges_parallel_to<K: GeometryKernel + ?Sized>(
 /// `tol_m` (metres) of the horizontal plane `z = z_m`.
 ///
 /// For each edge the bounding box is queried via
-/// `GeometryQuery::BoundingBox`, parsed for `zmin` / `zmax`, and the
+/// `GeometryQuery::ConservativeBoundingBox` (a selector filters by a
+/// tolerance, and the conservative box is cheap on curved faces; PRD
+/// material-waste §11 Q7), parsed for `zmin` / `zmax`, and the
 /// edge is retained only if **both** extents are within tolerance:
 /// `(zmin - z_m).abs() <= tol_m && (zmax - z_m).abs() <= tol_m`. This
 /// accepts horizontal edges lying flat on the plane and rejects vertical
@@ -896,8 +898,8 @@ pub fn edges_parallel_to<K: GeometryKernel + ?Sized>(
 ///
 /// - Propagates any error from `extract_edges` (e.g. `InvalidHandle` if
 ///   `handle` is not registered with the kernel).
-/// - Propagates any error from a per-edge `BoundingBox` query.
-/// - Returns `QueryError::QueryFailed` on a malformed BoundingBox
+/// - Propagates any error from a per-edge `ConservativeBoundingBox` query.
+/// - Returns `QueryError::QueryFailed` on a malformed bounding-box
 ///   payload (non-string, non-JSON, missing `zmin` / `zmax`).
 pub fn edges_at_height<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
@@ -910,7 +912,7 @@ pub fn edges_at_height<K: GeometryKernel + ?Sized>(
         kernel,
         &edges,
         "edges_at_height",
-        GeometryQuery::BoundingBox,
+        GeometryQuery::ConservativeBoundingBox,
         |_id, value| {
             let (zmin, zmax) = parse_bbox_z_extents(value)?;
             Ok((zmin - z_m).abs() <= tol_m && (zmax - z_m).abs() <= tol_m)
@@ -920,7 +922,7 @@ pub fn edges_at_height<K: GeometryKernel + ?Sized>(
 
 /// Parse a `Value::String` that the kernel formatted as JSON
 /// `{"xmin":..,"ymin":..,"zmin":..,"xmax":..,"ymax":..,"zmax":..}` (the
-/// BoundingBox encoding) and return `(zmin, zmax)`. The other extents
+/// bounding-box encoding) and return `(zmin, zmax)`. The other extents
 /// are ignored — `edges_at_height` only filters along z.
 ///
 /// Returns `QueryError::QueryFailed` on any deviation from the expected
@@ -930,13 +932,13 @@ pub(crate) fn parse_bbox_z_extents(value: &Value) -> Result<(f64, f64), QueryErr
         Value::String(s) => s,
         other => {
             return Err(QueryError::QueryFailed(format!(
-                "BoundingBox returned non-string value: {other:?}"
+                "bounding-box query returned non-string value: {other:?}"
             )));
         }
     };
     parse_bbox_z_extents_json(s).ok_or_else(|| {
         QueryError::QueryFailed(format!(
-            "BoundingBox returned malformed JSON payload: {s:?}"
+            "bounding-box query returned malformed JSON payload: {s:?}"
         ))
     })
 }
@@ -964,7 +966,7 @@ pub(crate) fn parse_bbox_z_extents_json(s: &str) -> Option<(f64, f64)> {
     Some((zmin?, zmax?))
 }
 
-/// Parse a `Value::String` BoundingBox payload (the kernel's
+/// Parse a `Value::String` bounding-box payload (the kernel's
 /// `{"xmin":..,"ymin":..,"zmin":..,"xmax":..,"ymax":..,"zmax":..}` JSON
 /// encoding) and return `(min, max)` for the requested axis.
 ///
@@ -980,13 +982,13 @@ pub(crate) fn parse_bbox_axis_extents(value: &Value, axis: u8) -> Result<(f64, f
         Value::String(s) => s,
         other => {
             return Err(QueryError::QueryFailed(format!(
-                "BoundingBox returned non-string value: {other:?}"
+                "bounding-box query returned non-string value: {other:?}"
             )));
         }
     };
     parse_bbox_axis_extents_json(s, axis).ok_or_else(|| {
         QueryError::QueryFailed(format!(
-            "BoundingBox returned malformed JSON payload: {s:?}"
+            "bounding-box query returned malformed JSON payload: {s:?}"
         ))
     })
 }
@@ -1864,7 +1866,10 @@ mod tests {
                 | GeometryQuery::EdgeTangent(id)
                 | GeometryQuery::FaceNormal(id)
                 | GeometryQuery::SurfaceArea(id)
-                | GeometryQuery::BoundingBox(id)
+                // Selectors filter on the conservative box (PRD §11 Q7);
+                // `BoundingBox` is left unanswered so a selector reading the
+                // tight box fails here.
+                | GeometryQuery::ConservativeBoundingBox(id)
                 // Task 3523: v2 leaf-predicate query variants — Centroid
                 // (extremal_by_centroid), FaceSurfaceKind (faces_by_surface_kind),
                 // EdgeCurveKind (edges_by_curve_kind). Each carries a single

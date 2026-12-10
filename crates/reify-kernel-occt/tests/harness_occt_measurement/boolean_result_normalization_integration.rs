@@ -659,10 +659,10 @@ fn fuse_with_history_on_abutting_boxes_records_indices_into_the_unified_result()
             continue;
         }
         let bb = common::bbox_of(kernel.query(&GeometryQuery::BoundingBox(*face)));
-        // 1e-6 absolute: `BRepBndLib::Add` inflates a bbox by OCCT's gap
-        // (measured ~1e-7 here, e.g. xmin -5.0000001 / xmax -4.9999999 for the
-        // x = -5 cap). Still four orders of magnitude tighter than the 20-unit
-        // x-extent of any mid-prism face, so the discriminator is intact.
+        // 1e-6 absolute: the bounding-box query is exact on these planar caps
+        // and keeps at most a ~1e-7 m residual on B-spline faces. Still four
+        // orders of magnitude tighter than the 20-unit x-extent of any
+        // mid-prism face, so the discriminator is intact.
         const BBOX_TOL: f64 = 1e-6;
         let is_x_extreme_cap = (bb.xmax - bb.xmin).abs() < BBOX_TOL
             && ((bb.xmin - body.xmin).abs() < BBOX_TOL

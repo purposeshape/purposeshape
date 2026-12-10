@@ -183,6 +183,10 @@ fn occt_query_ffi_rejects_null_topology_shape() {
         ),
         ("query_bbox", fault_of(ffi::ffi::query_bbox(s))),
         (
+            "query_bbox_conservative",
+            fault_of(ffi::ffi::query_bbox_conservative(s)),
+        ),
+        (
             "query_inertia_tensor",
             fault_of(ffi::ffi::query_inertia_tensor(s, 1000.0)),
         ),
@@ -904,8 +908,9 @@ fn default_point_on_shape_tolerance_m_pins_occt_precision_confusion() {
 /// Non-uniform scale (diag(1,1,2)) + translation (10,0,0) applied to a centered
 /// 2×2×2 box.  Analytically: corner (±1,±1,±1) → (10±1, ±1, ±2).
 /// Expected AABB: [9,11] × [-1,1] × [-2,2], each bound within 1e-6.
-/// (BRepBndLib::Add adds a gap of ~Precision::Confusion() ≈ 1e-7, so 1e-6 is the
-/// tightest reliable tolerance for vertex-level checks through query_bbox.)
+/// (gtransform_shape rewrites the faces as B-splines, on which query_bbox keeps a
+/// residual of ~Precision::Confusion() ≈ 1e-7, so 1e-6 is the tightest reliable
+/// tolerance for vertex-level checks through query_bbox.)
 #[test]
 fn gtransform_shape_non_uniform_scale_and_translation_maps_aabb() {
     let shape = ffi::ffi::make_box(2.0, 2.0, 2.0).expect("make_box should succeed");
@@ -950,8 +955,9 @@ fn gtransform_shape_non_uniform_scale_and_translation_maps_aabb() {
 }
 
 /// Identity affine (I, 0) must leave the source AABB unchanged within 1e-6.
-/// (BRepBndLib::Add adds ~Precision::Confusion() ≈ 1e-7 gap, so 1e-6 is the
-/// tightest reliable tolerance through query_bbox.)
+/// (gtransform_shape rewrites the faces as B-splines, on which query_bbox keeps a
+/// residual of ~Precision::Confusion() ≈ 1e-7, so 1e-6 is the tightest reliable
+/// tolerance through query_bbox.)
 #[test]
 fn gtransform_shape_identity_preserves_aabb() {
     let shape = ffi::ffi::make_box(2.0, 2.0, 2.0).expect("make_box should succeed");
@@ -1271,7 +1277,7 @@ fn make_ellipse_face_ffi_swapped_axes_bbox_orientation() {
         .expect("make_ellipse_face(0.005, 0.010) should succeed");
     let bbox = ffi::ffi::query_bbox(&face).expect("query_bbox should work for ellipse face");
     // The face is centred at origin; half-extents should equal the semi-axis lengths.
-    // BRepBndLib adds Precision::Confusion() ≈ 1e-7 padding per side, so 1e-5 is a
+    // query_bbox errs by at most ~Precision::Confusion() ≈ 1e-7 per side, so 1e-5 is a
     // conservative tolerance that accepts the correct orientation while rejecting the
     // wrong one (axes differ by 2×: 0.005 vs 0.010).
     let x_half = (bbox.xmax - bbox.xmin) / 2.0;

@@ -56,16 +56,31 @@ impl ModuleName {
     }
 }
 
-/// A definition, in a named module or (`None`) in the entry file's module.
+/// A definition, in a named module or (`None`) in the entry file's module,
+/// or a specialisation of a generic one by these type arguments; none for a
+/// definition that is not specialised.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DefinitionName {
     module: Option<ModuleName>,
     name: PathName,
+    type_arguments: Vec<DefinitionName>,
 }
 
 impl DefinitionName {
     pub fn new(module: Option<ModuleName>, name: PathName) -> Self {
-        Self { module, name }
+        Self {
+            module,
+            name,
+            type_arguments: Vec::new(),
+        }
+    }
+
+    /// This definition specialised by `type_arguments`, in order.
+    pub fn with_type_arguments(self, type_arguments: Vec<DefinitionName>) -> Self {
+        Self {
+            type_arguments,
+            ..self
+        }
     }
 
     pub fn module(&self) -> Option<&ModuleName> {
@@ -74,6 +89,16 @@ impl DefinitionName {
 
     pub fn name(&self) -> &PathName {
         &self.name
+    }
+
+    pub fn type_arguments(&self) -> &[DefinitionName] {
+        &self.type_arguments
+    }
+
+    /// The generic definition this one specialises: the same module and
+    /// name, with no type arguments.
+    pub fn unspecialised(&self) -> DefinitionName {
+        Self::new(self.module.clone(), self.name.clone())
     }
 }
 

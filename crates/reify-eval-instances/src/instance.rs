@@ -1041,9 +1041,11 @@ fn evaluation(
 /// How `name`, decided by its declaration `deciding`, is evaluated in
 /// `scope` by its row of the table of member kinds. A sub or a collection
 /// whose definition did not resolve has no table to make an instance of,
-/// so no kind evaluates it. A sub's arguments and braces, and those of a
-/// keyed collection's entries, are written by the definition whose units
-/// they are.
+/// so no kind evaluates it. A sub one of whose type arguments gives no
+/// definition has none either, and answers the failure that names that
+/// argument. A sub's arguments and braces, and those of a keyed
+/// collection's entries, are written by the definition whose units they
+/// are.
 fn by_row(
     name: &PathName,
     deciding: &Member,
@@ -1070,8 +1072,16 @@ fn by_row(
             ),
             braces: written_braces(writer, deciding.braces.as_ref()),
         }),
-        DeclaredType::None | DeclaredType::Value(_) | DeclaredType::Written(_) => None,
+        DeclaredType::None
+        | DeclaredType::Value(_)
+        | DeclaredType::Written(_)
+        | DeclaredType::UnresolvedTypeArgument(_) => None,
     };
+    if kind == kind_ids::INSTANCE
+        && let DeclaredType::UnresolvedTypeArgument(unresolved) = &deciding.declared_type
+    {
+        return Evaluation::Failure(InstanceFailure::TypeArgumentUnresolved(unresolved.clone()));
+    }
     if kind == kind_ids::COLLECTION {
         return match (sub, collection_by(name, deciding, writer)) {
             (Some(elements), Some(by)) => Evaluation::Collection(Collection { elements, by }),

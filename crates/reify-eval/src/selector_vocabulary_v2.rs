@@ -343,7 +343,7 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
 // ─────────────────────────────────────────────────────────────────────────────
 // Extremal selectors (PRD line 77)
 //
-// `>axis` (extremal-by-bounds) walks each candidate's BoundingBox along
+// `>axis` (extremal-by-bounds) walks each candidate's ConservativeBoundingBox along
 // the chosen axis and picks the cluster of candidates whose extreme is
 // within `tol_m` of the global extreme. `>>axis` (extremal-by-centroid)
 // is the centroid-based counterpart and follows in `extremal_by_centroid`.
@@ -356,14 +356,16 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
 // surface a `TopologyAttributeStale`-style diagnostic from the resolver.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Return the cluster of `candidates` whose `BoundingBox` extent along
+/// Return the cluster of `candidates` whose `ConservativeBoundingBox` extent along
 /// `axis` (using `bbox.max[axis]` for `Max` and `bbox.min[axis]` for `Min`)
 /// is within `tol_m` of the global extreme.
 ///
 /// Issues a single batched `kernel.query_many` for the entire candidate
 /// slice (matching the v0.1 batching discipline of `topology_selectors`),
-/// reads each `BoundingBox` payload via [`parse_bbox_axis_extents`], and
-/// returns the cluster in input order with dedup-on-first-seen.
+/// reads each `ConservativeBoundingBox` payload via [`parse_bbox_axis_extents`], and
+/// returns the cluster in input order with dedup-on-first-seen. The selector
+/// compares within `tol_m`, and the conservative box is cheap on curved faces
+/// (PRD material-waste §11 Q7).
 ///
 /// # Edge cases
 ///
@@ -377,7 +379,7 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
 /// # Errors
 ///
 /// - Propagates any error from `query_many`.
-/// - Returns `QueryError::QueryFailed` on a malformed `BoundingBox`
+/// - Returns `QueryError::QueryFailed` on a malformed bounding-box
 ///   payload (non-string, non-JSON, missing axis fields).
 /// - Returns `QueryError::QueryFailed` if any extracted extent is
 ///   non-finite (NaN or ±∞) — defence-in-depth against a misbehaving
@@ -398,7 +400,7 @@ pub fn extremal_by_bbox<K: GeometryKernel + ?Sized>(
         kernel,
         candidates,
         "extremal_by_bbox",
-        GeometryQuery::BoundingBox,
+        GeometryQuery::ConservativeBoundingBox,
     )?;
     // Extract the per-candidate scalar to compare against (bbox.min[axis]
     // for Min, bbox.max[axis] for Max).
@@ -418,7 +420,7 @@ pub fn extremal_by_bbox<K: GeometryKernel + ?Sized>(
     // `is_finite` discipline in `topology_selectors::normalize3`.
     if metrics.iter().any(|m| !m.is_finite()) {
         return Err(QueryError::QueryFailed(
-            "extremal_by_bbox: BoundingBox payload contained a non-finite extent".into(),
+            "extremal_by_bbox: bounding-box payload contained a non-finite extent".into(),
         ));
     }
     // Find the global extreme; an empty `candidates` was short-circuited
@@ -1145,7 +1147,7 @@ const CONVEXITY_PROBE_MAX_OFFSET_M: f64 = 3e-3;
 ///
 /// - `QueryFailed` if `angular_tol_rad` is not finite or outside `[0, π]`.
 /// - Every error of `extract_edges`, `extract_faces` and the
-///   per-edge `AncestorFacesOfEdge`, `BoundingBox`, `ClosestPointOnShape`,
+///   per-edge `AncestorFacesOfEdge`, `ConservativeBoundingBox`, `ClosestPointOnShape`,
 ///   `FaceNormalAt` and `Contains` queries, plus `QueryFailed` on a malformed
 ///   reply.
 pub fn edges_by_convexity<K: GeometryKernel + ?Sized>(
@@ -1209,11 +1211,13 @@ fn classify_edge<K: GeometryKernel + ?Sized>(
 }
 
 /// A point on `edge`: the closest point to the centre of its bounding box.
+/// The centre only seeds the projection, so the cheap conservative box
+/// serves (PRD material-waste §11 Q7).
 fn point_on_edge<K: GeometryKernel + ?Sized>(
     kernel: &K,
     edge: GeometryHandleId,
 ) -> Result<[f64; 3], QueryError> {
-    let bbox = kernel.query(&GeometryQuery::BoundingBox(edge))?;
+    let bbox = kernel.query(&GeometryQuery::ConservativeBoundingBox(edge))?;
     let mut centre = [0.0; 3];
     for (c, axis) in centre.iter_mut().zip([b'x', b'y', b'z']) {
         let (lo, hi) = parse_bbox_axis_extents(&bbox, axis)?;

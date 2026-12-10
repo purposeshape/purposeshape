@@ -1,0 +1,31 @@
+// M-WASTE PRD §5 B17 evidence: Stocked extents and offcut are exact on an OCCT box, and a
+// SheetStock catalog reads back member by member.
+module mwaste_stocked_extents
+
+import std.materials.mechanical
+import std.si_units
+import std.stock.sheet
+import std.structural.physical
+import std.units
+
+structure def BoxPart : SheetPart {
+    param geometry : Solid = box(40mm, 30mm, 10mm)
+    param material : Material = Material(name: "Steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
+}
+
+// The cylinder is a cavity at z 0–4 mm inside the centred 10 mm block, so blank − volume = π r² h.
+structure def PocketPart : Stocked {
+    param geometry : Solid = difference(box(40mm, 30mm, 10mm), cylinder(5mm, 4mm))
+    param material : Material = Material(name: "Steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
+}
+
+structure def StockCatalog {
+    let cat = [
+        SheetStock(material: "Steel", thickness: 2mm, width: 1000mm, length: 2000mm, price: 40USD),
+        SheetStock(material: "Alu", thickness: 3mm, width: 1250mm, length: 2500mm, price: 90USD)
+    ]
+    let n = cat.count
+    let p1 = cat[1].price
+    let t0 = cat[0].thickness
+    let m0 = cat[0].material
+}

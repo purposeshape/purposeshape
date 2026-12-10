@@ -19,7 +19,7 @@ const DISTANCE_M: f64 = 0.02;
 
 /// `extrude_symmetric_centroid_at_z_zero` (reify-kernel-occt
 /// `harness_occt_measurement/extrude_symmetric_integration.rs`) holds OCCT's
-/// BRepBndLib pad on this op at this distance inside 1e-6; the swept mesh's
+/// bounding-box error on this op at this distance inside 1e-6; the swept mesh's
 /// f32 vertex cast adds about 1e-9 at this scale.
 const BBOX_TOL: f64 = 1e-6;
 

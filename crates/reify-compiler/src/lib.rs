@@ -80,6 +80,7 @@ mod source_unit_paths;
 mod source_unit_tables;
 pub mod stdlib_loader;
 pub(crate) mod stdlib_topo;
+mod template_substitution;
 mod termination;
 mod trait_contracts;
 mod trait_requirements;
@@ -122,6 +123,8 @@ pub use source_unit_tables::{
     CompiledSourceUnit, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, MissingMember,
     ReferenceRead, ReferenceRoot, RequestArgument, SourceStep, StructuralQuery,
 };
+#[doc(hidden)]
+pub use template_substitution::{substituted_template, substituted_type};
 #[doc(hidden)]
 pub use trait_contracts::{TraitContracts, assoc_fn_keys, assoc_fn_symbol};
 pub use type_compat::{implicitly_converts_to, type_compatible};

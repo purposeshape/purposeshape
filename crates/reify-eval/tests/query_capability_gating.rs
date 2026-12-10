@@ -44,6 +44,7 @@ fn capability_kind_table_matches_prd_5_4() {
         GeometryQuery::SurfaceArea(h),
         GeometryQuery::Centroid(h),
         GeometryQuery::BoundingBox(h),
+        GeometryQuery::ConservativeBoundingBox(h),
         GeometryQuery::Distance { from: h, to: h2 },
         GeometryQuery::MomentOfInertia {
             handle: h,

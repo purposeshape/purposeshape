@@ -157,6 +157,30 @@ mod tests {
         }
     }
 
+    fn invalid_axis_geometry() -> GridValidationError {
+        GridValidationError::InvalidAxisGeometry {
+            axis: 0,
+            spacing: 0.0,
+            bounds_min: 0.0,
+            bounds_max: 1.0,
+        }
+    }
+
+    fn data_length_mismatch() -> GridValidationError {
+        GridValidationError::DataLengthMismatch {
+            expected: 8,
+            found: 7,
+        }
+    }
+
+    fn axis_extents_overflow() -> GridValidationError {
+        GridValidationError::AxisExtentsOverflow {
+            nx: usize::MAX,
+            ny: 2,
+            nz: 2,
+        }
+    }
+
     #[test]
     fn every_phase_error_maps_to_one_coded_error() {
         use DiagnosticCode as C;
@@ -193,29 +217,17 @@ mod tests {
             ),
             (
                 "medial invalid axis geometry",
-                medial(MedialError::InvalidAxisGeometry {
-                    axis: 0,
-                    spacing: 0.0,
-                    bounds_min: 0.0,
-                    bounds_max: 1.0,
-                }),
+                medial(MedialError::GridValidation(invalid_axis_geometry())),
                 C::ShellMalformedVoxelGrid,
             ),
             (
                 "medial data length mismatch",
-                medial(MedialError::DataLengthMismatch {
-                    expected: 8,
-                    found: 7,
-                }),
+                medial(MedialError::GridValidation(data_length_mismatch())),
                 C::ShellMalformedVoxelGrid,
             ),
             (
                 "medial axis extents overflow",
-                medial(MedialError::AxisExtentsOverflow {
-                    nx: usize::MAX,
-                    ny: 2,
-                    nz: 2,
-                }),
+                medial(MedialError::GridValidation(axis_extents_overflow())),
                 C::ShellMalformedVoxelGrid,
             ),
             (
@@ -228,6 +240,21 @@ mod tests {
             (
                 "mid-surface unsupported grid kind",
                 mid_surface(MidSurfaceError::GridValidation(unsupported_kind())),
+                C::ShellMalformedVoxelGrid,
+            ),
+            (
+                "mid-surface invalid axis geometry",
+                mid_surface(MidSurfaceError::GridValidation(invalid_axis_geometry())),
+                C::ShellMalformedVoxelGrid,
+            ),
+            (
+                "mid-surface data length mismatch",
+                mid_surface(MidSurfaceError::GridValidation(data_length_mismatch())),
+                C::ShellMalformedVoxelGrid,
+            ),
+            (
+                "mid-surface axis extents overflow",
+                mid_surface(MidSurfaceError::GridValidation(axis_extents_overflow())),
                 C::ShellMalformedVoxelGrid,
             ),
             (

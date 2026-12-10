@@ -142,8 +142,9 @@ impl ProgramModules {
     /// resolving against `stdlib` and then its own imports; the traits they
     /// conform to may be declared in any user module or in `stdlib_contexts`,
     /// and what their units read in any user module or in
-    /// `stdlib_definitions`. A recursion through their subs with no guard is
-    /// reported.
+    /// `stdlib_definitions`. Then the specialisations they reach, which the
+    /// standard library does not list, each once. A recursion through their
+    /// subs, the specialisations' included, with no guard is reported.
     pub(crate) fn lower(
         &self,
         stdlib: &[CompiledModule],
@@ -176,6 +177,12 @@ impl ProgramModules {
                 diagnostics,
             )?);
         }
+        definition_list::lower_specialisations(
+            &mut lowered,
+            stdlib_definitions,
+            &modules,
+            diagnostics,
+        )?;
         recursion::report_unguarded(
             lowered
                 .iter()

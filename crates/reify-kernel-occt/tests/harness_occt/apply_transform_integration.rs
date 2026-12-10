@@ -12,8 +12,8 @@
 //!
 //! All AABBs are computed from tessellated mesh vertices (0.1 tolerance) to
 //! observe the behavior the GUI / downstream consumers see, rather than the
-//! BREP-level `BRepBndLib` query (which would pad the box and bypass the
-//! TopLoc_Location application path).
+//! BREP-level bounding-box query (which would bypass the TopLoc_Location
+//! application path).
 
 use std::f64::consts::PI;
 

@@ -1025,7 +1025,20 @@ Point3 query_centroid(const OcctShape& shape);
 /// enclosed volume, so volume-properties would default to the origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
+/// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
+/// shape tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
+/// B-spline faces, and independent of tessellation history. The user-visible
+/// `GeometryQuery::BoundingBox`. A shape with a face that has no surface (a
+/// triangulation-only face, as OCCT's STEP reader builds from AP242 tessellated
+/// geometry), or one `AddOptimal` leaves void, gets `query_bbox_conservative`'s
+/// box instead, read from the triangulation.
 BBox query_bbox(const OcctShape& shape);
+
+/// Axis-aligned box guaranteed to enclose `shape`, enlarged by every
+/// sub-shape tolerance (`BRepBndLib::Add`). Cheap on curved faces, so the
+/// topology selectors filter with it (`GeometryQuery::ConservativeBoundingBox`);
+/// never a user-visible measurement.
+BBox query_bbox_conservative(const OcctShape& shape);
 
 double query_distance(const OcctShape& shape1, const OcctShape& shape2);
 

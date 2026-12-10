@@ -64,7 +64,8 @@
 //!   joint ctors and the 13 PRB flexure ctors (direction-typing ζ-a), and the
 //!   direction of the four directional selectors plus arity-2 `angle`'s
 //!   `a`/`b` (direction-typing θ-b), the axes of `orient_axis_angle`,
-//!   `orient_look_at` and `orient_basis` (direction-typing θ-a), rotate's and
+//!   `orient_look_at` and `orient_basis` (direction-typing θ-a), the `dir` of
+//!   the axis-line rotations `rotation_about` and `c2_about`, rotate's and
 //!   rotate_around's axis and mirror's normal (direction-typing ι-a), and the
 //!   direction of `revolve` / `revolve_full` / `extrude_infinite` /
 //!   `extrude_infinite_symmetric` (direction-typing ι-b), and `half_space`'s
@@ -1134,6 +1135,15 @@ pub(crate) fn builtin_arg_slots(name: &str, arg_count: usize) -> &'static [Check
                 ]
             }
         }
+        // The axis-line rotations conjugate orient_axis_angle by a pivot. The
+        // pivot (arg0) is a composite Point3 value with no slot kind (the
+        // ORIGIN-vs-DIRECTION rule). Unlike `rotate_around`'s pivot it has no
+        // build gate either: these are pure value builtins, so a pivot that is
+        // not a Point3<Length> evaluates to a silent Undef. The angle is
+        // unslotted, read exactly as orient_axis_angle reads it. One accepted
+        // arity each, so guarded.
+        "rotation_about" if arg_count == 3 => const { &[direction_arg(1, "dir")] },
+        "c2_about" if arg_count == 2 => const { &[direction_arg(1, "dir")] },
 
         // ── frame_at(o, x: Direction, z: Direction) ──────────────────────────
         // arg0: the origin, unchecked (arg0 is never a slot).
@@ -1731,6 +1741,11 @@ mod tests {
         "orient_axis_angle",
         "orient_look_at",
         "orient_basis",
+        // The axis-line rotations (assembly-derivation A-η), typed by the same
+        // ORIENTATION_TYPED_FN_NAMES, not topology selectors; their `dir` is a
+        // Direction slot.
+        "rotation_about",
+        "c2_about",
     ];
 
     // ── builtin_arg_slots table contract (step-1) ────────────────────────────
@@ -1849,11 +1864,12 @@ mod tests {
         }
     }
 
-    /// The three SO(3) constructors slot their axes as Direction (θ-a), each
-    /// only at its one accepted arity.
+    /// The three SO(3) constructors slot their axes as Direction (θ-a), and
+    /// the two axis-line rotations their `dir`, each only at its one accepted
+    /// arity.
     #[test]
     fn orientation_constructors_slot_their_directions_only_at_their_arity() {
-        let expected: [(&str, usize, Vec<CheckableArg>); 3] = [
+        let expected: [(&str, usize, Vec<CheckableArg>); 5] = [
             ("orient_axis_angle", 2, vec![direction_slot(0, "axis")]),
             (
                 "orient_look_at",
@@ -1869,6 +1885,8 @@ mod tests {
                     direction_slot(2, "z_axis"),
                 ],
             ),
+            ("rotation_about", 3, vec![direction_slot(1, "dir")]),
+            ("c2_about", 2, vec![direction_slot(1, "dir")]),
         ];
         for (name, arity, slots) in expected {
             assert_eq!(
@@ -4308,6 +4326,13 @@ mod tests {
         "orient_axis_angle",
         "orient_look_at",
         "orient_basis",
+        // The axis-line rotations (assembly-derivation A-η): pure eval builtins
+        // with no lowering arm. MEASURED: the probe reports the full {0..=14}
+        // window for each, like the θ-a constructors. Each arm carries an
+        // explicit `if arg_count ==` guard (3, 2), so neither relies on this
+        // exemption for its safety.
+        "rotation_about",
+        "c2_about",
     ];
 
     /// Names that legitimately accept MORE THAN ONE arity while being served by
