@@ -195,6 +195,10 @@ class DeployTest(unittest.TestCase):
     def dropin_backups(self):
         return sorted(self.dropin_dir.glob(f"{DROPIN_NAME}.bak.*"))
 
+    @staticmethod
+    def lines_naming(text, *needles):
+        return [line for line in text.splitlines() if all(needle in line for needle in needles)]
+
     def planned_lines(self, result):
         return [line for line in result.stdout.splitlines() if "[dry-run] would run:" in line]
 
@@ -281,6 +285,39 @@ class DeployTest(unittest.TestCase):
         calls = self.systemctl_calls()
         self.assertEqual(calls.count("--user daemon-reload"), 1, calls)
         self.assertEqual(calls.count(f"--user restart {SERVICE}"), 1, calls)
+        self.assertFalse(self.advisory_sentinel.exists())
+        self.assertEqual(
+            len(self.lines_naming(result.stdout, "REIFY_AUDIT_FRESHNESS_STRICT", "freshness=fail-open")),
+            1,
+            result.stdout,
+        )
+        warn_only_lines = self.lines_naming(result.stdout, "REIFY_AUDIT_PREDONE_WARN_ONLY")
+        self.assertEqual(len(warn_only_lines), 1, result.stdout)
+        self.assertIn("printed no", warn_only_lines[0])
+        self.assertNotIn("refusal=", warn_only_lines[0])
+
+    def test_the_probe_reports_both_knobs_effective_postures(self):
+        self.env["REIFY_AUDIT_FRESHNESS_STRICT"] = "1"
+        self.set_on_restart(
+            'cat > "$REIFY_AUDIT_BIN" <<\'EOF\'\n'
+            "#!/bin/sh\n"
+            "echo 'reify-audit: pre-done posture: refusal=warn-only' >&2\n"
+            "echo stub-reify-audit\n"
+            "EOF"
+        )
+        result = self.run_deploy(PROBE_TASK_ID)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("probe exit 0", result.stdout)
+        self.assertEqual(
+            len(self.lines_naming(result.stdout, "REIFY_AUDIT_FRESHNESS_STRICT", "freshness=strict")),
+            1,
+            result.stdout,
+        )
+        self.assertEqual(
+            len(self.lines_naming(result.stdout, "REIFY_AUDIT_PREDONE_WARN_ONLY", "refusal=warn-only")),
+            1,
+            result.stdout,
+        )
         self.assertFalse(self.advisory_sentinel.exists())
 
     def test_an_existing_dropin_is_backed_up_and_rewritten(self):
