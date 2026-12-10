@@ -603,17 +603,21 @@ fn cited_source_paths_keeps_a_nested_examples_segment_whole_and_dedupes_in_docum
 
 #[test]
 fn audit_reports_every_dangling_cite_and_undeclared_fn_without_panicking() {
-    let md = "See `docs/prds/no_such_prd.md` and\n\
-              crates/reify-compiler/tests/no_such_harness.rs::anything\n\
-              crates/reify-compiler/tests/harness_doc_chunks/main.rs::no_such_test_fn\n";
+    let this_test_file = file!();
+    let undeclared_fn_cite = format!("{this_test_file}::no_such_test_fn");
+    let md = format!(
+        "See `docs/prds/no_such_prd.md` and\n\
+         crates/reify-compiler/tests/no_such_harness.rs::anything\n\
+         {undeclared_fn_cite}\n"
+    );
 
-    let audit = audit_cited_paths("chunks/synthetic.md", md);
+    let audit = audit_cited_paths("chunks/synthetic.md", &md);
 
     assert_eq!(audit.violations.len(), 3, "got {:#?}", audit.violations);
     let expected_cites = [
         "docs/prds/no_such_prd.md",
         "crates/reify-compiler/tests/no_such_harness.rs",
-        "harness_doc_chunks/main.rs::no_such_test_fn",
+        undeclared_fn_cite.as_str(),
     ];
     for (violation, cite) in audit.violations.iter().zip(expected_cites) {
         assert!(
@@ -625,12 +629,15 @@ fn audit_reports_every_dangling_cite_and_undeclared_fn_without_panicking() {
 
 #[test]
 fn audit_passes_real_cites_and_buckets_only_rs_and_ri_files() {
-    let md = "crates/reify-compiler/tests/harness_doc_chunks/main.rs\n\
-              `examples/half_space.ri`\n\
-              `docs/prds/v0_6/doc-chunk-truth-enforcement.md`\n\
-              crates/reify-eval/src/geometry_ops.rs::expected_arity\n";
+    let this_test_file = file!();
+    let md = format!(
+        "{this_test_file}\n\
+         `examples/half_space.ri`\n\
+         `docs/prds/v0_6/doc-chunk-truth-enforcement.md`\n\
+         crates/reify-eval/src/geometry_ops.rs::expected_arity\n"
+    );
 
-    let audit = audit_cited_paths("chunks/synthetic.md", md);
+    let audit = audit_cited_paths("chunks/synthetic.md", &md);
 
     assert_eq!(audit.violations, Vec::<String>::new());
     assert_eq!(audit.cites.len(), 4, "got {:#?}", audit.cites);
