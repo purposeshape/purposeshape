@@ -4,11 +4,11 @@
  * Every case below runs against SYNTHETIC Rust-source string literals — no
  * on-disk fixture — mirroring how gui/test/visual/sharedModuleLoad.test.ts
  * pins each reference form from a string literal.  That keeps the regex
- * semantics pinned independently of whatever debug_server.rs happens to
+ * semantics pinned independently of whatever debug_protocol.rs happens to
  * contain today.
  *
  * COVERAGE BOUNDARY.  The real-file drift guard (`names.length ===
- * rawToolDefCount - 1` against the actual debug_server.rs) deliberately lives
+ * rawToolDefCount - 1` against the actual source) deliberately lives
  * ONLY in ./debugParity.test.ts case (b).  Re-asserting it here would recreate,
  * in a new location, exactly the duplication this task removes.  The single
  * real-file touch in this file is a path-resolution smoke check, not a drift
@@ -31,7 +31,7 @@ describe('extractToolDefNames', () => {
   it('spans arbitrary whitespace between `ToolDef {` and `name:` (the `\\s*` in the regex)', () => {
     // Same-line form.
     expect(extractToolDefNames('ToolDef { name: "health" }')).toStrictEqual(['health']);
-    // Newline-separated form — how every literal in debug_server.rs is written.
+    // Newline-separated form — how every literal in tool_defs() is written.
     expect(extractToolDefNames('ToolDef {\n    name: "health",\n}')).toStrictEqual(['health']);
     // `\s*` is zero-or-more, so the fully-compacted form matches too.
     expect(extractToolDefNames('ToolDef{name:"health"}')).toStrictEqual(['health']);
@@ -167,7 +167,7 @@ describe('analyzeToolDefs', () => {
 });
 
 describe('readDebugServerSource', () => {
-  it("resolves debug_server.rs from this module's own location", () => {
+  it("resolves debug_server.rs and debug_protocol.rs from this module's own location", () => {
     // Smoke check on the path math only (the `..` segment count is the classic
     // off-by-one trap documented in gui/test/visual/paths.ts).  The count/drift
     // assertions against this source live in ./debugParity.test.ts case (b).

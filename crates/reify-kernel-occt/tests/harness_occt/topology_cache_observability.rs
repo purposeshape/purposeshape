@@ -5,8 +5,6 @@
 //! are populated exactly once regardless of how many times the same query is
 //! repeated on the same shape.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::{OcctKernel, TopologyCacheBuildCounts};
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 

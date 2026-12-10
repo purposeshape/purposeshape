@@ -1,0 +1,22 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod auto_backjumping_real_source;
+mod auto_binding_sites_remaining_tests;
+mod auto_fallback_soundness;
+mod auto_not_at_binding_site_tests;
+mod auto_sub_override_tests;
+mod auto_type_arg_lowering_tests;
+mod auto_type_param_backtracking_tests;
+mod auto_type_param_checker_inject_tests;
+mod auto_type_param_member_access_tests;
+mod auto_type_param_monomorphize_tests;
+mod auto_type_param_multi_param_tests;
+mod auto_type_param_per_candidate_valuemap_tests;
+mod auto_type_param_phase_a_tests;
+mod auto_type_param_phase_b_tests;
+mod auto_type_param_phase_c_tests;
+mod auto_type_param_template_literal_seed_tests;
+mod auto_type_param_unevaluated_constraint_tests;
+mod auto_type_params_max_depth_config;
+mod guarded_auto_let_tests;
+mod one_sided_auto_tests;

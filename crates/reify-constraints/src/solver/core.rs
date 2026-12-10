@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 
+use argmin::core::observers::ObserverMode;
 use argmin::core::{Executor, State, TerminationReason};
 use argmin::solver::neldermead::NelderMead;
 use reify_core::{ConstraintNodeId, DiagnosticCode, ValueCellId};
@@ -26,6 +27,7 @@ use super::floor::{REL_MARGIN, synthesise_floor_constraints, worst_unmet_floor_t
 use super::residual::judge_constraints;
 use crate::domain::{DomainTable, StrictBound};
 use crate::predicates::robustness_floor_applies;
+use crate::progress::ProgressMeter;
 use crate::trial::{TrialModel, build_trial_values};
 
 /// Maximum iterations for Nelder-Mead.
@@ -191,6 +193,7 @@ fn constraints_witness(
     target: &[(ConstraintNodeId, CompiledExpr)],
     converged: Option<&ValueMap>,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+    progress: Option<&ProgressMeter>,
 ) -> Option<ValueMap> {
     let satisfies_target = |values: &ValueMap| {
         judge_constraints(target, values, &problem.functions, dispatch).is_accepted()
@@ -248,6 +251,7 @@ fn constraints_witness(
         &seed,
         SolveRegime::FeasibilityWitness,
         dispatch,
+        progress,
     );
     let SolveResult::Solved { values, .. } = result else {
         // `Infeasible` and `NoProgress` both mean "no witness found HERE" — a
@@ -311,7 +315,7 @@ fn constraints_witness(
 /// `Solved`/not-`Solved` bit and re-solves once more via `solve_with_meta` to
 /// build the message it actually returns.  Making the construction lazy for that
 /// loop is a signature/ownership call on `solve_core`, deferred rather than
-/// bolted on as a sixth parameter.
+/// bolted on as another parameter.
 fn floor_infeasible_diagnostic(
     problem: &ResolutionProblem,
     table: &DomainTable,
@@ -319,6 +323,7 @@ fn floor_infeasible_diagnostic(
     final_values: &ValueMap,
     worst_rejected_residual: f64,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+    progress: Option<&ProgressMeter>,
 ) -> reify_core::Diagnostic {
     // `converged: None` — this function is reached only when the final residual
     // against `effective_constraints` already fails acceptance, so
@@ -341,6 +346,7 @@ fn floor_infeasible_diagnostic(
         effective_constraints,
         None,
         dispatch,
+        progress,
     );
     if floored_witness.is_some() {
         // ── CLASS 3: everything is satisfiable; the solve just did not get ──
@@ -378,6 +384,7 @@ fn floor_infeasible_diagnostic(
         &problem.constraints,
         Some(final_values),
         dispatch,
+        progress,
     ) else {
         // ── CLASS 1: neither search found anything.  This is the pre-#5618 ──
         // wording, kept deliberately: it is the one case where no verified point
@@ -530,6 +537,7 @@ pub(super) fn solve_core(
     initial: &[f64],
     regime: SolveRegime,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+    progress: Option<&ProgressMeter>,
 ) -> (SolveResult, SolveMeta) {
     // ── Robustness floor (task #4789 α) ──────────────────────────────────────
     // When the objective is Money-dimensioned, synthesise per-inequality margin
@@ -774,7 +782,11 @@ pub(super) fn solve_core(
         .with_sd_tolerance(NM_SD_TOLERANCE)
         .expect("NM_SD_TOLERANCE is a positive finite f64");
 
-    let executor = Executor::new(cost_fn, solver).configure(|state| state.max_iters(max_iters));
+    let mut executor =
+        Executor::new(cost_fn, solver).configure(|state| state.max_iters(max_iters));
+    if let Some(meter) = progress {
+        executor = executor.add_observer(meter.observer(), ObserverMode::Always);
+    }
 
     let result = match executor.run() {
         Ok(res) => res,
@@ -908,6 +920,7 @@ pub(super) fn solve_core(
                         &final_values,
                         worst_rejected_residual,
                         dispatch,
+                        progress,
                     )
                 } else {
                     reify_core::Diagnostic::error(format!(
@@ -1159,7 +1172,7 @@ mod tests {
             (SolveRegime::RobustnessFloor, 1.02),
             (SolveRegime::TradeoffBlend, 1.0),
         ] {
-            match super::solve_core(&problem, &table, &initial, regime, None).0 {
+            match super::solve_core(&problem, &table, &initial, regime, None, None).0 {
                 SolveResult::Solved { values, .. } => {
                     let got = values[&q].as_f64().expect("q solves to a number");
                     assert!(
@@ -1183,9 +1196,15 @@ mod tests {
         let table = domain_table_of(&problem);
         let held = point_at(&problem, &[99.5]);
 
-        let witness =
-            super::constraints_witness(&problem, &table, &problem.constraints, Some(&held), None)
-                .expect("q = 99.5 meets q ∈ [1, 100]");
+        let witness = super::constraints_witness(
+            &problem,
+            &table,
+            &problem.constraints,
+            Some(&held),
+            None,
+            None,
+        )
+        .expect("q = 99.5 meets q ∈ [1, 100]");
         let got = witness.get(&q).and_then(Value::as_f64);
         assert_eq!(
             got.map(f64::to_bits),
@@ -1204,9 +1223,15 @@ mod tests {
         let table = domain_table_of(&problem);
         let missed = point_at(&problem, &[20.0]);
 
-        let witness =
-            super::constraints_witness(&problem, &table, &problem.constraints, Some(&missed), None)
-                .expect("the search finds a point in q ∈ [10, 10.3]");
+        let witness = super::constraints_witness(
+            &problem,
+            &table,
+            &problem.constraints,
+            Some(&missed),
+            None,
+            None,
+        )
+        .expect("the search finds a point in q ∈ [10, 10.3]");
         let got = witness
             .get(&q)
             .and_then(Value::as_f64)
@@ -1244,7 +1269,8 @@ mod tests {
         };
         let floored_table = table.narrowed_by(&super::sides_over(floor_rows, None));
 
-        let witness = super::constraints_witness(&problem, &floored_table, &floored, None, None);
+        let witness =
+            super::constraints_witness(&problem, &floored_table, &floored, None, None, None);
         assert!(
             witness.is_none(),
             "no point meets q ≥ 10.2 ∧ q ≤ 10.094, got {witness:?}"
@@ -1341,6 +1367,7 @@ mod tests {
             &table,
             &initial,
             SolveRegime::RobustnessFloor,
+            None,
             None,
         )
         .0

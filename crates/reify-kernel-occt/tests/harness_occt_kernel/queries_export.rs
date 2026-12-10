@@ -2,8 +2,6 @@
 //! inertia, the null-topology refusal on every query path, and STEP / STL / 3MF export
 //! (with 3MF options).
 
-#![cfg(has_occt)]
-
 use crate::support::make_box_20_10_5;
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandleId,

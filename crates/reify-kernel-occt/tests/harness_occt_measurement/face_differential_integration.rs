@@ -11,7 +11,7 @@
 //! - **Cylinder r=5**: curved side → K = 0, H = 1/10, κ_min = 0, κ_max = 1/5;
 //!   flat caps → K = H = κ_min = κ_max = 0.
 
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use std::f64::consts::PI;
 

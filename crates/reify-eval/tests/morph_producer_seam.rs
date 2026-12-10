@@ -13,43 +13,9 @@
 
 use reify_eval::graph::EvaluationGraph;
 use reify_eval::{BRepSnapshot, Engine, MorphProducer, MorphRequest, MorphResult};
-use reify_ir::{
-    BoundaryAssociation, GeometryHandle, GeometryHandleId, GeometryKernel, TopologyAttributeTable,
-    Value, ValueMap, VolumeMesh,
-};
+use reify_ir::{BoundaryAssociation, TopologyAttributeTable, ValueMap, VolumeMesh};
+use reify_test_support::kernel_doubles::AllErrorKernel;
 use reify_test_support::mocks::MockConstraintChecker;
-
-/// Minimal stub `GeometryKernel`. The seam test never projects, so every
-/// method returns an error; the projection trait-methods are left at their
-/// default-Err bodies (step-2). Exists only to give `MorphRequest` a kernel.
-struct StubKernel;
-
-impl GeometryKernel for StubKernel {
-    fn execute(
-        &mut self,
-        _op: &reify_ir::GeometryOp,
-    ) -> Result<GeometryHandle, reify_ir::GeometryError> {
-        Err(reify_ir::GeometryError::OperationFailed("stub".into()))
-    }
-    fn query(&self, _q: &reify_ir::GeometryQuery) -> Result<Value, reify_ir::QueryError> {
-        Err(reify_ir::QueryError::QueryFailed("stub".into()))
-    }
-    fn export(
-        &self,
-        _h: GeometryHandleId,
-        _f: reify_ir::ExportFormat,
-        _w: &mut dyn std::io::Write,
-    ) -> Result<(), reify_ir::ExportError> {
-        Err(reify_ir::ExportError::FormatError("stub".into()))
-    }
-    fn tessellate(
-        &self,
-        _h: GeometryHandleId,
-        _t: f64,
-    ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-        Err(reify_ir::TessError::TessellationFailed("stub".into()))
-    }
-}
 
 /// A mock producer that records dispatch by returning a sentinel `Ineligible`
 /// payload — the seam test asserts this exact string flowed back through the
@@ -99,7 +65,8 @@ fn register_morph_producer_then_dispatch_try_morph() {
     let table = TopologyAttributeTable::default();
     let source = empty_mesh();
     let boundary = BoundaryAssociation::default();
-    let kernel = StubKernel;
+    // The seam test never projects, so the kernel only fills the request.
+    let kernel = AllErrorKernel;
     let snap = BRepSnapshot {
         graph: &graph,
         values: &values,

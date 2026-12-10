@@ -80,7 +80,7 @@ source "$_LIB_PORTABLE"
 # Honor REIFY_DEBUG_PORT only when it is a leading-zero-free decimal integer in
 # 1..65535 (no whitespace, no leading zeros — all rejected by ^[1-9][0-9]*$).
 # Mirrors the contract of:
-#   debug_server.rs   parse_debug_port / DEFAULT_DEBUG_PORT
+#   debug_protocol.rs parse_debug_port / DEFAULT_DEBUG_PORT
 #   debugServerEndpoint.mjs  resolveDebugPort / debugUrlForPort (gui/test/visual/)
 
 _resolve_port() {

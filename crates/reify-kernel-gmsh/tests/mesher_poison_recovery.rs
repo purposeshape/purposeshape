@@ -33,13 +33,6 @@
 //! under observation across the gaps, and cargo runs one binary's tests on
 //! parallel threads — so without it a sibling's in-flight mesh-size clamp can
 //! land inside another's measurement window.
-//!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On stub
-//! builds this file is empty and the test binary contains zero tests —
-//! preserving the all-OK posture of `cargo test -p reify-kernel-gmsh` on
-//! hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 // The clamp probe and its serialising mutex, shared verbatim with
 // `tests/refine_volume_tests.rs` and `tests/mesh_size_option_hermeticity.rs`.

@@ -1,0 +1,11 @@
+module hidden
+
+enum Pick { Left, Right }
+
+pub structure def Picker {
+    param p : Pick = Pick.Right
+    let code = match p {
+        Left => 1.0,
+        Right => 2.0
+    }
+}

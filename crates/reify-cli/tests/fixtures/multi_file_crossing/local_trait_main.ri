@@ -1,0 +1,22 @@
+module local_trait_main
+
+import hidden
+
+trait Chooser {
+    param width : Length
+    fn choice(self) -> Real {
+        match Pick.Left {
+            Left => 1.0,
+            Right => 2.0
+        }
+    }
+}
+
+structure def Pad : Chooser {
+    param width : Length = 2mm
+}
+
+structure def Entry {
+    sub pad : Pad
+    let v = pad.(Chooser::choice)()
+}

@@ -255,6 +255,7 @@ test_run_all_classification.sh pool
 test_run_all.sh pool
 test_run_all_clock_marker_sanitize.sh pool
 test_run_all_content_skip.sh pool
+test_run_all_ledger_paths.sh pool
 test_run_all_member_lifetime.sh pool
 test_run_all_member_tmpdir.sh pool
 test_run_all_phase_log.sh pool
@@ -293,6 +294,7 @@ test_test_helpers.sh pool
 test_test_pycache_gitignored.sh pool
 test_test_run_semaphore.sh pool
 test_thin_warm_lane.sh pool
+test_tooling_front_end_ratchet.sh pool
 test_trampoline_decode_ratchet.sh pool
 test_tree_sitter_abi_pin.sh pool
 test_tree_sitter_generate_without_cli.sh pool

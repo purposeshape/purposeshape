@@ -11,10 +11,9 @@
 //!
 //! All types and functions in this module are feature-gated behind
 //! `#[cfg(feature = "mesh-morph")]` (applied at the `pub mod mesh_boundary`
-//! declaration in `lib.rs`). The `#[cfg(has_gmsh)]`-gated orchestrating
-//! function `mesh_surface_to_volume_with_attribution` is additionally gated on
-//! `has_gmsh` because it calls `mesh_surface_to_volume_with_diagnostics` which
-//! only exists in the real FFI build.
+//! declaration in `lib.rs`). The orchestrating function
+//! `mesh_surface_to_volume_with_attribution` calls
+//! `mesh_surface_to_volume_with_diagnostics`, which drives the gmsh FFI.
 
 use reify_ir::{BoundaryAssociation, GeometryError, GeometryHandleId, Mesh, NodeAttachment, VolumeMesh};
 // `MeshInvariant` / `MeshViolationCounts` / `MeshWitness` compose the
@@ -26,16 +25,10 @@ use reify_ir::{BoundaryAssociation, GeometryError, GeometryHandleId, Mesh, NodeA
 // `crates/reify-eval/tests/result_carried_topology.rs`).
 use reify_ir::geometry::{MeshInvariant, MeshViolationCounts, MeshWitness};
 
-// `ElementOrderTag` is only referenced inside `#[cfg(has_gmsh)]` functions
+// `ElementOrderTag` is referenced by the FFI-driving functions
 // (`mesh_surface_to_volume_with_attribution`, `run_meshing_with_entity_queries`).
-// `VolumeMesh` is moved to the unconditional import above: the struct field
-// `BoundaryAttributedReport::volume: VolumeMesh` must resolve in every build
-// mode (matches the `MeshSurfaceToVolumeReport` precedent in mesh_volume.rs).
-#[cfg(has_gmsh)]
 use reify_ir::ElementOrderTag;
-#[cfg(has_gmsh)]
 use std::borrow::Cow;
-#[cfg(has_gmsh)]
 use crate::{
     auto_size::AutoSizeConfig,
     meshable_region::{
@@ -180,7 +173,6 @@ pub struct BoundaryAttributedReport {
     /// Through-thickness under-resolution warnings from the post-stage.
     /// Empty when `thickness_cfg = None` or when no under-resolved regions
     /// were found.
-    #[cfg(has_gmsh)]
     pub through_thickness_warnings: Vec<ThroughThicknessWarning>,
 
     /// Per-node B-rep entity attribution for surface nodes of the volume mesh.
@@ -346,7 +338,7 @@ pub fn raw_open_edge_census(surface: &Mesh) -> (usize, (u32, u32)) {
 }
 
 // ---------------------------------------------------------------------------
-// cfg(has_gmsh): mesh_surface_to_volume_with_attribution
+// mesh_surface_to_volume_with_attribution
 // ---------------------------------------------------------------------------
 
 /// Mesh a closed triangulated surface to a tetrahedral volume mesh, and
@@ -406,8 +398,7 @@ pub fn raw_open_edge_census(surface: &Mesh) -> (usize, (u32, u32)) {
 /// non-watertight, and stage 2's fail-closed net below would reject it —
 /// indistinguishable, from the caller's `Result` alone, from a genuinely
 /// open surface. Two things guard against this landing silently: the
-/// `has_gmsh`+`has_occt`-gated `occt_box_attributed_volume_preserves_face_attribution`
-/// conformance test
+/// `occt_box_attributed_volume_preserves_face_attribution` conformance test
 /// (`crates/reify-kernel-conformance/tests/occt_gmsh_attributed_conformance.rs`)
 /// exercises a REAL OCCT box tessellation end-to-end and asserts `Ok`, so it
 /// is the CI pin that goes red first if this empirical guarantee ever
@@ -434,7 +425,6 @@ pub fn raw_open_edge_census(surface: &Mesh) -> (usize, (u32, u32)) {
 /// 5. Entity-membership queries (`ffi::get_nodes_at_entity`).
 /// 6. Nearest-anchor matching → builds `BoundaryAssociation`.
 /// 7. `compute_thickness_warnings` post-stage.
-#[cfg(has_gmsh)]
 pub fn mesh_surface_to_volume_with_attribution(
     surface: &Mesh,
     options: &MeshingOptions,
@@ -561,7 +551,6 @@ pub fn mesh_surface_to_volume_with_attribution(
 /// purely topological check that cannot know whether a caller-supplied
 /// config would still change the output, so an explicit config is never
 /// silently dropped.
-#[cfg(has_gmsh)]
 fn surface_needs_weld(surface: &Mesh, repair_cfg: Option<RepairConfig>) -> bool {
     !(repair_cfg.is_none() && preflight_watertight_surface(surface, 0.0).is_ok())
 }
@@ -581,7 +570,6 @@ fn surface_needs_weld(surface: &Mesh, repair_cfg: Option<RepairConfig>) -> bool 
 /// It shares `mesh_to_volume`'s region builder and tet readback,
 /// `meshable_region::build_meshable_region` / `meshable_region::read_back_tet_mesh`,
 /// and arms the same [`crate::log_capture::LogCapture`].
-#[cfg(has_gmsh)]
 fn run_meshing_with_entity_queries(
     surface: &Mesh,
     options: &MeshingOptions,
@@ -690,7 +678,6 @@ fn run_meshing_with_entity_queries(
 /// `meshable_region::build_meshable_region`. Split out of
 /// [`run_meshing_with_entity_queries`] so this span's failures reach the
 /// caller's `LogCapture` at one seam.
-#[cfg(has_gmsh)]
 fn read_back_attributed_volume(
     _guard: &crate::init::GmshGuard,
     element_order: ElementOrderTag,
@@ -1065,7 +1052,7 @@ mod tests {
     // welded_tetra_mesh,per_face_block_tetra_mesh}` fixtures (a different
     // crate's private test module, not reusable here) so
     // `preflight_watertight_surface` — a pure fn with no gmsh/OCCT
-    // dependency — can be unit-tested in the fast stub build.
+    // dependency — can be unit-tested without driving gmsh.
 
     /// V0=(0,0,0) V1=(1,0,0) V2=(0,1,0) V3=(0,0,1) — a minimal outward-wound
     /// closed tetrahedron shared by the preflight tests below.
@@ -1279,7 +1266,7 @@ mod tests {
     // NON-DEFAULT `RepairConfig` (e.g. a coarser `vertex_merge_epsilon`)
     // through the real gmsh FFI pipeline in
     // `mesh_surface_to_volume_with_attribution` end-to-end — closing that
-    // gap needs a `has_gmsh` integration test in
+    // gap needs an integration test in
     // `crates/reify-kernel-gmsh/tests/mesh_surface_to_volume_attributed.rs`,
     // outside this amendment pass's locked scope (`src/mesh_boundary.rs`,
     // `src/repair.rs` only); left for the next review cycle / a follow-up
@@ -1287,7 +1274,6 @@ mod tests {
 
     /// `repair_cfg = None` on an already-watertight surface: the RAW-surface
     /// probe succeeds, so the weld is skipped.
-    #[cfg(has_gmsh)]
     #[test]
     fn surface_needs_weld_skips_already_watertight_surface_when_cfg_is_none() {
         let mesh = welded_tetra_mesh();
@@ -1302,7 +1288,6 @@ mod tests {
     /// review flagged as untested — pins that an explicit config is never
     /// silently dropped just because the raw surface already happens to be
     /// closed.
-    #[cfg(has_gmsh)]
     #[test]
     fn surface_needs_weld_always_welds_explicit_cfg_even_on_watertight_surface() {
         let mesh = welded_tetra_mesh();
@@ -1317,7 +1302,6 @@ mod tests {
     /// An unwelded (per-face-block) surface must weld regardless of
     /// `repair_cfg` — negative control confirming `None` does not ALSO
     /// short-circuit when the probe genuinely fails.
-    #[cfg(has_gmsh)]
     #[test]
     fn surface_needs_weld_welds_unwelded_surface_regardless_of_cfg() {
         let mesh = per_face_block_tetra_mesh();

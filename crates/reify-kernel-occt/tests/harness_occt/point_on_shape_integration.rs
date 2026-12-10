@@ -29,8 +29,6 @@
 //! - NaN tolerance → `Err(QueryError::Kernel(ContractViolation))` (regression sentinel for tolerance precondition throw).
 //! - Infinite tolerance → `Err(QueryError::Kernel(ContractViolation))` (regression sentinel for tolerance precondition throw).
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{
     DEFAULT_POINT_ON_SHAPE_TOLERANCE_M, GeometryHandleId, GeometryOp, GeometryQuery, KernelFault,

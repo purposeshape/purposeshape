@@ -3,13 +3,8 @@
 //! Pins the OpenVDB [`CapabilityDescriptor`] (step-1/step-2) and the
 //! `inventory::submit!` plumbing (step-5/step-6).
 //!
-//! Unlike the OCCT counterpart (`crates/reify-kernel-occt/tests/harness_occt/inventory_registration.rs`),
-//! these tests are NOT gated on an `OCCT_AVAILABLE`-style flag — the openvdb
-//! adapter's `inventory::submit!` is gated on
-//! `cfg(any(has_openvdb, feature = "stub_register"))`, and the self-dev-dep in
-//! `Cargo.toml` activates `stub_register` for this test binary's compilation
-//! closure.  As a result the registration is always present here, regardless
-//! of whether `/opt/reify-deps` is installed.  See design decisions in
+//! The openvdb adapter's `inventory::submit!` is unconditional, so the
+//! registration is always present here. See the module doc of
 //! `src/register.rs`.
 //!
 //! # Design template
@@ -32,7 +27,7 @@ use reify_ir::{CapabilityDescriptor, KernelRegistration, Operation, ReprKind};
 /// Manifold, SDF Booleans belong to Fidget. A future regression adding
 /// B-rep, Mesh, or SDF claims to OpenVDB's descriptor would be caught at
 /// test time, preventing the dispatcher from routing those Booleans into
-/// a stub that cannot perform them.
+/// a kernel that cannot perform them.
 #[test]
 fn openvdb_capability_descriptor_lists_voxel_booleans() {
     let descriptor = reify_kernel_openvdb::register::openvdb_capability_descriptor();

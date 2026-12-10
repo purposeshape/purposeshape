@@ -65,7 +65,7 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass; a role's test_wall_default replaces this default |
 | `REIFY_VERIFY_TEST_TIMEOUT_RELEASE` | duration | `90m` | outer wall of the release cargo nextest pass; a role's test_wall_default replaces this default |
 | `REIFY_VERIFY_PREBUILD_TIMEOUT` | duration | `45m` | outer wall of each merge-path release pre-build (cargo build --release -p reify-audit / -p reify-cli) |
-| `REIFY_VERIFY_CLIPPY_TIMEOUT` | duration | `45m` | outer wall of cargo clippy and of the gui-feature cargo check pass |
+| `REIFY_VERIFY_CLIPPY_TIMEOUT` | duration | `45m` | outer wall of both cargo clippy passes, the workspace pass and the gui-feature pass |
 | `REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT` | duration | `45m` | outer wall of the gui-feature test pass (-p reify-gui --features gui), build plus execution |
 | `REIFY_VERIFY_CHECK_TIMEOUT` | duration | `30m` | outer wall of cargo check --workspace --tests |
 | **Heavy filter and release delta** | | | |
@@ -207,7 +207,7 @@ This matters because needle-list checks can only catch plan lines they already k
 
 **Three deliberate exception classes:**
 
-1. The **gui-feature steps** are *mixed* — each runs `./scripts/ensure-gui-sidecar-placeholder.sh` **and** cargo (`cargo check -p reify-gui` on the compile check; the task-5076 gui-feature test pass runs `cargo nextest run -p reify-gui`). Both are CARGO steps: the boundary rule is conservative, and any step that reaches cargo keeps the export.
+1. The **gui-feature steps** are *mixed* — each runs `./scripts/ensure-gui-sidecar-placeholder.sh` **and** cargo (`cargo clippy -p reify-gui --features gui` on the gui-feature clippy pass; the task-5076 gui-feature test pass runs `cargo nextest run -p reify-gui`). Both are CARGO steps: the boundary rule is conservative, and any step that reaches cargo keeps the export.
 2. The **backgrounded node lane** is a `MAIN_SHELL` step the executor runs structurally, in the background. It carries the scrub at the head of its own command (`render.node_lane_command`), not through `StepKind.scrubs`. The executor routes it by its kind and record, never by its text.
 3. **Builtin steps** (`echo`, `test`, `false`) and the two semaphore `SENTINEL` steps, which the executor handles itself. Nothing external to shadow.
 

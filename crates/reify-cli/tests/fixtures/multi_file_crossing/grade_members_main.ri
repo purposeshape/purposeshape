@@ -1,0 +1,11 @@
+module grade_members_main
+
+import grade_members
+
+structure def Pad : Rated { }
+
+structure def Entry {
+    sub pad = Pad()
+    let c = pad.code
+    let r = pad.rank
+}

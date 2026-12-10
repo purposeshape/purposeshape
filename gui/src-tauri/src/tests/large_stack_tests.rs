@@ -688,7 +688,7 @@ async fn lsp_lane_is_panic_isolated_and_survives() {
 //
 // So the LSP lane's submission is async: box the job, reply over a
 // `tokio::sync::oneshot`, and `.await` it, releasing the tokio worker while the
-// lane thread computes. Not a new pattern — `debug_server::run_on_engine`
+// lane thread computes. Not a new pattern — `debug_protocol::run_on_engine`
 // already bridges async-caller-to-large-stack-thread with exactly
 // `spawn_on_large_stack` + `oneshot`; this amortises it onto a persistent lane.
 //

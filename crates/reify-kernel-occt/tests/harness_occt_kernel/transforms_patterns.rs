@@ -2,8 +2,6 @@
 //! circular and arbitrary patterns, mirror, uniform and non-uniform scale, rotate-around and
 //! `AffineApply`.
 
-#![cfg(has_occt)]
-
 use crate::support::assert_operation_fails_with;
 use reify_ir::{BRepKind, GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;

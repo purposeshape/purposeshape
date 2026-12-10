@@ -1,5 +1,9 @@
 # Capability manifest — `prd-probe-gate-typed-outcomes` (review-all stream S22)
 
+**Status:** **SHIPPED** — see the PRD header for the landed leaf ids (α #8633, β #8639, γ #8642, δ #8644, ε #8649, ζ #8651, η #8655, θ #8662, κ #8664, λ #8667).
+
+The body below is the AS-AUTHORED capability record: every binding, verdict and evidence row describes main at `8e6ffcac9d` when the PRD was authored and decomposed; they are not current statements of fact. Nothing in this manifest is LIVE. The maintained contract is PRD §5.
+
 PRD: `docs/prds/v0_6/prd-probe-gate-typed-outcomes.md`. Machine-readable twin: `prd-probe-gate-typed-outcomes.capability-manifest.yaml`.
 Drafted in author mode, pass 1 (2026-10-12): every binding was checked at main `8e6ffcac9d`, where every file in scope is byte-identical to the review's pinned tree `a030ee7528`. The decompose pass re-walks these and runs the D3 workflow; nothing below is a D3 result.
 

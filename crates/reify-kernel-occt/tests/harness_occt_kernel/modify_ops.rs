@@ -2,8 +2,6 @@
 //! offset curve, zone slab (planar and curved faces), and draft (whole-shape and curated
 //! faces).
 
-#![cfg(has_occt)]
-
 use crate::support::{assert_ungated_fields_are_bare, parse_centroid_json};
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;

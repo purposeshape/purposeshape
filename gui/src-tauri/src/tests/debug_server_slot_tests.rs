@@ -6,7 +6,7 @@
 use std::net::{TcpListener, TcpStream};
 
 use super::debug_server_slot_fixtures::recording_slot;
-use crate::debug_server::debug_endpoint_url;
+use crate::debug_protocol::debug_endpoint_url;
 
 #[test]
 fn a_fresh_slot_is_not_live() {

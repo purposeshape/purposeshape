@@ -9,8 +9,6 @@
 //! to be compiled into every integration-test binary that pulls the
 //! module in, multiplying the test run count.
 
-#![cfg(has_occt)]
-
 use crate::common;
 
 use reify_kernel_occt::{HistoryRecord, LocalFeatureOpHistoryRecords, OcctKernelHandle};
