@@ -30,7 +30,7 @@ mod <file>;
 
 **In the old shape `#[path]` is the NORM, not a fallback for awkward module idents.** `crates/<c>/tests/harness_<subsystem>.rs` IS an integration-test CRATE ROOT, and Rust resolves a bare `mod <file>;` in a crate root against the crate root's OWN directory — i.e. `tests/<file>.rs` or `tests/<file>/mod.rs`, never `tests/harness_<subsystem>/<file>.rs`. So without `#[path]` the declaration either fails to compile (no such file) or silently binds the WRONG file (a still-present top-level `tests/<file>.rs` mid-move). Because that second mode is SILENT, the rule is not left to prose: `harness_path_attr_violations` ENFORCES it over every old-shape root in the live tree, so the census is re-derived on every run rather than hand-counted and left to stale. (`scripts/check-harness-baseline-registration.sh` states the same rule.)
 
-**THE OLD SHAPE'S ONE PRINCIPLED EXCEPTION** is a module that genuinely still lives as a `tests/` SIBLING because it was deliberately NOT moved — the shared `common` helper at `crates/<c>/tests/common/mod.rs`. In an old-shape root a bare `mod common;` is correct precisely BECAUSE crate-root-relative resolution lands on it (harness_fea_solver_e2e, harness_occt_measurement do this — harness_occt itself dropped its bare `mod common;` in the #7466 split, which moved the include to the new sibling along with its consumers; harness_langcore and harness_patterns spell the equivalent `#[path = "common/mod.rs"]`, and harness_cache does the same for `common/differential.rs`). The rule is therefore scoped: `#[path]` is mandatory for every former-standalone file moved under the harness directory, not for a retained `tests/` sibling. `harness_path_attr_violations` encodes exactly this scoping — a bare `mod <ident>;` in an old-shape root is a violation UNLESS crate-root-relative resolution actually lands on a retained sibling, which is the same condition that decides whether the declaration compiles. It is the same sibling test the `main.rs` form uses, inverted.
+**THE OLD SHAPE'S ONE PRINCIPLED EXCEPTION** is a module that genuinely still lives as a `tests/` SIBLING because it was deliberately NOT moved — the shared `common` helper at `crates/<c>/tests/common/mod.rs`. In an old-shape root a bare `mod common;` is correct precisely BECAUSE crate-root-relative resolution lands on it (harness_fea_solver_e2e, harness_occt_measurement do this — harness_occt itself dropped its bare `mod common;` in the #7466 split, which moved the include to the new sibling along with its consumers; harness_cache spells the equivalent `#[path = "common/differential.rs"]`). The rule is therefore scoped: `#[path]` is mandatory for every former-standalone file moved under the harness directory, not for a retained `tests/` sibling. `harness_path_attr_violations` encodes exactly this scoping — a bare `mod <ident>;` in an old-shape root is a violation UNLESS crate-root-relative resolution actually lands on a retained sibling, which is the same condition that decides whether the declaration compiles. It is the same sibling test the `main.rs` form uses, inverted.
 
 **`cfg` GATES GO INSIDE THE MEMBER.** Gate a member with an inner `#![cfg(…)]` as its first line, never with an outer `#[cfg(…)]` on its `mod` line. An outer cfg that is false on the gate host leaves the file unread by rustc, so it is absent from the unit's dep-info, and the dep-info undeclared-member check will red it once ε₁ (#9404) lands. Today's bash rule (d) does not evaluate cfg, so it does not catch this yet. The live roots' outer `#[cfg(unix)]` / `#[cfg(target_os = "linux")]` mod lines are true on every gate host, so they stay.
 
@@ -45,6 +45,41 @@ mod <file>;
 3. Else it goes to `harness_cli`.
 
 Nothing enforces this rule mechanically, and two older `harness_cli` members (`corpus_no_bare_scalar`, `units_length_boundary_ledger`) use no `tests/common/` helper, so an existing member's placement is not evidence of the rule.
+
+reify-compiler's units are chosen by subsystem, never by filename stem; nothing enforces this mechanically. Each unit holds:
+
+| Unit | Holds |
+|---|---|
+| `harness_auto_binding` | the auto-binding subsystem. |
+| `harness_builtin_registry` | the builtin-signature registry's compiler seam (`crates/reify-builtins` ← `src/builtin_registry.rs`); every later registry compiler-seam test joins it. |
+| `harness_compilation_surface` | what you hand the compiler (compile API and builder, examples, pragmas), the declaration metadata that rides along (purpose, meta, doc, test markers), and corpus-wide sweeps that compile every committed `.ri`. |
+| `harness_constructor_typing` | the builtin constructor families' static return types: the `expr.rs` `NoUserFunctions` classification ladder and the per-family `*_signatures.rs` resolvers behind it; every future constructor-family typing lock joins it. |
+| `harness_ctor_conformance_survey` | the struct-ctor field-type conformance corpus survey; its rationale and retirement procedure live in its `generator.rs` header. |
+| `harness_diagnostics_robustness` | compiler diagnostics and robustness: diagnostic coverage, unresolved-code auditing, guard and termination checks, default injection, implicit conversion and coercion mismatches, `cfg` and import gating, cross-module boundaries, determinacy, and the robustness worked examples. |
+| `harness_doc_chunks` | doc-chunk truth enforcement: the MCP doc chunks checked against what the compiler accepts. |
+| `harness_geometry_kinds` | the `GeometryOp` kind families' public-API contracts (the `VARIANT_COUNT` registry backstops); every future kind-family public-API lock joins it. |
+| `harness_geometry_solver` | geometry, structural, solver, fdm and surface-finish compilation. |
+| `harness_langcore` | the language core: type aliases, `let`, `priv`, parametric declarations, specialization and `spec`. |
+| `harness_mechanics` | what a part DOES under load or motion: motion shaping, kinematics, dynamics, modal analysis, mechanisms and joints, tensegrity, buckling, flexures, FEA conformance and constitutive models. |
+| `harness_modules_ports` | modules and namespaces, ports and entity composition, and the std-module tests that need a `tests/common/` helper. |
+| `harness_modules_ports_name_resolution` | name resolution: the name-env policy, stdlib shadowing, strict visibility, import headers, program scope and `pub import` re-export. |
+| `harness_modules_ports_stdlib` | the declared surface of shipped std modules (`std.ports` and its submodules, `std.io`, `std.stock`, `std.tolerancing`, `std.structural.physical`, the standard joint library, the `std.prelude` facade). |
+| `harness_patterns` | pattern matching: `match` and enums, generic-enum binders and enum-variant construction. |
+| `harness_physical_modeling` | what a part is MADE of and HOW it is made (materials, process, print envelope, stackup, nominal markers), the tests that consume units and constants, and the geometry-parameter primitives. |
+| `harness_relate` | the `relate` / geometric-relations compile-time checks. |
+| `harness_result_annotation` | results, objectives, expected-type pushdown, cross-module and cross-sub results, annotations and their payloads, and the ds sentinel. |
+| `harness_statement_semantics` | what a STATEMENT means once its expressions check: quantified statements, constraints, tolerancing, the stdlib loader surface, selector coercion and resolution, lambdas and `generate`, string-interpolation lowering. |
+| `harness_structure_declarations` | whether a DECLARATION is well-formed and a value built from it conforms: structures and fields, collections, options, constants, recursive shapes, constructor-field conformance and hashing, ambient structures, name shadowing. |
+| `harness_traits` | traits and callable conformance: trait and assoc-type resolution, and a callable's declared argument and return types. |
+| `harness_type_checking` | whether an EXPRESSION type-checks and what the checker says when it does not: operand guards (the diagnostic, not the unit algebra behind it), builtin argument signatures, receiver and member typing, literal and sentinel typing. |
+| `harness_units` | the stdlib unit SURFACE: which symbols `stdlib/units.ri` ships, and how unit labels and literals round-trip. |
+| `harness_units_materials` | the compiler-side unit MACHINERY (`UnitEntry` / `UnitRegistry`, the `unit`-declaration pre-pass, dimension resolution), plus materials, money, cost and affine. |
+
+Three rules sit beside the table:
+
+- A unit whose root has no `#[path = "../common/mod.rs"]` include stays without one, because the include charges the whole helper to the unit under rule (a). A test that needs a `tests/common/` helper goes to a topic neighbour that already includes it (for a std-module test, `harness_modules_ports`, not `harness_modules_ports_stdlib`), or calls `reify_test_support` directly.
+- `harness_units` must keep existing and is never folded into `harness_units_materials`: [`docs/prds/v0_6/angle-units-surface-convergence.capability-manifest.md`](../prds/v0_6/angle-units-surface-convergence.capability-manifest.md) §C3 binds `unit_label_round_trip` to it.
+- Five `harness_statement_semantics` members are there by batch scope, not subject: `aspect_massive_tests`, `analysis_stress_fn_compile`, `feature_datum_axis_example_tests`, `display_annotation_tests` and `display_style_appearance_tests`. Their placement is not evidence of the rule.
 
 Then check headroom in the guard's own output: a unit listed in the advisory approaching-cap block that the live scan prints (Section 5) is near the cap, so split it by subtopic rather than add to it. The exact reading for one unit is the guard's measure:
 
