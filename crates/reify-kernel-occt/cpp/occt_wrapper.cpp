@@ -512,17 +512,29 @@ static bool shape_has_no_topology(const TopoDS_Shape& s) {
 /// loop, after the "requires at least 2 profiles" count check, so a caller who
 /// passed one profile still gets the diagnostic naming their actual mistake.
 ///
-/// …plus a tenth site of a different kind: `export_step`, the LAST line of
-/// defence. A design whose whole product geometry collapsed reaches export
-/// even when no sweep was involved, and an empty STEP file is a phantom
-/// artifact — header-only bytes with a success exit. Its blast radius is
-/// bounded and measured: the build pipeline COMPOUNDS every product body
-/// before exporting (`engine_build.rs` Phase-B, :4996-5010), and a compound
-/// holding any real solid has topology, so this guard cannot fire on an empty
-/// body sitting alongside real ones. Only "the whole product collapsed"
-/// reaches it — pinned by
-/// `harness_occt::empty_shape_consumer_guard_integration::
-/// export_step_of_a_compound_holding_an_empty_member_still_succeeds`.
+/// …plus the EXPORT sites, of a different kind: the LAST line of defence. A
+/// design whose whole product geometry collapsed reaches export even when no
+/// sweep was involved, and an empty export in any format is a phantom
+/// artifact with a success exit: a header-only STEP, or a zero-triangle STL or
+/// 3MF. Two sites enforce it, with the same role, so every export refusal
+/// carries the same detail:
+///   * `reject_empty_export_shape`, which `OcctKernel::export` and
+///     `export_with_options` (src/lib.rs) call BEFORE they dispatch on the
+///     format. That is what covers STL and 3MF, which are written in Rust from
+///     a tessellation (and tessellation, below, deliberately accepts an empty
+///     shape), and it covers OBJ, which has no writer, and any future format
+///     by construction;
+///   * `export_step` itself, the check at the point of use for a caller that
+///     reaches the bridge without going through `OcctKernel`. It refuses
+///     before the process-global STEP mutex is taken.
+/// The blast radius is bounded and measured, and does not depend on the
+/// format: the build pipeline COMPOUNDS every product body before exporting
+/// (`engine_build.rs`, `export_product_bodies`), and a compound holding any real
+/// solid has topology, so this guard cannot fire on an empty body sitting
+/// alongside real ones. Only "the whole product collapsed" reaches it —
+/// pinned by `harness_occt::empty_shape_consumer_guard_integration::
+/// export_step_of_a_compound_holding_an_empty_member_still_succeeds` and its
+/// STL twin.
 ///
 /// DELIBERATELY NOT CALLED, each for a stated reason — this list is the
 /// boundary of the invariant, so a reader does not have to re-derive it:
@@ -8884,6 +8896,12 @@ ExportStepResult export_step(const OcctShape& shape, rust::Str schema) {
         result.content = rust::String(locked.content);
         result.ap242_fell_back = locked.ap242_fell_back;
         return result;
+    });
+}
+
+void reject_empty_export_shape(const OcctShape& shape) {
+    wrap_occt_call("reject_empty_export_shape", [&]() {
+        reject_empty_input_shape(shape.shape, "shape to export");
     });
 }
 

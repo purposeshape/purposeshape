@@ -1739,6 +1739,11 @@ pub mod ffi {
         /// for AP242, falls back to AP214 if the build rejects it (signalled
         /// via `ExportStepResult::ap242_fell_back`).
         fn export_step(shape: &OcctShape, schema: &str) -> Result<ExportStepResult>;
+        /// Refuse a `shape` that carries no topology, before any format is
+        /// written. The predicate, its message and the shapes it deliberately
+        /// leaves alone (an unbounded half-space is not empty) live at
+        /// `reject_empty_input_shape` in cpp/occt_wrapper.cpp.
+        fn reject_empty_export_shape(shape: &OcctShape) -> Result<()>;
 
         // --- STEP import (XDE) ---
         /// Read a STEP file into an XCAF document with lengths in metres.

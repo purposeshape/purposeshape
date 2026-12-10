@@ -1672,6 +1672,10 @@ StepGuardProbeResult step_guard_probe_for_test(
 /// the token, reporting it via `ExportStepResult::ap242_fell_back`.
 ExportStepResult export_step(const OcctShape& shape, rust::Str schema);
 
+/// Throw a `ContractViolation` if `shape` carries no topology — the
+/// format-independent precondition every `OcctKernel` export runs first.
+void reject_empty_export_shape(const OcctShape& shape);
+
 // --- STEP import (XDE) ---
 
 /// One product of a read STEP document. Products are stored in DFS pre-order
