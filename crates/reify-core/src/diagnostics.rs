@@ -2239,10 +2239,9 @@ pub enum DiagnosticCode {
     /// Emitted as `Severity::Error` when the body SDF is present but is not a
     /// usable Regular3D voxel grid: any `GridValidationError` other than
     /// `EmptyAxisGrid` (an unsupported grid kind, an axis-vector length
-    /// mismatch), and any `MedialError` that is not `GridValidation`
-    /// (`InvalidAxisGeometry`, `DataLengthMismatch`, `AxisExtentsOverflow`).
-    /// ν #8714 moves those three into `GridValidationError`; the mapping
-    /// already routes them to this code either way.
+    /// mismatch, invalid axis geometry, a flat-data length mismatch or an
+    /// axis-extents overflow), from either the medial-mask or the mid-surface
+    /// phase.
     ///
     /// Canonical message form:
     /// `"shell-extract::extract: <phase> phase: {error}"`.

@@ -749,9 +749,9 @@ fn shell_extract_malformed_voxel_grid_fails_with_one_shell_malformed_voxel_grid_
 /// 2. Degenerate-gradient filter: a uniform field has zero central-difference
 ///    gradient everywhere — all voxels fail the non-zero-gradient check.
 ///
-/// The field passes `validate_regular3d` and `compute_medial_mask`'s geometry
-/// checks, then returns `Ok(MedialMask { voxels: vec![] })` — the empty-mask
-/// Ok path that `ShellNoMedial` guards.
+/// The field passes `validate_regular3d`, then returns
+/// `Ok(MedialMask { voxels: vec![] })` — the empty-mask Ok path that
+/// `ShellNoMedial` guards.
 fn solid_no_medial_field() -> SampledField {
     let axis: Vec<f64> = vec![0.0, 1.0, 2.0];
     SampledField {
