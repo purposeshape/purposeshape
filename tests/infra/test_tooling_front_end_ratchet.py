@@ -8,6 +8,7 @@ tests/infra/test_tooling_front_end_ratchet.sh. Run this file directly to print
 each row's measured count.
 """
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -37,8 +38,27 @@ def production(root, globs, excluded=()):
     return rcr.scan_set(root, globs, TEST_ONLY_TREES + excluded, TEST_ONLY_NAMES)
 
 
+# In the CODE view a literal argument reads `""`, so the look-ahead keeps fixed
+# placeholder names ("test", "_target") out; an argument on the next line counts.
+MODULE_PATH_FROM_NAME = re.compile(r'\bModulePath::single\((?!\s*")')
+
+
 def rows(root):
-    return ()
+    return (
+        rcr.Row(row_id="front-end-module-path-lsp",
+                construct=MODULE_PATH_FROM_NAME,
+                view=rcr.View.CODE,
+                paths=production(root, (LSP_SOURCES,)),
+                baseline=7, target=0,
+                lowered_by="γ #8778 (reify_compiler::module_path_for_entry)"),
+        rcr.Row(row_id="front-end-module-path-cli",
+                construct=MODULE_PATH_FROM_NAME,
+                view=rcr.View.CODE,
+                paths=production(root, (CLI_SOURCES,)),
+                baseline=1, target=0,
+                lowered_by="reify-cli's module_path_for_file onto γ #8778's "
+                           "module_path_for_entry (follow-up filed from #8755)"),
+    )
 
 
 MODULE_PATH_FROM_URI = "let p = ModulePath::single(module_name_from_uri(uri));"
