@@ -63,6 +63,8 @@ tests/infra/test_verify_selective_infra_member_exit_record.py    tests/infra/tes
 # Task 8678: the adoption-ratchet data table and engine select its wrapper.
 tests/infra/adoption-ratchet.manifest    tests/infra/test_infra_adoption_ratchet.sh
 tests/infra/adoption_ratchet.py    tests/infra/test_infra_adoption_ratchet.sh
+# Task 8828: the C10 kinematics ratchet suite (rows and baselines) selects its wrapper.
+tests/infra/test_kinematics_typed_dispatch_ratchet.py    tests/infra/test_kinematics_typed_dispatch_ratchet.sh
 # Task 8613: the compiler-namespace ratchet's baseline, shared engine and suite select its wrapper.
 tests/infra/compiler-namespace-ratchet-baseline.txt    tests/infra/test_compiler_namespace_ratchet.sh
 tests/infra/source_count_ratchet.py    tests/infra/test_compiler_namespace_ratchet.sh
