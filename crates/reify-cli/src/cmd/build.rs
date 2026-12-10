@@ -97,6 +97,18 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         }
     }
 
+    let output_target: Option<(&String, ExportFormat)> = match output_path {
+        None => None,
+        Some(path) => match export_format_for_output_path(path) {
+            Ok(format) => Some((path, format)),
+            Err(message) => {
+                eprintln!("{message}");
+                eprintln!("{BUILD_USAGE}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+
     let program = match parse_and_prepare_program(file, &cfg) {
         Ok(program) => program,
         Err(code) => return code,
@@ -130,12 +142,14 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     if module_has_isosurface(&evaluated) {
         engine.ensure_openvdb_kernel();
     }
-    match output_path {
-        // ===== Mode (A): imperative single-output (`-o` present). UNCHANGED
-        //       back-compat path (B10): the `-o` extension selects the format,
-        //       build() serializes the product bodies, and the bytes are written
-        //       verbatim to the `-o` target. =====
-        Some(path) => {
+    match output_target {
+        // ===== Mode (A): imperative single-output (`-o` present). Back-compat
+        //       path (B10): the `-o` extension selects the format (an
+        //       unrecognised one was refused before parsing, see
+        //       `export_format_for_output_path`), build() serializes the
+        //       product bodies, and the bytes are written verbatim to the `-o`
+        //       target. =====
+        Some((path, format)) => {
             // Export refusal (task η, PRD
             // `docs/prds/v0_6/precision-nominal-representation-guarantee.md`
             // §1.1 / C-SURFACE (2)): a design declaring a `RepresentationWithin`
@@ -230,16 +244,6 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
 
-            let format = match path {
-                p if p.ends_with(".step") || p.ends_with(".stp") => ExportFormat::Step,
-                p if p.ends_with(".stl") => ExportFormat::Stl,
-                p if p.ends_with(".3mf") => ExportFormat::ThreeMF,
-                _ => {
-                    eprintln!("Unknown output format, defaulting to STEP");
-                    ExportFormat::Step
-                }
-            };
-
             let result = engine.build(&evaluated, format);
 
             let outcome = report_eval_output(
@@ -278,13 +282,10 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                     println!("Wrote {} ({} bytes)", path, data.len());
-                    // Task δ/5002: print the exported triangle count for mesh
-                    // formats (Stl/ThreeMF); STEP/BRep builds are unchanged.
-                    // `ExportFormat::Obj` cannot reach this match: the format
-                    // matcher above (this Mode-A `-o` arm) has no `.obj`
-                    // case, so an `.obj` path falls through to the `_ =>`
-                    // STEP default before `format` is ever `Obj` here. Both
-                    // arms read the count from `data` — the bytes actually
+                    // Task δ/5002: print the exported triangle count for the
+                    // mesh formats a kernel writes (Stl/ThreeMF). STEP is not a
+                    // mesh format, and no kernel writes OBJ yet, so neither has
+                    // a count to print. Both counts read `data` — the bytes actually
                     // written to `path` — rather than re-deriving it by
                     // tessellating again, so the printed count can never
                     // disagree with the file on disk; see
@@ -300,7 +301,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         ExportFormat::ThreeMF => {
                             println!("Triangles: {}", threemf_triangle_count(&data))
                         }
-                        _ => {}
+                        ExportFormat::Step | ExportFormat::Obj => {}
                     }
                     // Emit the per-outcome status message (unchanged from
                     // pre-4458), then decide exit via build_is_success — which
@@ -474,4 +475,22 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             }
         }
     }
+}
+
+/// The export format an `-o` path's suffix spells, case-insensitively, or a
+/// usage error naming the path and every accepted suffix.
+fn export_format_for_output_path(path: &str) -> Result<ExportFormat, String> {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|suffix| ExportFormat::from_spelling(&suffix.to_ascii_lowercase()))
+        .ok_or_else(|| {
+            let accepted: Vec<String> = ExportFormat::all_spellings()
+                .map(|s| format!(".{s}"))
+                .collect();
+            format!(
+                "cannot tell the export format from -o {path:?}: its suffix must be one of {}",
+                accepted.join(", ")
+            )
+        })
 }

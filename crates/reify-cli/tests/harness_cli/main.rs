@@ -11,6 +11,7 @@ mod cli_build;
 mod cli_build_3mf;
 mod cli_build_3mf_coating;
 mod cli_build_fea;
+mod cli_build_output_suffix;
 mod cli_build_outputs;
 mod cli_build_verbose;
 mod cli_build_voxel_to_mesh;
