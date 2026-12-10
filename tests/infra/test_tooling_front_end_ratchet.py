@@ -89,6 +89,7 @@ MODULE_PATH_FROM_URI = "let p = ModulePath::single(module_name_from_uri(uri));"
 STDLIB_ROOT_JOIN = 'let s = root.join("crates/reify-compiler/stdlib");'
 IMPORT_RESOLVE = "let path = resolver.resolve_import_path(import_path).ok()?;"
 HOVER_ARM = '"textDocument/hover" => handle(params),'
+STRUCTURE_MEMBERS_ARM = "Declaration::Structure(s) => &s.members,"
 
 FIXTURE_LINES = {
     "front-end-module-path-lsp": "    " + MODULE_PATH_FROM_URI,
@@ -96,6 +97,7 @@ FIXTURE_LINES = {
     "stdlib-root-literal": "    " + STDLIB_ROOT_JOIN,
     "stdlib-import-resolver": "    " + IMPORT_RESOLVE,
     "lsp-method-literal": "            " + HOVER_ARM,
+    "member-list-arm": "        " + STRUCTURE_MEMBERS_ARM,
 }
 
 LSP_SRC = "crates/reify-lsp/src/"
@@ -112,7 +114,8 @@ def sample_file(row_id):
             "front-end-module-path-cli": CLI_FILE,
             "stdlib-root-literal": LSP_FILE,
             "stdlib-import-resolver": LSP_FILE,
-            "lsp-method-literal": LSP_FILE}[row_id]
+            "lsp-method-literal": LSP_FILE,
+            "member-list-arm": LSP_FILE}[row_id]
 
 
 def write_twin(root, short_by=0):
@@ -231,6 +234,20 @@ NOT_COUNTED = {
         Case(rust_fn("    " + HOVER_ARM), rel=LSP_SRC + "diagnostics/tests.rs"),
         Case(rust_fn("    " + HOVER_ARM), rel=CLI_FILE),
     ),
+    "member-list-arm": (
+        Case(rust_fn("        Declaration::Structure(s) => s.name.as_str(),")),
+        Case(rust_fn("        Declaration::Structure(s) => &t.members,")),
+        # A block arm: the engine matches one line at a time.
+        Case(rust_fn("        Declaration::Structure(s) => {",
+                     "            &s.members",
+                     "        }")),
+        Case(rust_fn("        CompiledDeclaration::Structure(s) => &s.members,")),
+        Case(rust_fn("        Declaration::Structure(s) => &s.members_count,")),
+        Case(rust_fn("        // " + STRUCTURE_MEMBERS_ARM)),
+        Case(cfg_test_module(STRUCTURE_MEMBERS_ARM)),
+        Case(rust_fn("    " + STRUCTURE_MEMBERS_ARM), rel=LSP_SRC + "references/local/tests.rs"),
+        Case(rust_fn("    " + STRUCTURE_MEMBERS_ARM), rel="crates/reify-compiler/src/demo.rs"),
+    ),
 }
 
 MODULE_PATH_COUNTED = (
@@ -261,6 +278,16 @@ COUNTED = {
                          '"textDocument/didOpen"];'))),
         (1, Case(rust_fn("    " + HOVER_ARM), rel="gui/src-tauri/src/lsp_bridge.rs")),
         (1, Case(rust_fn('    let is_document = method.starts_with("textDocument/");'))),
+    ),
+    "member-list-arm": (
+        (1, Case(rust_fn("        reify_ast::Declaration::Purpose(p) => "
+                         "(&p.members, p.name.as_str()),"))),
+        (1, Case(rust_fn("        Declaration::Trait(t) => Some(&t.members),"))),
+        # Not tied to today's four kinds.
+        (1, Case(rust_fn("        Declaration::Mixin(m) => &m.members,"))),
+        # Two arms sharing one binding name still count as two.
+        (2, Case(rust_fn("        Declaration::Structure(s) => &s.members, "
+                         "Declaration::Purpose(s) => &s.members,"))),
     ),
 }
 
