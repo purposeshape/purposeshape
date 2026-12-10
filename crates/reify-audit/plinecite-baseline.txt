@@ -546,11 +546,14 @@ crates/reify-stdlib/src/joints.rs :: geometry.rs:3625
 crates/reify-stdlib/src/joints.rs :: joints.rs ~200
 crates/reify-stdlib/src/joints.rs :: joints.rs:1079
 crates/reify-stdlib/src/joints.rs :: joints.rs:67
+crates/reify-stdlib/src/joints.rs :: joints.rs:815
 crates/reify-stdlib/src/joints.rs :: orientation.rs:560
 crates/reify-stdlib/src/lib.rs :: crates/reify-eval/src/compute_targets/elastic_static.rs:667
 crates/reify-stdlib/src/lib.rs :: lib.rs:475
 crates/reify-stdlib/src/loop_closure.rs :: joints.rs:239
+crates/reify-stdlib/src/loop_closure.rs :: joints.rs:336
 crates/reify-stdlib/src/loop_closure.rs :: joints.rs:785
+crates/reify-stdlib/src/loop_closure.rs :: joints.rs:800
 crates/reify-stdlib/src/loop_closure.rs :: loop_closure.rs:87
 crates/reify-stdlib/src/loop_closure_solver.rs :: mechanism.rs:1547
 crates/reify-stdlib/src/mechanism.rs :: mechanism.rs:435
