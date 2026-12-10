@@ -256,133 +256,20 @@ mod tests {
         assert_eq!(s, &[1.0, 0.0, 0.0, 0.0]);
     }
 
-    // ── JointKind::from_str / flat_len tests (step-3) ────────────────────
+    // ── JointKind ↔ joints::JOINT_KINDS cross-check ──────────────────────
 
     #[test]
-    fn joint_kind_from_str_maps_all_seven_canonical_strings() {
-        // Mirrors crate::joints::JOINT_KINDS 1:1.
-        assert_eq!(JointKind::from_str("prismatic"), Some(JointKind::Prismatic));
-        assert_eq!(JointKind::from_str("revolute"), Some(JointKind::Revolute));
-        assert_eq!(JointKind::from_str("coupling"), Some(JointKind::Coupling));
-        assert_eq!(JointKind::from_str("fixed"), Some(JointKind::Fixed));
-        assert_eq!(JointKind::from_str("planar"), Some(JointKind::Planar));
-        assert_eq!(JointKind::from_str("spherical"), Some(JointKind::Spherical));
-        assert_eq!(
-            JointKind::from_str("cylindrical"),
-            Some(JointKind::Cylindrical)
+    fn joint_kinds_const_names_exactly_the_joint_kinds() {
+        use std::collections::BTreeSet;
+        let tags: BTreeSet<&str> = crate::joints::JOINT_KINDS.iter().copied().collect();
+        let kinds: BTreeSet<&str> = JointKind::ALL.map(JointKind::as_str).into_iter().collect();
+        let tags_only: Vec<&str> = tags.difference(&kinds).copied().collect();
+        let kinds_only: Vec<&str> = kinds.difference(&tags).copied().collect();
+        assert!(
+            tags_only.is_empty() && kinds_only.is_empty(),
+            "JOINT_KINDS and JointKind::ALL disagree: tags with no JointKind \
+             {tags_only:?}, JointKind tags missing from JOINT_KINDS {kinds_only:?}"
         );
-    }
-
-    #[test]
-    fn joint_kind_from_str_unknown_returns_none() {
-        assert_eq!(JointKind::from_str(""), None);
-        assert_eq!(JointKind::from_str("Prismatic"), None); // case-sensitive
-        assert_eq!(JointKind::from_str("ball"), None);
-        assert_eq!(JointKind::from_str("hinge"), None);
-    }
-
-    #[test]
-    fn joint_kind_flat_len_single_dof_kinds_are_1() {
-        // Prismatic/Revolute/Coupling/Fixed all carry a single f64 payload.
-        assert_eq!(JointKind::Prismatic.flat_len(), 1);
-        assert_eq!(JointKind::Revolute.flat_len(), 1);
-        assert_eq!(JointKind::Coupling.flat_len(), 1);
-        assert_eq!(JointKind::Fixed.flat_len(), 1);
-    }
-
-    #[test]
-    fn joint_kind_flat_len_cylindrical_is_2() {
-        assert_eq!(JointKind::Cylindrical.flat_len(), 2);
-    }
-
-    #[test]
-    fn joint_kind_flat_len_planar_is_3() {
-        assert_eq!(JointKind::Planar.flat_len(), 3);
-    }
-
-    #[test]
-    fn joint_kind_flat_len_spherical_is_4_not_3() {
-        // STORAGE width, not manifold DOF — quaternion has 4 components.
-        assert_eq!(JointKind::Spherical.flat_len(), 4);
-    }
-
-    // ── JointKind ↔ joints::JOINT_KINDS cross-check tests (amend) ────────
-    //
-    // Lock the new `JointKind` enum to `crate::joints::JOINT_KINDS` — the
-    // documented source of truth for joint-kind strings — so a future
-    // addition to JOINT_KINDS (e.g. for a follow-up PRD) without an
-    // accompanying `JointKind::from_str` arm + `flat_len` arm fails at
-    // test time rather than silently mis-bridging through `unflatten_dofs`
-    // (where the missing arm would emit `None` and break the chain
-    // motion-value contract with no compile- or test-time signal).
-    //
-    // Mirrors the `is_joint_value_aligns_with_joint_kinds` /
-    // `transform_at_dispatches_for_every_joint_kind` pattern that
-    // already guards other JOINT_KINDS dispatch surfaces.
-
-    #[test]
-    fn joint_kind_from_str_aligns_with_joint_kinds() {
-        // Iterate the canonical kind set and confirm every entry maps to
-        // a `Some(JointKind::..)` variant.  The hardcoded
-        // `joint_kind_from_str_maps_all_seven_canonical_strings` test
-        // above only covers the 7 strings it explicitly names, so it
-        // would NOT catch a new entry added to JOINT_KINDS later —
-        // this assertion does.
-        use crate::joints::JOINT_KINDS;
-        for &kind in JOINT_KINDS {
-            assert!(
-                JointKind::from_str(kind).is_some(),
-                "JOINT_KINDS entry '{kind}' has no matching JointKind variant — \
-                 add the variant + a `from_str` arm + a `flat_len` arm, or \
-                 remove '{kind}' from JOINT_KINDS."
-            );
-        }
-    }
-
-    #[test]
-    fn joint_kind_flat_len_aligns_with_joint_kinds_arity_fixture() {
-        // Single source-of-truth fixture for per-kind STORAGE width
-        // (the `flat_len` driver for `unflatten_dofs`).
-        // Colocated with this test so a future arity change has exactly
-        // one place to update.  Iterating JOINT_KINDS catches two drift
-        // modes: (1) a new JOINT_KINDS entry without a fixture row, and
-        // (2) a fixture row whose width disagrees with `flat_len`.
-        use crate::joints::JOINT_KINDS;
-        let expected_flat_len: &[(&str, usize)] = &[
-            ("prismatic", 1),
-            ("revolute", 1),
-            ("coupling", 1),
-            ("fixed", 1),
-            ("planar", 3),
-            ("spherical", 4), // STORAGE: quaternion w,x,y,z (not the 3 manifold DOF).
-            ("cylindrical", 2),
-        ];
-        for &kind in JOINT_KINDS {
-            let variant = JointKind::from_str(kind).unwrap_or_else(|| {
-                panic!(
-                    "JOINT_KINDS entry '{kind}' has no JointKind variant — \
-                     covered separately by joint_kind_from_str_aligns_with_joint_kinds"
-                )
-            });
-            let want = expected_flat_len
-                .iter()
-                .find(|(k, _)| *k == kind)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "JOINT_KINDS entry '{kind}' is missing from the \
-                         per-kind flat_len fixture — add ('{kind}', \
-                         <storage_width>) to the `expected_flat_len` table."
-                    )
-                })
-                .1;
-            assert_eq!(
-                variant.flat_len(),
-                want,
-                "JointKind::{variant:?}.flat_len() == {} but the per-kind \
-                 fixture expects {want} for '{kind}'.",
-                variant.flat_len()
-            );
-        }
     }
 
     // ── JointValue::from_slice tests (step-5) ────────────────────────────
@@ -407,7 +294,7 @@ mod tests {
 
     #[test]
     fn from_slice_fixed_single_f64_builds_scalar() {
-        // Fixed is a 0-DOF joint but its flat_len is still 1 (motion-value
+        // Fixed is a 0-DOF joint but its storage_width is still 1 (motion-value
         // slot is reserved in the chain even though the value is ignored).
         let v = JointValue::from_slice(JointKind::Fixed, &[0.0]).expect("Ok");
         assert_eq!(v, JointValue::Scalar(0.0));
@@ -539,5 +426,7 @@ mod tests {
             unflatten_dofs(&vec![0.0; flat_width(&shapes)], &shapes).is_ok(),
             "a buffer of flat_width(shapes) must unflatten cleanly against shapes"
         );
+        // 1 + 1 + 1 + 1 + 2 + 3 + 4 over every kind.
+        assert_eq!(flat_width(&reify_ir::JointKind::ALL), 13);
     }
 }

@@ -4672,7 +4672,7 @@ mod tests {
             let cold_row = single_loop_free_row(&cold, &format!("{label} cold"));
             assert_eq!(
                 cold_row.len(),
-                kind.flat_len(),
+                kind.storage_width(),
                 "{label}: cold free row must be the flat Newton state"
             );
             for (got, want) in cold_row.iter().zip(&expected) {

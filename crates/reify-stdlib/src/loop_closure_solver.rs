@@ -3094,7 +3094,7 @@ mod tests {
         let vals_b_initial = vec![JointValue::Planar([0.0, 0.0, 0.0])];
         let free_b = vec![0];
         // WarmStart payload is the flat Newton state (length = sum of
-        // free-joint `flat_len` widths).  Planar has flat_len=3, so the
+        // free-joint `storage_width` widths).  Planar has storage_width=3, so the
         // warm-start vector has 3 components.
         let strategy = StartStrategy::WarmStart(vec![0.0, 0.0, 0.0]);
         let cfg = NewtonConfig {
@@ -3128,7 +3128,7 @@ mod tests {
                     residual_norm < cfg.tol_pos_m + cfg.tol_rot_rad,
                     "expected residual_norm below combined tol, got {residual_norm}"
                 );
-                assert_eq!(x.len(), 3, "planar has flat_len=3 free components");
+                assert_eq!(x.len(), 3, "planar has storage_width=3 free components");
                 // x = [tx, ty, theta] of the planar joint; check the
                 // converged solution matches the chain_a target.
                 assert!(
@@ -3190,7 +3190,7 @@ mod tests {
 
         match outcome {
             NewtonOutcome::Converged { x, .. } => {
-                assert_eq!(x.len(), 4, "sphere has flat_len=4 stored components");
+                assert_eq!(x.len(), 4, "sphere has storage_width=4 stored components");
                 // After convergence the Newton-state quaternion should be
                 // (approximately) unit-norm; the per-step renormalization
                 // projects the iterate back to S³ each closure evaluation.

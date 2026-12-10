@@ -1875,8 +1875,8 @@ mod tests {
     }
 
     /// KCC-γ: `chain_jacobian_fd` for a planar-only chain returns 3 columns
-    /// (one per planar storage f64 — flat_len = 3).  This matches the
-    /// Newton-state-width-by-flat_len contract used by `solve_loop_closure`
+    /// (one per planar storage f64 — storage_width = 3).  This matches the
+    /// Newton-state-width-by-storage_width contract used by `solve_loop_closure`
     /// (step-12).  Per-column finiteness is the only structural assertion
     /// here; sign/magnitude pins are deferred to the analytic-J widening
     /// in step-6 (joints.rs:785 planar arm).
@@ -1886,7 +1886,7 @@ mod tests {
         let vals = vec![JointValue::Planar([0.0, 0.0, 0.0])];
         let cols = super::chain_jacobian_fd(&chain, &vals, &[0], 1e-6)
             .expect("chain_jacobian_fd must return Some for a planar-only chain");
-        assert_eq!(cols.len(), 3, "planar slot must produce flat_len=3 columns");
+        assert_eq!(cols.len(), 3, "planar slot must produce storage_width=3 columns");
         for col in &cols {
             for v in col.iter() {
                 assert!(v.is_finite(), "expected finite, got {col:?}");
@@ -2365,7 +2365,7 @@ mod tests {
     /// The loop-closure solve and `bind` / `dim` / `sweep` agree on which
     /// joint kinds drive, kind by kind.
     #[test]
-    fn is_driving_kind_agrees_with_is_driving_joint() {
+    fn joint_kind_is_driving_agrees_with_is_driving_joint() {
         for &tag in crate::joints::JOINT_KINDS {
             let kind = super::JointKind::from_str(tag)
                 .unwrap_or_else(|| panic!("JOINT_KINDS tag {tag:?} has no JointKind"));
@@ -2376,7 +2376,7 @@ mod tests {
             );
             let joint = Value::Map(fields);
             assert_eq!(
-                super::is_driving_kind(kind),
+                kind.is_driving(),
                 crate::joints::is_driving_joint(&joint),
                 "kind {tag:?}"
             );
