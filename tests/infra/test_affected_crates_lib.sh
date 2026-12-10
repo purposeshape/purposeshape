@@ -28,8 +28,8 @@
 #      closure, and this cross-check fails loudly if either's seed handling
 #      regresses
 #  14. (task 5124; repointed by task 9319) affected_crates_closure, the lib's
-#      public closure entry, seeded by name: its output equals
-#      occt_touching_set and contains the seed crate
+#      public closure entry, seeded by name (bypassing attribution): its
+#      output equals occt_touching_set, which shares its closure helper
 #  15. (task 6292) cold registry cache: with CARGO_HOME redirected to an
 #      empty dir, affected_crates fails wide into the C5 ALL path and emits
 #      the fallback diagnostic on stderr — i.e. affected_crates_closure's
@@ -65,9 +65,11 @@
 #      a synthetic workspace (a subshell-scoped cargo() stub), each with a
 #      hand-written expected set — crate src and tests/ files, an inert
 #      crates/README.md against a crate-owned README, a per-crate manifest,
-#      tests/infra, docs, the root Cargo.toml and Cargo.lock, the
-#      dev-dep-of-a-dev-dep exclusion, gui/src-tauri, gui/src, a renamed or
-#      deleted crate directory (with its stderr cause) and an unmappable path.
+#      tests/infra and its prefix boundary (tests/infrastructure/), docs,
+#      every C4 global glob, an empty crate name, a crates/ root manifest,
+#      the dev-dep-of-a-dev-dep exclusion, gui/src-tauri, gui/src, a renamed
+#      or deleted crate directory (with its stderr cause) and an unmappable
+#      path.
 #      (task 8662) ONCE pins one `attribute` (and at most one `closure`) per
 #      affected_crates call
 #  21. (task 8662) PATH-FACTS: reify_path_attribution.py's `attribute` CLI
@@ -105,9 +107,10 @@ source "$SCRIPT_DIR/test_helpers.sh"
 source "$REPO_ROOT/scripts/affected-crates-lib.sh"
 
 # Also source occt-scope-lib.sh (read-only usage — sourcing, not editing) so
-# this file can cross-check affected_crates_closure's ported compile-closure
-# algorithm against occt_touching_set's independent implementation of the
-# same model. See the drift-guard assertion below.
+# this file can cross-check affected_crates_closure against occt_touching_set.
+# Both delegate to the same compile-closure helper, so the cross-check pins
+# each caller's seed handling, not the helper. See the drift-guard assertion
+# below.
 [ -f "$REPO_ROOT/scripts/occt-scope-lib.sh" ] || { echo "ERROR: occt-scope-lib.sh not found at $REPO_ROOT/scripts/occt-scope-lib.sh"; exit 1; }
 source "$REPO_ROOT/scripts/occt-scope-lib.sh"
 
@@ -130,15 +133,74 @@ assert_infra_input "cargo fetch --locked obtains the workspace's locked registry
     "$CARGO_INPUTS_UNAVAILABLE_RC" _acl_fetch_cargo_inputs
 
 # ---------------------------------------------------------------------------
+# Synthetic workspaces, shared by ROUTING and CLOSURE: a hand-built
+# `cargo metadata` answer, served to a lib entry by a stubbed cargo.
+# ---------------------------------------------------------------------------
+
+# _synthetic_cargo_meta <package>... [-- <non-member package>...] — print
+# `cargo metadata --format-version 1` JSON holding the keys the closure reads:
+# workspace_members, packages and resolve.nodes. A <package> is
+# <name>[:<dep>:<kind>]..., one <dep>:<kind> pair per edge to a dependency,
+# <kind> being normal, build or dev. A package after `--` is in packages and
+# resolve.nodes but not in workspace_members. Exits non-zero on a malformed
+# <package>.
+_synthetic_cargo_meta() {
+    python3 -S -c '
+import json, sys
+KINDS = {"normal": None, "build": "build", "dev": "dev"}
+def pkg_id(name):
+    return f"{name} 0.1.0 (path+file:///w/{name})"
+specs = sys.argv[1:]
+first_non_member = specs.index("--") if "--" in specs else len(specs)
+members, packages, nodes = [], [], []
+for i, spec in enumerate(specs):
+    if i == first_non_member:
+        continue
+    name, *edge_fields = spec.split(":")
+    deps, kinds = edge_fields[0::2], edge_fields[1::2]
+    if not name or len(deps) != len(kinds) or not set(kinds) <= KINDS.keys():
+        sys.exit(f"_synthetic_cargo_meta: bad package {spec!r}: want <name>[:<dep>:<normal|build|dev>]...")
+    if i < first_non_member:
+        members.append(pkg_id(name))
+    packages.append({"id": pkg_id(name), "name": name})
+    nodes.append({"id": pkg_id(name),
+                  "deps": [{"pkg": pkg_id(d), "dep_kinds": [{"kind": KINDS[k]}]}
+                           for d, k in zip(deps, kinds)]})
+print(json.dumps({"workspace_members": members, "packages": packages,
+                  "resolve": {"nodes": nodes}}))
+' "$@"
+}
+
+# _with_stub_metadata <meta> <out-var> <err-var> <cmd>... — run <cmd> with
+# cargo stubbed to answer `metadata` with <meta>; any other cargo call fails,
+# so a wrong invocation reds instead of being served. Sets <out-var> to
+# <cmd>'s stdout and <err-var> to its stderr, and returns <cmd>'s status (1 if
+# stderr cannot be captured). The stub is defined in the command
+# substitution's subshell, so it never leaks into a real-cargo block.
+_with_stub_metadata() {
+    local _wsm_meta="$1" _wsm_out_var="$2" _wsm_err_var="$3" _wsm_errf _wsm_out _wsm_rc
+    shift 3
+    _wsm_errf="$(mktemp "${TMPDIR:-/tmp}/reify-stub-metadata-err.XXXXXX")" || return 1
+    _wsm_out="$(
+        cargo() { [ "${1:-}" = metadata ] || return 1; printf '%s\n' "$_wsm_meta"; }
+        "$@" 2>"$_wsm_errf"
+    )" && _wsm_rc=0 || _wsm_rc=$?
+    printf -v "$_wsm_out_var" '%s' "$_wsm_out"
+    printf -v "$_wsm_err_var" '%s' "$(cat "$_wsm_errf")"
+    rm -f "$_wsm_errf"
+    return "$_wsm_rc"
+}
+
+# ---------------------------------------------------------------------------
 # ROUTING (task 9319): named boundary cases through the public affected_crates.
 #
 # One row per class of path, each with a hand-written expected set, so
-# breaking one class reds that class's own row. The workspace is SYNTHETIC:
-# a cargo() stub that answers only `metadata`, living in a command
-# substitution's subshell so it cannot leak into the real-cargo blocks below.
-# That keeps every expected set small, exact and immune to the real graph
-# moving, while still driving the whole public path: the attribution facts,
-# the routing precedence, the closure and its C5 arms.
+# breaking one class reds that class's own row. The workspace is SYNTHETIC,
+# served by _with_stub_metadata. That keeps every expected set small, exact
+# and immune to the real graph moving, while still driving the whole public
+# path: the attribution facts, the routing precedence, the closure and its C5
+# arms. A C4 row's ALL prints the same as a C5 row's; PATH-FACTS pins which
+# fact a path carries.
 #
 # Members, each edge pointing at the dependency:
 #   rt-leaf                          no edges
@@ -155,47 +217,29 @@ echo "--- ROUTING: named boundary cases through affected_crates (synthetic works
 _ROUTING_META=""
 _routing_meta_once() {
     [ -n "$_ROUTING_META" ] && return 0
-    _ROUTING_META="$(python3 -S -c '
-import json
-def pkg_id(name):
-    return f"{name} 0.1.0 (path+file:///w/{name})"
-def node(name, *deps):
-    return {"id": pkg_id(name),
-            "deps": [{"pkg": pkg_id(d), "dep_kinds": [{"kind": k}]} for d, k in deps]}
-nodes = [node("rt-leaf"), node("rt-lib"), node("rt-app", ("rt-lib", None)),
-         node("rt-tested", ("rt-lib", "dev")),
-         node("rt-tested-dev", ("rt-tested", "dev")),
-         node("reify-gui"), node("reify-build-utils")]
-print(json.dumps({
-    "workspace_members": [n["id"] for n in nodes],
-    "packages": [{"id": n["id"], "name": n["id"].split()[0]} for n in nodes],
-    "resolve": {"nodes": nodes},
-}))
-')"
+    _ROUTING_META="$(_synthetic_cargo_meta rt-leaf rt-lib rt-app:rt-lib:normal \
+        rt-tested:rt-lib:dev rt-tested-dev:rt-tested:dev reify-gui reify-build-utils)"
 }
 
 # _routing_run <path>... — affected_crates over the synthetic workspace. Sets
-# _ROUTING_OUT (LC_ALL=C sorted, space-joined) and _ROUTING_ERR.
+# _ROUTING_OUT (LC_ALL=C sorted, space-joined), _ROUTING_ERR and _ROUTING_RC.
 _ROUTING_OUT=""
 _ROUTING_ERR=""
+_ROUTING_RC=""
 _routing_run() {
-    local errf
+    local out=""
     _routing_meta_once || return 1
-    errf="$(mktemp "${TMPDIR:-/tmp}/reify-routing-err.XXXXXX")" || return 1
-    _ROUTING_OUT="$(
-        cargo() { [ "${1:-}" = metadata ] || return 1; printf '%s\n' "$_ROUTING_META"; }
-        affected_crates "$@" 2>"$errf" | LC_ALL=C sort | tr '\n' ' '
-    )"
+    _with_stub_metadata "$_ROUTING_META" out _ROUTING_ERR affected_crates "$@" \
+        && _ROUTING_RC=0 || _ROUTING_RC=$?
+    _ROUTING_OUT="$(printf '%s' "$out" | LC_ALL=C sort | tr '\n' ' ')"
     _ROUTING_OUT="${_ROUTING_OUT% }"
-    _ROUTING_ERR="$(cat "$errf")"
-    rm -f "$errf"
 }
 
 _check_routing_case() {
     # Usage: <path> <expected: LC_ALL=C sorted, space-joined; empty for none>
     _routing_run "$1" || return 1
-    echo "$1: want=[$2] got=[$_ROUTING_OUT] stderr=[$_ROUTING_ERR]"
-    [ "$_ROUTING_OUT" = "$2" ]
+    echo "$1: want=[$2] got=[$_ROUTING_OUT] rc=$_ROUTING_RC stderr=[$_ROUTING_ERR]"
+    [ "$_ROUTING_RC" = 0 ] && [ "$_ROUTING_OUT" = "$2" ]
 }
 
 # _routing_case <name> <path> <expected> — one row of the table below.
@@ -212,9 +256,16 @@ _routing_case "crate-owned README (attribution outranks inert)" \
 _routing_case "per-crate manifest (DAG-gate crate unioned)" \
                                                crates/rt-leaf/Cargo.toml   "reify-build-utils rt-leaf"
 _routing_case "tests/infra path"               tests/infra/test_cpu_load_governance.sh ""
+_routing_case "tests/infra prefix boundary (C5)" \
+                                               tests/infrastructure/x      "ALL"
 _routing_case "docs/ path"                     docs/architecture/x.md      ""
 _routing_case "workspace-root Cargo.toml (C4)" Cargo.toml                  "ALL"
 _routing_case "workspace-root Cargo.lock (C4)" Cargo.lock                  "ALL"
+_routing_case ".cargo/ config (C4)"            .cargo/config.toml          "ALL"
+_routing_case "tree-sitter-reify/ file (C4)"   tree-sitter-reify/grammar.js "ALL"
+_routing_case "rust-toolchain file (C4)"       rust-toolchain.toml         "ALL"
+_routing_case "empty crate name (C5)"          crates//x                   "ALL"
+_routing_case "crates/ root manifest (C5)"     crates/Cargo.toml           "ALL"
 _routing_case "dev-dep-only edge (a dev-dep of a dev-dep is excluded)" \
                                                crates/rt-lib/src/lib.rs    "rt-app rt-lib rt-tested"
 _routing_case "gui/src-tauri path"             gui/src-tauri/src/main.rs   "reify-gui"
@@ -442,10 +493,12 @@ assert "affected_crates(occt-seed) equals occt_touching_set (both delegate to th
 #
 # affected_crates_closure (scripts/affected-crates-lib.sh) takes seed crate
 # names on argv. The drift guard above reaches it through affected_crates'
-# path attribution; this seeds it with reify-kernel-occt directly and compares
-# it against occt-scope-lib.sh's independent public occt_touching_set. The
-# seed-membership check guards against a closure that loses its own seed on
-# both sides at once, which the equality alone would miss.
+# path attribution; this seeds it with reify-kernel-occt by name, bypassing
+# attribution, and compares it with real cargo against occt_touching_set,
+# which shares the same `_reify_compile_closure` helper. So it pins the entry's
+# argv seed handling, not the helper; a closure that lost its own seed would
+# lose it on both sides, and the OCCT-seed membership check above is what
+# catches that.
 #
 # Real cargo, so this stays ahead of every cargo() stub section below.
 # ---------------------------------------------------------------------------
@@ -462,15 +515,6 @@ _check_closure_entry_matches_occt() {
 }
 assert "affected_crates_closure reify-kernel-occt equals occt_touching_set" \
     _check_closure_entry_matches_occt
-
-_check_closure_entry_contains_seed() {
-    local out
-    out="$(affected_crates_closure reify-kernel-occt)" || return 1
-    echo "affected_crates_closure reify-kernel-occt: [${out//$'\n'/ }]"
-    grep -qx reify-kernel-occt <<< "$out"
-}
-assert "affected_crates_closure reify-kernel-occt contains reify-kernel-occt (the seed itself)" \
-    _check_closure_entry_contains_seed
 
 # ---------------------------------------------------------------------------
 # Task 4938 Fix #2 composition guard: the tests/infra/* non-crate allowlist
@@ -1403,23 +1447,8 @@ _CLOSURE_EXPECTED=$'A\nB\nE\nF\nG'
 _CLOSURE_META=""
 _closure_meta_once() {
     [ -n "$_CLOSURE_META" ] && return 0
-    _CLOSURE_META="$(python3 -S -c '
-import json
-def pkg_id(name):
-    return f"{name} 0.1.0 (path+file:///w/{name})"
-def node(name, *deps):
-    return {"id": pkg_id(name),
-            "deps": [{"pkg": pkg_id(d), "dep_kinds": [{"kind": k}]} for d, k in deps]}
-nodes = [node("A"), node("B", ("A", "dev")), node("C", ("B", "dev")),
-         node("D", ("B", None)), node("E", ("A", "build")), node("F", ("A", None)),
-         node("G", ("F", "dev")), node("X", ("A", None))]
-names = "ABCDEFGX"
-print(json.dumps({
-    "workspace_members": [pkg_id(n) for n in names if n != "X"],
-    "packages": [{"id": pkg_id(n), "name": n} for n in names],
-    "resolve": {"nodes": nodes},
-}))
-')"
+    _CLOSURE_META="$(_synthetic_cargo_meta A B:A:dev C:B:dev D:B:normal E:A:build \
+        F:A:normal G:F:dev -- X:A:normal)"
 }
 
 # _closure_cli_run <stdin text> <arg>... — sets _CLOSURE_RUN_{RC,OUT,ERR}.
@@ -1478,23 +1507,15 @@ assert "closure exits non-zero on unparseable metadata ({)" \
 assert "closure exits non-zero on metadata missing its keys ({})" \
     _check_closure_rejects_metadata '{}'
 
-# The lib's public closure entry over the same workspace. The cargo() stub
-# lives in the command substitution's subshell, so it never leaks into a later
-# real-cargo block, and it answers only `metadata`, so a wrong invocation
-# fails instead of being served. Sets _CLOSURE_ENTRY_{RC,OUT,ERR}.
+# The lib's public closure entry over the same workspace, served by
+# _with_stub_metadata. Sets _CLOSURE_ENTRY_{RC,OUT,ERR}.
 _CLOSURE_ENTRY_RC=""
 _CLOSURE_ENTRY_OUT=""
 _CLOSURE_ENTRY_ERR=""
 _closure_entry_run() {
-    local errf
     _closure_meta_once || return 1
-    errf="$(mktemp "${TMPDIR:-/tmp}/reify-closure-entry-err.XXXXXX")" || return 1
-    _CLOSURE_ENTRY_OUT="$(
-        cargo() { [ "${1:-}" = metadata ] || return 1; printf '%s\n' "$_CLOSURE_META"; }
-        affected_crates_closure "$@" 2>"$errf"
-    )" && _CLOSURE_ENTRY_RC=0 || _CLOSURE_ENTRY_RC=$?
-    _CLOSURE_ENTRY_ERR="$(cat "$errf")"
-    rm -f "$errf"
+    _with_stub_metadata "$_CLOSURE_META" _CLOSURE_ENTRY_OUT _CLOSURE_ENTRY_ERR \
+        affected_crates_closure "$@" && _CLOSURE_ENTRY_RC=0 || _CLOSURE_ENTRY_RC=$?
     echo "affected_crates_closure $* -> rc=$_CLOSURE_ENTRY_RC out=[${_CLOSURE_ENTRY_OUT//$'\n'/ }] stderr=[$_CLOSURE_ENTRY_ERR]"
 }
 
@@ -1558,9 +1579,10 @@ assert "sourcing affected-crates-lib.sh without scripts/reify_path_attribution.p
 echo ""
 echo "--- C5: cargo metadata failure -> ALL; C4: global anywhere -> ALL ---"
 
-# Stub cargo as a shell function that returns 1 (failure).
-# The stub is defined locally so it shadows the real cargo only within the
-# subshell created by $(...), which is what affected_crates_closure calls.
+# Stub cargo as a shell function that returns 1 (failure). The stub is defined
+# in the current shell (assert invokes checkers directly, not in a subshell)
+# and is never unset, so it shadows the real cargo for the rest of the file;
+# that is why this section sits after every real-cargo block.
 _check_cargo_fail_all() {
     cargo() { return 1; }
     local result
