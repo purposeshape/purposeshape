@@ -2033,6 +2033,30 @@ mod tests {
         }
     }
 
+    /// The topology selectors read `ConservativeBoundingBox`, so a mesh handle
+    /// must answer it with the `BoundingBox` payload, whole mesh and sub-shapes
+    /// alike.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn conservative_bounding_box_matches_bounding_box_for_mesh_face_and_edge() {
+        let mut kernel = ManifoldKernel::new();
+        let cube = kernel
+            .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+            .expect("unit_cube_mesh must ingest as a valid manifold")
+            .id;
+        let face = kernel.extract_faces(cube).expect("extract_faces")[0];
+        let edge = kernel.extract_edges(cube).expect("extract_edges")[0];
+        for (what, id) in [("mesh", cube), ("face", face), ("edge", edge)] {
+            let tight = kernel
+                .query(&GeometryQuery::BoundingBox(id))
+                .unwrap_or_else(|e| panic!("{what}: BoundingBox: {e:?}"));
+            let conservative = kernel
+                .query(&GeometryQuery::ConservativeBoundingBox(id))
+                .unwrap_or_else(|e| panic!("{what}: ConservativeBoundingBox: {e:?}"));
+            assert_eq!(conservative, tight, "{what}");
+        }
+    }
+
     /// Pins the round-trip contract for `ManifoldKernel::ingest_mesh`: a
     /// valid closed-orientable mesh (the canonical `unit_cube_mesh` fixture)
     /// ingests without error and tessellates back to a geometrically faithful
