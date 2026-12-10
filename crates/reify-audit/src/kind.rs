@@ -189,7 +189,8 @@ enum_with_all! {
         ///   the task id, both paths, and the commit sha); otherwise the path was
         ///   deleted → `task-cites-deleted-path` (summary carries the task id,
         ///   path, and last commit sha). Paths that never existed (presumed
-        ///   to-be-created) pass.
+        ///   to-be-created) pass. A `metadata.files` entry under a deprecated
+        ///   directory is `task-cites-deprecated-dir`, whatever its git history.
         ///
         /// The liveness and inverse lanes degrade fail-soft together (§6.7): when
         /// the task DB is missing or unreadable both are skipped with a single stderr
@@ -364,7 +365,7 @@ enum_with_all! {
 }
 
 token_kinds! {
-    /// PTODO's kinds: four structural, three liveness, two G-allow and two
+    /// PTODO's kinds: four structural, three liveness, two G-allow and three
     /// inverse-lane.
     pub enum PtodoKind {
         Untracked => "untracked",
@@ -378,6 +379,7 @@ token_kinds! {
         GAllowUnknownId => "g-allow-unknown-id",
         TaskCitesDeletedPath => "task-cites-deleted-path",
         TaskCitesRenamedPath => "task-cites-renamed-path",
+        TaskCitesDeprecatedDir => "task-cites-deprecated-dir",
     }
 }
 
@@ -654,7 +656,9 @@ impl Kind {
                 | PtodoKind::UnknownId
                 | PtodoKind::GAllowOrphaned
                 | PtodoKind::GAllowUnknownId => Line,
-                PtodoKind::TaskCitesDeletedPath | PtodoKind::TaskCitesRenamedPath => Task,
+                PtodoKind::TaskCitesDeletedPath
+                | PtodoKind::TaskCitesRenamedPath
+                | PtodoKind::TaskCitesDeprecatedDir => Task,
             },
             Kind::PDiag(
                 PdiagKind::Ratchet
@@ -842,6 +846,13 @@ mod tests {
                 Kind::PTodo(PtodoKind::TaskCitesRenamedPath),
                 P::PTodo,
                 "task-cites-renamed-path",
+                Task,
+                PREFIXED,
+            ),
+            (
+                Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir),
+                P::PTodo,
+                "task-cites-deprecated-dir",
                 Task,
                 PREFIXED,
             ),
@@ -1195,7 +1206,7 @@ mod tests {
             set(UnexaminedScope::ALL, Kind::P5LivePathUnexamined),
             rows_of(Pattern::P5LivePathUnexamined),
         );
-        assert_eq!(PtodoKind::ALL.len(), 11);
+        assert_eq!(PtodoKind::ALL.len(), 12);
     }
 
     #[test]
