@@ -280,16 +280,10 @@ tasks:
   - name: sweep-consumer
     binding: 'substrate — Sweep/SweepGuided exist (reify_ir::geometry::GeometryOp::{Sweep,
       SweepGuided}); B11 sweep-along-wire consumer is landed substrate; non-contiguity
-      typed error observed by κ''s own test (G6 branch 4). Path repointed by #11674:
-      task 8931 moved crates/reify-ir/src/geometry.rs into the crates/reify-ir/src/geometry/
-      module.'
+      typed error observed by κ''s own test (G6 branch 4). The SweepGuided grep was
+      dropped by #11674 (esc-11674-1) as a vacuous live gate: the substrate was already
+      on main, so the check could only pass.'
     verdict: PASS
-    delivered_check:
-      kind: grep
-      pattern: SweepGuided
-      paths:
-      - crates/reify-ir/src/geometry
-      expect: present
 - label: λ
   task_id: 5444
   title: 'placement-relations λ: belt_path stdlib structure in .ri + language-power

@@ -236,8 +236,9 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
   error (G6 branch 4, producer-self: κ's test observes it).
 - `sweep-consumer` → PASS. `Sweep`/`SweepGuided` exist
   (`reify_ir::geometry::GeometryOp::{Sweep, SweepGuided}`) — B11's
-  sweep-along-wire consumer is landed substrate. Path repointed by #11674 to
-  `crates/reify-ir/src/geometry`: task 8931 moved `geometry.rs` into that module.
+  sweep-along-wire consumer is landed substrate. Check: none. #11674
+  (esc-11674-1) dropped the `SweepGuided` grep as a vacuous live gate, because
+  the substrate was already on main and the check could only pass.
 
 ## λ — `belt_path` stdlib (§7.4, §8)
 
