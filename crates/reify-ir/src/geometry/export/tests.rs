@@ -1,4 +1,5 @@
 use super::*;
+use strum::IntoEnumIterator;
 
 // ── STL serializer unit tests ────────────────────────────────────────────
 
@@ -920,4 +921,45 @@ fn export_options_default_is_ap214() {
 fn export_warning_is_constructible_and_eq() {
     let w = ExportWarning::StepAp242Fallback;
     assert_eq!(w, ExportWarning::StepAp242Fallback);
+}
+
+// ── Export-format spelling vocabulary ────────────────────────────────────
+
+#[test]
+fn every_export_format_is_named_by_a_spelling_that_round_trips() {
+    for format in ExportFormat::iter() {
+        let spellings: Vec<&str> = ExportFormat::all_spellings()
+            .filter(|s| ExportFormat::from_spelling(s) == Some(format))
+            .collect();
+        assert!(!spellings.is_empty(), "{format:?} has no spelling");
+    }
+}
+
+/// The single literal pin of the user-facing vocabulary, and of the order the
+/// GUI's `reify_export` schema advertises.
+#[test]
+fn all_spellings_is_the_published_vocabulary_in_declaration_order() {
+    assert_eq!(
+        ExportFormat::all_spellings().collect::<Vec<_>>(),
+        ["step", "stp", "stl", "obj", "3mf"]
+    );
+}
+
+/// The CLI case-folds a file suffix before lookup, so an uppercase spelling
+/// would be unreachable from the CLI.
+#[test]
+fn every_spelling_is_lowercase_ascii() {
+    for s in ExportFormat::all_spellings() {
+        assert!(
+            s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+            "spelling {s:?} is not lowercase ASCII"
+        );
+    }
+}
+
+#[test]
+fn from_spelling_refuses_a_spelling_no_format_has() {
+    for s in ["dxf", "", "STEP", ".step"] {
+        assert_eq!(ExportFormat::from_spelling(s), None, "{s:?}");
+    }
 }
