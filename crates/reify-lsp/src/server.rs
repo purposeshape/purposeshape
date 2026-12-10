@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ use crate::cfg_option::cfg_from_initialization_options;
 use crate::diagnostics::EvalState;
 use crate::document::{DocumentState, DocumentStore};
 use crate::lsp_method::LspMethod;
-use crate::workspace::WorkspaceRoots;
+use crate::workspace::{WorkspaceRoots, WorkspaceSnapshot};
 
 /// One server log line, addressed to the client rather than to a stream.
 ///
@@ -150,6 +150,15 @@ impl ServerState {
     /// Retrieve the last published diagnostics for a given URI.
     pub fn last_diagnostics_for(&self, uri: &Url) -> Option<&Vec<Diagnostic>> {
         self.last_published_diagnostics.get(uri)
+    }
+
+    /// The workspace as a cross-file request sees it now: the roots plus the
+    /// open buffers. `None` without workspace roots, so the open buffers are
+    /// not copied for a request that falls back to single-file.
+    fn workspace_snapshot(&self) -> Option<WorkspaceSnapshot> {
+        self.workspace
+            .clone()
+            .map(|roots| WorkspaceSnapshot::new(roots, self.documents.snapshot_as_path_map()))
     }
 }
 
@@ -624,11 +633,7 @@ impl LanguageServer for ReifyLanguageServer {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace = state.workspace.clone();
-        // Snapshot all open documents so the blocking closure can check editor
-        // buffers before falling back to disk. This avoids unnecessary I/O and
-        // ensures unsaved changes are reflected in goto-def results.
-        let open_docs = state.documents.snapshot_as_path_map();
+        let workspace = state.workspace_snapshot();
         drop(state);
 
         // CPU-bound parsing and blocking filesystem I/O
@@ -643,38 +648,23 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::Definition, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(roots) = workspace {
-                    // Build a resolver closure using ModuleResolver for cross-file navigation.
-                    let resolver = reify_compiler::module_dag::ModuleResolver::new(
-                        roots.root,
-                        roots.stdlib_root,
-                    );
-                    let resolve_import = |import_path: &str| -> Option<(Url, String)> {
-                        let path = resolver.resolve_import_path(import_path).ok()?;
-                        // Prefer editor buffer content over disk for open documents,
-                        // so unsaved changes are reflected immediately.
-                        let source = open_docs
-                            .get(&path)
-                            .cloned()
-                            .or_else(|| std::fs::read_to_string(&path).ok())?;
-                        let target_uri = Url::from_file_path(&path).ok()?;
-                        Some((target_uri, source))
-                    };
-                    crate::goto_def::compute_goto_definition_cross_file_with_parsed(
-                        &parsed,
-                        primary_source,
-                        &uri,
-                        position,
-                        &resolve_import,
-                    )
-                } else {
+                match workspace {
+                    Some(workspace) => {
+                        crate::goto_def::compute_goto_definition_cross_file_with_parsed(
+                            &parsed,
+                            primary_source,
+                            &uri,
+                            position,
+                            &workspace.import_resolver(),
+                        )
+                    }
                     // No workspace root — fall back to single-file resolution.
-                    crate::goto_def::compute_goto_definition_with_parsed(
+                    None => crate::goto_def::compute_goto_definition_with_parsed(
                         &parsed,
                         primary_source,
                         &uri,
                         position,
-                    )
+                    ),
                 }
             })
             .await
@@ -743,8 +733,8 @@ impl LanguageServer for ReifyLanguageServer {
         let uri = params.text_document.uri;
         let position = params.position;
 
-        // κ (task 4210): prepare_rename now resolves cross-file structure homes via
-        // the same workspace rig as goto_definition. The single-file α producer
+        // κ (task 4210): prepare_rename resolves cross-file structure homes through
+        // the same [`WorkspaceSnapshot`] as goto_definition. The single-file α producer
         // keeps its exact refusal surface (Invariant 4 — keywords/literals/builtins/
         // types/declaration names); the cross-file producer lifts the refusal ONLY
         // for structures reachable through the import graph. None passes through so
@@ -754,8 +744,7 @@ impl LanguageServer for ReifyLanguageServer {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace = state.workspace.clone();
-        let open_docs = state.documents.snapshot_as_path_map();
+        let workspace = state.workspace_snapshot();
         drop(state);
 
         let target = self
@@ -763,29 +752,15 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::PrepareRename, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(roots) = workspace {
-                    let resolver = reify_compiler::module_dag::ModuleResolver::new(
-                        roots.root,
-                        roots.stdlib_root,
-                    );
-                    let resolve_import = |import_path: &str| -> Option<(Url, String)> {
-                        let path = resolver.resolve_import_path(import_path).ok()?;
-                        let source = open_docs
-                            .get(&path)
-                            .cloned()
-                            .or_else(|| std::fs::read_to_string(&path).ok())?;
-                        let target_uri = Url::from_file_path(&path).ok()?;
-                        Some((target_uri, source))
-                    };
-                    crate::references::prepare_rename_cross_file(
+                match workspace {
+                    Some(workspace) => crate::references::prepare_rename_cross_file(
                         primary_source,
                         &parsed,
                         &uri,
                         position,
-                        &resolve_import,
-                    )
-                } else {
-                    crate::references::prepare_rename(primary_source, &parsed, position)
+                        &workspace.import_resolver(),
+                    ),
+                    None => crate::references::prepare_rename(primary_source, &parsed, position),
                 }
             })
             .await
@@ -804,8 +779,8 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position.position;
         let new_name = params.new_name;
 
-        // κ (task 4210): rename now produces a cross-file WorkspaceEdit via the same
-        // workspace rig as goto_definition. new_name validation + the re-parse-clean
+        // κ (task 4210): rename produces a cross-file WorkspaceEdit through the same
+        // [`WorkspaceSnapshot`] as goto_definition. new_name validation + the re-parse-clean
         // guarantee (Invariant 5) live in the producers, so the handler stays a thin
         // forwarder; Ok(None) is preserved for unknown uri / non-renameable cursor /
         // invalid new_name.
@@ -814,13 +789,9 @@ impl LanguageServer for ReifyLanguageServer {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace = state.workspace.clone();
-        // Snapshot open documents: a path-keyed map for resolve_import's
-        // editor-buffer-over-disk fallback (and as the open-text override for
-        // build_workspace_docs so the in-memory version wins over the disk copy).
-        // The workspace_docs (Url, String) list is built inside the blocking
-        // work because it may need to read closed-importer files from disk.
-        let open_docs = state.documents.snapshot_as_path_map();
+        // The workspace's documents are walked inside the blocking work, since
+        // closed importers are read from disk.
+        let workspace = state.workspace_snapshot();
         // Task 7118: the version snapshot is taken HERE, under the same lock
         // acquisition as the text above, so the two provably describe one
         // instant. Re-reading versions after the join below would stamp a fresh
@@ -835,25 +806,23 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::Rename, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(roots) = workspace {
-                    let (workspace_docs, resolve_import) = build_cross_file_rig(&roots, open_docs);
-                    crate::references::compute_rename_cross_file(
+                match workspace {
+                    Some(workspace) => crate::references::compute_rename_cross_file(
                         primary_source,
                         &parsed,
                         &uri,
                         position,
                         &new_name,
-                        &workspace_docs,
-                        &resolve_import,
-                    )
-                } else {
-                    crate::references::compute_rename(
+                        &workspace.documents(),
+                        &workspace.import_resolver(),
+                    ),
+                    None => crate::references::compute_rename(
                         primary_source,
                         &parsed,
                         &uri,
                         position,
                         &new_name,
-                    )
+                    ),
                 }
             })
             .await
@@ -872,23 +841,18 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position.position;
         let include_declaration = params.context.include_declaration;
 
-        // κ (task 4210): references now follow the import graph. Assemble the same
-        // cross-file rig as goto_definition — the workspace roots + ModuleResolver +
-        // resolve_import (editor buffer over disk) + the open-document snapshot —
-        // and run the parsing + blocking filesystem I/O per the server's
-        // BlockingWorkPlacement (see crate::blocking_work).
+        // κ (task 4210): references follow the import graph through the same
+        // [`WorkspaceSnapshot`] as goto_definition, running the parsing + blocking
+        // filesystem I/O per the server's BlockingWorkPlacement (see
+        // crate::blocking_work).
         let state = self.state.read().await;
         let doc = match state.documents.get(&uri) {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace = state.workspace.clone();
-        // Snapshot open documents: a path-keyed map for resolve_import's
-        // editor-buffer-over-disk fallback (and as the open-text override for
-        // build_workspace_docs so the in-memory version wins over the disk copy).
-        // The workspace_docs (Url, String) list is built inside the blocking
-        // work because it may need to read closed-importer files from disk.
-        let open_docs = state.documents.snapshot_as_path_map();
+        // The workspace's documents are walked inside the blocking work, since
+        // closed importers are read from disk.
+        let workspace = state.workspace_snapshot();
         drop(state);
 
         let locations = self
@@ -896,27 +860,25 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::References, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(roots) = workspace {
-                    let (workspace_docs, resolve_import) = build_cross_file_rig(&roots, open_docs);
-                    crate::references::compute_references_cross_file(
+                match workspace {
+                    Some(workspace) => crate::references::compute_references_cross_file(
                         primary_source,
                         &parsed,
                         &uri,
                         position,
                         include_declaration,
-                        &workspace_docs,
-                        &resolve_import,
-                    )
-                } else {
+                        &workspace.documents(),
+                        &workspace.import_resolver(),
+                    ),
                     // No workspace root — single-file references (cross-module symbols
                     // remain refused, as before κ).
-                    crate::references::compute_references(
+                    None => crate::references::compute_references(
                         primary_source,
                         &parsed,
                         &uri,
                         position,
                         include_declaration,
-                    )
+                    ),
                 }
             })
             .await
@@ -1022,138 +984,6 @@ pub mod test_support {
         #[allow(clippy::type_complexity)]
         pub fn take_log_calls(&self) -> Vec<(MessageType, String, Option<bool>)> {
             self.log_calls.lock().unwrap().clone()
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Workspace-docs builder (task 4466, part 2)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Walk `root` recursively for `*.ri` files and merge with the open-buffer
-/// snapshot so every importer — whether currently open or only on disk — feeds
-/// the cross-file collectors.
-///
-/// Resolution order per file:
-/// 1. If the file's `PathBuf` is a key in `open`, the **in-memory text** wins.
-/// 2. Otherwise the file is **read from disk**; unreadable files are skipped.
-///
-/// Directory pruning: `target`, `.git`, `node_modules`, and any name beginning
-/// with `.` are not descended.  Symlinks are never followed.
-///
-/// Files in `open` but **not** under `root` (e.g. a buffer from a different
-/// project that happens to be open) are appended at the end so the cross-file
-/// collectors still see them.
-fn build_workspace_docs(root: &std::path::Path, open: &HashMap<PathBuf, String>) -> Vec<(Url, String)> {
-    let mut docs: Vec<(Url, String)> = Vec::new();
-    // Track canonical paths we emitted to avoid double-including open files.
-    let mut covered: HashSet<PathBuf> = HashSet::new();
-    collect_ri_files(root, &mut docs, &mut covered, open);
-    // Append open buffers that are not under root (cross-root imports).
-    for (path, text) in open {
-        if !covered.contains(path.as_path())
-            && let Ok(url) = Url::from_file_path(path)
-        {
-            docs.push((url, text.clone()));
-        }
-    }
-    docs
-}
-
-/// Build the shared cross-file rig used by the `references` and `rename` handlers.
-///
-/// Returns `(workspace_docs, resolve_import)` where:
-/// - `workspace_docs` is the disk-walk result merged with the open-buffer snapshot
-///   (open text wins on path collision); see [`build_workspace_docs`].
-/// - `resolve_import` maps an import-path string to `(Url, source)`, preferring
-///   the in-memory buffer over the on-disk copy.
-///
-/// **Per-request cost:** runs inside the handlers' blocking work (see
-/// [`crate::blocking_work`]); the disk walk performs O(files) syscalls and
-/// reads every `*.ri` file from disk on every call.  Rename / references latency therefore
-/// scales linearly with project size and the read results are discarded after
-/// each request.  A persistent incremental index (keyed by mtime / dir-generation)
-/// is the documented follow-up optimisation.
-#[allow(clippy::type_complexity)]
-fn build_cross_file_rig(
-    roots: &WorkspaceRoots,
-    open_docs: HashMap<PathBuf, String>,
-) -> (
-    Vec<(Url, String)>,
-    impl Fn(&str) -> Option<(Url, String)>,
-) {
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(
-        roots.root.clone(),
-        roots.stdlib_root.clone(),
-    );
-    let workspace_docs = build_workspace_docs(&roots.root, &open_docs);
-    let resolve_import = move |import_path: &str| -> Option<(Url, String)> {
-        let path = resolver.resolve_import_path(import_path).ok()?;
-        let source = open_docs
-            .get(&path)
-            .cloned()
-            .or_else(|| std::fs::read_to_string(&path).ok())?;
-        let target_uri = Url::from_file_path(&path).ok()?;
-        Some((target_uri, source))
-    };
-    (workspace_docs, resolve_import)
-}
-
-/// Recursively collect `*.ri` files from `dir` into `docs`.
-///
-/// See [`build_workspace_docs`] for the full contract.
-fn collect_ri_files(
-    dir: &std::path::Path,
-    docs: &mut Vec<(Url, String)>,
-    covered: &mut HashSet<PathBuf>,
-    open: &HashMap<PathBuf, String>,
-) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return, // unreadable dir — silently skip
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        // Use entry.file_type() (NOT metadata) so symlinks are detected without
-        // following them — the check below skips them unconditionally.
-        let file_type = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => continue,
-        };
-        // Never follow symlinks.
-        if file_type.is_symlink() {
-            continue;
-        }
-        let file_name = match path.file_name().and_then(|n| n.to_str()) {
-            Some(n) => n.to_string(),
-            None => continue,
-        };
-        // Skip hidden entries (names starting with '.').
-        if file_name.starts_with('.') {
-            continue;
-        }
-        if file_type.is_dir() {
-            // Skip well-known build / VCS / package-manager directories.
-            if matches!(file_name.as_str(), "target" | "node_modules") {
-                continue;
-            }
-            collect_ri_files(&path, docs, covered, open);
-        } else if file_type.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("ri")
-        {
-            // Open override wins over disk; unreadable disk files are skipped.
-            let text = if let Some(t) = open.get(&path) {
-                t.clone()
-            } else {
-                match std::fs::read_to_string(&path) {
-                    Ok(s) => s,
-                    Err(_) => continue,
-                }
-            };
-            if let Ok(url) = Url::from_file_path(&path) {
-                covered.insert(path);
-                docs.push((url, text));
-            }
         }
     }
 }
@@ -2433,8 +2263,8 @@ mod tests {
         // Mirror goto_definition_resolves_imported_symbol_across_files: parts.ri on
         // disk declares `structure Hole`; main.ri (open) imports + constructs it.
         // Find-references on the main.ri `Hole` use must span BOTH files — proving
-        // the handler assembles the workspace rig (the workspace roots + ModuleResolver +
-        // resolve_import + workspace_docs) and calls the cross-file collector rather
+        // the handler reads the workspace snapshot (its import resolver + workspace
+        // documents) and calls the cross-file collector rather
         // than the single-file producer (which refuses cross-module symbols).
         let (service, _socket) = test_service();
         let server = service.inner();
@@ -3477,89 +3307,6 @@ structure Assembly {
         assert_eq!(
             parts_edits[0].range.start.line, 0,
             "parts.ri edits: {parts_edits:?}"
-        );
-    }
-
-    // -------------------------------------------------------------------------
-    // build_workspace_docs — unit tests (task 4466 step-9, RED)
-    // -------------------------------------------------------------------------
-
-    /// Verify that `build_workspace_docs` walks a project root recursively,
-    /// collects only *.ri files, skips ignored directories, and that a path
-    /// present in the `open` override map supplies the in-memory text instead
-    /// of the on-disk content.
-    #[test]
-    fn build_workspace_docs_walks_ri_files_and_applies_open_override() {
-        use std::path::Path;
-
-        let guard = reify_test_support::prefixed_tempdir("reify-lsp-bwd-");
-        let tmp = guard.path().to_path_buf();
-
-        // Two .ri files at root level.
-        std::fs::write(tmp.join("a.ri"), "file_a_on_disk").unwrap();
-        std::fs::write(tmp.join("b.ri"), "file_b_on_disk").unwrap();
-        // One .ri file in a nested subdir — must be discovered recursively.
-        let sub = tmp.join("sub");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("c.ri"), "file_c_on_disk").unwrap();
-        // A non-.ri file — must be excluded.
-        std::fs::write(tmp.join("d.txt"), "not_ri").unwrap();
-        // A *.ri file inside an ignored dir (target/) — must be excluded.
-        let ignored = tmp.join("target");
-        std::fs::create_dir_all(&ignored).unwrap();
-        std::fs::write(ignored.join("e.ri"), "should_be_ignored").unwrap();
-
-        // `open` override: a.ri uses in-memory text (simulates an open editor buffer).
-        let a_path = tmp.join("a.ri");
-        let mut open: HashMap<PathBuf, String> = HashMap::new();
-        open.insert(a_path.clone(), "file_a_open".to_string());
-
-        let docs = build_workspace_docs(Path::new(&tmp), &open);
-
-        // Collect the (path-suffix, content) pairs for easy assertions.
-        let collected: Vec<(String, String)> = docs
-            .iter()
-            .map(|(url, content)| (url.path().to_string(), content.clone()))
-            .collect();
-
-        // Every .ri file (outside ignored dirs) must be present.
-        let has = |suffix: &str| collected.iter().any(|(p, _)| p.ends_with(suffix));
-        assert!(has("a.ri"),   "a.ri must be in docs, got {collected:?}");
-        assert!(has("b.ri"),   "b.ri must be in docs, got {collected:?}");
-        assert!(has("c.ri"),   "sub/c.ri must be in docs, got {collected:?}");
-
-        // Non-.ri file excluded.
-        assert!(!has("d.txt"), "d.txt must NOT be in docs, got {collected:?}");
-        // .ri inside target/ excluded.
-        assert!(!has("e.ri"),  "target/e.ri must NOT be in docs, got {collected:?}");
-
-        // Exactly three docs expected.
-        assert_eq!(
-            docs.len(), 3,
-            "expected 3 docs (a.ri, b.ri, sub/c.ri), got {} docs: {collected:?}",
-            docs.len()
-        );
-
-        // Open override: a.ri must serve the in-memory text, NOT the disk content.
-        let a_content = collected
-            .iter()
-            .find(|(p, _)| p.ends_with("a.ri"))
-            .map(|(_, c)| c.as_str())
-            .unwrap_or("NOT FOUND");
-        assert_eq!(
-            a_content, "file_a_open",
-            "open override for a.ri must be returned instead of disk content"
-        );
-
-        // b.ri must serve the on-disk text (not in the open map).
-        let b_content = collected
-            .iter()
-            .find(|(p, _)| p.ends_with("b.ri"))
-            .map(|(_, c)| c.as_str())
-            .unwrap_or("NOT FOUND");
-        assert_eq!(
-            b_content, "file_b_on_disk",
-            "b.ri (not in open map) must serve on-disk content"
         );
     }
 

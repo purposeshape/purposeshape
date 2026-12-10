@@ -1,9 +1,12 @@
 //! How the cross-file LSP requests see the workspace's files: the roots its
-//! imports resolve from, fixed once at `initialize`.
+//! imports resolve from, fixed once at `initialize`, and the open buffers whose
+//! text wins over the disk copies.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use reify_compiler::module_dag::dev_stdlib_root;
+use reify_compiler::module_dag::{ModuleResolver, dev_stdlib_root};
+use tower_lsp::lsp_types::Url;
 
 /// The directories a workspace's imports resolve from: user imports from
 /// `root`, `std.*` imports from `stdlib_root`.
@@ -23,12 +26,138 @@ impl WorkspaceRoots {
     }
 }
 
+/// The workspace as one cross-file request sees it: its roots and the text of
+/// every open buffer. Taken under one `ServerState` read lock, so the roots and
+/// the buffer text describe one instant.
+pub(crate) struct WorkspaceSnapshot {
+    roots: WorkspaceRoots,
+    open_docs: HashMap<PathBuf, String>,
+}
+
+impl WorkspaceSnapshot {
+    pub(crate) fn new(roots: WorkspaceRoots, open_docs: HashMap<PathBuf, String>) -> Self {
+        Self { roots, open_docs }
+    }
+
+    /// Map an import path to the target's URL and text, reading an open
+    /// buffer over its disk copy so unsaved edits are seen. `None` when the
+    /// path resolves to no readable file.
+    pub(crate) fn import_resolver(&self) -> impl Fn(&str) -> Option<(Url, String)> + '_ {
+        let resolver = ModuleResolver::new(self.roots.root.clone(), self.roots.stdlib_root.clone());
+        move |import_path: &str| {
+            let path = resolver.resolve_import_path(import_path).ok()?;
+            let source = self
+                .open_docs
+                .get(&path)
+                .cloned()
+                .or_else(|| std::fs::read_to_string(&path).ok())?;
+            let target_uri = Url::from_file_path(&path).ok()?;
+            Some((target_uri, source))
+        }
+    }
+
+    /// Every document of the workspace, each importer included whether open
+    /// or only on disk; see [`build_workspace_docs`].
+    ///
+    /// **Per-request cost:** the disk walk performs O(files) syscalls and
+    /// reads every `*.ri` file under the root on every call, so rename /
+    /// references latency scales linearly with project size and the reads are
+    /// discarded after each request. A persistent incremental index (keyed by
+    /// mtime / dir-generation) is the documented follow-up optimisation.
+    pub(crate) fn documents(&self) -> Vec<(Url, String)> {
+        build_workspace_docs(&self.roots.root, &self.open_docs)
+    }
+}
+
+/// Walk `root` recursively for `*.ri` files and merge with the open-buffer
+/// snapshot so every importer — whether currently open or only on disk — feeds
+/// the cross-file collectors.
+///
+/// Resolution order per file:
+/// 1. If the file's `PathBuf` is a key in `open`, the **in-memory text** wins.
+/// 2. Otherwise the file is **read from disk**; unreadable files are skipped.
+///
+/// Directory pruning: `target`, `.git`, `node_modules`, and any name beginning
+/// with `.` are not descended.  Symlinks are never followed.
+///
+/// Files in `open` but **not** under `root` (e.g. a buffer from a different
+/// project that happens to be open) are appended at the end so the cross-file
+/// collectors still see them.
+fn build_workspace_docs(root: &Path, open: &HashMap<PathBuf, String>) -> Vec<(Url, String)> {
+    let mut docs: Vec<(Url, String)> = Vec::new();
+    // Track canonical paths we emitted to avoid double-including open files.
+    let mut covered: HashSet<PathBuf> = HashSet::new();
+    collect_ri_files(root, &mut docs, &mut covered, open);
+    // Append open buffers that are not under root (cross-root imports).
+    for (path, text) in open {
+        if !covered.contains(path.as_path())
+            && let Ok(url) = Url::from_file_path(path)
+        {
+            docs.push((url, text.clone()));
+        }
+    }
+    docs
+}
+
+/// Recursively collect `*.ri` files from `dir` into `docs`.
+///
+/// See [`build_workspace_docs`] for the full contract.
+fn collect_ri_files(
+    dir: &Path,
+    docs: &mut Vec<(Url, String)>,
+    covered: &mut HashSet<PathBuf>,
+    open: &HashMap<PathBuf, String>,
+) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return, // unreadable dir — silently skip
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Use entry.file_type() (NOT metadata) so symlinks are detected without
+        // following them — the check below skips them unconditionally.
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        // Never follow symlinks.
+        if file_type.is_symlink() {
+            continue;
+        }
+        let file_name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        // Skip hidden entries (names starting with '.').
+        if file_name.starts_with('.') {
+            continue;
+        }
+        if file_type.is_dir() {
+            // Skip well-known build / VCS / package-manager directories.
+            if matches!(file_name.as_str(), "target" | "node_modules") {
+                continue;
+            }
+            collect_ri_files(&path, docs, covered, open);
+        } else if file_type.is_file() && path.extension().and_then(|e| e.to_str()) == Some("ri") {
+            // Open override wins over disk; unreadable disk files are skipped.
+            let text = if let Some(t) = open.get(&path) {
+                t.clone()
+            } else {
+                match std::fs::read_to_string(&path) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                }
+            };
+            if let Ok(url) = Url::from_file_path(&path) {
+                covered.insert(path);
+                docs.push((url, text));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use tower_lsp::lsp_types::Url;
-
     use super::*;
 
     #[test]
@@ -62,5 +191,89 @@ mod tests {
             at(custom_std.join("mymod.ri"), "std mymod")
         );
         assert_eq!(resolve("missing"), None);
+    }
+
+    /// `documents()` walks the workspace root recursively, collects only *.ri
+    /// files, skips ignored directories, and serves a path present in the open
+    /// buffers with its in-memory text instead of its on-disk content.
+    #[test]
+    fn documents_walks_ri_files_and_applies_open_override() {
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-bwd-");
+        let tmp = guard.path().to_path_buf();
+
+        // Two .ri files at root level.
+        std::fs::write(tmp.join("a.ri"), "file_a_on_disk").unwrap();
+        std::fs::write(tmp.join("b.ri"), "file_b_on_disk").unwrap();
+        // One .ri file in a nested subdir — must be discovered recursively.
+        let sub = tmp.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("c.ri"), "file_c_on_disk").unwrap();
+        // A non-.ri file — must be excluded.
+        std::fs::write(tmp.join("d.txt"), "not_ri").unwrap();
+        // A *.ri file inside an ignored dir (target/) — must be excluded.
+        let ignored = tmp.join("target");
+        std::fs::create_dir_all(&ignored).unwrap();
+        std::fs::write(ignored.join("e.ri"), "should_be_ignored").unwrap();
+
+        // `open` override: a.ri uses in-memory text (simulates an open editor buffer).
+        let a_path = tmp.join("a.ri");
+        let mut open: HashMap<PathBuf, String> = HashMap::new();
+        open.insert(a_path.clone(), "file_a_open".to_string());
+
+        let docs =
+            WorkspaceSnapshot::new(WorkspaceRoots::resolve(tmp.clone(), None), open).documents();
+
+        // Collect the (path-suffix, content) pairs for easy assertions.
+        let collected: Vec<(String, String)> = docs
+            .iter()
+            .map(|(url, content)| (url.path().to_string(), content.clone()))
+            .collect();
+
+        // Every .ri file (outside ignored dirs) must be present.
+        let has = |suffix: &str| collected.iter().any(|(p, _)| p.ends_with(suffix));
+        assert!(has("a.ri"), "a.ri must be in docs, got {collected:?}");
+        assert!(has("b.ri"), "b.ri must be in docs, got {collected:?}");
+        assert!(has("c.ri"), "sub/c.ri must be in docs, got {collected:?}");
+
+        // Non-.ri file excluded.
+        assert!(
+            !has("d.txt"),
+            "d.txt must NOT be in docs, got {collected:?}"
+        );
+        // .ri inside target/ excluded.
+        assert!(
+            !has("e.ri"),
+            "target/e.ri must NOT be in docs, got {collected:?}"
+        );
+
+        // Exactly three docs expected.
+        assert_eq!(
+            docs.len(),
+            3,
+            "expected 3 docs (a.ri, b.ri, sub/c.ri), got {} docs: {collected:?}",
+            docs.len()
+        );
+
+        // Open override: a.ri must serve the in-memory text, NOT the disk content.
+        let a_content = collected
+            .iter()
+            .find(|(p, _)| p.ends_with("a.ri"))
+            .map(|(_, c)| c.as_str())
+            .unwrap_or("NOT FOUND");
+        assert_eq!(
+            a_content, "file_a_open",
+            "open override for a.ri must be returned instead of disk content"
+        );
+
+        // b.ri must serve the on-disk text (not in the open map).
+        let b_content = collected
+            .iter()
+            .find(|(p, _)| p.ends_with("b.ri"))
+            .map(|(_, c)| c.as_str())
+            .unwrap_or("NOT FOUND");
+        assert_eq!(
+            b_content, "file_b_on_disk",
+            "b.ri (not in open map) must serve on-disk content"
+        );
     }
 }

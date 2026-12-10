@@ -75,7 +75,7 @@ def rows(root):
                 construct=IMPORT_RESOLVER_CALL,
                 view=rcr.View.CODE,
                 paths=production(root, (LSP_SOURCES,)),
-                baseline=3, target=1,
+                baseline=1, target=1,
                 lowered_by="μ #8769 (one import_resolver over the stdlib root "
                            "resolved at initialize)"),
         rcr.Row(row_id="lsp-method-literal",
