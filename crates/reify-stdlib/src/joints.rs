@@ -202,7 +202,7 @@ pub(crate) fn eval_joints(name: &str, args: &[Value]) -> Option<Value> {
             // the per-kind match below unchanged (task 2688).
             if args.len() == 1 {
                 return Some(if kind == "fixed" {
-                    fixed_identity_transform()
+                    crate::geometry::transform_identity()
                 } else {
                     Value::Undef
                 });
@@ -244,7 +244,7 @@ pub(crate) fn eval_joints(name: &str, args: &[Value]) -> Option<Value> {
                     ) {
                         return Some(Value::Undef);
                     }
-                    fixed_identity_transform()
+                    crate::geometry::transform_identity()
                 }
                 // 3-DOF planar joint: motion_vars is a Value::List of 3 elements
                 // [x_length, y_length, theta_angle].
@@ -1097,32 +1097,6 @@ pub(crate) fn motion_subspace_columns(joint: &Value) -> Option<Vec<SpatialVector
         // 0-DOF fixed joint: 6×0 motion-subspace (empty Vec).
         "fixed" => Some(Vec::new()),
         _ => None,
-    }
-}
-
-/// Construct the canonical identity `Transform` for a 0-DOF fixed joint.
-///
-/// Returns `Value::Transform { rotation: Orientation(w=1, x=0, y=0, z=0),
-/// translation: Vector([length(0.0); 3]) }`.
-///
-/// Shared by the 1-arg ergonomic path (`transform_at(fixed_joint)`, task 2688)
-/// and the 2-arg chain-machinery path (`transform_at(fixed_joint, motion_var)`,
-/// task 2687). Single source of truth — avoids literal drift if the identity
-/// representation ever changes. Mirrors the `make_jacobian` / `make_joint` /
-/// `make_planar` / `make_spherical` helper pattern in this file.
-fn fixed_identity_transform() -> Value {
-    Value::Transform {
-        rotation: Box::new(Value::Orientation {
-            w: 1.0,
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-        }),
-        translation: Box::new(Value::Vector(vec![
-            Value::length(0.0),
-            Value::length(0.0),
-            Value::length(0.0),
-        ])),
     }
 }
 
