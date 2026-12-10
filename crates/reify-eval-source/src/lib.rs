@@ -14,6 +14,7 @@ mod braces;
 mod braces_let_types;
 mod can_read;
 mod collection_counts;
+mod connection;
 mod constructor_auto;
 mod constructor_sites;
 mod count_constraint;
@@ -59,6 +60,7 @@ use std::path::Path;
 use reify_core::Diagnostic;
 
 pub use can_read::written_with_braces;
+pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;

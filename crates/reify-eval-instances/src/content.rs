@@ -4,7 +4,8 @@
 //!
 //! A member table's content is hashed field by field: `Member`, `Argument`,
 //! `Guard`, `DeclaredType`, `MemberOrigin`, `Visibility`, `ArgumentScope`,
-//! `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot` and `KeyedEntry` are
+//! `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot`, `KeyedEntry`,
+//! `Connection` and `Connector` are
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
 //! silently stops covering it. A unit is hashed as its id: its tree and its
@@ -15,8 +16,9 @@ use std::hash::{Hash, Hasher};
 
 use reify_eval_core::Hash128;
 use reify_eval_source::{
-    Argument, ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, ForallOver, Guard,
-    KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId, Visibility,
+    Argument, ArgumentScope, CollectionMember, CollectionRoot, Connection, Connector,
+    DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId,
+    Visibility,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -67,6 +69,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         arguments,
         applied,
         collection,
+        connection,
         branches,
         braces,
         rejected,
@@ -85,12 +88,48 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     hash_arguments(arguments, state);
     applied.hash(state);
     hash_collection(collection.as_ref(), state);
+    hash_connection(connection.as_ref(), state);
     state.write_usize(branches.len());
     for branch in branches {
         hash_table(branch, state);
     }
     hash_braces(braces.as_ref(), state);
     rejected.hash(state);
+}
+
+/// A connect's record, hashed as whether there is one, then each field.
+fn hash_connection<H: Hasher>(connection: Option<&Connection>, state: &mut H) {
+    let Some(Connection {
+        index,
+        left,
+        operator,
+        right,
+        connector,
+        port_mappings,
+        aligns,
+    }) = connection
+    else {
+        state.write_u8(0);
+        return;
+    };
+    state.write_u8(1);
+    index.hash(state);
+    left.hash(state);
+    operator.hash(state);
+    right.hash(state);
+    match connector {
+        None => state.write_u8(0),
+        Some(Connector {
+            definition,
+            arguments,
+        }) => {
+            state.write_u8(1);
+            definition.hash(state);
+            hash_arguments(arguments, state);
+        }
+    }
+    port_mappings.hash(state);
+    aligns.hash(state);
 }
 
 fn hash_objective<H: Hasher>(objective: Option<Sense>, state: &mut H) {

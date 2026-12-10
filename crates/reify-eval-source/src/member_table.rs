@@ -21,6 +21,7 @@ use crate::applied_constraint::{self, AppliedConstraint};
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
+use crate::connection::{self, ConnectWritten, Connection, Connector, Place};
 use crate::constructor_auto::ConstructorAuto;
 use crate::count_constraint;
 use crate::definition_scope::{DefinitionNames, template_cell_type};
@@ -89,6 +90,9 @@ pub struct Member {
     /// collections; `None` for every other kind, and for a member the braces
     /// it is written in reject.
     pub collection: Option<CollectionMember>,
+    /// What a `connect` line writes ([`crate::connection`]); `None` for every
+    /// other form, and for a connect the braces it is written in reject.
+    pub connection: Option<Connection>,
     /// The members a guarded group holds (its then-members, then its
     /// else-members) or a match group holds (one branch per arm); empty for
     /// every other kind. Which are alternatives,
@@ -114,6 +118,11 @@ impl Member {
     /// block's guard alone.
     pub fn branch_is_alternative(&self, branch: usize) -> bool {
         group::is_alternative(self.kind, branch)
+    }
+
+    /// The connector a typed connect makes; `None` for every other member.
+    pub(crate) fn connector(&self) -> Option<&Connector> {
+        self.connection.as_ref()?.connector.as_ref()
     }
 
     /// The tables written inside this member: a group's branches, then the
@@ -370,6 +379,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         collections,
         units: UnitSink::default(),
         next_guard: 0,
+        next_connect: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
         subject_checks: Vec::new(),
@@ -443,6 +453,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         collections,
         units: UnitSink::default(),
         next_guard: 0,
+        next_connect: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
         subject_checks: Vec::new(),
@@ -478,6 +489,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         arguments: Vec::new(),
         applied: None,
         collection: None,
+        connection: None,
         branches: Vec::new(),
         braces: None,
         rejected: false,
@@ -581,6 +593,9 @@ struct BracesIn<'b, 'm> {
     scope: Option<&'b UnitScope<'b, 'm>>,
     /// The `k` of each guard the braces write.
     guards: &'b BracesGuards,
+    /// The definition the braces are about, whose ports and subs a connect
+    /// written in them names; `None` where it does not resolve.
+    place: Option<Place<'b, 'm>>,
     /// The type of each `let` the braces write, and the compile that typed
     /// each untyped one, which is its unit.
     lets: &'b BracesLetTypes<'b>,
@@ -649,6 +664,8 @@ struct Lowering<'l> {
     units: UnitSink,
     /// The `k` the next guard lowered takes.
     next_guard: u64,
+    /// The `k` the next connect lowered takes, among its table's connects.
+    next_connect: u64,
     type_arguments: Vec<DefinitionName>,
     sub_edges: Vec<SubEdge>,
     subject_checks: Vec<SubjectCheck>,
@@ -758,8 +775,13 @@ impl Lowering<'_> {
             MemberDecl::Let(binding) if binding.type_expr.is_none() => None,
             _ => table_type.filter(|ty| **ty != Type::Error).cloned(),
         };
+        let connected = match decl {
+            MemberDecl::Connect(connect) if !rejected => Some(self.connect(connect, written, own)),
+            _ => None,
+        };
         let (collection, unit) = match (decl, counted) {
             _ if rejected => (None, None),
+            _ if let Some(connected) = &connected => (None, connected.unit),
             (_, Some((collection, count))) => self.count(collection, count, own),
             (MemberDecl::ForallConstraint(block), None) => self.forall(block, own),
             (MemberDecl::Sub(sub), None) => (self.collection(sub, written, own), None),
@@ -831,10 +853,38 @@ impl Lowering<'_> {
             arguments,
             applied,
             collection,
+            connection: connected.map(|connected| connected.connection),
             branches: form.branches,
             braces,
             rejected,
         }
+    }
+
+    /// The connect `connect`, written here, numbered next among its table's
+    /// connects.
+    fn connect(
+        &mut self,
+        connect: &reify_ast::ConnectDecl,
+        written: &WrittenIn<'_, '_>,
+        own: Option<&UnitScope<'_, '_>>,
+    ) -> connection::Lowered {
+        let own_place = self.names.template().map(|template| Place {
+            template,
+            module: written.names,
+        });
+        let place = match written.braces {
+            Some(braces) => braces.place.as_ref(),
+            None => own_place.as_ref(),
+        };
+        let at = ConnectWritten {
+            index: self.next_connect,
+            place,
+            text: written.names,
+            braces_of: written.braces.map(|braces| braces.sub),
+            declarer: self.definition,
+        };
+        self.next_connect += 1;
+        connection::lower(connect, &at, own, self.diagnostics, &mut self.units)
     }
 
     /// The collection `decl` gives the count of, and its count, when it is a
@@ -1131,15 +1181,25 @@ impl Lowering<'_> {
         );
         let braces = instance.members.map(|members| {
             let guards = instance.braces_guards();
+            let place = target.as_ref().and_then(|target| {
+                Some(Place {
+                    template: target.template,
+                    module: self.modules.module(target.name.module())?,
+                })
+            });
             let braces = BracesIn {
                 sub: instance.of,
                 scope: units,
                 guards: &guards,
+                place,
                 lets,
             };
+            let outer_connects = std::mem::replace(&mut self.next_connect, 0);
+            let table = self.table(members, &written.in_braces(&braces));
+            self.next_connect = outer_connects;
             MemberTable {
                 unlisted_in_syntax: unlisted_unknowns::in_syntax(members),
-                ..self.table(members, &written.in_braces(&braces))
+                ..table
             }
         });
         (arguments, braces)

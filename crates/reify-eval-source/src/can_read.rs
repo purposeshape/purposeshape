@@ -860,8 +860,8 @@ fn unlisted(frame: Frame<'_>, table: &MemberTable, anchored: &Anchored) -> Vec<U
 /// The unknowns written as an applied constraint definition's or an applied
 /// purpose's `auto` argument, or as a constructor's that has no anchor in
 /// `anchored`, in the
-/// units of `table`'s members, in `frame`, and with `arguments` those its
-/// subs' arguments write.
+/// units of `table`'s members and its connectors' arguments, in `frame`,
+/// and with `arguments` those its subs' arguments write.
 fn unlisted_in_units(
     frame: Frame<'_>,
     table: &MemberTable,
@@ -897,6 +897,9 @@ fn unlisted_in_units(
                 units.extend(written.arguments.iter().flat_map(argument_units));
             }
         }
+        if let Some(connector) = member.connector() {
+            units.extend(connector.arguments.iter().flat_map(argument_units));
+        }
         for unit in units {
             let unlisted = anchored.unlisted(unit, frame.units.get(unit));
             found.extend(
@@ -921,11 +924,17 @@ fn reachable<'d>(
     while let Some(definition) = order.get(next).copied() {
         next += 1;
         walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-            if let DeclaredType::Definition(target) = &member.declared_type
-                && let Some(found) = definitions.get(target)
-                && seen.insert(&found.name)
-            {
-                order.push(found);
+            let connector = member.connector().map(|connector| &connector.definition);
+            let declared = match &member.declared_type {
+                DeclaredType::Definition(target) => Some(target),
+                _ => None,
+            };
+            for target in declared.into_iter().chain(connector) {
+                if let Some(found) = definitions.get(target)
+                    && seen.insert(&found.name)
+                {
+                    order.push(found);
+                }
             }
         });
     }

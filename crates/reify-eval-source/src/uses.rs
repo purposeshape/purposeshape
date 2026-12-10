@@ -93,6 +93,9 @@ impl Uses {
                 }
                 DeclaredType::None | DeclaredType::Written(_) => {}
             }
+            if let Some(connector) = member.connector() {
+                self.add(connector.definition.clone());
+            }
             for held in member.held_tables() {
                 self.of_members(held, declaring, modules);
             }
