@@ -113,6 +113,12 @@ use super::stdlib_inputs::{
 use crate::arg_acceptance::length_spec;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
+/// The kernel solves at σ = 0 on the column's hard-wired pin-pin BCs (lateral
+/// clamp at both end faces plus the axial anchor), which make K SPD, so neither
+/// eigensolve domain failure can occur.
+const SIGMA_ZERO_PIN_PIN_INVARIANT: &str =
+    "buckling eigensolve failed at sigma = 0 on pin-pin BCs, which make K SPD";
+
 /// Trampoline for `solver::buckling`.
 ///
 /// Accepts the seven `value_inputs` corresponding to:
@@ -213,6 +219,7 @@ pub fn solve_buckling_trampoline(
         eigen_max_iters: options.max_iters,
         cg_tolerance: 1e-10,
         cg_max_iter: 10_000,
+        sigma: 0.0,
     };
 
     // ── (6/7/8) BCs + load + kernel — branched on element_order ──────────────
@@ -255,7 +262,8 @@ pub fn solve_buckling_trampoline(
             let f = column.end_load(total_load);
 
             kernel_result =
-                solve_buckling_kernel(column.nodes(), column.tets(), &mat, &bcs, &f, &[], opts);
+                solve_buckling_kernel(column.nodes(), column.tets(), &mat, &bcs, &f, &[], opts)
+                    .unwrap_or_else(|failure| panic!("{SIGMA_ZERO_PIN_PIN_INVARIANT}: {failure:?}"));
             active_nodes = column.nodes(); // borrow directly — no clone needed (P1 active mesh == column.nodes())
         }
 
@@ -302,7 +310,8 @@ pub fn solve_buckling_trampoline(
             f.resize(3 * n_nodes_p2, 0.0);
 
             kernel_result =
-                solve_buckling_kernel_p2(&nodes_p2_storage, &tets_p2, &mat, &bcs, &f, &[], opts);
+                solve_buckling_kernel_p2(&nodes_p2_storage, &tets_p2, &mat, &bcs, &f, &[], opts)
+                    .unwrap_or_else(|failure| panic!("{SIGMA_ZERO_PIN_PIN_INVARIANT}: {failure:?}"));
             active_nodes = &nodes_p2_storage;
         }
     }

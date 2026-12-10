@@ -31,7 +31,7 @@ use crate::assembly::{
 };
 use crate::boundary::DirichletBc;
 use crate::constitutive::IsotropicElastic;
-use crate::eigensolve::{EigenSolverOptions, solve_eigen_shift_invert};
+use crate::eigensolve::{EigenSolverOptions, ShiftInvertFailure, try_solve_eigen_shift_invert};
 use crate::geometric_stiffness::{
     InitialStress3, geometric_element_stiffness_tet_p1, geometric_element_stiffness_tet_p2,
 };
@@ -48,7 +48,7 @@ use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 /// # Defaults
 ///
 /// `n_modes = 10`, `eigen_tol = 1e-8`, `eigen_max_iters = 1000`,
-/// `cg_tolerance = 1e-10`, `cg_max_iter = 5000`.
+/// `cg_tolerance = 1e-10`, `cg_max_iter = 5000`, `sigma = 0.0`.
 #[derive(Debug, Clone)]
 pub struct BucklingKernelOptions {
     /// Number of buckling modes to compute (must be ≥ 1).
@@ -62,6 +62,12 @@ pub struct BucklingKernelOptions {
     pub cg_tolerance: f64,
     /// Maximum CG iteration budget.
     pub cg_max_iter: usize,
+    /// Spectral shift σ in load-multiplier (λ) space, handed to
+    /// [`EigenSolverOptions::sigma`] unchanged: λ is already dimensionless, so
+    /// there is no unit conversion (shift-invert-eigensolve PRD §7). The solve
+    /// returns the `n_modes` eigenvalues nearest σ. Must be finite; `0.0`
+    /// selects the bottom of the spectrum.
+    pub sigma: f64,
 }
 
 impl Default for BucklingKernelOptions {
@@ -72,6 +78,7 @@ impl Default for BucklingKernelOptions {
             eigen_max_iters: 1000,
             cg_tolerance: 1e-10,
             cg_max_iter: 5000,
+            sigma: 0.0,
         }
     }
 }
@@ -102,6 +109,15 @@ pub struct BucklingKernelResult {
     pub pre_stress_per_element: Vec<[[f64; 3]; 3]>,
     /// `true` iff the eigensolver converged for all requested modes.
     pub converged: bool,
+    /// Whether this result is a window around [`shift`](Self::shift) rather
+    /// than the bottom of the spectrum: copied from
+    /// [`EigenSolverResult::shift_skipped_modes`](crate::eigensolve::EigenSolverResult::shift_skipped_modes),
+    /// which states the contract (C5).
+    pub shift_skipped_modes: bool,
+    /// The shift σ the eigensolve actually used: copied from
+    /// [`EigenSolverResult::shift`](crate::eigensolve::EigenSolverResult::shift),
+    /// which states the contract (C5).
+    pub shift: f64,
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +280,79 @@ fn project_with_expansion(
         .expect("expansion-map sub-matrix construction must not violate CSR invariants")
 }
 
+/// The option-only half of both kernels' contract checks.
+fn check_kernel_options(opts: &BucklingKernelOptions) {
+    assert!(opts.n_modes >= 1, "opts.n_modes must be >= 1, got {}", opts.n_modes);
+    assert!(
+        opts.eigen_tol.is_finite() && opts.eigen_tol > 0.0,
+        "opts.eigen_tol must be finite and positive, got {}",
+        opts.eigen_tol,
+    );
+    assert!(
+        opts.eigen_max_iters >= 1,
+        "opts.eigen_max_iters must be >= 1, got {}",
+        opts.eigen_max_iters,
+    );
+    assert!(
+        opts.cg_tolerance.is_finite() && opts.cg_tolerance > 0.0,
+        "opts.cg_tolerance must be finite and positive, got {}",
+        opts.cg_tolerance,
+    );
+    assert!(
+        opts.cg_max_iter >= 1,
+        "opts.cg_max_iter must be >= 1, got {}",
+        opts.cg_max_iter,
+    );
+    assert!(opts.sigma.is_finite(), "opts.sigma must be finite, got {}", opts.sigma);
+}
+
+/// The modes of a buckling eigensolve, expanded to the full DOF space, with the
+/// eigensolver's convergence and shift provenance.
+struct ExpandedModes {
+    modes: Vec<Mode>,
+    converged: bool,
+    shift_skipped_modes: bool,
+    shift: f64,
+}
+
+/// Phases 5 and 6, shared by both element orders: solve `K φ = λ (−K_g) φ` at
+/// `opts.sigma` in the independent-DOF subspace, then expand every mode shape to
+/// the full DOF space through `expansion`.
+fn solve_and_expand_modes(
+    k_red: &SparseRowMat<usize, f64>,
+    neg_k_g_red: &SparseRowMat<usize, f64>,
+    expansion: &[Vec<(usize, f64)>],
+    opts: &BucklingKernelOptions,
+) -> Result<ExpandedModes, ShiftInvertFailure> {
+    let eigen_opts = EigenSolverOptions {
+        n_modes: opts.n_modes,
+        tol: opts.eigen_tol,
+        max_iters: opts.eigen_max_iters,
+        sigma: opts.sigma,
+    };
+    let eig = try_solve_eigen_shift_invert(k_red, neg_k_g_red, eigen_opts)?;
+
+    let n_full = expansion.len();
+    let mut modes: Vec<Mode> = Vec::with_capacity(eig.eigenvalues.len());
+    for i in 0..eig.eigenvalues.len() {
+        let phi_red = eig.eigenvectors.col_as_slice(i);
+        let mut mode_shape = vec![0.0_f64; n_full];
+        for (g, entry) in mode_shape.iter_mut().enumerate() {
+            for &(r, w) in &expansion[g] {
+                *entry += w * phi_red[r];
+            }
+        }
+        modes.push(Mode { eigenvalue: eig.eigenvalues[i], mode_shape });
+    }
+
+    Ok(ExpandedModes {
+        modes,
+        converged: eig.converged,
+        shift_skipped_modes: eig.shift_skipped_modes,
+        shift: eig.shift,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -302,14 +391,21 @@ fn project_with_expansion(
 /// 4. **Generalized eigensolve** — `K_red φ_red = λ (−K_g_red) φ_red`.
 /// 5. **Mode-shape expansion** — expand to full DOF space via the expansion map.
 ///
+/// # Errors
+///
+/// The eigensolve's domain failures, as [`try_solve_eigen_shift_invert`]
+/// reports them: [`ShiftInvertFailure::KNotSpd`] when `K` is not SPD (an
+/// under-constrained model), and [`ShiftInvertFailure::ShiftAtEigenvalue`] when
+/// `opts.sigma` lies on an eigenvalue so `K − σ(−K_g)` is singular.
+///
 /// # Panics
 ///
 /// - `f.len() != 3 * nodes.len()`
 /// - `opts.n_modes < 1`
 /// - Any `bc.dof >= 3 * nodes.len()`
 /// - Any MPC violation (see `mpcs` arg description above).
-/// - Invalid solver option values (non-positive / non-finite tolerances or
-///   zero iteration budgets).
+/// - Invalid solver option values (non-positive / non-finite tolerances, zero
+///   iteration budgets, or a non-finite `opts.sigma`).
 /// - The pre-stress CG solve exhausts its iteration budget without converging
 ///   (fails loud per the Task-2544 contract-explicitness convention).
 ///
@@ -320,10 +416,11 @@ fn project_with_expansion(
 ///
 /// # Implementation sync note
 ///
-/// [`solve_buckling_kernel_p2`] is the P2 sibling of this function. The two share
-/// identical DOF-space machinery (contract checks, expansion map, `f_red`/`u_full`
-/// projection, CG solve, generalized eigensolve, and mode-shape expansion). If you
-/// fix a bug in either path, apply the same fix to the other. The material
+/// [`solve_buckling_kernel_p2`] is the P2 sibling of this function. The option
+/// checks, the generalized eigensolve and the mode-shape expansion are shared
+/// helpers. The rest of the DOF-space machinery (expansion map, `f_red`/`u_full`
+/// projection, CG solve) is duplicated: if you fix a bug in either path, apply
+/// the same fix to the other. The material
 /// differences in the P2 path are the connectivity type (`[usize;10]`),
 /// `ElementOrder::P2` for K_e, `element_stress_p2`, and
 /// `geometric_element_stiffness_tet_p2`.
@@ -335,7 +432,7 @@ pub fn solve_buckling_kernel(
     f: &[f64],
     mpcs: &[MpcRow],
     opts: BucklingKernelOptions,
-) -> BucklingKernelResult {
+) -> Result<BucklingKernelResult, ShiftInvertFailure> {
     // ---- Contract checks ---------------------------------------------------
     assert_eq!(
         f.len(),
@@ -344,27 +441,7 @@ pub fn solve_buckling_kernel(
         f.len(),
         3 * nodes.len(),
     );
-    assert!(opts.n_modes >= 1, "opts.n_modes must be >= 1, got {}", opts.n_modes);
-    assert!(
-        opts.eigen_tol.is_finite() && opts.eigen_tol > 0.0,
-        "opts.eigen_tol must be finite and positive, got {}",
-        opts.eigen_tol,
-    );
-    assert!(
-        opts.eigen_max_iters >= 1,
-        "opts.eigen_max_iters must be >= 1, got {}",
-        opts.eigen_max_iters,
-    );
-    assert!(
-        opts.cg_tolerance.is_finite() && opts.cg_tolerance > 0.0,
-        "opts.cg_tolerance must be finite and positive, got {}",
-        opts.cg_tolerance,
-    );
-    assert!(
-        opts.cg_max_iter >= 1,
-        "opts.cg_max_iter must be >= 1, got {}",
-        opts.cg_max_iter,
-    );
+    check_kernel_options(&opts);
     for bc in bcs {
         assert!(
             bc.dof < 3 * nodes.len(),
@@ -480,34 +557,17 @@ pub fn solve_buckling_kernel(
         assemble_global_stiffness(n_nodes, &neg_k_g_assembly, AssemblyMode::Deterministic);
     let neg_k_g_red = project_with_expansion(&neg_k_g_full, &expansion, n_indep);
 
-    // ---- Phase 5: generalized eigensolve K φ = λ (−K_g) φ ------------------
-    let eigen_opts = EigenSolverOptions {
-        n_modes: opts.n_modes,
-        tol: opts.eigen_tol,
-        max_iters: opts.eigen_max_iters,
-        sigma: 0.0,
-    };
-    let eig = solve_eigen_shift_invert(&k_red, &neg_k_g_red, eigen_opts);
+    // ---- Phases 5–6: eigensolve at opts.sigma + mode-shape expansion -------
+    let eig = solve_and_expand_modes(&k_red, &neg_k_g_red, &expansion, &opts)?;
 
-    // ---- Phase 6: expand mode shapes to full DOF space ----------------------
-    let mut modes: Vec<Mode> = Vec::with_capacity(eig.eigenvalues.len());
-    for i in 0..eig.eigenvalues.len() {
-        let phi_red = eig.eigenvectors.col_as_slice(i);
-        let mut mode_shape = vec![0.0_f64; 3 * n_nodes];
-        for g in 0..3 * n_nodes {
-            for &(r, w) in &expansion[g] {
-                mode_shape[g] += w * phi_red[r];
-            }
-        }
-        modes.push(Mode { eigenvalue: eig.eigenvalues[i], mode_shape });
-    }
-
-    BucklingKernelResult {
-        modes,
+    Ok(BucklingKernelResult {
+        modes: eig.modes,
         pre_stress_displacement: u_full,
         pre_stress_per_element,
         converged: eig.converged,
-    }
+        shift_skipped_modes: eig.shift_skipped_modes,
+        shift: eig.shift,
+    })
 }
 
 /// Orchestrate the four-phase buckling pipeline for a P2 (quadratic, 10-node)
@@ -530,17 +590,15 @@ pub fn solve_buckling_kernel(
 /// 10-node `[usize;10]` type-level difference. See the design decisions in
 /// `.task/plan.json` for the full rationale.
 ///
-/// # Panics
+/// # Errors and panics
 ///
 /// Same contract as [`solve_buckling_kernel`] — see that function's documentation
-/// for the complete list.
+/// for the complete lists.
 ///
 /// # Implementation sync note
 ///
-/// [`solve_buckling_kernel`] is the P1 counterpart of this function. The two share
-/// identical DOF-space machinery (contract checks, expansion map, `f_red`/`u_full`
-/// projection, CG solve, generalized eigensolve, and mode-shape expansion). If you
-/// fix a bug in either path, apply the same fix to the other.
+/// [`solve_buckling_kernel`] is the P1 counterpart of this function; its sync note
+/// says which machinery is shared and which is duplicated.
 #[allow(clippy::needless_range_loop)]
 pub fn solve_buckling_kernel_p2(
     nodes: &[[f64; 3]],
@@ -550,7 +608,7 @@ pub fn solve_buckling_kernel_p2(
     f: &[f64],
     mpcs: &[MpcRow],
     opts: BucklingKernelOptions,
-) -> BucklingKernelResult {
+) -> Result<BucklingKernelResult, ShiftInvertFailure> {
     // ---- Contract checks ---------------------------------------------------
     assert_eq!(
         f.len(),
@@ -559,27 +617,7 @@ pub fn solve_buckling_kernel_p2(
         f.len(),
         3 * nodes.len(),
     );
-    assert!(opts.n_modes >= 1, "opts.n_modes must be >= 1, got {}", opts.n_modes);
-    assert!(
-        opts.eigen_tol.is_finite() && opts.eigen_tol > 0.0,
-        "opts.eigen_tol must be finite and positive, got {}",
-        opts.eigen_tol,
-    );
-    assert!(
-        opts.eigen_max_iters >= 1,
-        "opts.eigen_max_iters must be >= 1, got {}",
-        opts.eigen_max_iters,
-    );
-    assert!(
-        opts.cg_tolerance.is_finite() && opts.cg_tolerance > 0.0,
-        "opts.cg_tolerance must be finite and positive, got {}",
-        opts.cg_tolerance,
-    );
-    assert!(
-        opts.cg_max_iter >= 1,
-        "opts.cg_max_iter must be >= 1, got {}",
-        opts.cg_max_iter,
-    );
+    check_kernel_options(&opts);
     for bc in bcs {
         assert!(
             bc.dof < 3 * nodes.len(),
@@ -697,34 +735,17 @@ pub fn solve_buckling_kernel_p2(
         assemble_global_stiffness(n_nodes, &neg_k_g_assembly, AssemblyMode::Deterministic);
     let neg_k_g_red = project_with_expansion(&neg_k_g_full, &expansion, n_indep);
 
-    // ---- Phase 5: generalized eigensolve K φ = λ (−K_g) φ ------------------
-    let eigen_opts = EigenSolverOptions {
-        n_modes: opts.n_modes,
-        tol: opts.eigen_tol,
-        max_iters: opts.eigen_max_iters,
-        sigma: 0.0,
-    };
-    let eig = solve_eigen_shift_invert(&k_red, &neg_k_g_red, eigen_opts);
+    // ---- Phases 5–6: eigensolve at opts.sigma + mode-shape expansion -------
+    let eig = solve_and_expand_modes(&k_red, &neg_k_g_red, &expansion, &opts)?;
 
-    // ---- Phase 6: expand mode shapes to full DOF space ----------------------
-    let mut modes: Vec<Mode> = Vec::with_capacity(eig.eigenvalues.len());
-    for i in 0..eig.eigenvalues.len() {
-        let phi_red = eig.eigenvectors.col_as_slice(i);
-        let mut mode_shape = vec![0.0_f64; 3 * n_nodes];
-        for g in 0..3 * n_nodes {
-            for &(r, w) in &expansion[g] {
-                mode_shape[g] += w * phi_red[r];
-            }
-        }
-        modes.push(Mode { eigenvalue: eig.eigenvalues[i], mode_shape });
-    }
-
-    BucklingKernelResult {
-        modes,
+    Ok(BucklingKernelResult {
+        modes: eig.modes,
         pre_stress_displacement: u_full,
         pre_stress_per_element,
         converged: eig.converged,
-    }
+        shift_skipped_modes: eig.shift_skipped_modes,
+        shift: eig.shift,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -737,6 +758,10 @@ mod tests {
     use crate::boundary::DirichletBc;
     use crate::constitutive::IsotropicElastic;
     use crate::mpc::MpcRow;
+
+    /// Every fixture here solves at σ = 0 on a supported pencil, so the
+    /// eigensolve's domain failures are unreachable.
+    const SIGMA_ZERO_SOLVES: &str = "the fixture's K is SPD and sigma = 0 sits on no eigenvalue";
 
     // -----------------------------------------------------------------------
     // Shared fixture: single 1×1×1 m brick split into 6 P1 tets.
@@ -832,9 +857,11 @@ mod tests {
             eigen_max_iters: 100,
             cg_tolerance: 1e-10,
             cg_max_iter: 1000,
+            sigma: 0.0,
         };
 
-        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts);
+        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts)
+            .expect(SIGMA_ZERO_SOLVES);
 
         // n_free = 24 - 20 = 4; dense-fallback returns min(4, n_modes=3) = 3 modes.
         // Assert ≥ 1 to stay tolerant if the actual count diverges.
@@ -908,10 +935,12 @@ mod tests {
             eigen_max_iters: 100,
             cg_tolerance: 1e-10,
             cg_max_iter: 1000,
+            sigma: 0.0,
         };
 
         // New 7-arg signature: mpcs = &[] (empty slice).
-        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts);
+        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts)
+            .expect(SIGMA_ZERO_SOLVES);
 
         assert!(result.converged, "eigensolve must converge on n_free=4 system");
         assert!(!result.modes.is_empty(), "expect at least 1 mode; got {}", result.modes.len());
@@ -957,9 +986,11 @@ mod tests {
             eigen_max_iters: 100,
             cg_tolerance: 1e-10,
             cg_max_iter: 1000,
+            sigma: 0.0,
         };
 
-        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[mpc], opts);
+        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[mpc], opts)
+            .expect(SIGMA_ZERO_SOLVES);
 
         // (a) Eigensolve must converge.
         assert!(result.converged, "eigensolve must converge with one MPC");
@@ -1048,9 +1079,11 @@ mod tests {
             eigen_max_iters: 100,
             cg_tolerance: 1e-10,
             cg_max_iter: 1000,
+            sigma: 0.0,
         };
 
-        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts);
+        let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts)
+            .expect(SIGMA_ZERO_SOLVES);
 
         // (a) Eigensolve must converge for the 4-free-DOF fixture.
         assert!(result.converged, "eigensolve must converge on n_free=4 system");
@@ -1281,10 +1314,12 @@ mod tests {
             eigen_max_iters: 200,
             cg_tolerance: 1e-10,
             cg_max_iter: 2000,
+            sigma: 0.0,
         };
 
         let result =
-            solve_buckling_kernel_p2(&nodes_p2, &tets_p2, &material, &bcs, &f, &[], opts);
+            solve_buckling_kernel_p2(&nodes_p2, &tets_p2, &material, &bcs, &f, &[], opts)
+            .expect(SIGMA_ZERO_SOLVES);
 
         // (a) shape assertions
         assert!(
@@ -1357,10 +1392,12 @@ mod tests {
             eigen_max_iters: 200,
             cg_tolerance: 1e-10,
             cg_max_iter: 2000,
+            sigma: 0.0,
         };
 
         let result =
-            solve_buckling_kernel_p2(&nodes_p2, &tets_p2, &material, &bcs, &f, &[], opts.clone());
+            solve_buckling_kernel_p2(&nodes_p2, &tets_p2, &material, &bcs, &f, &[], opts.clone())
+            .expect(SIGMA_ZERO_SOLVES);
 
         // (c) Uniform axial pre-stress: σ_zz ≈ −F for all 6 tets.
         //     25% tolerance — the long-diagonal 6-tet decomposition breaks
@@ -1409,7 +1446,8 @@ mod tests {
             &f_mpc,
             &[mpc],
             opts,
-        );
+        )
+        .expect(SIGMA_ZERO_SOLVES);
 
         assert!(result_mpc.converged, "eigensolve must converge with one P2 MPC");
 
