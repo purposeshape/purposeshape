@@ -5,12 +5,13 @@
 //! `no_stale_undef_invariant_gate` (its deliberately-undef fixture test and its
 //! task-5578/6662 `build()`-surface suite) and `harness_corpus_gates`'s unified
 //! corpus sweep — and a module cannot be shared across integration-test crate
-//! roots, so each root declares this file with
-//! `#[path = "common/eval_gate_support.rs"] mod eval_gate_support;`. Corpus
+//! roots, so each including root declares this file by a `#[path]` relative to
+//! itself: `common/eval_gate_support.rs` from a flat standalone,
+//! `../common/eval_gate_support.rs` from a `harness_*/main.rs` root. Corpus
 //! discovery is not here: it lives in `reify_test_support::examples_corpus`.
 //!
 //! That `#[path]` form, rather than `mod common;`, follows the established
-//! `common/differential.rs` precedent (`harness_cache.rs`): declaring
+//! `common/differential.rs` precedent (`harness_cache`): declaring
 //! `tests/common/mod.rs` would pull its 312 unrelated lines into every consumer's
 //! compile unit for nothing. Like `differential.rs`, this file is deliberately
 //! NOT declared in `common/mod.rs`.

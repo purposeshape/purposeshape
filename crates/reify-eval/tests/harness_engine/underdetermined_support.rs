@@ -2,13 +2,10 @@
 //! `let_tracing_transitive_e2e` and `instance_path_underdetermined_e2e` — and
 //! for task #5469's (PRD2 γ) `discrete_default_on_e2e`.
 //!
-//! Registered from `harness_engine.rs` with an explicit `#[path]`, like every
-//! other module in this binary — see the anti-re-accretion rationale there.
-//!
 //! # Why this exists (review suggestion 5)
 //!
-//! Both e2e modules landed in the same change, both are `#[path]`-registered
-//! into the SAME test binary, and both carried byte-identical copies of these
+//! Both e2e modules landed in the same change, both are declared in the SAME
+//! test binary, and both carried byte-identical copies of these
 //! three helpers — roughly seventy lines of copy-paste inside ONE compilation
 //! unit, not across a crate boundary. Two forks of one file drift: a fix to the
 //! production-registry wiring, or to what counts as a `Severity::Error`, would

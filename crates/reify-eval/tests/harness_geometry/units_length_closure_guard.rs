@@ -89,7 +89,7 @@
 //! shrinking ratchet, so `scripts/check-harness-baseline-registration.sh` routes
 //! a new test into the consolidated harness for its subsystem instead. This
 //! guard therefore lives at `tests/harness_geometry/units_length_closure_guard.rs`,
-//! declared from `harness_geometry.rs` with the mandatory `#[path]`, alongside
+//! declared by a `mod` line in the `harness_geometry` root, alongside
 //! the Contract C length-units siblings (`geometry_length_args_units_e2e`,
 //! `primitive_profile_length_units_e2e`, `modify_sweep_length_units_e2e`,
 //! `transform_translation_length_units_e2e`) it generalizes. Consequences to

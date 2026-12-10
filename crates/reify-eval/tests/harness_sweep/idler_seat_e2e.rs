@@ -989,7 +989,7 @@ fn idler_seat_clears_the_tendon() {
 // standalone sketch because v0.1 has no cross-file import — is loaded by
 // [`super::capstan_groove_e2e`], which OWNS its fixtures for the whole compile
 // unit. This module consumes them rather than making its own: both modules are
-// `#[path]`-included into the SAME `harness_sweep` binary, so a second trio
+// declared in the SAME `harness_sweep` binary, so a second trio
 // would read, parse, stdlib-compile and constraint-check the file twice and
 // OCCT-tessellate it twice — the ~5 s pipeline again, plus a second kernel
 // actor for a solid already in memory. Reusing them also extends that module's
