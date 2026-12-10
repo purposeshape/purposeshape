@@ -178,6 +178,7 @@ test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Carg
 # --- AUDITED-NO-ROW (audited; an E1-E4 input, see the rubric above) ----------
 # AUDITED-NO-ROW test_affected_crates_lib.sh E1 runs `cargo fetch --locked` over the real workspace against the real CARGO_HOME (test_affected_crates_lib.sh _acl_fetch_cargo_inputs, the "Cargo inputs" block)
 # AUDITED-NO-ROW test_agent_cargo_shim.sh E2 SKIPs when the kernel lacks /proc/pressure/cpu, a host capability probe (test_agent_cargo_shim.sh, its `[ ! -r /proc/pressure/cpu ]` SKIP guard)
+# AUDITED-NO-ROW test_analysis_stratum_ratchet.sh E4 sweeps crates/*/src/**/*.rs and gui/src-tauri/src/**/*.rs (test_analysis_stratum_ratchet.py, the wire-codec-copy row's scan)
 # AUDITED-NO-ROW test_canon_cache_host.sh E2 SKIPs when bwrap cannot enter a mount namespace or rclone is absent (test_canon_cache_host.py setUp)
 # AUDITED-NO-ROW test_canon_interactive.sh E2 SKIPs when bwrap cannot enter a mount namespace (test_canon_interactive.py test_e_a_login_shell_build_in_a_fresh_tree_runs_at_canon, namespace_unavailable_reason)
 # AUDITED-NO-ROW test_canon_launch_sites.sh E2 SKIPs when bwrap cannot enter a mount namespace (test_canon_launch_sites.py setUp, namespace_unavailable_reason)
