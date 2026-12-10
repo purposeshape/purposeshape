@@ -158,3 +158,37 @@ fn short_multibyte_diagnostic_is_unchanged() {
         &errors,
     );
 }
+
+// ── a connect entry missing a field is reported by the leaf refusal alone ──
+
+#[test]
+fn connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback() {
+    // A dropped trailing token survives as a MISSING node inside the field, which makes the
+    // entry faulty and silently skipped; a dropped leading token recovers as an ERROR with no
+    // entry node at all. Either way the only connect diagnostic is the leaf's bounded refusal,
+    // so `lower_connect_body`'s field-absent fallbacks, which need a NON-faulty entry lacking a
+    // mandatory field, are unreachable on any tree-sitter CST.
+    const CLEAN_CST_FALLBACK_PREFIXES: [&str; 2] =
+        ["connect parameter missing name", "incomplete port mapping"];
+    let missing_field_bodies = [
+        "grade =",  // parameter value missing: `value: (MISSING number_literal)`
+        "shaft ->", // port mapping `to` missing: `to: (MISSING identifier)`
+        "= 8.8",    // parameter name missing: ERROR, no parameter node
+        "-> shaft", // port mapping `from` missing: ERROR, no mapping node
+    ];
+    for body in missing_field_bodies {
+        let source =
+            format!("structure S {{ port a : out T  port b : in T  connect a -> b {{ {body} }} }}");
+        let errors = parse_errors(&source);
+        assert!(
+            !errors.is_empty(),
+            "expected the malformed source {source:?} to produce diagnostics, got none"
+        );
+        for prefix in CLEAN_CST_FALLBACK_PREFIXES {
+            assert!(
+                errors.iter().all(|e| !e.message.starts_with(prefix)),
+                "expected no {prefix:?} fallback for {source:?}, got: {errors:?}"
+            );
+        }
+    }
+}
