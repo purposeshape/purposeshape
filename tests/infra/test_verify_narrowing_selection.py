@@ -276,7 +276,7 @@ SELECTION_SCENARIOS = {
     "staged .task/ only": SelectionScenario("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
     "branch added top-level test": SelectionScenario("branch", branch_commit(KLOC_ELIGIBLE_TEST), (KLOC,)),
     "branch modified harness root": SelectionScenario(
-        "branch", branch_commit("crates/reify-eval/tests/harness_cache.rs"), (KLOC,)
+        "branch", branch_commit("crates/reify-eval/tests/harness_cache/main.rs"), (KLOC,)
     ),
     "branch modified standalone": SelectionScenario(
         "branch", branch_commit("crates/reify-eval/tests/achieved_repr_tol.rs")

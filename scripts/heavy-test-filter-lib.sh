@@ -76,11 +76,11 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # dropped: tests/infra/test_heavy_filter_atoms.sh Assertion F has taken over as
 # the standing guard. Its announce-or-assert branch has flipped from the INERT
 # banner to the hard `mod fea_in_the_loop_producer;` assertion against
-# crates/reify-eval/tests/harness_fea_solver_e2e.rs, so any FUTURE rename or
+# crates/reify-eval/tests/harness_fea_solver_e2e/main.rs, so any FUTURE rename or
 # re-homing of the submodule now fails that assertion instead of silently
 # emptying this filterset. Do not re-home the submodule to another harness
 # binary without editing the atom below in the same diff -- task 4880's own
-# kLOC-cap split (harness_process_dfm.rs) deliberately moved the process_dfm_*
+# kLOC-cap split (harness_process_dfm) deliberately moved the process_dfm_*
 # group out of harness_fea_solver_e2e rather than this submodule, for that
 # reason.
 #
