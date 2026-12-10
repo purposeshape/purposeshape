@@ -3,6 +3,7 @@
 //! Names fixed by docs/prds/v0_6/assembly-derivation-toolbox.md §8 contract (v);
 //! semantics in docs/reify-stdlib-reference.md ("Axis-line rotations").
 
+use std::borrow::Cow;
 use std::f64::consts::PI;
 
 use reify_core::{Diagnostic, DimensionVector};
@@ -16,15 +17,39 @@ use crate::orientation::{axis_angle_orientation, non_direction_diagnostic};
 /// this list against the compiler's orientation families.
 pub const AXIS_LINE_ROTATION_DISPATCH_NAMES: &[&str] = &["rotation_about", "c2_about"];
 
+/// One call's arguments, read by position. [`read_call`] is the only place
+/// either builtin's call shape is spelled, so the evaluator and [`diagnose`]
+/// cannot disagree about which shapes are accepted or where `dir` sits.
+struct AxisLineCall<'a> {
+    pivot: &'a Value,
+    dir: &'a Value,
+    angle: Cow<'a, Value>,
+}
+
+/// `None` for any other name or a wrong arity: the call is a silent Undef.
+fn read_call<'a>(name: &str, args: &'a [Value]) -> Option<AxisLineCall<'a>> {
+    match (name, args) {
+        ("rotation_about", [pivot, dir, angle]) => Some(AxisLineCall {
+            pivot,
+            dir,
+            angle: Cow::Borrowed(angle),
+        }),
+        ("c2_about", [pivot, dir]) => Some(AxisLineCall {
+            pivot,
+            dir,
+            angle: Cow::Owned(Value::angle(PI)),
+        }),
+        _ => None,
+    }
+}
+
 pub(crate) fn eval_axis_line_rotation(name: &str, args: &[Value]) -> Option<Value> {
     if !AXIS_LINE_ROTATION_DISPATCH_NAMES.contains(&name) {
         return None;
     }
-    Some(match (name, args) {
-        ("rotation_about", [point, dir, angle]) => rotation_about(point, dir, angle),
-        ("c2_about", [point, dir]) => rotation_about(point, dir, &Value::angle(PI)),
-        _ => Value::Undef,
-    })
+    Some(read_call(name, args).map_or(Value::Undef, |call| {
+        rotation_about(call.pivot, call.dir, &call.angle)
+    }))
 }
 
 /// The post-`Undef` classifier: an Error `ArgTypeMismatch` when a correctly
@@ -32,10 +57,7 @@ pub(crate) fn eval_axis_line_rotation(name: &str, args: &[Value]) -> Option<Valu
 /// otherwise: a wrong arity or a pivot fault stays a silent Undef, and an
 /// Undef `dir` was diagnosed where it arose.
 pub fn diagnose(name: &str, args: &[Value]) -> Option<Diagnostic> {
-    let dir = match (name, args) {
-        ("rotation_about", [_, dir, _]) | ("c2_about", [_, dir]) => dir,
-        _ => return None,
-    };
+    let AxisLineCall { dir, .. } = read_call(name, args)?;
     if dir.is_undef() {
         return None;
     }
