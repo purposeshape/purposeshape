@@ -43,6 +43,7 @@ def production(root, globs, excluded=()):
 MODULE_PATH_FROM_NAME = re.compile(r'\bModulePath::single\((?!\s*")')
 STDLIB_ROOT_LITERAL = re.compile(r'"crates/reify-compiler/stdlib"')
 IMPORT_RESOLVER_CALL = re.compile(r'\.resolve_import_path\(')
+LSP_METHOD_LITERAL = re.compile(r'"(?:textDocument/[A-Za-z]*|initialized?|shutdown)"')
 
 
 def rows(root):
@@ -74,6 +75,13 @@ def rows(root):
                 baseline=3, target=1,
                 lowered_by="μ #8769 (one import_resolver over the stdlib root "
                            "resolved at initialize)"),
+        rcr.Row(row_id="lsp-method-literal",
+                construct=LSP_METHOD_LITERAL,
+                view=rcr.View.STARTS_IN_CODE,
+                paths=production(root, (LSP_SOURCES, GUI_SOURCES), (LSP_METHOD_HOME,)),
+                baseline=23, target=1,
+                lowered_by="κ #8760 (LspMethod); 1 held: gui debug_server.rs's MCP "
+                           "`initialize`, an MCP method, not an LSP one"),
     )
 
 
