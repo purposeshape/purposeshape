@@ -225,6 +225,14 @@ What the 32 caught do not show: a variant that changes only how many index entri
     - `Confirming::walk_on`: `!` deleted in `moved` (nine walks still running).
     - `Confirming::working` empty (the two-cells chain walk still running).
     - `Confirming::end` doing nothing (23 walks still running).
+- `budget.rs`: 10 mutants: 7 caught, 1 missed, 2 unviable, 0 timed out.
+  - Missed: `Allowance::is_bounded` always true.
+- `kept.rs`: 8 mutants: 2 caught, 0 missed, 1 unviable, 5 timed out. The gate ran in 160 to 290 s under this run's other mutants, so these five are well past the host's load.
+  - Timed out, with no gate test failed (the two-cells chain and two-cells requests walks still running in each):
+    - `kept::inherits`: always true; `||` in place of `&&`.
+    - `kept::take_over`: `*=` in place of `+=` on `removed`, at the keepers released and at the entries removed. By reading, `removed` feeds only `index_entries_touched`.
+  - Timed out, with gate tests failed first, so caught by the gate as well:
+    - `kept::take_over`: `-=` in place of `+=` on `removed` at the entries removed (4 failed: the depth chain and the ring walks).
 
 To apply a variant again: make the edit, run the command under "Run it", read the printed session against the row, and `git checkout -- crates/reify-eval-core/src`.
 
