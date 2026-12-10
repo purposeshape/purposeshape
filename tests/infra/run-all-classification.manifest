@@ -294,6 +294,7 @@ test_test_helpers.sh pool
 test_test_pycache_gitignored.sh pool
 test_test_run_semaphore.sh pool
 test_thin_warm_lane.sh pool
+test_tooling_front_end_ratchet.sh pool
 test_trampoline_decode_ratchet.sh pool
 test_tree_sitter_abi_pin.sh pool
 test_tree_sitter_generate_without_cli.sh pool

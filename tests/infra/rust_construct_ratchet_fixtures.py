@@ -54,6 +54,15 @@ def reverted_edit(root, rel, text, mode="a"):
             path.write_bytes(before)
 
 
+@contextmanager
+def appended_sample(root, rel, line):
+    """Append `line` to `rel` inside one more rust_fn for the block's duration,
+    yielding the 'path:line' it lands on: the line after the fn's opening line."""
+    start = (root / rel).read_text(encoding="utf-8").count("\n")
+    with reverted_edit(root, rel, rust_fn(line)):
+        yield f"{rel}:{start + 2}"
+
+
 class TempRoot(unittest.TestCase):
     """A per-test temp dir standing in for the repo root."""
 
