@@ -333,3 +333,138 @@ fn faulty_chain_is_refused_at_the_missing_element() {
     );
     assert!(structure(&module, "S").members.is_empty());
 }
+
+#[track_caller]
+fn only_declaration(module: &ParsedModule) -> &Declaration {
+    match module.declarations.as_slice() {
+        [declaration] => declaration,
+        other => panic!("expected one declaration, got {other:?}"),
+    }
+}
+
+/// The module's only error is exactly `message`, starting at `offset`.
+#[track_caller]
+fn assert_sole_refusal(module: &ParsedModule, message: &str, offset: usize) {
+    let error = sole_error_starting_with(module, message);
+    assert_eq!(error.message, message);
+    assert_starts_at(error, offset);
+}
+
+#[test]
+fn faulty_associated_type_is_refused_and_its_structure_kept() {
+    let source = "structure S {\n  type X = List<1 +>\n  param a: Real = 1\n}\n";
+    let module = parse(source);
+    assert_sole_refusal(
+        &module,
+        "invalid associated type: type X = List<1 +>",
+        offset_of(source, "+>", 0),
+    );
+    assert_eq!(member_names(&structure(&module, "S").members), ["param a"]);
+}
+
+#[test]
+fn faulty_function_signature_is_refused_and_its_trait_kept() {
+    let source = "trait T {\n  fn g(self, x: ) -> Real\n  fn f(self) -> Real\n}\n";
+    let module = parse(source);
+    assert_sole_refusal(
+        &module,
+        "invalid function signature: fn g(self, x: ) -> Real",
+        offset_of(source, "x:", "x:".len()),
+    );
+    let Declaration::Trait(t) = only_declaration(&module) else {
+        panic!("expected trait T, got {:?}", module.declarations);
+    };
+    assert_eq!(member_names(&t.members), ["fn f"]);
+}
+
+#[test]
+fn trait_body_pragma_fault_is_refused_and_the_fn_kept() {
+    let source = "trait T {\n  #frob(0.1,,)\n  fn f(self) -> Real\n}\n";
+    let module = parse(source);
+    assert_sole_refusal(
+        &module,
+        "invalid pragma: #frob(0.1,,)",
+        offset_of(source, ",,", 0),
+    );
+    let Declaration::Trait(t) = only_declaration(&module) else {
+        panic!("expected trait T, got {:?}", module.declarations);
+    };
+    assert!(t.pragmas.is_empty(), "{:?}", t.pragmas);
+    assert_eq!(member_names(&t.members), ["fn f"]);
+}
+
+#[test]
+fn purpose_body_default_fault_is_refused_and_the_member_kept() {
+    let source = "purpose P(s: S) {\n  default Length = (1 +)\n  let a = 1\n}\n";
+    let module = parse(source);
+    assert_sole_refusal(
+        &module,
+        "invalid default declaration: default Length = (1 +)",
+        offset_of(source, "1 +", "1 +".len()),
+    );
+    let Declaration::Purpose(p) = only_declaration(&module) else {
+        panic!("expected purpose P, got {:?}", module.declarations);
+    };
+    assert!(p.defaults.is_empty(), "{:?}", p.defaults);
+    assert_eq!(member_names(&p.members), ["let a"]);
+}
+
+#[test]
+fn purpose_body_pragma_fault_is_refused_and_the_member_kept() {
+    let source = "purpose P(s: S) {\n  #frob(0.1,,)\n  let a = 1\n}\n";
+    let module = parse(source);
+    assert_sole_refusal(
+        &module,
+        "invalid pragma: #frob(0.1,,)",
+        offset_of(source, ",,", 0),
+    );
+    let Declaration::Purpose(p) = only_declaration(&module) else {
+        panic!("expected purpose P, got {:?}", module.declarations);
+    };
+    assert!(p.pragmas.is_empty(), "{:?}", p.pragmas);
+    assert_eq!(member_names(&p.members), ["let a"]);
+}
+
+#[test]
+fn constraint_def_pragma_fault_is_refused_and_the_def_kept() {
+    let source = "constraint def Eq {\n  #frob(0.1,,)\n  param x: Length\n  x > 0\n}\n";
+    let module = parse(source);
+    assert_sole_refusal(
+        &module,
+        "invalid pragma: #frob(0.1,,)",
+        offset_of(source, ",,", 0),
+    );
+    let Declaration::Constraint(c) = only_declaration(&module) else {
+        panic!("expected constraint def Eq, got {:?}", module.declarations);
+    };
+    assert!(c.pragmas.is_empty(), "{:?}", c.pragmas);
+    let params: Vec<&str> = c.params.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(params, ["x"]);
+    assert_eq!(c.predicates.len(), 1, "{:?}", c.predicates);
+}
+
+#[test]
+fn guarded_block_annotation_fault_is_refused_and_the_member_kept() {
+    let source = "structure S {\n  param x: Real = 1\n  where x > 0 {\n    @foo(1 +)\n    let a = 1\n  }\n}\n";
+    let module = parse(source);
+    assert_sole_refusal(
+        &module,
+        "invalid annotation: @foo(1 +)",
+        offset_of(source, "+)", 1),
+    );
+    let group = structure(&module, "S")
+        .members
+        .iter()
+        .find_map(|m| match m {
+            MemberDecl::GuardedGroup(g) => Some(g),
+            _ => None,
+        })
+        .expect("S keeps its guarded group");
+    match group.members.as_slice() {
+        [MemberDecl::Let(a)] => {
+            assert_eq!(a.name, "a");
+            assert!(a.annotations.is_empty(), "{:?}", a.annotations);
+        }
+        other => panic!("expected only let a, got {:?}", member_names(other)),
+    }
+}
