@@ -181,7 +181,7 @@ fn normalize_quat_input(q: (f64, f64, f64, f64)) -> Option<(f64, f64, f64, f64)>
 /// and pose-decode readers. Closing it here would double-migrate their work.
 ///
 /// This const is the SINGLE source of truth for the admitted DIMENSION, consulted by
-/// the `transform_log` eval arm, the `transform_exp` eval arm, and both of
+/// [`transform_log`], the `transform_exp` eval arm, and both of
 /// [`diagnose`]'s RULING #6126 arms — so the eval gates and the post-`Undef` classifier
 /// cannot drift apart (the same hazard the `stackup::parse_chain` / `parse_chain_checked` split
 /// answers). [`decompose_twist_component`] plays the identical role for the twist SHAPE
@@ -345,16 +345,16 @@ pub(crate) fn transform_identity() -> Value {
     }
 }
 
-/// Compute the SE(3) inverse `t⁻¹` (conjugate rotation, `−R⁻¹·t` translation).
+/// Compute the SE(3) inverse of `transform` (conjugate rotation, `−R⁻¹·t` translation).
 ///
-/// Returns `Value::Undef` exactly where the `"transform_inverse"` builtin does: the
-/// operand fails [`classify_transform_operand`] (not a `Transform`, a malformed
+/// Returns `Value::Undef` exactly where the `"transform_inverse"` builtin does:
+/// `transform` fails [`classify_transform_operand`] (not a `Transform`, a malformed
 /// rotation, or a non-LENGTH translation — RULING #6089), or its quaternion fails the
 /// 1e-24 gate of `normalize_quat_input`. The output translation is LENGTH.
-pub(crate) fn transform_inverse(t: &Value) -> Value {
+pub(crate) fn transform_inverse(transform: &Value) -> Value {
     // A non-LENGTH translation is Undef here (RULING #6089) and explained
     // by `diagnose`; the output translation is therefore LENGTH too.
-    let Ok((r_q, t)) = classify_transform_operand(t) else {
+    let Ok((r_q, t)) = classify_transform_operand(transform) else {
         return Value::Undef;
     };
     // Normalize R first (1e-24 gate — see normalize_quat_input).
@@ -385,15 +385,15 @@ pub(crate) fn transform_inverse(t: &Value) -> Value {
     }
 }
 
-/// Compute the SE(3) logarithm of `t` as a twist `Map { angular: Vector3<Angle>,
-/// linear: Vector3<Length> }`.
+/// Compute the SE(3) logarithm of `transform` as a twist `Map { angular:
+/// Vector3<Angle>, linear: Vector3<Length> }`.
 ///
-/// Returns `Value::Undef` exactly where the `"transform_log"` builtin does: `t` is not a
-/// well-formed `Transform`, its translation is not LENGTH ([`TWIST_LINEAR_DIM`],
-/// RULING #6126), its quaternion fails the 1e-24 gate of `normalize_quat_input`, or a
-/// component of the result is non-finite.
-pub(crate) fn transform_log(t: &Value) -> Value {
-    let (r_q, t, t_dim) = match decompose_transform(t) {
+/// Returns `Value::Undef` exactly where the `"transform_log"` builtin does:
+/// `transform` is not a well-formed `Transform`, its translation is not LENGTH
+/// ([`TWIST_LINEAR_DIM`], RULING #6126), its quaternion fails the 1e-24 gate of
+/// `normalize_quat_input`, or a component of the result is non-finite.
+pub(crate) fn transform_log(transform: &Value) -> Value {
+    let (r_q, t, t_dim) = match decompose_transform(transform) {
         Some(v) => v,
         None => return Value::Undef,
     };
@@ -1006,10 +1006,10 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
         }
 
         "transform_log" => {
-            if args.len() != 1 {
+            let [t] = args else {
                 return Some(Value::Undef);
-            }
-            transform_log(&args[0])
+            };
+            transform_log(t)
         }
 
         "transform_inverse" => {
@@ -1786,8 +1786,9 @@ fn classify_frame_at_args(args: &[Value]) -> Result<FrameParts, DatumFault> {
 /// `transform_inverse(t)` into its quaternion and its translation in SI metres.
 ///
 /// RULING #6089 (Leo, 2026-08-07): a `Transform`'s translation is a displacement
-/// and carries LENGTH. This is the ONE predicate both eval arms and their
-/// [`diagnose`] arm read (the [`DatumFault`] discipline), and `t.translation`
+/// and carries LENGTH. This is the ONE predicate [`transform_inverse`], the
+/// `affine_from_transform` eval arm and their [`diagnose`] arm read (the
+/// [`DatumFault`] discipline), and `t.translation`
 /// names the offending field of the builtins' `t` parameter.
 ///
 /// Every [`decompose_transform`] failure — a rotation fault included — is judged
@@ -2642,7 +2643,10 @@ fn diagnose_bbox_corners(min: &Value, max: &Value) -> Option<reify_core::Diagnos
 mod tests {
     use std::sync::Arc;
 
-    use super::{GEOMETRY_DISPATCH_NAMES, construct_point_or_vector, eval_geometry};
+    use super::{
+        GEOMETRY_DISPATCH_NAMES, compose_transforms, construct_point_or_vector, eval_geometry,
+        transform_identity, transform_inverse, transform_log,
+    };
     use crate::eval_builtin;
     use reify_core::DimensionVector;
     use reify_ir::Value;
@@ -9920,8 +9924,6 @@ mod tests {
 
     // ── typed transform primitives (S6 ε) ──────────────────────────────────────
 
-    use super::{compose_transforms, transform_identity, transform_inverse, transform_log};
-
     fn zero_norm_quat_transform() -> Value {
         make_transform(
             Value::Orientation {
@@ -9961,7 +9963,11 @@ mod tests {
     #[test]
     fn typed_transform_identity_is_the_builtin_identity() {
         let identity = transform_identity();
-        assert!(identity == eval_builtin("transform3_identity", &[]));
+        assert_eq!(
+            identity,
+            eval_builtin("transform3_identity", &[]),
+            "transform_identity drifted from the transform3_identity builtin"
+        );
         let spelled = Value::Transform {
             rotation: Box::new(Value::Orientation {
                 w: 1.0,
@@ -9975,7 +9981,7 @@ mod tests {
                 Value::length(0.0),
             ])),
         };
-        assert!(identity == spelled, "got {identity:?}");
+        assert_eq!(identity, spelled);
     }
 
     #[test]
@@ -10043,6 +10049,8 @@ mod tests {
         assert!(transform_log(&Value::Real(1.0)).is_undef());
     }
 
+    /// Pins each builtin arm's delegation to its typed primitive. The output itself
+    /// is owned by the `transform_inverse_*` / `transform_log_*` builtin tests.
     #[test]
     fn typed_primitives_match_their_builtins() {
         let corpus = [
@@ -10074,12 +10082,14 @@ mod tests {
         ];
         for (label, operand) in corpus {
             let operand_slice = std::slice::from_ref(&operand);
-            assert!(
-                transform_inverse(&operand) == eval_builtin("transform_inverse", operand_slice),
+            assert_eq!(
+                transform_inverse(&operand),
+                eval_builtin("transform_inverse", operand_slice),
                 "{label}: transform_inverse drifted from its builtin"
             );
-            assert!(
-                transform_log(&operand) == eval_builtin("transform_log", operand_slice),
+            assert_eq!(
+                transform_log(&operand),
+                eval_builtin("transform_log", operand_slice),
                 "{label}: transform_log drifted from its builtin"
             );
         }
