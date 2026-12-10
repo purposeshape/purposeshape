@@ -642,19 +642,28 @@ def real_tree():
 
 # --- tests ------------------------------------------------------------------------
 
+def write_file(root, rel, text):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def temp_root(case):
+    """A temp dir standing in for the repo root, removed when the test ends."""
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    return Path(tmp.name)
+
+
 class FixtureTree(unittest.TestCase):
     """A per-test temp dir standing in for the repo root."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
+        self.root = temp_root(self)
 
     def write(self, rel, text):
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        return path
+        return write_file(self.root, rel, text)
 
 
 class ScanRule(FixtureTree):
@@ -875,18 +884,15 @@ def in_test_module(text):
     return "#[cfg(test)]\nmod tests {\n" + text + "}\n"
 
 
-class SeededFixtures(FixtureTree):
+class SeededFixtures(unittest.TestCase):
     """Per row: a seeded construct is exactly one hit, for that row only, and
-    reds the row on top of the real tree; each clear twin is no hit."""
+    reds the row on top of its baseline count; each clear twin is no hit."""
 
     def scan_files(self, files):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        root = temp_root(self)
         for rel, text in files.items():
-            path = Path(tmp.name) / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        return scan_tree(Path(tmp.name))
+            write_file(root, rel, text)
+        return scan_tree(root)
 
     def count(self, row_id, files):
         return len(measure(row(row_id), self.scan_files(files)).hits)
@@ -900,9 +906,8 @@ class SeededFixtures(FixtureTree):
             if other.row_id != row_id:
                 with self.subTest(independent_of=other.row_id):
                     self.assertEqual(measure(other, tree).hits, ())
-        real = measure(row(row_id), real_tree())
-        grown = verdict(row(row_id), Measurement(real.hits + seeded.hits,
-                                                  real.files_in_scope))
+        at_baseline = tuple(f"baseline:{index}" for index in range(row(row_id).baseline))
+        grown = verdict(row(row_id), Measurement(at_baseline + seeded.hits, files_in_scope=1))
         self.assertIs(grown.status, Status.GREW, grown.message)
 
     def assert_clear(self, row_id, twins):
