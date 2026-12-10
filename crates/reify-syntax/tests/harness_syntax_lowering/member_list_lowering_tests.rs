@@ -13,6 +13,10 @@ const WHERE_PRAGMA: &str =
     include_str!("../../../../tests/prd-gate/fixtures/slc_where_pragma_dropped.ri");
 const SPEC_BODY_PRAGMA: &str =
     include_str!("../../../../tests/prd-gate/fixtures/slc_spec_body_pragma_dropped.ri");
+const PURPOSE_BODY_ERROR: &str =
+    include_str!("../../../../tests/prd-gate/fixtures/slc_purpose_body_error.ri");
+const PURPOSE_BODY_SUB: &str =
+    include_str!("../../../../tests/prd-gate/fixtures/decl_passes_purpose_body_sub_swallowed.ri");
 
 fn parse(source: &str) -> ParsedModule {
     reify_syntax::parse(source, ModulePath::single("member_list_test"))
@@ -42,6 +46,16 @@ fn error_reading<'m>(module: &'m ParsedModule, message: &str) -> &'m ParseError 
         "expected one error reading {message:?}, got: {errors:?}"
     );
     matching[0]
+}
+
+/// The errors starting with `prefix`; a failure names every error.
+#[track_caller]
+fn errors_starting_with<'m>(module: &'m ParsedModule, prefix: &str) -> Vec<&'m ParseError> {
+    module
+        .errors
+        .iter()
+        .filter(|e| e.message.starts_with(prefix))
+        .collect()
 }
 
 /// The byte offset of `needle` in `source`.
@@ -300,4 +314,116 @@ fn a_comment_between_an_annotation_and_its_param_does_not_detach_it() {
 
     let b = param(&structure(&module, "S").members, "b");
     assert_eq!(annotation_names(&b.annotations), ["solver_hint"]);
+}
+
+/// A purpose body's `ERROR` is reported by the body, at the fault inside it (#8080), not by
+/// the backstop as "syntax error in purpose declaration" spanning the whole declaration.
+#[test]
+fn slc_purpose_body_error_is_located_by_the_body() {
+    let module = parse(PURPOSE_BODY_ERROR);
+    assert_eq!(
+        module.errors.len(),
+        1,
+        "expected exactly one error, got: {:?}",
+        module.errors
+    );
+    let error = &module.errors[0];
+    assert!(
+        error.message.starts_with("syntax error in purpose body"),
+        "got: {:?}",
+        module.errors
+    );
+    let member = offset_of(PURPOSE_BODY_ERROR, "param y:");
+    let member = member..member + "param y:".len();
+    assert!(
+        member.contains(&(error.span.start as usize)),
+        "expected the diagnostic inside `param y:` {member:?}, got: {error:?}"
+    );
+}
+
+/// compiler-declaration-passes B4 (#8732): a `sub` in a purpose body is an `ERROR`, reported
+/// on its own line by the purpose body; the purpose itself survives.
+#[test]
+fn purpose_body_sub_is_reported_on_its_line() {
+    let module = parse(PURPOSE_BODY_SUB);
+    let sub_line = PURPOSE_BODY_SUB[..offset_of(PURPOSE_BODY_SUB, "sub q = Plate()")]
+        .matches('\n')
+        .count()
+        + 1;
+    let errors = errors_starting_with(&module, "syntax error in purpose body");
+    assert!(
+        errors.iter().any(|e| e
+            .render(PURPOSE_BODY_SUB)
+            .starts_with(&format!("{sub_line}:"))),
+        "expected a purpose-body error on line {sub_line}, got: {:?}",
+        module.errors
+    );
+    assert!(
+        module
+            .declarations
+            .iter()
+            .any(|d| matches!(d, Declaration::Purpose(p) if p.name == "Stiff")),
+        "purpose Stiff was dropped: {:?}",
+        module.declarations
+    );
+}
+
+/// A port body's members are leaves refused by their own message, so a faulty `let` reads
+/// "invalid let", not the outer port's "invalid port"; the faulty port is still refused whole.
+#[test]
+fn faulty_port_body_member_is_refused_by_its_own_leaf() {
+    let source = "structure S {\n  port a : in T {\n    let y =\n  }\n}\n";
+    let module = parse(source);
+    let error = sole_error(&module, "invalid let: let y =");
+    assert_starts_at(error, offset_of(source, "let y =") + "let y =".len());
+
+    let s = structure(&module, "S");
+    assert!(
+        !s.members.iter().any(|m| matches!(m, MemberDecl::Port(_))),
+        "the faulty port was kept: {:?}",
+        s.members
+    );
+}
+
+/// A derived body's `ERROR` names the derived body, not the structure around it. The leading
+/// `keep w` matters: without a well-formed item first, recovery swallows the whole `sub` into
+/// a structure-body `ERROR` and the derived body never forms.
+#[test]
+fn derived_body_error_names_the_derived_body() {
+    let source = concat!(
+        "structure P {\n",
+        "  param w : Length = 1mm\n",
+        "}\n",
+        "structure A {\n",
+        "  sub a : P\n",
+        "  sub b = mirror of a across P_plane {\n",
+        "    keep w\n",
+        "    >= )\n",
+        "  }\n",
+        "}\n",
+    );
+    let module = parse(source);
+    let errors = errors_starting_with(&module, "syntax error in derived body");
+    assert_eq!(errors.len(), 1, "got: {:?}", module.errors);
+    assert_starts_at(errors[0], offset_of(source, ">= )"));
+    assert!(
+        errors_starting_with(&module, "syntax error in structure body").is_empty(),
+        "got: {:?}",
+        module.errors
+    );
+}
+
+/// A sketch body's `ERROR` is reported by the body, not by the sketch leaf's refusal.
+#[test]
+fn sketch_body_error_names_the_sketch_body() {
+    let source = "structure S {\n  sketch p {\n    let x = 1\n    >= )\n  }\n}\n";
+    let module = parse(source);
+    let errors = errors_starting_with(&module, "syntax error in sketch body");
+    assert_eq!(errors.len(), 1, "got: {:?}", module.errors);
+    assert_starts_at(errors[0], offset_of(source, ">= )"));
+    assert!(
+        errors_starting_with(&module, "invalid sketch block").is_empty(),
+        "got: {:?}",
+        module.errors
+    );
 }
