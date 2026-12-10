@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from enum import Enum
 from itertools import accumulate
 from pathlib import Path, PurePosixPath
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEXER_LIB = REPO_ROOT / "scripts" / "lib_rust_production_view.sh"
@@ -726,6 +727,23 @@ class ScanRule(FixtureTree):
                    'fn production() -> &\'static str { "path_b" }\n')
         source = self.scanned("crates/fixture/src/lib.rs")
         self.assertEqual(source.literals(View.PRODUCTION), ((7, "path_b"),))
+
+    def test_e_non_ascii_char_literal_beside_a_brace_does_not_end_a_test_module(self):
+        for brace in ("}", "{"):
+            for caller_env in ({}, {"LC_ALL": "C"}):
+                with self.subTest(brace=brace, caller_env=caller_env):
+                    self.write("crates/fixture/src/lib.rs",
+                               '#[cfg(test)]\n'
+                               'mod tests {\n'
+                               f"    const C: [char; 2] = ['é','{brace}'];\n"
+                               '    const K: &str = "chain_a";\n'
+                               '}\n'
+                               'fn production() -> &\'static str { "path_b" }\n')
+                    with mock.patch.dict(os.environ, caller_env):
+                        source = self.scanned("crates/fixture/src/lib.rs")
+                    self.assertEqual(source.literals(View.PRODUCTION), ((6, "path_b"),))
+                    self.assertEqual(source.literals(View.ALL),
+                                     ((4, "chain_a"), (6, "path_b")))
 
     def test_f_files_under_a_tests_directory_are_not_scanned(self):
         self.write("crates/fixture/src/lib.rs", 'fn f() {}\n')
