@@ -84,7 +84,7 @@ where
                                 applier: applier.definition.clone(),
                                 purpose: purpose.name.clone(),
                                 subject: subject.name.clone(),
-                                place: place.steps.clone(),
+                                bound: place.instance.definition.clone(),
                                 written: subject_path::written(&place.steps),
                                 span: decl.span,
                             });

@@ -368,24 +368,22 @@ fn walked<'w, 'd, T: Tables>(
     (root, walk)
 }
 
-/// What a walk of `steps`, a typed reference's or a purpose subject's
-/// place's, from `standing` stands at once they are taken; `outside` when
-/// the walk starts outside the instance whose text wrote them. A step to a
-/// private `let` from outside is reported to `reports`, as [`typed`]
-/// reports it. The steps are those a walk from [`Standing::Opaque`] types,
-/// one to one with the steps written, so a walk of a reference rooted at a
-/// subject typed `Structure` or a trait reruns at what an application binds
-/// the subject to; a step no such walk types ends it.
-pub(crate) fn rewalked(
+/// The walk of `steps`, a typed reference's, from `standing`, outside the
+/// instance whose text wrote them: a step to a private `let` is reported to
+/// `reports`, as [`typed`] reports it. The steps are those a walk from
+/// [`Standing::Opaque`] types, one to one with the steps written, so a
+/// reference rooted at a subject typed `Structure` or a trait is walked
+/// again from what an application binds the subject to; a step no such
+/// walk types ends it.
+pub(crate) fn rewalk(
     standing: Standing,
-    outside: bool,
     steps: &[PathStep],
     tables: &impl Tables,
     reports: &mut ForbiddenReads<'_>,
-) -> Standing {
+) {
     let mut walk = Walk::new(tables, reports);
     walk.standing = standing;
-    walk.outside = outside;
+    walk.outside = true;
     for step in steps {
         match step {
             PathStep::Member(name) => walk.step(&SourceStep::Member(name.as_str().to_string())),
@@ -401,10 +399,9 @@ pub(crate) fn rewalked(
                 walk.step(&SourceStep::Member(collection.as_str().to_string()));
                 walk.step(&SourceStep::Count);
             }
-            _ => return Standing::Opaque,
+            _ => return,
         }
     }
-    walk.standing
 }
 
 /// A sub written with braces that declare `let`s, as the last step of a walk

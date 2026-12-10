@@ -6,19 +6,19 @@
 //! the subject to; a subject typed by a definition is checked where the
 //! purpose is declared, and not here.
 
-use reify_core::{DefinitionName, Diagnostic, PathName, PathStep, SourceSpan};
+use reify_core::{DefinitionName, Diagnostic, PathName, SourceSpan};
 
 use crate::reference_table::{self, ForbiddenReads, ReferenceRoot, Standing, Tables};
 use crate::unit::Units;
 
 /// One subject of one application to check: a subject typed `Structure` or
-/// a trait, of a purpose `applier`'s text applies, bound to the place
-/// `place` written `written`.
+/// a trait, of a purpose `applier`'s text applies, bound to an instance of
+/// `bound` at the place written `written`.
 pub(crate) struct SubjectCheck {
     pub(crate) applier: DefinitionName,
     pub(crate) purpose: DefinitionName,
     pub(crate) subject: PathName,
-    pub(crate) place: Vec<PathStep>,
+    pub(crate) bound: DefinitionName,
     pub(crate) written: String,
     /// The application line.
     pub(crate) span: SourceSpan,
@@ -37,9 +37,6 @@ pub(crate) fn check<'u>(
         let Some(units) = units_of(&check.purpose) else {
             continue;
         };
-        let Standing::Instance(subject) = bound_instance(check, tables) else {
-            continue;
-        };
         let root = ReferenceRoot::Subject(check.subject.clone());
         for (_, unit) in units.iter() {
             let mut reports = ForbiddenReads {
@@ -54,9 +51,8 @@ pub(crate) fn check<'u>(
                 diagnostics,
             };
             for reference in unit.references.iter().filter(|r| r.root == root) {
-                reference_table::rewalked(
-                    Standing::Instance(subject.clone()),
-                    true,
+                reference_table::rewalk(
+                    Standing::Instance(check.bound.clone()),
                     &reference.steps,
                     tables,
                     &mut reports,
@@ -64,23 +60,4 @@ pub(crate) fn check<'u>(
             }
         }
     }
-}
-
-/// What the place `check` binds its subject to stands at: an instance,
-/// reached from the applier through its subs and their elements.
-fn bound_instance(check: &SubjectCheck, tables: &impl Tables) -> Standing {
-    let mut a_place_reads_no_let = Vec::new();
-    let mut reports = ForbiddenReads {
-        reader: String::new(),
-        span: check.span,
-        read_in: None,
-        diagnostics: &mut a_place_reads_no_let,
-    };
-    reference_table::rewalked(
-        Standing::Instance(check.applier.clone()),
-        false,
-        &check.place,
-        tables,
-        &mut reports,
-    )
 }
