@@ -8282,6 +8282,159 @@
         );
     }
 
+    // ── draft's neutral plane is the `plane` ARGUMENT (task 5818) ────────────
+
+    /// A `Type::Plane` literal holding the real `plane_xy(z)` producer's value.
+    fn plane_xy_literal(z_si: f64) -> reify_ir::CompiledExpr {
+        reify_ir::CompiledExpr::literal(
+            reify_stdlib::eval_builtin("plane_xy", &[reify_ir::Value::length(z_si)]),
+            reify_core::Type::Plane,
+        )
+    }
+
+    fn compile_draft(
+        step_handles: &[GeometryHandleId],
+        args: Vec<(String, reify_ir::CompiledExpr)>,
+    ) -> (Result<reify_ir::GeometryOp, String>, Vec<Diagnostic>) {
+        let op = CompiledGeometryOp::Modify {
+            kind: reify_compiler::ModifyKind::Draft,
+            target: reify_compiler::GeomRef::Step(0),
+            args,
+        };
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let result = compile_geometry_op(
+            &op,
+            &ValueMap::new(),
+            step_handles,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut diagnostics,
+        );
+        (result, diagnostics)
+    }
+
+    fn assert_draft_datum(
+        op: &reify_ir::GeometryOp,
+        expected_target: GeometryHandleId,
+        expected_faces: &[GeometryHandleId],
+        expected_origin_z: f64,
+    ) {
+        let reify_ir::GeometryOp::Draft {
+            target,
+            faces,
+            plane_origin,
+            plane_normal,
+            ..
+        } = op
+        else {
+            panic!("expected GeometryOp::Draft, got {op:?}");
+        };
+        assert_eq!(*target, expected_target, "target must resolve via Step(0)");
+        assert_eq!(faces.as_slice(), expected_faces);
+        for (axis, (got, want)) in plane_origin
+            .iter()
+            .zip([0.0, 0.0, expected_origin_z])
+            .enumerate()
+        {
+            assert!(
+                (got - want).abs() < 1e-12,
+                "plane_origin[{axis}] must come from the plane argument: \
+                 want {want}, got {plane_origin:?}"
+            );
+        }
+        assert_eq!(*plane_normal, [0.0, 0.0, 1.0], "plane_xy's normal is +Z");
+    }
+
+    /// The last step handle is a DECOY: the neutral plane must come from the
+    /// `plane` argument, never from whichever step happened to run last.
+    #[test]
+    fn compile_geometry_op_draft_3arg_plane_is_the_argument_not_the_last_step() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(10), GeometryHandleId(20)],
+            vec![
+                ("angle".into(), literal_angle(0.1)),
+                ("plane".into(), plane_xy_literal(-0.01)),
+            ],
+        );
+        let op = result.expect("a 3-arg draft with a Plane argument must compile");
+        assert_draft_datum(&op, GeometryHandleId(10), &[], -0.01);
+        assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+    }
+
+    /// The target is the ONLY step: the case where the neutral plane used to
+    /// be the drafted solid itself.
+    #[test]
+    fn compile_geometry_op_draft_3arg_sole_step_target_is_not_its_own_plane() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(50)],
+            vec![
+                ("angle".into(), literal_angle(0.1)),
+                ("plane".into(), plane_xy_literal(-0.01)),
+            ],
+        );
+        let op = result.expect("a 3-arg draft with a Plane argument must compile");
+        assert_draft_datum(&op, GeometryHandleId(50), &[], -0.01);
+        assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+    }
+
+    #[test]
+    fn compile_geometry_op_draft_4arg_curated_plane_is_the_argument() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(10), GeometryHandleId(20)],
+            vec![
+                (
+                    "faces".into(),
+                    geometry_handle_list_literal(vec![GeometryHandleId(42), GeometryHandleId(7)]),
+                ),
+                ("angle".into(), literal_angle(0.1)),
+                ("plane".into(), plane_xy_literal(0.01)),
+            ],
+        );
+        let op = result.expect("a 4-arg curated draft with a Plane argument must compile");
+        assert_draft_datum(
+            &op,
+            GeometryHandleId(10),
+            &[GeometryHandleId(7), GeometryHandleId(42)],
+            0.01,
+        );
+        assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+    }
+
+    /// Every unusable `plane` argument drops the op with an Err naming it.
+    #[test]
+    fn compile_geometry_op_draft_unusable_plane_argument_drops_the_op() {
+        let step_handles = [GeometryHandleId(10), GeometryHandleId(20)];
+        let undef_plane =
+            reify_ir::CompiledExpr::literal(reify_ir::Value::Undef, reify_core::Type::Plane);
+        for (label, plane_arg, expected_prefix) in [
+            (
+                "absent",
+                None,
+                "missing required argument 'plane' for draft",
+            ),
+            (
+                "Undef",
+                Some(undef_plane),
+                "argument 'plane' for draft is unresolved (Undef)",
+            ),
+            (
+                "a Length, not a Plane",
+                Some(literal_length(0.0)),
+                "draft: expected a Plane value",
+            ),
+        ] {
+            let mut args = vec![("angle".to_string(), literal_angle(0.1))];
+            args.extend(plane_arg.map(|e| ("plane".to_string(), e)));
+            let (result, _diagnostics) = compile_draft(&step_handles, args);
+            let err = result.expect_err(&format!("{label} plane: the op must be dropped"));
+            assert!(
+                err.starts_with(expected_prefix),
+                "{label} plane: want an Err starting {expected_prefix:?}, got {err:?}"
+            );
+        }
+    }
+
     #[test]
     fn compile_geometry_op_transform_pattern_sweep_present_args_emit_no_diagnostics() {
         let step_handles = vec![GeometryHandleId(1)];
