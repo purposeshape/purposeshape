@@ -276,4 +276,41 @@ mod tests {
             "b.ri (not in open map) must serve on-disk content"
         );
     }
+
+    #[test]
+    fn documents_lists_each_open_buffer_once_wherever_it_lives_and_follows_no_symlink() {
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-ws-docs-");
+        let root = guard.path().join("root");
+        let outside = guard.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("a.ri"), "disk a").unwrap();
+        std::fs::write(outside.join("real.ri"), "disk real").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("real.ri"), root.join("link.ri")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("linked_dir")).unwrap();
+        }
+        let open = HashMap::from([
+            (root.join("a.ri"), "buffer a".to_string()),
+            (outside.join("elsewhere.ri"), "buffer elsewhere".to_string()),
+        ]);
+
+        let mut docs =
+            WorkspaceSnapshot::new(WorkspaceRoots::resolve(root.clone(), None), open).documents();
+        docs.sort();
+
+        let mut expected = vec![
+            (
+                Url::from_file_path(root.join("a.ri")).unwrap(),
+                "buffer a".to_string(),
+            ),
+            (
+                Url::from_file_path(outside.join("elsewhere.ri")).unwrap(),
+                "buffer elsewhere".to_string(),
+            ),
+        ];
+        expected.sort();
+        assert_eq!(docs, expected);
+    }
 }
