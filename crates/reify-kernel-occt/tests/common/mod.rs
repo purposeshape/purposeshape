@@ -4,9 +4,10 @@
 //! mesh-orientation helpers.
 //!
 //! This file is a retained `tests/` SIBLING, not a member of any harness module
-//! dir, and exactly ONE harness root declares it — `harness_occt_measurement/main.rs`,
-//! via `#[path = "../common/mod.rs"]`. Task #7466 split `harness_occt` along precisely that boundary: the modules that
-//! consume these helpers moved to `harness_occt_measurement/` and took the
+//! dir, and exactly ONE harness root declares it —
+//! `harness_occt_measurement/main.rs`, via `#[path = "../common/mod.rs"]`.
+//! Task #7466 split `harness_occt` along precisely that boundary: the modules
+//! that consume these helpers moved to `harness_occt_measurement/` and took the
 //! include with them, so `harness_occt/` no longer sees `common::` at all and
 //! must not start (with no `mod common;` in that root, a `crate::common` use
 //! there fails to build). Declaring this file from a second root would compile a

@@ -51,10 +51,10 @@ reify-kernel-occt's five units have an ordered placement rule too, where the fir
 1. A test that uses any shared `crates/reify-kernel-occt/tests/common/` helper goes to `harness_occt_measurement`. That is the one reify-kernel-occt unit that includes `tests/common/`, so a `crate::common` use in any other unit fails to build.
 2. Else a test whose subject is an OCCT boolean operation (BRepAlgoAPI fuse/cut/common, the n-ary single-pass fuse that pattern realization runs on, the splitter), or a guard on how boolean builds run, goes to `harness_occt_boolean`.
 3. Else a test of the STEP export path goes to `harness_step_export`.
-4. Else a test that drives only `OcctKernel` / `OcctKernelHandle` pub methods, the `test-fixtures` `*_for_test` constructors and `reify_ir` goes to `harness_occt_kernel`.
-5. Else it goes to `harness_occt`.
+4. Else a test whose subject is the contract of one `OcctKernel` / `OcctKernelHandle` entry point goes to `harness_occt_kernel`, in the member for that entry point: an `execute` op family's parameter validation and results, a `query` or `export` kind, the kernel lifecycle, or the handle's request channel. These are the tests that occt-crate-internals D10 moved out of the in-file test modules of `src/lib.rs` and `src/handle.rs`, and new tests of that kind.
+5. Else it goes to `harness_occt`, which holds one member per feature or behaviour: an operation exercised end to end against its closed forms, history records or guards (the `*_integration` members), a kernel-registration path, or a diagnostic.
 
-Only rule 1 is enforced, by the compiler and only in the direction stated: a `tests/common/` consumer placed elsewhere fails to build. The older `harness_occt_kernel` member `handle_step_export` is a STEP-export test, so an existing member's placement is not evidence of the rule.
+Rules 4 and 5 split by subject, not by what a test imports: every test under `tests/` reaches only the crate's pub surface, and most `harness_occt` members use no reify crate beyond `reify_kernel_occt` and `reify_ir`. Only rule 1 is enforced, by the compiler and only in the direction stated: a `tests/common/` consumer placed elsewhere fails to build. An existing member's placement is not evidence of the rule: the older `harness_occt_kernel` member `handle_step_export` is a STEP-export test, and `harness_occt/extrude_integration` tests the parameter validation of `execute`'s extrude.
 
 Then check headroom in the guard's own output: a unit listed in the advisory approaching-cap block that the live scan prints (Section 5) is near the cap, so split it by subtopic rather than add to it. The exact reading for one unit is the guard's measure:
 
