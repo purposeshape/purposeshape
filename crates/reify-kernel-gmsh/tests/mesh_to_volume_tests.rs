@@ -386,6 +386,78 @@ fn p2_element_order_produces_stride_10_tet_indices() {
     );
 }
 
+/// The exact counts one real gmsh mesh of the unit cube yields at each element
+/// order, as measured at the base of kernel-interface ζ₃ (#8972), before that
+/// leaf moved the element-order degree and tet-stride tables onto
+/// `ElementOrderTag`. It is the refactor's behaviour pin: a changed
+/// `Mesh.ElementOrder` value, readback element-type code or stride moves a
+/// count, so these literals must hold unchanged after it.
+///
+/// `stride` is a literal on purpose. Deriving it from `nodes_per_element()` or
+/// `nodes_per_tet()` would make the pin co-vary with the code it guards.
+///
+/// `deterministic: true` is load-bearing. Under `MeshingOptions::default()`
+/// HXT runs on `available_parallelism()` threads and the count does not
+/// reproduce: `tests/mesh_size_option_hermeticity.rs` measured 185 / 184 / 184
+/// tets across three identical calls, against a flat 186 / 186 / 186 with it
+/// set.
+///
+/// The literals are coupled to the gmsh build in `/opt/reify-deps`; a gmsh pin
+/// bump re-captures them.
+#[test]
+fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts() {
+    struct PinnedCounts {
+        order: ElementOrderTag,
+        stride: usize,
+        nodes: usize,
+        tet_index_len: usize,
+        elements: usize,
+    }
+    const PINS: [PinnedCounts; 2] = [
+        PinnedCounts {
+            order: ElementOrderTag::P1,
+            stride: 4,
+            nodes: 272,
+            tet_index_len: 744,
+            elements: 186,
+        },
+        PinnedCounts {
+            order: ElementOrderTag::P2,
+            stride: 10,
+            nodes: 933,
+            tet_index_len: 1860,
+            elements: 186,
+        },
+    ];
+
+    let cube = unit_cube_mesh();
+    let options = MeshingOptions {
+        deterministic: true,
+        ..Default::default()
+    };
+    for pin in PINS {
+        let order = pin.order;
+        let vm = GmshKernel::new()
+            .mesh_to_volume(&cube, &options, order)
+            .unwrap_or_else(|e| panic!("{order:?} mesh_to_volume must succeed: {e:?}"));
+        let tet_indices = vm
+            .tet_indices()
+            .unwrap_or_else(|| panic!("{order:?} tet mesh must have tet_indices"));
+
+        assert_eq!(vm.vertices.len() / 3, pin.nodes, "{order:?} node count");
+        assert_eq!(
+            tet_indices.len(),
+            pin.tet_index_len,
+            "{order:?} tet_indices length"
+        );
+        assert_eq!(
+            tet_indices.len() / pin.stride,
+            pin.elements,
+            "{order:?} element count"
+        );
+    }
+}
+
 /// Pin that `deterministic = true` (which sets `General.NumThreads = 1`)
 /// does not fail the meshing call.
 ///
