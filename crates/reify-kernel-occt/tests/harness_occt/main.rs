@@ -29,7 +29,6 @@ mod op_args_entry_point_parity;
 mod per_edge_fillet;
 mod point_on_shape_integration;
 mod projection_trait_delegation;
-mod projector_impl;
 mod repr_policy_table;
 mod revolve_with_history_integration;
 mod shell_shape_oob_face_index_integration;
