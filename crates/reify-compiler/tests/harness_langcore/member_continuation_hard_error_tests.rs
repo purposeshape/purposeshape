@@ -1,7 +1,7 @@
 //! INV-SF-7 (task #7094): the member-continuation ambiguity must be a HARD
 //! COMPILE ERROR at the real entry path, not a warning.
 //!
-//! `crates/reify-syntax/tests/harness_syntax/member_continuation_ambiguity_tests.rs`
+//! `crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs`
 //! pins that the check *fires* and where its span lands. This file pins the
 //! consequence: that a source carrying the join does not compile.
 //!

@@ -69,7 +69,7 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: manual
-      reason: 'the must-error probe table in tests/harness_syntax (PRD §6.1) is the behavioural cover; a grep cannot run the CLI.'
+      reason: 'the must-error probe table in tests/harness_syntax_grammar (PRD §6.1) is the behavioural cover; a grep cannot run the CLI.'
 - label: γ
   task_id: 9346
   title: 'lower_guarded: one refusal policy over leaf nodes; check_and_lower!, lower_function_checked and lower_enum''s guard deleted'

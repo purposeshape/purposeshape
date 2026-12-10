@@ -3388,7 +3388,7 @@ impl<'a> Lowering<'a> {
                 // `lower_instance_qualified_access` then rejects for the missing
                 // `::`, returning None. Pinned by
                 // `malformed_indexer_domain_is_reported_and_drops_both_halves`
-                // in reify-syntax's harness_syntax::indexed_sub_instantiation
+                // in reify-syntax's harness_syntax_grammar::indexed_sub_instantiation
                 // parser tests.
                 None => {
                     self.push_error(

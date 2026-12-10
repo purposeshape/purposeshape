@@ -43,7 +43,7 @@ use reify_core::SourceSpan;
 ///
 /// Spent by [`Lowering::diagnose_error_node`](super::Lowering::diagnose_error_node), which
 /// gives located reports first claim on it. Kept `pub(super)`, the narrowest scope both users
-/// share; the integration corpus in `tests/harness_syntax/fn_body_separator_ambiguity_tests.rs`
+/// share; the integration corpus in `tests/harness_syntax_grammar/fn_body_separator_ambiguity_tests.rs`
 /// still mirrors the value, because `ts_parser` is a private module of this crate and an
 /// integration test can name nothing inside it.
 pub(super) const MAX_DIAGNOSTICS: usize = 8;
@@ -475,7 +475,7 @@ pub(super) fn with_root<R>(source: &str, f: impl FnOnce(tree_sitter::Node) -> R)
 /// classification, nearest-preceding-anchor search — are contracts of the helpers themselves,
 /// not of any one malformed fixture, so they are asserted directly rather than through
 /// `parse`. The end-to-end behaviour they add up to is pinned separately, by the corpus in
-/// `tests/harness_syntax/fn_body_separator_ambiguity_tests.rs`.
+/// `tests/harness_syntax_grammar/fn_body_separator_ambiguity_tests.rs`.
 #[cfg(test)]
 mod tests {
     use super::*;
