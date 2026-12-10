@@ -97,8 +97,9 @@
 //! blocked, whatever its declarations' order, rather than leave it out.
 //! The summary is handed what it reads:
 //! each constraint, each forall block, each member that is an instance or a
-//! collection, every other named member, and each guard and count cell; it
-//! reads the verdict on arguments, a fixed child, untold.
+//! collection, every other named member, each guard and count cell, and
+//! each purpose instance; it reads the verdict on arguments, a fixed child,
+//! untold.
 //!
 //! Every instance declares `/constrained[name]` for each name of its
 //! definition's own table, never its braces' ([`crate::constrained`]): one
@@ -408,6 +409,7 @@ impl PresentInstance {
                 .chain(self.auto_steps())
                 .collect(),
             blocks: steps_of(blocks),
+            purposes: applied_purpose::steps(&self.own.purposes).collect(),
         }
     }
 

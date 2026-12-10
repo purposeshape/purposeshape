@@ -588,8 +588,9 @@ pub(crate) fn arguments_verdict(given: &[Given]) -> Declaration {
 /// constraint, whose verdict it reads; each member that is an instance or a
 /// collection, whose summary it reads; every other member; each cell that
 /// is no member, a guard cell or a count cell, whose failure only it
-/// counts; and each forall block, whose summary it reads into its
-/// constraints. The verdict on arguments is a fixed child of every
+/// counts; each forall block, whose summary it reads into its
+/// constraints; and each purpose instance, whose summary it reads into its
+/// purposes. The verdict on arguments is a fixed child of every
 /// instance, which it reads untold, as it reads the list of what each
 /// constraint, forall block, other member and cell that is no member made.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -599,6 +600,7 @@ pub(crate) struct SummaryReads {
     pub(crate) others: Vec<Step>,
     pub(crate) non_member_cells: Vec<Step>,
     pub(crate) blocks: Vec<Step>,
+    pub(crate) purposes: Vec<Step>,
 }
 
 /// The summary of its declarer, reading what `reads` says.

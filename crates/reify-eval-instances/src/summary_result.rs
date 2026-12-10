@@ -1,9 +1,11 @@
 //! What a summary answers (PRD 5.4): in four groups, what is violated,
 //! what is undetermined with its class, and what failed. The groups are
 //! the instance's constraints; everything at or below a purpose instance
-//! (empty until purposes are declared, #10657); the built-in verdicts on
-//! arguments; and the members that failed, or whose presence is
-//! undetermined, each counted once with its class.
+//! applied at or below the instance, whatever group it had in the summary
+//! it came from, the purpose instance itself where it failed or its
+//! presence is undetermined; the built-in verdicts on arguments; and the
+//! members that failed, or whose presence is undetermined, each counted
+//! once with its class.
 //!
 //! Each entry is the core steps from the summary's own instance down to
 //! what it counts: no path and no binding name, so a summary is equal at
@@ -58,6 +60,20 @@ impl SummaryResult {
         self.purposes.with_child(step, &child.purposes);
         self.arguments.with_child(step, &child.arguments);
         self.members.with_child(step, &child.members);
+    }
+
+    /// Adds every entry of `purpose`, the summary of the purpose instance
+    /// at `step`, to the purposes group, seen from this instance, whatever
+    /// group it had there.
+    pub(crate) fn with_purpose(&mut self, step: &Step, purpose: &SummaryResult) {
+        for group in [
+            &purpose.constraints,
+            &purpose.purposes,
+            &purpose.arguments,
+            &purpose.members,
+        ] {
+            self.purposes.with_child(step, group);
+        }
     }
 
     pub(crate) fn content(&self) -> Hash128 {
