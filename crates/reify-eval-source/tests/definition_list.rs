@@ -636,6 +636,34 @@ fn a_purposes_table_holds_its_value_parameters_and_body() {
     );
 }
 
+/// An untyped `let` of a purpose's body has the type of its value, compiled
+/// over the value parameters and the `let`s before it, so a `let` reading an
+/// earlier untyped one is typed through it.
+#[test]
+fn a_purposes_untyped_let_is_typed_over_the_lets_before_it() {
+    let source = "purpose roomy(subject : Structure, limit : Length) {\n\
+                  \x20   let margin = limit - 1mm\n\
+                  \x20   let doubled = margin * 2\n\
+                  \x20   let quadrupled = doubled * 2\n\
+                  \x20   constraint subject.t < quadrupled\n\
+                  }\n";
+    let output = accepted(Path::new("purposes.ri"), source);
+    assert!(errors_of(&output).is_empty(), "{:#?}", output.diagnostics);
+    let roomy = output
+        .definitions
+        .get(&entry_definition("roomy"))
+        .expect("listed");
+    for written in ["margin", "doubled", "quadrupled"] {
+        let member = roomy
+            .members
+            .iter()
+            .find(|member| member.name.as_ref().map(PathName::as_str) == Some(written))
+            .unwrap_or_else(|| panic!("`{written}` is a member"));
+        let unit = roomy.units.get(member.unit.expect("a unit"));
+        assert_eq!(unit.tree.result_type, Type::length(), "`{written}`");
+    }
+}
+
 #[test]
 fn the_standard_librarys_purposes_are_listed() {
     let output = accepted(

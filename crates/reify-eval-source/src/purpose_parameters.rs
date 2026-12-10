@@ -1,4 +1,4 @@
-//! A purpose's parameters, classified once at its declaration (PRD D10(e)):
+//! A purpose's parameters, classified by its declaration alone (PRD D10(e)):
 //! one whose declared type is a structure or occurrence definition, a trait
 //! or `Structure` is a subject, the place an application binds it to; any
 //! other is a value, given the application's argument.

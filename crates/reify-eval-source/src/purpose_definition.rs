@@ -119,7 +119,8 @@ impl SubjectNames {
 /// order written. A typed `let` has the type written; one with no type has
 /// the type of its value, compiled over the cells before it, as the existing
 /// compile types a purpose's `let`. A defect found there is reported when
-/// the `let`'s member is lowered, not here.
+/// the `let`'s member is lowered, not here. One scope serves every `let`:
+/// each is registered in it once typed.
 fn own_cells(
     purpose: &PurposeDef,
     values: &[(PathName, Type)],
@@ -127,10 +128,13 @@ fn own_cells(
     subjects: &SubjectNames,
     module: &ModuleContext<'_>,
 ) -> Vec<(String, Type)> {
-    let mut cells: Vec<(String, Type)> = values
+    let value_cells: Vec<(String, Type)> = values
         .iter()
         .map(|(name, ty)| (name.as_str().to_string(), ty.clone()))
         .collect();
+    let names = DefinitionNames::purpose(&purpose.name, &value_cells, &subjects.traits, module);
+    let mut scope = names.scope();
+    let mut cells = value_cells.clone();
     let mut lets = Vec::new();
     written_lets(&purpose.members, &mut lets);
     for binding in lets {
@@ -141,9 +145,6 @@ fn own_cells(
                 .unwrap_or(Type::Error),
             None if is_auto(&binding.value) => Type::Error,
             None => {
-                let names =
-                    DefinitionNames::purpose(&purpose.name, &cells, &subjects.traits, module);
-                let scope = names.scope();
                 let local = LocalScope {
                     scope: &scope,
                     names: SourceUnitNames::Purpose {
@@ -158,6 +159,7 @@ fn own_cells(
                     .result_type
             }
         };
+        scope.register(&binding.name, ty.clone());
         cells.push((binding.name.clone(), ty));
     }
     cells
