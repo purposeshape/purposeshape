@@ -1183,3 +1183,134 @@ mod purpose_applications {
         );
     }
 }
+
+/// A read of a private `let` through a subject typed `Structure` or a trait
+/// is known only where the purpose is applied, so it is reported there (PRD
+/// 12.5): once per application, labelled at the application line, with a
+/// second label at the purpose's expression that reads it.
+mod private_let_at_application {
+    use super::*;
+
+    const PLATE: &str = "structure def Plate {\n\
+                         \x20   param t : Length = 3mm\n\
+                         \x20   let area = t * 40mm\n\
+                         }\n";
+    const READ: &str = "subject.area > 100mm * 1mm";
+
+    /// The source text each label of `error` spans.
+    fn labelled<'s>(source: &'s str, error: &reify_core::Diagnostic) -> Vec<&'s str> {
+        error
+            .labels
+            .iter()
+            .map(|label| &source[label.span.start as usize..label.span.end as usize])
+            .collect()
+    }
+
+    fn private_reads(source: &str) -> Vec<reify_core::Diagnostic> {
+        let (_, errors) = compiled_with_errors(source);
+        let codes: Vec<_> = errors.iter().map(|error| error.code).collect();
+        assert!(
+            codes
+                .iter()
+                .all(|code| *code == Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition)),
+            "only private reads are reported for {source:?}: {errors:?}"
+        );
+        errors
+    }
+
+    #[test]
+    fn through_a_structure_subject_it_is_reported_once_at_the_application() {
+        let source = format!(
+            "{PLATE}purpose big_enough(subject : Structure) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let [error] = errors.as_slice() else {
+            panic!("one report: {errors:?}");
+        };
+        assert_eq!(
+            labelled(&source, error),
+            ["purpose big_enough(self.p)", READ],
+            "{error:?}"
+        );
+        assert!(
+            error.message.contains("the purpose `big_enough`, applied in `Asm` to `self.p`")
+                && error.message.contains("reads `area`, a `let` of `Plate`"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_purpose_never_applied_reports_nothing() {
+        let source =
+            format!("{PLATE}purpose big_enough(subject : Structure) {{ constraint {READ} }}\n");
+        let errors = private_reads(&source);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn through_a_trait_subject_it_is_reported_once_at_the_application() {
+        let source = format!(
+            "trait Thick {{ param t : Length }}\n\
+             structure def Plate : Thick {{\n\
+             \x20   param t : Length = 3mm\n\
+             \x20   let area = t * 40mm\n\
+             }}\n\
+             purpose big_enough(subject : Thick) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let [error] = errors.as_slice() else {
+            panic!("one report: {errors:?}");
+        };
+        assert_eq!(labelled(&source, error)[0], "purpose big_enough(self.p)");
+    }
+
+    #[test]
+    fn two_applications_report_twice_once_at_each_line() {
+        let source = format!(
+            "{PLATE}purpose big_enough(subject : Structure) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   sub q : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             \x20   purpose big_enough(q)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let lines: Vec<&str> = errors
+            .iter()
+            .map(|error| labelled(&source, error)[0])
+            .collect();
+        assert_eq!(
+            lines,
+            ["purpose big_enough(self.p)", "purpose big_enough(q)"],
+            "{errors:?}"
+        );
+    }
+
+    /// A subject typed by a definition is checked where the purpose is
+    /// declared, and its applications add no second report.
+    #[test]
+    fn through_a_definition_subject_it_is_reported_once_at_the_declaration() {
+        let source = format!(
+            "{PLATE}purpose big_enough(subject : Plate) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let [error] = errors.as_slice() else {
+            panic!("one report: {errors:?}");
+        };
+        assert_eq!(labelled(&source, error), [READ], "{error:?}");
+    }
+}
