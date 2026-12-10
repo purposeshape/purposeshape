@@ -1148,7 +1148,7 @@ impl OcctKernelHandle {
 }
 
 /// Test fixtures, compiled only with the `test-fixtures` cargo feature; each
-/// mirrors one `OcctKernel::*_for_test` helper in `lib.rs` across the channel.
+/// mirrors one `OcctKernel::*_for_test` helper in `fixtures.rs` across the channel.
 #[cfg(feature = "test-fixtures")]
 impl OcctKernelHandle {
     /// Test-fixture: build a `width × height` rect_face profile on the
