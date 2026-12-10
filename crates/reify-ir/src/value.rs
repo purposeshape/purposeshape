@@ -171,46 +171,16 @@ impl Clone for SampledField {
 }
 
 impl PartialEq for SampledField {
-    /// Compares all semantic content fields. Excludes `oob_emitted` because
-    /// it is a runtime-mutability slot, NOT semantic content.
+    /// [`SampledField::grid_metadata_eq`] plus bit-equal `data`. Excludes
+    /// `oob_emitted` because it is a runtime-mutability slot, NOT semantic
+    /// content.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.kind == other.kind
-            && self.bounds_min.len() == other.bounds_min.len()
-            && self
-                .bounds_min
-                .iter()
-                .zip(other.bounds_min.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            && self.bounds_max.len() == other.bounds_max.len()
-            && self
-                .bounds_max
-                .iter()
-                .zip(other.bounds_max.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            && self.spacing.len() == other.spacing.len()
-            && self
-                .spacing
-                .iter()
-                .zip(other.spacing.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            && self.axis_grids.len() == other.axis_grids.len()
-            && self
-                .axis_grids
-                .iter()
-                .zip(other.axis_grids.iter())
-                .all(|(a, b)| {
-                    a.len() == b.len()
-                        && a.iter()
-                            .zip(b.iter())
-                            .all(|(x, y)| x.to_bits() == y.to_bits())
-                })
-            && self.interpolation == other.interpolation
+        self.grid_metadata_eq(other)
             && self.data.len() == other.data.len()
             && self
                 .data
                 .iter()
-                .zip(other.data.iter())
+                .zip(&other.data)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
     }
 }

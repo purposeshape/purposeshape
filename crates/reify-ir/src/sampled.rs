@@ -556,10 +556,10 @@ mod grid_identity_tests {
         assert!(other.same_grid(&source));
     }
 
-    #[test]
-    fn same_grid_rejects_a_difference_in_any_one_grid_field() {
-        type Perturbation = fn(&mut SampledField);
-        let cases: Vec<(&str, Perturbation)> = vec![
+    type Perturbation = fn(&mut SampledField);
+
+    fn one_grid_field_perturbations() -> Vec<(&'static str, Perturbation)> {
+        vec![
             ("kind", |f| f.kind = SampledGridKind::Regular2D),
             ("interpolation", |f| {
                 f.interpolation = InterpolationKind::NearestNeighbor
@@ -574,9 +574,13 @@ mod grid_identity_tests {
             ("one inner axis length", |f| {
                 f.axis_grids[2].push(6.0);
             }),
-        ];
+        ]
+    }
+
+    #[test]
+    fn same_grid_rejects_a_difference_in_any_one_grid_field() {
         let source = grid_field("f");
-        for (label, perturb) in cases {
+        for (label, perturb) in one_grid_field_perturbations() {
             let mut other = grid_field("f");
             perturb(&mut other);
             assert!(
@@ -587,6 +591,21 @@ mod grid_identity_tests {
                 !other.same_grid(&source),
                 "{label}: other.same_grid(source)"
             );
+        }
+    }
+
+    #[test]
+    fn equality_rejects_a_difference_in_any_one_grid_field_the_name_or_the_data() {
+        let mut cases = one_grid_field_perturbations();
+        cases.push(("name", |f| f.name = "g".to_string()));
+        cases.push(("one data value", |f| f.data[5] += 1.0));
+        cases.push(("data length", |f| f.data.push(0.0)));
+        let source = grid_field("f");
+        for (label, perturb) in cases {
+            let mut other = grid_field("f");
+            perturb(&mut other);
+            assert_ne!(source, other, "{label}");
+            assert_ne!(other, source, "{label}");
         }
     }
 
