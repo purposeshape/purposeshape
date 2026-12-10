@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use reify_core::Severity;
+use reify_core::{ModulePath, Severity};
 
 use crate::CompiledModule;
 use crate::PreludeContext;
@@ -219,6 +219,18 @@ pub fn load_stdlib() -> &'static [CompiledModule] {
         let sources: Vec<(&str, &str)> = owned.iter().map(|(n, s)| (*n, s.as_str())).collect();
         build_stdlib_modules(&sources)
     })
+}
+
+/// The embedded mount's lookup: the stdlib module at `path` in the
+/// per-process memo [`load_stdlib`], or `None` when the stdlib has no such
+/// module.
+///
+/// The memo is an optimization, never a semantic regime: each entry is that
+/// module compiled against exactly its declared imports, and an Error
+/// diagnostic in any of them panics at build (NS-M2, in
+/// [`build_stdlib_modules`]).
+pub(crate) fn embedded_module(path: &ModulePath) -> Option<&'static CompiledModule> {
+    load_stdlib().iter().find(|module| module.path == *path)
 }
 
 /// Compile a stdlib source set: topo-sort, compile, then enforce the two

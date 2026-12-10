@@ -266,9 +266,10 @@ impl ModuleDag {
 
     /// Follow the stdlib import `module_path` without the filesystem: a bare
     /// `std` is refused with a coded [`DiagnosticCode::BareStdImport`] Error,
-    /// and a `std.*` path is inserted from the embedded stdlib, or refused
-    /// with a coded [`DiagnosticCode::UnknownStdModule`] Error when it has no
-    /// such module. Needs no resolver, so a compile with no file can call it.
+    /// and a `std.*` path is inserted from the embedded stdlib with its
+    /// declared-import closure, or refused with a coded
+    /// [`DiagnosticCode::UnknownStdModule`] Error when it has no such module.
+    /// Needs no resolver, so a compile with no file can call it.
     pub(crate) fn follow_std(&mut self, module_path: &str) -> Result<(), Vec<Diagnostic>> {
         if module_path == "std" {
             return Err(vec![bare_std_import_diag(self.in_progress.last())]);
@@ -280,46 +281,55 @@ impl ModuleDag {
         }
     }
 
-    /// Insert the embedded stdlib module `module_path`, with every module
-    /// before it in the stdlib's topological order (its import closure among
-    /// them) and their re-export edges, unless already present. `false` when
-    /// the embedded stdlib has no such module.
+    /// Insert the embedded stdlib module `module_path` and its declared-import
+    /// closure, each module not already present. `false` when the embedded
+    /// stdlib has no such module.
     fn insert_embedded_std(&mut self, module_path: &str) -> Result<bool, Vec<Diagnostic>> {
         let target =
             ModulePath::from_dotted(module_path).map_err(|e| diag_invalid_path(module_path, e))?;
-        let stdlib = crate::stdlib_loader::load_stdlib();
-        let Some(idx) = stdlib.iter().position(|m| m.path == target) else {
+        let Some(module) = crate::stdlib_loader::embedded_module(&target) else {
             return Ok(false);
         };
-        // Insert-prefix invariant: if stdlib[k] is held, then stdlib[0..=k]
-        // are all held (any earlier call that reached index k inserted the
-        // full prefix 0..=k). So scan down from idx for the largest held
-        // index j and insert stdlib[j+1..=idx].
-        //
-        // Each inserted module records its re-export edges as it was built:
-        // every `pub import`, with no `#cfg` filter, because the stdlib build
-        // compiles a module against all its declared imports. Topological
-        // order means every edge target is inserted before the module that
-        // re-exports it.
-        let start = (0..=idx)
-            .rev()
-            .find(|&j| self.holds(&stdlib[j].path.to_dotted()))
-            .map(|j| j + 1)
-            .unwrap_or(0);
-        for embedded in &stdlib[start..=idx] {
-            let dotted = embedded.path.to_dotted();
-            self.re_exports.record_compiled(embedded);
-            self.topo_order.push(dotted.clone());
-            match self.regime {
-                DagRegime::Project => {
-                    self.modules.insert(dotted, embedded.clone());
-                }
-                DagRegime::Program => {
-                    self.embedded_std.insert(dotted, embedded);
-                }
+        self.insert_embedded_closure(module);
+        Ok(true)
+    }
+
+    /// Insert the embedded `module` after its declared imports, depth first,
+    /// each module once: the walk a file-compiled module's imports get. The
+    /// stdlib build rejects import cycles, so no in-progress set is needed,
+    /// and post-order puts every re-export target before its re-exporter.
+    ///
+    /// Each module records its re-export edges as it was built: every `pub
+    /// import`, with no `#cfg` filter, because the stdlib build compiles a
+    /// module against all its declared imports.
+    fn insert_embedded_closure(&mut self, module: &'static CompiledModule) {
+        let dotted = module.path.to_dotted();
+        if self.holds(&dotted) {
+            return;
+        }
+        for import in &module.imports {
+            let imported = ModulePath::from_dotted(&import.path)
+                .ok()
+                .and_then(|path| crate::stdlib_loader::embedded_module(&path))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "invariant: the stdlib build admits only imports of stdlib modules \
+                         (stdlib_topo), but embedded '{dotted}' imports '{}'",
+                        import.path
+                    )
+                });
+            self.insert_embedded_closure(imported);
+        }
+        self.re_exports.record_compiled(module);
+        self.topo_order.push(dotted.clone());
+        match self.regime {
+            DagRegime::Project => {
+                self.modules.insert(dotted, module.clone());
+            }
+            DagRegime::Program => {
+                self.embedded_std.insert(dotted, module);
             }
         }
-        Ok(true)
     }
 
     /// The import tier of a unit whose followed direct imports are `direct`,
