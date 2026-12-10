@@ -296,3 +296,40 @@ fn function_body_faults_keep_their_inner_message() {
         );
     }
 }
+
+/// A faulty match discriminant is refused by the match leaf at its first fault, not by an
+/// inner "unable to lower" report spanning the discriminant from its start.
+#[test]
+fn faulty_match_discriminant_is_refused_at_the_missing_operand() {
+    let source = "structure S { match x + { A => sub h : H } }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid match arm decl block: ");
+    assert_eq!(
+        error.message,
+        "invalid match arm decl block: match x + { A => sub h : H }"
+    );
+    let missing_operand = offset_of(source, "x +", "x +".len());
+    assert_starts_at(error, missing_operand);
+    assert_eq!(
+        error.span.end as usize, missing_operand,
+        "zero-width: {error:?}"
+    );
+    assert!(structure(&module, "S").members.is_empty());
+}
+
+/// A chain cut short by a fault is refused by the chain leaf at the fault, not by the
+/// element-count rule spanning the whole chain.
+#[test]
+fn faulty_chain_is_refused_at_the_missing_element() {
+    let source = "structure S { chain a -> }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid chain: ");
+    assert_eq!(error.message, "invalid chain: chain a ->");
+    let missing_element = offset_of(source, "a ->", "a ->".len());
+    assert_starts_at(error, missing_element);
+    assert_eq!(
+        error.span.end as usize, missing_element,
+        "zero-width: {error:?}"
+    );
+    assert!(structure(&module, "S").members.is_empty());
+}

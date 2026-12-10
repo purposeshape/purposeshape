@@ -4076,10 +4076,13 @@ impl<'a> Lowering<'a> {
         }
 
         if elements.len() < 2 {
-            self.push_error(
-                "chain requires at least 2 elements".to_string(),
-                self.span(node),
-            );
+            // A faulty chain is its leaf guard's to refuse, at the first fault.
+            if !is_faulty(node) {
+                self.push_error(
+                    "chain requires at least 2 elements".to_string(),
+                    self.span(node),
+                );
+            }
             return None;
         }
 
@@ -4603,6 +4606,10 @@ impl<'a> Lowering<'a> {
     ) -> Option<MatchArmDeclGroupDecl> {
         let discriminant_node = node.child_by_field_name("discriminant")?;
         let discriminant = self.lower_expr(discriminant_node).or_else(|| {
+            // A faulty discriminant is the match leaf guard's to refuse, at the first fault.
+            if is_faulty(discriminant_node) {
+                return None;
+            }
             // A well-formed discriminant node that lower_expr cannot produce an
             // Expr for indicates a grammar/lowering mismatch.  Surface it rather
             // than silently yielding a phantom non-exhaustive-match later.
