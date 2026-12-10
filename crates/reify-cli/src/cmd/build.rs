@@ -143,10 +143,12 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         engine.ensure_openvdb_kernel();
     }
     match output_target {
-        // ===== Mode (A): imperative single-output (`-o` present). UNCHANGED
-        //       back-compat path (B10): the `-o` extension selects the format,
-        //       build() serializes the product bodies, and the bytes are written
-        //       verbatim to the `-o` target. =====
+        // ===== Mode (A): imperative single-output (`-o` present). Back-compat
+        //       path (B10): the `-o` extension selects the format (an
+        //       unrecognised one was refused before parsing, see
+        //       `export_format_for_output_path`), build() serializes the
+        //       product bodies, and the bytes are written verbatim to the `-o`
+        //       target. =====
         Some((path, format)) => {
             // Export refusal (task η, PRD
             // `docs/prds/v0_6/precision-nominal-representation-guarantee.md`
@@ -280,9 +282,10 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                     println!("Wrote {} ({} bytes)", path, data.len());
-                    // Task δ/5002: print the exported triangle count for mesh
-                    // formats (Stl/ThreeMF); the `_` arm covers the non-mesh
-                    // formats. Both arms read the count from `data` — the bytes actually
+                    // Task δ/5002: print the exported triangle count for the
+                    // mesh formats a kernel writes (Stl/ThreeMF). STEP is not a
+                    // mesh format, and no kernel writes OBJ yet, so neither has
+                    // a count to print. Both counts read `data` — the bytes actually
                     // written to `path` — rather than re-deriving it by
                     // tessellating again, so the printed count can never
                     // disagree with the file on disk; see
@@ -298,7 +301,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         ExportFormat::ThreeMF => {
                             println!("Triangles: {}", threemf_triangle_count(&data))
                         }
-                        _ => {}
+                        ExportFormat::Step | ExportFormat::Obj => {}
                     }
                     // Emit the per-outcome status message (unchanged from
                     // pre-4458), then decide exit via build_is_success — which

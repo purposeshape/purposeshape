@@ -45,7 +45,7 @@ fn build_to_obj_reaches_the_kernel_which_refuses_it_and_writes_nothing() {
         "stdout must not report a write, got: {stdout}"
     );
     assert!(
-        stderr.contains("Obj"),
+        stderr.contains("export error") && stderr.contains("export format: Obj"),
         "stderr must carry the kernel's OBJ refusal, got: {stderr}"
     );
     assert!(
@@ -79,6 +79,35 @@ fn build_to_a_suffix_no_format_has_is_refused_before_writing() {
             );
         }
     }
+}
+
+/// The suffix is checked before the design is read, so a typo costs no
+/// compile or realization: a design that does not exist is never mentioned.
+#[test]
+fn an_unknown_suffix_is_refused_before_the_design_is_read() {
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let missing_design = dir.path().join("missing.ri");
+    let output_path = dir.path().join("out.dxf");
+
+    let (status, stdout, stderr) = run_build_to(
+        missing_design
+            .to_str()
+            .expect("temp path is not valid UTF-8"),
+        &output_path,
+    );
+
+    assert!(
+        !status.success(),
+        "-o out.dxf must be refused\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(".step"),
+        "stderr must carry the suffix refusal, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("missing.ri"),
+        "the design must not be read before the suffix is refused, got: {stderr}"
+    );
 }
 
 #[test]
