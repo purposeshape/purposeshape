@@ -261,6 +261,23 @@ The task branch was then rebased onto main `4347062fe5`. The crate source did no
     - `changed_by_settings`: `*=` in place of `+=` on `looked`, which only the index-entries-touched count reads.
     - `comes_out_otherwise`: always true; `==` in place of `!=` in `children_changed`; `||` in place of `&&` in `deep_now`; `||` in place of `&&` between `depth_changed` and its failures; `||` in place of `&&`, and `&&` in place of `||`, in the children arm; in the view-opener arm, `&&` in place of the `||` that joins it, `&&` in place of `||` between the two settings, and `||` in place of `&&` before `opened_view`.
 
+Midway through the `executor.rs` run the task branch was rebased onto main `eada22952c`, which carries #10571 and moves the coverage record's sync commit to its merge. At that main, the seven files above are byte-identical to `f459d114a5`. So is the body of every covered `executor.rs` function but `advance`, and `advance`'s `Ask::Read` arm reads the same, 21 lines lower. The results above stand. The `executor.rs` mutants not yet run, and all of `index.rs`, run at `eada22952c`.
+
+- `executor.rs`, the covered functions (provisional: 43 of 67, at `f459d114a5`): 24 caught, 6 missed, 6 unviable, 7 timed out.
+  - Missed:
+    - `Executor::drain`: `<` in place of `>` on the pending releases, so a release still pending is never taken in.
+    - `Executor::prune` doing nothing.
+    - `Executor::drop_work_if_unwanted` always false.
+    - `Executor::answer_again`: the match guard `!self.answered(parent) && !declared_by_run` always false.
+    - Not covered, selected because cargo-mutants' `-F` cannot leave out a function-scoped "delete field" mutant: `Executor::work_out` building its `Entry` without `reads`, and without `run_declarers`.
+  - Timed out, with no gate test failed:
+    - `Executor::turn`: `>=` in place of `>` on the running sections. By reading this is a hang: `turn` then returns `SectionsRunning(0)` and never `Idle`, and `run` waits forever.
+    - `Executor::drain`: `==` or `>=` in place of `>` on the pending releases. By reading this is a hang: with no release pending, `drain` blocks in `resources.receive()` (22 gate tests passed first).
+    - `Executor::drain` doing nothing (47 of the 48 gate tests passed, the two-cells chain walk still running).
+  - Timed out, with gate tests failed first, so caught by the gate as well:
+    - `Executor::turn`: `==` in place of `>` (9 failed); `!` deleted before `break_rings` (1 failed).
+    - `Executor::run`: `==` in place of `!=` (3 failed).
+
 To apply a variant again: make the edit, run the command under "Run it", read the printed session against the row, and `git checkout -- crates/reify-eval-core/src`.
 
 ## Reading a failure
