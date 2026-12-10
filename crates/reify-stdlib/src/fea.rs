@@ -467,10 +467,11 @@ fn linear_combine(args: &[Value]) -> Value {
 /// - stress codomain is not a 3x3 tensor/matrix (stride 9)
 /// - frame codomain is not a 3x3 matrix/tensor (stride 9)
 /// - either field's `data.len()` != grid_count * 9 (stride violation)
-/// - stress and frame grids are not bit-identical (kind, interpolation, bounds,
-///   spacing, or axis-grid coordinates differ) — not merely a point-count
-///   mismatch; genuinely-different grids with equal point counts are rejected
-///   too, so two fields are never silently index-paired across mismatched grids
+/// - stress and frame are not on the same grid (`SampledField::same_grid`:
+///   kind, interpolation, bounds, spacing, or axis-grid coordinates differ) —
+///   not merely a point-count mismatch; genuinely-different grids with equal
+///   point counts are rejected too, so two fields are never silently
+///   index-paired across mismatched grids
 fn to_global(args: &[Value]) -> Value {
     if args.len() != 2 {
         return Value::Undef;
@@ -500,7 +501,7 @@ fn to_global(args: &[Value]) -> Value {
     if stress_sf.data.len() != stress_grid * 9 || frame_sf.data.len() != frame_grid * 9 {
         return Value::Undef;
     }
-    // Full grid-signature coherence, not merely point-count parity. `grids_equal`
+    // Full grid-signature coherence, not merely point-count parity. `same_grid`
     // compares kind, interpolation, bounds, spacing, and axis_grids coordinates
     // (the same grid signature `metadata_matches` enforces for linear_combine's
     // cases), so two fields with equal point counts but genuinely different grids
@@ -508,8 +509,9 @@ fn to_global(args: &[Value]) -> Value {
     // than silently index-paired into physically meaningless output. It compares
     // ONLY the sampling grid, deliberately ignoring domain/codomain types: stress
     // is a `Tensor<Pressure>` while frame is a dimensionless rotation matrix, so
-    // their codomains legitimately differ even on a shared mesh.
-    if !grids_equal(stress_sf, frame_sf) {
+    // their codomains legitimately differ even on a shared mesh. The stride
+    // check above already holds both payloads to grid_count * 9.
+    if !stress_sf.same_grid(frame_sf) {
         return Value::Undef;
     }
 
@@ -1805,16 +1807,13 @@ fn as_sampled_field(v: &Value) -> Option<(&Type, &Type, &SampledField)> {
     }
 }
 
-/// Composite metadata-equality predicate used by `envelope_reduce`'s
-/// per-case validation loop. Returns `false` on any of:
-///   - grid mismatch (`grids_equal` — kind, axis_grids, bounds, spacing,
-///     interpolation, data length)
+/// Composite metadata-equality predicate used by `envelope_reduce`'s and
+/// `linear_combine`'s per-case validation loops. Returns `false` on any of:
+///   - grid mismatch (`SampledField::same_grid` — kind, axis_grids, bounds,
+///     spacing, interpolation; field names are ignored)
+///   - data-length mismatch, so per-index pairing never truncates a payload
 ///   - domain-type mismatch
 ///   - codomain-type mismatch
-///
-/// Captures the full reference-equality contract pinned by step-15's
-/// four-mismatch tests. Mirrors the to_bits() float discipline of
-/// `SampledField::PartialEq`.
 fn metadata_matches(
     reference: &SampledField,
     candidate: &SampledField,
@@ -1825,35 +1824,8 @@ fn metadata_matches(
 ) -> bool {
     candidate_domain == ref_domain
         && candidate_codomain == ref_codomain
-        && grids_equal(reference, candidate)
-}
-
-/// Strict grid-equality predicate for two `SampledField`s. Floats compared
-/// via `to_bits()` to mirror `SampledField`'s own `PartialEq` semantics
-/// (see `crates/reify-types/src/value.rs:149-189`). Excludes the data
-/// buffer (caller compares element-wise on a per-index basis); excludes
-/// `name` and `oob_emitted` (runtime-only, not semantic content).
-fn grids_equal(a: &SampledField, b: &SampledField) -> bool {
-    a.kind == b.kind
-        && a.interpolation == b.interpolation
-        && a.data.len() == b.data.len()
-        && a.axis_grids.len() == b.axis_grids.len()
-        && floats_bit_equal(&a.bounds_min, &b.bounds_min)
-        && floats_bit_equal(&a.bounds_max, &b.bounds_max)
-        && floats_bit_equal(&a.spacing, &b.spacing)
-        && a.axis_grids
-            .iter()
-            .zip(b.axis_grids.iter())
-            .all(|(x, y)| floats_bit_equal(x, y))
-}
-
-/// Bit-equal float-slice comparison. Used by `grids_equal` to mirror
-/// `SampledField::PartialEq`'s `to_bits()` discipline.
-fn floats_bit_equal(a: &[f64], b: &[f64]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| x.to_bits() == y.to_bits())
+        && reference.same_grid(candidate)
+        && reference.data.len() == candidate.data.len()
 }
 
 #[cfg(test)]
@@ -3805,7 +3777,7 @@ mod tests {
     /// Robustness guard (review amendment): two Sampled 3×3 fields with EQUAL
     /// grid-point counts but genuinely different grids (here, different axis
     /// coordinates) are grid-incoherent and must collapse to Undef rather than
-    /// being silently index-paired. Pins the full-signature `grids_equal` guard
+    /// being silently index-paired. Pins the full-signature `same_grid` guard
     /// (kind + bounds + spacing + axis-grid coordinates), which a bare
     /// point-count comparison would have passed.
     #[test]
