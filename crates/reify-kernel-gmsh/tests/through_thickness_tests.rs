@@ -351,20 +351,16 @@ fn empty_tet_indices_returns_empty_vec() {
 
 /// Shared scaffold for the three non-finite-centroid guard tests.
 ///
-/// Primes the tracing callsite cache, builds a single-P1-tet `VolumeMesh`
-/// whose first vertex has `coord` for all three coordinates (the remaining
-/// three vertices are the finite slab corners), runs `through_thickness_check`
-/// under a WARN-counting subscriber, and asserts:
+/// Builds a single-P1-tet `VolumeMesh` whose first vertex has `coord` for
+/// all three coordinates (the remaining three vertices are the finite slab
+/// corners), runs `through_thickness_check` under a WARN-counting
+/// subscriber, and asserts:
 ///
 /// - (a) the returned `Vec` is empty — a non-finite centroid signals upstream
 ///   pathology, not an under-resolved region,
 /// - (b) exactly one WARN event is emitted at the
 ///   `reify_kernel_gmsh::through_thickness` target.
 fn assert_non_finite_first_vertex_returns_empty(coord: f32) {
-    // Prime the callsite cache so per-test with_default subscribers see events
-    // even if a prior test thread hit the callsite with no subscriber active.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let surface = slab_surface_mesh();
 
     // Single P1 tet whose first vertex uses `coord` for all three axes.

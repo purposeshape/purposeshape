@@ -820,14 +820,8 @@ mod tests {
     ///
     /// Shared by every `mark_dorfler` fail-closed guard test below so each
     /// one only states its call + assertions, rather than re-inlining the
-    /// prime-cache / build-subscriber / with_default / load-counter
-    /// boilerplate.
+    /// build-subscriber / with_default / load-counter boilerplate.
     fn run_under_warn_counter<F: FnOnce() -> Vec<usize>>(f: F) -> (Vec<usize>, usize) {
-        // Prime the callsite cache so per-test with_default subscribers see
-        // events even if a prior test thread hit the callsite with no
-        // subscriber active.
-        reify_test_support::prime_tracing_callsite_cache();
-
         let (subscriber, counters) = reify_test_support::CountingSubscriberBuilder::new()
             .count_level(tracing::Level::WARN)
             .target_prefix("reify_solver_elastic::adaptive")
