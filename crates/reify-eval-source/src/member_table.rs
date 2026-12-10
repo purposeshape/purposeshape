@@ -1031,18 +1031,17 @@ impl Lowering<'_> {
 
     /// The application `application`, written here in the definition's own
     /// text, whose value arguments' units compile only when the member's do,
-    /// which `own` gives the scope of. Only a definition's own text applies
-    /// a purpose: a sub's braces, a purpose's body and a trait reject the
-    /// line before it is lowered.
+    /// which `own` gives the scope of.
     fn application(
         &mut self,
         application: &PurposeApplicationDecl,
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
     ) -> Application {
-        let Some(template) = self.names.template() else {
-            return Application::default();
-        };
+        let template = self.names.template().expect(
+            "only a structure or occurrence definition's own text lowers a purpose \
+             application: a sub's braces, a purpose's body and a trait reject the line first",
+        );
         let applier = InstanceOf {
             definition: self.definition.clone(),
             template,
