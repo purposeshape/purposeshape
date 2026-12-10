@@ -82,7 +82,7 @@ def rows(root):
                 construct=LSP_METHOD_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
                 paths=production(root, (LSP_SOURCES, GUI_SOURCES), (LSP_METHOD_HOME,)),
-                baseline=23, target=1,
+                baseline=9, target=1,
                 lowered_by="κ #8760 (LspMethod); 1 held: gui debug_server.rs's MCP "
                            "`initialize`, an MCP method, not an LSP one"),
         rcr.Row(row_id="member-list-arm",
