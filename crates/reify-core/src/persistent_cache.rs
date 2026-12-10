@@ -246,15 +246,19 @@ pub fn severity_to_u8(s: Severity) -> u8 {
 
 /// Decode an on-disk [`Severity`] byte, rejecting an unknown value with
 /// `InvalidData` so a corrupt or tampered entry surfaces as a cache miss
-/// rather than as a silently wrong severity.
-pub fn severity_from_u8(b: u8) -> io::Result<Severity> {
+/// rather than as a silently wrong severity. `field` is the caller's
+/// type-qualified label (for example `"PersistedDiagnostic.severity"`), named
+/// in the error as [`check_len`] names its own.
+pub fn severity_from_u8(field: &str, b: u8) -> io::Result<Severity> {
     match b {
         0 => Ok(Severity::Info),
         1 => Ok(Severity::Warning),
         2 => Ok(Severity::Error),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("unknown Severity discriminant {b} (corrupted or tampered cache entry?)"),
+            format!(
+                "{field} unknown Severity discriminant {b} (corrupted or tampered cache entry?)"
+            ),
         )),
     }
 }
@@ -446,17 +450,27 @@ mod tests {
         ];
         for (severity, byte) in pinned {
             assert_eq!(severity_to_u8(severity), byte, "{severity:?} encodes");
-            assert_eq!(severity_from_u8(byte).unwrap(), severity, "{byte} decodes");
+            assert_eq!(
+                severity_from_u8("T.severity", byte).unwrap(),
+                severity,
+                "{byte} decodes"
+            );
         }
     }
 
     #[test]
-    fn severity_from_u8_rejects_every_unknown_discriminant() {
+    fn severity_from_u8_rejects_every_unknown_discriminant_naming_the_field() {
         for b in 3..=u8::MAX {
-            let err = severity_from_u8(b).expect_err("unknown discriminant must be rejected");
+            let err = severity_from_u8("T.severity", b)
+                .expect_err("unknown discriminant must be rejected");
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "byte {b}");
         }
-        let message = severity_from_u8(7).unwrap_err().to_string();
-        assert!(message.contains('7'), "message {message:?} must name 7");
+        let message = severity_from_u8("Outer.diagnostics.severity", 7)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.starts_with("Outer.diagnostics.severity unknown Severity discriminant 7"),
+            "message {message:?} must name the field and the byte"
+        );
     }
 }

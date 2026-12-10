@@ -121,7 +121,7 @@ fn diagnostic_to_persisted(d: &reify_core::Diagnostic) -> PersistedDiagnostic {
 /// `Diagnostic` is `#[non_exhaustive]`, so a literal would not compile from
 /// outside reify-core and would silently need updating on every new field.
 fn diagnostic_from_persisted(p: &PersistedDiagnostic) -> io::Result<reify_core::Diagnostic> {
-    let mut out = match severity_from_u8(p.severity)? {
+    let mut out = match severity_from_u8("PersistedDiagnostic.severity", p.severity)? {
         reify_core::Severity::Info => reify_core::Diagnostic::info(p.message.clone()),
         reify_core::Severity::Warning => reify_core::Diagnostic::warning(p.message.clone()),
         reify_core::Severity::Error => reify_core::Diagnostic::error(p.message.clone()),
@@ -392,8 +392,9 @@ mod tests {
             "expected InvalidData, got {err:?}"
         );
         assert!(
-            err.to_string().contains('7'),
-            "the rejection must name the offending discriminant, got: {err}"
+            err.to_string()
+                .starts_with("PersistedDiagnostic.severity unknown Severity discriminant 7"),
+            "the rejection must name the field and the offending discriminant, got: {err}"
         );
     }
 

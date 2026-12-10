@@ -579,7 +579,7 @@ fn diagnostic_to_disk(d: &Diagnostic) -> DiagnosticOnDisk {
 }
 
 fn diagnostic_from_disk(d: &DiagnosticOnDisk) -> io::Result<Diagnostic> {
-    let severity = severity_from_u8(d.severity)?;
+    let severity = severity_from_u8("ShellExtractionResult.diagnostics.severity", d.severity)?;
     let mut out = match severity {
         Severity::Info => Diagnostic::info(d.message.clone()),
         Severity::Warning => Diagnostic::warning(d.message.clone()),
