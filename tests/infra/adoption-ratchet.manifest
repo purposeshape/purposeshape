@@ -73,6 +73,10 @@ gui-reload-pipeline | check_with_solve_slot\( | gui/src-tauri/src/engine.rs | 2 
 # auditcontext-struct-literal: the constructor in crates/reify-audit/src/model.rs
 # is the only struct literal; detectors, bins and tests build through AuditContext::new.
 auditcontext-struct-literal | AuditContext [{] | crates/reify-audit/**/*.rs | 1 | β #8807
+# p5-runsdb-literal: P5 spells the completion-event evidence once, in
+# runs_db_completion_evidence; the other two are model.rs's own with_evidence
+# unit tests.
+p5-runsdb-literal | EvidenceRef::RunsDb [{] | crates/reify-audit/src/**/*.rs | 3 | η #8813
 # test-path-baked-at-compile-time{,-gui,-tree-sitter}: a test source that bakes
 # a path with env!() is relinked by every warm-lane seed; the ERE mirrors
 # scripts/seed-warm-lane.sh's _ENV_PATH_MACRO_RE. Remedy: read the path at run
