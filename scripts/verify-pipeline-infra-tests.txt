@@ -81,6 +81,11 @@ tests/infra/test_compiler_decl_pass_ratchets.py    tests/infra/test_compiler_dec
 tests/infra/rust_construct_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/test_trampoline_decode_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
+# Task 8984: the S5 analysis-stratum ratchet suite (rows and baselines), its row
+# engine and the cfg(test)-child resolver the engine imports select its wrapper.
+tests/infra/test_analysis_stratum_ratchet.py    tests/infra/test_analysis_stratum_ratchet.sh
+tests/infra/analysis_stratum_ratchet_engine.py    tests/infra/test_analysis_stratum_ratchet.sh
+tests/infra/source_count_ratchet.py    tests/infra/test_analysis_stratum_ratchet.sh
 tests/infra/rust_construct_ratchet.py    tests/infra/test_tooling_front_end_ratchet.sh
 tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_tooling_front_end_ratchet.sh
 tests/infra/test_tooling_front_end_ratchet.py    tests/infra/test_tooling_front_end_ratchet.sh

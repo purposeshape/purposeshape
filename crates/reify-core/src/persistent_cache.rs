@@ -1,22 +1,22 @@
-//! Opt-in trait for `ComputeNode` output value types that may be persisted
-//! across sessions in the on-disk cache.
+//! The on-disk cache's shared vocabulary, in two roles:
 //!
-//! Moved here from `reify-eval::persistent_cache` during task γ (#3834) to
-//! break the `reify-shell-extract → reify-eval` dependency cycle introduced
-//! when `impl PersistentlyCacheable for ShellExtractionResult` needed to live
-//! in the same crate as `ShellExtractionResult` (orphan rule). Moving the
-//! trait declaration to this leaf crate (`reify-core`, B1 invariant: zero
-//! `reify-*` deps) satisfies the orphan rule while keeping the 700-line impl
-//! block co-located with its struct in `reify-shell-extract`.
-//!
-//! Consumers import the trait from `reify_core::persistent_cache`.
+//! - [`PersistentlyCacheable`], the opt-in trait for `ComputeNode` output
+//!   value types that may be persisted across sessions. It lives in this leaf
+//!   crate so each impl can sit beside its type (orphan rule) without a
+//!   dependency cycle (task γ, #3834).
+//! - The wire primitives every persisted codec shares: the header-length
+//!   bound ([`MAX_F64_ELEMENTS`], [`check_len`]), the little-endian f64 slab
+//!   codec ([`write_f64_slab`], [`read_f64_slab`]) and the [`Severity`] byte
+//!   ([`severity_to_u8`], [`severity_from_u8`]).
 //!
 //! # B1 invariant
 //!
-//! This file MUST NOT import any `reify-*` crate. The trait body uses only
-//! `std::io::{Read, Write}` and the `Sized` bound.
+//! This file imports no `reify-*` crate: `bytemuck` is external and
+//! [`Severity`] is this crate's own.
 
 use std::io::{self, Read, Write};
+
+use crate::diagnostics::Severity;
 
 /// Opt-in trait for `ComputeNode` output value types that may be persisted
 /// across sessions in the on-disk cache.
@@ -67,4 +67,410 @@ pub trait PersistentlyCacheable: Sized {
     /// Solve time in milliseconds, exposed to the cache layer for
     /// cost-weighted LRU eviction.
     fn solve_time_ms(&self) -> u64;
+}
+
+/// Upper bound on a header-declared `f64` slab length, checked before the
+/// slab is allocated. A corrupted or tampered cache entry could otherwise
+/// advertise a near-`u64::MAX` length and trigger a multi-gigabyte
+/// reservation. `1 << 24` f64s is 128 MiB per slab: far above any plausible
+/// workstation-scale solver output, yet small enough that a bound-passing
+/// claim cannot weaponise the up-front reservation.
+pub const MAX_F64_ELEMENTS: u64 = 1 << 24;
+
+/// Validate a header-declared length against `max` and convert it to
+/// `usize`. `field` is the caller's type-qualified label (for example
+/// `"ElasticResult.displacement"`); it is named in the `InvalidData` error
+/// so a rejected entry says which field was out of bounds.
+pub fn check_len(field: &str, len: u64, max: u64) -> io::Result<usize> {
+    if len > max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{field} length {len} exceeds limit {max} (corrupted or tampered cache entry?)"
+            ),
+        ));
+    }
+    usize::try_from(len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{field} length {len} does not fit in usize on this host"),
+        )
+    })
+}
+
+/// Write a slice of `f64` values to `w` in unconditionally little-endian
+/// byte order.
+///
+/// On little-endian hosts (the common case) the native f64 bytes are already
+/// little-endian, so `bytemuck::cast_slice::<f64, u8>` reinterprets the
+/// `&[f64]` buffer as `&[u8]` without any copy — a zero-copy fast path. On
+/// big-endian hosts a temporary `Vec<u8>` is built via `to_le_bytes()` per
+/// element (per-element CPU byte-swap, single bulk `write_all` to `w`). The
+/// BE path uses `try_reserve_exact` for OOM-safe sizing; overflow of the byte
+/// count is impossible because the slice already exists in memory, so its byte
+/// length (`slab.len() * 8`) is by construction representable in `usize` on
+/// any supported target.
+///
+/// Empty input produces zero bytes on disk. The on-disk format is
+/// unconditionally little-endian regardless of host byte order.
+pub fn write_f64_slab<W: Write>(w: &mut W, slab: &[f64]) -> io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        w.write_all(bytemuck::cast_slice::<f64, u8>(slab))
+    }
+    #[cfg(target_endian = "big")]
+    {
+        // The slice already exists in memory, so its byte length
+        // (slab.len() * 8) is by construction representable in usize on any
+        // supported target — no overflow is possible.
+        let byte_count = slab.len() * 8;
+        let mut buf: Vec<u8> = Vec::new();
+        buf.try_reserve_exact(byte_count)
+            .map_err(io::Error::other)?;
+        for v in slab {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        w.write_all(&buf)
+    }
+}
+
+/// Read `len` little-endian `f64` values from `r` and return them as a
+/// freshly allocated `Vec<f64>`.
+///
+/// The caller is responsible for validating `len` against
+/// [`MAX_F64_ELEMENTS`] (via [`check_len`]) before calling this function;
+/// `len: usize` arrives pre-validated so no field-name parameter is needed
+/// here.
+///
+/// On little-endian hosts `read_exact` fills the `Vec<f64>` backing store
+/// directly in a single call via `spare_capacity_mut` — no intermediate byte
+/// buffer and no zero-initialisation pass. `set_len` is called only after
+/// `read_exact` returns `Ok`, keeping the `unsafe` scope as narrow as
+/// possible. On big-endian hosts a temporary `Vec<u8>` byte buffer is
+/// allocated, filled via `read_exact`, then decoded by
+/// `decode_f64_slab_from_le_bytes`.
+///
+/// `try_reserve_exact` surfaces allocation failure as `io::Error` rather than
+/// aborting via `Vec::with_capacity`'s panic-on-OOM path. `checked_mul(8)` on
+/// the BE byte-buffer sizing guards against a future increase to
+/// `MAX_F64_ELEMENTS` silently overflowing the byte count.
+///
+/// `read_exact` returns `Err(UnexpectedEof)` on a short slab; the `?`
+/// propagates before `set_len` is reached, so no partially-initialised `Vec`
+/// is ever observed.
+pub fn read_f64_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<f64>> {
+    let mut vec: Vec<f64> = Vec::new();
+    vec.try_reserve_exact(len).map_err(io::Error::other)?;
+    #[cfg(target_endian = "little")]
+    {
+        // Fill via spare_capacity_mut so that set_len is only called after
+        // read_exact succeeds. This avoids materialising &mut [f64] to
+        // uninitialised memory: spare_capacity_mut() yields
+        // &mut [MaybeUninit<f64>], which is always legal to hold regardless of
+        // the underlying bytes' state.
+        let spare = vec.spare_capacity_mut(); // &mut [MaybeUninit<f64>], len >= len
+        // SAFETY: MaybeUninit<f64> has the same size (8 bytes) and no stricter
+        // alignment than u8. from_raw_parts_mut with len*8 covers the same
+        // memory region as the first `len` MaybeUninit<f64> slots. Materialising
+        // &mut [u8] to uninitialised bytes is sound because u8 has no validity
+        // invariants; we immediately overwrite every byte via read_exact.
+        let byte_slice: &mut [u8] =
+            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 8) };
+        r.read_exact(byte_slice)?;
+        // SAFETY: (a) capacity >= len after the successful try_reserve_exact
+        // above; (b) all len*8 bytes are now initialised — read_exact returned
+        // Ok(()), so every byte in the backing store was written; (c) f64 is
+        // Pod / AnyBitPattern so any bit pattern is a valid f64. set_len is
+        // only reached on the Ok path, so no partially-uninitialised Vec exists.
+        unsafe {
+            vec.set_len(len);
+        }
+    }
+    #[cfg(target_endian = "big")]
+    {
+        let bytes = len
+            .checked_mul(8)
+            .ok_or_else(|| io::Error::other("BE read: f64 slab byte size overflow"))?;
+        let mut byte_buf: Vec<u8> = Vec::new();
+        byte_buf
+            .try_reserve_exact(bytes)
+            .map_err(io::Error::other)?;
+        byte_buf.resize(bytes, 0u8);
+        r.read_exact(&mut byte_buf)?;
+        vec.extend(decode_f64_slab_from_le_bytes(&byte_buf));
+    }
+    Ok(vec)
+}
+
+/// Conversion-only kernel of the BE `read_f64_slab` branch: a lazy
+/// `chunks_exact(8) → f64::from_le_bytes` decode, so `vec.extend(...)` pushes
+/// each value straight into the pre-reserved output.
+///
+/// It is a separate function so the BE algorithm can be pinned by
+/// `decode_f64_slab_from_le_bytes_pins_chunks_exact_le_decode_algorithm` on
+/// every host; the BE branch itself is unreachable on LE hosts. The LE branch
+/// does not call it, since it reads straight into `spare_capacity_mut`.
+///
+/// **Alignment contract:** `bytes.len()` must be a multiple of 8. A
+/// `debug_assert_eq!` enforces this in debug builds; in release builds
+/// `chunks_exact(8)` silently ignores any trailing bytes. `read_f64_slab`
+/// always passes `len * 8` bytes.
+#[cfg(any(test, target_endian = "big"))]
+fn decode_f64_slab_from_le_bytes(bytes: &[u8]) -> impl Iterator<Item = f64> + '_ {
+    debug_assert_eq!(
+        bytes.len() % 8,
+        0,
+        "decode_f64_slab_from_le_bytes requires 8-byte-aligned input length; \
+         got {} bytes (trailing bytes are silently ignored by chunks_exact)",
+        bytes.len()
+    );
+    bytes.chunks_exact(8).map(|chunk| {
+        f64::from_le_bytes(
+            chunk
+                .try_into()
+                .expect("chunks_exact(8) yields exactly-8-byte slices"),
+        )
+    })
+}
+
+/// Encode a [`Severity`] as its on-disk byte. These discriminants are the wire
+/// contract of every persisted diagnostic; pinned by
+/// `severity_wire_discriminants_are_pinned`.
+pub fn severity_to_u8(s: Severity) -> u8 {
+    match s {
+        Severity::Info => 0,
+        Severity::Warning => 1,
+        Severity::Error => 2,
+    }
+}
+
+/// Decode an on-disk [`Severity`] byte, rejecting an unknown value with
+/// `InvalidData` so a corrupt or tampered entry surfaces as a cache miss
+/// rather than as a silently wrong severity. `field` is the caller's
+/// type-qualified label (for example `"PersistedDiagnostic.severity"`), named
+/// in the error as [`check_len`] names its own.
+pub fn severity_from_u8(field: &str, b: u8) -> io::Result<Severity> {
+    match b {
+        0 => Ok(Severity::Info),
+        1 => Ok(Severity::Warning),
+        2 => Ok(Severity::Error),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{field} unknown Severity discriminant {b} (corrupted or tampered cache entry?)"
+            ),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::Severity;
+
+    /// Direct round-trip test for the `write_f64_slab` and `read_f64_slab`
+    /// helpers, independent of any zstd/bincode wrapper. The slab contains
+    /// values whose byte patterns expose any LE-vs-native-endian bug AND any
+    /// uninitialised-byte leak: a bit-scrambled integer, NaN, ±∞, and ±0.
+    #[test]
+    fn write_f64_slab_then_read_f64_slab_round_trips_bit_patterns_directly() {
+        let slab: Vec<f64> = vec![
+            1.0_f64,
+            -2.5,
+            f64::from_bits(0xDEAD_BEEF_CAFE_BABE),
+            f64::NAN,
+            f64::INFINITY,
+            -0.0,
+            0.0,
+        ];
+        let mut buf: Vec<u8> = Vec::new();
+        write_f64_slab(&mut buf, &slab).unwrap();
+        // Buffer length must equal slab.len() * 8 bytes.
+        assert_eq!(buf.len(), slab.len() * 8);
+        // First 8 bytes must equal `1.0_f64.to_le_bytes()` — pins LE on-disk
+        // byte order independent of host endianness.
+        assert_eq!(&buf[..8], &1.0_f64.to_le_bytes());
+        // Read back and compare bit patterns (NaN-safe: to_bits() compares raw
+        // 64-bit values, so signaling-NaN payloads, signed zeros, etc. are
+        // preserved exactly).
+        let decoded = read_f64_slab(&mut &buf[..], slab.len()).unwrap();
+        assert_eq!(decoded.len(), slab.len());
+        for (d, o) in decoded.iter().zip(slab.iter()) {
+            assert_eq!(d.to_bits(), o.to_bits(), "bit pattern drift");
+        }
+    }
+
+    /// Pins that `read_f64_slab` fails loudly with `UnexpectedEof` on short
+    /// input rather than reaching the unsafe `set_len` call. The post-condition
+    /// this test verifies is that `set_len` is gated on `read_exact`'s Ok
+    /// path — no partially-initialised `Vec` is ever exposed to the caller on
+    /// a short read.
+    #[test]
+    fn read_f64_slab_returns_unexpected_eof_on_short_input() {
+        // 7-byte buffer — one byte short of one f64 (which needs 8 bytes).
+        // We request `len=4`, meaning 32 bytes are required, so the short-read
+        // fault occurs at the very first element boundary.
+        let short = [0u8; 7];
+        let err = read_f64_slab(&mut &short[..], 4).expect_err("short input must return Err");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::UnexpectedEof,
+            "expected UnexpectedEof, got {err:?}"
+        );
+    }
+
+    /// Pins the empty-input edge case for the helpers: zero-length slab →
+    /// zero bytes written → `read_f64_slab(_, 0)` returns `Vec::new()`.
+    #[test]
+    fn write_f64_slab_round_trips_empty_slice() {
+        let empty: &[f64] = &[];
+        let mut buf: Vec<u8> = Vec::new();
+        write_f64_slab(&mut buf, empty).unwrap();
+        assert_eq!(buf.len(), 0, "zero-element slab must produce zero bytes");
+        let decoded = read_f64_slab(&mut &buf[..], 0).unwrap();
+        assert!(
+            decoded.is_empty(),
+            "read of zero-length slab must return empty Vec"
+        );
+    }
+
+    /// Pins the BE `chunks_exact(8) → f64::from_le_bytes` algorithm host-agnostically
+    /// via a fixed byte-literal fixture. The BE branch of `read_f64_slab` is
+    /// `#[cfg(target_endian = "big")]`-gated and unreachable on LE CI hosts — this test
+    /// exercises the conversion-only logic on any host by calling the helper directly with
+    /// known LE bytes and asserting the expected f64 bit patterns.
+    ///
+    /// Fixed literals catch a regression from `from_le_bytes` to `from_be_bytes` or
+    /// `from_ne_bytes` more tightly than a `to_le_bytes` → `from_le_bytes` round-trip
+    /// (which would be a tautology guaranteed by std on any host).
+    #[test]
+    fn decode_f64_slab_from_le_bytes_pins_chunks_exact_le_decode_algorithm() {
+        // 1.0_f64:  bits = 0x3FF0_0000_0000_0000, LE bytes = [00 00 00 00 00 00 F0 3F]
+        // -2.5_f64: bits = 0xC004_0000_0000_0000, LE bytes = [00 00 00 00 00 00 04 C0]
+        let bytes: &[u8] = &[
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, // 1.0_f64
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xC0, // -2.5_f64
+        ];
+        let decoded: Vec<f64> = decode_f64_slab_from_le_bytes(bytes).collect();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(
+            decoded[0].to_bits(),
+            1.0_f64.to_bits(),
+            "1.0 fixture: LE bytes [00..F0 3F] must decode to 1.0, not from_be/ne_bytes"
+        );
+        assert_eq!(
+            decoded[1].to_bits(),
+            (-2.5_f64).to_bits(),
+            "-2.5 fixture: LE bytes [00..04 C0] must decode to -2.5, not from_be/ne_bytes"
+        );
+    }
+
+    /// Pins the LE on-disk contract for `read_f64_slab` — the public entry
+    /// point — using explicit LE byte-literal fixtures.
+    ///
+    /// This is the entry-point counterpart to
+    /// `decode_f64_slab_from_le_bytes_pins_chunks_exact_le_decode_algorithm`,
+    /// which exercises the BE conversion kernel in isolation. On LE CI hosts
+    /// `read_f64_slab` takes the zero-copy `spare_capacity_mut` + `set_len`
+    /// fast path and never calls the kernel; the kernel test therefore does
+    /// NOT cover that path. On BE hosts, this test exercises the kernel path
+    /// again, providing a cross-host pin.
+    ///
+    /// Fixed literals (`[00..F0 3F]` → `1.0`, `[00..04 C0]` → `-2.5`) catch a
+    /// `from_ne_bytes` / `from_be_bytes` regression more tightly than a
+    /// `write_f64_slab` → `read_f64_slab` round-trip (which would be a
+    /// tautology if both sides share the same bug).
+    #[test]
+    fn read_f64_slab_decodes_explicit_le_byte_fixture_pins_le_on_disk_contract() {
+        // 1.0_f64:  bits = 0x3FF0_0000_0000_0000, LE bytes = [00 00 00 00 00 00 F0 3F]
+        // -2.5_f64: bits = 0xC004_0000_0000_0000, LE bytes = [00 00 00 00 00 00 04 C0]
+        let bytes: &[u8] = &[
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, // 1.0_f64
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xC0, // -2.5_f64
+        ];
+        let decoded = read_f64_slab(&mut &bytes[..], 2).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(
+            decoded[0].to_bits(),
+            0x3FF0_0000_0000_0000_u64,
+            "1.0 fixture: LE bytes [00..F0 3F] must decode to 1.0, not from_be/ne_bytes"
+        );
+        assert_eq!(
+            decoded[1].to_bits(),
+            0xC004_0000_0000_0000_u64,
+            "-2.5 fixture: LE bytes [00..04 C0] must decode to -2.5, not from_be/ne_bytes"
+        );
+    }
+
+    #[test]
+    fn check_len_rejects_len_above_max_naming_field_len_and_limit() {
+        let just_above_limit = MAX_F64_ELEMENTS + 1;
+        let err = check_len(
+            "ElasticResult.displacement",
+            just_above_limit,
+            MAX_F64_ELEMENTS,
+        )
+        .expect_err("value above MAX_F64_ELEMENTS must be rejected");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidData,
+            "expected InvalidData, got {err:?}"
+        );
+        let message = err.to_string();
+        for expected in [
+            "ElasticResult.displacement".to_string(),
+            just_above_limit.to_string(),
+            MAX_F64_ELEMENTS.to_string(),
+        ] {
+            assert!(
+                message.contains(&expected),
+                "message {message:?} must name {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_len_accepts_len_up_to_max_and_honours_the_given_max() {
+        assert_eq!(
+            check_len("f", MAX_F64_ELEMENTS, MAX_F64_ELEMENTS).unwrap(),
+            1 << 24
+        );
+        assert_eq!(check_len("f", 0, 7).unwrap(), 0);
+        assert_eq!(check_len("f", 7, 7).unwrap(), 7);
+        let err = check_len("f", 8, 7).expect_err("8 exceeds the given max of 7");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn severity_wire_discriminants_are_pinned() {
+        let pinned = [
+            (Severity::Info, 0u8),
+            (Severity::Warning, 1),
+            (Severity::Error, 2),
+        ];
+        for (severity, byte) in pinned {
+            assert_eq!(severity_to_u8(severity), byte, "{severity:?} encodes");
+            assert_eq!(
+                severity_from_u8("T.severity", byte).unwrap(),
+                severity,
+                "{byte} decodes"
+            );
+        }
+    }
+
+    #[test]
+    fn severity_from_u8_rejects_every_unknown_discriminant_naming_the_field() {
+        for b in 3..=u8::MAX {
+            let err = severity_from_u8("T.severity", b)
+                .expect_err("unknown discriminant must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "byte {b}");
+        }
+        let message = severity_from_u8("Outer.diagnostics.severity", 7)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.starts_with("Outer.diagnostics.severity unknown Severity discriminant 7"),
+            "message {message:?} must name the field and the byte"
+        );
+    }
 }

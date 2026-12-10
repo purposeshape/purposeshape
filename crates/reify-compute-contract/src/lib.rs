@@ -11,7 +11,7 @@
 //! See `docs/prds/v0_3/compute-node-contract.md` for the compute-node contract
 //! spec and the task A plan (`.task/plan.json`) for the extraction rationale
 //! (in particular the orphan-rule analysis that pulls `ElasticResult` and its
-//! supporting f64-slab codec into this crate alongside the dispatch types).
+//! `PersistentlyCacheable` impl into this crate alongside the dispatch types).
 
 mod cancellation;
 pub use cancellation::CancellationHandle;
@@ -27,8 +27,5 @@ pub use realization::{RealizationReadHandle, RealizedContent};
 
 mod elastic_result;
 pub use elastic_result::{
-    check_f64_vec_len, max_deflection_magnitude, read_f64_slab, write_f64_slab,
-    AposterioriEstimate, ElasticResult, ShellChannels, MAX_F64_ELEMENTS,
+    AposterioriEstimate, ElasticResult, ShellChannels, max_deflection_magnitude,
 };
-#[cfg(any(test, target_endian = "big"))]
-pub use elastic_result::decode_f64_slab_from_le_bytes;
