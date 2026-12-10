@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Construct ratchets for the tooling front end's extraction leaves.
+
+PRD docs/prds/v0_6/tooling-front-end.md §6 decision 7 / §10 α; engine in
+tests/infra/rust_construct_ratchet.py, whose contract suite is
+tests/infra/test_rust_construct_ratchet.py. The discovered member is the wrapper
+tests/infra/test_tooling_front_end_ratchet.sh. Run this file directly to print
+each row's measured count.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+from typing import NamedTuple
+
+INFRA_DIR = Path(__file__).resolve().parent
+REPO_ROOT = INFRA_DIR.parents[1]
+
+sys.path.insert(0, str(INFRA_DIR))
+
+import rust_construct_ratchet as rcr  # noqa: E402
+from rust_construct_ratchet_fixtures import (  # noqa: E402
+    TempRoot, appended_sample, cfg_test_module, reverted_edit, rust_fn, write_file)
+
+LSP_SOURCES = "crates/reify-lsp/src/**/*.rs"
+CLI_SOURCES = "crates/reify-cli/src/**/*.rs"
+RUST_SOURCES = "crates/*/src/**/*.rs"
+GUI_SOURCES = "gui/src-tauri/src/**/*.rs"
+# Files a parent declares `#[cfg(test)] mod x;`, which the lexer cannot see.
+TEST_ONLY_NAMES = ("*tests.rs", "*test_support*.rs", "*fixture.rs", "*fixtures.rs")
+TEST_ONLY_TREES = ("gui/src-tauri/src/tests/", "crates/reify-test-support/")
+LSP_METHOD_HOME = "crates/reify-lsp/src/lsp_method.rs"
+
+
+def production(root, globs, excluded=()):
+    """The files the globs match, minus the test-only trees and names and `excluded`."""
+    return rcr.scan_set(root, globs, TEST_ONLY_TREES + excluded, TEST_ONLY_NAMES)
+
+
+def rows(root):
+    return ()
+
+
+MODULE_PATH_FROM_URI = "let p = ModulePath::single(module_name_from_uri(uri));"
+
+FIXTURE_LINES = {
+    "front-end-module-path-lsp": "    " + MODULE_PATH_FROM_URI,
+    "front-end-module-path-cli": "    " + MODULE_PATH_FROM_URI,
+}
+
+LSP_SRC = "crates/reify-lsp/src/"
+CLI_SRC = "crates/reify-cli/src/"
+LSP_FILE = LSP_SRC + "demo.rs"
+CLI_FILE = CLI_SRC + "demo.rs"
+GUI_FILE = "gui/src-tauri/src/demo.rs"
+# Every row's scan keeps at least one of these, since a Row needs a path.
+SCOPE_FILES = (LSP_FILE, CLI_FILE, GUI_FILE)
+
+
+def sample_file(row_id):
+    return {"front-end-module-path-lsp": LSP_FILE,
+            "front-end-module-path-cli": CLI_FILE}[row_id]
+
+
+def write_twin(root, short_by=0):
+    """Every row's scope, holding max(baseline - short_by, 0) samples per row."""
+    for rel in SCOPE_FILES:
+        write_file(root, rel, rust_fn())
+    for row in rows(root):
+        samples = [FIXTURE_LINES[row.row_id]] * max(row.baseline - short_by, 0)
+        if samples:
+            write_file(root, sample_file(row.row_id), rust_fn(*samples), mode="a")
+
+
+def evaluate_by_id(root):
+    return {result.row.row_id: result for result in rcr.evaluate(rows(root), root)}
+
+
+def evaluate_row(root, row_id):
+    (result,) = rcr.evaluate([row for row in rows(root) if row.row_id == row_id], root)
+    return result
+
+
+class EveryRowHasAFlagClearFixture(TempRoot):
+
+    def test_fixture_ids_match_row_ids(self):
+        write_twin(self.root)
+        self.assertEqual(sorted(row.row_id for row in rows(self.root)), sorted(FIXTURE_LINES))
+
+
+class RowsFlagAndClear(TempRoot):
+
+    def test_clean_twin_at_baseline_is_green(self):
+        write_twin(self.root)
+        results = evaluate_by_id(self.root)
+        self.assertEqual(sorted(results), sorted(FIXTURE_LINES))
+        for row_id, result in results.items():
+            with self.subTest(row_id):
+                self.assertEqual(result.count, result.row.baseline)
+                self.assertIsNone(result.violation, result.violation)
+
+    def test_one_more_in_a_scanned_file_reds(self):
+        write_twin(self.root)
+        for row_id, line in FIXTURE_LINES.items():
+            with self.subTest(row_id):
+                with appended_sample(self.root, sample_file(row_id), line) as location:
+                    result = evaluate_row(self.root, row_id)
+                self.assertEqual(result.count, result.row.baseline + 1)
+                self.assertIsNotNone(result.violation)
+                self.assertIn(row_id, result.violation)
+                self.assertIn(location, result.violation)
+
+
+class VacuityFloor(TempRoot):
+    """Every row's baseline is above 0, so a twin short of it reds every row."""
+
+    def test_a_twin_below_every_baseline_reds_every_row(self):
+        for short_by in (1, 10**6):
+            with self.subTest(short_by=short_by):
+                root = self.fresh_root()
+                write_twin(root, short_by)
+                results = evaluate_by_id(root)
+                self.assertEqual(sorted(results), sorted(FIXTURE_LINES))
+                for row_id, result in results.items():
+                    with self.subTest(row_id):
+                        self.assertIn("below baseline", result.violation or "")
+
+
+class Case(NamedTuple):
+    text: str
+    rel: str | None = None
+
+
+def module_path_not_counted(crate_src, crate_test_file, other_crate_file):
+    call = MODULE_PATH_FROM_URI
+    return (
+        Case(rust_fn('    let p = ModulePath::single("test");')),
+        Case(rust_fn('    let p = ModulePath::single( "x");')),
+        Case(rust_fn("    // " + call)),
+        Case(rust_fn('    let s = "ModulePath::single(name)";')),
+        Case(cfg_test_module(call)),
+        Case(rust_fn("    " + call), rel=crate_test_file),
+        Case(rust_fn("    " + call), rel=crate_src + "test_fixtures.rs"),
+        Case(rust_fn("    " + call), rel=other_crate_file),
+    )
+
+
+NOT_COUNTED = {
+    "front-end-module-path-lsp": module_path_not_counted(
+        LSP_SRC, LSP_SRC + "diagnostics/tests.rs", CLI_FILE),
+    "front-end-module-path-cli": module_path_not_counted(
+        CLI_SRC, CLI_SRC + "check_verdict/foo_tests.rs", LSP_FILE),
+}
+
+MODULE_PATH_COUNTED = (
+    (2, Case(rust_fn("    let (a, b) = (reify_core::ModulePath::single(stem), "
+                     "ModulePath::single(name.as_str()));"))),
+    (1, Case(rust_fn("    let p = ModulePath::single(",
+                     "        stem.to_string(),",
+                     "    );"))),
+)
+
+COUNTED = {
+    "front-end-module-path-lsp": MODULE_PATH_COUNTED,
+    "front-end-module-path-cli": MODULE_PATH_COUNTED,
+}
+
+
+class RowExclusions(TempRoot):
+
+    def setUp(self):
+        super().setUp()
+        write_twin(self.root)
+
+    def evaluate_case(self, row_id, case):
+        with reverted_edit(self.root, case.rel or sample_file(row_id), case.text):
+            return evaluate_row(self.root, row_id)
+
+    def test_excluded_spellings_do_not_count(self):
+        for row_id, cases in NOT_COUNTED.items():
+            for case in cases:
+                with self.subTest(row_id, text=case.text, rel=case.rel):
+                    result = self.evaluate_case(row_id, case)
+                    self.assertEqual(result.count, result.row.baseline)
+                    self.assertIsNone(result.violation, result.violation)
+
+    def test_counted_spellings_count_every_occurrence(self):
+        for row_id, cases in COUNTED.items():
+            for added, case in cases:
+                with self.subTest(row_id, text=case.text, rel=case.rel):
+                    result = self.evaluate_case(row_id, case)
+                    self.assertEqual(result.count, result.row.baseline + added)
+
+
+class LiveTree(unittest.TestCase):
+
+    def test_every_row_sits_exactly_at_its_baseline(self):
+        for result in rcr.evaluate(rows(REPO_ROOT), REPO_ROOT):
+            print(result.summary)
+            with self.subTest(result.row.row_id):
+                self.assertIsNone(result.violation, result.violation)
+
+
+if __name__ == "__main__":
+    unittest.main()
