@@ -1,9 +1,9 @@
 //! Syntax-only oracles over a parsed module's declarations: the module name a
-//! URI implies, the declaration enclosing an offset, the name a declaration
-//! declares and where its name token sits. Read by analysis, goto-def,
-//! references and the document outline.
+//! URI implies, the declaration and the member scope enclosing an offset, the
+//! name a declaration declares and where its name token sits. Read by
+//! analysis, goto-def, references and the document outline.
 
-use reify_ast::{Declaration, ParsedModule};
+use reify_ast::{Declaration, MemberScope, ParsedModule, ScopeOrigin};
 use reify_core::SourceSpan;
 use tower_lsp::lsp_types::Url;
 
@@ -28,7 +28,6 @@ pub fn module_name_from_uri(uri: &Url) -> &str {
 /// be used by callers that only have a `ParsedModule` (e.g., goto-def) without
 /// needing a full `AnalysisContext`.
 pub fn enclosing_decl_at(declarations: &[Declaration], offset: usize) -> Option<&Declaration> {
-    let offset_u32 = offset as u32;
     for decl in declarations {
         let decl_span = match decl {
             Declaration::Structure(s) => s.span,
@@ -49,11 +48,34 @@ pub fn enclosing_decl_at(declarations: &[Declaration], offset: usize) -> Option<
             // stays complete. Semantics deferred to task β.
             Declaration::Joint(j) => j.span,
         };
-        if offset_u32 >= decl_span.start && offset_u32 < decl_span.end {
+        if span_contains(decl_span, offset) {
             return Some(decl);
         }
     }
     None
+}
+
+/// The member scope the cursor at `offset` is in: the innermost of the
+/// enclosing declaration's [`Declaration::member_scopes`] whose span contains
+/// it, so a structure nested in a purpose wins over the purpose's own body.
+/// `None` outside every declaration, or inside one that owns no member list.
+///
+/// The crate's one answer to "which member list is the cursor in". Consumers:
+/// `goto_def`, `analysis` and `references::local`.
+pub(crate) fn innermost_member_scope_at(
+    declarations: &[Declaration],
+    offset: usize,
+) -> Option<MemberScope<'_>> {
+    enclosing_decl_at(declarations, offset)?
+        .member_scopes()
+        .filter(|scope| span_contains(scope.span, offset))
+        .min_by_key(|scope| scope.span.len())
+}
+
+/// Whether the half-open `span` contains byte `offset`.
+fn span_contains(span: SourceSpan, offset: usize) -> bool {
+    let offset = offset as u32;
+    span.start <= offset && offset < span.end
 }
 
 /// The name a top-level [`Declaration`] declares, paired with the
@@ -114,44 +136,12 @@ pub(crate) fn decl_name_and_span(decl: &Declaration) -> Option<(&str, SourceSpan
     Some(named)
 }
 
-/// The `structure def`s nested inside `decl`'s body, or an empty slice for a
-/// declaration kind that has no nested declaration region.
-///
-/// WILDCARD-FREE over all 14 `Declaration` variants, for the same reason
-/// [`decl_name_and_span`] is: "does this kind carry child DECLARATIONS?" is a
-/// per-kind question, and answering it with a `_` arm is how a kind that later
-/// grows one gets silently skipped. Today exactly one kind does — a `purpose`,
-/// whose `structure def` members are kept out of `PurposeDef.members` and
-/// collected into `PurposeDef.structures` (task 4639).
-fn nested_structures(decl: &Declaration) -> &[reify_ast::StructureDef] {
-    match decl {
-        Declaration::Purpose(p) => &p.structures,
-        Declaration::Structure(_)
-        | Declaration::Occurrence(_)
-        | Declaration::Enum(_)
-        | Declaration::Function(_)
-        | Declaration::Trait(_)
-        | Declaration::Field(_)
-        | Declaration::Constraint(_)
-        | Declaration::Unit(_)
-        | Declaration::TypeAlias(_)
-        | Declaration::Joint(_)
-        | Declaration::Import(_)
-        | Declaration::Module(_)
-        | Declaration::Default(_) => &[],
-    }
-}
-
 /// Every name declared by a `structure def` nested inside a `purpose` body,
 /// paired with that structure's own statement span — the companion to
 /// [`decl_name_and_span`] for the names that are NOT `Declaration`s.
 ///
-/// WHY IT IS SEPARATE rather than folded into [`decl_name_and_span`]: that
-/// function's contract is precisely "the name a top-level `Declaration`
-/// declares", and its compile-error forcing function is keyed to the 14
-/// `Declaration` variants. A purpose-nested structure is not one of them, so
-/// folding it in would blur a well-defined purpose and buy nothing the
-/// wildcard-free [`nested_structures`] does not already give.
+/// Derived from the wildcard-free [`Declaration::member_scopes`]: its
+/// [`ScopeOrigin::NestedStructure`] scopes are exactly these structures.
 ///
 /// WHY NAVIGATION TREATS THESE AS FILE-WIDE: the compiler puts the name in the
 /// MODULE-LEVEL structure namespace. `compile_builder::pre_pass`'s
@@ -167,8 +157,8 @@ fn nested_structures(decl: &Declaration) -> &[reify_ast::StructureDef] {
 /// `structure_definition` only one level under `purpose_member`, so there is no
 /// deeper nesting to recurse into. `compile_builder::entities_phase`'s Purpose
 /// arm is the INVARIANT OWNER and carries the same note against `grammar.js`;
-/// if the permitted nesting depth ever changes, that arm and this one move
-/// together.
+/// if the permitted nesting depth ever changes, that arm and
+/// [`Declaration::member_scopes`] move together.
 ///
 /// The crate's single source of purpose-nested names: the same-file goto-def
 /// scan, the cross-file oracle and the rename classifier all read it, so they
@@ -180,7 +170,9 @@ pub(crate) fn purpose_nested_decl_names(
     parsed
         .declarations
         .iter()
-        .flat_map(|decl| nested_structures(decl).iter().map(|s| (s.name.as_str(), s.span)))
+        .flat_map(Declaration::member_scopes)
+        .filter(|scope| scope.origin == ScopeOrigin::NestedStructure)
+        .map(|scope| (scope.owner, scope.span))
 }
 
 /// Narrow a member-statement span down to the span of just its NAME identifier
@@ -248,10 +240,7 @@ pub fn name_token_span(source: &str, member_span: SourceSpan, name: &str) -> Sou
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_fixtures::{
-        NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, parse_one_clean,
-    };
-    use reify_ast::ScopeOrigin;
+    use crate::test_fixtures::{NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, parse_one_clean};
     use reify_core::ModulePath;
 
     // --- module_name_from_uri tests ---
@@ -376,11 +365,7 @@ mod tests {
     fn innermost_member_scope_inside_a_purpose_nested_structure_is_that_structure() {
         let source = PURPOSE_NESTED_MEMBERS;
         let parsed = parse_purpose_nested_members();
-        let depth_use = occurrences(source, "depth")[1];
-        assert!(
-            source[..depth_use].ends_with("let doubled = "),
-            "the second `depth` is the use inside `doubled`"
-        );
+        let depth_use = source.find("depth * 2").unwrap();
         let scope = innermost_member_scope_at(&parsed.declarations, depth_use)
             .expect("the `depth` use sits inside a member scope");
         assert_eq!(scope.owner, "Probe");
@@ -404,8 +389,8 @@ mod tests {
         let source = "structure A { param x : Length = 5mm }";
         let parsed = parse_one_clean(source, "test");
         let x = source.find("x :").unwrap();
-        let scope = innermost_member_scope_at(&parsed.declarations, x)
-            .expect("`x` sits inside A's body");
+        let scope =
+            innermost_member_scope_at(&parsed.declarations, x).expect("`x` sits inside A's body");
         assert_eq!(scope.owner, "A");
         assert_eq!(scope.origin, ScopeOrigin::DeclarationBody);
     }
