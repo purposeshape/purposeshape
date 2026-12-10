@@ -12,6 +12,7 @@ built = [
     "nested-solve",
     "open",
     "paths",
+    "purpose",
     "roots",
     "solve-forced",
     "solve-infeasible",
