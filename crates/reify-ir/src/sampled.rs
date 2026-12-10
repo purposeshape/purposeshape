@@ -558,7 +558,8 @@ mod grid_identity_tests {
 
     #[test]
     fn same_grid_rejects_a_difference_in_any_one_grid_field() {
-        let cases: Vec<(&str, fn(&mut SampledField))> = vec![
+        type Perturbation = fn(&mut SampledField);
+        let cases: Vec<(&str, Perturbation)> = vec![
             ("kind", |f| f.kind = SampledGridKind::Regular2D),
             ("interpolation", |f| {
                 f.interpolation = InterpolationKind::NearestNeighbor
