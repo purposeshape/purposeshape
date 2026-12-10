@@ -223,9 +223,10 @@ fn type_mentions_conflicted_param_recurses_and_checks_membership() {
 
 #[test]
 fn type_mentions_conflicted_param_keeps_its_pre_lambda_answers_on_nested_types() {
+    /// Places its leaf in exactly one child slot, at depth >= 2.
+    type Shape = fn(Type) -> Type;
     let conflicted: HashSet<String> = ["T".to_string()].into_iter().collect();
-    // Each shape places its leaf in exactly one child slot, at depth >= 2.
-    let shapes: Vec<(&str, fn(Type) -> Type)> = vec![
+    let shapes: Vec<(&str, Shape)> = vec![
         ("C<[Function([Int]) -> _]>", |leaf| Type::Applied {
             name: "C".to_string(),
             args: vec![Type::Function {

@@ -1,4 +1,4 @@
 # Read by tests/infra/test_type_walker_adoption_ratchet.py (contract: PRD
 # docs/prds/v0_6/compiler-module-namespace.md §4 C7). The count is exact:
 # a diff that retires a hand-written Type walker lowers the row in the same diff.
-hand_written_type_walkers 3
+hand_written_type_walkers 2
