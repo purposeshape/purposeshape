@@ -41,42 +41,12 @@ fn option(inner: Type) -> Type {
     Type::Option(Box::new(inner))
 }
 
-fn complex(inner: Type) -> Type {
-    Type::Complex(Box::new(inner))
-}
-
-fn range(inner: Type) -> Type {
-    Type::Range(Box::new(inner))
-}
-
-fn point(quantity: Type) -> Type {
-    Type::Point {
-        n: 3,
-        quantity: Box::new(quantity),
-    }
-}
-
-fn vector3(quantity: Type) -> Type {
-    Type::Vector {
-        n: 3,
-        quantity: Box::new(quantity),
-    }
-}
-
 fn tensor(quantity: Type) -> Type {
-    Type::Tensor {
-        rank: 2,
-        n: 3,
-        quantity: Box::new(quantity),
-    }
+    Type::tensor(2, 3, quantity)
 }
 
 fn matrix(quantity: Type) -> Type {
-    Type::Matrix {
-        m: 3,
-        n: 3,
-        quantity: Box::new(quantity),
-    }
+    Type::matrix(3, 3, quantity)
 }
 
 fn map(key: Type, value: Type) -> Type {
@@ -101,20 +71,6 @@ fn union(arms: Vec<Type>) -> Type {
     Type::Union(arms)
 }
 
-fn applied(name: &str, args: Vec<Type>) -> Type {
-    Type::Applied {
-        name: name.to_string(),
-        args,
-    }
-}
-
-fn projection(base: Type, member: &str) -> Type {
-    Type::Projection {
-        base: Box::new(base),
-        member: member.to_string(),
-    }
-}
-
 fn structure(name: &str) -> Type {
     Type::StructureRef(name.to_string())
 }
@@ -128,7 +84,7 @@ fn enumeration(name: &str) -> Type {
 }
 
 #[test]
-fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
+fn predicates_find_their_param_through_every_child_slot() {
     // (label, type, expected type_carries_type_param, expected type_carries_dim_param)
     let rows: Vec<(&str, Type, bool, bool)> = vec![
         (
@@ -139,13 +95,16 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
         ),
         (
             "Option<Map<Int, Vector3<Q>>>",
-            option(map(Type::Int, vector3(q("Q")))),
+            option(map(Type::Int, Type::vec3(q("Q")))),
             false,
             true,
         ),
         (
             "Function([Int, Set<Complex<T>>]) -> Range<Int>",
-            function(vec![Type::Int, set(complex(t("T")))], range(Type::Int)),
+            function(
+                vec![Type::Int, set(Type::complex(t("T")))],
+                Type::range(Type::Int),
+            ),
             true,
             false,
         ),
@@ -155,14 +114,19 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
                 vec![Type::Int],
                 union(vec![
                     Type::Int,
-                    applied("C", vec![projection(t("T"), "Out")]),
+                    Type::applied("C", vec![Type::projection(t("T"), "Out")]),
                 ]),
             ),
             true,
             false,
         ),
         ("Keyed<Tensor<Q>>", keyed(tensor(q("Q"))), false, true),
-        ("Matrix<Point<T>>", matrix(point(t("T"))), true, false),
+        (
+            "Matrix<Point<T>>",
+            matrix(Type::point3(t("T"))),
+            true,
+            false,
+        ),
         (
             "Field<Scalar, Union[Int, Option<Q>]>",
             field(scalar(), union(vec![Type::Int, option(q("Q"))])),
@@ -171,9 +135,12 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
         ),
         (
             "C<[StructureRef X, Projection(D<[T]>)::M]>",
-            applied(
+            Type::applied(
                 "C",
-                vec![structure("X"), projection(applied("D", vec![t("T")]), "M")],
+                vec![
+                    structure("X"),
+                    Type::projection(Type::applied("D", vec![t("T")]), "M"),
+                ],
             ),
             true,
             false,
@@ -198,13 +165,13 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
         ),
         (
             "C<[Range<Q>, Int]> (first arg)",
-            applied("C", vec![range(q("Q")), Type::Int]),
+            Type::applied("C", vec![Type::range(q("Q")), Type::Int]),
             false,
             true,
         ),
         (
             "Mixed: Map<T, Range<Q>>",
-            map(t("T"), range(q("Q"))),
+            map(t("T"), Type::range(q("Q"))),
             true,
             true,
         ),
@@ -216,7 +183,7 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
         ),
         (
             "Mixed: Union[Point<T>, Matrix<Q>]",
-            union(vec![point(t("T")), matrix(q("Q"))]),
+            union(vec![Type::point3(t("T")), matrix(q("Q"))]),
             true,
             true,
         ),
@@ -228,49 +195,55 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
         ),
         (
             "Mixed: Field<Set<Q>, Range<T>>",
-            field(set(q("Q")), range(t("T"))),
+            field(set(q("Q")), Type::range(t("T"))),
             true,
             true,
         ),
         (
             "Mixed: Function([Vector3<T>, Complex<Q>]) -> Int",
-            function(vec![vector3(t("T")), complex(q("Q"))], Type::Int),
+            function(vec![Type::vec3(t("T")), Type::complex(q("Q"))], Type::Int),
             true,
             true,
         ),
         (
             "Mixed: Function([Tensor<T>]) -> Point<Q>",
-            function(vec![tensor(t("T"))], point(q("Q"))),
+            function(vec![tensor(t("T"))], Type::point3(q("Q"))),
             true,
             true,
         ),
         (
             "Mixed: Union[Projection(Q)::M, List<T>]",
-            union(vec![projection(q("Q"), "M"), list(t("T"))]),
+            union(vec![Type::projection(q("Q"), "M"), list(t("T"))]),
             true,
             true,
         ),
         (
             "Mixed: C<[Tensor<T>, Set<Q>]>",
-            applied("C", vec![tensor(t("T")), set(q("Q"))]),
+            Type::applied("C", vec![tensor(t("T")), set(q("Q"))]),
             true,
             true,
         ),
         (
             "Concrete: List<Set<Keyed<Option<Complex<Range<Scalar>>>>>>",
-            list(set(keyed(option(complex(range(scalar())))))),
+            list(set(keyed(option(Type::complex(Type::range(scalar())))))),
             false,
             false,
         ),
         (
             "Concrete: Map<Enum E, Field<StructureRef S, Vector3<Scalar>>>",
-            map(enumeration("E"), field(structure("S"), vector3(scalar()))),
+            map(
+                enumeration("E"),
+                field(structure("S"), Type::vec3(scalar())),
+            ),
             false,
             false,
         ),
         (
             "Concrete: Function([Point<Scalar>, Tensor<Scalar>]) -> Matrix<Scalar>",
-            function(vec![point(scalar()), tensor(scalar())], matrix(scalar())),
+            function(
+                vec![Type::point3(scalar()), tensor(scalar())],
+                matrix(scalar()),
+            ),
             false,
             false,
         ),
@@ -285,9 +258,9 @@ fn predicates_keep_their_pre_lambda_answers_on_nested_types() {
         ),
         (
             "Concrete: C<[Projection(StructureRef X)::M, TraitObject Tr]>",
-            applied(
+            Type::applied(
                 "C",
-                vec![projection(structure("X"), "M"), trait_object("Tr")],
+                vec![Type::projection(structure("X"), "M"), trait_object("Tr")],
             ),
             false,
             false,
@@ -331,18 +304,18 @@ fn exemplars() -> Vec<(Type, Vec<Type>)> {
         (set(c(0)), vec![c(0)]),
         (keyed(c(0)), vec![c(0)]),
         (option(c(0)), vec![c(0)]),
-        (complex(c(0)), vec![c(0)]),
-        (range(c(0)), vec![c(0)]),
-        (point(c(0)), vec![c(0)]),
-        (vector3(c(0)), vec![c(0)]),
+        (Type::complex(c(0)), vec![c(0)]),
+        (Type::range(c(0)), vec![c(0)]),
+        (Type::point3(c(0)), vec![c(0)]),
+        (Type::vec3(c(0)), vec![c(0)]),
         (tensor(c(0)), vec![c(0)]),
         (matrix(c(0)), vec![c(0)]),
         (map(c(0), c(1)), vec![c(0), c(1)]),
         (field(c(0), c(1)), vec![c(0), c(1)]),
         (function(vec![c(0), c(1)], c(2)), vec![c(0), c(1), c(2)]),
         (union(vec![c(0), c(1), c(2)]), vec![c(0), c(1), c(2)]),
-        (applied("C", vec![c(0), c(1)]), vec![c(0), c(1)]),
-        (projection(c(0), "M"), vec![c(0)]),
+        (Type::applied("C", vec![c(0), c(1)]), vec![c(0), c(1)]),
+        (Type::projection(c(0), "M"), vec![c(0)]),
         (Type::Bool, vec![]),
         (Type::Int, vec![]),
         (Type::String, vec![]),
@@ -400,7 +373,10 @@ fn children_yield_each_variants_direct_inner_types_in_order() {
 
 /// `Function([List<c0>, c1]) -> Map<c2, C<[c3]>>`
 fn nested() -> Type {
-    function(vec![list(c(0)), c(1)], map(c(2), applied("C", vec![c(3)])))
+    function(
+        vec![list(c(0)), c(1)],
+        map(c(2), Type::applied("C", vec![c(3)])),
+    )
 }
 
 /// Every type in `nested()`, self first, then each child subtree in order.
@@ -410,9 +386,9 @@ fn nested_pre_order() -> Vec<Type> {
         list(c(0)),
         c(0),
         c(1),
-        map(c(2), applied("C", vec![c(3)])),
+        map(c(2), Type::applied("C", vec![c(3)])),
         c(2),
-        applied("C", vec![c(3)]),
+        Type::applied("C", vec![c(3)]),
         c(3),
     ]
 }

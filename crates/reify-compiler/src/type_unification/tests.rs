@@ -222,7 +222,7 @@ fn type_mentions_conflicted_param_recurses_and_checks_membership() {
 }
 
 #[test]
-fn type_mentions_conflicted_param_keeps_its_pre_lambda_answers_on_nested_types() {
+fn type_mentions_conflicted_param_finds_t_through_every_child_slot() {
     /// Places its leaf in exactly one child slot, at depth >= 2.
     type Shape = fn(Type) -> Type;
     let conflicted: HashSet<String> = ["T".to_string()].into_iter().collect();
