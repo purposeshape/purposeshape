@@ -1,7 +1,8 @@
 //! The unknowns a table writes as arguments (PRD 5.6, design 6.2 and 6.3):
 //! each `auto` written as an argument of a sub, in braces or a call, of a
 //! keyed collection's entry, or of a typed connect's connector, at
-//! `/auto[connect[k].parameter]`; and each `auto` written as a constructor
+//! `/auto[connect[k].parameter]`; a single sub's placement written
+//! `at auto`, at `/auto[sub.at]`; and each `auto` written as a constructor
 //! call's argument that rule F anchors, in a `param`'s default or a `let`'s
 //! value, or in a sub's call-form argument (reify-eval-source's
 //! `auto_anchors`). Each is an unknown of the instance whose text wrote it,
@@ -18,7 +19,7 @@
 
 use reify_core::{AutoSite, PathElement};
 use reify_eval_core::Step;
-use reify_eval_source::{Argument, CollectionMember, Member, MemberKind, MemberTable};
+use reify_eval_source::{Argument, At, CollectionMember, Member, MemberKind, MemberTable};
 
 use crate::auto_sites::AutosAt;
 use crate::placement::{Placement, each_member};
@@ -57,9 +58,9 @@ pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<Argument
 }
 
 /// Each `auto` `member`, written at `site` and `placement`, writes as an
-/// argument or as an anchored constructor call's argument: its own
-/// expression's, then a sub's arguments', each of a keyed collection's
-/// entries', or a connector's, in written order.
+/// argument, as an anchored constructor call's argument, or as a placement:
+/// its own expression's, then a sub's placement and arguments', each of a
+/// keyed collection's entries', or a connector's, in written order.
 pub(crate) fn of_member(
     member: &Member,
     placement: &Placement,
@@ -117,6 +118,9 @@ pub(crate) fn of_member(
                 .map(|auto| unknown(own.site(auto), None))
         })
         .collect();
+    if let Some(At::Auto) = member.at {
+        unknowns.push(unknown(AutosAt::placement_of(name), None));
+    }
     let at = step_map::member(name);
     match (member.kind, &member.collection) {
         (MemberKind::Sub, _) => unknowns.extend(written(

@@ -6,7 +6,8 @@
 //! `/auto[sub.parameter]`, a connector's at `/auto[connect[k].parameter]`, a
 //! `let`'s constructor `auto` at
 //! `/auto[let#chain.argument]`, and one in a sub's call-form argument at
-//! `/auto[sub.parameter#chain.argument]`.
+//! `/auto[sub.parameter#chain.argument]`. A sub's placement written
+//! `at auto` is no unit's: it is at `/auto[sub.at]`.
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathName};
 use reify_eval_source::{ConstructorAuto, Member};
@@ -61,6 +62,18 @@ impl AutosAt {
             AutoSiteSegment::Chain(auto.chain.clone()),
             AutoSiteSegment::Argument(auto.argument.clone()),
         ])
+    }
+
+    /// The site of the sub `name`'s placement written `at auto`.
+    pub(crate) fn placement_of(name: &PathName) -> AutoSite {
+        AutoSite::new(
+            AutoAnchor::Member {
+                name: name.clone(),
+                key: None,
+            },
+            vec![AutoSiteSegment::Placement],
+        )
+        .expect("a placement is a whole site")
     }
 
     fn ending_in(&self, last: Vec<AutoSiteSegment>) -> AutoSite {

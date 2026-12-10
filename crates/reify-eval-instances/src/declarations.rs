@@ -311,6 +311,10 @@ pub(crate) enum CellSource {
     /// An `auto` argument: the unknown of the writer at `site`, below the
     /// writer, which the cell reads and passes on.
     WritersUnknown { site: AutoSite },
+    /// A sub's placement written `at auto`: the cell's own instance's
+    /// unknown at `site`, read and passed on as `WritersUnknown` reads its
+    /// writer's.
+    OwnUnknown { site: AutoSite },
     /// A parameter of an instance made by an expression: the argument it
     /// was made with.
     Made(MadeArgument),
@@ -497,6 +501,9 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
         }
         CellSource::WritersUnknown { site } => {
             writers_unknown(holding_a_value(declaration, place), site).bind(WRITER, writer)
+        }
+        CellSource::OwnUnknown { site } => {
+            writers_unknown(holding_a_value(declaration, place), site).bind(WRITER, own_instance)
         }
         CellSource::Made(argument) => holding_a_value(declaration, place).bind(
             MADE_ARGUMENT,

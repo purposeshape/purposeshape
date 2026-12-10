@@ -97,8 +97,8 @@
 //! blocked, whatever its declarations' order, rather than leave it out.
 //! The summary is handed what it reads:
 //! each constraint, each forall block, each member that is an instance or a
-//! collection, each connector, every other named member, each guard and
-//! count cell, and each purpose instance; it reads the verdict on
+//! collection, each connector, every other named member, each guard, count
+//! and placement cell, and each purpose instance; it reads the verdict on
 //! arguments, a fixed child, untold.
 //!
 //! Every instance declares `/constrained[name]` for each name of its
@@ -117,6 +117,10 @@
 //! definition's table, and `/braces/connect[k]` for each of its braces'
 //! ([`crate::connectors`]): the instance kind again, over the connector's
 //! table. A connector is no named member, so the member lists leave it out.
+//!
+//! An instance declares `/at[name]` for each single sub of its definition's
+//! own table written with `at` ([`crate::at_cells`]): a cell of the pose,
+//! or, for `at auto`, of its own unknown at `/auto[name.at]`.
 
 use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
@@ -127,6 +131,7 @@ use reify_eval_source::{
 
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::at_cells::{self, DeclaredAt};
 use crate::auto_sites::AutosAt;
 use crate::connectors::{self, DeclaredConnector};
 use crate::constraint_form::ConstraintForm;
@@ -185,8 +190,8 @@ struct Solve {
 /// What one table declares: its members, its constraints, the `k`th at
 /// position `k`, the count cells of the list collections its count
 /// constraints give the count of, its guard cells, the unknowns it writes
-/// as arguments, the purposes it applies, the `k`th at position `k`, and
-/// the connectors of its typed connects.
+/// as arguments, the purposes it applies, the `k`th at position `k`, the
+/// connectors of its typed connects, and its subs' placements.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Declared {
     members: Vec<DeclaredMember>,
@@ -196,6 +201,7 @@ struct Declared {
     autos: Vec<ArgumentUnknown>,
     purposes: Vec<DeclaredPurpose>,
     connectors: Vec<DeclaredConnector>,
+    ats: Vec<DeclaredAt>,
 }
 
 /// A named member, how it is evaluated, the guard cells it is declared
@@ -278,7 +284,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 20;
+    const VERSION: u32 = 21;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -344,6 +350,9 @@ impl Kind for InstanceKind {
         if let Some(collection) = step_map::count_name(step) {
             return out.own.count(&collection, &place);
         }
+        if let Some(sub) = step_map::at_name(step) {
+            return at_cells::declaration(&out.own.ats, &sub, &place);
+        }
         if let Some(k) = step_map::guard_index(step) {
             return out.own.guard(k, &place);
         }
@@ -390,6 +399,7 @@ impl Kind for InstanceKind {
             .chain(applied_purpose::steps(&out.own.purposes))
             .chain(out.connector_steps())
             .chain(out.count_steps())
+            .chain(at_cells::steps(&out.own.ats))
             .chain(out.guard_steps())
             .chain(out.auto_steps())
             .chain(fixed)
@@ -424,6 +434,7 @@ impl PresentInstance {
             non_member_cells: self
                 .guard_steps()
                 .chain(self.count_steps())
+                .chain(at_cells::steps(&self.own.ats))
                 .chain(self.auto_steps())
                 .collect(),
             blocks: steps_of(blocks),
@@ -688,6 +699,7 @@ impl Declared {
             autos: argument_unknowns::of_table(table, scope.site),
             purposes: applied_purpose::declared(table, member_kinds, scope.site),
             connectors: connectors::declared(table, member_kinds, scope.site),
+            ats: at_cells::declared(table, scope.site),
         }
     }
 
