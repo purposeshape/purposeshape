@@ -55,7 +55,9 @@ pub enum GeometryQuery {
     SurfaceArea(GeometryHandleId),
     /// Compute centroid position.
     Centroid(GeometryHandleId),
-    /// Compute bounding box.
+    /// The tight axis-aligned bounding box: the user-visible measurement
+    /// (exact on analytic faces). For cheap filtering use
+    /// [`GeometryQuery::ConservativeBoundingBox`].
     BoundingBox(GeometryHandleId),
     /// An axis-aligned box guaranteed to ENCLOSE the shape, possibly
     /// enlarged by sub-shape tolerances or tessellation, and cheaper than

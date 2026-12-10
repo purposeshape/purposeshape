@@ -5129,7 +5129,8 @@ BBox query_bbox(const OcctShape& shape) {
     return wrap_occt_call("query_bbox", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
         Bnd_Box box;
-        BRepBndLib::Add(s, box);
+        BRepBndLib::AddOptimal(s, box, /*useTriangulation=*/Standard_False,
+                               /*useShapeTolerance=*/Standard_False);
         return bbox_corners(box);
     });
 }

@@ -1025,6 +1025,10 @@ Point3 query_centroid(const OcctShape& shape);
 /// enclosed volume, so volume-properties would default to the origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
+/// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
+/// shape tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
+/// B-spline faces, and independent of tessellation history. The user-visible
+/// `GeometryQuery::BoundingBox`.
 BBox query_bbox(const OcctShape& shape);
 
 /// Axis-aligned box guaranteed to enclose `shape`, enlarged by every
