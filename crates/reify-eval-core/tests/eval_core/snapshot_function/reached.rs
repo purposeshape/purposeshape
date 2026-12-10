@@ -832,7 +832,8 @@ mod tests {
     use super::Count;
     use crate::snapshot_function::families::a_measure_over_a_shape;
     use crate::snapshot_function::family::Family;
-    use crate::snapshot_function::gate::{FIRST, a_measure_over_a_shape_as_requests, open};
+    use crate::snapshot_function::gate::a_measure_over_a_shape_as_requests;
+    use crate::snapshot_function::gate_walk::{FIRST, open};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo};
     use crate::snapshot_function::sessions::{Walk, walk};
 
