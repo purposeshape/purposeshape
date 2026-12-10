@@ -57,6 +57,8 @@ pub mod test_support {
 
     use serde_json::{Value, json};
 
+    use crate::lsp_method::LspMethod;
+
     /// A current-thread tokio runtime whose only blocking thread is occupied
     /// until [`SaturatedBlockingPool::release`] (or drop).
     ///
@@ -129,34 +131,55 @@ pub mod test_support {
     /// this long.
     pub const IDLE_POOL_WOULD_HAVE_RUN_IT_BY: Duration = Duration::from_millis(500);
 
-    /// Every query request whose handler runs blocking work, for the document
-    /// at `uri`, each at a position that resolves when that document holds
+    /// A request for each method whose handler runs blocking work (per
+    /// [`LspMethod::runs_blocking_work`]), for the document at `uri`, each at a
+    /// position that resolves when that document holds
     /// `reify_test_support::bracket_source()`, so a panic swallowed into
     /// `None` shows as a null answer.
-    pub fn blocking_work_requests(uri: &str) -> [(&'static str, Value); 8] {
+    pub fn blocking_work_requests(uri: &str) -> Vec<(LspMethod, Value)> {
+        LspMethod::ALL
+            .into_iter()
+            .filter(|method| method.runs_blocking_work())
+            .map(|method| {
+                let params = query_params(method, uri).unwrap_or_else(|| {
+                    panic!("{method} runs blocking work but query_params gives it no request")
+                });
+                (method, params)
+            })
+            .collect()
+    }
+
+    fn query_params(method: LspMethod, uri: &str) -> Option<Value> {
         let at = |line: u32, character: u32| {
             json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": line, "character": character }
             })
         };
-        let mut rename = at(7, 17);
-        rename["newName"] = json!("girth");
-        let mut references = at(1, 10);
-        references["context"] = json!({ "includeDeclaration": true });
-        [
-            ("textDocument/definition", at(9, 15)),
-            ("textDocument/prepareRename", at(7, 17)),
-            ("textDocument/rename", rename),
-            ("textDocument/references", references),
-            ("textDocument/hover", at(7, 17)),
-            ("textDocument/completion", at(7, 17)),
-            (
-                "textDocument/documentSymbol",
-                json!({ "textDocument": { "uri": uri } }),
-            ),
-            ("textDocument/documentHighlight", at(7, 17)),
-        ]
+        match method {
+            LspMethod::Definition => Some(at(9, 15)),
+            LspMethod::PrepareRename
+            | LspMethod::Hover
+            | LspMethod::Completion
+            | LspMethod::DocumentHighlight => Some(at(7, 17)),
+            LspMethod::Rename => {
+                let mut rename = at(7, 17);
+                rename["newName"] = json!("girth");
+                Some(rename)
+            }
+            LspMethod::References => {
+                let mut references = at(1, 10);
+                references["context"] = json!({ "includeDeclaration": true });
+                Some(references)
+            }
+            LspMethod::DocumentSymbol => Some(json!({ "textDocument": { "uri": uri } })),
+            LspMethod::Initialize
+            | LspMethod::Initialized
+            | LspMethod::DidOpen
+            | LspMethod::DidChange
+            | LspMethod::DidClose
+            | LspMethod::Shutdown => None,
+        }
     }
 }
 

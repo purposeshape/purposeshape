@@ -628,8 +628,8 @@ structure Bracket {
                 let answer =
                     tokio::time::timeout(HANG_BOUND, lsp.handle_request(method.as_str(), params))
                         .await
-                    .unwrap_or_else(|_| panic!("{method} waited on the blocking pool"))
-                    .unwrap_or_else(|e| panic!("{method} failed: {e}"));
+                        .unwrap_or_else(|_| panic!("{method} waited on the blocking pool"))
+                        .unwrap_or_else(|e| panic!("{method} failed: {e}"));
                 assert!(
                     !answer.is_null(),
                     "{method} answered null at a position the bracket fixture resolves"
@@ -648,9 +648,7 @@ structure Bracket {
             let expected = default_placement
                 .handle_request(method.as_str(), params.clone())
                 .await;
-            let actual = calling_thread
-                .handle_request(method.as_str(), params)
-                .await;
+            let actual = calling_thread.handle_request(method.as_str(), params).await;
             assert_eq!(actual, expected, "{method}");
         }
     }
