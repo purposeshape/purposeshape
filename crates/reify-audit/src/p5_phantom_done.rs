@@ -14,8 +14,8 @@ use crate::git_ops::covers;
 use crate::kind::{Kind, UnexaminedScope};
 use crate::task_rows::DbUse;
 use crate::{
-    AuditContext, ChangedSymbol, EvidenceRef, Finding, GitCommit, GitError, JCodemunchCallFailed,
-    Severity, TaskMetadata,
+    AuditContext, ChangedSymbol, DoneProvenance, EvidenceRef, Finding, GitCommit, GitError,
+    JCodemunchCallFailed, Severity, TaskMetadata,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -973,7 +973,7 @@ fn changed_paths_for_claim(
 /// failure is recorded as an unanswered question rather than read as evidence.
 /// Every one of them still EMITS the finding, but as an advisory `Low` that
 /// cannot block the flip. The sweep's High verdicts follow the same rule
-/// through [`phantom_done_or_uncorroborated`].
+/// through [`verdict_finding`].
 ///
 /// A sibling's delta asks git one question here, its diff: the ancestry half
 /// is primed from the `log_grep` reachability invariant (see the call site
@@ -1312,16 +1312,6 @@ fn check_one(
     probe: &GitignoreProbe,
     prefetch: &SweepPrefetch,
 ) -> Option<Finding> {
-    // One ancestry answer per SHA for the whole invocation: the merged-arm
-    // rescue and the primary git-diff leg below both test `prov.commit`.
-    let mut ancestry = AncestryCache::default();
-    // The first rescue-leg question git left unanswered. A High verdict rests
-    // on every rescue having answered "no", so once one went unanswered the
-    // verdict is uncorroborated (see [`phantom_done_or_uncorroborated`]).
-    // Only the rescue legs arm it: an ancestry or primary-diff failure on the
-    // CLAIMED commit reads as not-ancestor / covers-nothing, which the rescue
-    // legs exist to second-guess.
-    let mut degraded: Option<String> = None;
     let Some(prov) = meta.done_provenance.as_ref() else {
         return match mode {
             // Sweep: unchanged (guard A1). A provenance-less `done` row is the
@@ -1338,6 +1328,27 @@ fn check_one(
             CheckMode::PreDone => check_pre_done_landing(ctx, meta, probe),
         };
     };
+    sweep_verdict(ctx, meta, prov, prefetch).map(|verdict| verdict_finding(&meta.task_id, verdict))
+}
+
+/// The sweep's verdict on a task whose provenance `prov` does not corroborate
+/// on its own, or `None` when it does.
+fn sweep_verdict(
+    ctx: &AuditContext,
+    meta: &TaskMetadata,
+    prov: &DoneProvenance,
+    prefetch: &SweepPrefetch,
+) -> Option<Verdict> {
+    // One ancestry answer per SHA for the whole invocation: the merged-arm
+    // rescue and the primary git-diff leg below both test `prov.commit`.
+    let mut ancestry = AncestryCache::default();
+    // The first rescue-leg question git left unanswered. A High verdict rests
+    // on every rescue having answered "no", so once one went unanswered the
+    // verdict is uncorroborated (see [`verdict_finding`]).
+    // Only the rescue legs arm it: an ancestry or primary-diff failure on the
+    // CLAIMED commit reads as not-ancestor / covers-nothing, which the rescue
+    // legs exist to second-guess.
+    let mut degraded: Option<String> = None;
     let kind = prov.kind.as_deref().unwrap_or("");
 
     // Corroboration (a) — runs.db trail. For kind="merged", absence of a
@@ -1367,28 +1378,8 @@ fn check_one(
                 if let Some(commit) = prov.commit.as_deref()
                     && ancestry.is_ancestor_of_main(ctx, commit)
                 {
-                    return Some(Finding::for_task(
-                        Kind::P5PhantomDone,
-                        Severity::Low,
-                        &meta.task_id,
-                        "deliverable present (claimed commit is an ancestor of main); \
-                         no task_completed event in runs.db — stale/rebuilt provenance, \
-                         not phantom-done",
-                    )
-                    // Cite both the missing-event RunsDb row and the
-                    // corroborating ancestor commit. Subject left empty
-                    // to avoid an extra `git log` round-trip; the sha
-                    // alone is the inspectable corroboration locator.
-                    .with_evidence(EvidenceRef::RunsDb {
-                        table: "events".to_string(),
-                        key: format!(
-                            "task_id={} AND event_type=task_completed",
-                            meta.task_id
-                        ),
-                    })
-                    .with_evidence(EvidenceRef::Commit {
-                        sha: commit.to_string(),
-                        subject: String::new(),
+                    return Some(Verdict::Landed(Rescue::AncestorOfMain {
+                        commit: commit.to_string(),
                     }));
                 }
 
@@ -1412,34 +1403,9 @@ fn check_one(
                 match try_task_referencing_commits(ctx, &meta.task_id) {
                     Err(e) => note_git_failure(&mut degraded, &e),
                     Ok(siblings) if !siblings.is_empty() => {
-                        let mut evidence: Vec<EvidenceRef> = siblings
-                            .iter()
-                            .map(|c| EvidenceRef::Commit {
-                                sha: c.sha.clone(),
-                                subject: c.subject.clone(),
-                            })
-                            .collect();
-                        evidence.push(EvidenceRef::RunsDb {
-                            table: "events".to_string(),
-                            key: format!(
-                                "task_id={} AND event_type=task_completed",
-                                meta.task_id
-                            ),
-                        });
-                        return Some(
-                            Finding::for_task(
-                                Kind::P5PhantomDone,
-                                Severity::Low,
-                                &meta.task_id,
-                                format!(
-                                    "task-id-referencing commit reachable on main (landed, not \
-                                     phantom-done); no task_completed event in runs.db — \
-                                     stale/rebuilt provenance or reaped branch (task {})",
-                                    meta.task_id
-                                ),
-                            )
-                            .with_all_evidence(evidence),
-                        );
+                        return Some(Verdict::Landed(Rescue::ReferencedWithoutEvent {
+                            commits: siblings,
+                        }));
                     }
                     Ok(_) => {}
                 }
@@ -1455,38 +1421,15 @@ fn check_one(
                     false
                 });
                 if all_present {
-                    return Some(Finding::for_task(
-                        Kind::P5PhantomDone,
-                        Severity::Low,
-                        &meta.task_id,
-                        format!(
-                            "deliverable present on main (every metadata.files entry \
-                             resolves to a tracked path); no task_completed event in \
-                             runs.db — stale/rebuilt provenance, not phantom-done (task {})",
-                            meta.task_id
-                        ),
-                    )
-                    .with_evidence(EvidenceRef::MetadataFiles {
-                        entries: meta.files.clone(),
-                    })
-                    .with_evidence(EvidenceRef::RunsDb {
-                        table: "events".to_string(),
-                        key: format!(
-                            "task_id={} AND event_type=task_completed",
-                            meta.task_id
-                        ),
+                    return Some(Verdict::Landed(Rescue::TrackedWithoutEvent {
+                        files: meta.files.clone(),
                     }));
                 }
 
-                return Some(phantom_done_or_uncorroborated(
-                    meta,
+                return Some(Verdict::PhantomDone {
                     degraded,
-                    "metadata.status=done but no task_completed event in runs.db",
-                    vec![EvidenceRef::RunsDb {
-                        table: "events".to_string(),
-                        key: format!("task_id={} AND event_type=task_completed", meta.task_id),
-                    }],
-                ));
+                    shortfall: Shortfall::NoCompletionEvent,
+                });
             }
         }
     }
@@ -1529,16 +1472,7 @@ fn check_one(
     // operator visibility for an unverifiable claim).
     // Memory: project_post_merge_equivalence_false_positive_cargo_lock.md.
     if is_cargo_lock_only(&missing, meta.files.len()) {
-        return Some(Finding::for_task(
-            Kind::P5PhantomDone,
-            Severity::Low,
-            &meta.task_id,
-            "Cargo.lock-only divergence: every other metadata.files entry corroborates; \
-             main absorbed an unrelated lockfile change after this task merged",
-        )
-        .with_evidence(EvidenceRef::MetadataFiles {
-            entries: missing.clone(),
-        }));
+        return Some(Verdict::Landed(Rescue::CargoLockOnly { lockfile: missing }));
     }
 
     // Convergent fast-forward / sibling-absorbed rescue. The task's branch
@@ -1561,7 +1495,7 @@ fn check_one(
     });
     if !siblings.is_empty() {
         let mut sibling_covered: Vec<String> = Vec::new();
-        let mut contributing: Vec<&GitCommit> = Vec::new();
+        let mut contributing: Vec<GitCommit> = Vec::new();
         for c in &siblings {
             // Via the ancestry-selecting helper, not changed_paths_in_commit
             // directly: log_grep(main, …) only ever returns ancestors of main, but
@@ -1572,32 +1506,16 @@ fn check_one(
             let diff = changed_paths_for_claim(ctx, &c.sha, &mut ancestry).unwrap_or_default();
             // Only cite siblings that contribute to closing the missing set.
             if diff.iter().any(|p| missing.iter().any(|m| covers(m, p))) {
-                contributing.push(c);
+                contributing.push(c.clone());
             }
             sibling_covered.extend(diff);
         }
         let still_missing = uncovered_by(&missing, &sibling_covered);
         if still_missing.is_empty() {
-            let mut evidence: Vec<EvidenceRef> = contributing
-                .iter()
-                .map(|c| EvidenceRef::Commit {
-                    sha: c.sha.clone(),
-                    subject: c.subject.clone(),
-                })
-                .collect();
-            evidence.push(EvidenceRef::MetadataFiles {
-                entries: missing.clone(),
-            });
-            return Some(
-                Finding::for_task(
-                    Kind::P5PhantomDone,
-                    Severity::Low,
-                    &meta.task_id,
-                    "convergent fast-forward: claimed commit not reachable but sibling commit(s) \
-                     on main cover every missing metadata.files entry",
-                )
-                .with_all_evidence(evidence),
-            );
+            return Some(Verdict::Landed(Rescue::ConvergentFastForward {
+                contributing,
+                missing,
+            }));
         }
 
         // Pure-reachability fallback: coverage check failed (still_missing
@@ -1606,42 +1524,15 @@ fn check_one(
         // the diff unreliable, but the work demonstrably landed. Downgrade to Low
         // so the operator can inspect without it escalating as phantom-done.
         // Cite all contributing siblings (or all siblings if none contributed).
-        let cite_commits: Vec<EvidenceRef> = if !contributing.is_empty() {
-            contributing
-                .iter()
-                .map(|c| EvidenceRef::Commit {
-                    sha: c.sha.clone(),
-                    subject: c.subject.clone(),
-                })
-                .collect()
-        } else {
+        let cited = if contributing.is_empty() {
             siblings
-                .iter()
-                .map(|c| EvidenceRef::Commit {
-                    sha: c.sha.clone(),
-                    subject: c.subject.clone(),
-                })
-                .collect()
+        } else {
+            contributing
         };
-        let mut evidence = cite_commits;
-        evidence.push(EvidenceRef::MetadataFiles {
-            entries: still_missing.clone(),
-        });
-        return Some(
-            Finding::for_task(
-                Kind::P5PhantomDone,
-                Severity::Low,
-                &meta.task_id,
-                format!(
-                    "task-id-referencing commit reachable on main (not phantom-done); \
-                     claimed commit unresolvable / diff unreliable — {} metadata.files \
-                     entries not confirmed in sibling diffs (task {})",
-                    still_missing.len(),
-                    meta.task_id
-                ),
-            )
-            .with_all_evidence(evidence),
-        );
+        return Some(Verdict::Landed(Rescue::ReferencedUnconfirmed {
+            cited,
+            unconfirmed: still_missing,
+        }));
     }
 
     // Deliverable-presence rescue. If every metadata.files entry resolves to a
@@ -1675,20 +1566,8 @@ fn check_one(
         false
     });
     if all_present {
-        return Some(Finding::for_task(
-            Kind::P5PhantomDone,
-            Severity::Low,
-            &meta.task_id,
-            "deliverable present on main (every metadata.files entry resolves to a tracked \
-             file or directory) but claimed provenance commit not reachable — \
-             stale-provenance, not phantom-done",
-        )
-        // Cite `missing` (files not in the claimed commit's diff, all
-        // verified present on main via path_tracked_on) as the stale-
-        // provenance locator; `genuinely_absent` is empty here so citing
-        // it would produce an uninformative empty list.
-        .with_evidence(EvidenceRef::MetadataFiles {
-            entries: missing.clone(),
+        return Some(Verdict::Landed(Rescue::TrackedDespiteUnreachableCommit {
+            missing,
         }));
     }
 
@@ -1704,14 +1583,10 @@ fn check_one(
         }
     }
 
-    Some(phantom_done_or_uncorroborated(
-        meta,
+    Some(Verdict::PhantomDone {
         degraded,
-        "metadata.files mismatch / commit not reachable from main",
-        vec![EvidenceRef::MetadataFiles {
-            entries: genuinely_absent,
-        }],
-    ))
+        shortfall: Shortfall::AbsentFromMain(genuinely_absent),
+    })
 }
 
 /// Record `e` as the reason a verdict is uncorroborated, unless an earlier
@@ -1776,29 +1651,193 @@ fn is_cargo_lock_only(missing: &[String], total_files: usize) -> bool {
             == Some(std::ffi::OsStr::new("Cargo.lock"))
 }
 
-/// The sweep's phantom-done verdict for `meta`: `High` when every rescue
-/// question was answered, or, when `degraded` names one git left unanswered,
-/// a `Low` whose detail is `detail` behind `[uncorroborated: git failed —
-/// <reason>] `. The evidence is the same either way.
-///
-/// The sweep's counterpart of [`pre_done_refusal`]'s advisory downgrade: a
-/// High must rest on evidence actually gathered, not on a rescue that could
-/// not run.
-fn phantom_done_or_uncorroborated(
-    meta: &TaskMetadata,
-    degraded: Option<String>,
-    detail: &str,
-    evidence: Vec<EvidenceRef>,
-) -> Finding {
-    let (severity, detail) = match degraded {
-        None => (Severity::High, detail.to_string()),
-        Some(reason) => (
+/// What the sweep concluded about a claim whose provenance does not
+/// corroborate on its own. Rendered by [`verdict_finding`], the one place a
+/// sweep corroboration verdict becomes text and evidence.
+enum Verdict {
+    /// A rescue showed the work landed: rendered Low.
+    Landed(Rescue),
+    /// No rescue did: rendered High, or Low behind `[uncorroborated: git
+    /// failed — <reason>] ` when `degraded` names a rescue question git left
+    /// unanswered, since a High must rest on evidence actually gathered.
+    PhantomDone {
+        degraded: Option<String>,
+        shortfall: Shortfall,
+    },
+}
+
+/// A rescue that corroborated a claim, carrying what its text and evidence
+/// cite. Each variant is one rescue under one claim gap, so each renders one
+/// text: the sibling and deliverables rescues read differently when runs.db
+/// holds no completion event than when the claimed delta left entries
+/// uncovered.
+enum Rescue {
+    /// No completion event, but the claimed commit is an ancestor of main.
+    AncestorOfMain { commit: String },
+    /// No completion event, but these task-referencing commits are on main.
+    ReferencedWithoutEvent { commits: Vec<GitCommit> },
+    /// No completion event, but every declared entry, `files`, is tracked
+    /// on main.
+    TrackedWithoutEvent { files: Vec<String> },
+    /// The claimed delta covers every declared entry except one Cargo.lock.
+    CargoLockOnly { lockfile: Vec<String> },
+    /// The `contributing` task-referencing commits on main cover every entry
+    /// the claimed delta left `missing`.
+    ConvergentFastForward {
+        contributing: Vec<GitCommit>,
+        missing: Vec<String>,
+    },
+    /// Task-referencing commits are on main, but their deltas leave
+    /// `unconfirmed` uncovered; `cited` are the contributors, or every such
+    /// commit when none contributed.
+    ReferencedUnconfirmed {
+        cited: Vec<GitCommit>,
+        unconfirmed: Vec<String>,
+    },
+    /// Every declared entry is tracked on main, though the claimed delta left
+    /// `missing` uncovered.
+    TrackedDespiteUnreachableCommit { missing: Vec<String> },
+}
+
+/// What a phantom-done verdict rests on.
+enum Shortfall {
+    /// kind="merged" with no task_completed event in runs.db.
+    NoCompletionEvent,
+    /// These declared entries are not tracked on main, an entry git left
+    /// unanswered included.
+    AbsentFromMain(Vec<String>),
+}
+
+/// The P5PhantomDone finding for the sweep's `verdict` on `task_id`.
+fn verdict_finding(task_id: &str, verdict: Verdict) -> Finding {
+    let (severity, detail, evidence) = match verdict {
+        Verdict::Landed(Rescue::AncestorOfMain { commit }) => (
             Severity::Low,
-            format!("[uncorroborated: git failed — {reason}] {detail}"),
+            "deliverable present (claimed commit is an ancestor of main); no task_completed \
+             event in runs.db — stale/rebuilt provenance, not phantom-done"
+                .to_string(),
+            // The sha alone is the inspectable locator: an empty subject
+            // spares a `git log` round-trip.
+            vec![
+                runs_db_completion_evidence(task_id),
+                EvidenceRef::Commit {
+                    sha: commit,
+                    subject: String::new(),
+                },
+            ],
         ),
+        Verdict::Landed(Rescue::ReferencedWithoutEvent { commits }) => (
+            Severity::Low,
+            format!(
+                "task-id-referencing commit reachable on main (landed, not phantom-done); no \
+                 task_completed event in runs.db — stale/rebuilt provenance or reaped branch \
+                 (task {task_id})"
+            ),
+            commits
+                .into_iter()
+                .map(cited_commit)
+                .chain([runs_db_completion_evidence(task_id)])
+                .collect(),
+        ),
+        Verdict::Landed(Rescue::TrackedWithoutEvent { files }) => (
+            Severity::Low,
+            format!(
+                "deliverable present on main (every metadata.files entry resolves to a tracked \
+                 path); no task_completed event in runs.db — stale/rebuilt provenance, not \
+                 phantom-done (task {task_id})"
+            ),
+            vec![
+                EvidenceRef::MetadataFiles { entries: files },
+                runs_db_completion_evidence(task_id),
+            ],
+        ),
+        Verdict::Landed(Rescue::CargoLockOnly { lockfile }) => (
+            Severity::Low,
+            "Cargo.lock-only divergence: every other metadata.files entry corroborates; main \
+             absorbed an unrelated lockfile change after this task merged"
+                .to_string(),
+            vec![EvidenceRef::MetadataFiles { entries: lockfile }],
+        ),
+        Verdict::Landed(Rescue::ConvergentFastForward {
+            contributing,
+            missing,
+        }) => (
+            Severity::Low,
+            "convergent fast-forward: claimed commit not reachable but sibling commit(s) on \
+             main cover every missing metadata.files entry"
+                .to_string(),
+            contributing
+                .into_iter()
+                .map(cited_commit)
+                .chain([EvidenceRef::MetadataFiles { entries: missing }])
+                .collect(),
+        ),
+        Verdict::Landed(Rescue::ReferencedUnconfirmed { cited, unconfirmed }) => (
+            Severity::Low,
+            format!(
+                "task-id-referencing commit reachable on main (not phantom-done); claimed \
+                 commit unresolvable / diff unreliable — {} metadata.files entries not \
+                 confirmed in sibling diffs (task {task_id})",
+                unconfirmed.len()
+            ),
+            cited
+                .into_iter()
+                .map(cited_commit)
+                .chain([EvidenceRef::MetadataFiles {
+                    entries: unconfirmed,
+                }])
+                .collect(),
+        ),
+        // Cite the entries the claimed delta left uncovered, all shown present
+        // on main, as the stale-provenance locator.
+        Verdict::Landed(Rescue::TrackedDespiteUnreachableCommit { missing }) => (
+            Severity::Low,
+            "deliverable present on main (every metadata.files entry resolves to a tracked \
+             file or directory) but claimed provenance commit not reachable — \
+             stale-provenance, not phantom-done"
+                .to_string(),
+            vec![EvidenceRef::MetadataFiles { entries: missing }],
+        ),
+        Verdict::PhantomDone {
+            degraded,
+            shortfall,
+        } => {
+            let (detail, evidence) = match shortfall {
+                Shortfall::NoCompletionEvent => (
+                    "metadata.status=done but no task_completed event in runs.db",
+                    runs_db_completion_evidence(task_id),
+                ),
+                Shortfall::AbsentFromMain(absent) => (
+                    "metadata.files mismatch / commit not reachable from main",
+                    EvidenceRef::MetadataFiles { entries: absent },
+                ),
+            };
+            let (severity, detail) = match degraded {
+                None => (Severity::High, detail.to_string()),
+                Some(reason) => (
+                    Severity::Low,
+                    format!("[uncorroborated: git failed — {reason}] {detail}"),
+                ),
+            };
+            (severity, detail, vec![evidence])
+        }
     };
-    Finding::for_task(Kind::P5PhantomDone, severity, &meta.task_id, detail)
-        .with_all_evidence(evidence)
+    Finding::for_task(Kind::P5PhantomDone, severity, task_id, detail).with_all_evidence(evidence)
+}
+
+/// The runs.db row whose absence a no-completion-event verdict cites.
+fn runs_db_completion_evidence(task_id: &str) -> EvidenceRef {
+    EvidenceRef::RunsDb {
+        table: "events".to_string(),
+        key: format!("task_id={task_id} AND event_type=task_completed"),
+    }
+}
+
+fn cited_commit(commit: GitCommit) -> EvidenceRef {
+    EvidenceRef::Commit {
+        sha: commit.sha,
+        subject: commit.subject,
+    }
 }
 
 /// H2 — live-path-stranded pass (with cross-crate gate + suppression guards, step-10).
