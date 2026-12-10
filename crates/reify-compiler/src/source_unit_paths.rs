@@ -1,7 +1,8 @@
 //! How the source-unit mode resolves a name or a path to a local reference.
 //!
-//! A path's root is `self`, a bare name the definition declares, or a forall
-//! block's variable (an element instance, or a value); its steps are
+//! A path's root is `self`, a bare name the definition declares, a forall
+//! block's variable (an element instance, or a value), or, in a purpose's
+//! body, a subject of the purpose; its steps are
 //! `.member`, `[n]` with a literal `n >= 0`, `["key"]`, and `.count` on a list
 //! collection. Each resolved path becomes one entry of the unit's reference
 //! table. What is not such a
@@ -14,11 +15,18 @@
 //! element of a list of values, a member of a binder's value or of a forall
 //! block's value element, and a member of a cell typed by a trait or a type
 //! parameter, whose definition only the value knows.
+//!
+//! A purpose's subject typed `Structure` or a trait is a place whose
+//! definition only the application knows: a member hop below it is recorded
+//! as written, typed by the trait where it declares the member, else as the
+//! existing compile types a subject's member. A reflective query on a subject
+//! (`subject.params`) names no place; it is compiled to the node the existing
+//! compile emits for it.
 
 use std::collections::HashSet;
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
-use reify_ir::{CompiledExpr, CompiledFunction, MemberKey, Value};
+use reify_ir::{CompiledExpr, CompiledFunction, MemberKey, ReflectiveQueryKind, Value};
 
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
 use crate::expr::{
@@ -100,6 +108,13 @@ pub(crate) fn compile_member_path(
             let key = CompiledExpr::literal(Value::String(read.member), Type::String);
             Ok(CompiledExpr::index_access(receiver, key, read.ty))
         }
+        // The node, and its placeholder type, are the existing compile's for
+        // the same read (expr.rs, the purpose-subject member arm).
+        End::Reflection { subject, query } => Ok(CompiledExpr::purpose_reflective_aggregation(
+            subject,
+            query,
+            Type::List(Box::new(Type::dimensionless_scalar())),
+        )),
     }
 }
 
@@ -272,6 +287,11 @@ enum End<'s> {
     Query(StructuralQuery),
     /// A member the tree reads from the value the steps reach.
     ReadOfValue(ReadOfValue),
+    /// A reflective query of the purpose's subject `subject`.
+    Reflection {
+        subject: String,
+        query: ReflectiveQueryKind,
+    },
 }
 
 /// A member read from a value whose definition only the value knows: a cell
@@ -299,6 +319,17 @@ fn walk_path<'s>(
         return Err(not_a_path());
     }
     let last = hops.len().saturating_sub(1);
+    if root == ReferenceRoot::Subject
+        && let Some(Hop::Member(member)) = hops.first()
+        && let Some(query) = ReflectiveQueryKind::from_member_name(member)
+    {
+        if last != 0 {
+            return Err(not_a_path());
+        }
+        let subject = name.to_string();
+        let end = End::Reflection { subject, query };
+        return Ok(Walked { root, steps, end });
+    }
     for (position, hop) in hops.iter().enumerate() {
         let on_instance = matches!(target, Target::Instance(_));
         let next = next_target(target, hop, &mut steps, scope, expr.span, diagnostics);
@@ -396,6 +427,13 @@ enum Target<'s> {
     Geometry,
     /// A match-arm cluster: one sub whose definition each arm chooses.
     Cluster(Vec<Type>),
+    /// An instance whose definition the compile cannot see: a purpose's
+    /// subject typed `Structure` or the trait `bound`, or a member below one.
+    /// A read of it is typed `ty`.
+    Opaque {
+        bound: Option<&'s str>,
+        ty: Type,
+    },
 }
 
 impl Target<'_> {
@@ -412,6 +450,7 @@ impl Target<'_> {
             Target::Cell(ty) => ty.clone(),
             Target::Geometry => Type::Geometry,
             Target::Cluster(arms) => Type::Union(arms.clone()),
+            Target::Opaque { ty, .. } => ty.clone(),
         })
     }
 }
@@ -466,7 +505,9 @@ type Rooted<'s> = (ReferenceRoot, Vec<SourceStep>, Target<'s>);
 /// further hops type by that type as any cell's do); any other name resolves
 /// in the order `names`
 /// gives: in a sub's braces a `let` of the braces, then a member of the sub's
-/// definition, then a member of the writer; `self` is the writer.
+/// definition, then a member of the writer; `self` is the writer. In a
+/// purpose's body a name is a subject, then a member the purpose declares,
+/// and `self` names nothing.
 fn root_target<'s>(
     name: &str,
     scope: &'s CompilationScope<'s>,
@@ -485,20 +526,26 @@ fn root_target<'s>(
     if name == "none" || is_binder(name, scope) {
         return Err(NotAPath::ByReceiverType);
     }
-    let (lets, (self_root, writer)) = match names {
-        SourceUnitNames::Own => (None, (ReferenceRoot::Own, scope)),
-        SourceUnitNames::Braces { lets, writer } => (Some(lets), (ReferenceRoot::Writer, writer)),
+    let (lets, self_root, writer) = match names {
+        SourceUnitNames::Own => (None, Some(ReferenceRoot::Own), scope),
+        SourceUnitNames::Braces { lets, writer } => {
+            (Some(lets), Some(ReferenceRoot::Writer), writer)
+        }
+        SourceUnitNames::Purpose { .. } => (None, None, scope),
     };
     if name == "self" {
-        if !writer.is_entity_scope {
+        let Some(self_root) = self_root.filter(|_| writer.is_entity_scope) else {
             return Err(NotAPath::ByReceiverType);
-        }
+        };
         let target = Target::Instance(Definition::OfScope(writer));
         return Ok((self_root, Vec::new(), target));
     }
     if let Some(ty) = lets.and_then(|lets| lets.get(name)) {
         let steps = vec![SourceStep::Member(name.to_string())];
         return Ok((ReferenceRoot::BracesLet, steps, Target::Cell(ty.clone())));
+    }
+    if let Some(rooted) = subject_root(name, scope, names) {
+        return Ok(rooted);
     }
     if let Some(rooted) = declared_member(name, scope, names) {
         return Ok(rooted);
@@ -508,6 +555,31 @@ fn root_target<'s>(
     } else {
         NotAPath::ByReceiverType
     })
+}
+
+/// A subject of the purpose a unit is written in, named `name`. Below a
+/// subject typed by a definition, hops type against its template; the
+/// definition of one typed `Structure` or a trait is known only where the
+/// purpose is applied.
+fn subject_root<'s>(
+    name: &str,
+    scope: &'s CompilationScope<'s>,
+    names: SourceUnitNames<'s>,
+) -> Option<Rooted<'s>> {
+    let SourceUnitNames::Purpose { subjects } = names else {
+        return None;
+    };
+    let (subject, kind) = subjects.get_key_value(name)?;
+    let target = if template_of(kind, scope).is_some() {
+        Target::Instance(Definition::Named(kind.clone()))
+    } else {
+        Target::Opaque {
+            bound: (kind != WILDCARD_STRUCTURE_KIND).then_some(kind.as_str()),
+            ty: Type::StructureRef(kind.clone()),
+        }
+    };
+    let steps = vec![SourceStep::Member(subject.clone())];
+    Some((ReferenceRoot::Subject, steps, target))
 }
 
 /// A member a definition declares, looked up in the order `names` gives: the
@@ -549,6 +621,18 @@ fn next_target<'s>(
     match (target, hop) {
         (Target::Instance(definition), Hop::Member(member)) => {
             member_hop(&definition, member, steps, scope, span, diagnostics)
+        }
+        (Target::Opaque { .. }, Hop::Member(member))
+            if StructuralQuery::from_member(member).is_some() =>
+        {
+            Err(Halt::NotAPath(NotAPath::Existing))
+        }
+        (Target::Opaque { bound, .. }, Hop::Member(member)) => {
+            let ty = bound
+                .and_then(|bound| trait_member_type(bound, member, scope))
+                .unwrap_or_else(opaque_member_type);
+            steps.push(SourceStep::Member((*member).to_string()));
+            Ok(Next::Into(Target::Opaque { bound: None, ty }))
         }
         // A parameter is a field the value carries, read by the tree.
         (Target::Cell(Type::StructureRef(definition)), Hop::Member(member))
@@ -969,6 +1053,13 @@ fn port_member_type(
 
 fn trait_member_type(bound: &str, member: &str, scope: &CompilationScope) -> Option<Type> {
     scope.trait_member_types.get(bound)?.get(member).cloned()
+}
+
+/// The type of a member no definition the compile sees declares: the type the
+/// existing compile gives a purpose subject's member (expr.rs, the
+/// purpose-subject member arm), which a comparison of any dimension accepts.
+fn opaque_member_type() -> Type {
+    Type::TypeParam("StructureMember".to_string())
 }
 
 /// A literal index `n >= 0`.

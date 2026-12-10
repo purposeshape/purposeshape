@@ -43,6 +43,8 @@ pub struct Unit {
     /// through one that does.
     pub functions: Arc<[CompiledFunction]>,
     pub(crate) unresolved_call: Option<String>,
+    /// The unit's expression, where a report about what it reads points.
+    pub(crate) span: SourceSpan,
 }
 
 impl PartialEq for Unit {
@@ -273,6 +275,9 @@ pub(crate) struct UnitFrame {
     /// What a forall block's variable names, when the unit is the block's
     /// constraint.
     pub(crate) element: Option<ElementOf>,
+    /// The definition of each subject a definition types, by its name, when
+    /// the unit is written in a purpose's body; empty elsewhere.
+    pub(crate) subjects: BTreeMap<String, DefinitionName>,
 }
 
 /// The units one definition's table lowering compiles, each given the id of
@@ -425,7 +430,10 @@ pub(crate) fn own_unit(
 /// Why a constraint whose expression, written at `span`, is of type `ty` has
 /// no unit: it is not a `Bool`. The poison `Error` gives no report, since the
 /// expression compiler reported its cause.
-fn constraint_type_problem(ty: &Type, span: SourceSpan) -> Result<(), Option<Diagnostic>> {
+pub(crate) fn constraint_type_problem(
+    ty: &Type,
+    span: SourceSpan,
+) -> Result<(), Option<Diagnostic>> {
     match ty {
         Type::Bool => Ok(()),
         Type::Error => Err(None),

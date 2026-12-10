@@ -24,7 +24,6 @@ use crate::probe::{Log, Probe, Saw, Sight};
 use crate::sequences::design::ModelPath;
 use crate::sequences::edited_snapshot::fresh_core;
 use crate::sequences::edited_trials::sight;
-use crate::sequences::session::core_with_probe;
 use crate::toy::{self, Contented, Problem, Register, SolvedPart};
 
 use super::oracle::Surrounding;
@@ -397,6 +396,21 @@ pub enum Opener {
     ToySolve,
 }
 
+/// A core of every honest toy kind with `P` in the probe's place, in the
+/// debug mode, on an ungated toy kernel and an empty store: as
+/// `sequences::session::core_with_probe` builds it but for its re-runs of
+/// determinism claims, which no check here reads.
+pub fn probe_core<P: Kind<Out = Log>>() -> Core {
+    toy::ungated(
+        toy::with_every_kind()
+            .kind::<P>()
+            .expect("the probe's id is not a toy kind's")
+            .debug_mode()
+            .on_store(Store::default()),
+        &toy::Watch::default(),
+    )
+}
+
 impl Opener {
     /// The core under test: every honest kind, the opener walking its
     /// reads as `views` says, in the debug mode, on an ungated toy kernel
@@ -408,12 +422,8 @@ impl Opener {
     /// at a time.
     pub fn core(self, views: Views) -> Core {
         match (self, views) {
-            (Opener::Probe | Opener::ToySolve, Views::OneAtATime) => {
-                core_with_probe::<Probe>(Store::default(), &toy::World::default())
-            }
-            (Opener::Probe, Views::HeldTogether) => {
-                core_with_probe::<ProbeWalking<ViewsHeldTogether>>(Store::default(), &toy::World::default())
-            }
+            (Opener::Probe | Opener::ToySolve, Views::OneAtATime) => probe_core::<Probe>(),
+            (Opener::Probe, Views::HeldTogether) => probe_core::<ProbeWalking<ViewsHeldTogether>>(),
             (Opener::ReadingSolve, views) => ReadingKinds::honest(views).core(),
             (Opener::ToySolve, Views::HeldTogether) => {
                 panic!("the toy solve holds one view at a time")

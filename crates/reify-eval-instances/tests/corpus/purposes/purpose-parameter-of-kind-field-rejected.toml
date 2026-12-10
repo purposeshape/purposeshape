@@ -1,0 +1,9 @@
+tests = "a purpose declared with a parameter of kind Field is refused for now, by a compile error at the declaration."
+rule = "Part 15.2; Part 10; PRD D10(e)."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; the Field twin of `purpose-parameter-of-kind-constraint-rejected`; design Part 15.2 (\"A purpose whose subject is a constraint or a field stays refused\")."
+needs = ["compile-error", "purpose"]
+answer_basis = "stated (Part 15.2: a purpose whose subject is a constraint or a field stays refused; readings C17 places the error at the declaration, so the declaration alone raises it)."
+
+[[expect]]
+compile_error = "a purpose's parameter may not be of kind Field"
+code = "PurposeParameterKindRefused"

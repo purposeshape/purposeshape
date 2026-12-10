@@ -332,6 +332,7 @@ impl<'m> InstanceReads<'m> {
                         ElementOf::Instance(definition) => definition,
                         ElementOf::Value(_) => return None,
                     },
+                    ReferenceRoot::Subject(name) => roots.subjects.get(name.as_str())?,
                 };
                 Some((reference.id.clone(), template_of(definition, modules)))
             })
@@ -483,6 +484,9 @@ fn root_content(root: &ReferenceRoot) -> ContentHash {
         ReferenceRoot::Instance => ContentHash::of_u64(0),
         ReferenceRoot::Writer => ContentHash::of_u64(1),
         ReferenceRoot::Element => ContentHash::of_u64(3),
+        ReferenceRoot::Subject(name) => {
+            ContentHash::of_u64(4).combine(ContentHash::of_str(name.as_str()))
+        }
     }
 }
 

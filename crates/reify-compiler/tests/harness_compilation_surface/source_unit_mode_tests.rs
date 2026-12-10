@@ -1954,3 +1954,169 @@ fn an_inline_geometry_query_is_refused_only_by_the_existing_mode() {
     let (_, named) = compile_existing("volume(b)", &scope, &module);
     assert!(!has_error_code(&named, refused), "{named:?}");
 }
+
+const PURPOSE_SOURCE: &str = "
+trait Rated {
+    param rating : Length
+}
+structure def Plate {
+    param t : Length = 3mm
+}
+purpose thin(subject : Structure, limit : Length) {
+    let margin = limit - 1mm
+    constraint subject.t < limit
+}
+";
+
+/// The scope a purpose's expressions compile in on the second output: the
+/// purpose's value parameter and `let` are its own cells; its subjects are
+/// none, and are named by the mode instead (PRD D10(e), readings B5).
+fn purpose_scope<'a>(registry: &'a HashMap<String, &'a TopologyTemplate>) -> CompilationScope<'a> {
+    let mut scope = CompilationScope::new("thin");
+    scope.set_template_registry(registry);
+    let length = Type::length();
+    scope.register("limit", length.clone());
+    scope.register("margin", length.clone());
+    scope.trait_member_types.insert(
+        "Rated".to_string(),
+        HashMap::from([("rating".to_string(), length)]),
+    );
+    scope
+}
+
+/// Compile `text` in a purpose whose subjects are `subjects` (a name to its
+/// declared kind, as written).
+fn compile_in_purpose(
+    text: &str,
+    subjects: &[(&str, &str)],
+    scope: &CompilationScope,
+    module: &CompiledModule,
+) -> (CompiledSourceUnit, Vec<Diagnostic>) {
+    let subjects: std::collections::BTreeMap<String, String> = subjects
+        .iter()
+        .map(|(name, kind)| ((*name).to_string(), (*kind).to_string()))
+        .collect();
+    let names = SourceUnitNames::Purpose {
+        subjects: &subjects,
+    };
+    compile_unit_named(&parse_expr(text), names, scope, module)
+}
+
+fn subject_value(path: &[&str]) -> (ReferenceRoot, Vec<SourceStep>, ReferenceRead) {
+    (ReferenceRoot::Subject, members(path), ReferenceRead::Value)
+}
+
+/// PRD D10(e), 5.4: a purpose's subject is a place, so a read of it is a
+/// reference rooted at the subject, with the subject's name as its first
+/// step. Below a subject typed by a definition, hops type against its
+/// template; below `Structure` or a trait the steps are recorded as written.
+#[test]
+fn a_purposes_subject_roots_its_reads_at_the_subject() {
+    let module = compile_clean(PURPOSE_SOURCE);
+    let registry = template_registry(&module);
+    let scope = purpose_scope(&registry);
+
+    // (a) A subject typed by a definition.
+    let (unit, diagnostics) =
+        compile_in_purpose("subject.t", &[("subject", "Plate")], &scope, &module);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (reference, ty) = sole_reference(&unit);
+    assert_eq!(shape(reference), subject_value(&["subject", "t"]));
+    assert_eq!(ty, &Type::length());
+
+    // (b) A subject typed `Structure`: the member is recorded as written.
+    let (unit, diagnostics) = compile_in_purpose(
+        "subject.t < 4mm",
+        &[("subject", "Structure")],
+        &scope,
+        &module,
+    );
+    assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
+    let table: Vec<_> = unit.references.iter().map(shape).collect();
+    assert_eq!(table, vec![subject_value(&["subject", "t"])]);
+    assert_eq!(unit.expr.result_type, Type::Bool);
+
+    // (c) A subject typed by a trait: a member the trait declares is typed as
+    // the trait declares it.
+    let (unit, diagnostics) =
+        compile_in_purpose("subject.rating", &[("subject", "Rated")], &scope, &module);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (reference, ty) = sole_reference(&unit);
+    assert_eq!(shape(reference), subject_value(&["subject", "rating"]));
+    assert_eq!(ty, &Type::length());
+
+    // (d) A value parameter and a `let` are the purpose's own cells.
+    for name in ["limit", "margin"] {
+        let (unit, diagnostics) =
+            compile_in_purpose(name, &[("subject", "Structure")], &scope, &module);
+        assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");
+        let (reference, _) = sole_reference(&unit);
+        assert_eq!(shape(reference), own_value(members(&[name])), "{name}");
+    }
+
+    // `self` names nothing in a purpose: no reference at all, so neither the
+    // subject nor an own root.
+    let (unit, _) = compile_in_purpose("self", &[("subject", "Structure")], &scope, &module);
+    assert!(unit.references.is_empty(), "{:?}", unit.references);
+}
+
+/// Design decision 11: a reflective query on a subject (`subject.params`) is
+/// the existing compile's, and stays unbuilt on the new engine: it is no
+/// reference rooted at the subject, and it is no error.
+#[test]
+fn a_reflective_query_on_a_subject_is_left_to_the_existing_compile() {
+    let module = compile_clean(PURPOSE_SOURCE);
+    let registry = template_registry(&module);
+    let scope = purpose_scope(&registry);
+
+    for (text, kind) in [
+        ("subject.params", "Structure"),
+        ("subject.geometric_params", "Plate"),
+    ] {
+        let (unit, diagnostics) = compile_in_purpose(text, &[("subject", kind)], &scope, &module);
+        assert!(
+            errors_of(&diagnostics).is_empty(),
+            "{text}: {diagnostics:?}"
+        );
+        assert!(
+            unit.references
+                .iter()
+                .all(|r| r.root != ReferenceRoot::Subject),
+            "{text}: {:?}",
+            unit.references
+        );
+        assert!(
+            matches!(
+                unit.expr.kind,
+                CompiledExprKind::PurposeReflectiveAggregation { .. }
+            ),
+            "{text}: {:?}",
+            unit.expr
+        );
+    }
+}
+
+/// PRD §10 C4: the existing compile of a purpose is unchanged by the mode: a
+/// subject's member is the per-parameter stamp `<purpose>::<param>`, and no
+/// read is local.
+#[test]
+fn the_existing_compile_of_a_purpose_is_unchanged() {
+    let module = compile_clean(PURPOSE_SOURCE);
+    let thin = module
+        .compiled_purposes
+        .iter()
+        .find(|p| p.name == "thin")
+        .expect("the purpose `thin` is compiled");
+    let [constraint] = thin.constraints.as_slice() else {
+        panic!("one constraint: {:?}", thin.constraints);
+    };
+    let refs = constraint.expr.collect_value_refs();
+    assert!(
+        refs.contains(&ValueCellId::new("thin::subject", "t")),
+        "{refs:?}"
+    );
+    assert!(
+        refs.iter().all(|id| id.entity != LOCAL_REFERENCE_ENTITY),
+        "{refs:?}"
+    );
+}

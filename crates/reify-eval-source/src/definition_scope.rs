@@ -1,6 +1,6 @@
 //! The scope a unit of source compiles in, built from the existing compile's
-//! template of the definition whose instance it reads and the templates the
-//! modules its names bind in see.
+//! template of the definition whose instance it reads, or from a purpose's
+//! own cells, and the templates the modules its names bind in see.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,7 +18,7 @@ use crate::module_context::{ModuleContext, SubTarget};
 /// trait contracts its calls and type parameters read, held together so that
 /// a scope is never built over another registry.
 pub(crate) struct DefinitionNames<'t, 'm> {
-    own: &'t TopologyTemplate,
+    own: Own<'t>,
     units: &'t UnitRegistry,
     /// The contracts of the module whose text the unit is: a trait-qualified
     /// call names a trait there. For a member inherited from a trait, the
@@ -37,6 +37,21 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     registry: HashMap<String, &'m TopologyTemplate>,
 }
 
+/// What a unit's own names are the members of.
+#[derive(Clone, Copy)]
+enum Own<'t> {
+    /// A structure or occurrence definition, by its existing-compile template.
+    Definition(&'t TopologyTemplate),
+    /// A purpose, which has no template: its own cells are its value
+    /// parameters and `let`s, each with its type; `traits` are the member
+    /// types of each trait a subject of it is typed by.
+    Purpose {
+        name: &'t str,
+        cells: &'t [(String, Type)],
+        traits: &'t [(String, HashMap<String, Type>)],
+    },
+}
+
 impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// The names of a unit written in the text of the definition `own`,
     /// declared in `module`: the module's constructor view, with the target
@@ -49,7 +64,34 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// trait calls, in `module`, the conformer's module. The functions and
     /// enums it names bind in its text's module, the trait's.
     pub(crate) fn own(own: &'t TopologyTemplate, module: &'t ModuleContext<'m>) -> Self {
-        Self::over(own, module, module, own_bindings(own, module))
+        Self::over(
+            Own::Definition(own),
+            module,
+            module,
+            own_bindings(own, module),
+        )
+    }
+
+    /// The names of a unit written in the body of the purpose `name`,
+    /// declared in `module`: the module's constructor view. Its own names are
+    /// `cells`, the purpose's value parameters and `let`s; a member of a
+    /// subject typed by one of `traits` is typed as the trait declares it.
+    pub(crate) fn purpose(
+        name: &'t str,
+        cells: &'t [(String, Type)],
+        traits: &'t [(String, HashMap<String, Type>)],
+        module: &'t ModuleContext<'m>,
+    ) -> Self {
+        let bound = module
+            .constructors()
+            .map(|(written, definition)| (written.to_string(), definition))
+            .collect();
+        let own = Own::Purpose {
+            name,
+            cells,
+            traits,
+        };
+        Self::over(own, module, module, bound)
     }
 
     /// The names of a unit written in a sub's braces: in the text of
@@ -83,13 +125,18 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             }
             bound.insert(written.to_string(), definition);
         }
-        Some(Self::over(target.template, text, target_module, bound))
+        Some(Self::over(
+            Own::Definition(target.template),
+            text,
+            target_module,
+            bound,
+        ))
     }
 
     /// The names of a unit about an instance of `own`, declared in
     /// `declaring`, written in the text of `text`, with `bound` its bindings.
     fn over(
-        own: &'t TopologyTemplate,
+        own: Own<'t>,
         text: &'t ModuleContext<'m>,
         declaring: &'t ModuleContext<'m>,
         bound: HashMap<String, SubTarget<'m>>,
@@ -110,11 +157,40 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
 
     /// The scope the unit's expressions compile in.
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
-        let mut scope = scope_over(self.own, &self.registry, self.units);
+        let mut scope = match self.own {
+            Own::Definition(own) => {
+                let mut scope = scope_over(own, &self.registry, self.units);
+                self.bounds.apply_bounds(&mut scope, type_param_bounds(own));
+                scope
+            }
+            Own::Purpose {
+                name,
+                cells,
+                traits,
+            } => purpose_scope_over(name, cells, traits, &self.registry, self.units),
+        };
         self.calls.apply_calls(&mut scope);
-        self.bounds
-            .apply_bounds(&mut scope, type_param_bounds(self.own));
         scope
+    }
+
+    /// The template of the definition the unit's own names are the members
+    /// of; `None` for a purpose's.
+    pub(crate) fn template(&self) -> Option<&'t TopologyTemplate> {
+        match self.own {
+            Own::Definition(own) => Some(own),
+            Own::Purpose { .. } => None,
+        }
+    }
+
+    /// The type of the own cell `name`, as the scope registers it.
+    pub(crate) fn cell_type(&self, name: &str) -> Option<&'t Type> {
+        match self.own {
+            Own::Definition(own) => template_cell_type(own, name),
+            Own::Purpose { cells, .. } => cells
+                .iter()
+                .find(|(cell, _)| cell == name)
+                .map(|(_, ty)| ty),
+        }
     }
 
     /// The definition a constructor call of `written`, compiled in
@@ -240,6 +316,53 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
         .chain(realizations)
         .chain(ports)
         .chain(groups)
+}
+
+/// The type the existing compile gave the cell `name` of `template`, from its
+/// value cells, its guarded groups' members or its match-arm groups.
+pub(crate) fn template_cell_type<'t>(
+    template: &'t TopologyTemplate,
+    name: &str,
+) -> Option<&'t Type> {
+    let cells = template.value_cells.iter().chain(
+        template
+            .guarded_groups
+            .iter()
+            .flat_map(|g| g.member_decls()),
+    );
+    cells
+        .filter(|cell| cell.id.member == name)
+        .map(|cell| &cell.cell_type)
+        .next()
+        .or_else(|| {
+            template
+                .match_arm_groups
+                .iter()
+                .find(|group| group.name == name)
+                .and_then(|group| group.arms.first())
+                .map(|arm| &arm.arm_type)
+        })
+}
+
+/// The scope the expressions of the purpose `name` compile in, over
+/// `registry` and `units`, before its trait contracts are applied: `cells`
+/// registered as its own, and `traits`' member types. A purpose is no
+/// entity: nothing in it is `self` (PRD D10(e)).
+fn purpose_scope_over<'u>(
+    name: &str,
+    cells: &[(String, Type)],
+    traits: &[(String, HashMap<String, Type>)],
+    registry: &'u HashMap<String, &'u TopologyTemplate>,
+    units: &'u UnitRegistry,
+) -> CompilationScope<'u> {
+    let mut scope = CompilationScope::new(name);
+    scope.set_template_registry(registry);
+    scope.set_unit_registry(units);
+    for (cell, ty) in cells {
+        scope.register(cell, ty.clone());
+    }
+    scope.trait_member_types.extend(traits.iter().cloned());
+    scope
 }
 
 /// The scope the expressions of `own` compile in, over `registry` and
