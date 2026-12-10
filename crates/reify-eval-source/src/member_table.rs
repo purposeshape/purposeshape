@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use reify_ast::{
-    ConstraintInstDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl,
-    PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
+    Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl, PurposeApplicationDecl,
+    SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
 };
 use reify_compiler::{
     CompilationScope, CompiledSourceUnit, CompiledTrait, ElementBinder, SourceUnitNames,
@@ -17,6 +17,7 @@ use reify_core::{
     Type,
 };
 
+use crate::applied_constraint::{self, AppliedConstraint};
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
@@ -712,6 +713,8 @@ impl Lowering<'_> {
     /// unreported. So is a member a purpose's body cannot hold.
     fn member(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> Member {
         let name = member_name(decl);
+        let applied_constraint =
+            applied_constraint::applied(decl, written.names, self.purpose().is_some());
         let rejection = match (written.braces, self.purpose()) {
             _ if written.held_by_rejected => None,
             (Some(braces), _) => {
@@ -736,7 +739,7 @@ impl Lowering<'_> {
         let form = if rejected {
             self.rejected_member(decl, written)
         } else {
-            self.written_member(decl, written)
+            self.written_member(decl, applied_constraint.as_ref(), written)
         };
         let table_type = match &form.declared_type {
             DeclaredType::Value(ty) => Some(ty),
@@ -746,9 +749,10 @@ impl Lowering<'_> {
             .filter(|_| written.braces.is_none())
             .and_then(|name| self.names.cell_type(name));
         let counted = self.counted(decl, written);
-        let kind = match counted {
-            Some(_) => MemberKind::CountConstraint,
-            None => member_kind::kind(decl, table_type.into_iter().chain(existing_type)),
+        let kind = match (counted, &applied_constraint) {
+            (Some(_), _) => MemberKind::CountConstraint,
+            (None, Some(_)) => MemberKind::AppliedConstraintDefinition,
+            (None, None) => member_kind::kind(decl, table_type.into_iter().chain(existing_type)),
         };
         let expected_type = match decl {
             MemberDecl::Let(binding) if binding.type_expr.is_none() => None,
@@ -759,6 +763,12 @@ impl Lowering<'_> {
             (_, Some((collection, count))) => self.count(collection, count, own),
             (MemberDecl::ForallConstraint(block), None) => self.forall(block, own),
             (MemberDecl::Sub(sub), None) => (self.collection(sub, written, own), None),
+            _ if let Some(applied) = &applied_constraint => {
+                let unit = own.and_then(|own| {
+                    applied_constraint::unit(applied, own, self.diagnostics, &mut self.units)
+                });
+                (None, unit)
+            }
             _ => {
                 let unit = own.and_then(|own| {
                     let compiled = match form.unit {
@@ -790,7 +800,7 @@ impl Lowering<'_> {
                 let lowered = self.application(application, written, own);
                 (lowered.arguments, None, lowered.applied)
             }
-            _ => (self.arguments(decl, own), None, None),
+            _ => (self.arguments(applied_constraint.as_ref(), own), None, None),
         };
         if let MemberDecl::Sub(sub) = decl
             && written.braces.is_none()
@@ -997,20 +1007,25 @@ impl Lowering<'_> {
         })
     }
 
-    /// The arguments `decl`, any form but a single sub, writes: an applied
-    /// constraint definition's. Their units compile only when the member's
+    /// The arguments a member, any form but a single sub or an application
+    /// of a purpose, writes: those `applied`, the constraint definition it
+    /// applies, writes by name. Their units compile only when the member's
     /// do, which `own` gives the scope of.
-    fn arguments(&mut self, decl: &MemberDecl, own: Option<&UnitScope<'_, '_>>) -> Vec<Argument> {
-        match decl {
-            MemberDecl::ConstraintInst(applied) => unit::call_arguments(
-                &applied.args,
-                &applied.name,
+    fn arguments(
+        &mut self,
+        applied: Option<&AppliedConstraint<'_>>,
+        own: Option<&UnitScope<'_, '_>>,
+    ) -> Vec<Argument> {
+        match applied {
+            Some(applied) => unit::call_arguments(
+                &applied.arguments,
+                applied.name,
                 own,
                 |_| None,
                 self.diagnostics,
                 &mut self.units,
             ),
-            _ => Vec::new(),
+            None => Vec::new(),
         }
     }
 
@@ -1204,9 +1219,15 @@ impl Lowering<'_> {
         }
     }
 
-    /// What the form `decl` writes, lowered. A `let` written in a sub's
-    /// braces is typed as the braces type it.
-    fn written_member(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> WrittenMember {
+    /// What the form `decl` writes, lowered; `applied` is the constraint
+    /// definition it applies. A `let` written in a sub's braces is typed as
+    /// the braces type it.
+    fn written_member(
+        &mut self,
+        decl: &MemberDecl,
+        applied: Option<&AppliedConstraint<'_>>,
+        written: &WrittenIn<'_, '_>,
+    ) -> WrittenMember {
         match decl {
             MemberDecl::Param(param) => {
                 WrittenMember::new(self.cell_type(&param.name, param.span, written))
@@ -1222,8 +1243,13 @@ impl Lowering<'_> {
                 }
                 (None, None) => self.untyped_let(binding, written),
             },
-            MemberDecl::ConstraintInst(ConstraintInstDecl { name, .. })
-            | MemberDecl::PurposeApplication(PurposeApplicationDecl { name, .. }) => {
+            MemberDecl::ConstraintInst(_) | MemberDecl::Constraint(_) => {
+                WrittenMember::new(match applied {
+                    Some(applied) => DeclaredType::Written(identifier(applied.name)),
+                    None => DeclaredType::None,
+                })
+            }
+            MemberDecl::PurposeApplication(PurposeApplicationDecl { name, .. }) => {
                 WrittenMember::new(DeclaredType::Written(identifier(name)))
             }
             MemberDecl::Sub(sub) => {
@@ -1237,8 +1263,7 @@ impl Lowering<'_> {
             MemberDecl::Port(port) => {
                 WrittenMember::new(DeclaredType::Written(identifier(&port.type_name)))
             }
-            MemberDecl::Constraint(_)
-            | MemberDecl::Minimize(_)
+            MemberDecl::Minimize(_)
             | MemberDecl::Maximize(_)
             | MemberDecl::AssociatedType(_)
             | MemberDecl::Fn(_)

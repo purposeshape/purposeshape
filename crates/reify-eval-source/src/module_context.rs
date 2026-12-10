@@ -8,9 +8,9 @@ use std::sync::OnceLock;
 use reify_ast::{Declaration, ParsedModule, PurposeDef, TraitDecl};
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
-    CompiledModule, CompiledPurpose, CompiledTrait, EntityKind, PreludeContext, TopologyTemplate,
-    TraitContracts, UnitEntry, UnitRegistry, WrittenTypes, module_trait_contracts,
-    seed_prelude_units,
+    CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, EntityKind,
+    PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry, WrittenTypes,
+    is_known_builtin, module_trait_contracts, seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -39,6 +39,10 @@ pub(crate) struct ModuleContext<'m> {
     bound_functions: Vec<(&'m CompiledFunction, Origin<'m>)>,
     /// The same functions, as the existing expression compiler takes them.
     functions: Vec<CompiledFunction>,
+    /// The constraint definition each name binds to, bound as the existing
+    /// compile binds its registry of them (`build_constraint_def_registry`):
+    /// the module's own, then each prelude module's `pub` ones.
+    constraint_defs: HashMap<&'m str, &'m CompiledConstraintDef>,
     /// The units a quantity written in the module can name: each prelude
     /// unit that wins its name, then the module's own.
     units: UnitRegistry,
@@ -136,6 +140,13 @@ impl<'m> ModuleContext<'m> {
             .iter()
             .map(|(function, _)| (*function).clone())
             .collect();
+        let constraint_defs = name_env::bind::<CompiledConstraintDef, _>(
+            &compiled.constraint_defs,
+            prelude.iter().copied(),
+        )
+        .winners()
+        .map(|def| (def.name.as_str(), def))
+        .collect();
         let units = unit_registry(compiled, &prelude);
         Self {
             name,
@@ -148,6 +159,7 @@ impl<'m> ModuleContext<'m> {
             enums,
             bound_functions,
             functions,
+            constraint_defs,
             units,
             trait_contracts,
             compiled_against: compiled_against.to_vec(),
@@ -173,6 +185,21 @@ impl<'m> ModuleContext<'m> {
 
     pub(crate) fn functions(&self) -> &[CompiledFunction] {
         &self.functions
+    }
+
+    /// The constraint definition `written` names in the module's text.
+    pub(crate) fn constraint_def(&self, written: &str) -> Option<&'m CompiledConstraintDef> {
+        self.constraint_defs.get(written).copied()
+    }
+
+    /// Whether a call of `written` in the module's text calls a function: a
+    /// built-in, or one written in source the module binds.
+    pub(crate) fn calls_a_function(&self, written: &str) -> bool {
+        is_known_builtin(written)
+            || self
+                .bound_functions
+                .iter()
+                .any(|(function, _)| function.name == written)
     }
 
     /// The units the module's quantities can name.

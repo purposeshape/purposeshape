@@ -7,6 +7,7 @@
 //! resolver; its diagnostics are not forwarded, since the two lowerings
 //! disagree by design on what compiles.
 
+mod applied_constraint;
 mod auto_anchors;
 mod auto_placement;
 mod braces;

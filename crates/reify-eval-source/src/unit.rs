@@ -430,7 +430,10 @@ pub(crate) fn own_unit(
 /// Why a constraint whose expression, written at `span`, is of type `ty` has
 /// no unit: it is not a `Bool`. The poison `Error` gives no report, since the
 /// expression compiler reported its cause.
-fn constraint_type_problem(ty: &Type, span: SourceSpan) -> Result<(), Option<Diagnostic>> {
+pub(crate) fn constraint_type_problem(
+    ty: &Type,
+    span: SourceSpan,
+) -> Result<(), Option<Diagnostic>> {
     match ty {
         Type::Bool => Ok(()),
         Type::Error => Err(None),
