@@ -94,6 +94,8 @@ pub use boolean_parallelism::{
     BooleanParallelism, boolean_parallelism, parallel_bop_build_count, with_boolean_parallelism,
 };
 #[cfg(feature = "test-fixtures")]
+mod scoped_thread_mode;
+#[cfg(feature = "test-fixtures")]
 mod boolean_operand_preservation;
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]

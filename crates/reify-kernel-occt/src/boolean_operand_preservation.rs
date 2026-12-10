@@ -47,14 +47,5 @@ pub fn with_operand_preservation<R>(mode: OperandPreservation, f: impl FnOnce() 
     fn set(mode: OperandPreservation) {
         crate::ffi::ffi::set_boolean_preserves_operands(mode == OperandPreservation::Preserved);
     }
-    struct RestoreOnDrop(OperandPreservation);
-    impl Drop for RestoreOnDrop {
-        fn drop(&mut self) {
-            set(self.0);
-        }
-    }
-
-    let _restore = RestoreOnDrop(operand_preservation());
-    set(mode);
-    f()
+    crate::scoped_thread_mode::with_thread_mode(operand_preservation, set, mode, f)
 }
