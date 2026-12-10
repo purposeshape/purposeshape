@@ -46,6 +46,8 @@ mod <file>;
 
 Nothing enforces this rule mechanically, and two older `harness_cli` members (`corpus_no_bare_scalar`, `units_length_boundary_ledger`) use no `tests/common/` helper, so an existing member's placement is not evidence of the rule.
 
+reify-syntax's two units are chosen by stem, not by topic judgement: a test whose stem ends `_lowering_tests` (the CST→AST `lower_*` pass of `crates/reify-syntax/src/ts_parser.rs`) goes to `harness_syntax_lowering`, and every other reify-syntax integration test goes to `harness_syntax`; a same-stem `*_grammar_tests` companion is not the membership test. `harness_syntax_lowering` includes no `tests/common/` helper, and none of its members uses `crate::common`, so `tests/common/` is compiled into `harness_syntax` only. Keep it that way: rustc compiles a separate copy of an included helper into every binary that includes it, and `common`'s own `#[test]` fns (`common::tracked_corpus::*`, one of which spawns `scripts/reify_path_attribution.py`) would then run in both binaries. Re-check this before moving a module into or out of `harness_syntax_lowering`. Nothing enforces either rule mechanically.
+
 Then check headroom in the guard's own output: a unit listed in the advisory approaching-cap block that the live scan prints (Section 5) is near the cap, so split it by subtopic rather than add to it. The exact reading for one unit is the guard's measure:
 
 ```text
