@@ -81,6 +81,10 @@ tests/infra/test_compiler_decl_pass_ratchets.py    tests/infra/test_compiler_dec
 tests/infra/rust_construct_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/test_trampoline_decode_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
+# Task 9015: the S12 check-surface member, its engine and fixtures select its wrapper.
+tests/infra/rust_construct_ratchet.py    tests/infra/test_check_surface_ratchets.sh
+tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_check_surface_ratchets.sh
+tests/infra/test_check_surface_ratchets.py    tests/infra/test_check_surface_ratchets.sh
 # Task 8984: the S5 analysis-stratum ratchet suite (rows and baselines), its row
 # engine and the cfg(test)-child resolver the engine imports select its wrapper.
 tests/infra/test_analysis_stratum_ratchet.py    tests/infra/test_analysis_stratum_ratchet.sh
@@ -570,6 +574,7 @@ scripts/lib_rust_production_view.sh    tests/infra/test_rust_construct_ratchet.s
 scripts/lib_rust_production_view.sh    tests/infra/test_compiler_decl_pass_ratchets.sh
 scripts/lib_rust_production_view.sh    tests/infra/test_trampoline_decode_ratchet.sh
 scripts/lib_rust_production_view.sh    tests/infra/test_tooling_front_end_ratchet.sh
+scripts/lib_rust_production_view.sh    tests/infra/test_check_surface_ratchets.sh
 tests/infra/test_rust_production_view_lib.py    tests/infra/test_rust_production_view_lib.sh
 
 # Task 6107 (β): the single `watch --once` index primitive. Its guard is
