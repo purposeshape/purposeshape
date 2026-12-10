@@ -739,6 +739,15 @@ pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
         Count::SourceWithSectionInFlight,
         Count::EndThatMattered,
         Count::RunInFlightJoined,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -1117,6 +1126,7 @@ pub(crate) fn two_shapes_of_one_side_as_a_chain() -> GateWalk {
         Count::EndThatMattered,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::BoundOfNothing,
         Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
@@ -1178,6 +1188,7 @@ pub(crate) fn two_shapes_of_one_side_as_requests() -> GateWalk {
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::ExactSession,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
