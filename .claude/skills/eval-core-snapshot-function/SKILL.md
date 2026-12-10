@@ -188,6 +188,31 @@ Each of these was applied to the crate's source as a scratch change, the gate wa
 
 What the 32 caught do not show: a variant that changes only how many index entries are touched or how often the store is probed, with every path resolved as before, passes this check. The growth tests of `tests/eval_core/inheritance.rs` and its siblings are the check for those.
 
+**The cargo-mutants pass (task #11513, provisional: tallies as each run completes).** cargo-mutants 27.1.0, on 2026-12-10, over the crate source of main `f459d114a5`. That source is the same at `a860d983c6`, the main the task branch was rebased onto mid-pass, and it matches the coverage record's sync commit. The runs used the gate alone (`--test eval_core -- snapshot_function::gate`, its 31 tests), in cargo-mutants' copy mode with four jobs, so the worktree's `src` was never touched. The test timeout was 942 s: five times the unchanged tree's 188 s baseline, with a 900 s floor. "Unviable" means the mutant does not compile. A timeout's note says how many gate tests had already failed when it was cut off, and which walks were still running. The re-run of each timeout with a longer bound is recorded with the classification.
+
+- `confirm.rs`: 79 mutants: 30 caught, 26 missed, 15 unviable, 8 timed out.
+  - Missed:
+    - `Change::between`: `==` in place of `!=` in the declaration comparison.
+    - `Walk::dirty_back_readers` and `Walk::dirty_back_readers_of` doing nothing (back readers: #11140).
+    - `Walk::current` always none; `Walk::is_working` always false; `Walk::is_working_on` always true.
+    - `Walk::decide`: `*=` in place of `+=` in counting the readers looked at; `||` in place of `&&`, and `!=` in place of `==`, in finding that the reader is the decided entry's declarer (`Decision::RecheckDeclaredBy`).
+    - `Walk::as_it_was_before`: always false; its changed-input guard always true; `!` deleted before `as_it_was`.
+    - `Walk::as_it_was`, the frontier rule (#11506 owns the frontier's fold in `Walk::decide`): always false; `&&` in place of `||` in its unsettled test; `||` in place of `&&`, `!` deleted, and `>`, `==` or `<=` in place of `<` in its unconfirmed arm.
+    - `Walk::settled`: doing nothing; `!` deleted in its test of differing children.
+    - `Walk::defer`: `!=` in place of `==` in clearing `current`.
+    - `Confirmer::check`: its `declares_again` match guard always false.
+    - `Confirmer::declares_again` (#11140): always false; `||` in place of `&&`, and `!=` in place of `==`, in its recorded-child test.
+  - Timed out:
+    - With no gate test failed:
+      - `Walk::is_working_on` always false (the held-shape walk and the two-cells requests walk still running).
+      - `Walk::left_index` doing nothing, and `Walk::working` empty (the two-cells chain, requests and budgets walks still running).
+      - `Walk::next`: `==` in place of `!=` in its risen-key test (22 walks still running).
+      - `Walk::next`: `||` in place of `&&` in its working-or-deferred test (the two-cells chain and requests walks).
+      - `Confirmer::check`: `*=` in place of `+=` on `next` (21 walks still running). By reading, `next` stays at 0 while the first read is as it was, so a re-check never ends.
+    - With gate tests failed first, so caught by the gate as well:
+      - `Walk::next` always none (17 failed).
+      - `Walk::defer` doing nothing (2 failed).
+
 To apply a variant again: make the edit, run the command under "Run it", read the printed session against the row, and `git checkout -- crates/reify-eval-core/src`.
 
 ## Reading a failure
