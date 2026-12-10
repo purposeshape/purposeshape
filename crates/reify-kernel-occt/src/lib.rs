@@ -93,6 +93,13 @@ mod boolean_parallelism;
 pub use boolean_parallelism::{
     BooleanParallelism, boolean_parallelism, parallel_bop_build_count, with_boolean_parallelism,
 };
+#[cfg(feature = "test-fixtures")]
+mod boolean_operand_preservation;
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub use boolean_operand_preservation::{
+    OperandPreservation, operand_preservation, with_operand_preservation,
+};
 mod step_document;
 mod topological_weld;
 #[cfg(feature = "test-fixtures")]
