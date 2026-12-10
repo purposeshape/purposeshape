@@ -34,6 +34,7 @@
 //! Reference: `docs/prds/reify-audit-ptodo-detector.md` §8 (normative grammar),
 //! §6.7 (liveness degradation contract).
 
+mod deprecated_dir;
 mod ignore_attribute;
 
 pub use crate::cite_grammar::PRD_RELATIVE_MAX_ID;
@@ -42,6 +43,7 @@ use crate::cite_grammar::{
     legacy_task_cite_occurrences,
 };
 use crate::ptodo_promise::is_owner_position;
+use deprecated_dir::{DeprecatedDir, deprecated_dir_of};
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::{contains_word, is_word_byte};
 use crate::kind::{Kind, PtodoKind, enum_with_all};
@@ -1026,8 +1028,13 @@ fn dedup_in_place(ids: &mut Vec<u32>) {
 // -----------------------------------------------------------------------
 
 /// §6.3 inverse lane: for each non-terminal master task, check each cited
-/// `metadata.files` path. A path absent from `tracked` (not an exact tracked
-/// file and not a directory prefix of one) is checked for git history via
+/// `metadata.files` path. A path under a deprecated directory
+/// ([`deprecated_dir_of`]) is checked FIRST, reading no git and whatever the
+/// path's existence: it emits a Medium `task-cites-deprecated-dir` finding
+/// naming the glob, its standard and, as `File` evidence, the sanctioned
+/// directory that replaces it, and nothing else (PRD §22). Any other
+/// path absent from `tracked` (not an exact tracked file and not a directory
+/// prefix of one) is checked for git history via
 /// [`crate::GitOps::last_commit_for_path`], giving a three-way outcome:
 ///
 /// - `Some(commit)` **and** that commit renamed the path (per
@@ -1068,6 +1075,10 @@ pub fn resolve_inverse(
     {
         let id = &task.task_id;
         for path in &task.files {
+            if let Some(dir) = deprecated_dir_of(path) {
+                out.push(deprecated_dir_finding(id, path, dir));
+                continue;
+            }
             if path_present_in_tracked(path, tracked) {
                 continue;
             }
@@ -1124,6 +1135,23 @@ pub fn resolve_inverse(
     out.sort_by_cached_key(|f| (f.subject().sort_key(), cited_path(f)));
 
     out
+}
+
+/// Task `id` cites `path`, which lies under the deprecated directory `dir`.
+fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding {
+    let detail = format!(
+        "task #{id} cites '{path}' under deprecated directory '{glob}' (standard: {standard})",
+        glob = dir.glob,
+        standard = dir.standard,
+    );
+    Finding::for_task(
+        Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir),
+        Severity::Medium,
+        id.to_string(),
+        detail,
+    )
+    .with_evidence(EvidenceRef::MetadataFiles { entries: vec![path.to_string()] })
+    .with_evidence(EvidenceRef::File { path: dir.sanctioned.to_string() })
 }
 
 /// The `metadata.files` entry an inverse-lane finding cites: the first entry
@@ -1301,8 +1329,8 @@ pub fn resolve_liveness(
 ///
 /// `severity` is caller-supplied per-kind (task η, #4559): `orphaned` → High;
 /// `unknown-id` → Medium. The inverse-lane kinds (`task-cites-deleted-path`,
-/// `task-cites-renamed-path`) are always Medium and built directly in
-/// [`resolve_inverse`] without calling this helper.
+/// `task-cites-renamed-path`, `task-cites-deprecated-dir`) are always Medium
+/// and built in [`resolve_inverse`]'s lane without calling this helper.
 fn liveness_finding(
     path: &str,
     severity: Severity,
