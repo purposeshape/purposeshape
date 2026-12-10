@@ -1,4 +1,6 @@
 # Read by tests/infra/test_type_walker_adoption_ratchet.py (contract: PRD
-# docs/prds/v0_6/compiler-module-namespace.md §4 C7). The count is exact:
-# a diff that retires a hand-written Type walker lowers the row in the same diff.
-hand_written_type_walkers 2
+# docs/prds/v0_6/compiler-module-namespace.md §4 C7). Counts the walkers whose
+# `Type::Projection { base, .. }` arm opens with a call on `base`, inline or in a
+# block; the member's docstring names the shapes it does not count. The count is
+# exact: a diff that retires such a walker lowers the row in the same diff.
+hand_written_type_walkers 3

@@ -69,10 +69,12 @@ tests/infra/test_kinematics_typed_dispatch_ratchet.py    tests/infra/test_kinema
 tests/infra/compiler-namespace-ratchet-baseline.txt    tests/infra/test_compiler_namespace_ratchet.sh
 tests/infra/source_count_ratchet.py    tests/infra/test_compiler_namespace_ratchet.sh
 tests/infra/test_compiler_namespace_ratchet.py    tests/infra/test_compiler_namespace_ratchet.sh
-# Task 8638: the type-walker adoption ratchet's baseline, suite and shared engine select its wrapper.
+# Task 8638: the type-walker adoption ratchet's baseline, suite, shared engine and
+# shared fixture select its wrapper.
 tests/infra/type-walker-ratchet-baseline.txt    tests/infra/test_type_walker_adoption_ratchet.sh
 tests/infra/test_type_walker_adoption_ratchet.py    tests/infra/test_type_walker_adoption_ratchet.sh
 tests/infra/source_count_ratchet.py    tests/infra/test_type_walker_adoption_ratchet.sh
+tests/infra/source_count_ratchet_fixtures.py    tests/infra/test_type_walker_adoption_ratchet.sh
 # Task 8730: the construct-ratchet engine, its shared fixtures and its contract
 # suite select the engine's wrapper. The engine and fixtures also select every
 # member suite built on them, since an engine edit can move a member's live counts.

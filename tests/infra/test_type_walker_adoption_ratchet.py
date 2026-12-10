@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Adoption ratchet on hand-written recursive walkers over reify_core::Type.
+"""Adoption ratchet on hand-written descent walkers over reify_core::Type.
+
+A counted walker has a `Type::Projection { base, .. }` arm whose body is a call
+on `base`, inline (`=> f(base`) or as a block's first statement (`=> { f(base`).
+Arms that bind `member` too, or bind `base` under another name, are not counted.
 
 The discovered gate member is the sibling test_type_walker_adoption_ratchet.sh.
-Contract: PRD docs/prds/v0_6/compiler-module-namespace.md §4 C7.
+Contract: PRD docs/prds/v0_6/compiler-module-namespace.md §4 C7, whose pattern
+is widened here from the inline arm to the block arm.
 """
 
 from __future__ import annotations
 
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,11 +22,12 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 
 import source_count_ratchet as scr  # noqa: E402
+from source_count_ratchet_fixtures import ScratchRoot  # noqa: E402
 
 BASELINE_REL = "tests/infra/type-walker-ratchet-baseline.txt"
 BASELINE = REPO_ROOT / BASELINE_REL
 COUNTERS = (
-    scr.Counter("hand_written_type_walkers", r"Type::Projection \{ base, \.\. \} => [a-z_]+\(base"),
+    scr.Counter("hand_written_type_walkers", r"Type::Projection \{ base, \.\. \} =>\s*\{?\s*[a-z_]+\(base"),
 )
 
 
@@ -44,26 +49,14 @@ def walker(name="f"):
     return f"fn {name}(t: &Type) -> bool {{\n    match t {{\n{WALKER_ARM}        _ => false,\n    }}\n}}\n"
 
 
-class ScratchWorkspace(unittest.TestCase):
-    """A per-test temp dir standing in for the repo root, laid out as crates/<crate>/src."""
+def match_arms(*arm_lines):
+    return "fn g(t: &Type) {\n    match t {\n" + "".join(f"        {line}\n" for line in arm_lines) + "    }\n}\n"
 
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
 
-    def write(self, rel, text):
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        return path
+class ScratchWorkspace(ScratchRoot):
+    """The scratch repo root, laid out as crates/<crate>/src."""
 
-    def append(self, rel, text):
-        path = self.root / rel
-        path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
-
-    def baseline(self, text):
-        return self.write(BASELINE_REL, text)
+    BASELINE_REL = BASELINE_REL
 
     def report(self):
         return type_walker_ratchet(self.root, self.root / BASELINE_REL)
@@ -87,6 +80,41 @@ class CountingRules(ScratchWorkspace):
                    "        Type::Projection { base, .. } => type_mentions_conflicted_param(base, conflicted),\n"
                    "    }\n}\n")
         self.assertEqual(self.hits(), ["crates/a/src/lib.rs:3"])
+
+    def test_block_arm_recursing_as_its_first_statement_counts_at_the_arm_line(self):
+        self.write("crates/a/src/lib.rs", match_arms(
+            "Type::Projection { base, .. } => {",
+            "    // the base carries the inner type",
+            "    walk_type_for_applied(base, f);",
+            "}",
+        ))
+        self.assertEqual(self.hits(), ["crates/a/src/lib.rs:3"])
+
+    def test_arm_wrapped_after_the_arrow_counts_at_the_arm_line(self):
+        self.write("crates/a/src/lib.rs", match_arms(
+            "Type::Projection { base, .. } =>",
+            "    structures_named(base, into),",
+        ))
+        self.assertEqual(self.hits(), ["crates/a/src/lib.rs:3"])
+
+    def test_block_arm_not_opening_with_a_call_on_base_does_not_count(self):
+        self.write("crates/a/src/lib.rs", match_arms(
+            "Type::Projection { base, .. } => {",
+            "    let inner = base;",
+            "    f(inner)",
+            "}",
+        ))
+        self.assertEqual(self.hits(), [])
+
+    def test_arms_binding_member_or_renaming_base_do_not_count(self):
+        self.write("crates/a/src/lib.rs", match_arms(
+            "Type::Projection { base, member } => Type::Projection {",
+            "    base: Box::new(substitute_type_params(base, subst)),",
+            "    member: member.clone(),",
+            "},",
+            "Type::Projection { base: b, .. } => f(b),",
+        ))
+        self.assertEqual(self.hits(), [])
 
     def test_every_crate_source_root_is_scanned(self):
         self.write("crates/a/src/lib.rs", walker())
