@@ -1137,8 +1137,11 @@ pub(crate) fn builtin_arg_slots(name: &str, arg_count: usize) -> &'static [Check
         }
         // The axis-line rotations conjugate orient_axis_angle by a pivot. The
         // pivot (arg0) is a composite Point3 value with no slot kind (the
-        // ORIGIN-vs-DIRECTION rule); the angle is unslotted, read exactly as
-        // orient_axis_angle reads it. One accepted arity each, so guarded.
+        // ORIGIN-vs-DIRECTION rule). Unlike `rotate_around`'s pivot it has no
+        // build gate either: these are pure value builtins, so a pivot that is
+        // not a Point3<Length> evaluates to a silent Undef. The angle is
+        // unslotted, read exactly as orient_axis_angle reads it. One accepted
+        // arity each, so guarded.
         "rotation_about" if arg_count == 3 => const { &[direction_arg(1, "dir")] },
         "c2_about" if arg_count == 2 => const { &[direction_arg(1, "dir")] },
 
