@@ -57,13 +57,17 @@ fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
 fn two_cells_one_reading_the_other_walked_as_requests() {
     two_cells_one_reading_the_other_as_requests()
         .one_longer()
+        .runs_judged_one_move_shorter()
         .walked();
 }
 
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets() {
-    two_cells_apart_with_budgets().one_longer().walked();
+    two_cells_apart_with_budgets()
+        .one_longer()
+        .runs_judged_one_move_shorter()
+        .walked();
 }
 
 #[test]

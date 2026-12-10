@@ -6,14 +6,17 @@
 use super::family::{DemandId, Family, Rule, SnapshotNo};
 use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::Count;
-use super::sessions::{Walk, walk};
+use super::sessions::{Walk, walk_judging_runs};
 
-/// A walk, the counts it must reach above zero, and the rules counted on
-/// its family that it must see fail.
+/// A walk, the counts it must reach above zero, the rules counted on its
+/// family that it must see fail, and the most moves after the setup of a
+/// session whose runs are logged and judged, which is the walk's longest
+/// unless the walk says otherwise.
 pub(crate) struct GateWalk {
     pub(crate) walk: Walk,
     required: Vec<Count>,
     failing: Vec<Rule>,
+    runs_judged: usize,
 }
 
 /// The counts every walk reaches.
@@ -23,6 +26,7 @@ impl GateWalk {
     /// `walk`, which must reach the counts every walk reaches and `required`.
     pub(crate) fn new(walk: Walk, required: &[Count]) -> Self {
         Self {
+            runs_judged: walk.longest,
             walk,
             required: [&EVERY_WALK[..], required].concat(),
             failing: Vec::new(),
@@ -37,19 +41,35 @@ impl GateWalk {
         }
     }
 
-    /// The same walk with sessions one move longer, and the same counts.
+    /// The same walk, the runs of its longest sessions not judged: those
+    /// sessions are played on cores whose runs are not logged, and the
+    /// checks of `eval-core-snapshot-function` judge them as before.
+    pub(crate) fn runs_judged_one_move_shorter(self) -> Self {
+        Self {
+            runs_judged: self.walk.longest - 1,
+            ..self
+        }
+    }
+
+    /// The same walk with sessions one move longer, its runs judged one
+    /// move further, and the same counts.
     pub(crate) fn one_longer(self) -> Self {
         let walk = Walk {
             longest: self.walk.longest + 1,
             ..self.walk
         };
-        Self { walk, ..self }
+        Self {
+            walk,
+            runs_judged: self.runs_judged + 1,
+            ..self
+        }
     }
 
     /// Walks it, failing on a mismatch, or where a required count is zero.
     pub(crate) fn walked(&self) {
         let label = self.label();
-        let reached = walk(&self.walk).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        let reached = walk_judging_runs(&self.walk, self.runs_judged);
+        let reached = reached.unwrap_or_else(|mismatch| panic!("{mismatch}"));
         println!("{label}: {reached}");
         let unreached = reached.unreached().into_iter();
         let missed: Vec<Count> = unreached
@@ -68,21 +88,26 @@ impl GateWalk {
     }
 
     /// The walk's family and alphabet, and its setup in words where it has
-    /// one, which tells apart two walks of one family and alphabet.
+    /// one, which tells apart two walks of one family and alphabet; and how
+    /// far its runs were judged, where not as far as its longest sessions.
     fn label(&self) -> String {
         let Walk {
             family,
             alphabet,
             setup,
-            ..
+            longest,
         } = &self.walk;
-        let named = format!("{}, {}", family.name, alphabet.name);
-        if setup.is_empty() {
-            return named;
+        let mut label = format!("{}, {}", family.name, alphabet.name);
+        if !setup.is_empty() {
+            let steps: Vec<Step> = setup.iter().copied().map(Step::Move).collect();
+            let words = in_words(family, &steps);
+            label = format!("{label} (after {})", words.steps.join("; "));
         }
-        let steps: Vec<Step> = setup.iter().copied().map(Step::Move).collect();
-        let words = in_words(family, &steps);
-        format!("{named} (after {})", words.steps.join("; "))
+        if self.runs_judged < *longest {
+            let judged = self.runs_judged;
+            label = format!("{label} (the runs judged up to {judged} moves of {longest})");
+        }
+        label
     }
 }
 

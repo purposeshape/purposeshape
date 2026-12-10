@@ -55,13 +55,20 @@ impl Walk {
 /// Walks `walk` on cores with every toy kind, their runs logged: what it
 /// reached, or the first mismatch.
 pub fn walk(walk: &Walk) -> Result<Reached, Box<Mismatch>> {
-    walked(walk, Kinds::Logged)
+    walk_judging_runs(walk, walk.longest)
+}
+
+/// Walks `walk` as `walk` does, but logs and judges the runs only of the
+/// sessions of at most `runs_judged` moves after the setup: a longer one is
+/// played on cores with every toy kind, not logged, as `walk_on` plays it.
+pub fn walk_judging_runs(walk: &Walk, runs_judged: usize) -> Result<Reached, Box<Mismatch>> {
+    walked(walk, Kinds::Logged, runs_judged)
 }
 
 /// Walks `walk` on cores with the kinds `kinds` registers, their runs not
 /// logged.
 pub fn walk_on(walk: &Walk, kinds: fn() -> Builder) -> Result<Reached, Box<Mismatch>> {
-    walked(walk, Kinds::Given(kinds))
+    walked(walk, Kinds::Given(kinds), walk.longest)
 }
 
 /// The kinds each session's core registers beside the probe.
@@ -73,10 +80,11 @@ enum Kinds {
     Given(fn() -> Builder),
 }
 
-fn walked(walk: &Walk, kinds: Kinds) -> Result<Reached, Box<Mismatch>> {
+fn walked(walk: &Walk, kinds: Kinds, runs_judged: usize) -> Result<Reached, Box<Mismatch>> {
     let mut walker = Walker {
         walk,
         kinds,
+        runs_judged,
         meaning: Meaning::default(),
         oracle: Oracle::of(&walk.family),
         reached: Reached::default(),
@@ -112,6 +120,9 @@ pub fn sessions<E>(
 struct Walker<'w> {
     walk: &'w Walk,
     kinds: Kinds,
+    /// The most moves after the setup of a session played on `kinds`; a
+    /// longer one is played on every toy kind, not logged.
+    runs_judged: usize,
     meaning: Meaning,
     oracle: Oracle,
     reached: Reached,
@@ -129,7 +140,12 @@ impl Walker<'_> {
             ..
         } = self.walk;
         let _printed = PrintedIfPanicking { family, moves };
-        let mut session = Session::new(family, self.kinds, moves.len());
+        let kinds = if moves.len() - setup.len() > self.runs_judged {
+            Kinds::Given(toy::with_every_kind)
+        } else {
+            self.kinds
+        };
+        let mut session = Session::new(family, kinds, moves.len());
         let first = self.replays.of_prefix(moves, setup.len());
         let mut shown = Vec::new();
         for (at, step) in moves.iter().enumerate() {
@@ -306,13 +322,14 @@ mod tests {
 
     use reify_eval_core::{Builder, Cx, Kind, KindId, Outcome, Produced};
 
-    use super::{Walk, sessions, walk_on};
+    use super::{Walk, sessions, walk, walk_judging_runs, walk_on};
     use crate::sequences::seen::Seen;
     use crate::snapshot_function::driver::Driver;
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
-    use crate::snapshot_function::family::{DemandId, EditId, SnapshotNo};
+    use crate::snapshot_function::family::{DemandId, EditId, Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo, Step};
+    use crate::snapshot_function::reached::Count;
     use crate::toy;
 
     #[test]
@@ -378,6 +395,35 @@ mod tests {
         assert!(!walk.enumerates(&too_long), "too long");
         let ended_twice = [named[0], named[2], named[2]];
         assert!(!walk.enumerates(&ended_twice), "an end not offered");
+    }
+
+    /// The chain walk of two cells, one reading the other, of sessions of
+    /// up to `longest` moves.
+    fn two_cells_as_a_chain(longest: usize) -> Walk {
+        let family = two_cells_one_reading_the_other();
+        Walk {
+            alphabet: Alphabet::chain(&family),
+            family,
+            setup: Vec::new(),
+            longest,
+        }
+    }
+
+    #[test]
+    fn a_walk_whose_runs_are_judged_one_move_shorter_judges_them_in_the_shorter_walk_s_sessions() {
+        let longest = 2;
+        let walked = |longest| walk(&two_cells_as_a_chain(longest)).expect("the walk passes");
+        let (whole, shorter) = (walked(longest), walked(longest - 1));
+        let judged_shorter = walk_judging_runs(&two_cells_as_a_chain(longest), longest - 1);
+        let judged_shorter = judged_shorter.expect("the walk passes");
+        let sessions = Count::Sessions;
+        assert!(shorter.of(sessions) < whole.of(sessions));
+        assert_eq!(judged_shorter.of(sessions), whole.of(sessions));
+        assert_eq!(judged_shorter.times_judged(Rule::R1), shorter.of(sessions));
+        for rule in Rule::ALL {
+            let times = judged_shorter.times_judged(rule);
+            assert_eq!(times, shorter.times_judged(rule), "{rule:?}");
+        }
     }
 
     /// The toy cell, answering one more than the sum of its terms.

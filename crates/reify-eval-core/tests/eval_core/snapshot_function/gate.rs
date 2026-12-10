@@ -48,7 +48,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         Count::QuietTurn,
         Count::RanTogether,
     ];
-    GateWalk::new(walk, &required)
+    GateWalk::new(walk, &required).runs_judged_one_move_shorter()
 }
 
 #[test]

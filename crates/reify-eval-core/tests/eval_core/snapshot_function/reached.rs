@@ -310,6 +310,11 @@ impl Reached {
         all.filter(|count| self.of(*count) == 0).collect()
     }
 
+    /// How often `rule` was judged.
+    pub fn times_judged(&self, rule: Rule) -> u64 {
+        self.rules.get(&rule).map_or(0, |judged| judged.judged)
+    }
+
     /// How often `rule` found a fault where it is counted.
     pub fn failed(&self, rule: Rule) -> u64 {
         self.rules.get(&rule).map_or(0, |judged| judged.failed)
