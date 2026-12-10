@@ -2054,15 +2054,10 @@ fn a_purposes_subject_roots_its_reads_at_the_subject() {
         assert_eq!(shape(reference), own_value(members(&[name])), "{name}");
     }
 
-    // `self` names nothing in a purpose.
+    // `self` names nothing in a purpose: no reference at all, so neither the
+    // subject nor an own root.
     let (unit, _) = compile_in_purpose("self", &[("subject", "Structure")], &scope, &module);
-    assert!(
-        unit.references
-            .iter()
-            .all(|r| r.root != ReferenceRoot::Subject),
-        "{:?}",
-        unit.references
-    );
+    assert!(unit.references.is_empty(), "{:?}", unit.references);
 }
 
 /// Design decision 11: a reflective query on a subject (`subject.params`) is
