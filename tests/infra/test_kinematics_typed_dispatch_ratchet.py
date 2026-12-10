@@ -502,7 +502,9 @@ class Status(Enum):
 
 @dataclass(frozen=True)
 class Row:
-    """One C10 row: what it counts, where, and the count it holds today."""
+    """One C10 row: what it counts, where, and the count it holds today.
+    Every `scope` entry must match a scanned file; a `planned_scope` entry
+    names a split destination ahead of time and may match nothing yet."""
     row_id: str
     scope: tuple[str, ...] | None
     exempt: tuple[str, ...]
@@ -511,6 +513,7 @@ class Row:
     baseline: int
     target: int
     lowered_by: str
+    planned_scope: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not self.row_id or not self.lowered_by:
@@ -519,12 +522,17 @@ class Row:
         if not 0 <= self.target <= self.baseline:
             raise ValueError(f"row {self.row_id!r}: need 0 <= target <= baseline, "
                              f"got target={self.target} baseline={self.baseline}")
+        if self.scope is None and self.planned_scope:
+            raise ValueError(f"row {self.row_id!r}: a planned_scope needs a scope "
+                             f"(planned_scope={self.planned_scope})")
 
 
 @dataclass(frozen=True)
 class Measurement:
     hits: tuple[str, ...]
     files_in_scope: int
+    missing_scope: tuple[str, ...] = ()
+    pending_scope: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -534,30 +542,39 @@ class RowVerdict:
     message: str
 
 
-def files_in_scope(row, tree):
-    scanned = {source.path: source for source in tree.files}
-    if row.scope is None:
-        paths = set(scanned)
-    else:
-        paths = {path.relative_to(tree.root).as_posix()
-                 for pattern in row.scope for path in tree.root.glob(pattern)}
-    return [scanned[path] for path in sorted((paths & set(scanned)) - set(row.exempt))]
+def scanned_matches(tree, scanned, entry):
+    return {path.relative_to(tree.root).as_posix() for path in tree.root.glob(entry)} & scanned
 
 
 def measure(row, tree):
-    sources = files_in_scope(row, tree)
+    scanned = {source.path: source for source in tree.files}
+    entries = () if row.scope is None else row.scope + row.planned_scope
+    matched = {entry: scanned_matches(tree, scanned.keys(), entry) for entry in entries}
+    paths = set(scanned) if row.scope is None else set().union(*matched.values())
+    sources = [scanned[path] for path in sorted(paths - set(row.exempt))]
     hits = tuple(f"{source.path}:{source.line_of(offset)} {label}"
                  for source in sources
                  for offset, label in sorted(row.pattern(source, row.view)))
-    return Measurement(hits, len(sources))
+    return Measurement(
+        hits, len(sources),
+        missing_scope=tuple(entry for entry in row.scope or () if not matched[entry]),
+        pending_scope=tuple(entry for entry in row.planned_scope if not matched[entry]))
+
+
+def pending_note(measurement):
+    if not measurement.pending_scope:
+        return ""
+    return ("\n  planned scope entries matching no scanned file yet (code moved anywhere "
+            f"else has left the scope): {', '.join(measurement.pending_scope)}")
 
 
 def verdict(row, measurement):
     count = len(measurement.hits)
     listing = "".join(f"\n  {hit}" for hit in measurement.hits)
-    if measurement.files_in_scope == 0:
+    if measurement.missing_scope or measurement.files_in_scope == 0:
+        vacant = measurement.missing_scope or row.scope
         return RowVerdict(Status.VACUOUS_SCOPE, count,
-                          f"{row.row_id}: no scanned file is in its scope {row.scope}; "
+                          f"{row.row_id}: no scanned file matches scope {vacant}; "
                           "re-point the scope at the renamed or split files")
     if count > row.baseline:
         return RowVerdict(Status.GREW, count,
@@ -566,8 +583,10 @@ def verdict(row, measurement):
     if count < row.baseline:
         return RowVerdict(Status.STALE, count,
                           f"{row.row_id}: {count} hits, below its baseline {row.baseline}; "
-                          f"set baseline to {count} in this diff:{listing}")
-    return RowVerdict(Status.OK, count, f"{row.row_id}: {count} hits{listing}")
+                          f"set baseline to {count} in this diff:{listing}"
+                          f"{pending_note(measurement)}")
+    return RowVerdict(Status.OK, count,
+                      f"{row.row_id}: {count} hits{listing}{pending_note(measurement)}")
 
 
 STDLIB = "crates/reify-stdlib/src"
@@ -596,10 +615,11 @@ ROWS = (
     Row(
         row_id="internal-eval-builtin",
         scope=tuple(f"{STDLIB}/{module}" for module in (
-            "joints.rs", "joints/**/*.rs", "loop_closure.rs", "loop_closure_solver.rs",
-            "loop_closure_record.rs", "newton.rs", "snapshot.rs", "snapshot_queries.rs",
-            "bindings.rs", "sweep.rs", "dynamics/eval.rs", "dynamics/tree.rs",
-            "dynamics/com.rs")),
+            "joints.rs", "loop_closure.rs", "loop_closure_solver.rs", "snapshot.rs",
+            "sweep.rs", "dynamics/eval.rs")),
+        planned_scope=tuple(f"{STDLIB}/{module}" for module in (
+            "joints/**/*.rs", "loop_closure_record.rs", "newton.rs", "snapshot_queries.rs",
+            "bindings.rs", "dynamics/tree.rs", "dynamics/com.rs")),
         exempt=(),
         view=View.PRODUCTION,
         pattern=named_eval_builtin_calls,
@@ -854,7 +874,7 @@ class RowContract(unittest.TestCase):
 
     def test_a_row_rejects_an_unreachable_or_unowned_target(self):
         for fields in (dict(baseline=1, target=2), dict(target=-1),
-                       dict(lowered_by="")):
+                       dict(lowered_by=""), dict(planned_scope=("later.rs",))):
             with self.subTest(**{key: str(value) for key, value in fields.items()}):
                 with self.assertRaises(ValueError) as caught:
                     synthetic_row(**fields)
@@ -883,6 +903,15 @@ class RowContract(unittest.TestCase):
         self.assertEqual(stale.count, 1)
         vacuous = verdict(subject, Measurement((), files_in_scope=0))
         self.assertIs(vacuous.status, Status.VACUOUS_SCOPE)
+        renamed = verdict(subject, Measurement(hits[:2], files_in_scope=3,
+                                               missing_scope=("gone.rs",)))
+        self.assertIs(renamed.status, Status.VACUOUS_SCOPE)
+        self.assertIn("gone.rs", renamed.message)
+        for count in (1, 2):
+            with self.subTest(pending_in=count):
+                pending = verdict(subject, Measurement(hits[:count], files_in_scope=3,
+                                                       pending_scope=("later.rs",)))
+                self.assertIn("later.rs", pending.message)
 
 
 JOINT_DISPATCH_FN = (
@@ -899,15 +928,19 @@ def in_test_module(text):
     return "#[cfg(test)]\nmod tests {\n" + text + "}\n"
 
 
+def scan_files(case, files):
+    root = temp_root(case)
+    for rel, text in files.items():
+        write_file(root, rel, text)
+    return scan_tree(root)
+
+
 class SeededFixtures(unittest.TestCase):
     """Per row: a seeded construct is exactly one hit, for that row only, and
     reds the row on top of its baseline count; each clear twin is no hit."""
 
     def scan_files(self, files):
-        root = temp_root(self)
-        for rel, text in files.items():
-            write_file(root, rel, text)
-        return scan_tree(root)
+        return scan_files(self, files)
 
     def hits(self, row_id, files):
         return measure(row(row_id), self.scan_files(files)).hits
@@ -1059,6 +1092,36 @@ class SeededFixtures(unittest.TestCase):
         self.assert_clear(row_id, {
             "test module": {"crates/reify-stdlib/src/snapshot.rs": in_test_module(definition)},
         })
+
+
+EVAL_BUILTIN_LIVE_MODULES = ("joints.rs", "loop_closure.rs", "loop_closure_solver.rs",
+                             "snapshot.rs", "sweep.rs", "dynamics/eval.rs")
+
+
+class ScopeDrift(unittest.TestCase):
+    """A scoped row reds when a module it counts in moves out from under it,
+    rather than advising a lower baseline that blinds it to the moved file."""
+
+    def internal_eval_builtin_verdict(self, modules):
+        tree = scan_files(self, {f"{STDLIB}/{module}": "fn f() {}\n" for module in modules})
+        subject = row("internal-eval-builtin")
+        return verdict(subject, measure(subject, tree))
+
+    def test_stale_advice_names_the_planned_destinations_not_yet_created(self):
+        outcome = self.internal_eval_builtin_verdict(EVAL_BUILTIN_LIVE_MODULES)
+        self.assertIs(outcome.status, Status.STALE, outcome.message)
+        for destination in ("loop_closure_record.rs", "snapshot_queries.rs",
+                            "dynamics/tree.rs"):
+            self.assertIn(f"{STDLIB}/{destination}", outcome.message)
+
+    def test_a_module_moved_into_a_directory_is_vacuous_scope(self):
+        for module, moved in (("sweep.rs", "sweep/mod.rs"),
+                              ("dynamics/eval.rs", "dynamics/eval/mod.rs")):
+            with self.subTest(module=module):
+                outcome = self.internal_eval_builtin_verdict(
+                    [moved if live == module else live for live in EVAL_BUILTIN_LIVE_MODULES])
+                self.assertIs(outcome.status, Status.VACUOUS_SCOPE, outcome.message)
+                self.assertIn(f"{STDLIB}/{module}", outcome.message)
 
 
 class RealTreeRows(unittest.TestCase):
