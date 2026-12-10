@@ -536,6 +536,15 @@ Rust production code, skipping `#[cfg(test)]` child files, is
 `source_count_ratchet.py`; a one-way ceiling over any path glob is
 `adoption_ratchet.py` (above).
 
+## Type walker adoption ratchet (`type-walker-ratchet-baseline.txt`)
+
+`test_type_walker_adoption_ratchet.sh` holds the hand-written recursive walkers
+over `reify_core::Type` in every `crates/*/src` at an exact baseline. Contract:
+PRD `docs/prds/v0_6/compiler-module-namespace.md` §4 C7 (INV candidate 5). The
+counter is `COUNTERS` in `test_type_walker_adoption_ratchet.py`. A new walker
+over `Type` uses `Type::children` / `Type::any_descendant` instead of restating
+which variants carry inner types.
+
 ## Verify event channel
 
 `REIFY_VERIFY_EVENT_LOG` names a JSON-lines file: the verify tree's structured
@@ -844,6 +853,9 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `compiler-namespace-ratchet-baseline.txt` | Exact counts for the compiler namespace ratchet |
 | `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports and glob imports match their exact baseline |
 | `test_compiler_namespace_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
+| `type-walker-ratchet-baseline.txt` | Exact count for the type walker adoption ratchet |
+| `test_type_walker_adoption_ratchet.sh` | Regression guard: hand-written recursive walkers over `reify_core::Type` match their exact baseline |
+| `test_type_walker_adoption_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
 | `test_helpers.sh` | Shared library: `assert()` and `test_summary()`, plus the infrastructure verdict `assert_infra_input()` / `test_summary_infra_unavailable()` |
 | `cargo_inputs_lib.sh` | Shared library: `cargo_inputs_fetch`, a suite's locked cargo inputs classified as present, unavailable (75) or a tree defect |
 | `test_cargo_inputs_lib.sh` | Tests `cargo_inputs_lib.sh` and that every member sourcing it stops at its fetch on a cold, offline registry |
