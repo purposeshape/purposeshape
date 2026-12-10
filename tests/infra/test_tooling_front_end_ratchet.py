@@ -62,10 +62,14 @@ def rows(root):
 
 
 MODULE_PATH_FROM_URI = "let p = ModulePath::single(module_name_from_uri(uri));"
+STDLIB_ROOT_JOIN = 'let s = root.join("crates/reify-compiler/stdlib");'
+IMPORT_RESOLVE = "let path = resolver.resolve_import_path(import_path).ok()?;"
 
 FIXTURE_LINES = {
     "front-end-module-path-lsp": "    " + MODULE_PATH_FROM_URI,
     "front-end-module-path-cli": "    " + MODULE_PATH_FROM_URI,
+    "stdlib-root-literal": "    " + STDLIB_ROOT_JOIN,
+    "stdlib-import-resolver": "    " + IMPORT_RESOLVE,
 }
 
 LSP_SRC = "crates/reify-lsp/src/"
@@ -79,7 +83,9 @@ SCOPE_FILES = (LSP_FILE, CLI_FILE, GUI_FILE)
 
 def sample_file(row_id):
     return {"front-end-module-path-lsp": LSP_FILE,
-            "front-end-module-path-cli": CLI_FILE}[row_id]
+            "front-end-module-path-cli": CLI_FILE,
+            "stdlib-root-literal": LSP_FILE,
+            "stdlib-import-resolver": LSP_FILE}[row_id]
 
 
 def write_twin(root, short_by=0):
@@ -170,6 +176,23 @@ NOT_COUNTED = {
         LSP_SRC, LSP_SRC + "diagnostics/tests.rs", CLI_FILE),
     "front-end-module-path-cli": module_path_not_counted(
         CLI_SRC, CLI_SRC + "check_verdict/foo_tests.rs", LSP_FILE),
+    "stdlib-root-literal": (
+        Case(rust_fn("    // " + STDLIB_ROOT_JOIN)),
+        Case(rust_fn("    /// " + STDLIB_ROOT_JOIN)),
+        Case(rust_fn('    let f = root.join("crates/reify-compiler/stdlib/fea.ri");')),
+        Case(rust_fn('    let d = root.join("crates/reify-compiler/stdlib/");')),
+        Case(rust_fn('    let s = r#"root.join("crates/reify-compiler/stdlib")"#;')),
+        Case(cfg_test_module(STDLIB_ROOT_JOIN)),
+        Case(rust_fn("    " + STDLIB_ROOT_JOIN), rel="gui/src-tauri/src/tests/engine_tests.rs"),
+        Case(rust_fn("    " + STDLIB_ROOT_JOIN), rel="crates/reify-test-support/src/lib.rs"),
+    ),
+    "stdlib-import-resolver": (
+        Case(rust_fn("    // ModuleResolver::resolve_import_path calls .exists()")),
+        Case("fn resolve_import_path(&self, p: &str) -> Option<PathBuf> {\n    None\n}\n"),
+        Case(cfg_test_module(IMPORT_RESOLVE)),
+        Case(rust_fn("    " + IMPORT_RESOLVE), rel=LSP_SRC + "references/rename/tests.rs"),
+        Case(rust_fn("    " + IMPORT_RESOLVE), rel=CLI_FILE),
+    ),
 }
 
 MODULE_PATH_COUNTED = (
@@ -183,6 +206,18 @@ MODULE_PATH_COUNTED = (
 COUNTED = {
     "front-end-module-path-lsp": MODULE_PATH_COUNTED,
     "front-end-module-path-cli": MODULE_PATH_COUNTED,
+    "stdlib-root-literal": (
+        (2, Case(rust_fn('    let (a, b) = (Path::new("crates/reify-compiler/stdlib"), '
+                         '"crates/reify-compiler/stdlib");'))),
+        # The scope is every crate's src plus the GUI, not reify-lsp alone.
+        (1, Case(rust_fn("    " + STDLIB_ROOT_JOIN), rel=GUI_FILE)),
+        (1, Case(rust_fn("    " + STDLIB_ROOT_JOIN), rel="crates/reify-compiler/src/demo.rs")),
+    ),
+    "stdlib-import-resolver": (
+        (1, Case(rust_fn("    let path = resolver",
+                         "        .resolve_import_path(import_path)",
+                         "        .ok()?;"))),
+    ),
 }
 
 
