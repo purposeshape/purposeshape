@@ -172,21 +172,8 @@ fn parse_and_compile_program(
         ));
     }
 
-    // Resolve sibling user imports relative to the entry file's parent dir.
-    //
-    // `stdlib_root` is INERT on this code path: the program compile resolves
-    // every `std.*` import from the embedded stdlib, so the resolver's
-    // stdlib_root is never consulted. We still pass the GUI/LSP-heuristic path
-    // (parent/crates/reify-compiler/stdlib) rather than a bogus sentinel so the
-    // resolver is constructed identically to that bridge; its value has no
-    // observable effect here.
-    let parent_dir = std::path::Path::new(path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(
-        parent_dir,
-        parent_dir.join("crates/reify-compiler/stdlib"),
-    );
+    // User imports resolve from the entry file's directory.
+    let resolver = reify_compiler::program::entry_dir_resolver(std::path::Path::new(path));
 
     let program = reify_compiler::program::compile_program_with_parsed_entry(
         std::path::Path::new(path),

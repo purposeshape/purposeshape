@@ -5,13 +5,11 @@
 //! document with no file as a detached entry, which follows its `std.*`
 //! imports and no user import.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use reify_ast::ParsedModule;
 use reify_compiler::CompiledModule;
 use reify_compiler::cfg::CfgSet;
-use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{self, CompiledProgram};
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{ContentHash, SourceSpan};
@@ -106,7 +104,7 @@ pub(super) fn compile_document(
                 &entry_path,
                 source,
                 parsed,
-                &entry_dir_resolver(&entry_path),
+                &program::entry_dir_resolver(&entry_path),
                 cfg,
                 &SimpleConstraintChecker,
             ),
@@ -143,13 +141,6 @@ fn program_eval_cache_key(entry_key: &str, program: &CompiledProgram) -> Content
             ContentHash::of_str(&module.module_key).combine(ContentHash::of_str(&module.source))
         })),
     )
-}
-
-/// User imports resolve from the entry file's directory, as `reify check` and
-/// the GUI resolve them.
-fn entry_dir_resolver(entry_path: &Path) -> ModuleResolver {
-    let dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
-    ModuleResolver::new(dir, dir.join("crates/reify-compiler/stdlib"))
 }
 
 #[cfg(test)]
@@ -205,7 +196,7 @@ mod tests {
                 &entry_path,
                 &source,
                 &parsed,
-                &entry_dir_resolver(&entry_path),
+                &program::entry_dir_resolver(&entry_path),
                 &cfg,
                 &SimpleConstraintChecker,
             )

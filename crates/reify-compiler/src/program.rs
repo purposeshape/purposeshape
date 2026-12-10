@@ -400,12 +400,12 @@ pub fn detached_unfollowed_imports<'p>(
 }
 
 /// The resolver a program compile of the entry file `entry_path` takes: user
-/// imports resolve from the entry's directory. Its stdlib root,
-/// `<dir>/crates/reify-compiler/stdlib`, is never read, because a program
-/// compile resolves `std.*` from the embedded stdlib only.
+/// imports resolve from the entry's directory. Its stdlib root, the dev
+/// fallback under that directory, is never read, because a program compile
+/// resolves `std.*` from the embedded stdlib only.
 pub fn entry_dir_resolver(entry_path: &Path) -> ModuleResolver {
     let dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
-    ModuleResolver::new(dir, dir.join("crates/reify-compiler/stdlib"))
+    ModuleResolver::new(dir, crate::module_dag::dev_stdlib_root(dir))
 }
 
 /// Append each of `diags` that `reported` does not already hold.
