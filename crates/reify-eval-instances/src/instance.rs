@@ -120,7 +120,7 @@
 //!
 //! An instance declares `/at[name]` for each single sub of its definition's
 //! own table written with `at` ([`crate::at_cells`]): a cell of the pose,
-//! or, for `at auto`, of its own unknown at `/auto[name.at]`.
+//! or, for `at auto`, of its own unknown at `/auto[name/at]`.
 
 use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};

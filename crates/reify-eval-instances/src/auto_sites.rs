@@ -7,7 +7,7 @@
 //! `let`'s constructor `auto` at
 //! `/auto[let#chain.argument]`, and one in a sub's call-form argument at
 //! `/auto[sub.parameter#chain.argument]`. A sub's placement written
-//! `at auto` is no unit's: it is at `/auto[sub.at]`.
+//! `at auto` is no unit's: it is at `/auto[sub/at]`.
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathName};
 use reify_eval_source::{ConstructorAuto, Member};

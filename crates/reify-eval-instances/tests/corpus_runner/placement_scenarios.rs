@@ -1,7 +1,7 @@
 //! A sub's placement, `sub b : T at pose`, as a host sees it
 //! (docs/prds/instances-on-the-core.md section 5.2): a cell of the declarer
 //! at `/at[b]`, present under the sub's guards; `at auto`, an unknown of
-//! the declarer at `/auto[b.at]` that its `problem` lists; and `at` on a
+//! the declarer at `/auto[b/at]` that its `problem` lists; and `at` on a
 //! collection, which a compile refuses.
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, DiagnosticCode, PathName, PathStep};
@@ -50,7 +50,7 @@ fn placement_site(sub: &str) -> AutoSite {
     .expect("one segment")
 }
 
-/// `at auto` is an unknown of the declarer at `/auto[name.at]`, present
+/// `at auto` is an unknown of the declarer at `/auto[name/at]`, present
 /// under the sub's guards: its `problem` lists it, the solve decides it,
 /// and the placement reads the decision. With no solve supplied, the
 /// unknown and the placement reading it are blocked, each counted once.
@@ -60,7 +60,7 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
         "{BEAM}structure def Asm {{\n    param on : Bool = true\n    sub b : Beam where on at \
          auto\n}}\n"
     );
-    let solving = candidates(&[("Asm/auto[b.at]", &[mm(3.0)])]);
+    let solving = candidates(&[("Asm/auto[b/at]", &[mm(3.0)])]);
     let kinds = MemberKinds::built().with_test_solver();
 
     let answered = answers(&source, "Asm", &kinds, Some(&solving), &["Asm/problem"]);
@@ -80,7 +80,7 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
         &kinds,
         Some(&solving),
         &[
-            ("Asm/auto[b.at]", HostAnswer::Value(mm(3.0))),
+            ("Asm/auto[b/at]", HostAnswer::Value(mm(3.0))),
             ("Asm/at[b]", HostAnswer::Value(mm(3.0))),
         ],
     );
@@ -91,7 +91,7 @@ fn at_auto_is_an_unknown_at_auto_name_at_listed_in_problem() {
         "Asm",
         &MemberKinds::built(),
         None,
-        &[("Asm/auto[b.at]", blocked.clone()), ("Asm/at[b]", blocked)],
+        &[("Asm/auto[b/at]", blocked.clone()), ("Asm/at[b]", blocked)],
     );
     for asked in [&["Asm/summary"][..], &["Asm/at[b]", "Asm/summary"][..]] {
         let answered = answers(&source, "Asm", &MemberKinds::built(), None, asked);

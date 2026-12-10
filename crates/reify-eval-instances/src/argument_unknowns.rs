@@ -2,7 +2,7 @@
 //! each `auto` written as an argument of a sub, in braces or a call, of a
 //! keyed collection's entry, or of a typed connect's connector, at
 //! `/auto[connect[k].parameter]`; a single sub's placement written
-//! `at auto`, at `/auto[sub.at]`; and each `auto` written as a constructor
+//! `at auto`, at `/auto[sub/at]`; and each `auto` written as a constructor
 //! call's argument that rule F anchors, in a `param`'s default or a `let`'s
 //! value, or in a sub's call-form argument (reify-eval-source's
 //! `auto_anchors`). Each is an unknown of the instance whose text wrote it,

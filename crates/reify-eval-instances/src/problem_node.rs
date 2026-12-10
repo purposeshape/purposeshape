@@ -6,9 +6,13 @@
 //! numbers come from [`crate::placement`], as the instance's do.
 //!
 //! A problem it cannot list whole is refused, never listed in part: an
-//! unknown the member table marks unlisted answers `Unbuilt::Unknown`, and
-//! an unknown, constraint, objective or child at or below an alternative,
-//! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
+//! unknown the member table marks unlisted (an `auto` written as an
+//! unanchored constructor call's, an applied constraint's or a purpose
+//! application's argument) answers `Unbuilt::Unknown`, and an unknown,
+//! constraint, objective or child at or below an alternative, which θ₂
+//! (#10648) builds, answers `no-kind-supplied` under a guard. A sub's
+//! `at auto` and a connector's `auto` arguments are listed, as the
+//! arguments a table writes are.
 //!
 //! An instance made by an expression lists its problem as any instance
 //! does: each parameter it was made with is given, under no guard, so it is

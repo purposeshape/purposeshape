@@ -120,7 +120,10 @@ pub enum Unbuilt {
     /// ([`reify_eval_source::UnlistedUnknown`]), so no instance declares a
     /// cell for it: a `problem` holding one is refused, and a cell reading
     /// one answers this. A constructor's `auto` argument that rule F gives
-    /// no anchor is one (reify-eval-source's `auto_anchors`).
+    /// no anchor is one (reify-eval-source's `auto_anchors`), as is an
+    /// applied constraint's or a purpose application's `auto` argument. A
+    /// sub's `at auto` and a connector's `auto` argument are not: each is
+    /// listed, an unknown of the declarer.
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
     /// kinds is empty: the solve design's (#10610).

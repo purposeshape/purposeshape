@@ -4,7 +4,7 @@
 //! is a cell of the pose's unit, read at the instance, so it answers what
 //! a `let` of the same expression answers; rule F anchors no constructor
 //! `auto` in it. A sub placed `at auto` reads the instance's own unknown
-//! at `/auto[name.at]` ([`crate::argument_unknowns`] lists it).
+//! at `/auto[name/at]` ([`crate::argument_unknowns`] lists it).
 //!
 //! A placement answers no-kind-supplied instead at or below an
 //! alternative (θ₂, #10648), and, under rule E, where its name is placed
@@ -34,7 +34,7 @@ pub(crate) struct DeclaredAt {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum AtEvaluation {
     /// By the cell kind, from this.
-    Cell(CellSource),
+    Cell(Box<CellSource>),
     /// By no kind: the placement answers this failure.
     Failure(InstanceFailure),
 }
@@ -56,13 +56,13 @@ pub(crate) fn declared(table: &MemberTable, site: TableSite<'_>) -> Vec<Declared
             };
             let evaluated_by = match at {
                 _ if placement.in_alternative => no_kind_supplied(true),
-                At::Pose(Some(unit)) => AtEvaluation::Cell(site.cell(unit, None)),
+                At::Pose(Some(unit)) => AtEvaluation::Cell(Box::new(site.cell(unit, None))),
                 At::Pose(None) => {
                     AtEvaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))
                 }
-                At::Auto => AtEvaluation::Cell(CellSource::OwnUnknown {
+                At::Auto => AtEvaluation::Cell(Box::new(CellSource::OwnUnknown {
                     site: AutosAt::placement_of(sub),
-                }),
+                })),
             };
             let declared = DeclaredAt {
                 sub: sub.clone(),
