@@ -998,6 +998,39 @@ mod tests {
         }
     }
 
+    /// A NaN in the mask's spacing or origin, or in the alignment tolerance,
+    /// is a mismatch: NaN never proves the two grids align. `matches!`
+    /// because the NaN fields defeat `assert_eq!`.
+    #[test]
+    fn extract_mid_surface_rejects_non_finite_mask_alignment() {
+        let aligned = MedialMask {
+            spacing: [1.0, 1.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            voxels: vec![],
+        };
+        let default_options = MidSurfaceOptions::default();
+        let nan_tolerance = MidSurfaceOptions {
+            grid_alignment_tolerance: f64::NAN,
+        };
+        let mut nan_spacing = aligned.clone();
+        nan_spacing.spacing[0] = f64::NAN;
+        let mut nan_origin = aligned.clone();
+        nan_origin.origin[1] = f64::NAN;
+        let cases = [
+            ("NaN mask spacing", nan_spacing, default_options),
+            ("NaN mask origin", nan_origin, default_options),
+            ("NaN tolerance", aligned, nan_tolerance),
+        ];
+        let sdf = minimal_3d_field();
+        for (case, mask, options) in cases {
+            let result = extract_mid_surface(&sdf, &mask, &options);
+            assert!(
+                matches!(result, Err(MidSurfaceError::MaskGridMismatch { .. })),
+                "{case}: expected MaskGridMismatch, got {result:?}"
+            );
+        }
+    }
+
     // ── MaskVoxelOutOfBounds rejection tests ─────────────────────────────────
 
     /// A voxel index [10, 0, 0] lies outside a 3×3×3 grid (nx=3) and must
