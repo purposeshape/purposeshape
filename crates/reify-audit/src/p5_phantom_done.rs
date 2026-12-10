@@ -17,6 +17,7 @@ use crate::{
     AuditContext, ChangedSymbol, DoneProvenance, EvidenceRef, Finding, GitCommit, GitError,
     JCodemunchCallFailed, Severity, TaskMetadata,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 // Empty/vacuous assertion patterns scanned for by H1 (gate b).
@@ -226,20 +227,24 @@ pub const PRODUCTION_COMPLETED_TASKS_QUERY: &str = "SELECT DISTINCT task_id FROM
 /// Run the P5 detector across every `status="done"` task in
 /// `ctx.task_metadata()`. Returns one [`Finding`] per phantom-done task.
 ///
-/// Slice-1 corroboration logic, per `f-infra-design.md` §10:
-/// 1. **Primary**: `git diff main..<claimed_commit>` must cover every path
-///    in `metadata.files`. For `kind="merged"`, runs.db must additionally
-///    contain a `task_completed` event for the task.
-/// 2. **Cargo.lock-only guard** (memory:
-///    `project_post_merge_equivalence_false_positive_cargo_lock.md`):
-///    if the lone missing entry is `Cargo.lock`, downgrade to Low.
-/// 3. **Convergent-FF rescue** (memory:
-///    `project_unblock_convergent_ff_worktree_reap.md`): if
-///    `git log main --grep <task_id>` returns sibling commits whose
-///    aggregated diff covers the entire missing set, downgrade to Low and
-///    cite each contributing sibling SHA via `EvidenceRef::Commit`.
+/// Corroboration logic, per `f-infra-design.md` §10:
+/// 1. **Primary**: the claimed commit's own delta must cover every entry in
+///    `metadata.files`, a directory entry covering the paths beneath it. For
+///    `kind="merged"`, runs.db must additionally contain a `task_completed`
+///    event for the task.
+/// 2. **Rescues**: a claim that falls short of either is asked an ordered
+///    list of rescues, one list per shortfall (`NO_COMPLETION_EVENT_RESCUES`,
+///    `UNCOVERED_DELTA_RESCUES`): the claimed commit's ancestry or the
+///    Cargo.lock-only guard (memory:
+///    `project_post_merge_equivalence_false_positive_cargo_lock.md`), then
+///    task-referencing commits on main, a convergent fast-forward when their
+///    deltas cover the missing set (memory:
+///    `project_unblock_convergent_ff_worktree_reap.md`), then every declared
+///    entry tracked on main. The first that corroborates downgrades the claim
+///    to Low, citing its evidence.
 ///
-/// Mismatches that survive both guards produce `Severity::High`.
+/// A claim no rescue corroborates produces `Severity::High`, or a Low marked
+/// uncorroborated when git left a rescue's question unanswered.
 ///
 /// The findings projection of [`check_with_runs_db_use`].
 // G-allow: findings-only projection for library callers; tests/p5.rs and tests/audit_integration.rs pin the sweep contract through it, while the bin reads check_with_runs_db_use for its runs.db use
@@ -725,9 +730,9 @@ fn check_gitignored(meta: &TaskMetadata, ignored: &[String]) -> Option<Finding> 
 /// unanswered before that.
 ///
 /// The non-empty guard prevents false-low downgrades for tasks with no declared
-/// deliverables. Used by both the merged-arm (b) rescue and the git-diff-leg
-/// deliverable-presence rescue so the corroboration predicate lives in one place
-/// and cannot drift between the two sites.
+/// deliverables. The predicate behind [`deliverables_tracked_on_main`], the
+/// last rescue of both [`NO_COMPLETION_EVENT_RESCUES`] and
+/// [`UNCOVERED_DELTA_RESCUES`].
 fn try_all_files_tracked_on_main(
     ctx: &AuditContext,
     meta: &TaskMetadata,
@@ -845,10 +850,10 @@ fn try_task_referencing_commits(
 /// Per-invocation memo for `git merge-base --is-ancestor <commit> <MAIN_BASE>`.
 ///
 /// The single place the `is_ancestor` fork is issued within one [`check_one`],
-/// so the same SHA is never re-forked: the merged-arm rescue tests
-/// `prov.commit` and then the primary git-diff leg (via
-/// [`changed_paths_for_claim`], which remains the sole ancestry *policy*
-/// decision point) tests it again, and a sibling SHA can repeat across legs.
+/// so the same SHA is never re-forked: the primary delta tests `prov.commit`
+/// (via [`changed_paths_for_claim`], which remains the sole ancestry *policy*
+/// decision point), and a task-referencing commit's delta commonly tests the
+/// same SHA again.
 /// One `HashMap` lookup replaces a ~57 ms fork, which matters most on the
 /// pre-done path (held inside fused-memory's per-project write lock).
 ///
@@ -951,8 +956,8 @@ fn changed_paths_for_claim(
 /// # Deliberate divergence from the sweep
 ///
 /// Gitignored entries are dropped from the declared set here, whereas the
-/// sweep's `genuinely_absent` computation deliberately KEEPS them (see the
-/// comment above the deliverable-presence rescue in [`check_one`]). Do not
+/// sweep's [`deliverables_tracked_on_main`] rescue deliberately KEEPS them,
+/// as does the absent list its phantom-done verdict cites. Do not
 /// "unify" the two: a gitignored path can never resolve on main by
 /// construction, so blocking a state transition on one is a guaranteed false
 /// positive, and refusing a transition is a far costlier error than a Low
@@ -1102,10 +1107,10 @@ fn check_pre_done_landing(
     // inside fused-memory's per-project write lock against a 30 s hard timeout.
     //
     // Scoped to this call site on purpose: `changed_paths_for_claim` stays the
-    // sole ancestry POLICY point, and the sweep's rescue leg — whose
-    // candidates arrive the same way, but whose forks are not paid under a
-    // lock — keeps asking git, so a `MockGitOps` fixture there still reaches
-    // both arms.
+    // sole ancestry POLICY point, and the sweep's `task_referencing_commits`
+    // rescue — whose candidates arrive the same way, but whose forks are not
+    // paid under a lock — keeps asking git, so a `MockGitOps` fixture there
+    // still reaches both arms.
     for c in &siblings {
         ancestry.prime(&c.sha, true);
     }
@@ -1333,260 +1338,305 @@ fn check_one(
 
 /// The sweep's verdict on a task whose provenance `prov` does not corroborate
 /// on its own, or `None` when it does.
+///
+/// Two claim gaps send a task to the rescues, each with its own ordered list:
+/// a kind="merged" claim with no task_completed event in runs.db
+/// ([`NO_COMPLETION_EVENT_RESCUES`]), and a claimed delta that leaves declared
+/// entries uncovered ([`UNCOVERED_DELTA_RESCUES`]).
+///
+/// runs.db answers through `prefetch`, in three states: `Some(true)` (the
+/// event exists, so git corroborates), `Some(false)` (the event is genuinely
+/// missing: the orchestrator never recorded the completion, memory
+/// `procedural_runs_db_forensics.md`), and `None` (runs.db could not answer
+/// this run). `None` is not "no event": only the runs.db leg is skipped, the
+/// git-diff leg still runs, and the loss is reported once for the whole run
+/// through the prefetch's DbUse, never as a per-task finding.
 fn sweep_verdict(
     ctx: &AuditContext,
     meta: &TaskMetadata,
     prov: &DoneProvenance,
     prefetch: &SweepPrefetch,
 ) -> Option<Verdict> {
-    // One ancestry answer per SHA for the whole invocation: the merged-arm
-    // rescue and the primary git-diff leg below both test `prov.commit`.
-    let mut ancestry = AncestryCache::default();
-    // The first rescue-leg question git left unanswered. A High verdict rests
-    // on every rescue having answered "no", so once one went unanswered the
-    // verdict is uncorroborated (see [`verdict_finding`]).
-    // Only the rescue legs arm it: an ancestry or primary-diff failure on the
-    // CLAIMED commit reads as not-ancestor / covers-nothing, which the rescue
-    // legs exist to second-guess.
-    let mut degraded: Option<String> = None;
-    let kind = prov.kind.as_deref().unwrap_or("");
-
-    // Corroboration (a) — runs.db trail. For kind="merged", absence of a
-    // task_completed event means the orchestrator never recorded the
-    // completion at all — definitive phantom-done, no sibling rescue.
-    // (Memory: procedural_runs_db_forensics.md.)
-    //
-    // Three states:
-    //   Some(true)  — event exists, proceed to git corroboration
-    //   Some(false) — event genuinely missing → High, evidence=RunsDb row
-    //   None        — runs.db could not answer this run (no usable handle, or
-    //                 its query failed). That is not "no event": only this
-    //                 leg is skipped, the git-diff leg below still runs, and
-    //                 the loss is reported once for the whole run through the
-    //                 prefetch's DbUse, never as a per-task finding.
-    if kind == "merged" {
-        match prefetch.task_completed(&meta.task_id) {
-            Some(true) | None => {}
-            Some(false) => {
-                // Ancestor-corroboration rescue. If the claimed commit is a
-                // valid ancestor of main, the work is literally on main — a
-                // sufficient corroboration regardless of the runs.db gap (e.g.
-                // rebuild coverage gap, recycled task ID). Downgrade to Low.
-                // Ancestry alone (not file-presence) is the corroboration
-                // signal here; we stay Low/inspectable rather than
-                // suppressing entirely.
-                if let Some(commit) = prov.commit.as_deref()
-                    && ancestry.is_ancestor_of_main(ctx, commit)
-                {
-                    return Some(Verdict::Landed(Rescue::AncestorOfMain {
-                        commit: commit.to_string(),
-                    }));
-                }
-
-                // (a) Task-id-referencing commit reachable on main rescue.
-                // `git log main --grep=<task_id>` only returns commits reachable
-                // from main, so a non-empty result means a "Merge task/<id>
-                // into main" or task-id-referencing commit is on main.
-                // The branch ref may have been reaped and the claimed commit
-                // unresolvable, but the work is demonstrably on main.
-                // Downgrade to Low so the operator can inspect without it
-                // escalating as a genuine phantom-done.
-                //
-                // Substring-match note: `--grep` is a bare substring/regex
-                // match, so `--grep=593` also matches "Merge task/5937 into
-                // main". That collision was an ACCEPTED risk under task 4464's
-                // bias toward fewer false-Highs; it is now FILTERED, because
-                // the failure it produces is a false NEGATIVE — a genuine
-                // phantom-done silently downgraded to Low. The criterion is a
-                // non-ASCII-digit boundary (see `hit_references_task`), so
-                // "Merge task/5937 into main" no longer rescues task 593.
-                match try_task_referencing_commits(ctx, &meta.task_id) {
-                    Err(e) => note_git_failure(&mut degraded, &e),
-                    Ok(siblings) if !siblings.is_empty() => {
-                        return Some(Verdict::Landed(Rescue::ReferencedWithoutEvent {
-                            commits: siblings,
-                        }));
-                    }
-                    Ok(_) => {}
-                }
-
-                // (b) Deliverable-presence rescue for the merged Ok(false) arm.
-                // Uses try_all_files_tracked_on_main (shared with the git-diff
-                // leg) so the two sites cannot drift: if every metadata.files
-                // entry resolves to a tracked path on main, the work landed
-                // even though the runs.db row is missing (stale or rebuilt
-                // provenance). Downgrade to Low.
-                let all_present = try_all_files_tracked_on_main(ctx, meta).unwrap_or_else(|e| {
-                    note_git_failure(&mut degraded, &e);
-                    false
-                });
-                if all_present {
-                    return Some(Verdict::Landed(Rescue::TrackedWithoutEvent {
-                        files: meta.files.clone(),
-                    }));
-                }
-
-                return Some(Verdict::PhantomDone {
-                    degraded,
-                    shortfall: Shortfall::NoCompletionEvent,
-                });
-            }
-        }
+    let cx = CheckCtx::new(ctx);
+    let claim = |gap| Claim {
+        meta,
+        commit: prov.commit.as_deref(),
+        gap,
+    };
+    if prov.kind.as_deref() == Some("merged")
+        && prefetch.task_completed(&meta.task_id) == Some(false)
+    {
+        return Some(corroborate(
+            claim(Gap::NoCompletionEvent),
+            &cx,
+            &NO_COMPLETION_EVENT_RESCUES,
+        ));
     }
 
-    // No files claimed → no git provenance to corroborate; treat as clean for
-    // the git-diff leg only. The runs.db check above was already decisive for
-    // kind="merged" tasks: if that check passed (Some(true)), the task is
-    // corroborated by the orchestrator record even without a file-list; if
-    // runs.db could not answer, the run's one degradation report says so. Only
-    // gate the expensive git-diff work that follows.
+    // No files claimed → nothing for the git-diff leg to corroborate. A
+    // merged task's runs.db event already corroborates it without a file
+    // list, and a runs.db that could not answer is the run's one degradation
+    // report.
     if meta.files.is_empty() {
         return None;
     }
 
-    // Corroboration (b) — primary git check. The claimed commit's diff
-    // against main must cover every metadata.files entry. For
-    // kind="found_on_main" with no `commit` field (the work was discovered
-    // on main rather than merged through), the primary check yields
-    // "everything missing" and the sibling-rescue path takes over.
-    // A delta git did not give (the diff, or the ancestry question choosing
-    // it) covers nothing: the claim is uncorroborated, which is this leg's
-    // premise rather than a degraded read of it.
-    let primary_covered = match prov.commit.as_deref() {
-        Some(commit) => changed_paths_for_claim(ctx, commit, &mut ancestry).unwrap_or_default(),
+    // The claimed commit's own delta must cover every declared entry. A
+    // kind="found_on_main" claim with no commit (the work was discovered on
+    // main rather than merged through) covers nothing, and the rescues take
+    // over. So does a delta git did not give (the diff, or the ancestry
+    // question choosing it): the claim is then uncorroborated, which is the
+    // rescues' premise rather than a degraded read of it.
+    let primary = match prov.commit.as_deref() {
+        Some(commit) => cx.changed_paths_for_claim(commit).unwrap_or_default(),
         None => Vec::new(),
     };
-    let missing = uncovered_by(&meta.files, &primary_covered);
+    let missing = uncovered_by(&meta.files, &primary);
     if missing.is_empty() {
         return None;
     }
+    Some(corroborate(
+        claim(Gap::Uncovered(missing)),
+        &cx,
+        &UNCOVERED_DELTA_RESCUES,
+    ))
+}
 
-    // Cargo.lock-only divergence guard. When the lone missing entry is
-    // Cargo.lock — and every other metadata.files path was corroborated by
-    // the primary diff — main has merely absorbed an unrelated dependency
-    // bump after our task wrote its lockfile. Not phantom-done.
-    // Precondition: meta.files must have more than one entry so that "every
-    // other entry corroborates" is a meaningful claim. When the task claims
-    // only Cargo.lock (no other entries), the precondition is violated and
-    // we fall through to sibling-FF rescue, then High (erring on the side of
-    // operator visibility for an unverifiable claim).
-    // Memory: project_post_merge_equivalence_false_positive_cargo_lock.md.
-    if is_cargo_lock_only(&missing, meta.files.len()) {
-        return Some(Verdict::Landed(Rescue::CargoLockOnly { lockfile: missing }));
-    }
+/// A done task's claim the sweep could not corroborate directly: its
+/// metadata, the commit its provenance names, and what that leaves unshown.
+struct Claim<'m> {
+    meta: &'m TaskMetadata,
+    commit: Option<&'m str>,
+    gap: Gap,
+}
 
-    // Convergent fast-forward / sibling-absorbed rescue. The task's branch
-    // may have been reaped after a sibling FF; `git log main --grep <id>`
-    // surfaces the actual landing commit(s). If the union of those sibling
-    // diffs covers every missing path, downgrade to Low and cite each
-    // contributing sibling SHA. Memory: project_unblock_convergent_ff_worktree_reap.md.
-    //
-    // Substring-match note: the pure-reachability fallback (below) fires
-    // whenever siblings is non-empty, which intercepts before the
-    // deliverable-presence rescue — so a colliding task_id produced a false-low
-    // on a genuine phantom-done by matching an unrelated commit. That was an
-    // ACCEPTED risk under task 4464's bias toward fewer false-Highs; it is now
-    // FILTERED, because the failure it produces is a false NEGATIVE. The
-    // criterion is a non-ASCII-digit boundary (see `hit_references_task`),
-    // so "Merge task/5937 into main" no longer rescues task 593.
-    let siblings = try_task_referencing_commits(ctx, &meta.task_id).unwrap_or_else(|e| {
-        note_git_failure(&mut degraded, &e);
-        Vec::new()
-    });
-    if !siblings.is_empty() {
-        let mut sibling_covered: Vec<String> = Vec::new();
-        let mut contributing: Vec<GitCommit> = Vec::new();
-        for c in &siblings {
-            // Via the ancestry-selecting helper, not changed_paths_in_commit
-            // directly: log_grep(main, …) only ever returns ancestors of main, but
-            // stating that as an unwritten invariant at this call site would make
-            // the code silently wrong the day a caller passes a non-ancestor.
-            // A sibling diff git did not give covers nothing; with siblings
-            // present every outcome below is Low, so it degrades no High.
-            let diff = changed_paths_for_claim(ctx, &c.sha, &mut ancestry).unwrap_or_default();
-            // Only cite siblings that contribute to closing the missing set.
-            if diff.iter().any(|p| missing.iter().any(|m| covers(m, p))) {
-                contributing.push(c.clone());
-            }
-            sibling_covered.extend(diff);
-        }
-        let still_missing = uncovered_by(&missing, &sibling_covered);
-        if still_missing.is_empty() {
-            return Some(Verdict::Landed(Rescue::ConvergentFastForward {
-                contributing,
-                missing,
-            }));
-        }
+/// What a claim fails to show on its own.
+enum Gap {
+    /// kind="merged" and runs.db holds no task_completed event.
+    NoCompletionEvent,
+    /// The claimed commit's delta leaves these declared entries uncovered.
+    Uncovered(Vec<String>),
+}
 
-        // Pure-reachability fallback: coverage check failed (still_missing
-        // non-empty) but siblings are non-empty, which means a task-id-referencing
-        // commit IS reachable on main. The claimed commit may be unresolvable /
-        // the diff unreliable, but the work demonstrably landed. Downgrade to Low
-        // so the operator can inspect without it escalating as phantom-done.
-        // Cite all contributing siblings (or all siblings if none contributed).
-        let cited = if contributing.is_empty() {
-            siblings
-        } else {
-            contributing
-        };
-        return Some(Verdict::Landed(Rescue::ReferencedUnconfirmed {
-            cited,
-            unconfirmed: still_missing,
-        }));
-    }
+/// What one task's rescues may ask: the audit context, plus the task's
+/// [`AncestryCache`] memo, reachable only through [`CheckCtx::is_ancestor_of_main`]
+/// and [`CheckCtx::changed_paths_for_claim`]. Scoped to one [`check_one`], so
+/// a SHA the primary delta tested, commonly the "Merge task/N into main"
+/// commit a sibling rescue meets again, costs one `git merge-base` fork.
+struct CheckCtx<'c> {
+    audit: &'c AuditContext<'c>,
+    ancestry: RefCell<AncestryCache>,
+}
 
-    // Deliverable-presence rescue. If every metadata.files entry resolves to a
-    // tracked file or directory on main (via path_tracked_on), the work landed
-    // — only the done_provenance.commit pointer is stale (e.g. recycled task
-    // ID or runs.db rebuild whose squashed commit was later gc'd). Downgrade
-    // to Low so the operator can inspect without it escalating as a genuine
-    // phantom-done.
-    //
-    // Scope: applies only to the git-diff leg. The merged/Ok(false) arm above
-    // has its own ancestry-corroboration rescue; a non-ancestor merged task
-    // with a missing runs.db event correctly stays High and does NOT fall
-    // through here.
-    //
-    // Note: file-presence is necessary but NOT sufficient (a file can exist
-    // yet lack the wired symbol, e.g. task 3803's unwired resolve_unit_expr),
-    // so we stay Low / inspectable rather than suppressing entirely.
-    //
-    // Only path_tracked_on is checked — not is_gitignored — so that a
-    // gitignored entry that is also absent from main stays in genuinely_absent
-    // and keeps the finding High. Excluding gitignored entries from
-    // genuinely_absent would incorrectly downgrade to Low for tasks whose sole
-    // missing file happens to be gitignored (check_gitignored handles the
-    // separate Medium breadcrumb for the gitignored aspect).
-    //
-    // try_all_files_tracked_on_main is called first so genuinely_absent is
-    // only computed (and path_tracked_on called per-file a second time) on the
-    // High path, where the absent list is needed as evidence.
-    let all_present = try_all_files_tracked_on_main(ctx, meta).unwrap_or_else(|e| {
-        note_git_failure(&mut degraded, &e);
-        false
-    });
-    if all_present {
-        return Some(Verdict::Landed(Rescue::TrackedDespiteUnreachableCommit {
-            missing,
-        }));
-    }
-
-    // An entry git left unanswered stays listed: it was not shown present.
-    let mut genuinely_absent: Vec<String> = Vec::new();
-    for p in &meta.files {
-        let present = ctx.git().path_tracked_on(MAIN_BASE, p).unwrap_or_else(|e| {
-            note_git_failure(&mut degraded, &e);
-            false
-        });
-        if !present {
-            genuinely_absent.push(p.clone());
+impl<'c> CheckCtx<'c> {
+    fn new(audit: &'c AuditContext<'c>) -> Self {
+        CheckCtx {
+            audit,
+            ancestry: RefCell::new(AncestryCache::default()),
         }
     }
 
-    Some(Verdict::PhantomDone {
+    fn is_ancestor_of_main(&self, commit: &str) -> bool {
+        self.ancestry
+            .borrow_mut()
+            .is_ancestor_of_main(self.audit, commit)
+    }
+
+    fn changed_paths_for_claim(&self, commit: &str) -> Result<Vec<String>, GitError> {
+        changed_paths_for_claim(self.audit, commit, &mut self.ancestry.borrow_mut())
+    }
+}
+
+/// One rescue: `Ok(Some)` when it corroborates the claim, `Ok(None)` when it
+/// answered no, and `Err` when git left its question unanswered. An
+/// unanswered rescue does not stop the list, since a later one may still
+/// show the work landed, but it downgrades the final High (see
+/// [`corroborate`]).
+type RescueStep = fn(&Claim, &CheckCtx) -> Result<Option<Rescue>, GitError>;
+
+/// The rescues for a claim with no completion event, in order. Ancestry
+/// alone (not file presence) is enough to land the work here, yet every
+/// rescue stays Low and inspectable rather than suppressing the claim.
+const NO_COMPLETION_EVENT_RESCUES: [RescueStep; 3] = [
+    ancestor_of_main,
+    task_referencing_commits,
+    deliverables_tracked_on_main,
+];
+
+/// The rescues for a claimed delta that leaves declared entries uncovered,
+/// in order.
+const UNCOVERED_DELTA_RESCUES: [RescueStep; 3] = [
+    cargo_lock_only,
+    task_referencing_commits,
+    deliverables_tracked_on_main,
+];
+
+/// The first rescue in `steps` that corroborates `claim`, else phantom-done.
+///
+/// The phantom-done verdict is uncorroborated when any rescue question went
+/// unanswered: a High rests on every rescue having answered "no". The first
+/// failure names it (see [`note_git_failure`]). Only rescues arm it: an
+/// ancestry or primary-delta failure on the CLAIMED commit reads as
+/// not-an-ancestor / covers-nothing, which the rescues exist to second-guess.
+fn corroborate(claim: Claim, cx: &CheckCtx, steps: &[RescueStep]) -> Verdict {
+    let mut degraded: Option<String> = None;
+    for step in steps {
+        match step(&claim, cx) {
+            Ok(Some(rescue)) => return Verdict::Landed(rescue),
+            Ok(None) => {}
+            Err(e) => note_git_failure(&mut degraded, &e),
+        }
+    }
+    let shortfall = match claim.gap {
+        Gap::NoCompletionEvent => Shortfall::NoCompletionEvent,
+        Gap::Uncovered(_) => {
+            Shortfall::AbsentFromMain(absent_from_main(cx, claim.meta, &mut degraded))
+        }
+    };
+    Verdict::PhantomDone {
         degraded,
-        shortfall: Shortfall::AbsentFromMain(genuinely_absent),
-    })
+        shortfall,
+    }
+}
+
+/// The claimed commit is an ancestor of main, so the work is literally on
+/// main whatever runs.db's gap (a rebuild coverage gap, a recycled task id).
+///
+/// Answers only a claim with no completion event: under an uncovered delta
+/// the claimed commit's ancestry already chose the delta that fell short. An
+/// unanswered ancestry question reads as no, never `Err`: the claimed commit
+/// being unreachable is the premise of a High, not a degraded read of one.
+fn ancestor_of_main(claim: &Claim, cx: &CheckCtx) -> Result<Option<Rescue>, GitError> {
+    let Gap::NoCompletionEvent = claim.gap else {
+        return Ok(None);
+    };
+    Ok(claim
+        .commit
+        .filter(|commit| cx.is_ancestor_of_main(commit))
+        .map(|commit| Rescue::AncestorOfMain {
+            commit: commit.to_string(),
+        }))
+}
+
+/// Main absorbed an unrelated dependency bump after the task wrote its
+/// lockfile: the lone uncovered entry is a Cargo.lock and every other
+/// declared entry corroborates (see [`is_cargo_lock_only`] for why a task
+/// declaring only Cargo.lock does not qualify). Memory:
+/// `project_post_merge_equivalence_false_positive_cargo_lock.md`.
+fn cargo_lock_only(claim: &Claim, _cx: &CheckCtx) -> Result<Option<Rescue>, GitError> {
+    let Gap::Uncovered(missing) = &claim.gap else {
+        return Ok(None);
+    };
+    let lockfile_only = is_cargo_lock_only(missing, claim.meta.files.len());
+    Ok(lockfile_only.then(|| Rescue::CargoLockOnly {
+        lockfile: missing.clone(),
+    }))
+}
+
+/// Commits on main that reference the task id, through
+/// [`try_task_referencing_commits`]: the branch may have been reaped and the
+/// claimed commit be unresolvable, yet a `Merge task/<id> into main` on main
+/// shows the work landed.
+///
+/// With no completion event, any such commit lands the claim. Against an
+/// uncovered delta, their deltas are unioned: covering every uncovered entry
+/// is a convergent fast-forward (memory
+/// `project_unblock_convergent_ff_worktree_reap.md`), citing only the
+/// commits that contribute; otherwise reachability alone still lands it,
+/// with the entries left unconfirmed. Either way this rescue intercepts
+/// before [`deliverables_tracked_on_main`], which is why
+/// `hit_references_task` filters digit collisions ("Merge task/5937 into
+/// main" must not rescue task 593): such a match is a false NEGATIVE, a
+/// genuine phantom-done silently downgraded to Low.
+///
+/// A commit's delta goes through [`CheckCtx::changed_paths_for_claim`]
+/// rather than `changed_paths_in_commit`: `log_grep(main, …)` returns only
+/// ancestors of main, but leaning on that unwritten invariant here would go
+/// silently wrong the day a caller passes a non-ancestor. A delta git did
+/// not give covers nothing; with such commits present every outcome is Low,
+/// so it downgrades no High.
+fn task_referencing_commits(claim: &Claim, cx: &CheckCtx) -> Result<Option<Rescue>, GitError> {
+    let commits = try_task_referencing_commits(cx.audit, &claim.meta.task_id)?;
+    if commits.is_empty() {
+        return Ok(None);
+    }
+    let Gap::Uncovered(missing) = &claim.gap else {
+        return Ok(Some(Rescue::ReferencedWithoutEvent { commits }));
+    };
+    let mut landed: Vec<String> = Vec::new();
+    let mut contributing: Vec<GitCommit> = Vec::new();
+    for commit in &commits {
+        let delta = cx.changed_paths_for_claim(&commit.sha).unwrap_or_default();
+        if delta.iter().any(|p| missing.iter().any(|m| covers(m, p))) {
+            contributing.push(commit.clone());
+        }
+        landed.extend(delta);
+    }
+    let unconfirmed = uncovered_by(missing, &landed);
+    if unconfirmed.is_empty() {
+        return Ok(Some(Rescue::ConvergentFastForward {
+            contributing,
+            missing: missing.clone(),
+        }));
+    }
+    let cited = if contributing.is_empty() {
+        commits
+    } else {
+        contributing
+    };
+    Ok(Some(Rescue::ReferencedUnconfirmed { cited, unconfirmed }))
+}
+
+/// Every declared entry resolves to a tracked file or directory on main
+/// (through [`try_all_files_tracked_on_main`]), so the work landed and only
+/// the provenance pointer is stale: a recycled task id, or a runs.db rebuild
+/// whose squashed commit was later gc'd.
+///
+/// Presence is necessary but NOT sufficient (a file can exist yet lack the
+/// wired symbol, e.g. task 3803's unwired resolve_unit_expr), so the verdict
+/// stays Low and inspectable. Only `path_tracked_on` is asked, not
+/// `is_gitignored`: a gitignored entry absent from main keeps the claim
+/// unlanded, and [`check_gitignored`] reports the gitignored aspect
+/// separately.
+fn deliverables_tracked_on_main(claim: &Claim, cx: &CheckCtx) -> Result<Option<Rescue>, GitError> {
+    if !try_all_files_tracked_on_main(cx.audit, claim.meta)? {
+        return Ok(None);
+    }
+    Ok(Some(match &claim.gap {
+        Gap::NoCompletionEvent => Rescue::TrackedWithoutEvent {
+            files: claim.meta.files.clone(),
+        },
+        Gap::Uncovered(missing) => Rescue::TrackedDespiteUnreachableCommit {
+            missing: missing.clone(),
+        },
+    }))
+}
+
+/// The declared entries `path_tracked_on` does not show on main, for a
+/// phantom-done verdict's evidence. Asked only once every rescue answered
+/// no, so the healthy sweep never pays a second ls-tree per entry. An entry
+/// git left unanswered stays listed, since it was not shown present, and
+/// latches `degraded`.
+fn absent_from_main(
+    cx: &CheckCtx,
+    meta: &TaskMetadata,
+    degraded: &mut Option<String>,
+) -> Vec<String> {
+    let mut absent = Vec::new();
+    for p in &meta.files {
+        let present = cx
+            .audit
+            .git()
+            .path_tracked_on(MAIN_BASE, p)
+            .unwrap_or_else(|e| {
+                note_git_failure(degraded, &e);
+                false
+            });
+        if !present {
+            absent.push(p.clone());
+        }
+    }
+    absent
 }
 
 /// Record `e` as the reason a verdict is uncorroborated, unless an earlier
@@ -1597,32 +1647,6 @@ fn note_git_failure(degraded: &mut Option<String>, e: &GitError) {
         let why = e.stderr.lines().next().unwrap_or_default();
         format!("{}: {why}", e.command)
     });
-}
-
-/// Run the runs.db existence query: `Ok(true)` if at least one
-/// `task_completed` event exists for `task_id`, `Ok(false)` if no row
-/// matches, and `Err` if the database cannot be queried (missing column,
-/// locked file, etc.).
-///
-/// The `Err` arm is NOT "no event": [`ask_runs_db`] turns it into the run's
-/// one [`DbUse::Failed`], and [`check_one`] then skips the runs.db leg for
-/// every task rather than flagging each as missing its event.
-fn has_task_completed_event(conn: &rusqlite::Connection, task_id: &str) -> rusqlite::Result<bool> {
-    match conn
-        .prepare(PRODUCTION_QUERY)?
-        .query_row::<i64, _, _>(rusqlite::params![task_id], |row| row.get(0))
-    {
-        Ok(_) => Ok(true),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-/// Every task id with a `task_completed` event, by
-/// [`PRODUCTION_COMPLETED_TASKS_QUERY`].
-fn completed_task_ids(conn: &rusqlite::Connection) -> rusqlite::Result<HashSet<String>> {
-    let mut stmt = conn.prepare(PRODUCTION_COMPLETED_TASKS_QUERY)?;
-    stmt.query_map([], |row| row.get(0))?.collect()
 }
 
 /// The declared entries no `landed` path [`covers`].
@@ -1838,6 +1862,32 @@ fn cited_commit(commit: GitCommit) -> EvidenceRef {
         sha: commit.sha,
         subject: commit.subject,
     }
+}
+
+/// Run the runs.db existence query: `Ok(true)` if at least one
+/// `task_completed` event exists for `task_id`, `Ok(false)` if no row
+/// matches, and `Err` if the database cannot be queried (missing column,
+/// locked file, etc.).
+///
+/// The `Err` arm is NOT "no event": [`ask_runs_db`] turns it into the run's
+/// one [`DbUse::Failed`], and [`check_one`] then skips the runs.db leg for
+/// every task rather than flagging each as missing its event.
+fn has_task_completed_event(conn: &rusqlite::Connection, task_id: &str) -> rusqlite::Result<bool> {
+    match conn
+        .prepare(PRODUCTION_QUERY)?
+        .query_row::<i64, _, _>(rusqlite::params![task_id], |row| row.get(0))
+    {
+        Ok(_) => Ok(true),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Every task id with a `task_completed` event, by
+/// [`PRODUCTION_COMPLETED_TASKS_QUERY`].
+fn completed_task_ids(conn: &rusqlite::Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(PRODUCTION_COMPLETED_TASKS_QUERY)?;
+    stmt.query_map([], |row| row.get(0))?.collect()
 }
 
 /// H2 — live-path-stranded pass (with cross-crate gate + suppression guards, step-10).
