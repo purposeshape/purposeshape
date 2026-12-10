@@ -10,7 +10,7 @@ use super::family::{Demand, Design, Edit, EditId, Family, OneComputation, Rule, 
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, bound, call, call_step, calls_value, cell,
     children_limit, declaration, declarer, depth_limit, divided, flag, index, input, inputs, int,
-    measure, members, named, path, picker, probe, problem, root, scope, shape, site, solve,
+    measure, members, named, passed, path, picker, probe, problem, root, scope, shape, site, solve,
     solved_int, step, when,
 };
 use crate::toy::{Cell, Scope, Shape, Solve, Solved};
@@ -470,6 +470,64 @@ fn removed(label: &'static str, name: &str) -> Edit {
     Edit {
         label,
         changes: vec![(named(name), None)],
+    }
+}
+
+/// The members of top: g, a scope that also binds b to the input `b`,
+/// which its scope reads nothing of.
+fn a_scope_binding_b_to(b: &str) -> Val {
+    let mut g = scope("g.members");
+    g.bindings.insert(String::from("b"), input(b));
+    members([(step("g"), g)])
+}
+
+/// The edit re-pointing g's binding b to the input `b`.
+fn b_names(label: &'static str, b: &str) -> Edit {
+    Edit {
+        label,
+        changes: vec![(named("top.members"), Some(a_scope_binding_b_to(b)))],
+    }
+}
+
+/// `top { g { m = cell[g's b] } }`, g binding b to five = 5, with seven =
+/// 7; nothing reads u. Re-pointing b answers g alike, its members as they
+/// were, with another declaration, which m reads only through its passed
+/// binding: a back read that keeps nothing, and nothing else m reads
+/// changes. Only the declaration's change, carried to m's back read, makes
+/// m dirty, and m answers 7.
+pub fn a_member_reading_through_its_scope_s_binding() -> Family {
+    let mut design = top(a_scope_binding_b_to("five"));
+    design.extend([
+        (
+            named("g.members"),
+            members([(step("m"), cell([passed("b", [])]))]),
+        ),
+        (named("five"), int(5)),
+        (named("seven"), int(7)),
+    ]);
+    let g_m = path("top", [step("g"), step("m")]);
+    let mut compared = compared(&["g"]);
+    compared.push(g_m.clone());
+    Family {
+        name: "a member reading through its scope's binding",
+        inputs: design,
+        edits: vec![
+            b_names("b := seven", "seven"),
+            b_names("b := five", "five"),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![
+            Demand {
+                label: "[g/m]",
+                paths: vec![g_m],
+            },
+            demand("[g]", &["g"]),
+        ],
+        compared,
+        design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
