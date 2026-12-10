@@ -2,6 +2,7 @@
 
 use crate::common;
 
+use std::collections::BTreeSet;
 use std::fs;
 
 use reify_compiler::module_dag::{ModuleDag, ModuleResolver};
@@ -1161,177 +1162,105 @@ fn std_module_import_resolves_from_the_embedded_stdlib() {
     );
 }
 
-// ── amend:task-512: embedded stdlib fallback adds transitive deps ─────────────
+// ── stdlib-namespace η #5500: a std module brings exactly its import closure ──
 
-/// When `std.materials.mechanical` is requested via the embedded stdlib fallback
-/// (stdlib_root is missing), all modules that appear before it in the stdlib
-/// slice — i.e. its transitive compile-time deps — must also be added to
-/// `modules` and `topo_order`.
-///
-/// Without this fix, consumers that iterate `topo_order` expecting to see every
-/// transitively-imported stdlib module would only see `std.materials.mechanical`
-/// but miss `std.units` and `std.si_units` (which it was compiled against).
-#[test]
-fn std_module_fallback_adds_transitive_dependencies_to_dag() {
-    let _tmp = tempfile::tempdir().unwrap();
-    let dir = _tmp.path().to_path_buf();
-
-    // nonexistent_stdlib intentionally does NOT exist on disk.
-    let stdlib_root = dir.join("nonexistent_stdlib");
-    assert!(
-        !stdlib_root.exists(),
-        "precondition: stdlib_root must not exist for this test"
-    );
-
-    let resolver = ModuleResolver::new(&dir, &stdlib_root);
-    let mut dag = ModuleDag::new();
-
-    let result = dag.compile_module("std.materials.mechanical", &resolver);
-    assert!(
-        result.is_ok(),
-        "compile_module(\"std.materials.mechanical\") with missing stdlib_root should \
-         succeed via embedded fallback, but got: {:?}",
-        result.err()
-    );
-
-    // The directly-imported module must be in the DAG.
-    assert!(
-        dag.modules.contains_key("std.materials.mechanical"),
-        "dag.modules must contain \"std.materials.mechanical\" after delegation"
-    );
-
-    // Its declared-import closure, read from the compiled embedded stdlib, must
-    // also appear in both modules and topo_order.
+/// `target` and every embedded stdlib module reachable from it through
+/// declared imports.
+fn embedded_import_closure(target: &str) -> BTreeSet<String> {
     let stdlib = stdlib_loader::load_stdlib();
-    let mut closure: Vec<String> = Vec::new();
-    let mut pending = vec!["std.materials.mechanical".to_string()];
+    let mut closure = BTreeSet::from([target.to_string()]);
+    let mut pending = vec![target.to_string()];
     while let Some(current) = pending.pop() {
         let module = stdlib
             .iter()
             .find(|m| m.path.to_dotted() == current)
             .unwrap_or_else(|| panic!("{current} is an embedded stdlib module"));
         for import in &module.imports {
-            if !closure.contains(&import.path) {
-                closure.push(import.path.clone());
+            if closure.insert(import.path.clone()) {
                 pending.push(import.path.clone());
             }
         }
     }
-    assert!(
-        !closure.is_empty(),
-        "std.materials.mechanical declares at least one stdlib import"
-    );
-    for dep in &closure {
-        assert!(
-            dag.modules.contains_key(dep.as_str()),
-            "dag.modules must contain transitive dep \"{}\" after delegating \
-             embedded stdlib for std.materials.mechanical",
-            dep
-        );
-        assert!(
-            dag.topo_order.contains(dep),
-            "topo_order must contain transitive dep \"{}\"",
-            dep
-        );
+    closure
+}
+
+/// Every module of `dag_topo` comes after each of its declared imports.
+#[track_caller]
+fn assert_dependency_order(dag_topo: &[String]) {
+    let stdlib = stdlib_loader::load_stdlib();
+    for (position, key) in dag_topo.iter().enumerate() {
+        let module = stdlib
+            .iter()
+            .find(|m| m.path.to_dotted() == *key)
+            .unwrap_or_else(|| panic!("{key} is an embedded stdlib module"));
+        for import in &module.imports {
+            let import_position = dag_topo.iter().position(|k| *k == import.path);
+            assert!(
+                import_position.is_some_and(|p| p < position),
+                "{key} must come after its import {}, got {dag_topo:?}",
+                import.path
+            );
+        }
     }
-    // The requested module itself must also be in topo_order.
-    assert!(
-        dag.topo_order
-            .contains(&"std.materials.mechanical".to_string()),
-        "topo_order must contain \"std.materials.mechanical\""
+}
+
+#[track_caller]
+fn assert_no_duplicates(dag_topo: &[String]) {
+    let unique: BTreeSet<&String> = dag_topo.iter().collect();
+    assert_eq!(
+        unique.len(),
+        dag_topo.len(),
+        "each module once, got {dag_topo:?}"
     );
 }
 
-// ── step-3 (task-2073): sequential embedded fallbacks don't duplicate in topo_order ──
-
-/// Regression guard for the backward-walk short-circuit in the embedded stdlib
-/// fallback. Calls `compile_module` twice with overlapping prefix requirements,
-/// using a nonexistent `stdlib_root` so ALL `std.*` compilation goes through the
-/// embedded fallback path:
-///
-/// 1. First target is `stdlib[2]` — inserts the contiguous head `stdlib[0..=2]`.
-/// 2. Second target is `stdlib[len-1]` — inserts the remaining suffix
-///    `stdlib[3..=len-1]`.
-///
-/// Together the two calls cover `stdlib[0..len]` with disjoint but contiguous
-/// prefix requests. After both calls `dag.topo_order` must equal the dotted
-/// paths of `load_stdlib()` in order, with no duplicates and no gaps.
-///
-/// This test passes under the OLD forward-walk-with-contains_key guard too;
-/// it is a pinning test that will fail if the backward-walk short-circuit
-/// in module_dag.rs has an off-by-one bug (e.g., skips the boundary module
-/// or inserts already-present modules a second time).
 #[test]
-fn sequential_embedded_fallback_no_duplicates_in_topo_order() {
-    use std::collections::HashSet;
-
-    let stdlib = stdlib_loader::load_stdlib();
-    assert!(
-        stdlib.len() >= 4,
-        "this test needs at least 4 stdlib modules so the second compile_module call \
-         actually inserts a non-empty suffix (stdlib[3..=len-1]); got {}",
-        stdlib.len()
-    );
-    let expected_paths: Vec<String> = stdlib.iter().map(|m| m.path.0.join(".")).collect();
-
+fn following_a_std_module_inserts_exactly_its_import_closure() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
+    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
 
-    // Missing stdlib_root so ALL std.* falls back to embedded.
-    let stdlib_root = dir.join("nonexistent_stdlib");
-    assert!(
-        !stdlib_root.exists(),
-        "precondition: stdlib_root must not exist for this test"
-    );
+    for target in ["std.units", "std.materials.mechanical"] {
+        let mut dag = ModuleDag::new();
+        dag.compile_module(target, &resolver)
+            .unwrap_or_else(|diags| panic!("{target} is an embedded module: {diags:?}"));
 
-    let resolver = ModuleResolver::new(&dir, &stdlib_root);
+        let closure = embedded_import_closure(target);
+        let inserted: BTreeSet<String> = dag.topo_order.iter().cloned().collect();
+        assert_eq!(
+            inserted, closure,
+            "{target}: topo_order is its import closure"
+        );
+        assert_no_duplicates(&dag.topo_order);
+        assert_dependency_order(&dag.topo_order);
+        assert_eq!(
+            dag.modules.len(),
+            closure.len(),
+            "{target}: modules holds its import closure"
+        );
+    }
+}
+
+#[test]
+fn following_overlapping_std_modules_inserts_each_module_once_in_dependency_order() {
+    let _tmp = tempfile::tempdir().unwrap();
+    let dir = _tmp.path().to_path_buf();
+    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+
     let mut dag = ModuleDag::new();
+    for target in ["std.materials.mechanical", "std.prelude"] {
+        dag.compile_module(target, &resolver)
+            .unwrap_or_else(|diags| panic!("{target} is an embedded module: {diags:?}"));
+    }
 
-    // Two disjoint-prefix calls: first covers stdlib[0..=2], second covers the rest.
-    let first_target = &expected_paths[2];
-    let second_target = &expected_paths[stdlib.len() - 1];
-
-    let result_first = dag.compile_module(first_target, &resolver);
-    assert!(
-        result_first.is_ok(),
-        "first compile_module('{}') should succeed, got: {:?}",
-        first_target,
-        result_first.err()
-    );
-
-    let result_second = dag.compile_module(second_target, &resolver);
-    assert!(
-        result_second.is_ok(),
-        "second compile_module('{}') should succeed, got: {:?}",
-        second_target,
-        result_second.err()
-    );
-
-    // (a) topo_order must match the full stdlib prefix in order (no duplicates, no gaps).
-    assert_eq!(
-        dag.topo_order, expected_paths,
-        "topo_order must match stdlib prefix in order (no duplicates, no gaps); \
-         got: {:?}, expected: {:?}",
-        dag.topo_order, expected_paths
-    );
-
-    // (b) Defense-in-depth: no duplicates in topo_order.
-    let unique: HashSet<&String> = dag.topo_order.iter().collect();
-    assert_eq!(
-        unique.len(),
-        dag.topo_order.len(),
-        "topo_order must not contain duplicates, got: {:?}",
-        dag.topo_order
-    );
-
-    // (c) modules map must have the same number of entries as the stdlib prefix.
-    assert_eq!(
-        dag.modules.len(),
-        expected_paths.len(),
-        "dag.modules must have {} entries, got {}",
-        expected_paths.len(),
-        dag.modules.len()
-    );
+    let union: BTreeSet<String> = embedded_import_closure("std.materials.mechanical")
+        .union(&embedded_import_closure("std.prelude"))
+        .cloned()
+        .collect();
+    let inserted: BTreeSet<String> = dag.topo_order.iter().cloned().collect();
+    assert_eq!(inserted, union, "topo_order is the union of both closures");
+    assert_no_duplicates(&dag.topo_order);
+    assert_dependency_order(&dag.topo_order);
 }
 
 // ── task-3268: compile_project_with_entry_source overload ────────────────────
