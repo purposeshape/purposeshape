@@ -2,7 +2,7 @@
 //! parsed module: one symbol per named declaration, with members, enum
 //! variants and purpose-nested structures as its children.
 
-use reify_ast::{Declaration, ParsedModule};
+use reify_ast::{Declaration, EnumDecl, MemberScope, ParsedModule, ScopeOrigin};
 use reify_core::{ModulePath, SourceSpan};
 use tower_lsp::lsp_types::{DocumentSymbol, Range, SymbolKind, Url};
 
@@ -109,82 +109,63 @@ fn symbol_kind_for(decl: &Declaration) -> SymbolKind {
     }
 }
 
-/// Build a declaration's child symbols.
+/// Build a declaration's child symbols, in source order.
 ///
-/// Only the container kinds have any: structure/occurrence/trait expose their
-/// members, a purpose exposes both of its child regions, and an enum exposes
-/// its variants. Every other kind is a LEAF and returns empty, which
-/// [`children_or_none`] turns into `children: None` rather than `Some(vec![])`.
-///
-/// Deliberately a wildcard match, unlike [`symbol_kind_for`]: "has no children"
-/// is the right DEFAULT for a new declaration kind, whereas "has no symbol
-/// kind" is not — a new variant silently mapped to some arbitrary kind would
-/// never be noticed, while missing children show up as members absent from the
-/// outline.
-///
-/// That default is safe only while the kind's [`symbol_kind_for`] arm does not
-/// ADVERTISE children. A `purpose` maps to NAMESPACE — "a named region
-/// enclosing other declarations" — so falling through the wildcard rendered it
-/// as a container holding nothing while its params, lets and nested
-/// `structure def`s vanished from the outline entirely. It has an explicit arm
-/// for that reason, and so must any future kind mapped to a container
-/// `SymbolKind`.
+/// An enum's children are its variants. Every other declaration's children
+/// come from [`Declaration::member_scopes`], the one place deciding which
+/// kinds own member lists: a kind it yields nothing for is a LEAF and returns
+/// empty, which [`children_or_none`] turns into `children: None` rather than
+/// `Some(vec![])`.
 fn symbol_children(source: &str, decl: &Declaration) -> Vec<DocumentSymbol> {
-    match decl {
-        Declaration::Structure(s) => members_to_symbols(source, &s.members),
-        Declaration::Occurrence(o) => members_to_symbols(source, &o.members),
-        Declaration::Trait(t) => members_to_symbols(source, &t.members),
-        // A purpose is the one kind whose children live in TWO sibling vecs:
-        // `members` (param/let/constraint/minimize) and `structures`, which the
-        // parser keeps apart so `members` stays a pure `MemberDecl` list (task
-        // 4639). Both are rendered and then re-interleaved by span, so the
-        // outline reads in source order rather than vec order.
-        Declaration::Purpose(p) => {
-            let mut children = members_to_symbols(source, &p.members);
-            children.extend(p.structures.iter().map(|s| structure_def_symbol(source, s)));
-            children.sort_by_key(|s| (s.range.start.line, s.range.start.character));
-            children
-        }
-        // Each variant becomes an ENUM_MEMBER child. Named-payload variant
-        // fields (`Circle { radius: Length }`) are not expanded into
-        // grandchildren.
-        Declaration::Enum(e) => e
-            .variants
-            .iter()
-            .map(|v| {
-                make_symbol(
-                    &v.name,
-                    SymbolKind::ENUM_MEMBER,
-                    span_to_range(source, v.span),
-                    name_selection_range(source, v.span, &v.name),
-                    None,
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
+    if let Declaration::Enum(e) = decl {
+        return enum_variant_symbols(source, e);
     }
+    let mut children: Vec<DocumentSymbol> = decl
+        .member_scopes()
+        .flat_map(|scope| scope_symbols(source, scope))
+        .collect();
+    // A purpose's body and its nested structures are separate scopes;
+    // re-interleave them by position so the outline reads in source order.
+    children.sort_by_key(|s| (s.range.start.line, s.range.start.character));
+    children
 }
 
-/// Build the [`DocumentSymbol`] for a `structure def` that is NOT a top-level
-/// [`Declaration`] — today only the ones nested one level inside a `purpose`
-/// body.
+/// Each variant becomes an ENUM_MEMBER child. Named-payload variant fields
+/// (`Circle { radius: Length }`) are not expanded into grandchildren.
+fn enum_variant_symbols(source: &str, e: &EnumDecl) -> Vec<DocumentSymbol> {
+    e.variants
+        .iter()
+        .map(|v| {
+            make_symbol(
+                &v.name,
+                SymbolKind::ENUM_MEMBER,
+                span_to_range(source, v.span),
+                name_selection_range(source, v.span, &v.name),
+                None,
+            )
+        })
+        .collect()
+}
+
+/// The symbols one member scope contributes to its declaration's children: a
+/// declaration body's members flattened in, or a structure nested in a purpose
+/// as one STRUCT symbol wrapping its members.
 ///
 /// STRUCT is the kind [`symbol_kind_for`] gives a top-level structure, and a
-/// purpose-nested one must not be labelled differently: the compiler registers
-/// it in the module-level structure namespace and compiles it into the same
-/// template table (the evidence is on [`crate::decl_oracle::purpose_nested_decl_names`]), and this
-/// crate's navigation already resolves the two alike. Nothing in the type
-/// system ties the two spellings of STRUCT together, so
-/// `tests::purpose_children_nest_members_and_nested_structures` compares this
-/// kind against the one a top-level structure fixture actually produces.
-fn structure_def_symbol(source: &str, s: &reify_ast::StructureDef) -> DocumentSymbol {
-    make_symbol(
-        &s.name,
-        SymbolKind::STRUCT,
-        span_to_range(source, s.span),
-        name_selection_range(source, s.span, &s.name),
-        children_or_none(members_to_symbols(source, &s.members)),
-    )
+/// purpose-nested one is registered and compiled alike (the evidence is on
+/// [`crate::decl_oracle::purpose_nested_decl_names`]);
+/// `tests::purpose_children_nest_members_and_nested_structures` pins the match.
+fn scope_symbols(source: &str, scope: MemberScope<'_>) -> Vec<DocumentSymbol> {
+    match scope.origin {
+        ScopeOrigin::DeclarationBody => members_to_symbols(source, scope.members),
+        ScopeOrigin::NestedStructure => vec![make_symbol(
+            scope.owner,
+            SymbolKind::STRUCT,
+            span_to_range(source, scope.span),
+            name_selection_range(source, scope.span, scope.owner),
+            children_or_none(members_to_symbols(source, scope.members)),
+        )],
+    }
 }
 
 /// Convert a possibly-empty child list into the `children` field of a
@@ -857,7 +838,7 @@ mod tests {
     /// document outline while the container label stayed.
     ///
     /// Also the SPOT guard for the nested structure's kind: STRUCT is spelled
-    /// once in `symbol_kind_for` and once in `structure_def_symbol`, with
+    /// once in `symbol_kind_for` and once in `scope_symbols`, with
     /// nothing in the type system tying them together, so the expected kind here
     /// is READ OFF a top-level structure fixture rather than restated.
     #[test]
