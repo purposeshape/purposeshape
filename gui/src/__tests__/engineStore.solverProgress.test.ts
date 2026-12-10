@@ -264,7 +264,7 @@ describe('engineStore solverProgress', () => {
     });
   });
 
-  it('(amend-1) teardown leaves the overlay hidden', async () => {
+  it('(amend-1) teardown hides a revealed overlay and closes its solve window', async () => {
     await createRoot(async (dispose) => {
       vi.useFakeTimers();
       try {
@@ -272,8 +272,20 @@ describe('engineStore solverProgress', () => {
         const cleanup = await store.subscribeToEvents();
 
         store.applySolverProgress({ solver_kind: 'cg' as const, iter: 1, residual: 0.5 });
+        vi.advanceTimersByTime(1000);
+        store.applySolverProgress({ solver_kind: 'cg' as const, iter: 2, residual: 0.4 });
+        expect(store.state.solverProgress.visible).toBe(true);
+
         cleanup();
-        vi.advanceTimersByTime(2000);
+        expect(store.state.solverProgress).toEqual({
+          latest: null,
+          trace: [],
+          visible: false,
+          coarseReached: false,
+        });
+
+        vi.advanceTimersByTime(1000);
+        store.applySolverProgress({ solver_kind: 'cg' as const, iter: 3, residual: 0.3 });
         expect(store.state.solverProgress.visible).toBe(false);
       } finally {
         vi.useRealTimers();
