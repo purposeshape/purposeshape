@@ -1463,11 +1463,13 @@ mod field_reads {
                 ("1234", "done"),
                 ("50", "pending"),
                 ("51", "pending"),
+                ("52", "pending"),
             ],
             vec![
                 parked_task("42", "deferred"),
                 task_with_files("50", "pending", &["crates/deleted.rs"]),
                 task_with_files("51", "pending", &["crates/old.rs"]),
+                task_with_files("52", "pending", &["docs/prds/v0_6/fixtures/x.ri"]),
             ],
             |git| {
                 git.set_last_commit_for_path(
@@ -1484,8 +1486,10 @@ mod field_reads {
     }
 
     /// What the summary-parsing `ptodo::fingerprint` returned for
-    /// [`every_kind_findings`], recorded before task 8808 deleted it.
-    const RECORDED_FINGERPRINTS: [&str; 11] = [
+    /// [`every_kind_findings`], recorded before task 8808 deleted it. The
+    /// `task-cites-deprecated-dir` row postdates that parser: task 6933 added
+    /// the kind and recorded its `Finding::fingerprint`.
+    const RECORDED_FINGERPRINTS: [&str; 12] = [
         "bare_ignore.rs :: bare-ignore :: #[ignore]",
         "g_allow_orphaned.rs :: g-allow-orphaned :: #1234 status=done: // G-allow: task #1234 const-slice registry",
         "g_allow_unknown.rs :: g-allow-unknown-id :: #9998: // G-allow: task #9998 unknown owner",
@@ -1497,6 +1501,7 @@ mod field_reads {
         "untracked.rs :: untracked :: // TODO: wire this",
         "50 :: task-cites-deleted-path :: task #50 cites deleted path 'crates/deleted.rs' (last touched beef01)",
         "51 :: task-cites-renamed-path :: task #51 cites renamed path 'crates/old.rs' (renamed to 'crates/new/old.rs' in abc123)",
+        "52 :: task-cites-deprecated-dir :: task #52 cites 'docs/prds/v0_6/fixtures/x.ri' under deprecated directory 'docs/prds/**/fixtures/' (standard: tests/prd-gate/README.md → \"Where fixtures live\")",
     ];
 
     #[test]
