@@ -646,7 +646,7 @@ ROWS = (
         exempt=(),
         view=View.PRODUCTION,
         pattern=named_eval_builtin_calls,
-        baseline=26,
+        baseline=25,
         target=0,
         lowered_by="ζ#8833 ι#8836 λ#8839 μ#8840 ξ#8842 σ#8847 ψ₁#8852",
     ),
