@@ -89,7 +89,7 @@ def rows(root):
                 construct=MEMBER_LIST_ARM,
                 view=rcr.View.CODE,
                 paths=production(root, (LSP_SOURCES,)),
-                baseline=11, target=0,
+                baseline=7, target=0,
                 lowered_by="η #8772 (Declaration::member_scopes; it also replaces "
                            "hover.rs member_bodies, the same member list)"),
     )
