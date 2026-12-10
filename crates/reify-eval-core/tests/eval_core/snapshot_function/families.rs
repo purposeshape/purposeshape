@@ -732,7 +732,7 @@ pub fn a_solve_beside_a_cell_an_edit_leaves_as_it_was() -> Family {
         demands: vec![demand("[s]", &["s"]), demand("[t]", &["t"])],
         compared: compared(&["s", "t", "g", "c"]),
         design: Design::NotPlain,
-        one_computation: Vec::new(),
+        one_computation: vec![together(Solved::<i64>::ID, vec![member("t")])],
         asserted: asserting(&[Rule::R1, Rule::R2, Rule::R3, Rule::R5, Rule::R7]),
         solve_runs: BTreeMap::from([(a_is_2, 0), (k_is_minus_2, 1), (u_is_1, 0)]),
     }
