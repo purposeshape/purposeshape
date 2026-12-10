@@ -14,8 +14,10 @@
 //! catch-all), and these assertions fail. Step-12 adds the dispatch.
 
 use reify_core::{DimensionVector, Type, ValueCellId};
+use reify_eval::feature_datum::{Datum, FeatureDatumBundle, feature_datum_projection};
 use reify_expr::{EvalContext, eval_expr};
-use reify_ir::{CompiledExpr, Value, ValueMap};
+use reify_ir::datum_projection::{ProjectionBinding, ReceiverKind, rows};
+use reify_ir::{CompiledExpr, UnitVec3, Value, ValueMap};
 use reify_test_support::{
     axis_val, direction_val, frame_val, orientation_val, plane_val, point3, vec3_dimensionless,
 };
@@ -266,4 +268,81 @@ fn self_datum_projections_evaluate_to_the_identity_frame_constants() {
         Value::Undef,
         "self.children must fall through the self-datum projection"
     );
+}
+
+// ─── Table parity (S8 θ #8906) ───────────────────────────────────────────────
+
+/// The receiver a Value-bound table row is evaluated on, with its static type.
+fn canonical_receiver(kind: ReceiverKind) -> (Value, Type) {
+    match kind {
+        ReceiverKind::Axis => (
+            axis_val(point3(1.0, 2.0, 3.0), direction_val(1.0, 0.0, 0.0)),
+            Type::Axis,
+        ),
+        ReceiverKind::Plane => (
+            plane_val(point3(0.0, 0.0, 0.0), direction_val(0.0, 0.0, 1.0)),
+            Type::Plane,
+        ),
+        // 120° about (1,1,1): frame x/y/z = world y/z/x.
+        ReceiverKind::Frame => (
+            frame_val(point3(4.0, 5.0, 6.0), orientation_val(0.5, 0.5, 0.5, 0.5)),
+            Type::Frame(3),
+        ),
+        ReceiverKind::Direction => (direction_val(1.0, 0.0, 0.0), Type::Direction),
+        ReceiverKind::Feature | ReceiverKind::StructureAnchor => {
+            panic!("{kind:?} is not a Value receiver")
+        }
+    }
+}
+
+/// One datum per group, so every feature projection takes its unambiguous arm.
+fn single_datum_bundle() -> FeatureDatumBundle {
+    let z = UnitVec3::from_vector([0.0, 0.0, 1.0]).unwrap();
+    FeatureDatumBundle {
+        axes: vec![Datum::Axis {
+            origin: [0.0, 0.0, 0.0],
+            direction: z,
+            radius: None,
+        }],
+        planes: vec![Datum::Plane {
+            origin: [0.0, 0.0, 0.0],
+            normal: z,
+        }],
+        points: vec![Datum::Point {
+            position: [1.0, 2.0, 3.0],
+        }],
+        directions: vec![Datum::Direction { direction: z }],
+    }
+}
+
+/// Every row of the one datum-projection table evaluates, through the
+/// evaluator its binding names, to a non-Undef value of its codomain's kind.
+#[test]
+fn every_resolved_datum_projection_row_evaluates_to_its_codomain_kind() {
+    let bundle = single_datum_bundle();
+    for row in rows() {
+        let member = row.member.as_str();
+        let value = match row.binding {
+            ProjectionBinding::Value(_) => {
+                let (receiver, receiver_ty) = canonical_receiver(row.receiver);
+                project(receiver, receiver_ty, member, row.codomain.ty())
+            }
+            ProjectionBinding::SelfDatum => project_self(member, row.codomain.ty()),
+            ProjectionBinding::FeatureDatum(feature) => {
+                let mut diagnostics = Vec::new();
+                let value = feature_datum_projection(&bundle, feature, &mut diagnostics);
+                assert!(
+                    diagnostics.is_empty(),
+                    "feature.{member} on a one-datum bundle should not diagnose: {diagnostics:#?}"
+                );
+                value
+            }
+        };
+        assert!(
+            row.codomain.admits(&value),
+            "{:?}.{member} is typed {:?} but evaluated to {value:?}",
+            row.receiver,
+            row.codomain
+        );
+    }
 }

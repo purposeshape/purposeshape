@@ -180,3 +180,6 @@ bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKe
 reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
+# {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
+compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
+eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906

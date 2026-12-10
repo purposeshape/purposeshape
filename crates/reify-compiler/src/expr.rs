@@ -52,8 +52,7 @@ use super::*;
 // name-only precheck — see the ladder arm below for why the call site needs it.
 use crate::builtin_registry::{registry_owns, registry_result_type};
 use crate::datum_projection::{
-    datum_projection_result_type, datum_projection_unavailable_hint, DatumProjectionResolution,
-    DATUM_PROJECTION_MEMBERS,
+    DatumProjectionResolution, datum_projection_result_type, datum_projection_unavailable_hint,
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
@@ -71,6 +70,7 @@ use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
 use reify_ir::ReflectiveQueryKind;
+use reify_ir::datum_projection::DatumMember;
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -4583,11 +4583,12 @@ fn compile_expr_guarded_with_expected_inner(
                             // an otherwise-unresolved member naming an intrinsic
                             // self-datum (origin/frame/x/y/z/xy_plane/yz_plane/
                             // zx_plane) projects the structure's own identity frame.
-                            // Resolve the codomain via the η projection-table
-                            // StructureRef arm and lower to the SAME `MethodCall`
-                            // node shape β uses (receiver = the `__self`
-                            // StructureRef ref, method = member, no args) so
-                            // reify-eval's self-datum projection path dispatches it.
+                            // Resolve the codomain via the datum-projection
+                            // table's `ReceiverKind::StructureAnchor` rows and
+                            // lower to the SAME `MethodCall` node shape β uses
+                            // (receiver = the `__self` StructureRef ref, method =
+                            // member, no args) so reify-eval's self-datum
+                            // projection path dispatches it.
                             // Placed alongside STRUCTURAL_QUERY_ACCESSORS (the
                             // sibling built-in-on-self surface), before it — the two
                             // name sets are disjoint, so order is unobservable.
@@ -7630,17 +7631,18 @@ fn member_access_on_structure_like(
         // (`a.frame`, `a.origin`, `a.xy_plane`, …): origin/frame/x/y/z/
         // *_plane are NOT declared members of the sub's structure, but
         // every `StructureRef` carries the intrinsic identity-frame datums
-        // (the datum_projection `StructureRef` arm, η step-6). Resolve the
-        // codomain via that table and lower to the SAME cross-sub datum-
-        // access shape a declared member uses below (`IndexAccess { ValueRef
-        // (sub), Literal(String(member)) }`) — the node `reify-eval`'s
+        // (the datum-projection table's `ReceiverKind::StructureAnchor`
+        // rows, whose `SelfDatum` binding evaluates only `self.<datum>`).
+        // Resolve the codomain via those rows and lower to the SAME cross-sub
+        // datum-access shape a declared member uses below (`IndexAccess {
+        // ValueRef(sub), Literal(String(member)) }`) — the node `reify-eval`'s
         // `decode_operand` decodes as a sub datum and the relate-solve
         // grounds/places against (e.g. `ground(a)` → `fasten(a.frame,
         // self.frame)`). Placed BEFORE the "no member" poison so an
         // intrinsic datum is accepted; a user-declared member of the same
         // name still shadows (`member_known` is true → this is skipped and
-        // the declared-member path runs). TraitObject receivers do not
-        // match the `StructureRef` arm → `Unavailable` → unchanged.
+        // the declared-member path runs). TraitObject receivers have no
+        // `StructureAnchor` rows → `Unavailable` → unchanged.
         if !member_known
             && let DatumProjectionResolution::Resolved(datum_type) =
                 datum_projection_result_type(&compiled_obj.result_type, member)
@@ -7832,7 +7834,7 @@ fn member_access_on_type_param(
 /// Factored out of `member_access_on_datum` and `member_access_on_feature`
 /// (reviewer amendment, code_reuse_duplication): both callers guard entry
 /// with their own distinct receiver-kind condition
-/// (`DATUM_PROJECTION_MEMBERS.contains` for a datum receiver;
+/// (`DatumMember::from_name(member).is_some()` for a datum receiver;
 /// `!COLLECTION_AGGREGATION_MEMBERS.contains` for a feature receiver) but,
 /// once inside, resolved the projection via a byte-identical
 /// `match datum_projection_result_type(...)` — the pre-ε1-step-4 code shared
@@ -7863,7 +7865,7 @@ fn resolve_datum_projection_or_poison(
             if let Some(hint) =
                 datum_projection_unavailable_hint(&compiled_obj.result_type, member)
             {
-                message.push_str(&format!("; use {hint}"));
+                message.push_str(&format!("; use .{}", hint.as_str()));
             }
             make_poison_literal(
                 diagnostics,
@@ -7914,10 +7916,10 @@ fn member_access_on_datum(
     // `<datum>.<member>` where the receiver is a datum type
     // (Axis/Plane/Frame/Direction) — or a `Point`, which has no datum
     // projections — and `<member>` is a recognized datum-projection
-    // member name (`DATUM_PROJECTION_MEMBERS`). Consults the projection
-    // table (`datum_projection.rs`, the single source of truth) to
-    // type-check and lower the projection per the "implicit projection
-    // iff unique" rule.
+    // member name (a `DatumMember`). Consults the projection table
+    // (`reify_ir::datum_projection`, the single source of truth, through
+    // `datum_projection.rs`'s typing view) to type-check and lower the
+    // projection per the "implicit projection iff unique" rule.
     //
     // Placement: AFTER the StructureRef/TraitObject field-projection
     // branch above (a datum is neither) and BEFORE the collection-
@@ -7931,7 +7933,7 @@ fn member_access_on_datum(
     // becomes a `MethodCall` (method = projection name, no args); eval
     // dispatches the datum-projection method names on datum Values
     // (the projection member names are disjoint from count/sum/keys/values).
-    if DATUM_PROJECTION_MEMBERS.contains(&member) {
+    if DatumMember::from_name(member).is_some() {
         return resolve_datum_projection_or_poison(compiled_obj, member, span, diagnostics);
     }
     member_access_aggregation_or_unsupported(compiled_obj, member, span, diagnostics)
@@ -7953,7 +7955,7 @@ fn member_access_on_feature(
     // datum their trait bundle carries (`feature.axis : Axis`,
     // `.plane : Plane`, `.point : Point3<Length>`, `.dir : Direction`;
     // design §2.2). Whereas a β *datum* receiver only enters here for a
-    // recognized projection member (`DATUM_PROJECTION_MEMBERS`), a feature
+    // recognized projection member (a `DatumMember`), a feature
     // receiver enters for *any* non-aggregation member: a geometry/selector
     // has no other member-access semantics, so every such `.member` is a
     // feature→datum projection attempt and an unrecognized one
@@ -10501,10 +10503,10 @@ structure S {
     }
 
     /// (c) A datum receiver (`Axis`) accessed with a member that is neither a
-    /// recognized datum-projection member (`DATUM_PROJECTION_MEMBERS`) nor a
+    /// recognized datum-projection member (a `DatumMember`) nor a
     /// collection-aggregation member must fall through PAST the datum-
     /// projection arm entirely — that arm only fires for a RECOGNIZED member
-    /// (guard: `receiver_is_datum && DATUM_PROJECTION_MEMBERS.contains(...)`)
+    /// (guard: `DatumMember::from_name(member).is_some()`)
     /// — to the generic poison tail, NOT `DatumProjectionUnavailable` (that
     /// code is reserved for a recognized-but-inapplicable projection, e.g.
     /// `point.dir`). Proves the datum fall-through residual routes to the

@@ -18,7 +18,8 @@ use std::collections::{HashMap, HashSet};
 use reify_core::identity::RealizationNodeId;
 use reify_core::{ContentHash, Diagnostic, DiagnosticCode, SourceSpan};
 use reify_expr::{RealizedAnswer, RealizedQueries};
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind, SelectorCoercion};
+use reify_ir::datum_projection::FeatureDatumMember;
+use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::value::{GeometryHandleRef, SelectorNode};
 use reify_ir::{
     GeometryHandleId, GeometryKernel, KernelHandle, ReprKind, TopologyAttributeTable, UndefCause,
@@ -334,7 +335,7 @@ pub(crate) fn resolve_realized(
 /// A feature datum of a realized receiver: one handle, or a selector whose
 /// sub-handles' datums are unioned.
 fn resolve_datum_member(
-    member: DatumMember,
+    member: FeatureDatumMember,
     args: &[Value],
     world: &RealizedWorld<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -434,14 +435,14 @@ fn datum_failure() -> UndefCause {
 /// [`DiagnosticCode::FeatureDatumAmbiguous`] error and yields `Value::Undef`.
 pub(crate) fn resolve_feature_datum(
     handle_id: GeometryHandleId,
-    member: DatumMember,
+    member: FeatureDatumMember,
     kernel: &mut dyn GeometryKernel,
     swept_kinds: &SweptKindTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Value {
     let history = swept_kinds.lookup(handle_id);
     let bundle = crate::feature_datum::feature_datum_bundle(handle_id, kernel, history);
-    crate::feature_datum::feature_datum_projection(&bundle, member.as_str(), diagnostics)
+    crate::feature_datum::feature_datum_projection(&bundle, member, diagnostics)
 }
 
 /// `true` iff `value` holds no `Undef` at any depth and every handle or
@@ -708,7 +709,7 @@ pub(crate) fn route_capability(
 /// and returns `Value::Undef`, as [`resolve_selector_value_to_list`] does.
 pub(crate) fn eval_selector_feature_datum(
     sv: &reify_ir::value::SelectorValue,
-    member: DatumMember,
+    member: FeatureDatumMember,
     kernel: &mut dyn reify_ir::GeometryKernel,
     swept_kinds: &crate::sweep_classifier::SweptKindTable,
     diagnostics: &mut Vec<Diagnostic>,
@@ -760,7 +761,7 @@ pub(crate) fn eval_selector_feature_datum(
     combined.directions = crate::feature_datum::dedup_datums(combined.directions, tol);
 
     // (d) Project: unique → datum Value; zero/many → FeatureDatumAmbiguous + Undef.
-    crate::feature_datum::feature_datum_projection(&combined, member.as_str(), diagnostics)
+    crate::feature_datum::feature_datum_projection(&combined, member, diagnostics)
 }
 
 /// Resolve the selector `sv` via `topology_selectors::resolve`, and wrap the canonical-order handle ids as a

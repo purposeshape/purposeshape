@@ -31,6 +31,7 @@
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::feature_datum::{Datum, feature_datum_bundle, feature_datum_projection};
 use reify_eval::{ExtrudeSpan, SweptKind};
+use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::{GeometryHandleId, Value};
 use reify_test_support::MockGeometryKernel;
 
@@ -374,7 +375,7 @@ fn cylinder_axis_projection_resolves_to_single_axis() {
     assert_eq!(bundle.axes.len(), 1, "fixture must dedup to one axis");
 
     let mut diagnostics = Vec::new();
-    let projected = feature_datum_projection(&bundle, "axis", &mut diagnostics);
+    let projected = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
 
     assert_value_axis_is_z_line(&projected);
     assert!(
@@ -413,7 +414,7 @@ fn box_axis_projection_is_ambiguous_select_a_subfeature() {
     );
 
     let mut diagnostics = Vec::new();
-    let projected = feature_datum_projection(&bundle, "axis", &mut diagnostics);
+    let projected = feature_datum_projection(&bundle, FeatureDatumMember::Axis, &mut diagnostics);
 
     assert_eq!(
         projected,
@@ -443,7 +444,7 @@ fn degenerate_sweep_direction_is_no_datum_and_projects_a_coded_error() {
     let feature = GeometryHandleId(4);
     let histories = [
         (
-            "axis",
+            FeatureDatumMember::Axis,
             SweptKind::Revolve {
                 axis_origin: [0.0, 0.0, 0.0],
                 axis_dir: [0.0, 0.0, 0.0],
@@ -452,7 +453,7 @@ fn degenerate_sweep_direction_is_no_datum_and_projects_a_coded_error() {
             },
         ),
         (
-            "dir",
+            FeatureDatumMember::Dir,
             SweptKind::Extrude {
                 axis: [0.0, 0.0, 0.0],
                 length: Value::length(0.01),
@@ -473,11 +474,12 @@ fn degenerate_sweep_direction_is_no_datum_and_projects_a_coded_error() {
 
         let mut diagnostics = Vec::new();
         let projected = feature_datum_projection(&bundle, member, &mut diagnostics);
-        assert_eq!(projected, Value::Undef, "feature.{member}");
+        let name = member.as_str();
+        assert_eq!(projected, Value::Undef, "feature.{name}");
         assert!(
             diagnostics.iter().any(|d| d.severity == Severity::Error
                 && d.code == Some(DiagnosticCode::FeatureDatumAmbiguous)),
-            "feature.{member} over a zero sweep direction must emit a coded error; \
+            "feature.{name} over a zero sweep direction must emit a coded error; \
              got {diagnostics:?}"
         );
     }

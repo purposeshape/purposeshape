@@ -64,7 +64,8 @@ use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, FIELD_ENTITY_PREFIX, Rational, SourceSpan, Type, ValueCellId};
 use reify_core::overload::{slot_matches_head_tier, slot_matches_wildcard_tier};
 use reify_core::scalar_tolerance::scalars_equal;
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind, SelectorCoercion};
+use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
+use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
 
 use ctor_member_order::{CtorMember, ctor_member_order};
@@ -1543,14 +1544,10 @@ fn probe_feature_datum(
     mark: PendingMark,
     ctx: &EvalContext,
 ) -> Option<Value> {
-    if ctx.pending_since(mark) {
+    if ReceiverKind::of_value(obj) != Some(ReceiverKind::Feature) || ctx.pending_since(mark) {
         return None;
     }
-    let member = DatumMember::from_method(method)?;
-    if !matches!(obj, Value::GeometryHandle { .. } | Value::Selector(_)) {
-        return None;
-    }
-    let kind = RealizedQueryKind::FeatureDatum(member);
+    let kind = RealizedQueryKind::FeatureDatum(FeatureDatumMember::from_name(method)?);
     Some(ask_realized_world(&kind, std::slice::from_ref(obj), ctx))
 }
 
@@ -4025,10 +4022,10 @@ fn as_printed_zone_params(params: &Value) -> Option<reify_fdm::ZoneProcessParams
 /// syntax (GR-040), so the compiler never emits an argument-bearing `MethodCall`,
 /// and the `eval_expr` site refuses one before calling this.
 fn eval_method_call(obj: &Value, method: &str, result_type: &Type) -> Value {
-    // Datum-projection member access (task 4382 β): `axis.dir`, `plane.normal`,
-    // `frame.x/.y/.z`, `frame.origin`, `frame.xy_plane/.yz_plane/.zx_plane`,
-    // `direction.x/.y/.z`. (`self.<datum>` is answered before its receiver is
-    // evaluated, by `eval_self_datum_projection` in `eval_expr`.)
+    // Datum-projection member access (task 4382 β): the Value-bound rows of
+    // the table in `reify_ir::datum_projection`. (`self.<datum>` is answered
+    // before its receiver is evaluated, by `eval_self_datum_projection` in
+    // `eval_expr`.)
     // Dispatched ONLY for datum receivers, so the collection/tensor arms below
     // (including the `"x"|"y"|"z"` Tensor arm) are unaffected for everything
     // else: a non-datum receiver yields `None` here and falls through.
