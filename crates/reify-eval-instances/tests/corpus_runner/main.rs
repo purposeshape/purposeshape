@@ -21,6 +21,7 @@ mod member_table_coverage;
 mod needs;
 mod ordered_answers;
 mod parse_check;
+mod placement_scenarios;
 mod path_text;
 mod problem_scenarios;
 mod ready;
