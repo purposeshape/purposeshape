@@ -896,20 +896,30 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<reify_core::Diagnostic> {
 }
 
 /// The diagnostic for `builtin`'s Direction-argument classification: `None`
-/// unless it found a non-Direction. The message reuses
-/// [`DecodeDirectionError`]'s Display, so the wording and the shared
-/// `dir(x, y, z)` hint have one home.
+/// unless it found a non-Direction.
 fn direction_arg_diagnostic<const N: usize>(
     builtin: &str,
     classified: Result<[[f64; 3]; N], DirectionArgFault>,
 ) -> Option<reify_core::Diagnostic> {
     match classified {
-        Err(DirectionArgFault::NotADirection { param, error }) => Some(
-            reify_core::Diagnostic::error(format!("{builtin}: {param}: {error}"))
-                .with_code(reify_core::DiagnosticCode::ArgTypeMismatch),
-        ),
+        Err(DirectionArgFault::NotADirection { param, error }) => {
+            Some(non_direction_diagnostic(builtin, param, error))
+        }
         Ok(_) | Err(DirectionArgFault::WrongArity | DirectionArgFault::UndefArgument) => None,
     }
+}
+
+/// The Error `ArgTypeMismatch` for a non-Direction at `builtin`'s `param`. The
+/// message reuses [`DecodeDirectionError`]'s Display, so the wording and the
+/// shared `dir(x, y, z)` hint have one home for every Direction-taking
+/// builtin's eval-time check.
+pub(crate) fn non_direction_diagnostic(
+    builtin: &str,
+    param: &str,
+    error: DecodeDirectionError,
+) -> reify_core::Diagnostic {
+    reify_core::Diagnostic::error(format!("{builtin}: {param}: {error}"))
+        .with_code(reify_core::DiagnosticCode::ArgTypeMismatch)
 }
 
 #[cfg(test)]

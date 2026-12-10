@@ -91,6 +91,12 @@ pub use direction::DIRECTION_DISPATCH_NAMES;
 /// The exact set of names the private axis-line rotation dispatcher evaluates.
 pub use axis_line_rotation::AXIS_LINE_ROTATION_DISPATCH_NAMES;
 
+/// Public re-export of the axis-line rotations' post-`Value::Undef` classifier:
+/// a non-Direction `dir` reaching `rotation_about` / `c2_about` at eval is an
+/// `ArgTypeMismatch` (direction-typing C11). Drained by
+/// `crates/reify-expr/src/lib.rs`'s `emit_undef_builtin_diagnostics`.
+pub use axis_line_rotation::diagnose as axis_line_rotation_diagnose;
+
 /// Public re-export of the `dir` builtin's post-`Value::Undef` classifier
 /// (direction-typing β). Drained by `crates/reify-expr/src/lib.rs`'s
 /// `emit_undef_builtin_diagnostics`: a dimensioned component is

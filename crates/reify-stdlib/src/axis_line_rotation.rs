@@ -5,11 +5,11 @@
 
 use std::f64::consts::PI;
 
-use reify_core::DimensionVector;
-use reify_ir::Value;
+use reify_core::{Diagnostic, DimensionVector};
+use reify_ir::{Value, decode_direction};
 
 use crate::geometry::{compose_transforms, decompose_point3};
-use crate::orientation::axis_angle_orientation;
+use crate::orientation::{axis_angle_orientation, non_direction_diagnostic};
 
 /// The exact set of names `eval_axis_line_rotation` evaluates: the dispatcher
 /// declines any name not listed here. reify-eval's `registry_drift_tests` pins
@@ -25,6 +25,23 @@ pub(crate) fn eval_axis_line_rotation(name: &str, args: &[Value]) -> Option<Valu
         ("c2_about", [point, dir]) => rotation_about(point, dir, &Value::angle(PI)),
         _ => Value::Undef,
     })
+}
+
+/// The post-`Undef` classifier: an Error `ArgTypeMismatch` when a correctly
+/// sized call's `dir` is a non-Direction (direction-typing C11). `None`
+/// otherwise: a wrong arity or a pivot fault stays a silent Undef, and an
+/// Undef `dir` was diagnosed where it arose.
+pub fn diagnose(name: &str, args: &[Value]) -> Option<Diagnostic> {
+    let dir = match (name, args) {
+        ("rotation_about", [_, dir, _]) | ("c2_about", [_, dir]) => dir,
+        _ => return None,
+    };
+    if dir.is_undef() {
+        return None;
+    }
+    decode_direction(dir)
+        .err()
+        .map(|error| non_direction_diagnostic(name, "dir", error))
 }
 
 /// translate(p) ∘ R(dir, angle) ∘ translate(−p) for a Direction `dir`, composed
