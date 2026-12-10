@@ -1849,11 +1849,12 @@ mod tests {
         }
     }
 
-    /// The three SO(3) constructors slot their axes as Direction (θ-a), each
-    /// only at its one accepted arity.
+    /// The three SO(3) constructors slot their axes as Direction (θ-a), and
+    /// the two axis-line rotations their `dir`, each only at its one accepted
+    /// arity.
     #[test]
     fn orientation_constructors_slot_their_directions_only_at_their_arity() {
-        let expected: [(&str, usize, Vec<CheckableArg>); 3] = [
+        let expected: [(&str, usize, Vec<CheckableArg>); 5] = [
             ("orient_axis_angle", 2, vec![direction_slot(0, "axis")]),
             (
                 "orient_look_at",
@@ -1869,6 +1870,8 @@ mod tests {
                     direction_slot(2, "z_axis"),
                 ],
             ),
+            ("rotation_about", 3, vec![direction_slot(1, "dir")]),
+            ("c2_about", 2, vec![direction_slot(1, "dir")]),
         ];
         for (name, arity, slots) in expected {
             assert_eq!(
