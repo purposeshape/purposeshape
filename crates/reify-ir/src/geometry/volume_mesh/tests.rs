@@ -279,3 +279,40 @@ fn volume_mesh_vertex_f64_widens_f32_to_f64_and_passes_through_none() {
     // out-of-range — None passes through from vertex
     assert_eq!(mesh.vertex_f64(1), None);
 }
+
+// ──────────────────────────────────────────────────────────────────
+// ElementOrderTag — the per-order degree and tet-stride tables
+// ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn element_order_tag_polynomial_degree_is_one_for_p1_and_two_for_p2() {
+    assert_eq!(ElementOrderTag::P1.polynomial_degree(), 1);
+    assert_eq!(ElementOrderTag::P2.polynomial_degree(), 2);
+}
+
+#[test]
+fn element_order_tag_nodes_per_tet_is_four_for_p1_and_ten_for_p2() {
+    assert_eq!(ElementOrderTag::P1.nodes_per_tet(), 4);
+    assert_eq!(ElementOrderTag::P2.nodes_per_tet(), 10);
+}
+
+#[test]
+fn nodes_per_tet_matches_volume_mesh_nodes_per_element() {
+    let with_connectivity = |connectivity: VolumeConnectivity| VolumeMesh {
+        vertices: vec![],
+        connectivity,
+        normals: None,
+        boundary: None,
+    };
+    for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+        let mesh = with_connectivity(VolumeConnectivity::Tet {
+            indices: vec![],
+            order,
+        });
+        assert_eq!(
+            mesh.nodes_per_element(),
+            order.nodes_per_tet(),
+            "{order:?}: VolumeMesh::nodes_per_element disagrees with ElementOrderTag::nodes_per_tet"
+        );
+    }
+}
