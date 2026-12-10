@@ -1,9 +1,8 @@
-use reify_ast::{ImportBinding, ImportKind};
+use reify_ast::{Declaration, ImportBinding, ImportKind, find_named_member_span};
 use reify_core::{ModulePath, SourceSpan};
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
-use crate::analysis::find_named_member_span;
-use crate::decl_oracle::{enclosing_decl_at, module_name_from_uri, name_token_span};
+use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri, name_token_span};
 use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
 
 /// Compute go-to-definition for the symbol at the given position.
@@ -48,38 +47,26 @@ pub fn compute_goto_definition_with_parsed(
         return Some(loc);
     }
 
-    // Try to find the enclosing declaration by checking if the cursor offset
-    // falls within a declaration's span. If found, search only that declaration
-    // first for scoped resolution.
-    if let Some(enclosing) = enclosing_decl_at(&parsed.declarations, offset) {
-        let members: &[_] = match enclosing {
-            reify_ast::Declaration::Structure(s) => &s.members,
-            reify_ast::Declaration::Occurrence(o) => &o.members,
-            reify_ast::Declaration::Trait(t) => &t.members,
-            reify_ast::Declaration::Purpose(p) => &p.members,
-            _ => &[], // Variants without members (Import, Enum, Function, etc.)
-        };
-        if let Some(info) = find_named_member_span(members, word) {
-            return Some(Location {
-                uri: uri.clone(),
-                range: span_to_range(source, info.span),
-            });
-        }
-        // Member not found in enclosing declaration; fall through to
-        // the all-declarations search below.
+    // Search the innermost member scope containing the cursor first, for
+    // scoped resolution. A member not found there falls through to the
+    // all-scopes search below.
+    if let Some(scope) = innermost_member_scope_at(&parsed.declarations, offset)
+        && let Some(info) = find_named_member_span(scope.members, word)
+    {
+        return Some(Location {
+            uri: uri.clone(),
+            range: span_to_range(source, info.span),
+        });
     }
 
-    // Fallback: search all declarations (cursor outside any declaration,
-    // or enclosing declaration didn't contain the member).
-    for decl in &parsed.declarations {
-        let members = match decl {
-            reify_ast::Declaration::Structure(s) => &s.members,
-            reify_ast::Declaration::Occurrence(o) => &o.members,
-            reify_ast::Declaration::Trait(t) => &t.members,
-            reify_ast::Declaration::Purpose(p) => &p.members,
-            _ => continue,
-        };
-        if let Some(info) = find_named_member_span(members, word) {
+    // Fallback: search every member scope (cursor outside any declaration,
+    // or the innermost scope didn't contain the member).
+    for scope in parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+    {
+        if let Some(info) = find_named_member_span(scope.members, word) {
             return Some(Location {
                 uri: uri.clone(),
                 range: span_to_range(source, info.span),
