@@ -15,6 +15,7 @@ use crate::cfg_option::cfg_from_initialization_options;
 use crate::diagnostics::EvalState;
 use crate::document::{DocumentState, DocumentStore};
 use crate::lsp_method::LspMethod;
+use crate::workspace::WorkspaceRoots;
 
 /// One server log line, addressed to the client rather than to a stream.
 ///
@@ -130,11 +131,10 @@ pub struct ServerState {
     pub documents: DocumentStore,
     /// Diagnostics last published for each URI (for test verification).
     last_published_diagnostics: HashMap<Url, Vec<Diagnostic>>,
-    /// Workspace root path, populated from `InitializeParams.root_uri`.
-    pub workspace_root: Option<PathBuf>,
-    /// Explicit stdlib path from `initializationOptions.stdlibPath`.
-    /// When `None`, goto_definition falls back to the dev-mode heuristic.
-    pub stdlib_path: Option<PathBuf>,
+    /// The roots imports resolve from, set by `initialize` from `rootUri` plus
+    /// `initializationOptions.stdlibPath`. `None` without a `rootUri`: the
+    /// cross-file handlers then fall back to single-file.
+    pub(crate) workspace: Option<WorkspaceRoots>,
     /// Whether the client declared `workspace.workspaceEdit.documentChanges`.
     ///
     /// Decides which of the two `WorkspaceEdit` representations `rename` emits:
@@ -189,8 +189,7 @@ impl ReifyLanguageServer {
             state: Arc::new(RwLock::new(ServerState {
                 documents: DocumentStore::new(),
                 last_published_diagnostics: HashMap::new(),
-                workspace_root: None,
-                stdlib_path: None,
+                workspace: None,
                 client_supports_document_changes: false,
             })),
             eval_state: Arc::new(Mutex::new(EvalState::new())),
@@ -425,8 +424,7 @@ impl LanguageServer for ReifyLanguageServer {
             == Some(true);
         {
             let mut state = self.state.write().await;
-            state.workspace_root = workspace_root;
-            state.stdlib_path = stdlib_path;
+            state.workspace = workspace_root.map(|root| WorkspaceRoots::resolve(root, stdlib_path));
             state.client_supports_document_changes = supports_document_changes;
         }
         let cfg = cfg.unwrap_or_else(|error| {
@@ -626,8 +624,7 @@ impl LanguageServer for ReifyLanguageServer {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace_root = state.workspace_root.clone();
-        let stdlib_path = state.stdlib_path.clone();
+        let workspace = state.workspace.clone();
         // Snapshot all open documents so the blocking closure can check editor
         // buffers before falling back to disk. This avoids unnecessary I/O and
         // ensures unsaved changes are reflected in goto-def results.
@@ -646,14 +643,12 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::Definition, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(root) = workspace_root {
+                if let Some(roots) = workspace {
                     // Build a resolver closure using ModuleResolver for cross-file navigation.
-                    // Use explicit stdlib_path if configured; fall back to the dev-mode path
-                    // relative to workspace root.
-                    let stdlib_root =
-                        stdlib_path.unwrap_or_else(|| root.join("crates/reify-compiler/stdlib"));
-                    let resolver =
-                        reify_compiler::module_dag::ModuleResolver::new(root, stdlib_root);
+                    let resolver = reify_compiler::module_dag::ModuleResolver::new(
+                        roots.root,
+                        roots.stdlib_root,
+                    );
                     let resolve_import = |import_path: &str| -> Option<(Url, String)> {
                         let path = resolver.resolve_import_path(import_path).ok()?;
                         // Prefer editor buffer content over disk for open documents,
@@ -759,8 +754,7 @@ impl LanguageServer for ReifyLanguageServer {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace_root = state.workspace_root.clone();
-        let stdlib_path = state.stdlib_path.clone();
+        let workspace = state.workspace.clone();
         let open_docs = state.documents.snapshot_as_path_map();
         drop(state);
 
@@ -769,11 +763,11 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::PrepareRename, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(root) = workspace_root {
-                    let stdlib_root =
-                        stdlib_path.unwrap_or_else(|| root.join("crates/reify-compiler/stdlib"));
-                    let resolver =
-                        reify_compiler::module_dag::ModuleResolver::new(root, stdlib_root);
+                if let Some(roots) = workspace {
+                    let resolver = reify_compiler::module_dag::ModuleResolver::new(
+                        roots.root,
+                        roots.stdlib_root,
+                    );
                     let resolve_import = |import_path: &str| -> Option<(Url, String)> {
                         let path = resolver.resolve_import_path(import_path).ok()?;
                         let source = open_docs
@@ -820,8 +814,7 @@ impl LanguageServer for ReifyLanguageServer {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace_root = state.workspace_root.clone();
-        let stdlib_path = state.stdlib_path.clone();
+        let workspace = state.workspace.clone();
         // Snapshot open documents: a path-keyed map for resolve_import's
         // editor-buffer-over-disk fallback (and as the open-text override for
         // build_workspace_docs so the in-memory version wins over the disk copy).
@@ -842,9 +835,8 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::Rename, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(root) = workspace_root {
-                    let (workspace_docs, resolve_import) =
-                        build_cross_file_rig(&root, stdlib_path, open_docs);
+                if let Some(roots) = workspace {
+                    let (workspace_docs, resolve_import) = build_cross_file_rig(&roots, open_docs);
                     crate::references::compute_rename_cross_file(
                         primary_source,
                         &parsed,
@@ -881,7 +873,7 @@ impl LanguageServer for ReifyLanguageServer {
         let include_declaration = params.context.include_declaration;
 
         // κ (task 4210): references now follow the import graph. Assemble the same
-        // cross-file rig as goto_definition — workspace_root + ModuleResolver +
+        // cross-file rig as goto_definition — the workspace roots + ModuleResolver +
         // resolve_import (editor buffer over disk) + the open-document snapshot —
         // and run the parsing + blocking filesystem I/O per the server's
         // BlockingWorkPlacement (see crate::blocking_work).
@@ -890,8 +882,7 @@ impl LanguageServer for ReifyLanguageServer {
             Some(doc) => doc,
             None => return Ok(None),
         };
-        let workspace_root = state.workspace_root.clone();
-        let stdlib_path = state.stdlib_path.clone();
+        let workspace = state.workspace.clone();
         // Snapshot open documents: a path-keyed map for resolve_import's
         // editor-buffer-over-disk fallback (and as the open-text override for
         // build_workspace_docs so the in-memory version wins over the disk copy).
@@ -905,9 +896,8 @@ impl LanguageServer for ReifyLanguageServer {
             .run(LspMethod::References, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
-                if let Some(root) = workspace_root {
-                    let (workspace_docs, resolve_import) =
-                        build_cross_file_rig(&root, stdlib_path, open_docs);
+                if let Some(roots) = workspace {
+                    let (workspace_docs, resolve_import) = build_cross_file_rig(&roots, open_docs);
                     crate::references::compute_references_cross_file(
                         primary_source,
                         &parsed,
@@ -1086,16 +1076,17 @@ fn build_workspace_docs(root: &std::path::Path, open: &HashMap<PathBuf, String>)
 /// is the documented follow-up optimisation.
 #[allow(clippy::type_complexity)]
 fn build_cross_file_rig(
-    root: &std::path::Path,
-    stdlib_path: Option<PathBuf>,
+    roots: &WorkspaceRoots,
     open_docs: HashMap<PathBuf, String>,
 ) -> (
     Vec<(Url, String)>,
     impl Fn(&str) -> Option<(Url, String)>,
 ) {
-    let stdlib_root = stdlib_path.unwrap_or_else(|| root.join("crates/reify-compiler/stdlib"));
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(root.to_path_buf(), stdlib_root);
-    let workspace_docs = build_workspace_docs(root, &open_docs);
+    let resolver = reify_compiler::module_dag::ModuleResolver::new(
+        roots.root.clone(),
+        roots.stdlib_root.clone(),
+    );
+    let workspace_docs = build_workspace_docs(&roots.root, &open_docs);
     let resolve_import = move |import_path: &str| -> Option<(Url, String)> {
         let path = resolver.resolve_import_path(import_path).ok()?;
         let source = open_docs
@@ -2442,7 +2433,7 @@ mod tests {
         // Mirror goto_definition_resolves_imported_symbol_across_files: parts.ri on
         // disk declares `structure Hole`; main.ri (open) imports + constructs it.
         // Find-references on the main.ri `Hole` use must span BOTH files — proving
-        // the handler assembles the workspace rig (workspace_root + ModuleResolver +
+        // the handler assembles the workspace rig (the workspace roots + ModuleResolver +
         // resolve_import + workspace_docs) and calls the cross-file collector rather
         // than the single-file producer (which refuses cross-module symbols).
         let (service, _socket) = test_service();

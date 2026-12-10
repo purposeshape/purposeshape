@@ -21,6 +21,7 @@ pub mod server;
 pub mod symbols;
 #[cfg(test)]
 mod test_fixtures;
+mod workspace;
 
 /// Re-export test support types for cross-crate test use.
 #[cfg(any(test, feature = "test-support"))]

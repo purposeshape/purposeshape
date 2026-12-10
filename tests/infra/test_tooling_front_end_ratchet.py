@@ -68,7 +68,7 @@ def rows(root):
                 construct=STDLIB_ROOT_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
                 paths=production(root, (RUST_SOURCES, GUI_SOURCES)),
-                baseline=4, target=1,
+                baseline=1, target=1,
                 lowered_by="μ #8769 (reify_compiler::module_dag::dev_stdlib_root "
                            "is the one home)"),
         rcr.Row(row_id="stdlib-import-resolver",

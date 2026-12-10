@@ -1126,8 +1126,8 @@ async fn downstream_ops_after_malformed_initialize_without_initialized() {
 
         // Step 1: send initialize with a completely wrong payload type.
         // Uses json!(42) — the canonical malformed payload in this file — to guarantee
-        // serde rejects it before server.initialize() is ever called, so workspace_root
-        // and stdlib_path remain at their defaults.
+        // serde rejects it before server.initialize() is ever called, so the workspace
+        // roots remain unset.
         assert_malformed_params_returns_error(
             &lsp,
             "initialize",
@@ -1142,7 +1142,7 @@ async fn downstream_ops_after_malformed_initialize_without_initialized() {
 
         // Step 3: send textDocument/didOpen on the same (never-handshook) instance.
         // bracket_source() does not require stdlib resolution to parse, so compilation
-        // proceeds even without the workspace_root that initialize() would have set.
+        // proceeds even without the workspace roots that initialize() would have set.
         let did_open_result = lsp
             .handle_request(
                 "textDocument/didOpen",
