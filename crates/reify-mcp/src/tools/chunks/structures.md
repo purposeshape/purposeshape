@@ -54,6 +54,8 @@ sub motor : ElectricMotor { shaft_diameter = 8mm }
 sub vents : List<Vent>
 ```
 
+A specialization body takes parameter assignments and members only: a pragma or annotation inside it is rejected with an error.
+
 Parameters can be set in the curly-brace block. Omitted parameters get their default or remain `undef` — or set one to `auto` to let the solver choose it from the parent's constraints (see the `solving` chunk — topic `solving` of `reify_language_reference`, including its sub-instance caveat).
 
 A dimensioned value set in a `sub` block or passed to a constructor carries its unit. This is a

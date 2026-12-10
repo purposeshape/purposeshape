@@ -23,6 +23,8 @@ where needs_cooling {
 
 Desugars to per-declaration guards. `where` blocks do NOT introduce a new lexical scope.
 
+A pragma (`#name(…)`) is not accepted inside a `where` block and is reported as an error. Annotations on guarded `param`s and `let`s are accepted and attach as they do at body level.
+
 ## Else Clause
 
 ```reify-schematic
