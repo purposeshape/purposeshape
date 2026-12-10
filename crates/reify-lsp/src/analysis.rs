@@ -3,13 +3,12 @@ use std::sync::Arc;
 use reify_compiler::{CompiledModule, CompiledTypeAlias, CompiledUnit, EntityKind, ValueCellKind};
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::CheckResult;
-use reify_ast::{Declaration, ParsedModule};
-pub use reify_ast::{MemberSpanInfo, find_named_member_span};
+use reify_ast::{Declaration, ParsedModule, find_named_member_span};
 use reify_core::{ModulePath, SourceSpan, Type, ValueCellId};
 use reify_ir::Value;
 use tower_lsp::lsp_types::Url;
 
-use crate::decl_oracle::{enclosing_decl_at, module_name_from_uri};
+use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri};
 
 /// Information about a member declaration (param, let, or auto).
 pub struct MemberInfo<'a> {
@@ -238,31 +237,23 @@ impl AnalysisContext {
     /// Find the source span, doc comment, and owning declaration name for a
     /// named member in the parsed module.
     ///
-    /// When `enclosing_decl` is `Some`, only the declaration with that name is
-    /// searched; otherwise all declarations are searched in order.
+    /// When `enclosing_decl` is `Some`, only the member scope owned by the
+    /// entity of that name is searched; otherwise every member scope is
+    /// searched in order.
     fn find_parsed_member_span_and_doc(
         &self,
         name: &str,
         enclosing_decl: Option<&str>,
     ) -> Option<(SourceSpan, Option<&str>, &str)> {
-        for decl in &self.parsed.declarations {
-            let (members, decl_name) = match decl {
-                reify_ast::Declaration::Structure(s) => (&s.members, s.name.as_str()),
-                reify_ast::Declaration::Occurrence(o) => (&o.members, o.name.as_str()),
-                reify_ast::Declaration::Trait(t) => (&t.members, t.name.as_str()),
-                reify_ast::Declaration::Purpose(p) => (&p.members, p.name.as_str()),
-                _ => continue,
-            };
-            if let Some(target) = enclosing_decl
-                && decl_name != target
-            {
-                continue;
-            }
-            if let Some(info) = find_named_member_span(members, name) {
-                return Some((info.span, info.doc, decl_name));
-            }
-        }
-        None
+        self.parsed
+            .declarations
+            .iter()
+            .flat_map(Declaration::member_scopes)
+            .filter(|scope| enclosing_decl.is_none_or(|target| scope.owner == target))
+            .find_map(|scope| {
+                find_named_member_span(scope.members, name)
+                    .map(|info| (info.span, info.doc, scope.owner))
+            })
     }
 
     /// Look up the doc comment for a top-level entity (structure, fn, trait, enum, or
@@ -394,16 +385,12 @@ impl AnalysisContext {
         self.check_result.values.get(&id)
     }
 
-    /// Return the name of the structure/occurrence/trait/purpose whose span contains `offset`,
-    /// or `None` if the offset is outside all declarations.
+    /// Return the name of the innermost member-owning entity whose span
+    /// contains `offset`: a structure nested in a purpose when the offset is
+    /// inside it, otherwise the enclosing structure/occurrence/trait/purpose.
+    /// `None` outside every declaration, or inside one that owns no members.
     pub fn enclosing_decl_name_at(&self, offset: usize) -> Option<&str> {
-        enclosing_decl_at(&self.parsed.declarations, offset).and_then(|decl| match decl {
-            Declaration::Structure(s) => Some(s.name.as_str()),
-            Declaration::Occurrence(o) => Some(o.name.as_str()),
-            Declaration::Trait(t) => Some(t.name.as_str()),
-            Declaration::Purpose(p) => Some(p.name.as_str()),
-            _ => None,
-        })
+        innermost_member_scope_at(&self.parsed.declarations, offset).map(|scope| scope.owner)
     }
 
     /// Return a cause-set line for an undef member, or `None` when determined.
