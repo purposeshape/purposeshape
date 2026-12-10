@@ -96,6 +96,8 @@ def split_lines(text):
 
 
 LEXER_SPAWN = 'source "$1" && prog="$RUST_LEXER_AWK\n$2" && shift 2 && awk "$prog" "$@"'
+# The lib's LOCALE CONTRACT: a UTF-8 locale, never LC_ALL=C, whatever the caller exported.
+LEXER_LOCALE = {"LC_ALL": "C.UTF-8"}
 FILE_MARK, CODE_MARK, OPEN_MARK = "\x01", "|", "\x02"
 LEXER_DRIVER = r"""
 function _report_open(file,   state) {
@@ -125,7 +127,7 @@ def lex(sources, lexer_lib):
         result = subprocess.run(
             ["bash", "-c", LEXER_SPAWN, "bash", str(lexer_lib), LEXER_DRIVER],
             input=lexer_stream(sources).encode("utf-8", "surrogateescape"),
-            capture_output=True, env={**os.environ, "LC_ALL": "C"}, check=False)
+            capture_output=True, env={**os.environ, **LEXER_LOCALE}, check=False)
     except OSError as error:
         raise ScanError(f"{lexer_lib}: could not start the lexer: {error}") from None
     stderr = result.stderr.decode("utf-8", "replace").strip()
