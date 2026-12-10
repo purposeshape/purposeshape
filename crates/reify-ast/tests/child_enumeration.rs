@@ -1189,7 +1189,12 @@ fn summarize(scope: MemberScope<'_>) -> ScopeSummary {
             _ => "<not a param>".to_string(),
         })
         .collect();
-    (scope.owner.to_string(), param_names, scope.span, scope.origin)
+    (
+        scope.owner.to_string(),
+        param_names,
+        scope.span,
+        scope.origin,
+    )
 }
 
 fn scope_summaries(decl: &Declaration) -> Vec<ScopeSummary> {
