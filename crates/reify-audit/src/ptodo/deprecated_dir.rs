@@ -4,19 +4,23 @@
 //! `docs/prds/reify-audit-ptodo-detector.md` §22.
 
 /// One deprecated location: the directory glob a `metadata.files` cite must
-/// not use, and the document that deprecated it.
+/// not use, the directory that replaces it, and the document that deprecated
+/// it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct DeprecatedDir {
     pub(super) glob: &'static str,
+    pub(super) sanctioned: &'static str,
     pub(super) standard: &'static str,
 }
 
-/// Each entry names a directory a `metadata.files` cite must not use and the
-/// document that deprecated it. A new deprecation is one added line. Glob
-/// grammar: literal `/`-separated components, `**` for zero or more
-/// components, and a trailing `/` meaning the directory or anything under it.
+/// Each entry names a directory a `metadata.files` cite must not use, its
+/// sanctioned replacement, and the document that deprecated it. A new
+/// deprecation is one added entry. Glob grammar: literal `/`-separated
+/// components, `**` for zero or more components, and a trailing `/` meaning
+/// the directory or anything under it.
 pub(super) const DEPRECATED_DIRS: &[DeprecatedDir] = &[DeprecatedDir {
     glob: "docs/prds/**/fixtures/",
+    sanctioned: "tests/prd-gate/fixtures/", // pg-drift-dir:allow — a finding's evidence string, never walked or read
     standard: "tests/prd-gate/README.md → \"Where fixtures live\"",
 }];
 
@@ -105,6 +109,19 @@ mod tests {
                     .all(|c| !c.is_empty()),
                 "{} has an empty component",
                 dir.glob
+            );
+            assert!(
+                dir.sanctioned.ends_with('/') && !dir.sanctioned.starts_with('/'),
+                "{}'s sanctioned home {} must be a repo-relative directory ending with '/'",
+                dir.glob,
+                dir.sanctioned
+            );
+            assert_eq!(
+                deprecated_dir_of(dir.sanctioned),
+                None,
+                "{}'s sanctioned home {} is itself deprecated",
+                dir.glob,
+                dir.sanctioned
             );
             assert!(!dir.standard.is_empty(), "{} names no standard", dir.glob);
         }

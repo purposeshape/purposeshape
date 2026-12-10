@@ -2031,6 +2031,11 @@ mod inverse {
     const DEPRECATED: &str = "docs/prds/v0_6/fixtures/deprecated_dir_probe.ri";
     const SANCTIONED: &str = "tests/prd-gate/fixtures/deprecated_dir_probe.ri";
 
+    /// The directory [`SANCTIONED`] lies in, with its trailing `/`.
+    fn sanctioned_dir() -> &'static str {
+        &SANCTIONED[..=SANCTIONED.rfind('/').expect("SANCTIONED has a directory")]
+    }
+
     /// Each finding's kind and the `metadata.files` entry it cites, in order.
     fn kinds_and_cited_paths(findings: &[reify_audit::Finding]) -> Vec<(Kind, String)> {
         findings
@@ -2074,6 +2079,12 @@ mod inverse {
         assert!(
             matches!(&f.evidence()[0], EvidenceRef::MetadataFiles { entries } if entries == &[DEPRECATED.to_string()]),
             "MetadataFiles carrying exactly the cited path must be the first evidence: {:?}",
+            f.evidence(),
+        );
+        assert_eq!(
+            f.evidence().get(1),
+            Some(&EvidenceRef::File { path: sanctioned_dir().to_string() }),
+            "the sanctioned home must be the second evidence, as File: {:?}",
             f.evidence(),
         );
     }

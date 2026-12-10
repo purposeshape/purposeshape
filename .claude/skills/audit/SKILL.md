@@ -85,7 +85,7 @@ PTODO detects violations of the project's TODO citation invariant (per `docs/prd
 | `unknown-id` | Medium | Cited `#NNNN` not found in the task store's statuses (a sync race must not hard-fail verify) |
 | `task-cites-deleted-path` | Medium (advisory) | A non-terminal task's `metadata.files` path has git history but is no longer tracked |
 | `task-cites-renamed-path` | Medium (advisory) | A non-terminal task's `metadata.files` path was renamed; the new path is still tracked at HEAD and is named in the finding |
-| `task-cites-deprecated-dir` | Medium (advisory) | A non-terminal task's `metadata.files` path lies under a deprecated directory (e.g. `docs/prds/**/fixtures/`), whatever its git history; the finding names the standard that gives the sanctioned home |
+| `task-cites-deprecated-dir` | Medium (advisory) | A non-terminal task's `metadata.files` path lies under a deprecated directory (e.g. `docs/prds/**/fixtures/`), whatever its git history; the finding names the standard that deprecated it and carries the sanctioned directory as `File` evidence |
 
 Lanes added after η emit kinds this table does not list, `g-allow-orphaned` (High) among them. The current High-kind list is `references/modes.md` §4 PTODO notes.
 

@@ -1031,7 +1031,8 @@ fn dedup_in_place(ids: &mut Vec<u32>) {
 /// `metadata.files` path. A path under a deprecated directory
 /// ([`deprecated_dir_of`]) is checked FIRST, reading no git and whatever the
 /// path's existence: it emits a Medium `task-cites-deprecated-dir` finding
-/// naming the glob and its standard, and nothing else (PRD §22). Any other
+/// naming the glob, its standard and, as `File` evidence, the sanctioned
+/// directory that replaces it, and nothing else (PRD §22). Any other
 /// path absent from `tracked` (not an exact tracked file and not a directory
 /// prefix of one) is checked for git history via
 /// [`crate::GitOps::last_commit_for_path`], giving a three-way outcome:
@@ -1150,6 +1151,7 @@ fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding 
         detail,
     )
     .with_evidence(EvidenceRef::MetadataFiles { entries: vec![path.to_string()] })
+    .with_evidence(EvidenceRef::File { path: dir.sanctioned.to_string() })
 }
 
 /// The `metadata.files` entry an inverse-lane finding cites: the first entry

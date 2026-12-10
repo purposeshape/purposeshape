@@ -94,6 +94,13 @@ fn sweep_reports_a_cite_under_a_deprecated_dir() {
         "{:#}",
         findings[0]
     );
+    let sanctioned_dir = &SANCTIONED[..=SANCTIONED.rfind('/').expect("SANCTIONED has a directory")];
+    assert_eq!(
+        findings[0]["evidence"][1]["File"]["path"].as_str(),
+        Some(sanctioned_dir),
+        "the sanctioned home must reach the JSON as structured File evidence: {:#}",
+        findings[0]
+    );
 }
 
 /// "Reports none once the metadata sweep is complete": the same task, its cite
