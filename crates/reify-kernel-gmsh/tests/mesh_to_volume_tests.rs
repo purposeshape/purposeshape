@@ -389,12 +389,17 @@ fn p2_element_order_produces_stride_10_tet_indices() {
 /// The exact counts one real gmsh mesh of the unit cube yields at each element
 /// order, as measured at the base of kernel-interface ζ₃ (#8972), before that
 /// leaf moved the element-order degree and tet-stride tables onto
-/// `ElementOrderTag`. It is the refactor's behaviour pin: a changed
-/// `Mesh.ElementOrder` value, readback element-type code or stride moves a
-/// count, so these literals must hold unchanged after it.
+/// `ElementOrderTag`. It is the refactor's behaviour pin, and these literals
+/// must hold unchanged after it. A changed `Mesh.ElementOrder` value or
+/// readback element-type code moves the node count and the `tet_indices`
+/// length. A changed tet stride moves neither, since 1860 is a whole number of
+/// 4-node tets too, so the `stride` assertion reads the production
+/// `nodes_per_element()` against its literal, and the element count divides
+/// by that production stride.
 ///
-/// `stride` is a literal on purpose. Deriving it from `nodes_per_element()` or
-/// `nodes_per_tet()` would make the pin co-vary with the code it guards.
+/// Every expected value is a literal on purpose. Deriving one from
+/// `nodes_per_element()` or `nodes_per_tet()` would make the pin co-vary with
+/// the code it guards.
 ///
 /// `deterministic: true` is load-bearing. Under `MeshingOptions::default()`
 /// HXT runs on `available_parallelism()` threads and the count does not
@@ -450,8 +455,9 @@ fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts()
             pin.tet_index_len,
             "{order:?} tet_indices length"
         );
+        assert_eq!(vm.nodes_per_element(), pin.stride, "{order:?} stride");
         assert_eq!(
-            tet_indices.len() / pin.stride,
+            tet_indices.len() / vm.nodes_per_element(),
             pin.elements,
             "{order:?} element count"
         );
