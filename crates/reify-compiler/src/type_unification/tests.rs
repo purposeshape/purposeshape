@@ -221,6 +221,114 @@ fn type_mentions_conflicted_param_recurses_and_checks_membership() {
     ));
 }
 
+#[test]
+fn type_mentions_conflicted_param_keeps_its_pre_lambda_answers_on_nested_types() {
+    let conflicted: HashSet<String> = ["T".to_string()].into_iter().collect();
+    // Each shape places its leaf in exactly one child slot, at depth >= 2.
+    let shapes: Vec<(&str, fn(Type) -> Type)> = vec![
+        ("C<[Function([Int]) -> _]>", |leaf| Type::Applied {
+            name: "C".to_string(),
+            args: vec![Type::Function {
+                params: vec![Type::Int],
+                return_type: Box::new(leaf),
+            }],
+        }),
+        ("Option<Map<Int, _>>", |leaf| {
+            Type::Option(Box::new(Type::Map(Box::new(Type::Int), Box::new(leaf))))
+        }),
+        ("Map<Option<_>, Int>", |leaf| {
+            Type::Map(Box::new(Type::Option(Box::new(leaf))), Box::new(Type::Int))
+        }),
+        ("Union[Int, Projection(_)::M]", |leaf| {
+            Type::Union(vec![
+                Type::Int,
+                Type::Projection {
+                    base: Box::new(leaf),
+                    member: "M".to_string(),
+                },
+            ])
+        }),
+        ("Union[List<_>, Int]", |leaf| {
+            Type::Union(vec![Type::List(Box::new(leaf)), Type::Int])
+        }),
+        ("List<Matrix<_>>", |leaf| {
+            Type::List(Box::new(Type::Matrix {
+                m: 3,
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Option<Tensor<_>>", |leaf| {
+            Type::Option(Box::new(Type::Tensor {
+                rank: 2,
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Set<Point<_>>", |leaf| {
+            Type::Set(Box::new(Type::Point {
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Keyed<Vector<_>>", |leaf| {
+            Type::Keyed(Box::new(Type::Vector {
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Range<Complex<Keyed<Set<_>>>>", |leaf| {
+            Type::Range(Box::new(Type::Complex(Box::new(Type::Keyed(Box::new(
+                Type::Set(Box::new(leaf)),
+            ))))))
+        }),
+        ("Field<List<_>, Scalar>", |leaf| Type::Field {
+            domain: Box::new(Type::List(Box::new(leaf))),
+            codomain: Box::new(Type::dimensionless_scalar()),
+        }),
+        ("Field<Scalar, List<_>>", |leaf| Type::Field {
+            domain: Box::new(Type::dimensionless_scalar()),
+            codomain: Box::new(Type::List(Box::new(leaf))),
+        }),
+        ("Function([Set<_>, Int]) -> Int", |leaf| Type::Function {
+            params: vec![Type::Set(Box::new(leaf)), Type::Int],
+            return_type: Box::new(Type::Int),
+        }),
+        ("Function([Int, Set<_>]) -> Int", |leaf| Type::Function {
+            params: vec![Type::Int, Type::Set(Box::new(leaf))],
+            return_type: Box::new(Type::Int),
+        }),
+        ("C<[Option<_>, Int]>", |leaf| Type::Applied {
+            name: "C".to_string(),
+            args: vec![Type::Option(Box::new(leaf)), Type::Int],
+        }),
+        ("C<[Int, Option<_>]>", |leaf| Type::Applied {
+            name: "C".to_string(),
+            args: vec![Type::Int, Type::Option(Box::new(leaf))],
+        }),
+    ];
+    // (label, leaf, expected answer when the leaf sits in any shape's slot)
+    let leaves = [
+        ("conflicted TypeParam T", tp("T"), true),
+        ("unconflicted TypeParam U", tp("U"), false),
+        (
+            "dimension param ScalarParam T",
+            Type::ScalarParam("T".to_string()),
+            false,
+        ),
+        ("concrete Scalar", Type::dimensionless_scalar(), false),
+    ];
+    for (shape_label, shape) in &shapes {
+        for (leaf_label, leaf, expected) in &leaves {
+            assert_eq!(
+                type_mentions_conflicted_param(&shape(leaf.clone()), &conflicted),
+                *expected,
+                "{shape_label} with _ = {leaf_label}"
+            );
+        }
+    }
+}
+
 // ── task 4235 ζ: unify dimension-slot binding (D8) ───────────────────────
 
 /// (a) `unify(ScalarParam("Q"), Scalar{LENGTH})` binds Q → Scalar{LENGTH}.
