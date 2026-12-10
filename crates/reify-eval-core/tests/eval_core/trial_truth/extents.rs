@@ -193,27 +193,6 @@ fn narrowed_probe(family: &Family) -> Extent {
     }
 }
 
-/// `whole` where the walk of `family` as `kind` over it plays at most
-/// `WIDER_CASES_AT_MOST` cases, else `narrowed`.
-fn whole_or_narrowed(
-    family: &Family,
-    kind: KindOfFamily,
-    whole: Extent,
-    narrowed: impl FnOnce(&Family) -> Extent,
-) -> Extent {
-    match cases(family, kind, &whole) <= WIDER_CASES_AT_MOST {
-        true => whole,
-        false => narrowed(family),
-    }
-}
-
-/// The wider extent for a probe family `family`: `probe_whole` where its
-/// walk plays at most `WIDER_CASES_AT_MOST` cases, else `narrowed_probe`.
-pub fn probe_wider(family: &Family) -> Extent {
-    let whole = probe_whole(family);
-    whole_or_narrowed(family, KindOfFamily::Probe, whole, narrowed_probe)
-}
-
 /// The gate's extent for a solve family: under the reading solve, as the
 /// probe family's gate with the first deciding list, and each other
 /// deciding list on the problem in order read in order, cold; under the
@@ -265,11 +244,39 @@ fn narrowed_solve(family: &Family) -> Extent {
     }
 }
 
-/// The wider extent for a solve family `family`: `solve_whole` where its
-/// walk plays at most `WIDER_CASES_AT_MOST` cases, else `narrowed_solve`.
+/// The wider extent of a family as one kind of family, and the cases a walk
+/// over the family's whole extent as that kind plays.
+struct Wider {
+    whole_cases: usize,
+    extent: Extent,
+}
+
+/// The wider extent of `family` as `kind`: its whole extent where a walk
+/// over it plays at most `WIDER_CASES_AT_MOST` cases, else its narrowed one.
+fn wider(family: &Family, kind: KindOfFamily) -> Wider {
+    let (whole, narrowed): (Extent, fn(&Family) -> Extent) = match kind {
+        KindOfFamily::Probe => (probe_whole(family), narrowed_probe),
+        KindOfFamily::Solve => (solve_whole(family), narrowed_solve),
+    };
+    let whole_cases = cases(family, kind, &whole);
+    let extent = match whole_cases <= WIDER_CASES_AT_MOST {
+        true => whole,
+        false => narrowed(family),
+    };
+    Wider {
+        whole_cases,
+        extent,
+    }
+}
+
+/// The wider extent for a probe family `family`: `wider` as a probe family.
+pub fn probe_wider(family: &Family) -> Extent {
+    wider(family, KindOfFamily::Probe).extent
+}
+
+/// The wider extent for a solve family `family`: `wider` as a solve family.
 pub fn solve_wider(family: &Family) -> Extent {
-    let whole = solve_whole(family);
-    whole_or_narrowed(family, KindOfFamily::Solve, whole, narrowed_solve)
+    wider(family, KindOfFamily::Solve).extent
 }
 
 /// The gate's extent for a probe family whose row needs no route but
@@ -316,7 +323,7 @@ pub(super) fn one_filling(opener: Opener, deciding: Deciding) -> Extent {
 }
 
 mod tests {
-    use super::{WIDER_CASES_AT_MOST, probe_whole, probe_wider, solve_whole, solve_wider};
+    use super::{WIDER_CASES_AT_MOST, Wider, wider};
     use crate::trial_truth::families::every_family;
     use crate::trial_truth::template::KindOfFamily;
     use crate::trial_truth::walk::cases;
@@ -326,12 +333,11 @@ mod tests {
         let mut broken = Vec::new();
         for family in every_family() {
             for kind in [KindOfFamily::Probe, KindOfFamily::Solve] {
-                let (whole, wider) = match kind {
-                    KindOfFamily::Probe => (probe_whole(&family), probe_wider(&family)),
-                    KindOfFamily::Solve => (solve_whole(&family), solve_wider(&family)),
-                };
-                let whole = cases(&family, kind, &whole);
-                let played = cases(&family, kind, &wider);
+                let Wider {
+                    whole_cases: whole,
+                    extent,
+                } = wider(&family, kind);
+                let played = cases(&family, kind, &extent);
                 let within = played <= WIDER_CASES_AT_MOST;
                 let whole_where_it_fits = whole > WIDER_CASES_AT_MOST || played == whole;
                 if !within || !whole_where_it_fits {
