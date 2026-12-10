@@ -144,7 +144,7 @@ fn query_methods_route_to_the_query_pool() {
 /// The set half relates three hand-maintained arrays, which proves them consistent
 /// with each other and nothing more. So every `HANDLE_REQUEST_ARMS` entry is also
 /// driven through [`lsp_request_impl`] and must NOT come back with `reify-lsp`'s
-/// own `bridge::error_prefix::UNSUPPORTED_METHOD` (an `Ok`, or an `Err` from its
+/// own `UnsupportedLspMethod::MESSAGE_PREFIX` (an `Ok`, or an `Err` from its
 /// params parse, both mean the arm exists), while every `UNRECOGNISED_METHODS`
 /// entry MUST. A removed or renamed arm therefore reds here; a NEW arm nobody
 /// transcribed does not.
@@ -154,7 +154,7 @@ fn query_methods_route_to_the_query_pool() {
 /// row's answer.
 #[tokio::test]
 async fn the_classification_covers_every_dispatchable_method() {
-    use reify_lsp::bridge::error_prefix::UNSUPPORTED_METHOD;
+    use reify_lsp::lsp_method::UnsupportedLspMethod;
     use std::collections::BTreeSet;
 
     let ordered: BTreeSet<&str> = ORDERED_METHODS.into_iter().collect();
@@ -183,7 +183,7 @@ async fn the_classification_covers_every_dispatchable_method() {
         let bridge = LspBridge::new();
         if let Err(e) = lsp_request_impl(&bridge, method, "null".to_string()).await {
             assert!(
-                !e.starts_with(UNSUPPORTED_METHOD),
+                !e.starts_with(UnsupportedLspMethod::MESSAGE_PREFIX),
                 "`{method}` is listed in HANDLE_REQUEST_ARMS but \
                  `InProcessLsp::handle_request` answered with its \
                  unsupported-method fallthrough ({e:?}). Either the arm was \
@@ -207,7 +207,7 @@ async fn the_classification_covers_every_dispatchable_method() {
                  real arm and must be classified, not treated as unknown."
             ));
         assert!(
-            err.starts_with(UNSUPPORTED_METHOD),
+            err.starts_with(UnsupportedLspMethod::MESSAGE_PREFIX),
             "`{method:?}` must be rejected by the `other =>` fallthrough \
              specifically, not by some arm's params parse — otherwise (h)'s \
              unknown-method rows would be pinning the default against a method \

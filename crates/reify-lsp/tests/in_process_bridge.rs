@@ -8,7 +8,7 @@
 //! See `log_message_is_never_called_while_the_state_write_lock_is_held`.
 
 use reify_lsp::bridge::InProcessLsp;
-use reify_lsp::bridge::error_prefix;
+use reify_lsp::lsp_method::{LspMethod, UnsupportedLspMethod};
 use reify_lsp::server::{LogLine, NotificationSink, ReifyLanguageServer, ServerState};
 use reify_test_support::assert_warn_count;
 use reify_test_support::warn_counting_guard;
@@ -465,13 +465,17 @@ async fn diagnostics_captured_after_did_open_with_syntax_error() {
 }
 
 /// Malformed (non-object) params should return an Err containing
-/// [`error_prefix::INITIALIZE_PARAMS`].
+/// `LspMethod::Initialize.params_error_prefix()`.
 #[tokio::test]
 async fn initialize_with_malformed_params_returns_error() {
     hang_guard!(async {
         let lsp = InProcessLsp::new();
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
+        assert_malformed_params_returns_error(
+            &lsp,
+            "initialize",
+            LspMethod::Initialize.params_error_prefix(),
+        )
+        .await;
     });
 }
 
@@ -487,34 +491,30 @@ async fn notification_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
+            LspMethod::DidOpen.params_error_prefix(),
         )
         .await;
     });
 }
 
-/// An unknown/unsupported method name should return Err, not panic or silently succeed.
-///
-/// This documents the `other => Err(...)` arm of `handle_request`'s match expression.
+/// An unknown/unsupported method name returns Err with today's exact text, not a
+/// panic or a silent success.
 #[tokio::test]
 async fn unsupported_method_returns_error() {
     hang_guard!(async {
         let lsp = InProcessLsp::new();
 
-        let result = lsp.handle_request("textDocument/foobar", json!({})).await;
+        let err = lsp
+            .handle_request("textDocument/foobar", json!({}))
+            .await
+            .expect_err("an unsupported method must return Err");
+        assert_eq!(err, "unsupported LSP method: textDocument/foobar");
 
-        assert!(
-            result.is_err(),
-            "unsupported method should return Err, got: {:?}",
-            result
-        );
-        let err = result.unwrap_err();
-        // The constant covers the prefix; the method name appears as a suffix after the colon.
-        assert!(
-            err.contains(error_prefix::UNSUPPORTED_METHOD),
-            "error message should contain '{}', got: {err}",
-            error_prefix::UNSUPPORTED_METHOD
-        );
+        let err = lsp
+            .handle_request("", json!({}))
+            .await
+            .expect_err("an empty method name must return Err");
+        assert_eq!(err, "unsupported LSP method: ");
     });
 }
 
@@ -537,15 +537,15 @@ async fn initialize_with_invalid_field_type_returns_error() {
         );
         let err = result.unwrap_err();
         assert!(
-            err.contains(error_prefix::INITIALIZE_PARAMS),
+            err.contains(LspMethod::Initialize.params_error_prefix()),
             "error message should contain '{}', got: {err}",
-            error_prefix::INITIALIZE_PARAMS
+            LspMethod::Initialize.params_error_prefix()
         );
     });
 }
 
 /// Missing required `capabilities` field should return Err containing
-/// [`error_prefix::INITIALIZE_PARAMS`].
+/// `LspMethod::Initialize.params_error_prefix()`.
 ///
 /// `json!({})` is a valid JSON object, but `InitializeParams` requires a `capabilities`
 /// field. This tests that strict serde deserialization surfaces the missing-field error
@@ -563,9 +563,9 @@ async fn initialize_with_missing_capabilities_returns_error() {
         );
         let err = result.unwrap_err();
         assert!(
-            err.contains(error_prefix::INITIALIZE_PARAMS),
+            err.contains(LspMethod::Initialize.params_error_prefix()),
             "error message should contain '{}', got: {err}",
-            error_prefix::INITIALIZE_PARAMS
+            LspMethod::Initialize.params_error_prefix()
         );
     });
 }
@@ -667,7 +667,7 @@ async fn initialized_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "initialized",
-            error_prefix::INITIALIZED_PARAMS,
+            LspMethod::Initialized.params_error_prefix(),
         )
         .await;
     });
@@ -713,7 +713,7 @@ async fn did_open_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
+            LspMethod::DidOpen.params_error_prefix(),
         )
         .await;
     });
@@ -731,7 +731,7 @@ async fn did_change_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didChange",
-            error_prefix::DID_CHANGE_PARAMS,
+            LspMethod::DidChange.params_error_prefix(),
         )
         .await;
     });
@@ -783,7 +783,7 @@ async fn did_close_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/didClose",
-            error_prefix::DID_CLOSE_PARAMS,
+            LspMethod::DidClose.params_error_prefix(),
         )
         .await;
     });
@@ -835,7 +835,7 @@ async fn completion_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/completion",
-            error_prefix::COMPLETION_PARAMS,
+            LspMethod::Completion.params_error_prefix(),
         )
         .await;
     });
@@ -853,7 +853,7 @@ async fn hover_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/hover",
-            error_prefix::HOVER_PARAMS,
+            LspMethod::Hover.params_error_prefix(),
         )
         .await;
     });
@@ -871,7 +871,7 @@ async fn definition_with_malformed_params_returns_error() {
         assert_malformed_params_returns_error(
             &lsp,
             "textDocument/definition",
-            error_prefix::DEFINITION_PARAMS,
+            LspMethod::Definition.params_error_prefix(),
         )
         .await;
     });
@@ -1056,72 +1056,46 @@ mod completion_items_tests {
     }
 }
 
-/// Each `error_prefix` constant must actually appear in the error message
-/// returned when the corresponding method receives malformed params.
-///
-/// This test serves as a compile-time anchor: if a format-string prefix in
-/// bridge.rs is renamed, the constant definition must be updated too —
-/// otherwise this test will fail at runtime, catching the drift immediately.
+/// Every arm that reads params reports a malformed payload under its own
+/// method's `params_error_prefix`. Shutdown reads no params, so it has no
+/// malformed payload to report.
 #[tokio::test]
-async fn error_prefix_constants_match_actual_errors() {
+async fn every_params_reading_method_reports_its_own_params_error_prefix() {
     hang_guard!(async {
         let lsp = InProcessLsp::new();
-
-        // Verify each constant is contained in the error for its matching method.
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
+        for method in LspMethod::ALL
+            .into_iter()
+            .filter(|m| *m != LspMethod::Shutdown)
+        {
+            assert_malformed_params_returns_error(
+                &lsp,
+                method.as_str(),
+                method.params_error_prefix(),
+            )
             .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "initialized",
-            error_prefix::INITIALIZED_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didChange",
-            error_prefix::DID_CHANGE_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didClose",
-            error_prefix::DID_CLOSE_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/completion",
-            error_prefix::COMPLETION_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/hover",
-            error_prefix::HOVER_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/definition",
-            error_prefix::DEFINITION_PARAMS,
-        )
-        .await;
+        }
+    });
+}
 
-        // The unsupported-method constant covers the prefix portion of the error.
-        let result = lsp.handle_request("textDocument/foobar", json!({})).await;
-        assert!(result.is_err(), "unsupported method should return Err");
-        let err = result.unwrap_err();
-        assert!(
-            err.contains(error_prefix::UNSUPPORTED_METHOD),
-            "error should contain '{}', got: {err}",
-            error_prefix::UNSUPPORTED_METHOD
-        );
+/// B4: every member of the method set reaches a dispatch arm. Null params are
+/// enough to tell an arm (Ok, or its params error) from the unsupported-method
+/// fallthrough; each method gets a fresh server so `shutdown` cannot change a
+/// later answer.
+#[tokio::test]
+async fn every_lsp_method_dispatches_without_unsupported() {
+    hang_guard!(async {
+        for method in LspMethod::ALL {
+            let lsp = InProcessLsp::new();
+            if let Err(e) = lsp
+                .handle_request(method.as_str(), serde_json::Value::Null)
+                .await
+            {
+                assert!(
+                    !e.starts_with(UnsupportedLspMethod::MESSAGE_PREFIX),
+                    "{method} fell through to the unsupported-method error: {e}"
+                );
+            }
+        }
     });
 }
 
@@ -1155,8 +1129,12 @@ async fn downstream_ops_after_malformed_initialize_without_initialized() {
         // Uses json!(42) — the canonical malformed payload in this file — to guarantee
         // serde rejects it before server.initialize() is ever called, so workspace_root
         // and stdlib_path remain at their defaults.
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
+        assert_malformed_params_returns_error(
+            &lsp,
+            "initialize",
+            LspMethod::Initialize.params_error_prefix(),
+        )
+        .await;
 
         // Step 2: intentionally skip the `initialized` notification.
         // The `initialized()` handler is a no-op, so skipping it produces no server-side
