@@ -27,6 +27,7 @@ pub mod boundary_attachment;
 pub mod color;
 pub mod completeness;
 pub mod constraint;
+pub mod datum_projection;
 pub mod dense_sdf;
 pub mod direction;
 pub mod direction_decode;
