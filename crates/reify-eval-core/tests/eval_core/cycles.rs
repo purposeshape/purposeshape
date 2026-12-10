@@ -125,10 +125,10 @@ impl Kind for Choose {
         let condition = Ref::binding("if");
         let holds = match or_blocked(cx.read::<bool>(&condition).await, &condition) {
             Ok(holds) => *holds,
-            Err(answer) => return Produced::Outcome(answer),
+            Err(answer) => return Produced::Deterministic(answer),
         };
         let branch = Ref::binding(if holds { "then" } else { "else" });
-        Produced::Outcome(match or_blocked(cx.read::<i64>(&branch).await, &branch) {
+        Produced::Deterministic(match or_blocked(cx.read::<i64>(&branch).await, &branch) {
             Ok(value) => Outcome::of(*value),
             Err(answer) => answer,
         })
@@ -199,7 +199,7 @@ impl Kind for Plan {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         let of = Ref::binding("of");
-        Produced::Outcome(match or_blocked(cx.read::<Members>(&of).await, &of) {
+        Produced::Deterministic(match or_blocked(cx.read::<Members>(&of).await, &of) {
             Ok(members) => Outcome::of(i64::try_from(members.0.len()).expect("a few members")),
             Err(answer) => answer,
         })
@@ -222,9 +222,9 @@ impl Kind for PlanFirst {
     async fn run(cx: &Cx) -> Produced<Members> {
         let plan = Ref::binding("plan");
         if let Outcome::Failure(_) = cx.read::<i64>(&plan).await {
-            return Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at: plan }));
+            return Produced::Deterministic(Outcome::Failure(Failure::BlockedBy { at: plan }));
         }
-        Produced::Outcome(cx.read::<Members>(&Ref::binding("members")).await)
+        Produced::Deterministic(cx.read::<Members>(&Ref::binding("members")).await)
     }
 
     fn content(out: &Members) -> Option<Hash128> {
@@ -478,7 +478,7 @@ impl Kind for AfterASection {
             .exclusive(|kernel: &mut ToyKernel, section| kernel.make_box(1, section))
             .await;
         let then = Ref::binding("then");
-        Produced::Outcome(match or_blocked(cx.read::<i64>(&then).await, &then) {
+        Produced::Deterministic(match or_blocked(cx.read::<i64>(&then).await, &then) {
             Ok(value) => Outcome::of(*value),
             Err(answer) => answer,
         })

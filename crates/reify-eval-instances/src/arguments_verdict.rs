@@ -108,6 +108,10 @@ impl Judged {
     /// argument's guard is `undetermined_guard` where that guard is
     /// undefined, at its ref and of its class; `Err` is what the body
     /// answers instead.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+    )]
     fn add(
         &mut self,
         given: &Given,

@@ -86,10 +86,10 @@ impl<T: ConstantValue> Kind for Constant<T> {
     async fn run(cx: &Cx) -> Produced<T> {
         let held = match cx.read::<T>(&Ref::binding("value")).await {
             Outcome::Absent => cx.read::<Failure>(&Ref::binding("failure")).await,
-            Outcome::Value(value) => return Produced::Outcome(Outcome::Value(value)),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Value(value) => return Produced::Deterministic(Outcome::Value(value)),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
-        Produced::Outcome(match held {
+        Produced::Deterministic(match held {
             Outcome::Value(failure) => Outcome::Failure((*failure).clone()),
             Outcome::Absent => Outcome::Absent,
             Outcome::Failure(failure) => Outcome::Failure(failure),

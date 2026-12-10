@@ -2,7 +2,7 @@
 //! the core under test only, and which check and grade each fails.
 
 use reify_eval_core::{
-    Builder, Core, Cx, Hash128, Input, Kind, KindId, Outcome, Produced, Ref, Store, View,
+    Builder, Core, Cx, Hash128, Input, Kind, KindId, Outcome, Produced, Ref, View,
 };
 
 use super::extents::one_filling;
@@ -14,7 +14,7 @@ use super::fixed::unsupposable::{self, what_cannot_be_supposed};
 use super::mismatch::{Check, Failures, Grade};
 use super::openers::{
     Opener, ProbeWalking, ReadingKinds, ReadingSolve, ReadingSolved, Rule, Supposed, Supposing,
-    SupposingAny,
+    SupposingAny, probe_core,
 };
 use super::problem::{Problems, SetsOnTrial};
 use super::reached::Reached;
@@ -22,7 +22,6 @@ use super::reading::{OneViewAtATime, Reading, Views, WalkOfReads, read_through_e
 use super::template::{Family, Fillings, KindOfFamily};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, walk};
 use crate::probe::{Log, Probe, Saw, Sight};
-use crate::sequences::session::core_with_probe;
 use crate::toy::{self, Contented, Problem, Solution, SolvedPart};
 
 /// The checks `walked`, a walk on a core with a wrong kind, failed, each
@@ -74,7 +73,9 @@ impl Kind for OneMoreCell {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match <toy::Cell as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(sum)) => Produced::Outcome(Outcome::of(*sum + 1)),
+            Produced::Deterministic(Outcome::Value(sum)) => {
+                Produced::Deterministic(Outcome::of(*sum + 1))
+            }
             other => other,
         }
     }
@@ -100,10 +101,10 @@ impl<const DEPENDED: bool> Kind for FlaggingEvery<DEPENDED> {
 
     async fn run(cx: &Cx) -> Produced<Log> {
         match <Probe as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(log)) => {
+            Produced::Deterministic(Outcome::Value(log)) => {
                 let flagged = |saw: &Saw| Saw::of(saw.sight.clone(), DEPENDED);
                 let rows = log.0.iter().map(|row| row.iter().map(flagged).collect());
-                Produced::Outcome(Outcome::of(Log(rows.collect())))
+                Produced::Deterministic(Outcome::of(Log(rows.collect())))
             }
             honest => honest,
         }
@@ -113,7 +114,7 @@ impl<const DEPENDED: bool> Kind for FlaggingEvery<DEPENDED> {
 /// The core under test with `FlaggingEvery<DEPENDED>` in the probe's
 /// place.
 fn core_flagging_every<const DEPENDED: bool>(_: Opener, _: Views) -> Core {
-    core_with_probe::<FlaggingEvery<DEPENDED>>(Store::default())
+    probe_core::<FlaggingEvery<DEPENDED>>()
 }
 
 /// Views held together, but each candidate's reads made through the view
@@ -135,7 +136,7 @@ impl WalkOfReads for ViewsMixedUp {
 /// The core under test with the probe walking as `ViewsMixedUp` in the
 /// probe's place.
 fn core_with_views_mixed_up(_: Opener, _: Views) -> Core {
-    core_with_probe::<ProbeWalking<ViewsMixedUp>>(Store::default())
+    probe_core::<ProbeWalking<ViewsMixedUp>>()
 }
 
 /// Decides the first candidate, whatever its deciding constraints gave.
@@ -157,7 +158,9 @@ impl Kind for OneMorePart {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match <ReadingSolved<i64> as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(part)) => Produced::Outcome(Outcome::of(*part + 1)),
+            Produced::Deterministic(Outcome::Value(part)) => {
+                Produced::Deterministic(Outcome::of(*part + 1))
+            }
             other => other,
         }
     }
@@ -255,10 +258,10 @@ impl Kind for OpeningNoView {
         match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => {
                 let rows = problem.candidates.iter().map(|_| Vec::new());
-                Produced::Outcome(Outcome::of(Log(rows.collect())))
+                Produced::Deterministic(Outcome::of(Log(rows.collect())))
             }
-            Outcome::Absent => Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
     }
 }
@@ -266,7 +269,7 @@ impl Kind for OpeningNoView {
 #[test]
 fn a_probe_opening_no_view_fails_the_check_of_what_cannot_be_supposed() {
     let family = what_cannot_be_supposed(KindOfFamily::Probe);
-    let core = || core_with_probe::<OpeningNoView>(Store::default());
+    let core = probe_core::<OpeningNoView>;
     assert_eq!(
         checks_of(unsupposable::walk(&family, &core)),
         [(Check::NotSupposable, Grade::NotItsOwnRule)]
@@ -286,10 +289,10 @@ impl Kind for TryingNothing {
         match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => {
                 let first = problem.candidates.first().cloned().unwrap_or_default();
-                Produced::Outcome(Outcome::of(Solution(first)))
+                Produced::Deterministic(Outcome::of(Solution(first)))
             }
-            Outcome::Absent => Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
     }
 
@@ -335,9 +338,9 @@ impl Kind for OneMoreInALog {
             _ => saw.clone(),
         };
         match <Probe as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(log)) => {
+            Produced::Deterministic(Outcome::Value(log)) => {
                 let rows = log.0.iter().map(|row| row.iter().map(in_a_log).collect());
-                Produced::Outcome(Outcome::of(Log(rows.collect())))
+                Produced::Deterministic(Outcome::of(Log(rows.collect())))
             }
             honest => honest,
         }
@@ -347,7 +350,7 @@ impl Kind for OneMoreInALog {
 #[test]
 fn a_probe_misreporting_an_opener_its_trial_met_fails_k2() {
     let extent = one_filling(Opener::Probe, Deciding::Nothing);
-    let core = |_, _| core_with_probe::<OneMoreInALog>(Store::default());
+    let core = |_, _| probe_core::<OneMoreInALog>();
     assert_eq!(
         checks_failed(
             &an_opener_met_under_the_trial(),

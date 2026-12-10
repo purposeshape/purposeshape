@@ -8,7 +8,7 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 
 use reify_eval_core::{
@@ -167,10 +167,10 @@ impl Kind for Cell {
     async fn run(cx: &Cx) -> Produced<i64> {
         let sum = match sum(cx).await {
             Ok(Some(sum)) => sum,
-            Ok(None) => return Produced::Outcome(Outcome::Absent),
-            Err(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Ok(None) => return Produced::Deterministic(Outcome::Absent),
+            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
-        Produced::Outcome(match read_term(cx, &Ref::binding("divisor")).await {
+        Produced::Deterministic(match read_term(cx, &Ref::binding("divisor")).await {
             Ok(None) => Outcome::of(sum),
             Ok(Some(0)) => Outcome::Failure(Failure::OfKind {
                 kind: Self::ID,
@@ -198,7 +198,9 @@ impl Kind for NegatedCell {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match <Cell as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(value)) => Produced::Outcome(Outcome::of(-*value)),
+            Produced::Deterministic(Outcome::Value(value)) => {
+                Produced::Deterministic(Outcome::of(-*value))
+            }
             other => other,
         }
     }
@@ -222,10 +224,10 @@ impl Kind for Pair {
         for read in cx.read_all::<i64>(&refs).await {
             match read {
                 Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
+                other => return Produced::Deterministic(other),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -334,7 +336,7 @@ impl Kind for Call {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match called(cx).await {
+        Produced::Deterministic(match called(cx).await {
             Ok(total) => Outcome::of(total),
             Err(failure) => Outcome::Failure(failure),
         })
@@ -480,7 +482,7 @@ impl Kind for Scope {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<Members> {
-        Produced::Outcome(read_members(cx).await)
+        Produced::Deterministic(read_members(cx).await)
     }
 
     fn content(out: &Members) -> Option<Hash128> {
@@ -520,14 +522,14 @@ impl Kind for ScopeDeclaringByRun {
     async fn run(cx: &Cx) -> Produced<Members> {
         let u = match read_term(cx, &Ref::binding("u")).await {
             Ok(Some(u)) => u,
-            Ok(None) => return Produced::Outcome(Outcome::Absent),
-            Err(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Ok(None) => return Produced::Deterministic(Outcome::Absent),
+            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         if u != 0 {
             let c = cell_over([constant(2 * u)]);
             let _ = cx.child::<i64>(Step::named("c"), c).await;
         }
-        Produced::Outcome(read_members(cx).await)
+        Produced::Deterministic(read_members(cx).await)
     }
 
     fn content(out: &Members) -> Option<Hash128> {
@@ -562,10 +564,10 @@ impl Kind for Guard {
 
     async fn run(cx: &Cx) -> Produced<Members> {
         match cx.read::<bool>(&Ref::binding("condition")).await {
-            Outcome::Value(holds) if *holds => Produced::Outcome(read_members(cx).await),
-            Outcome::Value(_) => Produced::Outcome(Outcome::Absent),
-            Outcome::Absent => Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Value(holds) if *holds => Produced::Deterministic(read_members(cx).await),
+            Outcome::Value(_) => Produced::Deterministic(Outcome::Absent),
+            Outcome::Absent => Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
     }
 
@@ -608,16 +610,16 @@ impl Kind for Collection {
     async fn run(cx: &Cx) -> Produced<Elements> {
         let count = match cx.read::<i64>(&Ref::binding("count")).await {
             Outcome::Value(count) => u64::try_from(*count).unwrap_or(0),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         match cx.read::<Declaration>(&Ref::binding("element")).await {
-            Outcome::Value(element) => Produced::Outcome(Outcome::of(Elements {
+            Outcome::Value(element) => Produced::Deterministic(Outcome::of(Elements {
                 count,
                 element: (*element).clone(),
             })),
-            Outcome::Absent => Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
     }
 
@@ -779,15 +781,15 @@ impl Kind for Solve {
     async fn run(cx: &Cx) -> Produced<Solution> {
         let problem = match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => problem,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         for candidate in &problem.candidates {
             if holds(cx, candidate, problem.constraints).await {
-                return Produced::Outcome(Outcome::of(Solution(candidate.clone())));
+                return Produced::Deterministic(Outcome::of(Solution(candidate.clone())));
             }
         }
-        Produced::Outcome(Outcome::Failure(Failure::OfKind {
+        Produced::Deterministic(Outcome::Failure(Failure::OfKind {
             kind: Self::ID,
             code: NO_CANDIDATE_HOLDS,
         }))
@@ -913,17 +915,17 @@ impl<T: SolvedPart> Kind for Solved<T> {
         let solve = Ref::binding("solve");
         let solution = match cx.read::<Solution>(&solve).await {
             Outcome::Value(solution) => solution,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
             Outcome::Failure(_) => {
-                return Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at: solve }));
+                return Produced::Deterministic(Outcome::Failure(Failure::BlockedBy { at: solve }));
             }
         };
         let index = match cx.read::<i64>(&Ref::binding("part")).await {
             Outcome::Value(index) => *index,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
-        Produced::Outcome(part_as(&solution.0, index))
+        Produced::Deterministic(part_as(&solution.0, index))
     }
 
     fn content(out: &T) -> Option<Hash128> {
@@ -988,7 +990,7 @@ pub async fn read_int(cx: &Cx, name: &str) -> Result<Option<i64>, Failure> {
 
 /// An i64 answer as a kind gives it: none is absent.
 pub fn produced_int(read: Result<Option<i64>, Failure>) -> Produced<i64> {
-    Produced::Outcome(match read {
+    Produced::Deterministic(match read {
         Ok(Some(value)) => Outcome::of(value),
         Ok(None) => Outcome::Absent,
         Err(failure) => Outcome::Failure(failure),
@@ -1038,8 +1040,9 @@ pub struct BoxHandle(pub u32);
 
 impl Release<ToyKernel> for BoxHandle {
     fn release(self, kernel: &mut ToyKernel) {
-        kernel.boxes.remove(&self.0);
-        kernel.marked.remove(&self.0);
+        let mut boxes = kernel.world.boxes();
+        boxes.volumes.remove(&self.0);
+        boxes.marked.remove(&self.0);
         kernel.watch.live_boxes.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -1059,24 +1062,45 @@ impl PartialEq for BoxShape {
     }
 }
 
-/// Makes a box on the toy kernel from the side length bound at "side".
-pub struct Shape;
+/// Makes a box on the toy kernel from the side length bound at "side"
+/// (PRD 5.4), with the claim `DETERMINISTIC`: the toy shape claims its
+/// result deterministic, and its non-deterministic mode does not, as a
+/// mesher whose output may differ from run to run. Each mode is a kind of
+/// its own, with one body.
+pub struct ShapeIn<const DETERMINISTIC: bool>;
 
-impl Kind for Shape {
+pub type Shape = ShapeIn<true>;
+pub type NondetShape = ShapeIn<false>;
+
+impl<const DETERMINISTIC: bool> ShapeIn<DETERMINISTIC> {
+    fn claimed(outcome: Outcome<BoxShape>) -> Produced<BoxShape> {
+        if DETERMINISTIC {
+            Produced::Deterministic(outcome)
+        } else {
+            Produced::NotDeterministic(outcome)
+        }
+    }
+}
+
+impl<const DETERMINISTIC: bool> Kind for ShapeIn<DETERMINISTIC> {
     type Out = BoxShape;
-    const ID: KindId = KindId("toy.shape");
+    const ID: KindId = if DETERMINISTIC {
+        KindId("toy.shape")
+    } else {
+        KindId("toy.shape.nondeterministic")
+    };
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<BoxShape> {
         let side = match cx.read::<i64>(&Ref::binding("side")).await {
             Outcome::Value(side) => *side,
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Self::claimed(Outcome::Failure(failure)),
+            Outcome::Absent => return Self::claimed(Outcome::Absent),
         };
         let (handle, built_on) = cx
             .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
             .await;
-        Produced::Outcome(Outcome::of(BoxShape {
+        Self::claimed(Outcome::of(BoxShape {
             handle,
             volume: side * side * side,
             built_on,
@@ -1087,6 +1111,12 @@ impl Kind for Shape {
 /// A shape whose side is the host-named input `side`.
 pub fn shape(side: &str) -> Declaration {
     Declaration::new(Shape::ID).bind("side", Binding::Input(InputKey::named(side)))
+}
+
+/// A shape in its non-deterministic mode whose side is the host-named
+/// input `side`.
+pub fn nondet_shape(side: &str) -> Declaration {
+    Declaration::new(NondetShape::ID).bind("side", Binding::Input(InputKey::named(side)))
 }
 
 /// Reads the box at "shape" and measures it in a section on the toy
@@ -1101,13 +1131,13 @@ impl Kind for Measure {
     async fn run(cx: &Cx) -> Produced<i64> {
         let shape = match cx.read::<BoxShape>(&Ref::binding("shape")).await {
             Outcome::Value(shape) => shape,
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         let volume = cx
             .exclusive(move |kernel: &mut ToyKernel, _| kernel.measure(shape.handle.0))
             .await;
-        Produced::Outcome(Outcome::of(volume))
+        Produced::Deterministic(Outcome::of(volume))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -1145,17 +1175,18 @@ impl Wrap for Plain {
 /// Every PRD toy kind built so far (PRD 5.4), with its registration: the
 /// one list `with_every_kind` registers and the two-places table must
 /// cover. A kind added here needs a two-places entry.
-pub const TOY_KINDS: [(KindId, Register); 10] = toy_kinds::<Plain>();
+pub const TOY_KINDS: [(KindId, Register); 11] = toy_kinds::<Plain>();
 
 /// Every PRD toy kind, each registered as `W` wraps it, under the id it
 /// is registered with.
-const fn toy_kinds<W: Wrap>() -> [(KindId, Register); 10] {
+const fn toy_kinds<W: Wrap>() -> [(KindId, Register); 11] {
     [
         registered::<W::Of<Cell>>(),
         registered::<W::Of<Scope>>(),
         registered::<W::Of<Guard>>(),
         registered::<W::Of<Collection>>(),
         registered::<W::Of<Shape>>(),
+        registered::<W::Of<NondetShape>>(),
         registered::<W::Of<Measure>>(),
         registered::<W::Of<Call>>(),
         registered::<W::Of<Solve>>(),
@@ -1307,12 +1338,30 @@ impl GateKeeper {
 }
 
 pub struct ToyKernel {
-    /// The volume of each live box, by handle.
-    boxes: BTreeMap<u32, i64>,
-    marked: BTreeSet<u32>,
-    made: u32,
+    world: World,
     watch: Watch,
     gate: Option<Gate>,
+}
+
+/// Where the toy kernel keeps its boxes: every kernel made in one world
+/// reaches every box made in it, and hands out handles unique in it, so a
+/// core handed a shape another core made can measure it. A kernel locks
+/// its world only inside a section.
+#[derive(Clone, Default)]
+pub struct World(Arc<Mutex<Boxes>>);
+
+impl World {
+    fn boxes(&self) -> MutexGuard<'_, Boxes> {
+        self.0.lock().expect("no holder panics")
+    }
+}
+
+#[derive(Default)]
+struct Boxes {
+    /// The volume of each live box, by handle.
+    volumes: BTreeMap<u32, i64>,
+    marked: BTreeSet<u32>,
+    made: u32,
 }
 
 impl ToyKernel {
@@ -1335,47 +1384,57 @@ impl ToyKernel {
         if section.cancelled() {
             self.watch.saw_cancelled.store(true, Ordering::SeqCst);
         }
-        self.made += 1;
-        self.boxes.insert(self.made, side * side * side);
+        let made = {
+            let mut boxes = self.world.boxes();
+            boxes.made += 1;
+            let made = boxes.made;
+            boxes.volumes.insert(made, side * side * side);
+            made
+        };
         self.watch.live_boxes.fetch_add(1, Ordering::SeqCst);
         self.watch
             .sides_in_order
             .lock()
             .expect("no holder panics")
             .push(side);
-        (section.hold(BoxHandle(self.made)), thread::current().id())
+        (section.hold(BoxHandle(made)), thread::current().id())
     }
 
     /// The volume of the live box `handle`.
     pub fn measure(&self, handle: u32) -> i64 {
-        *self.boxes.get(&handle).expect("a held box is live")
+        *self
+            .world
+            .boxes()
+            .volumes
+            .get(&handle)
+            .expect("a held box is live")
     }
 
     pub fn mark(&mut self, handle: u32) {
-        self.marked.insert(handle);
+        self.world.boxes().marked.insert(handle);
     }
 
     pub fn is_marked(&self, handle: u32) -> bool {
-        self.marked.contains(&handle)
+        self.world.boxes().marked.contains(&handle)
     }
 }
 
-fn with_kernel(builder: Builder, watch: &Watch, gate: Option<Gate>) -> Core {
+fn with_kernel(builder: Builder, watch: &Watch, world: &World, gate: Option<Gate>) -> Core {
     let mut core = builder.build();
-    let watch = watch.clone();
-    core.add_resource(move || ToyKernel {
-        boxes: BTreeMap::new(),
-        marked: BTreeSet::new(),
-        made: 0,
-        watch,
-        gate,
-    });
+    let (world, watch) = (world.clone(), watch.clone());
+    core.add_resource(move || ToyKernel { world, watch, gate });
     core
 }
 
-/// A core whose toy kernel makes boxes without waiting.
+/// A core whose toy kernel, in a world of its own, makes boxes without
+/// waiting.
 pub fn ungated(builder: Builder, watch: &Watch) -> Core {
-    with_kernel(builder, watch, None)
+    ungated_in(builder, watch, &World::default())
+}
+
+/// A core whose toy kernel is in `world` and makes boxes without waiting.
+pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
+    with_kernel(builder, watch, world, None)
 }
 
 /// A core whose toy kernel holds each section on entry. The keeper comes
@@ -1387,7 +1446,7 @@ pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
         after_progress: None,
     };
     (
-        with_kernel(builder, watch, Some(gate)),
+        with_kernel(builder, watch, &World::default(), Some(gate)),
         GateKeeper {
             entry: entry_keeper,
             after_progress: None,
@@ -1406,7 +1465,10 @@ pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeepe
         entry: entry_keeper,
         after_progress: Some(after_keeper),
     };
-    (with_kernel(builder, watch, Some(gate)), keeper)
+    (
+        with_kernel(builder, watch, &World::default(), Some(gate)),
+        keeper,
+    )
 }
 
 pub fn core() -> Core {

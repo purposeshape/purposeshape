@@ -19,6 +19,7 @@ mod contents;
 mod cycles;
 mod debug_mode;
 mod demand_changes;
+mod determinism;
 mod ending;
 mod failures;
 mod fold;

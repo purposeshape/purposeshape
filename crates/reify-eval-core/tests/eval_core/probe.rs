@@ -69,10 +69,10 @@ impl Kind for Probe {
     async fn run(cx: &Cx) -> Produced<Log> {
         let problem = match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => problem,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
-        Produced::Outcome(Outcome::of(logged_trials(cx, &problem).await))
+        Produced::Deterministic(Outcome::of(logged_trials(cx, &problem).await))
     }
 }
 
@@ -138,7 +138,7 @@ impl Kind for DependedReads {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<Log>(&Ref::binding("log")).await {
+        Produced::Deterministic(match cx.read::<Log>(&Ref::binding("log")).await {
             Outcome::Value(log) => {
                 let reads = log.0.iter().flatten();
                 Outcome::of(reads.filter(|saw| saw.depended).count() as i64)

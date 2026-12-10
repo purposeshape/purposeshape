@@ -28,17 +28,17 @@ impl<E: Element> Kind for Total<E> {
     async fn run(cx: &Cx) -> Produced<i64> {
         let count = match cx.read::<i64>(&Ref::binding("count")).await {
             Outcome::Value(count) => u64::try_from(*count).expect("a non-negative count"),
-            other => return Produced::Outcome(other),
+            other => return Produced::Deterministic(other),
         };
         let elements: Vec<Wanted> = (0..count).map(|i| Wanted::from(element::<E>(i))).collect();
         let mut sum = 0;
         for read in cx.read_all::<i64>(&elements).await {
             match read {
                 Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
+                other => return Produced::Deterministic(other),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 
     fn content(out: &i64) -> Option<Hash128> {

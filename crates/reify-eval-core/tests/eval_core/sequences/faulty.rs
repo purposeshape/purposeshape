@@ -25,8 +25,8 @@ impl Kind for FaultyCell {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match <toy::Cell as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(value)) if hashes_to_a_tenth(*value) => {
-                Produced::Outcome(Outcome::of(*value + 1))
+            Produced::Deterministic(Outcome::Value(value)) if hashes_to_a_tenth(*value) => {
+                Produced::Deterministic(Outcome::of(*value + 1))
             }
             honest => honest,
         }
@@ -40,8 +40,9 @@ fn hashes_to_a_tenth(value: i64) -> bool {
 }
 
 /// A core with the faulty cell in the toy cell's place: the only builder
-/// that registers it, so no other test sees it.
-fn faulty_core(store: Store) -> Core {
+/// that registers it, so no other test sees it. It has no kernel, so no
+/// world.
+fn faulty_core(store: Store, _: &toy::World) -> Core {
     Builder::new()
         .kind::<FaultyCell>()
         .and_then(|builder| builder.kind::<toy::Scope>())

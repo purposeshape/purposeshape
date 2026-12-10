@@ -12,6 +12,8 @@ pub struct Counters {
     store_lookups: u64,
     index_entries_touched: u64,
     answers_rederived: u64,
+    determinism_reruns: u64,
+    reruns_not_compared_by_bits: u64,
 }
 
 impl Counters {
@@ -65,6 +67,26 @@ impl Counters {
         self.answers_rederived
     }
 
+    /// How many runs that claimed their result deterministic the debug mode
+    /// ran again to check the claim (`Builder::rerun_claims`); none unset.
+    /// A re-run moves no other counter: its body is not counted as a run,
+    /// and what it reads is given it from its first run, so it looks
+    /// nothing up and touches no index entry.
+    pub fn determinism_reruns(&self) -> u64 {
+        self.determinism_reruns
+    }
+
+    /// How many of those re-runs ended claiming determinism with a value
+    /// its kind does not hash by value, having made every request their
+    /// first run made: the core holds no bits of such a value it can see,
+    /// so of such a re-run only the requests were compared (contract 5.6).
+    /// A re-run that ended with a failure or absent is compared by its
+    /// content, and one that ended otherwise is reported, so neither is
+    /// counted. Counting one moves no other counter.
+    pub fn reruns_not_compared_by_bits(&self) -> u64 {
+        self.reruns_not_compared_by_bits
+    }
+
     pub(crate) fn count_body_run(&mut self, kind: KindId) {
         *self.body_runs.entry(kind).or_default() += 1;
     }
@@ -91,5 +113,13 @@ impl Counters {
 
     pub(crate) fn count_answer_rederived(&mut self) {
         self.answers_rederived += 1;
+    }
+
+    pub(crate) fn count_determinism_rerun(&mut self) {
+        self.determinism_reruns += 1;
+    }
+
+    pub(crate) fn count_rerun_not_compared_by_bits(&mut self) {
+        self.reruns_not_compared_by_bits += 1;
     }
 }
