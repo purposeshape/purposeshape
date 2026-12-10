@@ -94,7 +94,7 @@ type DecomposedTransform = (QuatComponents, [f64; 3], DimensionVector);
 ///
 /// This consolidates the destructure-and-validate pattern shared by
 /// `transform_compose`, `transform_log`, and — through
-/// [`classify_transform_operand_args`] — `transform_inverse` and
+/// [`classify_transform_operand`] — `transform_inverse` and
 /// `affine_from_transform`.
 fn decompose_transform(v: &Value) -> Option<DecomposedTransform> {
     let (rotation, translation) = match v {
@@ -326,6 +326,174 @@ pub(crate) fn compose_transforms(a: &Value, b: &Value) -> Value {
     }
 }
 
+/// The identity `Transform`: unit quaternion `(1, 0, 0, 0)` and a zero LENGTH translation.
+///
+/// The value the `"transform3_identity"` builtin returns. Never `Undef`.
+pub(crate) fn transform_identity() -> Value {
+    Value::Transform {
+        rotation: Box::new(Value::Orientation {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        }),
+        translation: Box::new(Value::Vector(vec![
+            Value::length(0.0),
+            Value::length(0.0),
+            Value::length(0.0),
+        ])),
+    }
+}
+
+/// Compute the SE(3) inverse `t⁻¹` (conjugate rotation, `−R⁻¹·t` translation).
+///
+/// Returns `Value::Undef` exactly where the `"transform_inverse"` builtin does: the
+/// operand fails [`classify_transform_operand`] (not a `Transform`, a malformed
+/// rotation, or a non-LENGTH translation — RULING #6089), or its quaternion fails the
+/// 1e-24 gate of `normalize_quat_input`. The output translation is LENGTH.
+pub(crate) fn transform_inverse(t: &Value) -> Value {
+    // A non-LENGTH translation is Undef here (RULING #6089) and explained
+    // by `diagnose`; the output translation is therefore LENGTH too.
+    let Ok((r_q, t)) = classify_transform_operand(t) else {
+        return Value::Undef;
+    };
+    // Normalize R first (1e-24 gate — see normalize_quat_input).
+    let r_n = match normalize_quat_input(r_q) {
+        Some(q) => q,
+        None => return Value::Undef,
+    };
+    // Inverse rotation = conjugate (for unit quaternion).
+    // r_n is guaranteed unit by normalize_quat_input; quat_conj of a
+    // unit quaternion is unit, so no renormalize is needed here.
+    let r_inv = quat_conj(r_n);
+    debug_assert!(quaternion_is_finite(r_inv.0, r_inv.1, r_inv.2, r_inv.3));
+    let r_inv_val = Value::Orientation {
+        w: r_inv.0,
+        x: r_inv.1,
+        y: r_inv.2,
+        z: r_inv.3,
+    };
+    // Inverse translation: t_inv = -R^-1 * t.
+    let (rtx, rty, rtz) = quat_rotate(r_inv, t[0], t[1], t[2]);
+    Value::Transform {
+        rotation: Box::new(r_inv_val),
+        translation: Box::new(Value::Vector(vec![
+            Value::length(-rtx),
+            Value::length(-rty),
+            Value::length(-rtz),
+        ])),
+    }
+}
+
+/// Compute the SE(3) logarithm of `t` as a twist `Map { angular: Vector3<Angle>,
+/// linear: Vector3<Length> }`.
+///
+/// Returns `Value::Undef` exactly where the `"transform_log"` builtin does: `t` is not a
+/// well-formed `Transform`, its translation is not LENGTH ([`TWIST_LINEAR_DIM`],
+/// RULING #6126), its quaternion fails the 1e-24 gate of `normalize_quat_input`, or a
+/// component of the result is non-finite.
+pub(crate) fn transform_log(t: &Value) -> Value {
+    let (r_q, t, t_dim) = match decompose_transform(t) {
+        Some(v) => v,
+        None => return Value::Undef,
+    };
+    // Transform translation convention (RULING #6126): the translation must be
+    // Vector3<Length> — LENGTH and nothing else, DIMENSIONLESS included. A
+    // non-LENGTH translation returns Undef here AND is explained by `diagnose`,
+    // which names the offending dimension rather than leaving a bare
+    // OpContractViolation note.
+    //
+    // `transform_exp` applies the identical `TWIST_LINEAR_DIM` gate to a twist's
+    // `linear` field, so both ends of the log↔exp seam agree on what they admit.
+    if t_dim != TWIST_LINEAR_DIM {
+        return Value::Undef;
+    }
+    let (tx, ty, tz) = (t[0], t[1], t[2]);
+    // Compute angular = orient_log(R): rotation vector ω.
+    let (rw, rx, ry, rz) = r_q;
+    // Normalize quaternion first (1e-24 gate — see normalize_quat_input).
+    let (nw, nx, ny, nz) = match normalize_quat_input((rw, rx, ry, rz)) {
+        Some(q) => q,
+        None => return Value::Undef,
+    };
+    // Canonicalize quaternion sign: q and -q represent the same SO(3)
+    // rotation. Flipping when nw < 0 ensures the small-angle Taylor
+    // branch always sees nw ≈ +1 (so ω = +2*(nx,ny,nz) for q≈identity,
+    // not −2*(nx,ny,nz) for q≈−identity). The general atan2 branch
+    // still produces the correct magnitude either way, but the sign
+    // of the rotation axis matches the canonical hemisphere only
+    // after this flip — so we apply it for both branches.
+    let (nw, nx, ny, nz) = if nw < 0.0 {
+        (-nw, -nx, -ny, -nz)
+    } else {
+        (nw, nx, ny, nz)
+    };
+    let v_norm = (nx * nx + ny * ny + nz * nz).sqrt();
+    const EPS: f64 = 1e-12;
+    let (wx, wy, wz) = if v_norm < EPS {
+        // Near-identity → ω ≈ 2*(x,y,z) (Taylor leading order).
+        (2.0 * nx, 2.0 * ny, 2.0 * nz)
+    } else {
+        let angle = 2.0 * v_norm.atan2(nw);
+        let scale = angle / v_norm;
+        (scale * nx, scale * ny, scale * nz)
+    };
+    if !wx.is_finite() || !wy.is_finite() || !wz.is_finite() {
+        return Value::Undef;
+    }
+    // Compute V_inv * t where V is the SE(3) left Jacobian.
+    // |ω|² is the squared magnitude of the rotation vector.
+    let theta_sq = wx * wx + wy * wy + wz * wz;
+    let theta = theta_sq.sqrt();
+    // Apply V_inv = I − 0.5*[ω]× + α*[ω]×², where
+    //   α = 1/|ω|² − cot(|ω|/2)/(2|ω|).
+    // For small |ω|, use Taylor: α ≈ 1/12 + |ω|²/720 + ...
+    // Use the small-angle Taylor when theta < ~1e-4 to keep FP accurate.
+    let alpha = if theta < 1.0e-4 {
+        1.0 / 12.0 + theta_sq / 720.0
+    } else {
+        let half = theta / 2.0;
+        let cot_half = half.cos() / half.sin();
+        1.0 / theta_sq - cot_half / (2.0 * theta)
+    };
+    // [ω]× t = ω × t (cross product).
+    let cx = wy * tz - wz * ty;
+    let cy = wz * tx - wx * tz;
+    let cz = wx * ty - wy * tx;
+    // [ω]×² t = ω × (ω × t).
+    let ccx = wy * cz - wz * cy;
+    let ccy = wz * cx - wx * cz;
+    let ccz = wx * cy - wy * cx;
+    let lx = tx - 0.5 * cx + alpha * ccx;
+    let ly = ty - 0.5 * cy + alpha * ccy;
+    let lz = tz - 0.5 * cz + alpha * ccz;
+    if !lx.is_finite() || !ly.is_finite() || !lz.is_finite() {
+        return Value::Undef;
+    }
+    let mut m = BTreeMap::new();
+    // The angular half is the rotation vector theta * n_hat, whose magnitude is
+    // an angle in radians, so it carries `TWIST_ANGULAR_DIM` (RULING #6080) —
+    // built through the SAME helper the linear half uses, so both halves of the
+    // emitted twist are constructed the same way.
+    m.insert(
+        Value::String("angular".to_string()),
+        Value::Vector(vec![
+            make_dimensioned_component(TWIST_ANGULAR_DIM, wx),
+            make_dimensioned_component(TWIST_ANGULAR_DIM, wy),
+            make_dimensioned_component(TWIST_ANGULAR_DIM, wz),
+        ]),
+    );
+    m.insert(
+        Value::String("linear".to_string()),
+        Value::Vector(vec![
+            make_dimensioned_component(t_dim, lx),
+            make_dimensioned_component(t_dim, ly),
+            make_dimensioned_component(t_dim, lz),
+        ]),
+    );
+    Value::Map(m)
+}
+
 // --- 3×3 linear algebra helpers for affine algebra (task γ) ---
 
 /// Multiply two 3×3 row-major matrices.
@@ -505,19 +673,7 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
         }
         "transform3_identity" => {
             if args.is_empty() {
-                Value::Transform {
-                    rotation: Box::new(Value::Orientation {
-                        w: 1.0,
-                        x: 0.0,
-                        y: 0.0,
-                        z: 0.0,
-                    }),
-                    translation: Box::new(Value::Vector(vec![
-                        Value::length(0.0),
-                        Value::length(0.0),
-                        Value::length(0.0),
-                    ])),
-                }
+                transform_identity()
             } else {
                 Value::Undef
             }
@@ -853,139 +1009,14 @@ pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
             if args.len() != 1 {
                 return Some(Value::Undef);
             }
-            let (r_q, t, t_dim) = match decompose_transform(&args[0]) {
-                Some(v) => v,
-                None => return Some(Value::Undef),
-            };
-            // Transform translation convention (RULING #6126): the translation must be
-            // Vector3<Length> — LENGTH and nothing else, DIMENSIONLESS included. A
-            // non-LENGTH translation returns Undef here AND is explained by `diagnose`,
-            // which names the offending dimension rather than leaving a bare
-            // OpContractViolation note.
-            //
-            // `transform_exp` applies the identical `TWIST_LINEAR_DIM` gate to a twist's
-            // `linear` field, so both ends of the log↔exp seam agree on what they admit.
-            if t_dim != TWIST_LINEAR_DIM {
-                return Some(Value::Undef);
-            }
-            let (tx, ty, tz) = (t[0], t[1], t[2]);
-            // Compute angular = orient_log(R): rotation vector ω.
-            let (rw, rx, ry, rz) = r_q;
-            // Normalize quaternion first (1e-24 gate — see normalize_quat_input).
-            let (nw, nx, ny, nz) = match normalize_quat_input((rw, rx, ry, rz)) {
-                Some(q) => q,
-                None => return Some(Value::Undef),
-            };
-            // Canonicalize quaternion sign: q and -q represent the same SO(3)
-            // rotation. Flipping when nw < 0 ensures the small-angle Taylor
-            // branch always sees nw ≈ +1 (so ω = +2*(nx,ny,nz) for q≈identity,
-            // not −2*(nx,ny,nz) for q≈−identity). The general atan2 branch
-            // still produces the correct magnitude either way, but the sign
-            // of the rotation axis matches the canonical hemisphere only
-            // after this flip — so we apply it for both branches.
-            let (nw, nx, ny, nz) = if nw < 0.0 {
-                (-nw, -nx, -ny, -nz)
-            } else {
-                (nw, nx, ny, nz)
-            };
-            let v_norm = (nx * nx + ny * ny + nz * nz).sqrt();
-            const EPS: f64 = 1e-12;
-            let (wx, wy, wz) = if v_norm < EPS {
-                // Near-identity → ω ≈ 2*(x,y,z) (Taylor leading order).
-                (2.0 * nx, 2.0 * ny, 2.0 * nz)
-            } else {
-                let angle = 2.0 * v_norm.atan2(nw);
-                let scale = angle / v_norm;
-                (scale * nx, scale * ny, scale * nz)
-            };
-            if !wx.is_finite() || !wy.is_finite() || !wz.is_finite() {
-                return Some(Value::Undef);
-            }
-            // Compute V_inv * t where V is the SE(3) left Jacobian.
-            // |ω|² is the squared magnitude of the rotation vector.
-            let theta_sq = wx * wx + wy * wy + wz * wz;
-            let theta = theta_sq.sqrt();
-            // Apply V_inv = I − 0.5*[ω]× + α*[ω]×², where
-            //   α = 1/|ω|² − cot(|ω|/2)/(2|ω|).
-            // For small |ω|, use Taylor: α ≈ 1/12 + |ω|²/720 + ...
-            // Use the small-angle Taylor when theta < ~1e-4 to keep FP accurate.
-            let alpha = if theta < 1.0e-4 {
-                1.0 / 12.0 + theta_sq / 720.0
-            } else {
-                let half = theta / 2.0;
-                let cot_half = half.cos() / half.sin();
-                1.0 / theta_sq - cot_half / (2.0 * theta)
-            };
-            // [ω]× t = ω × t (cross product).
-            let cx = wy * tz - wz * ty;
-            let cy = wz * tx - wx * tz;
-            let cz = wx * ty - wy * tx;
-            // [ω]×² t = ω × (ω × t).
-            let ccx = wy * cz - wz * cy;
-            let ccy = wz * cx - wx * cz;
-            let ccz = wx * cy - wy * cx;
-            let lx = tx - 0.5 * cx + alpha * ccx;
-            let ly = ty - 0.5 * cy + alpha * ccy;
-            let lz = tz - 0.5 * cz + alpha * ccz;
-            if !lx.is_finite() || !ly.is_finite() || !lz.is_finite() {
-                return Some(Value::Undef);
-            }
-            let mut m = BTreeMap::new();
-            // The angular half is the rotation vector theta * n_hat, whose magnitude is
-            // an angle in radians, so it carries `TWIST_ANGULAR_DIM` (RULING #6080) —
-            // built through the SAME helper the linear half uses, so both halves of the
-            // emitted twist are constructed the same way.
-            m.insert(
-                Value::String("angular".to_string()),
-                Value::Vector(vec![
-                    make_dimensioned_component(TWIST_ANGULAR_DIM, wx),
-                    make_dimensioned_component(TWIST_ANGULAR_DIM, wy),
-                    make_dimensioned_component(TWIST_ANGULAR_DIM, wz),
-                ]),
-            );
-            m.insert(
-                Value::String("linear".to_string()),
-                Value::Vector(vec![
-                    make_dimensioned_component(t_dim, lx),
-                    make_dimensioned_component(t_dim, ly),
-                    make_dimensioned_component(t_dim, lz),
-                ]),
-            );
-            Value::Map(m)
+            transform_log(&args[0])
         }
 
         "transform_inverse" => {
-            // A non-LENGTH translation is Undef here (RULING #6089) and explained
-            // by `diagnose`; the output translation is therefore LENGTH too.
-            let Ok((r_q, t)) = classify_transform_operand_args(args) else {
+            let [t] = args else {
                 return Some(Value::Undef);
             };
-            // Normalize R first (1e-24 gate — see normalize_quat_input).
-            let r_n = match normalize_quat_input(r_q) {
-                Some(q) => q,
-                None => return Some(Value::Undef),
-            };
-            // Inverse rotation = conjugate (for unit quaternion).
-            // r_n is guaranteed unit by normalize_quat_input; quat_conj of a
-            // unit quaternion is unit, so no renormalize is needed here.
-            let r_inv = quat_conj(r_n);
-            debug_assert!(quaternion_is_finite(r_inv.0, r_inv.1, r_inv.2, r_inv.3));
-            let r_inv_val = Value::Orientation {
-                w: r_inv.0,
-                x: r_inv.1,
-                y: r_inv.2,
-                z: r_inv.3,
-            };
-            // Inverse translation: t_inv = -R^-1 * t.
-            let (rtx, rty, rtz) = quat_rotate(r_inv, t[0], t[1], t[2]);
-            Value::Transform {
-                rotation: Box::new(r_inv_val),
-                translation: Box::new(Value::Vector(vec![
-                    Value::length(-rtx),
-                    Value::length(-rty),
-                    Value::length(-rtz),
-                ])),
-            }
+            transform_inverse(t)
         }
 
         "transform_compose" => {
@@ -1554,7 +1585,7 @@ fn decode_plane(v: &Value) -> Option<([f64; 3], DimensionVector, UnitVec3)> {
 /// read only the origin would emit a LENGTH rejection for a plane whose actual
 /// fault is a malformed normal.
 ///
-/// The same vocabulary serves [`classify_transform_operand_args`] (RULING
+/// The same vocabulary serves [`classify_transform_operand`] (RULING
 /// #6089), whose one diagnosable fault is likewise a non-LENGTH displacement
 /// operand.
 enum DatumFault {
@@ -1767,10 +1798,8 @@ fn classify_frame_at_args(args: &[Value]) -> Result<FrameParts, DatumFault> {
 /// [`TWIST_LINEAR_DIM`] and words its rejection per RULING #6126, a wording its
 /// CLI test pins. Converging it onto this predicate is #7625's, which owns that
 /// test.
-fn classify_transform_operand_args(
-    args: &[Value],
-) -> Result<(QuatComponents, [f64; 3]), DatumFault> {
-    let [operand @ Value::Transform { translation, .. }] = args else {
+fn classify_transform_operand(operand: &Value) -> Result<(QuatComponents, [f64; 3]), DatumFault> {
+    let Value::Transform { translation, .. } = operand else {
         return Err(DatumFault::Shape);
     };
     let Value::Vector(translation_items) = translation.as_ref() else {
@@ -1787,6 +1816,17 @@ fn classify_transform_operand_args(
         arg_name: "t.translation",
         rejection,
     })
+}
+
+/// [`classify_transform_operand`] for the builtins' argument slice: anything but
+/// exactly one argument is a `Shape` fault.
+fn classify_transform_operand_args(
+    args: &[Value],
+) -> Result<(QuatComponents, [f64; 3]), DatumFault> {
+    let [operand] = args else {
+        return Err(DatumFault::Shape);
+    };
+    classify_transform_operand(operand)
 }
 
 /// `midplane(a: Plane, b: Plane) -> Plane`: the bisecting plane.
@@ -2168,7 +2208,8 @@ fn classify_affine_map_args(args: &[Value]) -> Result<([[f64; 3]; 3], [f64; 3]),
 /// - **`affine_from_transform`** / **`transform_inverse`** (exactly 1 arg) — a
 ///   `Transform` operand whose TRANSLATION is not `Vector3<Length>` (RULING
 ///   #6089), named `t.translation`, read through
-///   [`classify_transform_operand_args`], the same classifier as the eval arms.
+///   [`classify_transform_operand_args`], which delegates to
+///   [`classify_transform_operand`], the same classifier the eval paths read.
 ///
 /// Invariant: the twist dimension arms consult [`TWIST_LINEAR_DIM`] and
 /// [`TWIST_ANGULAR_DIM`] — the SAME consts the eval gates use — and read BOTH twist
@@ -9903,7 +9944,11 @@ mod tests {
         let Value::Vector(items) = v else {
             panic!("{label}: expected a Vector3, got {v:?}");
         };
-        assert_eq!(items.len(), 3, "{label}: expected 3 components, got {items:?}");
+        assert_eq!(
+            items.len(),
+            3,
+            "{label}: expected 3 components, got {items:?}"
+        );
         for (i, item) in items.iter().enumerate() {
             assert!(
                 matches!(item, Value::Scalar { .. }) && item.dimension() == dimension,
@@ -9964,7 +10009,10 @@ mod tests {
         for (label, operand) in [
             ("non-Transform", Value::Real(1.0)),
             ("zero-norm quaternion", zero_norm_quat_transform()),
-            ("dimensionless translation", dimensionless_translation_transform()),
+            (
+                "dimensionless translation",
+                dimensionless_translation_transform(),
+            ),
         ] {
             assert!(
                 transform_inverse(&operand).is_undef(),
