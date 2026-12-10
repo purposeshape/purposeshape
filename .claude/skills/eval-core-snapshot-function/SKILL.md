@@ -233,6 +233,19 @@ What the 32 caught do not show: a variant that changes only how many index entri
     - `kept::take_over`: `*=` in place of `+=` on `removed`, at the keepers released and at the entries removed. By reading, `removed` feeds only `index_entries_touched`.
   - Timed out, with gate tests failed first, so caught by the gate as well:
     - `kept::take_over`: `-=` in place of `+=` on `removed` at the entries removed (4 failed: the depth chain and the ring walks).
+- `requests.rs`: 51 mutants: 26 caught, 6 missed, 14 unviable, 5 timed out. In every timeout of this run, `kept.rs`'s included, the two-cells chain walk was among those still running, also where other walks had already failed, at a host load of 190 to 230; the 942 s bound is tight for that walk at such a load.
+  - Missed:
+    - `Requests::any_on` always true.
+    - `Requests::wanting_any` empty.
+    - `CountOn::remove`: doing nothing; `+=` or `/=` in place of `-=`. Each leaves a snapshot counted as having a live request after its last one ends.
+    - `CountOn::any` always true.
+  - Timed out, with no gate test failed:
+    - `Requests::any_bounded_on` always true (the budgets walk and the two two-cells walks still running).
+  - Timed out, with gate tests failed first, so caught by the gate as well:
+    - `Requests::is_live` always true (1 failed: the budgets walk).
+    - `Requests::snapshot_of` always none (5 failed).
+    - `Requests::any_bounded_on` always false (1 failed: the budgets walk).
+    - `Requests::charge` charging nothing (1 failed: the budgets walk).
 
 To apply a variant again: make the edit, run the command under "Run it", read the printed session against the row, and `git checkout -- crates/reify-eval-core/src`.
 
