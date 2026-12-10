@@ -12,13 +12,13 @@ use super::families::{
     two_cells_one_reading_the_other,
 };
 use super::family::{DemandId, Family, SnapshotNo};
-use super::moves::{Alphabet, Move, On, RequestNo};
+use super::moves::{Alphabet, Move, On, RequestNo, Step, in_words};
 use super::reached::Count;
 use super::sessions::{Walk, walk};
 
 /// A walk and the counts it must reach above zero.
 pub(crate) struct GateWalk {
-    walk: Walk,
+    pub(crate) walk: Walk,
     required: Vec<Count>,
 }
 
@@ -45,21 +45,35 @@ impl GateWalk {
 
     /// Walks it, failing on a mismatch, or where a required count is zero.
     pub(crate) fn walked(&self) {
-        let Walk {
-            family, alphabet, ..
-        } = &self.walk;
+        let label = self.label();
         let reached = walk(&self.walk).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        println!("{}, {}: {reached}", family.name, alphabet.name);
+        println!("{label}: {reached}");
         let unreached = reached.unreached().into_iter();
         let missed: Vec<Count> = unreached
             .filter(|count| self.required.contains(count))
             .collect();
         assert!(
             missed.is_empty(),
-            "{}, {}: the walk left these counts at zero: {missed:?}",
-            family.name,
-            alphabet.name
+            "{label}: the walk left these counts at zero: {missed:?}"
         );
+    }
+
+    /// The walk's family and alphabet, and its setup in words where it has
+    /// one, which tells apart two walks of one family and alphabet.
+    fn label(&self) -> String {
+        let Walk {
+            family,
+            alphabet,
+            setup,
+            ..
+        } = &self.walk;
+        let named = format!("{}, {}", family.name, alphabet.name);
+        if setup.is_empty() {
+            return named;
+        }
+        let steps: Vec<Step> = setup.iter().copied().map(Step::Move).collect();
+        let words = in_words(family, &steps);
+        format!("{named} (after {})", words.steps.join("; "))
     }
 }
 
@@ -215,11 +229,11 @@ fn two_cells_apart_walked_with_budgets() {
     two_cells_apart_with_budgets().walked();
 }
 
-const FIRST: SnapshotNo = SnapshotNo(0);
+pub(crate) const FIRST: SnapshotNo = SnapshotNo(0);
 const SECOND: SnapshotNo = SnapshotNo(1);
 
 /// A request for `demand` on `on`, with no budget.
-fn open(on: On, demand: DemandId) -> Move {
+pub(crate) fn open(on: On, demand: DemandId) -> Move {
     Move::Open {
         on,
         demand,
@@ -530,6 +544,7 @@ pub(crate) fn a_measure_over_a_shape_as_a_chain() -> GateWalk {
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::BoundOfNothing,
     ];
     GateWalk::new(walk, &required)
@@ -590,6 +605,7 @@ pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
     ];
@@ -623,6 +639,61 @@ fn the_measure_requests_walk_replaces_and_ends_against_a_running_section() {
     let ended = [Move::End { request: first }, open(On::Held(FIRST), m)];
     assert!(walk_of.enumerates(&[&running[..], &replaced].concat()));
     assert!(walk_of.enumerates(&[&running[..], &ended].concat()));
+}
+
+/// After a request for [m] given a turn, which leaves s's section running,
+/// and a request for [m] on the edit of u, whose lookup of s meets the run
+/// of that box on the snapshot it was edited from: up to three more moves
+/// of the measure requests walk. The next turn or run joins the run in
+/// flight; after it, the joined run's own request ended while the joiner
+/// waits on it, the joiner's demand replaced, or a further edit.
+pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
+    let requests = a_measure_over_a_shape_as_requests().walk;
+    let family = &requests.family;
+    let m = family.demand_labelled("[m]");
+    let on_u = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let walk = Walk {
+        setup: vec![open(On::Held(FIRST), m), Move::Turn, open(on_u, m)],
+        longest: 3,
+        ..requests
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::SourceWithSectionInFlight,
+        Count::EndThatMattered,
+        Count::RunInFlightJoined,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_measure_over_a_shape_walked_joined() {
+    a_measure_over_a_shape_joined().walked();
+}
+
+/// After the join, the joined run's own request ended while the joiner
+/// waits on it; and the joiner's demand replaced by nothing, then the run's
+/// own request ended.
+#[test]
+fn the_joined_measure_walk_ends_the_joined_run_s_request_and_replaces_the_joiner_s_demand() {
+    let walk_of = a_measure_over_a_shape_joined().walk;
+    let nothing = walk_of.family.demand_labelled("[]");
+    let after = |moves: &[Move]| [&walk_of.setup[..], moves].concat();
+    let (starter, joiner) = (RequestNo(0), RequestNo(1));
+    let ended = [Move::Turn, Move::End { request: starter }, Move::Wait];
+    let replaced = [
+        Move::Turn,
+        Move::Replace {
+            request: joiner,
+            demand: nothing,
+        },
+        Move::End { request: starter },
+    ];
+    assert!(walk_of.enumerates(&after(&ended)));
+    assert!(walk_of.enumerates(&after(&replaced)));
 }
 
 /// Edits in a row from the latest snapshot, each request for [q]: the depth

@@ -1,0 +1,7 @@
+module hidden_type_main
+
+import hidden
+
+structure def Entry {
+    param p : Pick
+}

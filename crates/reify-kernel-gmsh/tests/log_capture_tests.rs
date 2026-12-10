@@ -6,13 +6,6 @@
 //! serialise against nor perturb the rest of this crate's gmsh tests. That
 //! separation is the point of `annotated` being a free function over
 //! `&[String]` rather than a method reading the live capture buffer.
-//!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On stub
-//! builds this file is empty and the test binary contains zero tests —
-//! preserving the all-OK posture of `cargo test -p reify-kernel-gmsh` on
-//! hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 use reify_ir::GeometryError;
 use reify_kernel_gmsh::log_capture::{LogCapture, MAX_APPENDED_LOG_LINES, annotated};

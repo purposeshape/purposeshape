@@ -1,4 +1,4 @@
-//! The one decoder of the fault envelope `wrap_occt_call` (`cpp/occt_wrapper.cpp`)
+//! The one decoder of the fault envelope `wrap_occt_call` (`cpp/occt_common.h`)
 //! puts in a bridge exception's `what()`.
 //!
 //! Grammar: `<tag><op>: <detail>` for a Contract fault, and

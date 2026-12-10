@@ -1,7 +1,8 @@
-//! Fixtures shared by the `MockGeometryKernel` handle-liveness test binaries,
-//! `mock_kernel_release.rs` and `mock_strict_handles.rs`. Cargo discovers only
-//! top-level `tests/*.rs` files as binaries, so this module is compiled into
-//! each of them rather than run on its own.
+//! Fixtures shared by the `MockGeometryKernel` behaviour test binaries
+//! (`mock_kernel_release.rs`, `mock_strict_handles.rs`,
+//! `mock_tessellation_output.rs`). Cargo discovers only top-level `tests/*.rs`
+//! files as binaries, so this module is compiled into each of them rather than
+//! run on its own.
 
 use reify_ir::{ElementOrderTag, GeometryOp, Value, VolumeConnectivity, VolumeMesh};
 

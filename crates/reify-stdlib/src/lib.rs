@@ -51,7 +51,7 @@ pub use tolerancing::diagnose as tolerancing_diagnose;
 /// push `Severity::Error` diagnostics into the `EvalContext` sink when
 /// `linear_combine` returns `Value::Undef` for a task-#10 failure mode
 /// (empty/unknown-case weights or incompatible meshes).
-pub use fea::diagnose as fea_diagnose;
+pub use fea::combine::diagnose as fea_diagnose;
 
 /// Public re-export of the affine-constructor diagnostic classifier (task β),
 /// which also carries the `transform_exp` `Twist.angular` dimension arm (#6080).
@@ -78,6 +78,15 @@ pub use geometry::diagnose as geometry_diagnose;
 /// the previously-accepted spelling fails loudly instead of yielding a bare
 /// `undef`.
 pub use orientation::diagnose as orientation_diagnose;
+
+/// The exact set of names the private orientation dispatcher evaluates.
+pub use orientation::ORIENTATION_DISPATCH_NAMES;
+
+/// The exact set of names the private geometry dispatcher evaluates.
+pub use geometry::GEOMETRY_DISPATCH_NAMES;
+
+/// The exact set of names the private direction dispatcher evaluates.
+pub use direction::DIRECTION_DISPATCH_NAMES;
 
 /// Public re-export of the `dir` builtin's post-`Value::Undef` classifier
 /// (direction-typing β). Drained by `crates/reify-expr/src/lib.rs`'s

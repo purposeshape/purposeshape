@@ -305,7 +305,7 @@ pub(crate) fn render_survey(run: &SurveyRun, inline: &SurveyRun, stamp: &SurveyS
     let _ = writeln!(md, "**Base commit:** `{}`", stamp.anchor);
     let _ = writeln!(
         md,
-        "**Tool:** `crates/reify-compiler/tests/harness_ctor_conformance_survey.rs`"
+        "**Tool:** `crates/reify-compiler/tests/harness_ctor_conformance_survey/generator.rs`"
     );
     md.push_str("**Design:** `docs/prds/struct-ctor-field-type-conformance.md` (task β, §8)\n");
     // Stated as two numbers, never their sum: the halves carry different

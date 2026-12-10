@@ -581,17 +581,19 @@ tasks:
       - crates/reify-compiler/stdlib/solver_buckling.ri
       expect: present
   - name: envelope_critical_load-is-a-bare-eval_builtin-with-no-overload-gate
-    binding: grep — `envelope_critical_load` is defined at crates/reify-stdlib/src/fea.rs:1455
+    binding: 'grep — `envelope_critical_load` is defined at crates/reify-stdlib/src/fea.rs:1455
       with ZERO `.ri` declarations anywhere under crates/reify-compiler/stdlib/, and
       is called directly from `.ri` at examples/buckling_multi_case_smoke.ri:57. It
-      requires args[1] to be a Value::Scalar but PROPAGATES that Scalar's dimension
-      verbatim into the returned "critical load".
+      requires args[1] to be a Value::Scalar but PROPAGATES that Scalar''s dimension
+      verbatim into the returned "critical load". PATH CORRECTED by #8717: crates/reify-stdlib/src/fea.rs
+      → crates/reify-stdlib/src/fea (trampoline-decode D8 partition); pattern and
+      expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: envelope_critical_load
       paths:
-      - crates/reify-stdlib/src/fea.rs
+      - crates/reify-stdlib/src/fea
       expect: present
   - name: shell_voxel_size-double-miss-with-zero-corpus-coverage
     binding: 'grep — crates/reify-compiler/stdlib/solver_elastic.ri:292 declares `param
@@ -609,16 +611,18 @@ tasks:
       - crates/reify-eval/src/shell_extract_compute.rs
       expect: absent
   - name: no-existing-test-needs-retargeting-for-the-propagation
-    binding: FALSIFIES PRD §9 ι's "retargets the test that pins the propagation (fea.rs:6502)".
+    binding: 'FALSIFIES PRD §9 ι''s "retargets the test that pins the propagation (fea.rs:6502)".
       `envelope_critical_load_dimension_propagates_from_reference` asserts FORCE-in
       -> FORCE-out, which stays GREEN under a FORCE gate. ι ADDS a negative twin rather
-      than retargeting.
+      than retargeting. PATH CORRECTED by #8717: crates/reify-stdlib/src/fea.rs →
+      crates/reify-stdlib/src/fea (trampoline-decode D8 partition); pattern and expect
+      unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: envelope_critical_load_dimension_propagates_from_reference
       paths:
-      - crates/reify-stdlib/src/fea.rs
+      - crates/reify-stdlib/src/fea
       expect: present
 - label: κ
   task_id: 5809

@@ -274,8 +274,8 @@ fn middot_with_parenthesised_operand_lowers_like_star_twin() {
 // scanner alone makes the CST CLEAN while `lower_unit_expr` still fails to
 // recognise the `·` operator and returns `None`; that `None` propagates
 // through `lower_quantity_literal` and `lower_let` as a DROPPED member, and
-// `check_and_lower!` never fires because it keys off `is_error()`/`has_error()` on
-// a CST that no longer has an error.  The result is a structure with ZERO members
+// the leaf guard `lower_guarded` never refuses because it keys off the CST's faults,
+// and the CST no longer has one.  The result is a structure with ZERO members
 // and ZERO diagnostics — the exact INV-SF-7 `parse-is-value-faithful`
 // ("well-typed WRONG value") shape.  A `unit_of`-style assertion alone cannot
 // catch it: it panics with "structure has no members", which reads like a parse
@@ -556,8 +556,8 @@ fn detached_unit_hint(binding: &str, number: &str, gap: &str, unit: &str) -> Str
 ///
 /// Mirrors `harness_syntax/parse_error_lookup.rs::only_error_starting_with` over
 /// `parse_shape_spanned`'s tuples.  This binary includes nothing from outside its
-/// own module directory (see `harness_syntax_lowering.rs`), so it cannot share
-/// that copy.
+/// own module directory (see WHICH HARNESS in
+/// `docs/contributor/harness-layout-contract.md`), so it cannot share that copy.
 #[track_caller]
 fn only_error_starting_with(
     errors: &[(String, reify_core::SourceSpan)],
@@ -615,7 +615,7 @@ fn connect_param_detached_unit_is_hinted_for_any_horizontal_gap() {
             "structure A {{ connect e1.p -> e2.p : Prismatic {{ neutral = 0.0{gap}mm }} }}"
         );
         let (_, _, errors) = parse_shape_spanned(&source);
-        let (message, span) = only_error_starting_with(&errors, "invalid connect: ");
+        let (message, span) = only_error_starting_with(&errors, "syntax error in connect body: ");
         assert_eq!(
             span.start,
             byte_of(&source, "mm", 0),
@@ -659,7 +659,7 @@ fn param_default_and_sub_override_carry_the_same_hint() {
         (
             "structure Leaf { param k : TranslationalStiffness = 1.0N/m }\n\
              structure S { sub l : Leaf { k = 1000.0 N/m } }",
-            "invalid sub: ",
+            "syntax error in structure body",
         ),
     ] {
         let (_, _, errors) = parse_shape_spanned(source);
@@ -681,7 +681,7 @@ fn fn_body_let_with_detached_unit_carries_the_hint() {
     let source = "fn f(x: Real) -> Real {\n  let y = 5 mm;\n  y\n}\n";
     let (_, _, errors) = parse_shape_spanned(source);
     let expected = format!(
-        "syntax error in function definition{}",
+        "invalid function definition: fn f(x: Real) -> Real {{…{}",
         detached_unit_hint("y", "5", " ", "mm")
     );
     let mm_at = byte_of(source, "mm", 0);

@@ -1,11 +1,11 @@
 //! Integration tests for the `mesh_volume` pipeline wrapper and its helpers.
 //!
-//! This file tests both the pure-Rust helpers (no `cfg(has_gmsh)` gate) and
-//! the FFI-backed orchestrating wrapper (`#[cfg(has_gmsh)]` module).
+//! This file tests both the pure-Rust helpers and the FFI-backed
+//! orchestrating wrapper.
 //!
-//! Pure-Rust helper tests run on every host — no libgmsh required.
-//! Integration tests that call `mesh_surface_to_volume_with_diagnostics` are
-//! inside the `with_libgmsh` module, gated with `#[cfg(has_gmsh)]`.
+//! The pure-Rust helper tests do not drive libgmsh. Integration tests that
+//! call `mesh_surface_to_volume_with_diagnostics` are inside the
+//! `with_libgmsh` module.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -465,10 +465,9 @@ fn resolve_mesh_size_emits_debug_event_recording_source_and_value() {
 }
 
 // ---------------------------------------------------------------------------
-// mesh_surface_to_volume_with_diagnostics — cfg(has_gmsh) wrapper tests
+// mesh_surface_to_volume_with_diagnostics — wrapper tests
 // ---------------------------------------------------------------------------
 
-#[cfg(has_gmsh)]
 mod with_libgmsh {
     use super::{slab_surface_mesh, unit_cube_mesh};
 

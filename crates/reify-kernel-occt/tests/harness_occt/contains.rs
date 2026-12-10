@@ -21,8 +21,6 @@
 //! - Unknown handle → `Err(QueryError::InvalidHandle)`.
 //! - Negative tolerance → `Err(QueryError::Kernel(ContractViolation))` (tolerance precondition).
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, KernelFault, QueryError, Value};
 

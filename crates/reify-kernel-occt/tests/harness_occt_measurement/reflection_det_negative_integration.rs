@@ -86,11 +86,9 @@
 //! for any non-SOLID/COMPSOLID/SHELL shape regardless of actual validity
 //! (see [`convex_fixtures`] for the full fixture-contract doc).
 
-#![cfg(has_occt)]
-
 use crate::common;
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
+use reify_kernel_occt::OcctKernel;
 
 // ---------------------------------------------------------------------------
 // Test 1 — det<0 reflection yields a valid, positive-volume solid
@@ -140,10 +138,6 @@ use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
 /// meaningless.
 #[test]
 fn both_reflection_paths_yield_valid_positive_volume_solids() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     for (name, source) in convex_fixtures(&mut kernel) {
@@ -532,10 +526,6 @@ fn flag_of(kernel: &OcctKernel, query: GeometryQuery) -> bool {
 /// meaningless rather than stricter.
 #[test]
 fn both_reflection_paths_tessellate_to_outward_wound_closed_manifold() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     for (name, source) in convex_fixtures(&mut kernel) {
@@ -608,10 +598,6 @@ fn assert_outward_wound_closed_manifold(mesh: &reify_ir::Mesh, what: &str) {
 /// sufficient.
 #[test]
 fn reflected_brep_step_export_bakes_geometry_and_emits_no_det_negative_placement() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     for (name, source) in convex_fixtures(&mut kernel) {
@@ -854,10 +840,6 @@ fn positive_x_3d_point_count(step_text: &str) -> usize {
 /// regression.**
 #[test]
 fn gtransform_path_is_lossy_unlike_setmirror() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
     let cylinder = build_cylinder(&mut kernel);
 

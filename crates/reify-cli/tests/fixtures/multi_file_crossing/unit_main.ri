@@ -1,0 +1,9 @@
+module unit_main
+
+import timeunits
+
+structure def Entry {
+    param span : Time = 2fortnight
+    let days = span / 86400s
+    constraint span > 1fortnight
+}

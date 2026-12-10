@@ -29,22 +29,10 @@
 //! with a Mesh-native kernel like Manifold, the dispatcher's BFS can now
 //! chain `BRep input → OCCT tessellate → Mesh BooleanUnion` automatically
 //! without duplicating the union logic in OCCT.
-//!
-//! # Stub-mode behavior
-//!
-//! When compiled without `cfg(has_occt)`, the `inventory::submit!` at the
-//! bottom of this module does not fire: `reify_eval::collect_registry()`
-//! returns an empty set, and the OCCT kernel cannot be instantiated.
-//! [`OCCT_KERNEL_NAME`] and [`occt_capability_descriptor`] remain publicly
-//! reachable so diagnostic surfaces (e.g. `gui/src-tauri/src/kernel_status.rs`)
-//! can display capability information without OCCT linked. Before treating
-//! either as evidence of runtime dispatchability, callers must also check
-//! `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)`.
 
 use reify_ir::{CapabilityDescriptor, Operation, ReprKind};
 
 use reify_ir::GeometryKernel;
-#[cfg(has_occt)]
 use reify_ir::KernelRegistration;
 
 /// Stable identifier for the OCCT kernel in the v0.2 multi-kernel registry.
@@ -61,12 +49,6 @@ use reify_ir::KernelRegistration;
 /// lookup in `reify-config` matches the registered adapter at runtime.
 /// Enforced by
 /// `crates/reify-config/tests/kernel_name_consistency.rs::occt_kernel_name_const_matches_kernel_id_display`.
-///
-/// # Stub-mode behavior
-///
-/// In stub mode (no `cfg(has_occt)`), no `inventory::submit!` fires; check
-/// `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)` before assuming
-/// OCCT is dispatchable — see the [module-level stub-mode note](self).
 pub const OCCT_KERNEL_NAME: &str = reify_core::KernelId::Occt.as_registry_name();
 
 /// Compiled-in OCCT native library version (task #4679).
@@ -90,12 +72,6 @@ pub const OCCT_KERNEL_VERSION: &str = "7.9.3";
 /// Owned return (`CapabilityDescriptor` by value) because the descriptor's
 /// `supports: Vec<...>` field is non-const-constructible — see
 /// `reify_types::KernelRegistration` doc for the full rationale.
-///
-/// # Stub-mode behavior
-///
-/// In stub mode (no `cfg(has_occt)`), no `inventory::submit!` fires; check
-/// `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)` before assuming
-/// OCCT is dispatchable — see the [module-level stub-mode note](self).
 pub fn occt_capability_descriptor() -> CapabilityDescriptor {
     use Operation::*;
     let supports = vec![
@@ -172,19 +148,12 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
 /// process-global state stays on one OS thread (per CLAUDE.md and the
 /// `gui/src-tauri/src/kernel_status.rs` "register only when available"
 /// pattern this submit mirrors).
-///
-/// Unconditionally compiled. Its body names `crate::OcctKernelHandle`, which
-/// is gated on `cfg(has_occt)`; build.rs fails closed without OCCT
-/// (kernel-interface PRD R5), so that cfg is always set and the handle is the
-/// real one. β₂ #8936 and β₃ #8957 sweep the gate.
 pub fn occt_factory() -> Box<dyn GeometryKernel> {
     Box::new(crate::OcctKernelHandle::spawn())
 }
 
-// `cfg(has_occt)` is always set since kernel-interface β₁ #8935 (build.rs
-// fails closed without OCCT), so this submit always fires; β₂ #8936 and
-// β₃ #8957 sweep the gate.
-#[cfg(has_occt)]
+// build.rs fails closed without OCCT (kernel-interface PRD R5), so this
+// submit always fires.
 inventory::submit! {
     KernelRegistration {
         name: OCCT_KERNEL_NAME,

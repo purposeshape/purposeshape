@@ -17,8 +17,9 @@ mod common;
 
 mod p5 {
 
-use crate::common::schema::{seed_db, insert_event, insert_task_completed_event};
+use crate::common::schema::{runs_db, seed_db, insert_event, insert_task_completed_event};
 use reify_audit::kind::{Kind, PdiagKind, PtodoKind, UnexaminedScope};
+use reify_audit::task_rows::{DbUse, Degradation, RunsDb, runs_db_degraded};
 use reify_audit::{
     AuditContext, ChangedSymbol, DeclSuppression, DoneProvenance, EvidenceRef, Finding, GitCommit,
     GitMethod, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TaskMetadata,
@@ -76,7 +77,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -405,7 +407,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -488,7 +491,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -586,7 +590,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -678,7 +683,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -750,7 +756,8 @@ mod tests {
         let task_metadata = HashMap::from([("6001".to_string(), meta)]);
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -856,87 +863,8 @@ mod tests {
         );
     }
 
-    /// Coverage gap pin — verifies the Err arm of `has_task_completed_event`
-    /// survives future refactors. No production-code change required; this
-    /// branch was added in amend e5e8932cb6 but never had a direct test.
-    ///
-    /// Trigger: open a bare `Connection::open_in_memory()` WITHOUT seeding the
-    /// schema. `stmt.prepare("SELECT 1 FROM events ...")` returns
-    /// `Err(SqliteFailure(... "no such table: events" ...))`, which exercises
-    /// the Err arm → Medium "runs.db unreadable" finding with EvidenceRef::RunsDb.
-    #[test]
-    fn runs_db_unreadable_emits_medium_breadcrumb() {
-        // Bare connection — no schema seeded, so `events` table does not exist.
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-
-        let git = MockGitOps::new();
-        let mut task_metadata = HashMap::new();
-        task_metadata.insert(
-            "8000".to_string(),
-            TaskMetadata {
-                task_id: "8000".to_string(),
-                status: "done".to_string(),
-                files: vec!["crates/x/foo.rs".to_string()],
-                done_provenance: Some(DoneProvenance {
-                    kind: Some("merged".to_string()),
-                    commit: Some("abc123".to_string()),
-                    note: None,
-                }),
-                title: "Wire foo into bar".to_string(),
-                prd: None,
-                consumer_ref: None,
-                audit_foundation: None,
-                done_at: None,
-                dependencies: vec![],
-                has_old_core_release: false,
-                has_deferred_watch: false,
-                trigger_met: false,
-                do_not_complete: false,
-                delivered_checks: vec![],
-            },
-        );
-
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
-            .with_tasks(task_metadata);
-
-        let findings = p5_phantom_done::check(&ctx);
-        assert_eq!(
-            findings.len(),
-            1,
-            "expected exactly one finding (runs.db unreadable); got {:?}",
-            findings
-        );
-        let f = &findings[0];
-        assert_eq!(f.pattern(), Pattern::P5PhantomDone);
-        assert_eq!(
-            f.severity(),
-            Severity::Medium,
-            "unreadable runs.db must emit Medium; got {:?}",
-            f.severity()
-        );
-        assert_eq!(f.subject_key(), "8000");
-        assert!(
-            f.summary().to_lowercase().contains("runs.db unreadable"),
-            "summary should mention 'runs.db unreadable'; got {:?}",
-            f.summary()
-        );
-        // Evidence must be RunsDb citing the events table and task_id.
-        let runsdb_ev = f.evidence().iter().find_map(|e| match e {
-            EvidenceRef::RunsDb { table, key } => Some((table, key)),
-            _ => None,
-        });
-        let (table, key) = runsdb_ev.expect("EvidenceRef::RunsDb must be present");
-        assert_eq!(table, "events");
-        assert!(
-            key.contains("8000"),
-            "RunsDb key should contain task_id '8000'; got {:?}",
-            key
-        );
-    }
-
     /// Degenerate Cargo.lock-only case: when `metadata.files` contains ONLY
-    /// `Cargo.lock` (no other entries to corroborate), the `is_cargo_lock_only`
+    /// `Cargo.lock` (no other entries to corroborate), the `lone_cargo_lock`
     /// guard's precondition is violated — there are no "other entries" that
     /// were covered by the diff to validate the low-noise claim. Should NOT
     /// downgrade to Low; instead fall through to sibling-FF rescue (empty) and
@@ -981,7 +909,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1085,7 +1014,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // Sanity: full check returns the single phantom finding.
@@ -1131,12 +1061,16 @@ mod tests {
     /// gap: no existing test exercises a context built with `.targeting(..)`.
     #[test]
     fn check_pre_done_equivalent_to_scoped_check() {
-        let conn = seed_db();
-        // Phantom-done task 5000 — same shape as check_pre_done_filters_to_single_task.
-        insert_task_completed_event(&conn, "5000");
-        // Phantom-done task 5001 — deliberately a second phantom so the target filter
-        // is load-bearing (without it scoped_findings would contain both 5000 and 5001).
-        insert_task_completed_event(&conn, "5001");
+        // One seeded runs.db per context, each holding the same events.
+        let seeded = || {
+            let conn = seed_db();
+            // Phantom-done task 5000 — same shape as check_pre_done_filters_to_single_task.
+            insert_task_completed_event(&conn, "5000");
+            // Phantom-done task 5001 — deliberately a second phantom so the target filter
+            // is load-bearing (without it scoped_findings would contain both 5000 and 5001).
+            insert_task_completed_event(&conn, "5001");
+            runs_db(conn)
+        };
 
         let mut git = MockGitOps::new();
         // Task 5000: claimed commit's diff doesn't cover the metadata file.
@@ -1209,11 +1143,13 @@ mod tests {
         let jc = MockJCodemunchOps::new();
 
         // ctx_a: no target filter — passed to check_pre_done with explicit task_id.
-        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(seeded())
             .with_tasks(task_metadata.clone());
 
         // ctx_b: scoped to task 5000 — passed to check (the periodic-sweep entry point).
-        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(seeded())
             .with_tasks(task_metadata)
             .targeting("5000");
 
@@ -1302,7 +1238,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345G");
@@ -1358,7 +1295,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GALL");
@@ -1443,7 +1381,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1510,7 +1449,8 @@ mod tests {
                 },
             );
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+                .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
             p5_phantom_done::check(&ctx)
         };
@@ -1649,7 +1589,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -1757,7 +1698,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // (a) must PASS the gate.
@@ -1894,7 +1836,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345DIR");
@@ -1950,7 +1893,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345INFRA");
@@ -2019,7 +1963,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345LSERR");
@@ -2093,7 +2038,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345LGERR");
@@ -2173,7 +2119,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIERR");
@@ -2237,7 +2184,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GINONE");
@@ -2303,7 +2251,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIMIX");
@@ -2368,7 +2317,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345PRIME");
@@ -2414,7 +2364,8 @@ mod tests {
                 pre_done_meta("6345SDIFF", "review", &["crates/reify-x/src/gone.rs"]),
             );
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+                .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
             p5_phantom_done::check_pre_done(&ctx, "6345SDIFF")
         };
@@ -2483,7 +2434,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6345CAP");
@@ -2547,7 +2499,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check_pre_done(&ctx, "6200");
@@ -2614,7 +2567,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2703,7 +2657,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2821,7 +2776,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2902,7 +2858,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -2997,7 +2954,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         p5_phantom_done::check(&ctx)
@@ -3137,7 +3095,8 @@ mod tests {
             },
         );
         let jc = InertJc;
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         for (caller, findings) in [
@@ -3229,7 +3188,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3341,7 +3301,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3429,7 +3390,8 @@ mod tests {
         // No callers returned → stranded.
         // (set_find_references not called → defaults to empty vec)
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3545,7 +3507,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3632,7 +3595,8 @@ mod tests {
             }],
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3712,7 +3676,8 @@ mod tests {
         );
         // No callers set → empty.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3793,7 +3758,8 @@ mod tests {
         );
         // No callers.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3890,7 +3856,8 @@ mod tests {
         );
         // No callers for either — nothing is rescued by find_references.
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -3923,7 +3890,6 @@ mod tests {
     /// id, no path.
     #[test]
     fn h2_run_level_unexamined_finding_is_about_no_task_and_no_path() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
         let mut task_metadata = HashMap::new();
@@ -3954,7 +3920,7 @@ mod tests {
                 delivered_checks: vec![],
             },
         );
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let f = p5_phantom_done::live_path_run_unexamined(&ctx, "E_JC_INDEX_STALE")
@@ -4025,7 +3991,8 @@ mod tests {
             "read body: timed out reading response",
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4141,7 +4108,8 @@ mod tests {
         );
         jc.set_find_references("crates/reify-compiler/src/compile.rs", "beta", vec![]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4421,7 +4389,8 @@ mod tests {
             }],
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         // REGR1: must produce at least one new-pattern finding.
@@ -4578,7 +4547,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4669,7 +4639,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4760,7 +4731,8 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
@@ -4857,10 +4829,11 @@ mod tests {
     }
 
     /// The sweep's P5PhantomDone findings over the one task `meta`.
-    fn sweep_phantom_done(conn: &Connection, git: &MockGitOps, meta: TaskMetadata) -> Vec<Finding> {
+    fn sweep_phantom_done(runs_db: RunsDb, git: &MockGitOps, meta: TaskMetadata) -> Vec<Finding> {
         let jc = MockJCodemunchOps::new();
         let tasks = HashMap::from([(meta.task_id.clone(), meta)]);
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), conn, git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_runs_db(runs_db)
             .with_tasks(tasks);
         p5_phantom_done::check(&ctx)
             .into_iter()
@@ -4897,7 +4870,7 @@ mod tests {
         git.set_log_grep("main", "7000", vec![]);
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7000", "merged", "reaped_7000", &["crates/x/a.rs"]),
         );
@@ -4915,7 +4888,7 @@ mod tests {
         git.set_log_grep_error("main", "7001", "fatal: unable to read pack");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7001", "merged", "reaped_7001", &["crates/x/a.rs"]),
         );
@@ -4932,7 +4905,7 @@ mod tests {
         git.set_path_tracked_on_error("main", "crates/x/a.rs", "fatal: unable to read tree");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7002", "merged", "reaped_7002", &["crates/x/a.rs"]),
         );
@@ -4949,7 +4922,7 @@ mod tests {
         git.set_log_grep_error("main", "7003", "fatal: unable to read pack");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7003", "merged", "stale_7003", &["crates/x/a.rs"]),
         );
@@ -4976,7 +4949,7 @@ mod tests {
         git.set_path_tracked_on_error("main", "crates/x/b.rs", "fatal: unable to read tree");
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7004", "merged", "stale_7004", &["crates/x/a.rs", "crates/x/b.rs"]),
         );
@@ -4999,7 +4972,7 @@ mod tests {
         git.set_path_tracked_on("main", "crates/x/a.rs", true);
 
         let findings = sweep_phantom_done(
-            &conn,
+            runs_db(conn),
             &git,
             swept_meta("7005", "merged", "stale_7005", &["crates/x/a.rs"]),
         );
@@ -5011,6 +4984,536 @@ mod tests {
             "the answered rescue's own verdict, unprefixed; got {:?}",
             f.detail()
         );
+    }
+
+    /// One sweep verdict as a comparable whole: severity, detail and evidence.
+    type Verdict = (Severity, String, Vec<EvidenceRef>);
+
+    fn verdict_of(findings: &[Finding]) -> Verdict {
+        assert_eq!(
+            findings.len(),
+            1,
+            "expected one P5PhantomDone; got {findings:?}"
+        );
+        let f = &findings[0];
+        (f.severity(), f.detail().to_string(), f.evidence().to_vec())
+    }
+
+    fn landing_commit(task_id: &str, sha: &str) -> GitCommit {
+        GitCommit {
+            sha: sha.to_string(),
+            subject: format!("Merge task/{task_id} into main ({sha})"),
+        }
+    }
+
+    fn cited(commit: &GitCommit) -> EvidenceRef {
+        EvidenceRef::Commit {
+            sha: commit.sha.clone(),
+            subject: commit.subject.clone(),
+        }
+    }
+
+    fn files_evidence(entries: &[&str]) -> EvidenceRef {
+        EvidenceRef::MetadataFiles {
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+        }
+    }
+
+    /// Without a task_completed event, the sweep asks its rescues in order:
+    /// the claimed commit's ancestry, then task-referencing commits on main,
+    /// then every declared file tracked on main. Case `first` enables rescue
+    /// `first` and every later one, so each row pins which rescue answers
+    /// first and exactly what it renders.
+    #[test]
+    fn the_no_completion_event_rescues_answer_in_order() {
+        const FILE: &str = "crates/x/a.rs";
+        let no_event_sweep = |task_id: &str, first: usize| -> (Vec<GitCommit>, Vec<Finding>) {
+            let claimed = format!("claimed_{task_id}");
+            let siblings = vec![
+                landing_commit(task_id, &format!("sib1_{task_id}")),
+                landing_commit(task_id, &format!("sib2_{task_id}")),
+            ];
+            let mut git = MockGitOps::new();
+            git.set_is_ancestor(&claimed, "main", first == 0);
+            git.set_log_grep(
+                "main",
+                task_id,
+                if first <= 1 { siblings.clone() } else { vec![] },
+            );
+            git.set_path_tracked_on("main", FILE, first <= 2);
+            let findings = sweep_phantom_done(
+                runs_db(seed_db()),
+                &git,
+                swept_meta(task_id, "merged", &claimed, &[FILE]),
+            );
+            (siblings, findings)
+        };
+
+        let (_, findings) = no_event_sweep("7100", 0);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "deliverable present (claimed commit is an ancestor of main); no \
+                 task_completed event in runs.db — stale/rebuilt provenance, not phantom-done"
+                    .to_string(),
+                vec![
+                    missing_event("7100"),
+                    EvidenceRef::Commit {
+                        sha: "claimed_7100".to_string(),
+                        subject: String::new(),
+                    },
+                ],
+            ),
+            "ancestry answers first"
+        );
+
+        let (siblings, findings) = no_event_sweep("7101", 1);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "task-id-referencing commit reachable on main (landed, not phantom-done); no \
+                 task_completed event in runs.db — stale/rebuilt provenance or reaped branch \
+                 (task 7101)"
+                    .to_string(),
+                vec![
+                    cited(&siblings[0]),
+                    cited(&siblings[1]),
+                    missing_event("7101")
+                ],
+            ),
+            "task-referencing commits answer second"
+        );
+
+        let (_, findings) = no_event_sweep("7102", 2);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "deliverable present on main (every metadata.files entry resolves to a tracked \
+                 path); no task_completed event in runs.db — stale/rebuilt provenance, not \
+                 phantom-done (task 7102)"
+                    .to_string(),
+                vec![files_evidence(&[FILE]), missing_event("7102")],
+            ),
+            "deliverables tracked on main answer third"
+        );
+
+        let (_, findings) = no_event_sweep("7103", 3);
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::High,
+                MERGED_NO_EVENT.to_string(),
+                vec![missing_event("7103")]
+            ),
+            "no rescue answers"
+        );
+    }
+
+    /// With a task_completed event, a claim whose own delta leaves declared
+    /// entries uncovered is asked its rescues in order: Cargo.lock-only
+    /// divergence, then task-referencing commits (a convergent fast-forward
+    /// when their deltas cover every uncovered entry, the pure-reachability
+    /// Low otherwise), then every declared file tracked on main. Each case
+    /// enables every later rescue too, so each row pins the order.
+    #[test]
+    fn the_uncovered_delta_rescues_answer_in_order() {
+        struct Case<'a> {
+            task_id: &'a str,
+            files: &'a [&'a str],
+            primary: &'a [&'a str],
+            sibling_deltas: &'a [&'a [&'a str]],
+            tracked: bool,
+        }
+        let uncovered_sweep = |case: &Case| -> (Vec<GitCommit>, Vec<Finding>) {
+            let claimed = format!("claimed_{}", case.task_id);
+            let mut git = MockGitOps::new();
+            git.set_diff_changed_paths(
+                "main",
+                &claimed,
+                case.primary.iter().map(|p| p.to_string()).collect(),
+            );
+            let mut siblings = Vec::new();
+            for (n, delta) in case.sibling_deltas.iter().enumerate() {
+                let sibling = landing_commit(case.task_id, &format!("sib{n}_{}", case.task_id));
+                git.set_diff_changed_paths(
+                    "main",
+                    &sibling.sha,
+                    delta.iter().map(|p| p.to_string()).collect(),
+                );
+                siblings.push(sibling);
+            }
+            git.set_log_grep("main", case.task_id, siblings.clone());
+            for f in case.files {
+                git.set_path_tracked_on("main", f, case.tracked);
+            }
+            let conn = seed_db();
+            insert_task_completed_event(&conn, case.task_id);
+            let findings = sweep_phantom_done(
+                runs_db(conn),
+                &git,
+                swept_meta(case.task_id, "merged", &claimed, case.files),
+            );
+            (siblings, findings)
+        };
+
+        let (_, findings) = uncovered_sweep(&Case {
+            task_id: "7110",
+            files: &["crates/x/a.rs", "Cargo.lock"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[&["Cargo.lock"]],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "Cargo.lock-only divergence: every other metadata.files entry corroborates; \
+                 main absorbed an unrelated lockfile change after this task merged"
+                    .to_string(),
+                vec![files_evidence(&["Cargo.lock"])],
+            ),
+            "Cargo.lock-only answers first"
+        );
+
+        let (siblings, findings) = uncovered_sweep(&Case {
+            task_id: "7111",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[
+                &["crates/x/b.rs"],
+                &["crates/y/unrelated.rs"],
+                &["crates/x/c.rs"],
+            ],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "convergent fast-forward: claimed commit not reachable but sibling commit(s) \
+                 on main cover every missing metadata.files entry"
+                    .to_string(),
+                vec![
+                    cited(&siblings[0]),
+                    cited(&siblings[2]),
+                    files_evidence(&["crates/x/b.rs", "crates/x/c.rs"]),
+                ],
+            ),
+            "siblings covering every uncovered entry answer second, citing contributors only"
+        );
+
+        let (siblings, findings) = uncovered_sweep(&Case {
+            task_id: "7112",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[&["crates/y/unrelated.rs"], &["crates/x/b.rs"]],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "task-id-referencing commit reachable on main (not phantom-done); claimed \
+                 commit unresolvable / diff unreliable — 1 metadata.files entries not \
+                 confirmed in sibling diffs (task 7112)"
+                    .to_string(),
+                vec![cited(&siblings[1]), files_evidence(&["crates/x/c.rs"])],
+            ),
+            "siblings covering part of the uncovered set cite the contributors only"
+        );
+
+        let (siblings, findings) = uncovered_sweep(&Case {
+            task_id: "7113",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[&["crates/y/unrelated.rs"], &[]],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "task-id-referencing commit reachable on main (not phantom-done); claimed \
+                 commit unresolvable / diff unreliable — 2 metadata.files entries not \
+                 confirmed in sibling diffs (task 7113)"
+                    .to_string(),
+                vec![
+                    cited(&siblings[0]),
+                    cited(&siblings[1]),
+                    files_evidence(&["crates/x/b.rs", "crates/x/c.rs"]),
+                ],
+            ),
+            "siblings covering nothing are all cited"
+        );
+
+        let (_, findings) = uncovered_sweep(&Case {
+            task_id: "7114",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[],
+            tracked: true,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "deliverable present on main (every metadata.files entry resolves to a tracked \
+                 file or directory) but claimed provenance commit not reachable — \
+                 stale-provenance, not phantom-done"
+                    .to_string(),
+                vec![files_evidence(&["crates/x/b.rs", "crates/x/c.rs"])],
+            ),
+            "deliverables tracked on main answer third, citing the uncovered entries"
+        );
+
+        let (_, findings) = uncovered_sweep(&Case {
+            task_id: "7115",
+            files: &["crates/x/a.rs", "crates/x/b.rs", "crates/x/c.rs"],
+            primary: &["crates/x/a.rs"],
+            sibling_deltas: &[],
+            tracked: false,
+        });
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::High,
+                DIFF_MISMATCH.to_string(),
+                vec![files_evidence(&[
+                    "crates/x/a.rs",
+                    "crates/x/b.rs",
+                    "crates/x/c.rs"
+                ])],
+            ),
+            "no rescue answers: every declared entry absent from main is listed"
+        );
+    }
+
+    /// Reproduces the defect PRD D12 names: a declared directory entry, with
+    /// or without a trailing slash, that the claimed commit's own delta
+    /// changed beneath was a High phantom-done, because the sweep matched
+    /// declared entries against the delta by exact string equality.
+    #[test]
+    fn a_declared_directory_the_claimed_commit_changed_beneath_is_corroborated() {
+        for (task_id, directory) in [("7120", "crates/x/feature/"), ("7121", "crates/x/feature")] {
+            let claimed = format!("claimed_{task_id}");
+            let conn = seed_db();
+            insert_task_completed_event(&conn, task_id);
+            let mut git = MockGitOps::new();
+            git.set_diff_changed_paths(
+                "main",
+                &claimed,
+                vec![
+                    "crates/x/feature/a.rs".to_string(),
+                    "crates/x/b.rs".to_string(),
+                ],
+            );
+
+            let findings = sweep_phantom_done(
+                runs_db(conn),
+                &git,
+                swept_meta(task_id, "merged", &claimed, &[directory, "crates/x/b.rs"]),
+            );
+            assert!(
+                findings.is_empty(),
+                "declared {directory:?} is covered by the claimed delta; got {findings:?}"
+            );
+        }
+    }
+
+    /// Reproduces the defect PRD D12 names on the sibling rescue: sibling
+    /// deltas that changed files beneath a declared directory cover it, so
+    /// the claim is a convergent fast-forward rather than the
+    /// pure-reachability Low that leaves the directory unconfirmed.
+    #[test]
+    fn sibling_commits_covering_a_declared_directory_are_a_convergent_fast_forward() {
+        let claimed = "claimed_7122";
+        let conn = seed_db();
+        insert_task_completed_event(&conn, "7122");
+        let sibling = landing_commit("7122", "sib_7122");
+        let mut git = MockGitOps::new();
+        git.set_diff_changed_paths("main", claimed, vec![]);
+        git.set_log_grep("main", "7122", vec![sibling.clone()]);
+        git.set_diff_changed_paths(
+            "main",
+            &sibling.sha,
+            vec!["crates/x/feature/a.rs".to_string()],
+        );
+
+        let findings = sweep_phantom_done(
+            runs_db(conn),
+            &git,
+            swept_meta("7122", "merged", claimed, &["crates/x/feature/"]),
+        );
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "convergent fast-forward: claimed commit not reachable but sibling commit(s) \
+                 on main cover every missing metadata.files entry"
+                    .to_string(),
+                vec![cited(&sibling), files_evidence(&["crates/x/feature/"])],
+            )
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // An unanswerable runs.db is one run-level degradation, never per task
+    // -----------------------------------------------------------------------
+
+    /// A done `merged` task claiming `commit`, whose diff against main covers
+    /// its one file, so only a runs.db verdict could flag it.
+    fn landed_merged(git: &mut MockGitOps, task_id: &str) -> TaskMetadata {
+        let commit = format!("landed_{task_id}");
+        let file = format!("crates/x/{task_id}.rs");
+        git.set_diff_changed_paths("main", &commit, vec![file.clone()]);
+        swept_meta(task_id, "merged", &commit, &[&file])
+    }
+
+    fn corpus(metas: Vec<TaskMetadata>) -> HashMap<String, TaskMetadata> {
+        metas
+            .into_iter()
+            .map(|meta| (meta.task_id.clone(), meta))
+            .collect()
+    }
+
+    /// A runs.db that passes the handle's table probe but whose `events`
+    /// table lacks the columns P5's queries read, so every query fails.
+    fn runs_db_failing_every_query() -> RunsDb {
+        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        conn.execute_batch("CREATE TABLE events (id INTEGER);")
+            .expect("create drifted events table");
+        let runs_db = RunsDb::from_connection(":memory:", conn);
+        assert_eq!(runs_db.unavailable_cause(), None, "the table probe passes");
+        runs_db
+    }
+
+    fn assert_no_runs_db_finding(findings: &[Finding]) {
+        for f in findings {
+            assert_ne!(f.severity(), Severity::Medium, "no per-task Medium; got {f:?}");
+            assert!(
+                !f.detail().contains("runs.db unreadable"),
+                "no per-task runs.db finding; got {f:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unavailable_runs_db_yields_no_per_task_finding_and_one_degradation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let absent = tmp.path().join("absent.db");
+        let mut git = MockGitOps::new();
+        let landed_a = landed_merged(&mut git, "8100");
+        let landed_b = landed_merged(&mut git, "8101");
+        git.set_diff_changed_paths("main", "stale_8102", vec![]);
+        git.set_log_grep("main", "8102", vec![]);
+        git.set_path_tracked_on("main", "crates/x/8102.rs", false);
+        let unlanded = swept_meta("8102", "merged", "stale_8102", &["crates/x/8102.rs"]);
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(RunsDb::open(tmp.path(), Some(&absent)))
+            .with_tasks(corpus(vec![landed_a, landed_b, unlanded]));
+        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+
+        assert_eq!(findings.len(), 1, "only the unlanded task; got {findings:?}");
+        assert_eq!(findings[0].subject_key(), "8102");
+        assert_eq!(findings[0].severity(), Severity::High);
+        assert_eq!(
+            findings[0].detail(),
+            DIFF_MISMATCH,
+            "the git-diff leg still runs without runs.db"
+        );
+        assert_no_runs_db_finding(&findings);
+        assert!(
+            matches!(
+                runs_db_degraded(true, ctx.runs_db(), &used),
+                Some(Degradation::SourceUnavailable { .. })
+            ),
+            "{used:?}"
+        );
+        assert!(!absent.exists(), "the handle must not create runs.db");
+    }
+
+    #[test]
+    fn a_runs_db_query_that_fails_mid_run_yields_no_per_task_finding_and_one_degradation() {
+        let mut git = MockGitOps::new();
+        let landed_a = landed_merged(&mut git, "8200");
+        let landed_b = landed_merged(&mut git, "8201");
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![landed_a, landed_b]));
+        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+
+        assert!(findings.is_empty(), "{findings:?}");
+        match &used {
+            DbUse::Failed { cause } => assert!(!cause.is_empty(), "the cause is named"),
+            other => panic!("a failed query must report Failed; got {other:?}"),
+        }
+        assert!(
+            matches!(
+                runs_db_degraded(true, ctx.runs_db(), &used),
+                Some(Degradation::QueryFailed { .. })
+            ),
+            "{used:?}"
+        );
+    }
+
+    #[test]
+    fn pre_done_with_an_unanswerable_runs_db_yields_no_runs_db_finding() {
+        let mut git = MockGitOps::new();
+        let landed = landed_merged(&mut git, "8300");
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![landed]));
+        let (findings, used) = p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, "8300");
+
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(matches!(used, DbUse::Failed { .. }), "{used:?}");
+    }
+
+    /// The pre-done runs.db use of `meta` against a runs.db failing every
+    /// query, so `DbUse::Read` proves no query ran.
+    fn pre_done_runs_db_use(git: &MockGitOps, meta: TaskMetadata) -> DbUse {
+        let task_id = meta.task_id.clone();
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_runs_db(runs_db_failing_every_query())
+            .with_tasks(corpus(vec![meta]));
+        p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, &task_id).1
+    }
+
+    #[test]
+    fn pre_done_without_provenance_never_queries_runs_db() {
+        let mut git = MockGitOps::new();
+        git.set_path_tracked_on("main", "crates/x/8400.rs", true);
+
+        let used = pre_done_runs_db_use(
+            &git,
+            pre_done_meta("8400", "in-progress", &["crates/x/8400.rs"]),
+        );
+
+        assert_eq!(used, DbUse::Read, "a provenance-less hook call asks runs.db nothing");
+    }
+
+    #[test]
+    fn pre_done_with_non_merged_provenance_never_queries_runs_db() {
+        let mut git = MockGitOps::new();
+        let mut meta = landed_merged(&mut git, "8401");
+        meta.done_provenance
+            .as_mut()
+            .expect("landed_merged writes provenance")
+            .kind = Some("found_on_main".to_string());
+
+        let used = pre_done_runs_db_use(&git, meta);
+
+        assert_eq!(used, DbUse::Read, "only merged provenance is corroborated against runs.db");
     }
 }
 

@@ -55,5 +55,7 @@ mod store_validity_wider;
 mod structure;
 mod t_model;
 mod toy;
+mod trial_truth;
+mod trial_truth_wider;
 mod two_places;
 mod views;

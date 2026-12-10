@@ -1,11 +1,4 @@
 //! Integration tests for [`reify_kernel_gmsh::refine_volume_with_size_field`].
-//!
-//! Only compiled and run when `cfg(has_gmsh)` is set by `build.rs` (i.e. when
-//! libgmsh was found at build time). On stub builds this file is empty and the
-//! test binary contains zero tests, preserving the all-OK posture of
-//! `cargo test -p reify-kernel-gmsh` on hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 // The clamp probe and its serialising mutex are shared verbatim with
 // `tests/mesh_size_option_hermeticity.rs`, the other half of this

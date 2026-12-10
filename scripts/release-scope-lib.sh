@@ -35,7 +35,7 @@ _RELEASE_SCOPE_LIB_REPO_ROOT="$(cd "$_RELEASE_SCOPE_LIB_DIR/.." && pwd)"
 RELEASE_SENSITIVE_CRATES_FILE="${RELEASE_SENSITIVE_CRATES_FILE:-$_RELEASE_SCOPE_LIB_DIR/release-sensitive-crates.txt}"
 
 # Shared file→crate mapping + reverse-dependency closure (affected_crates →
-# _reverse_closure → _reify_compile_closure). Sourced here so
+# affected_crates_closure → _reify_compile_closure). Sourced here so
 # release_delta_requires_pass can reuse the SINGLE compile-closure implementation
 # rather than carry a second copy (K8 — no lock-step duplicate; drift caught by
 # the test_affected_crates_lib.sh family). Mirrors affected-crates-lib.sh's own

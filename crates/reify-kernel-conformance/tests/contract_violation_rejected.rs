@@ -9,8 +9,6 @@
 //! derived mesh, not via honest producer output — faithful to
 //! `docs/prds/kernel-seam-contracts.md` §11.1.
 
-#![cfg(has_occt)]
-
 mod common;
 
 use reify_ir::geometry::{MeshInvariant, MeshWitness};

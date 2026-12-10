@@ -731,14 +731,14 @@ def _clippy(inputs: PlanInputs) -> tuple[Step, ...]:
 def _gui_feature_check(inputs: PlanInputs) -> tuple[Step, ...]:
     if not inputs.lints_rust:
         return ()
-    check = Cargo(
-        "check", Packages((narrowing.GUI_CRATE,)), ("--features", "gui", "--tests"),
+    clippy = Cargo(
+        "clippy", Packages((narrowing.GUI_CRATE,)), ("--features", "gui", "--all-targets", "--", "-D", "warnings"),
         inputs.walls.clippy, inputs.cargo_prio,
     )
     guard = GUI_CRATE_GUARD
     return (
         Step(
-            StepKind.CARGO, Phase.GUI_FEATURE_CHECK, guard.around(check), guard.setup.path,
+            StepKind.CARGO, Phase.GUI_FEATURE_CHECK, guard.around(clippy), guard.setup.path,
             guard.manifest,
         ),
     )

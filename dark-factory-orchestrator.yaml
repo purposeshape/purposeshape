@@ -384,22 +384,16 @@ verify_env:
   # Resolved effect per role: the `# heavy partition — HEAVY=` line of `DF_VERIFY_ROLE=<role>
   # scripts/verify.sh test --scope all --print-plan`; why: docs/prds/offline-deep-test-lane.md DA6.
   REIFY_GATE_EXCLUDE_HEAVY: "1"
-  # Durable FLAKY-ledger path (merge-gate-health W5a, 2026-07-19). Without this the
-  # Phase-2.5 ledger defaults to the RUNNING checkout's data/verify-logs/ — i.e. the
-  # _merge-verify lane, wiped by git clean on every reseed, so the ledger (and DF 2358's
-  # chronic-flake auto-filer) could never accumulate at the tier where flakes matter.
-  REIFY_RUN_ALL_FLAKY_LEDGER: "/home/leo/src/reify/data/verify-logs/flaky-ledger.jsonl"
-  # Durable content-skip state-ledger path (merge-gate-riders δ / task 5276, PRD
-  # docs/prds/merge-gate-riders.md §4.3). Activates the merge-tier content-addressed
-  # per-member SKIP engine landed INERT by γ (task 5273): run_all.sh's _ra_skip_engine
-  # stays a no-op until this names a state file (two-key + state-path gate). MUST be an
-  # absolute MAIN-checkout path (not an in-lane relative default) for the SAME amnesia
-  # reason as the FLAKY_LEDGER above — an in-lane path lives in the _merge-verify warm
-  # lane, wiped by git clean on every reseed, so the keys-only ledger could never
-  # accumulate the per-member green shas across merges. The .json extension is cosmetic:
-  # γ's on-disk schema is whitespace-delimited plain text (_ra_skip_read_state), never
-  # JSON-parsed, and the file is git-ignored (data/verify-logs/) so it is never tracked.
-  REIFY_RUN_ALL_SKIP_STATE: "/home/leo/src/reify/data/verify-logs/run-all-skip-state.json"
+  # run_all.sh keeps its FLAKY ledger (merge-gate-health W5a) and content-skip state
+  # (merge-gate-riders δ / task 5276) in THIS HOST's main checkout's data/verify-logs/,
+  # resolved by tests/infra/run-all-ledger-paths-lib.sh through scripts/lib_main_checkout.sh:
+  # the main checkout, not the running one, because the _merge-verify lane is wiped on
+  # reseed. Setting it is also the content-skip engine's state-path activation. Never add
+  # REIFY_RUN_ALL_FLAKY_LEDGER or REIFY_RUN_ALL_SKIP_STATE here: the merge spec ships
+  # verify_env to every remote verify host and wins over the host's own, so an explicit
+  # path would pin every host to one directory (task 11421). Guards:
+  # tests/infra/test_run_all_content_skip.sh Sections 8-9.
+  REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT: "1"
   # Sweep-gated delta-conditional release-pass skip (merge-gate-riders ζ / task
   # 5280, PRD docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
   # the merge delta's reverse compile closure does not intersect

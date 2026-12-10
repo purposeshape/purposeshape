@@ -72,22 +72,31 @@ impl Kind for Probe {
             Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
             Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
-        let mut log = Vec::new();
-        for candidate in &problem.candidates {
-            let view = cx.suppose(toy::supposing(candidate));
-            let mut trial = Vec::new();
-            for index in 0..problem.constraints {
-                trial.push(saw(&view, &Ref::binding(format!("c{index}"))).await);
-            }
-            log.push(trial);
-        }
-        Produced::Deterministic(Outcome::of(Log(log)))
+        Produced::Deterministic(Outcome::of(logged_trials(cx, &problem).await))
     }
+}
+
+/// The probe's walk of reads: for each candidate of `problem` in order, a
+/// view supposing the unknowns "u0", "u1", … to be the candidate's parts,
+/// closed before the next opens, and through it every constraint "c0",
+/// "c1", … up to the problem's number, whatever each gives; logged per
+/// candidate, per constraint.
+pub async fn logged_trials(cx: &Cx, problem: &Problem) -> Log {
+    let mut log = Vec::new();
+    for candidate in &problem.candidates {
+        let view = cx.suppose(toy::supposing(candidate));
+        let mut trial = Vec::new();
+        for index in 0..problem.constraints {
+            trial.push(saw(&view, &Ref::binding(format!("c{index}"))).await);
+        }
+        log.push(trial);
+    }
+    Log(log)
 }
 
 /// What reading `constraint` through `view` gave: an i64, or, where the
 /// value found is a log, that log.
-async fn saw(view: &View<'_>, constraint: &Ref) -> Saw {
+pub async fn saw(view: &View<'_>, constraint: &Ref) -> Saw {
     let Viewed { outcome, depended } = view.read::<i64>(constraint).await;
     match outcome {
         Outcome::Failure(Failure::WrongType { found, .. }) if found == type_name::<Log>() => {

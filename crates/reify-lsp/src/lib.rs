@@ -15,6 +15,7 @@ pub mod diagnostics;
 pub mod document;
 pub mod goto_def;
 pub mod hover;
+pub mod lsp_method;
 pub mod references;
 pub mod server;
 pub mod symbols;
@@ -62,6 +63,7 @@ mod tests {
     use crate::blocking_work::test_support::{
         IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
     };
+    use crate::lsp_method::LspMethod;
     use crate::server::ReifyLanguageServer;
 
     const URI: &str = "file:///stdio.ri";
@@ -89,21 +91,24 @@ mod tests {
     /// Drive the typed handler that serves `method`.
     fn answer<'a>(
         server: &'a ReifyLanguageServer,
-        method: &str,
+        method: LspMethod,
         request: serde_json::Value,
     ) -> Resolution<'a> {
         match method {
-            "textDocument/definition" => resolution(server.goto_definition(params(request))),
-            "textDocument/prepareRename" => resolution(server.prepare_rename(params(request))),
-            "textDocument/rename" => resolution(server.rename(params(request))),
-            "textDocument/references" => resolution(server.references(params(request))),
-            "textDocument/hover" => resolution(server.hover(params(request))),
-            "textDocument/completion" => resolution(server.completion(params(request))),
-            "textDocument/documentSymbol" => resolution(server.document_symbol(params(request))),
-            "textDocument/documentHighlight" => {
-                resolution(server.document_highlight(params(request)))
-            }
-            other => panic!("no handler arm for {other}"),
+            LspMethod::Definition => resolution(server.goto_definition(params(request))),
+            LspMethod::PrepareRename => resolution(server.prepare_rename(params(request))),
+            LspMethod::Rename => resolution(server.rename(params(request))),
+            LspMethod::References => resolution(server.references(params(request))),
+            LspMethod::Hover => resolution(server.hover(params(request))),
+            LspMethod::Completion => resolution(server.completion(params(request))),
+            LspMethod::DocumentSymbol => resolution(server.document_symbol(params(request))),
+            LspMethod::DocumentHighlight => resolution(server.document_highlight(params(request))),
+            LspMethod::Initialize
+            | LspMethod::Initialized
+            | LspMethod::DidOpen
+            | LspMethod::DidChange
+            | LspMethod::DidClose
+            | LspMethod::Shutdown => panic!("no blocking-work handler arm for {method}"),
         }
     }
 
@@ -131,8 +136,10 @@ mod tests {
                 })
                 .await;
 
-            let mut answers = blocking_work_requests(URI)
-                .map(|(method, request)| (method, answer(server, method, request)));
+            let mut answers: Vec<_> = blocking_work_requests(URI)
+                .into_iter()
+                .map(|(method, request)| (method, answer(server, method, request)))
+                .collect();
 
             for (method, answer) in &mut answers {
                 assert!(

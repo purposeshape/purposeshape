@@ -28,7 +28,6 @@ use reify_audit::{
     JCodemunchOps, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject,
     SymbolReference, TaskMetadata, UntestedSymbol, p1_producer_orphan,
 };
-use rusqlite::Connection;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -150,7 +149,6 @@ mod tests {
 
         // AuditContext: populate the new `jcodemunch` + `now` fields.
         // TaskMetadata: populate the existing `title` + the 4 new P1 fields.
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
 
@@ -176,7 +174,7 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         // Default-empty mock → no changed symbols → no findings.
@@ -204,7 +202,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("7001");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -220,7 +217,7 @@ mod tests {
             done_meta("7001", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -262,7 +259,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("7003");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -298,7 +294,7 @@ mod tests {
             done_meta("7003", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -371,12 +367,11 @@ mod tests {
 
         let ops = RealJCodemunchOps::new(mock.url(), "test-repo", tmp.path())
             .expect("handshake against the mock MCP serve must succeed");
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut task_metadata = HashMap::new();
         task_metadata.insert("6504".to_string(), done_meta("6504", NOW - 30 * DAY, None));
 
-        let ctx = AuditContext::new(tmp.path().to_path_buf(), &conn, &git, &ops)
+        let ctx = AuditContext::new(tmp.path().to_path_buf(), &git, &ops)
             .with_tasks(task_metadata)
             .at_time(NOW);
         let findings = p1_producer_orphan::check(&ctx);
@@ -426,7 +421,6 @@ mod tests {
         let done_at = NOW - 5 * DAY;
         let sha = task_sha("7002");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -442,7 +436,7 @@ mod tests {
             done_meta("7002", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -478,7 +472,6 @@ mod tests {
     fn audit_foundation_metadata_suppresses_finding() {
         let done_at = NOW - 15 * DAY;
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         // Seed symbols for task 8001 (foundation guard fires first — commit-range
@@ -503,7 +496,7 @@ mod tests {
                 ..done_meta("8001", done_at, Some("docs/x.md"))
             },
         );
-        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_a = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(tm_foundation)
             .at_time(NOW);
         let findings_a = p1_producer_orphan::check(&ctx_a);
@@ -539,7 +532,7 @@ mod tests {
                 delivered_checks: vec![],
             },
         );
-        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx_b = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(tm_consumer)
             .at_time(NOW);
         let findings_b = p1_producer_orphan::check(&ctx_b);
@@ -561,7 +554,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("9001");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -595,7 +587,7 @@ mod tests {
             done_meta("9001", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -643,7 +635,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("7100");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -677,7 +668,7 @@ mod tests {
             done_meta("7100", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -717,7 +708,6 @@ mod tests {
     fn grace_window_boundary_is_strict() {
         const WINDOW: i64 = 14 * DAY;
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
 
         let cases = [
@@ -736,7 +726,7 @@ mod tests {
             let mut task_metadata = HashMap::new();
             task_metadata.insert(name.to_string(), done_meta(name, done_at, Some("docs/x.md")));
 
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
                 .with_tasks(task_metadata)
                 .at_time(NOW);
 
@@ -776,7 +766,6 @@ mod tests {
         let sha_a = task_sha("task_A");
         let sha_b = task_sha("task_B");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         // task_A → widget_a (keyed by its commit range).
@@ -805,7 +794,7 @@ mod tests {
         );
 
         // With target_task_id pointing at task_A, only task_A is scanned.
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .targeting("task_A")
             .at_time(NOW);
@@ -837,7 +826,6 @@ mod tests {
         let sha_b = task_sha("task_B");
         const TIMEOUT: &str = "read body: timed out reading response";
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.fail_changed_symbols(&format!("{sha_a}^1"), &sha_a, TIMEOUT);
@@ -852,7 +840,7 @@ mod tests {
         task_metadata.insert("task_A".to_string(), done_meta("task_A", done_at, None));
         task_metadata.insert("task_B".to_string(), done_meta("task_B", done_at, None));
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -906,7 +894,6 @@ mod tests {
         let sha_a = task_sha("task_A");
         const TIMEOUT: &str = "read body: timed out reading response";
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -926,7 +913,7 @@ mod tests {
             done_meta("task_A", NOW - 15 * DAY, None),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1002,7 +989,6 @@ mod tests {
         let sha_a = task_sha("task_A");
         const TIMEOUT: &str = "read body: timed out reading response";
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -1022,7 +1008,7 @@ mod tests {
             done_meta("task_A", NOW - 15 * DAY, None),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1085,7 +1071,6 @@ mod tests {
     /// an unkeyed range with an empty `Ok`.
     #[test]
     fn a_range_that_introduced_nothing_yields_no_finding() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
 
@@ -1095,7 +1080,7 @@ mod tests {
             done_meta("task_A", NOW - 15 * DAY, None),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1121,7 +1106,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("9100");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         // Consumer guard fires before the commit-range query — the fixture is
@@ -1161,7 +1145,7 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1190,7 +1174,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("5000");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -1221,7 +1204,7 @@ mod tests {
             done_meta("5000", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1269,7 +1252,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("prod_1");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         // Consumer guard fires before the commit-range query — fixture keyed
@@ -1311,7 +1293,7 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .targeting("prod_1")
             .at_time(NOW);
@@ -1492,7 +1474,6 @@ mod tests {
     #[test]
     fn done_task_without_commit_yields_no_findings() {
         let done_at = NOW - 30 * DAY; // well past grace window
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         // Seed a symbol under the old-style key — unreachable because
@@ -1528,7 +1509,7 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1559,7 +1540,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("4150");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -1621,7 +1601,7 @@ mod tests {
             done_meta("4150", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1669,7 +1649,6 @@ mod tests {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("7600");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -1697,7 +1676,7 @@ mod tests {
             done_meta("7600", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 
@@ -1746,7 +1725,6 @@ mod tests {
         let done_at = NOW - DAY;
         let sha = task_sha("7601");
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_changed_symbols(
@@ -1773,7 +1751,7 @@ mod tests {
             done_meta("7601", done_at, Some("docs/x.md")),
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .at_time(NOW);
 

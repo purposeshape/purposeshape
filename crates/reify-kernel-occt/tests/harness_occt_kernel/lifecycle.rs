@@ -2,8 +2,6 @@
 //! resident shape count, the vertex-extraction cache, and the per-shape
 //! `release`.
 
-#![cfg(has_occt)]
-
 use reify_ir::{
     BRepKind, ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryOp,
     GeometryQuery, OpaqueState, QueryError, TessError, Value, WarmStartable,

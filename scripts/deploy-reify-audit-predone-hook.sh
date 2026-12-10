@@ -458,9 +458,9 @@ else
         fi
 
         rm -f "$probe_err"
-        # 0 = no High findings; 1..254 = High-finding COUNT. Both mean the
-        # wrapper got past the freshness guard and actually ran the detector,
-        # which is what this step asserts.
+        # 0 = no High findings; 1..124 = High-finding COUNT (saturating).
+        # Both mean the wrapper got past the freshness guard and actually ran
+        # the detector, which is what this step asserts.
         note "probe exit $probe_rc — freshness guard passed, detector ran"
         probe_ok=1
         break

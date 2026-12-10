@@ -7,8 +7,6 @@
 //! shares exactly 1 edge), plus a fused two-box solid for non-manifold
 //! / complex-topology robustness.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
 

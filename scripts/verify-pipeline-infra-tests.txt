@@ -63,6 +63,8 @@ tests/infra/test_verify_selective_infra_member_exit_record.py    tests/infra/tes
 # Task 8678: the adoption-ratchet data table and engine select its wrapper.
 tests/infra/adoption-ratchet.manifest    tests/infra/test_infra_adoption_ratchet.sh
 tests/infra/adoption_ratchet.py    tests/infra/test_infra_adoption_ratchet.sh
+# Task 8828: the C10 kinematics ratchet suite (rows and baselines) selects its wrapper.
+tests/infra/test_kinematics_typed_dispatch_ratchet.py    tests/infra/test_kinematics_typed_dispatch_ratchet.sh
 # Task 8613: the compiler-namespace ratchet's baseline, shared engine and suite select its wrapper.
 tests/infra/compiler-namespace-ratchet-baseline.txt    tests/infra/test_compiler_namespace_ratchet.sh
 tests/infra/source_count_ratchet.py    tests/infra/test_compiler_namespace_ratchet.sh
@@ -79,6 +81,9 @@ tests/infra/test_compiler_decl_pass_ratchets.py    tests/infra/test_compiler_dec
 tests/infra/rust_construct_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/test_trampoline_decode_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
+tests/infra/rust_construct_ratchet.py    tests/infra/test_tooling_front_end_ratchet.sh
+tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_tooling_front_end_ratchet.sh
+tests/infra/test_tooling_front_end_ratchet.py    tests/infra/test_tooling_front_end_ratchet.sh
 # Task 8455: the E3 §7 analysis modules and their suite select its wrapper.
 docs/prds/v0_6/e3-granularity/analysis/e3_protocol.py    tests/infra/test_e3_analysis.sh
 docs/prds/v0_6/e3-granularity/analysis/e3_stats.py    tests/infra/test_e3_analysis.sh
@@ -401,6 +406,10 @@ tests/infra/run-all-member-tmpdir-lib.sh    tests/infra/test_run_all*.sh
 # runs its pool through it.
 tests/infra/run-all-spawn-order-lib.sh    tests/infra/test_run_all*.sh
 tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_order.sh
+# Task 11421: run_all.sh's ledger-path lib; every run_all*-driving suite resolves
+# its flaky ledger and content-skip state through it, and its own .py suite and
+# the main-checkout resolver it sources select its wrapper.
+tests/infra/run-all-ledger-paths-lib.sh    tests/infra/test_run_all*.sh
 # Task 9780: the content-skip closures manifest, its guard-only literal exemptions,
 # the guard and its suite select the closure-completeness guard's wrapper.
 tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_closures.sh
@@ -555,6 +564,7 @@ scripts/lib_rust_production_view.sh    tests/infra/test_audit_orphan_producers.s
 scripts/lib_rust_production_view.sh    tests/infra/test_rust_construct_ratchet.sh
 scripts/lib_rust_production_view.sh    tests/infra/test_compiler_decl_pass_ratchets.sh
 scripts/lib_rust_production_view.sh    tests/infra/test_trampoline_decode_ratchet.sh
+scripts/lib_rust_production_view.sh    tests/infra/test_tooling_front_end_ratchet.sh
 tests/infra/test_rust_production_view_lib.py    tests/infra/test_rust_production_view_lib.sh
 
 # Task 6107 (β): the single `watch --once` index primitive. Its guard is
@@ -1081,6 +1091,8 @@ tests/infra/test_run_all_phase_log.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
+tests/infra/test_run_all_ledger_paths.py    tests/infra/test_run_all_ledger_paths.sh
+scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh
 

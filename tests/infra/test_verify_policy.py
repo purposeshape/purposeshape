@@ -153,7 +153,7 @@ DURATION_SITES = (
     WallSite(
         "REIFY_VERIFY_PREBUILD_TIMEOUT", MERGE_ALL, ("cargo build --release -p reify-audit",)
     ),
-    WallSite("REIFY_VERIFY_CLIPPY_TIMEOUT", MERGE_ALL, ("cargo clippy",)),
+    WallSite("REIFY_VERIFY_CLIPPY_TIMEOUT", MERGE_ALL, ("cargo clippy --workspace",)),
     WallSite(
         "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
         MERGE_ALL,

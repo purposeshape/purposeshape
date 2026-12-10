@@ -2231,8 +2231,7 @@ fn target_node_set(
 /// top/mid/bottom are sampled at the SAME mesh nodes (MITC3+ per-element
 /// integration points share the element geometry), so reusing mid's
 /// `SampledField` grid/bounds/spacing is physically correct, not a shortcut.
-/// Mirrors the metadata-clone/data-swap pattern in `reify-stdlib/src/fea.rs`
-/// (`out_stress_sf` construction at ~line 281).
+/// Each channel is built by [`SampledField::with_data`] on mid's grid.
 ///
 /// # Defensive fallback
 ///
@@ -2298,17 +2297,7 @@ fn build_channel_field(template: &Value, data: Vec<f64>, name: &str) -> Value {
             name,
         );
         if data.len() == expected_len {
-            let channel_sf = SampledField {
-                name: name.to_string(),
-                kind: sf.kind,
-                bounds_min: sf.bounds_min.clone(),
-                bounds_max: sf.bounds_max.clone(),
-                spacing: sf.spacing.clone(),
-                axis_grids: sf.axis_grids.clone(),
-                interpolation: sf.interpolation,
-                data,
-                oob_emitted: AtomicBool::new(false),
-            };
+            let channel_sf = sf.with_data(name, data);
             return Value::Field {
                 domain_type: domain_type.clone(),
                 codomain_type: codomain_type.clone(),
@@ -4190,7 +4179,7 @@ fn element_stress_anisotropic(
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "element_stress_anisotropic: degenerate tet |det J| = {:.3e} \
-         (must be > {:.3e} and finite — see PRD task #21 for the future diagnostic path)",
+         (must be > {:.3e} and finite)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );
