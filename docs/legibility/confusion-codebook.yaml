@@ -1674,6 +1674,13 @@ entries:
     manifested_phase: unknown
     note: The agent read the warm-lane iteration state at .task/iterations.jsonl as if it were present, and the file was absent. The digest does not show which phase the agent was in.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-09'
+    project: reify
+    session: 3a047c46-1dab-48db-a4cb-5603ae4c89a0
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A single cat of .task/iterations.jsonl failed with no such file. The digest shows the agent reading a task-meta iteration file that was absent, which fits the entry's 'assumed present but absent' mechanism. Only one failure is visible, so the match is weak and no phase can be supported.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -4456,6 +4463,13 @@ entries:
     origin_phase: ops
     manifested_phase: ops
     note: 'Partial match: the bounded-wait timeout (exit 124) recurred, but it was recorded as a designed outcome, not a tool_error.'
+  - date: '2026-12-09'
+    project: reify
+    session: 4e1f47d4-d56f-4242-a4d0-974664b615b4
+    origin_phase: ops
+    manifested_phase: ops
+    note: Two watcher-rearm.sh runs hit their bounded-wait ceiling and returned exit 124, which the tooling reports as a declared outcome but the agent still sees as a Bash error.
+    evidence_quote: 'Bash({"command": "date -u +%FT%TZ; cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600", "timeout": 3660000}) -> [exit 124] [watcher-rearm-declared] Exit code 124'
 - id: entry-cand-20260719-3
   title: Escalation-watcher session missing DARK_FACTORY_ROOT for cross-project target
   severity: medium
@@ -4598,6 +4612,13 @@ entries:
     origin_phase: ops
     manifested_phase: ops
     note: The escalation-watcher session ran with DARK_FACTORY_ROOT empty (echoed as DFR=), so the orchestrator path resolved to /orchestrator/... and Python failed to open session_registry.py. This is the missing-DARK_FACTORY_ROOT mechanism for a cross-project target (reify).
+    evidence_quote: 'python3: can''t open file ''/orchestrator/src/orchestrator/session_registry.py'': [Errno 2] No such file or directory'
+  - date: '2026-12-09'
+    project: reify
+    session: 2d66ed92-0a12-45ba-b37a-c8772cf1fa8e
+    origin_phase: ops
+    manifested_phase: ops
+    note: The watcher session's $DARK_FACTORY_ROOT expanded to empty, so the session_registry.py path became '/orchestrator/...' and the lease-claim call exited 2. The digest shows the variable missing, not the script being absent from the tree.
     evidence_quote: 'python3: can''t open file ''/orchestrator/src/orchestrator/session_registry.py'': [Errno 2] No such file or directory'
 - id: entry-cand-20260719-4
   title: Bounded rearm wait re-issued identically after hitting its own ceiling
@@ -5177,6 +5198,20 @@ entries:
     manifested_phase: ops
     note: 'The watcher session re-issued the same bounded watcher-rearm wait after each CEILING (exit 124) outcome. Record 158 only prepended a cosmetic `date -u`, and record 167 shortened the timeout, but the mechanism is the same: re-arming the identical bounded wait after it hit its own ceiling.'
     evidence_quote: 'Bash x4 (2 designed-outcome results: [exit 124] [watcher-rearm-declared]): {"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600"'
+  - date: '2026-12-09'
+    project: reify
+    session: 4e1f47d4-d56f-4242-a4d0-974664b615b4
+    origin_phase: ops
+    manifested_phase: ops
+    note: The same watcher-rearm Bash command was issued four times with distinct results after the bounded wait hit its ceiling. The digest shows the retries are near-identical in form, though the two shown timeouts differ (3600 then 2600).
+    evidence_quote: 'Bash x4 (4 distinct results): {"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600", "timeout": 3660000}'
+  - date: '2026-12-09'
+    project: reify
+    session: 6c65a19d-579e-4413-9a6e-7eb49174b440
+    origin_phase: ops
+    manifested_phase: ops
+    note: The same bounded watcher-rearm command (--timeout 3600) is re-issued 16 times in the Retry Loops section, and record 539 shows an exit 124 from the background task output. The digest does not show the exact ceiling-hit moment for every retry, so this match is moderately supported.
+    evidence_quote: 'Bash x16 (16 distinct results): {"command": "cd /home/leo/src/dark-factory && DARK_FACTORY_ROOT=/home/leo/src/dark-factory scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 2 --timeout 3600", "description": "Re-arm the L2 escalation watcher for reify", "run_in_background": true, "timeout": 3660000}'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -9725,6 +9760,20 @@ entries:
     manifested_phase: verify
     note: Agent chained sleep 240 with log reads to wait on a running test job, and the anti-chaining guard blocked the call. The digest shows the guard's 'Do not chain shorter sleeps' response.
     evidence_quote: 'Blocked: sleep 240 followed by: cat /tmp/rev8693_parity.log tail -25 tail -5 /tmp/rev8693_eval.log. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-09'
+    project: reify
+    session: 20b5bc90-a710-4c86-83bd-e68eb3d7dbd9
+    origin_phase: verify
+    manifested_phase: verify
+    note: The agent chained `sleep 240` with grep and date calls over a background run's log (mutants-run/log/base.log), and the Bash guard blocked the chain. The guard's own message says to use Monitor or run_in_background instead of chaining sleeps.
+    evidence_quote: 'Blocked: sleep 240 followed by: cd /home/leo/.claude/spawn-briefs/reify-formal-verification/t3-trial-truth/mutants-run date -u +%H:%M:%S grep -E ''^test result|^EXIT'' log/base.log'
+  - date: '2026-12-09'
+    project: reify
+    session: f20c7419-42a3-4f8f-b9de-437418d3871f
+    origin_phase: unknown
+    manifested_phase: verify
+    note: Agent chained sleep 60 with a cat of a background task output file, and the anti-chaining guard blocked it. The digest shows the same sleep-then-read polling mechanism the entry names.
+    evidence_quote: 'Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-39/f20c7419-42a3-4f8f-b9de-437418d3871f/tasks/banaohybo.output. To wait for a condition, use Monitor with an until-loop'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -10213,6 +10262,20 @@ entries:
     manifested_phase: unknown
     note: The sandbox guard blocked a `sleep 60` chained with a log read. The digest shows the anti-chaining block on a naive sleep+check poll, which is the mechanism this entry names.
     evidence_quote: 'Blocked: sleep 60 followed by: cat /tmp/vps-run-9104.log tail -25. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-09'
+    project: reify
+    session: 38a3bd99-fb8d-4a6d-b82f-2f715019ac1f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The sandbox guard blocked a sleep-then-check polling chain (sleep 45 followed by head/grep/tail/echo on a background lead-gate log). The guard's own message says to use Monitor or run_in_background instead of chaining shorter sleeps.
+    evidence_quote: '<tool_use_error>Blocked: sleep 45 followed by: L=/tmp/t9-lead-gate.log head -1 $L grep -n ''build exit\|cargo exit\|test result\|^user\|^error\|^warning'' $L tail -6 echo "tests ok so far: $(grep -c ''^test .* ok$'' $L); failed: $(grep -c ''FAILED'' $L)" cat /tmp/t9-lead-fmt.log head -5 echo "now $(date -u +%H:%M:%SZ) load $(cut -d'' '' -f1-3 /proc/loadavg)". To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>'
+  - date: '2026-12-09'
+    project: reify
+    session: 46b4ba81-52a0-410b-af99-2b762d07c14f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A `sleep 60` chained with a grep over a test log was blocked by the sandbox's anti-chaining guard, which is the sleep+check polling-chain mechanism this entry names. The digest does not show which phase the session belongs to.
+    evidence_quote: 'Blocked: sleep 60 followed by: grep -E ''capabilit|served|serves|FAILED|failed|panicked|EXIT'' /tmp/review-8965-tests.log head -40.'
 - id: entry-cand-20260801-5
   title: Bash `rg` invocation fails — ripgrep binary absent from worktree environment
   severity: medium
@@ -10874,6 +10937,13 @@ entries:
     manifested_phase: unknown
     note: The agent called a tool name that does not exist in its toolset (surge_Read, a variant of the real Read tool) and the harness rejected it. The mechanism is the same as the hallucinated-tool-name entry.
     evidence_quote: 'surge_Read({"file_path": "/home/leo/src/reify/docs/prds/v0_6/instantiation-value-flow.md", "limit": "250"}) -> <tool_use_error>Error: No such tool available: surge_Read</tool_use_error>'
+  - date: '2026-12-09'
+    project: reify
+    session: c5eeba71-ba47-4491-a0cd-2112e221427d/subagents/agent-a770a21c5282bed81
+    origin_phase: ops
+    manifested_phase: ops
+    note: The agent invoked mcp__clever_Bash, a tool name that is not in its toolset, and the harness returned 'No such tool available'. This matches the entry's mechanism of calling hallucinated tool names instead of the tools actually provided.
+    evidence_quote: 'mcp__clever_Bash({"command": "cd /home/leo/src/reify && git rev-list --count main..task/11533; git merge-base --is-ancestor 7b6c89cd70 main && echo ANC || echo NOTANC"}) -> <tool_use_error>Error: No such tool available: mcp__clever_Bash</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -11738,6 +11808,20 @@ entries:
     manifested_phase: unknown
     note: Monitor was called before its schema was loaded via ToolSearch, and the call failed with InputValidationError for the missing required `description` parameter. The digest's own error text states the schema was not in the discovered-tool set.
     evidence_quote: 'This tool''s schema was not sent to the API — it was not in the discovered-tool set derived from message history. Without the schema in your prompt, typed parameters (arrays, numbers, booleans) get emitted as strings and the client-side parser rejects them. Load the tool first: call ToolSearch with query "select:Monitor", then retry this call.'
+  - date: '2026-12-09'
+    project: reify
+    session: c5eeba71-ba47-4491-a0cd-2112e221427d/subagents/agent-a770a21c5282bed81
+    origin_phase: ops
+    manifested_phase: ops
+    note: The agent called mcp__escalation__get_escalation with no arguments before its input schema was loaded, and the call failed with missing_required_argument. The error text states the schema was not in the prompt, which matches the entry's mechanism of invoking a deferred tool before loading its schema. The same pattern also appears in the get_tasks call with an undeclared 'ids' argument.
+    evidence_quote: This tool's input schema was not in your prompt when you called it.
+  - date: '2026-12-09'
+    project: reify
+    session: 20b5bc90-a710-4c86-83bd-e68eb3d7dbd9/subagents/agent-aa3c89175c969855c
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A deferred MCP tool (mcp__t3-code__t3_background_wait) was called before its schema was loaded, producing an InputValidationError for a missing required key. The digest's error text states the schema was not in the prompt at call time and recommends ToolSearch, which matches the mechanism in the entry title.
+    evidence_quote: 'This tool''s input schema was not in your prompt when you called it. ... Invalid parameters for tool ''t3_background_wait'': Missing key at ["taskIds"]'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -12841,6 +12925,13 @@ entries:
     manifested_phase: unknown
     note: A semicolon-chained diagnostic reports exit 1 from its final subcommand (tail on a missing modal log), while earlier subcommands already returned log output. The digest does not show the phase.
     evidence_quote: '(record 377) Bash({"command": "cat /tmp/rv9287-ratchet.log 2>/dev/null | tail -15; echo ---; tail -5 /tmp/rv9287-contract.log 2>/dev/null; echo ---; tail -5 /tmp/rv9287-modal.log 2>/dev/null", "description": "Check bac...) -> [exit 1] Exit code 1'
+  - date: '2026-12-09'
+    project: reify
+    session: 82e9464e-be22-4fc6-884d-8b87352ead8d
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The chained command's reported exit code (1) comes from its final subcommand, while earlier subcommands in the same chain had already produced the requested data (the grep results and the cargo/sccache paths). The digest shows only the tool_error, with no agent misdiagnosis, so this is a partial match.
+    evidence_quote: 'Bash({"command": "git diff --name-only --diff-filter=U; git grep -n ''^<<<<<<< \\|^>>>>>>> '' -- . '':!*.orig'' | head; which cargo sccache; cat target/.reify-build-root 2>/dev/null", "description": "Check for...) -> [exit 1] Exit code 1'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -13787,6 +13878,13 @@ entries:
     evidence_quote: 'cat: .task/plan.json: No such file or directory
 
       wc: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-09'
+    project: reify
+    session: dd629879-0c70-4d55-856e-f6fed421c049
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Both the .task/plan.json and .task/iterations.jsonl reads fail with 'File does not exist' in the warm-lane worktree at session start, matching the title's missing plan.json or task-meta iteration artifact at bootstrap. The digest gives no phase evidence.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-33/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-33.'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -34607,6 +34705,73 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: run_all currently emits N per-member `No such file or directory` FAILED lines that DF classifies as test failures. Add a cheap self-check (INFRA_DIR/run_all.sh still present) between members and on member-127 exits
+- id: cand-20261209-1
+  title: Startup merge-journal recovery reports a merge request as blocked with suggested_action investigate_and_retry even when its branch is gone (unknown_branch), so a retry cannot succeed
+  cause: The recovery path labels a non-retryable terminal state (branch not found) with a retry suggestion, so an agent following the suggestion repeats a futile action.
+  area: merge-recovery
+  first_seen: '2026-12-09'
+  disposition: pending
+  sightings:
+  - date: '2026-12-09'
+    project: reify
+    session: 4e1f47d4-d56f-4242-a4d0-974664b615b4
+    origin_phase: merge
+    manifested_phase: merge
+    evidence_quote: 'status: unknown_branch
+
+      reason: ...","suggested_action":"investigate_and_retry"'
+- id: cand-20261209-2
+  title: Missing-script environmental state collapsed to None, indistinguishable from excluded scope
+  cause: run_orphan_audit_at returns a distinct EnvUnavailable variant when the audit script is absent, but run_orphan_audit collapses EnvUnavailable and ExcludedScope into None after an eprintln. A later change cannot tell the two states apart from the return value, and the distinction survives only in prose and a private test.
+  area: code-legibility
+  first_seen: '2026-12-09'
+  disposition: pending
+  sightings:
+  - date: '2026-12-09'
+    project: reify
+    session: 3a047c46-1dab-48db-a4cb-5603ae4c89a0
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: s::run_orphan_audit_at returns OrphanAudit::EnvUnavailable when the script path does not exist. The private test missing_script_is_env_unavailable pins that. run_orphan_audit collapses EnvUnavailable and ExcludedScope to None after an eprintln.
+- id: cand-20261209-3
+  title: Rejection assertion satisfied by a missing-fixture error exit code, so the gate reports PASS for the wrong reason
+  cause: A `rejection` assertion matches exit_code 1, and `reify check` on a nonexistent fixture also exits 1 with an I/O error. Because fixture_absent_evidence only runs for FAIL/UNPROVABLE, the PASS is never examined and the missing fixture goes unseen.
+  area: prd-gate fixture binding / reify check verification
+  first_seen: '2026-12-09'
+  disposition: pending
+  sightings:
+  - date: '2026-12-09'
+    project: reify
+    session: 00843a74-bca6-4a2d-a9c7-72f6c08c1bb3
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: '`fixture_absent_evidence` only runs for FAIL/UNPROVABLE, so a PASS on a missing fixture is never seen.'
+- id: cand-20261209-4
+  title: 'Test-support helper gated by #[cfg(test)] pub(crate) is unreachable from integration test binaries, constraining where tests can live'
+  cause: A test helper (tilted_q_for_shell_tests) is compiled only under cfg(test) and pub(crate), so integration tests under tests/ cannot call it. The agent must place tests inside the crate's unit-test module or duplicate the helper, and it cannot see from the helper's declaration alone which placements are valid.
+  area: reify-solver-elastic test structure (shell_frame test_support)
+  first_seen: '2026-12-09'
+  disposition: pending
+  sightings:
+  - date: '2026-12-09'
+    project: reify
+    session: a2da3a61-6a0c-4a95-8462-2e5f642c26e6
+    origin_phase: implement
+    manifested_phase: implement
+    evidence_quote: '**(a) Tests to an integration binary under crates/reify-solver-elastic/tests/.** Blocked: they call `crate::elements::shell_frame::test_support::tilted_q_for_shell_tests`, which is `#[cfg(test)] pub(crate)`.'
+- id: cand-20261209-5
+  title: Metadata-only task-store heal has no plan/commit completion route, so a finished deliverable blocks and needs human close
+  cause: The pipeline's only completion path runs through a plan/commit route. A deliverable that is a metadata update applied directly via update_task has no such route, so the task cannot close without a human.
+  area: task-store / pipeline completion gating
+  first_seen: '2026-12-09'
+  disposition: pending
+  sightings:
+  - date: '2026-12-09'
+    project: reify
+    session: 93fff2b9-3ee9-4fe7-9032-30a8c2803255
+    origin_phase: unknown
+    manifested_phase: architect
+    evidence_quote: '...needs human close","detail":"Task 11533 (metadata-only PTODO heal, 20 findings) blocked: architect reports all findings already healed in the task store via update_task (files re-read and verified; heal notes appended; other metadata unchanged), but the task has no plan/commit route to d...'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
