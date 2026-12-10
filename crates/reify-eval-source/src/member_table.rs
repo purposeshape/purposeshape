@@ -366,16 +366,10 @@ pub(crate) fn lower_definition<'p, 'm>(
         modules,
         diagnostics,
     );
-    let inherited_subs = inherited
-        .iter()
-        .flat_map(|member| subs_written(member.decl).map(|sub| (sub, member.declared_in)));
-    let own_subs = definition
-        .members
-        .iter()
-        .flat_map(subs_written)
-        .map(|sub| (sub, module));
-    let subs = ResolvedSubs::of(
-        inherited_subs.chain(own_subs),
+    let subs = ResolvedSubs::of_body(
+        &inherited,
+        definition.members,
+        module,
         template,
         substitution,
         module,
@@ -495,20 +489,6 @@ pub(crate) fn lower_purpose<'p, 'm>(
             .members,
     );
     lowering.finish(members, purpose.members)
-}
-
-/// The subs `decl` writes: itself, or those its branches hold, at any depth.
-/// A sub's braces hold none (PRD 5.7).
-fn subs_written(decl: &MemberDecl) -> Box<dyn Iterator<Item = &SubDecl> + '_> {
-    match decl {
-        MemberDecl::Sub(sub) => Box::new(std::iter::once(sub)),
-        _ => Box::new(
-            held_branches(decl)
-                .into_iter()
-                .flatten()
-                .flat_map(subs_written),
-        ),
-    }
 }
 
 /// The `param` member a purpose's value parameter `name` of type `ty` is.
@@ -1152,7 +1132,7 @@ impl<'l> Lowering<'l> {
         };
         let target_subs = target
             .as_ref()
-            .and_then(|target| self.subs_of_target(target, written.names));
+            .and_then(|target| ResolvedSubs::of_target(target, written.names, self.modules));
         let declaring = target
             .as_ref()
             .and_then(|target| self.modules.module(target.name.module()));
@@ -1219,45 +1199,6 @@ impl<'l> Lowering<'l> {
             }
         });
         (arguments, braces)
-    }
-
-    /// What each sub `target`'s own body writes resolves to, over the type
-    /// arguments its name gives: the subs a braces read through the target's
-    /// members walks into, with type arguments spelled for `text`, the
-    /// module the braces are written in. `None` when the program declares no
-    /// body for it.
-    fn subs_of_target(
-        &self,
-        target: &SubTarget<'_>,
-        text: &ModuleContext<'_>,
-    ) -> Option<ResolvedSubs<'l>> {
-        let declaring = self.modules.module(target.name.module())?;
-        let written = target.name.name().as_str();
-        let (bounds, members) = declaring.own_body(written)?;
-        let generic = declaring.own_template(written)?;
-        let substitution = Substitution::of(&target.name, generic, text);
-        let reported_where_lowered = &mut Vec::new();
-        let inherited = inherited_members(
-            &target.name,
-            bounds,
-            declaring,
-            self.modules,
-            reported_where_lowered,
-        );
-        let inherited_subs = inherited
-            .iter()
-            .flat_map(|member| subs_written(member.decl).map(|sub| (sub, member.declared_in)));
-        let own_subs = members
-            .iter()
-            .flat_map(subs_written)
-            .map(|sub| (sub, declaring));
-        Some(ResolvedSubs::of(
-            inherited_subs.chain(own_subs),
-            target.template,
-            &substitution,
-            text,
-            self.modules,
-        ))
     }
 
     /// How each of `lets`, the `let`s the braces of `sub`, written here,

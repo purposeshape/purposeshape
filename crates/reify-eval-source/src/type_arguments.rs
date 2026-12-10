@@ -3,11 +3,13 @@
 
 use std::collections::HashMap;
 
-use reify_ast::{SubDecl, TypeExpr, TypeExprKind};
+use reify_ast::{MemberDecl, SubDecl, TypeExpr, TypeExprKind};
 use reify_compiler::TopologyTemplate;
 use reify_core::{DefinitionName, InstancePath, SourceSpan, Type};
 use reify_ir::TypeParam;
 
+use crate::group::held_branches;
+use crate::inherited_members::{InheritedMember, inherited_members};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget};
 use crate::specialisation::Substitution;
 use crate::table_collections::element_written;
@@ -55,6 +57,71 @@ enum Resolution<'m> {
 }
 
 impl<'m> ResolvedSubs<'m> {
+    /// What each sub of a definition's body resolves to: each sub its
+    /// `inherited` members write, in the module of the trait that declares
+    /// it, then each its own `members` write, in `declaring`, the module
+    /// that declares the definition. The rest is as [`Self::of`] gives.
+    pub(crate) fn of_body<'s>(
+        inherited: &'s [InheritedMember<'_, 'm>],
+        members: &'s [MemberDecl],
+        declaring: &'s ModuleContext<'m>,
+        owner: &TopologyTemplate,
+        substitution: &Substitution,
+        reader: &ModuleContext<'_>,
+        modules: &ModuleSet<'_, 'm>,
+    ) -> Self
+    where
+        'm: 's,
+    {
+        let inherited_subs = inherited
+            .iter()
+            .flat_map(|member| subs_written(member.decl).map(|sub| (sub, member.declared_in)));
+        let own_subs = members
+            .iter()
+            .flat_map(subs_written)
+            .map(|sub| (sub, declaring));
+        Self::of(
+            inherited_subs.chain(own_subs),
+            owner,
+            substitution,
+            reader,
+            modules,
+        )
+    }
+
+    /// What each sub of `target`'s own body resolves to, over the type
+    /// arguments its name gives, with type arguments spelled for `reader`;
+    /// `None` when the program declares no body for it. What its inherited
+    /// members report is reported where `target` itself is lowered.
+    pub(crate) fn of_target<'p>(
+        target: &SubTarget<'_>,
+        reader: &ModuleContext<'_>,
+        modules: &ModuleSet<'p, 'm>,
+    ) -> Option<Self> {
+        let declaring = modules.module(target.name.module())?;
+        let written = target.name.name().as_str();
+        let (bounds, members) = declaring.own_body(written)?;
+        let generic = declaring.own_template(written)?;
+        let substitution = Substitution::of(&target.name, generic, reader);
+        let reported_where_lowered = &mut Vec::new();
+        let inherited = inherited_members(
+            &target.name,
+            bounds,
+            declaring,
+            modules,
+            reported_where_lowered,
+        );
+        Some(Self::of_body(
+            &inherited,
+            members,
+            declaring,
+            target.template,
+            &substitution,
+            reader,
+            modules,
+        ))
+    }
+
     /// What each of `subs`, each written in its module in a body of the
     /// definition whose existing-compile template is `owner` and whose type
     /// parameters `substitution` gives, resolves to. A sub whose written
@@ -192,6 +259,20 @@ impl<'m> ResolvedSubs<'m> {
             }
             Resolution::Unresolved(unresolved) => Err(unresolved),
         })
+    }
+}
+
+/// The subs `decl` writes: itself, or those its branches hold, at any depth.
+/// A sub's braces hold none (PRD 5.7).
+fn subs_written(decl: &MemberDecl) -> Box<dyn Iterator<Item = &SubDecl> + '_> {
+    match decl {
+        MemberDecl::Sub(sub) => Box::new(std::iter::once(sub)),
+        _ => Box::new(
+            held_branches(decl)
+                .into_iter()
+                .flatten()
+                .flat_map(subs_written),
+        ),
     }
 }
 
