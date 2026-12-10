@@ -116,11 +116,6 @@ def rows_by_id():
     return {row.row_id: row for row in ROWS}
 
 
-def evaluate_row(root, row_id):
-    (result,) = rcr.evaluate((rows_by_id()[row_id],), root)
-    return result
-
-
 class Case(NamedTuple):
     text: str
     rel: str | None = None
@@ -145,7 +140,7 @@ NOT_COUNTED = {
         Case(rust_fn('    let m = format!("constraint {} evaluated to non-boolean value", id);')),
         Case(rust_fn('    let m = format!("constraint violated: {}", label);')),
         Case(rust_fn('    let m = format!("Conforms INDETERMINATE: {reason}");')),
-        Case(rust_fn('    let m = format!("constraint {} violations", id);')),
+        Case(rust_fn('    let m = format!("constraint {} indeterminately", id);')),
         Case(cfg_test_module('let m = format!("constraint {} violated", id);')),
         Case(rust_fn('    let m = format!("constraint {} violated", id);'), rel=LSP_TESTS),
     ),
@@ -174,6 +169,8 @@ NOT_COUNTED = {
         Case(rust_fn("    /// template_by_name.insert(name, t)")),
         Case(rust_fn('    let s = "trait_registry.insert(";')),
         Case(rust_fn("    trait_registry_insert(t);")),
+        Case(rust_fn("    my_trait_registry.insert(t);")),
+        Case(rust_fn("    old_template_by_name.insert(n, t);")),
         Case(rust_fn("    registry.insert(k, v);")),
         Case(cfg_test_module("template_by_name.insert(n, t);")),
         Case(rust_fn("    trait_registry.insert(t.name.clone(), t);"),
@@ -257,7 +254,7 @@ class RowsFlagAndClear(TempRoot):
             for path in row.paths:
                 with self.subTest(row.row_id, path=path):
                     with appended_sample(self.root, path, FIXTURE_LINES[row.row_id]) as location:
-                        result = evaluate_row(self.root, row.row_id)
+                        result = self.evaluate_one(row)
                     self.assertEqual(result.count, row.baseline + 1)
                     self.assertIsNotNone(result.violation)
                     self.assertIn(row.row_id, result.violation)
@@ -272,7 +269,7 @@ class RowExclusions(TempRoot):
 
     def evaluate_case(self, row, case):
         with reverted_edit(self.root, case.rel or sample_file(row), case.text):
-            return evaluate_row(self.root, row.row_id)
+            return self.evaluate_one(row)
 
     def test_excluded_spellings_do_not_count(self):
         rows = rows_by_id()
