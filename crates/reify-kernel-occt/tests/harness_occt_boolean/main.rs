@@ -1,6 +1,4 @@
-//! OCCT boolean-operation tests, split from harness_occt by #11293. A member's subject is a boolean (BRepAlgoAPI
-//! fuse/cut/common, the n-ary single-pass fuse that pattern realization runs on, the splitter) or a guard on how boolean
-//! builds run; a boolean test that uses `tests/common/` belongs in harness_occt_measurement. Layout: docs/contributor/harness-layout-contract.md.
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
 mod boolean_op_history_integration;
 mod boolean_parallel_determinism;
