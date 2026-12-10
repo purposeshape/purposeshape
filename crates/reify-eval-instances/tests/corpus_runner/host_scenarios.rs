@@ -3,7 +3,7 @@
 
 use reify_core::{DiagnosticCode, PathName, Type};
 use reify_eval_instances::{
-    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
+    AnswerFailure, Class, GroupCounts, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
     OutsideReadsAnswer, ProblemAnswer, Settings, Totals, VerdictAnswer,
 };
 use reify_eval_source::{DeclaredType, DefinitionList, Member, MemberKind, MemberTable};
@@ -1315,4 +1315,61 @@ mod private_let_at_application {
         };
         assert_eq!(labelled(&source, error), [READ], "{error:?}");
     }
+}
+
+/// A summary counts each purpose instance in its purposes group (PRD 5.4;
+/// design decision 9): one that is absent counts nothing; one whose guard
+/// is undefined counts once, as undetermined of that guard's class, here
+/// partial, since the guard reads a root's parameter given no value; and
+/// one whose purpose did not resolve, which answers no-kind-supplied,
+/// counts once as failed. Nothing of them is counted in another group.
+#[test]
+fn a_summary_counts_purpose_instances_in_the_purposes_group() {
+    let source = "purpose thin(subject : Structure) { constraint subject.t < 4mm }\n\
+                  structure def B { param t : Length = 3mm }\n\
+                  structure def Asm { param off : Bool = false   param flag : Bool   sub b : B   \
+                  purpose thin(self.b) where off   purpose thin(self.b) where flag   purpose \
+                  missing(self.b) }\n";
+    let definitions = compiled_with(source, &[DiagnosticCode::UnknownPurpose]);
+    let mut host = Host::new();
+    let loaded = host.load(
+        &definitions,
+        &MemberKinds::built(),
+        &[in_entry("Asm")],
+        &Settings::default(),
+    );
+
+    assert_eq!(
+        ask(&mut host, &loaded, "Asm/purpose[0]"),
+        HostAnswer::Absent
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "Asm/purpose[1]"),
+        failed(AnswerFailure::PresenceUndetermined(Class::Partial))
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "Asm/purpose[2]"),
+        no_kind_supplied(MemberKind::AppliedPurpose, false)
+    );
+    let HostAnswer::Summary(summary) = ask(&mut host, &loaded, "Asm/summary") else {
+        panic!("Asm's summary is answered");
+    };
+    assert_eq!(
+        summary.purposes,
+        GroupCounts {
+            violated: 0,
+            undetermined_partial: 1,
+            undetermined_other: 0,
+            failed: 1,
+        }
+    );
+    let nothing = GroupCounts {
+        violated: 0,
+        undetermined_partial: 0,
+        undetermined_other: 0,
+        failed: 0,
+    };
+    assert_eq!(summary.constraints, nothing);
+    assert_eq!(summary.arguments, nothing);
+    assert_eq!(summary.members, nothing);
 }
