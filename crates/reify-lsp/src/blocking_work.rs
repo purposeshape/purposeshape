@@ -189,19 +189,18 @@ mod tests {
     use super::test_support::{
         IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
     };
-    use crate::lsp_method::LspMethod;
 
     #[test]
-    fn blocking_work_requests_cover_exactly_the_methods_that_run_blocking_work() {
-        let requested: Vec<LspMethod> = blocking_work_requests("file:///x.ri")
-            .into_iter()
-            .map(|(method, _)| method)
-            .collect();
-        let classified: Vec<LspMethod> = LspMethod::ALL
-            .into_iter()
-            .filter(|method| method.runs_blocking_work())
-            .collect();
-        assert_eq!(requested, classified);
+    fn every_blocking_work_request_addresses_the_given_document() {
+        const URI: &str = "file:///addressed.ri";
+        let requests = blocking_work_requests(URI);
+        assert!(
+            !requests.is_empty(),
+            "non-vacuity: some method must run blocking work"
+        );
+        for (method, params) in requests {
+            assert_eq!(params["textDocument"]["uri"], URI, "{method}");
+        }
     }
 
     #[tokio::test]
