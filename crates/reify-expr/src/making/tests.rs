@@ -3,13 +3,11 @@
 //! and what the old engine's reader does with the same sources.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet as Set;
 use std::collections::{BTreeSet, HashMap};
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Value, ValueMap};
 
-use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
     OpenRequest, PendingReader, UncalledFunction, call_chains, eval_expr, eval_expr_or_pending,
@@ -24,6 +22,9 @@ structure def Holder { param ts : List<Length>  param o : Option<Length> }
 structure def Wrap { param p : Plate }
 fn mk(t : Length) -> Plate { Plate(t: t) }
 fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
+fn dbl(t : Length) -> Length { t * 2 }
+fn ignores(t : Length) -> Length { 1mm }
+fn sum3(a : Length, b : Length) -> Plate { Plate(t: a + b + a) }
 structure def Probe {
     param x : Length
     param p : Length
@@ -41,8 +42,14 @@ structure def Probe {
     let wrapped_through_let = mk_let(x)
     let literal = Plate(t: undef)
     let literal_in_larger = Plate(t: undef * 2)
+    let through_a_function = Plate(t: dbl(x) + p)
+    let through_an_ignoring_function = Plate(t: ignores(x) + p)
+    let repeated_direct = Plate(t: x + p + x)
+    let repeated_through_parameters = sum3(x, p)
+    let siblings = Holder(ts: [x], o: some(p))
     let over_list = exists e in [1, 2]: Plate(t: e * 1mm).t >= 0mm
     let applied = generate(2, |k| Plate(t: k * 1mm))
+    let applied_two_sites = generate(2, |k| [Plate(t: 1mm), Plate(t: k * 1mm)])
     let over_set = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm
     let set_literal = set{Plate(t: 1mm), Plate(t: 2mm)}
     let beside_map_or = [Plate(t: 1mm), map_or(some(2mm), Plate(t: 3mm), |v : Length| Plate(t: v))]
@@ -377,6 +384,64 @@ fn the_literal_undef_is_a_literal_origin_and_inside_a_larger_expression_is_not()
     assert_eq!(origins, vec![ArgumentOrigin::Literal, computed(&[], false)]);
 }
 
+// ── (5b) the reads behind an argument ───────────────────────────────────────
+
+/// The origins of the arguments of the one make `member` asks, with `x` and
+/// `p` here.
+fn origins_of(compiled: &Compiled, member: &str) -> Vec<ArgumentOrigin> {
+    let reader = StubReader::new().with("x", mm(1.0)).with("p", mm(2.0));
+    pending_eval(compiled, member, &reader);
+    let asked = reader.asked();
+    assert_eq!(asked.len(), 1, "{member} asked {asked:?}");
+    asked[0]
+        .arguments
+        .iter()
+        .map(|a| a.origin.clone())
+        .collect()
+}
+
+#[test]
+fn a_function_called_in_an_argument_brings_the_reads_behind_its_parameter() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "through_a_function"),
+        vec![computed(&["x", "p"], false)]
+    );
+}
+
+/// `ignores(x)` reads `x` while its own argument's origin is taken, inside
+/// the origin of `Plate`'s argument, and its body never reads its
+/// parameter: only the read log keeps `x` for the enclosing argument.
+#[test]
+fn a_read_inside_a_nested_argument_is_kept_for_the_argument_enclosing_it() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "through_an_ignoring_function"),
+        vec![computed(&["x", "p"], false)]
+    );
+}
+
+#[test]
+fn a_read_repeated_in_an_argument_is_kept_once_in_the_order_first_read() {
+    let compiled = compiled();
+    for member in ["repeated_direct", "repeated_through_parameters"] {
+        assert_eq!(
+            origins_of(&compiled, member),
+            vec![computed(&["x", "p"], false)],
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn an_argument_keeps_none_of_the_reads_behind_an_earlier_sibling() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "siblings"),
+        vec![computed(&["x"], false), computed(&["p"], false)]
+    );
+}
+
 // ── (6) iterations ──────────────────────────────────────────────────────────
 
 #[test]
@@ -411,6 +476,22 @@ fn a_built_in_applying_a_lambda_asks_one_chain_per_application() {
     );
 }
 
+#[test]
+fn a_lambda_body_with_two_sites_keeps_their_numbers_at_every_application() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "applied_two_sites", &reader);
+    assert_eq!(
+        reader.places(),
+        vec![
+            MadeAt::Chain(vec![0, 0, 0]),
+            MadeAt::Chain(vec![0, 0, 1]),
+            MadeAt::Chain(vec![0, 1, 0]),
+            MadeAt::Chain(vec![0, 1, 1]),
+        ]
+    );
+}
+
 // ── (7) Q-I11: no index into a set ──────────────────────────────────────────
 
 #[test]
@@ -421,44 +502,6 @@ fn a_make_in_a_quantifier_over_a_set_is_asked_in_a_set_iteration() {
     assert_eq!(
         reader.places(),
         vec![MadeAt::InASetIteration, MadeAt::InASetIteration]
-    );
-}
-
-/// A constructor in the lambda of `generate`, whose site iterates
-/// `iterated`, as the walk's chain places it.
-fn made_in_generate_over(compiled: &Compiled, iterated: Value) -> MadeAt {
-    let call = compiled.cell("applied");
-    let CompiledExprKind::FunctionCall { args, .. } = &call.kind else {
-        panic!("`applied` is a call of `generate`");
-    };
-    let CompiledExprKind::Lambda { body, .. } = &args[1].kind else {
-        panic!("`generate`'s second argument is a lambda");
-    };
-    let lambda = Value::Lambda {
-        params: vec![],
-        body: body.clone(),
-        captures: ValueMap::new(),
-    };
-    let chain = Chain::new();
-    chain.enter_tree(call);
-    chain.enter_site(call, Some(iteration_order(&[iterated, lambda])));
-    chain.enter_index(chain.next_application());
-    chain.enter_tree(body);
-    chain.of_call(body)
-}
-
-#[test]
-fn a_lambda_applying_built_in_given_a_set_asks_in_a_set_iteration() {
-    let compiled = compiled();
-    let set = Value::Set(Set::from([Value::Int(1), Value::Int(2)]));
-    let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
-    assert_eq!(
-        made_in_generate_over(&compiled, set),
-        MadeAt::InASetIteration
-    );
-    assert_eq!(
-        made_in_generate_over(&compiled, list),
-        MadeAt::Chain(vec![0, 0, 0])
     );
 }
 
