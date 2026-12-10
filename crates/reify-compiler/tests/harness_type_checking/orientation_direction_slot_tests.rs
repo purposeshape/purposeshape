@@ -1,7 +1,8 @@
 //! `orient_axis_angle`, `orient_look_at` and `orient_basis` take `Direction`
 //! slots: a vector or string there is a static `ArgTypeMismatch`, and a
 //! Direction-typed value checks clean (PRD `docs/prds/v0_6/direction-typing.md`
-//! B14, task θ-a #9644).
+//! B14, task θ-a #9644). The axis-line rotations `rotation_about` and
+//! `c2_about` slot their `dir` the same way, behind an unslotted Point3 pivot.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_test_support::design_files::{DEV_CAPSTAN, PRINTER_RI, read_design_file};
@@ -146,6 +147,55 @@ fn direction_typed_operands_check_clean() {
             format!("let q = orient_look_at({operand}, dir(0, 0, 1))"),
             format!("let q = orient_basis({operand}, {operand}, {operand})"),
         ] {
+            let errors = errors_of(&line);
+            assert!(
+                errors.is_empty(),
+                "{line:?} must check clean, got {errors:?}"
+            );
+        }
+    }
+}
+
+/// `rotation_about(pivot, dir, angle)` and `c2_about(pivot, dir)` as one
+/// statement each, with `operand` in the `dir` position and `o` as the pivot.
+fn axis_line_rotation_lines(operand: &str) -> [(String, &'static str); 2] {
+    [
+        (
+            format!("let t = rotation_about(o, {operand}, 90deg)"),
+            "rotation_about",
+        ),
+        (format!("let t = c2_about(o, {operand})"), "c2_about"),
+    ]
+}
+
+#[test]
+fn a_vector_axis_line_dir_is_one_hinted_mismatch_and_the_pivot_draws_none() {
+    for operand in ["vec3(1m, 0mm, 0mm)", "vec3(1, 0, 0)"] {
+        for (line, builtin) in axis_line_rotation_lines(operand) {
+            let prefix = format!("{builtin}: dir argument expects Direction, got ");
+            let messages = assert_mismatches(&errors_of(&line), &[prefix.as_str()], &line);
+            assert_hinted(&messages, &line);
+        }
+    }
+}
+
+#[test]
+fn a_string_axis_line_dir_is_one_mismatch_without_the_dir_hint() {
+    for (line, builtin) in axis_line_rotation_lines("\"z\"") {
+        let prefix = format!("{builtin}: dir argument expects Direction");
+        let messages = assert_mismatches(&errors_of(&line), &[prefix.as_str()], &line);
+        assert!(
+            !messages[0].contains("write dir"),
+            "{line}: only a vector earns the dir(...) hint: {:?}",
+            messages[0]
+        );
+    }
+}
+
+#[test]
+fn direction_typed_axis_line_dirs_check_clean() {
+    for operand in ["dir(1, 0, 0)", "d", "axis_z(o).dir"] {
+        for (line, _) in axis_line_rotation_lines(operand) {
             let errors = errors_of(&line);
             assert!(
                 errors.is_empty(),

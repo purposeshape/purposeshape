@@ -88,6 +88,15 @@ pub use geometry::GEOMETRY_DISPATCH_NAMES;
 /// The exact set of names the private direction dispatcher evaluates.
 pub use direction::DIRECTION_DISPATCH_NAMES;
 
+/// The exact set of names the private axis-line rotation dispatcher evaluates.
+pub use axis_line_rotation::AXIS_LINE_ROTATION_DISPATCH_NAMES;
+
+/// Public re-export of the axis-line rotations' post-`Value::Undef` classifier:
+/// a non-Direction `dir` reaching `rotation_about` / `c2_about` at eval is an
+/// `ArgTypeMismatch` (direction-typing C11). Drained by
+/// `crates/reify-expr/src/lib.rs`'s `emit_undef_builtin_diagnostics`.
+pub use axis_line_rotation::diagnose as axis_line_rotation_diagnose;
+
 /// Public re-export of the `dir` builtin's post-`Value::Undef` classifier
 /// (direction-typing β). Drained by `crates/reify-expr/src/lib.rs`'s
 /// `emit_undef_builtin_diagnostics`: a dimensioned component is
@@ -211,6 +220,7 @@ mod test_macros;
 mod test_fixtures;
 
 mod analysis;
+mod axis_line_rotation;
 mod complex;
 mod construct;
 mod dfm;
@@ -317,6 +327,9 @@ pub fn try_eval_builtin(name: &str, args: &[Value]) -> Option<Value> {
         return Some(v);
     }
     if let Some(v) = geometry::eval_geometry(name, args) {
+        return Some(v);
+    }
+    if let Some(v) = axis_line_rotation::eval_axis_line_rotation(name, args) {
         return Some(v);
     }
     if let Some(v) = matrix::eval_matrix(name, args) {

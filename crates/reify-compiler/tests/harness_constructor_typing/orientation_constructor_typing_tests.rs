@@ -26,7 +26,7 @@
 //! RED until the `is_orientation_typed_fn` arm is wired into the ladder.
 
 use reify_compiler::CompiledModule;
-use reify_core::{Severity, Type};
+use reify_core::{DiagnosticCode, Severity, Type};
 use reify_test_support::design_files::{PRINTER_RI, read_design_file};
 use reify_test_support::{
     compile_source, compile_source_with_stdlib, errors_only, get_let_expr_in, warnings_only,
@@ -163,6 +163,42 @@ fn transform_constructors_type_as_transform_3() {
         cell_type(&module, "TransformHost", "f2f"),
         Type::Frame(3),
         "frame_to_frame must type as Transform(3), not Frame(3)"
+    );
+}
+
+/// The axis-line rotations (task #6621) type as `Type::Transform(3)` — not the
+/// `Point3<Length>` of their pivot argument — and are KNOWN builtins, so no
+/// `UnresolvedFunction` diagnostic fires at their call sites.
+#[test]
+fn axis_line_rotation_constructors_type_as_transform_3_and_are_known_builtins() {
+    let source = r#"
+        structure AxisLineHost {
+            let r = rotation_about(point3(10mm, 0mm, 0mm), dir(0, 0, 1), 90deg)
+            let c = c2_about(point3(10mm, 0mm, 0mm), dir(0, 0, 1))
+        }
+    "#;
+    let module = compile_source_with_stdlib(source);
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "well-typed rotation_about / c2_about calls must compile without Errors, got: {errors:?}"
+    );
+    for cell in ["r", "c"] {
+        assert_eq!(
+            cell_type(&module, "AxisLineHost", cell),
+            Type::Transform(3),
+            "cell '{cell}' must type as Transform(3), not its pivot point's type"
+        );
+    }
+    let unresolved: Vec<&str> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::UnresolvedFunction))
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        unresolved.is_empty(),
+        "rotation_about / c2_about must be known builtins, got: {unresolved:#?}"
     );
 }
 

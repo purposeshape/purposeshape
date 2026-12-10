@@ -1092,24 +1092,23 @@ fn accumulated_composition_error_bounded() {
 
 // ── Non-Direction axis reaching eval ─────────────────────────────────────────
 
-/// Evaluates `orient_axis_angle(axis, 90deg)` as a compiled builtin call with a
-/// diagnostics sink attached. The axis literal is `Type::Error`-typed: the
-/// static Direction slot defers on a poisoned argument, so this is how a
-/// non-Direction axis gets past the compiler and reaches eval.
-fn eval_axis_angle_with_diagnostics(axis: Value) -> (Value, Vec<Diagnostic>) {
+/// Evaluates the builtin call `name(args)` as a compiled `FunctionCall` with a
+/// runtime diagnostics sink attached, returning its value and what it emitted.
+fn eval_builtin_call_with_diagnostics(
+    name: &str,
+    args: Vec<CompiledExpr>,
+    result_type: Type,
+) -> (Value, Vec<Diagnostic>) {
     let call = CompiledExpr {
         kind: CompiledExprKind::FunctionCall {
             function: ResolvedFunction {
-                name: "orient_axis_angle".to_string(),
-                qualified_name: "std::orient_axis_angle".to_string(),
+                name: name.to_string(),
+                qualified_name: format!("std::{name}"),
             },
-            args: vec![
-                CompiledExpr::literal(axis, Type::Error),
-                CompiledExpr::literal(Value::angle(std::f64::consts::FRAC_PI_2), Type::angle()),
-            ],
+            args,
         },
-        result_type: Type::Orientation(3),
-        content_hash: ContentHash::of(b"orient_axis_angle"),
+        result_type,
+        content_hash: ContentHash::of(name.as_bytes()),
     };
     let values = ValueMap::new();
     let diagnostics = RefCell::new(Vec::new());
@@ -1118,12 +1117,9 @@ fn eval_axis_angle_with_diagnostics(axis: Value) -> (Value, Vec<Diagnostic>) {
     (value, diagnostics.into_inner())
 }
 
-#[test]
-fn vector_axis_reaching_eval_emits_arg_type_mismatch_into_the_sink() {
-    let axis = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
-    let (value, diagnostics) = eval_axis_angle_with_diagnostics(axis);
-
-    assert_eq!(value, Value::Undef);
+/// Asserts the sink holds exactly one `ArgTypeMismatch`, an `Error` whose
+/// message starts with `prefix` (`"<builtin>: <param>: "`).
+fn assert_one_arg_type_mismatch(diagnostics: &[Diagnostic], prefix: &str) {
     let mismatches: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code == Some(DiagnosticCode::ArgTypeMismatch))
@@ -1135,10 +1131,36 @@ fn vector_axis_reaching_eval_emits_arg_type_mismatch_into_the_sink() {
     );
     assert_eq!(mismatches[0].severity, Severity::Error);
     let message = &mismatches[0].message;
-    assert!(
-        message.starts_with("orient_axis_angle: axis: "),
-        "{message}"
-    );
+    assert!(message.starts_with(prefix), "{message}");
+}
+
+/// The literal a non-Direction argument rides in on. It is `Type::Error`-typed:
+/// the static Direction slot defers on a poisoned argument, so this is how a
+/// non-Direction gets past the compiler and reaches eval.
+fn poisoned_literal(value: Value) -> CompiledExpr {
+    CompiledExpr::literal(value, Type::Error)
+}
+
+fn quarter_turn_literal() -> CompiledExpr {
+    CompiledExpr::literal(Value::angle(std::f64::consts::FRAC_PI_2), Type::angle())
+}
+
+/// `orient_axis_angle(axis, 90deg)`, the axis riding a [`poisoned_literal`].
+fn eval_axis_angle_with_diagnostics(axis: Value) -> (Value, Vec<Diagnostic>) {
+    eval_builtin_call_with_diagnostics(
+        "orient_axis_angle",
+        vec![poisoned_literal(axis), quarter_turn_literal()],
+        Type::Orientation(3),
+    )
+}
+
+#[test]
+fn vector_axis_reaching_eval_emits_arg_type_mismatch_into_the_sink() {
+    let axis = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+    let (value, diagnostics) = eval_axis_angle_with_diagnostics(axis);
+
+    assert_eq!(value, Value::Undef);
+    assert_one_arg_type_mismatch(&diagnostics, "orient_axis_angle: axis: ");
 }
 
 #[test]
@@ -1152,5 +1174,47 @@ fn direction_axis_reaching_eval_emits_nothing() {
     assert!(
         diagnostics.is_empty(),
         "a Direction axis must emit nothing; got {diagnostics:?}"
+    );
+}
+
+/// `rotation_about(point3(10mm, 0mm, 0mm), dir, 90deg)`, the `dir` riding a
+/// [`poisoned_literal`].
+fn eval_rotation_about_with_diagnostics(dir: Value) -> (Value, Vec<Diagnostic>) {
+    let pivot = Value::Point(vec![
+        Value::length(0.01),
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    eval_builtin_call_with_diagnostics(
+        "rotation_about",
+        vec![
+            CompiledExpr::literal(pivot, Type::point3(Type::length())),
+            poisoned_literal(dir),
+            quarter_turn_literal(),
+        ],
+        Type::Transform(3),
+    )
+}
+
+#[test]
+fn vector_dir_reaching_rotation_about_eval_emits_arg_type_mismatch_into_the_sink() {
+    let dir = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+    let (value, diagnostics) = eval_rotation_about_with_diagnostics(dir);
+
+    assert_eq!(value, Value::Undef);
+    assert_one_arg_type_mismatch(&diagnostics, "rotation_about: dir: ");
+}
+
+#[test]
+fn direction_dir_reaching_rotation_about_eval_emits_nothing() {
+    let (value, diagnostics) = eval_rotation_about_with_diagnostics(direction_val(0.0, 0.0, 1.0));
+
+    assert!(
+        matches!(value, Value::Transform { .. }),
+        "expected a Transform, got {value:?}"
+    );
+    assert!(
+        diagnostics.is_empty(),
+        "a Direction dir must emit nothing; got {diagnostics:?}"
     );
 }

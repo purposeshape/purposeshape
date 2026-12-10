@@ -75,6 +75,7 @@ mod cli_realized_world;
 mod cli_report;
 mod cli_representation_within;
 mod cli_reset_per_build_interleaving;
+mod cli_rotation_about_placement;
 mod cli_run;
 mod cli_shell_eval;
 mod cli_spatial_ops_eval;

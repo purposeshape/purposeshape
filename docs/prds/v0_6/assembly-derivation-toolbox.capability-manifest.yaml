@@ -106,15 +106,15 @@ tasks:
   title: 'assembly-derivation A-η: rotation_about / c2_about stdlib builtins'
   capabilities:
   - name: builtin-registry
-    binding: capability→producer — crates/reify-compiler/src/builtin_signatures.rs
-      + eval impl + docs/reify-stdlib-reference.md; orientation algebra in crates/reify-stdlib/src/orientation.rs.
+    binding: capability→producer — crates/reify-compiler/src/orientation_signatures.rs
+      + eval impl + docs/reify-stdlib-reference.md; eval impl in crates/reify-stdlib/src/axis_line_rotation.rs over orientation.rs's axis-angle helper.
       Names fixed by Layer-3 contract v.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: rotation_about
       paths:
-      - crates/reify-compiler/src/builtin_signatures.rs
+      - crates/reify-compiler/src/orientation_signatures.rs
       expect: present
 - label: A-θ
   task_id: 6622
