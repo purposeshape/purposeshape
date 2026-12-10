@@ -11,7 +11,7 @@ description: "Check a change to how the new evaluation core (crates/reify-eval-c
 
 The check is not a model and not a proof. It is a set of rules about which bodies ran, R0 to R7, judged inside the sessions of the bounded exhaustive walk that the skill `eval-core-snapshot-function` describes (`crates/reify-eval-core/tests/eval_core/snapshot_function/`): every sequence of a host's moves up to a length, on a few small hand-built designs, each on a real core. That walk can be exhaustive because `Executor::turn` runs every ready body on the calling thread and a finished section is delivered only by `wait` or `drain`. A pass covers the designs, moves and bounds of those walks and nothing else. No verifier that runs on Rust is installed on this host.
 
-**Read the other skill first for the walk itself:** what a family, a move, an alphabet, a session and the closing probe are, and how a printed session reads. This skill says what the run checks add. Three things the contract does not state as such are asserted here as consequences the model-checking catalogue draws: "a key's body completes once", "every tick of a drag inherits", and the two-sided "work kept equals what live requests wait on".
+**Read the other skill first for the walk itself:** what a family, a move, an alphabet, a session and the closing probe are, and how a printed session reads. In one line each: a *family* is one small design with its edits and the demands a host may ask for; a *move* is one host call (open a request, take a turn, wait for a section, run to rest, end or replace a request, forget a snapshot); a *session* is a sequence of moves on one core; a *walk* plays every session up to a length, drawing moves from an *alphabet*; the *closing probe* runs the core to rest after the moves and asks for every compared path again. The *gate* walks run in every merge's tests; the *wider* walks are the same walks a move longer and run in the offline deep-test lane after merges. This skill says what the run checks add. Three things the contract does not state as such are asserted here as consequences the model-checking catalogue draws: "a key's body completes once", "every tick of a drag inherits", and the two-sided "work kept equals what live requests wait on".
 
 ## Run it
 
@@ -23,6 +23,8 @@ cargo test -p reify-eval-core --test eval_core snapshot_function -- --nocapture
 The first line is the verify environment of `dark-factory-orchestrator.yaml` (`verify_env`): in a warm worktree a bare `cargo` recompiles every dependency.
 
 One command runs both skills' checks: 26 walks, 55,928 sessions, 230,814 moves, 618,459 answers compared. Over them R1 and R2 are judged once a session in 46,424 sessions, R3 on 157,000 steps, R4 on 9,890 sessions, R5 470,000 times, R6 on 6,853 sessions, R7 on 67 pairs of steps, R0 on 225 held demands. After the build, in the dev profile, a passing run took 360 CPU-seconds and 189 s on 32 cores at a load average of 120 to 146 (2026-12-10). What the run checks add to that is under "What the run checks cost".
+
+A passing run ends `test result: ok. 107 passed; 0 failed; 26 ignored`. Twenty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 26 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
 
 `--nocapture` prints, after each walk's counts, a line "the run checks:" with how many times each rule was judged and how many times it failed where the family only counts it, and for those the first session and fault. A walk whose runs are judged less far than its longest sessions says so in its line: "(the runs judged up to 4 moves of 5)".
 
@@ -134,7 +136,7 @@ New counts a walk's gate test may require (`reached.rs`), beside the older ones:
 
 ## Coverage record
 
-Last confirmed on 2026-12-10 against the crate source of main `38ce7ee4b6`, which this check's branch merged: every gate walk passed with its required counts above zero, and every wider walk passed. The variants under "Shown to fail" were applied on 2026-12-09 to the source of main `6f91c76bf2`, from which `38ce7ee4b6` differs only in a doc comment of `host.rs`, and eight of them again on 2026-12-10 on the merged tree. A task branch is rebased before it lands, so the record names the sync commit by its merge: `git log -1 --format=%H --grep='^Merge task/t9-no-extra-work-check into main' main`. That probe prints nothing until the merge is on main.
+Last confirmed on 2026-12-10 against the crate source of main `38ce7ee4b6`, which this check's branch merged: every gate walk passed with its required counts above zero, and every wider walk passed. The variants under "Shown to fail" were applied on 2026-12-09 to the source of main `6f91c76bf2`, from which `38ce7ee4b6` differs only in a doc comment of `host.rs`, and eight of them again on 2026-12-10 on the merged tree. A task branch is rebased before it lands, so the record names the sync commit by its merge: `git log -1 --format=%H --grep='^Merge task/t9-no-extra-work-check into main' main`. That probe prints nothing until the merge is on main; where it prints nothing, this check is not on your main yet, and `38ce7ee4b6` stands in for the sync commit.
 
 The run checks describe these, in `crates/reify-eval-core/src/`:
 
@@ -153,7 +155,7 @@ To see whether the covered code moved since the sync commit:
 git diff --stat "$(git log -1 --format=%H --grep='^Merge task/t9-no-extra-work-check into main' main)" -- crates/reify-eval-core/src/{in_progress,executor,finish,store,key,recipe,lookup,content,kept,confirm,counters,host}.rs
 ```
 
-If it prints anything, read the diff against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the gate passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own.
+If it prints anything, read the diff against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the gate passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. `/maintain-formal-verification-skill` does that as a pass of its own; it is a user-level skill, not in this repository, and without it the three checks of the sentence before are the procedure.
 
 `executor.rs`, `kept.rs`, `confirm.rs`, `store.rs`, `finish.rs`, `key.rs`, `lookup.rs`, `counters.rs` and `host.rs` are also in the coverage records of `eval-core-snapshot-function` or `eval-core-store-validity`. For a change to one of them, follow each skill that lists it.
 
@@ -239,9 +241,11 @@ To apply a variant again: make the edit the row names, run the command under "Ru
 
 ## Reading a failure
 
-A run check prints the rule, the kind and every number it compared, then the session as the walk prints any session.
+A run check prints the rule, the kind and every number it compared, then the session as the walk prints any session. The output is long: `grep -n -A16 'panicked at' <log>` shows each failure with its rule and session, and `grep 'FAILED$' <log>` lists the tests that failed. Steps are numbered through the session's moves and on into the closing probe, so "at step 4" after three moves is the closing probe's run to rest.
 
-- **R2 or R4, "N bodies completed and fewer results are filed".** A computation ran to its end a second time. Suspect the change if it touched how a lookup finds a filed result or joins a run (`follow`, `join_or_miss`, `InProgress`), or what is filed (`finish::filed`). Suspect the family's data if the session has two paths, or one path on two snapshots in flight together, that read equal contents and are not declared. If the session has two snapshots in flight and two nodes that share the start of their reads, it may be finding F3 on a family that does not declare it: check that before suspecting the change.
+**Your change, or a finding already on main?** Run the same command on a clean tree. A finding fails there too, and the gate is green on main: so a rule that fails in the gate only with your change is your change's. The known findings are declared where a gate walk reaches them (F3, on "two cells, one reading the other" only) or lie past the gate's length (F4, F5).
+
+- **R2 or R4, "N bodies completed and fewer results are filed".** A computation ran to its end a second time. Suspect the change if it touched how a lookup finds a filed result or joins a run (`follow`, `join_or_miss`, `InProgress`), or what is filed (`finish::filed`). Suspect the family's data if the session has two paths, or one path on two snapshots in flight together, that read equal contents and are not declared. If the session has two snapshots in flight and two nodes that share the start of their reads, it may be finding F3 on a family that does not declare it: it is, if the same session fails on a clean tree.
 - **R1, "on the session's store N, on an empty store fewer".** The session worked something out that no demand it held needs. Suspect what a new snapshot keeps of its source (`kept::take_over`), the confirmation walk bringing up to date what only a departed reader needs (`Walk::decide`), or a drop pass that kept work for an ended request.
 - **R3, "a run was lost".** A body was dropped though the host took nothing away. Suspect a drop pass reached from somewhere new, or a join that no longer keeps its run.
 - **R5, "work while quiet".** Work went on, or a body stayed alive, with nothing asked. Suspect `end`, `replace_demand` or a budget's end skipping its drop pass.
