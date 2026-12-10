@@ -13,7 +13,10 @@
 //! They are a module of their own at the top of the binary so that one
 //! test-scoped atom of that filterset names them. Each test has the name of
 //! the gate test whose walk it lengthens. What they cover:
-//! .claude/skills/eval-core-snapshot-function/SKILL.md.
+//! .claude/skills/eval-core-snapshot-function/SKILL.md. Where a test calls
+//! `runs_judged_one_move_shorter`, the run rules of
+//! .claude/skills/eval-core-no-extra-work/SKILL.md stop one move short of the
+//! walk's longest sessions; that skill says why for each.
 
 use crate::snapshot_function::gate::{
     a_call_declaring_its_child_as_a_chain, a_cell_an_edit_leaves_as_it_was_as_a_chain,
@@ -93,6 +96,7 @@ fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
     a_picker_beside_a_held_shape_after_a_held_edit()
         .one_longer()
         .one_longer()
+        .runs_judged_one_move_shorter()
         .walked();
 }
 
@@ -118,6 +122,7 @@ fn a_measure_over_a_shape_walked_as_a_chain() {
     a_measure_over_a_shape_as_a_chain()
         .one_longer()
         .one_longer()
+        .runs_judged_one_move_shorter()
         .walked();
 }
 
