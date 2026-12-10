@@ -2079,3 +2079,67 @@ fn a_filesystem_std_module_with_the_wrong_module_path_is_diagnosed() {
         "a std module declaring its own path gets no module-path diagnostic, got: {right:?}"
     );
 }
+
+// ── stdlib-namespace η #5500: std.* through the embedded mount ────────────────
+
+/// Text no parser accepts: a std module read from disk would fail the compile.
+const UNPARSEABLE_STD_MODULE: &str = "pub structure def {{{ not reify\n";
+
+#[test]
+fn compile_project_ignores_an_on_disk_stdlib_directory() {
+    let _tmp = tempfile::tempdir().unwrap();
+    let dir = _tmp.path().to_path_buf();
+    let stdlib_dir = dir.join("stdlib");
+    fs::create_dir_all(&stdlib_dir).unwrap();
+    fs::write(stdlib_dir.join("units.ri"), UNPARSEABLE_STD_MODULE).unwrap();
+    fs::write(
+        dir.join("main.ri"),
+        "module main\nimport std.units\nstructure def S {\n    param w : Length = 2m\n}\n",
+    )
+    .unwrap();
+
+    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let modules = reify_compiler::module_dag::compile_project(&dir.join("main.ri"), &resolver)
+        .unwrap_or_else(|diags| {
+            panic!("std.units comes from the embedded stdlib, never the disk: {diags:#?}")
+        });
+
+    let compiled_units = modules
+        .iter()
+        .find(|m| m.path.to_dotted() == "std.units")
+        .expect("compile_project returns the followed std.units");
+    let embedded_units = stdlib_loader::load_stdlib()
+        .iter()
+        .find(|m| m.path.to_dotted() == "std.units")
+        .expect("the embedded stdlib has std.units");
+    assert_eq!(
+        compiled_units.content_hash, embedded_units.content_hash,
+        "the followed std.units is the embedded module"
+    );
+
+    let stdlib_dir_text = stdlib_dir.display().to_string();
+    for d in modules.iter().flat_map(|m| &m.diagnostics) {
+        assert!(
+            !d.message.contains("units.ri") && !d.message.contains(&stdlib_dir_text),
+            "no diagnostic may name the on-disk stdlib: {d:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_std_path_is_the_coded_unknown_std_module_error_in_every_regime() {
+    let _tmp = tempfile::tempdir().unwrap();
+    let dir = _tmp.path().to_path_buf();
+
+    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let mut dag = ModuleDag::new();
+    let diags = dag
+        .compile_module("std.nonexistent", &resolver)
+        .expect_err("the embedded stdlib has no std.nonexistent");
+
+    assert_eq!(diags.len(), 1, "exactly one diagnostic, got {diags:#?}");
+    let d = &diags[0];
+    assert_eq!(d.severity, Severity::Error);
+    assert_eq!(d.code, Some(DiagnosticCode::UnknownStdModule), "got {d:?}");
+    assert!(d.message.contains("std.nonexistent"), "got {d:?}");
+}

@@ -1587,3 +1587,58 @@ fn entry_dir_resolver_resolves_imports_beside_the_entry() {
         errors(program.entry())
     );
 }
+
+/// A program compile reads no stdlib directory on disk (stdlib-namespace
+/// boundary #9): adding unparseable `stdlib/units.ri` and `std/units.ri`
+/// beside the entry changes neither its import tier nor its diagnostics.
+#[test]
+fn an_on_disk_stdlib_directory_does_not_change_a_program_compile() {
+    type UnitRecord = (String, Option<PathBuf>, ImportReach);
+    type DiagRecord = (Severity, Option<DiagnosticCode>, String);
+    fn record(program: &CompiledProgram) -> (Vec<UnitRecord>, Vec<DiagRecord>) {
+        let units = program
+            .imports
+            .iter()
+            .map(|unit| (unit.import_path.clone(), unit.origin.clone(), unit.reach))
+            .collect();
+        let diags = program
+            .entry()
+            .diagnostics
+            .iter()
+            .map(|d| (d.severity, d.code, d.message.clone()))
+            .collect();
+        (units, diags)
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main_src =
+        "module main\nimport std.units\nstructure def S {\n    param w : Length = 2m\n}\n";
+    let without_disk_stdlib = record(&compile_entry(
+        dir.path(),
+        "main",
+        main_src,
+        &CfgSet::default(),
+    ));
+
+    for stdlib_dir in ["stdlib", "std"] {
+        let stdlib_dir = dir.path().join(stdlib_dir);
+        fs::create_dir(&stdlib_dir).expect("create stdlib dir");
+        write(&stdlib_dir, "units.ri", "pub structure def {{{ not reify\n");
+    }
+    let with_disk_stdlib = record(&compile_entry(
+        dir.path(),
+        "main",
+        main_src,
+        &CfgSet::default(),
+    ));
+
+    assert!(
+        without_disk_stdlib
+            .0
+            .iter()
+            .any(|(path, ..)| path == "std.units"),
+        "std.units is in the import tier, got {:?}",
+        without_disk_stdlib.0
+    );
+    assert_eq!(with_disk_stdlib, without_disk_stdlib);
+}
