@@ -231,32 +231,33 @@ impl ReifyLanguageServer {
     /// the document text. `work` receives the document itself, so its parse
     /// (the per-document cache, filled by the first request after an edit; see
     /// [`DocumentState::parsed_module`]) and everything computed from it run
-    /// inside the placement, never inline on the async executor.
+    /// inside the placement, never inline on the async executor. It also gets
+    /// `uri` back, for producers that name the document in their results.
     async fn on_document_with<E: Send + 'static, T: Send + 'static>(
         &self,
-        uri: &Url,
+        uri: Url,
         method: LspMethod,
         read: impl FnOnce(&ServerState) -> E + Send,
-        work: impl FnOnce(Arc<DocumentState>, E) -> T + Send + 'static,
+        work: impl FnOnce(Arc<DocumentState>, Url, E) -> T + Send + 'static,
     ) -> Option<T> {
         let (doc, extra) = {
             let state = self.state.read().await;
-            let doc = state.documents.get(uri)?;
+            let doc = state.documents.get(&uri)?;
             (doc, read(&state))
         };
         self.blocking_work
-            .run(method, move || work(doc, extra))
+            .run(method, move || work(doc, uri, extra))
             .await
     }
 
     /// [`Self::on_document_with`] for work that needs only the document.
     async fn on_document<T: Send + 'static>(
         &self,
-        uri: &Url,
+        uri: Url,
         method: LspMethod,
         work: impl FnOnce(Arc<DocumentState>) -> T + Send + 'static,
     ) -> Option<T> {
-        self.on_document_with(uri, method, |_| (), move |doc, ()| work(doc))
+        self.on_document_with(uri, method, |_| (), move |doc, _, ()| work(doc))
             .await
     }
 
@@ -632,7 +633,7 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position_params.position;
 
         let hover = self
-            .on_document(&uri, LspMethod::Hover, move |doc| {
+            .on_document(uri, LspMethod::Hover, move |doc| {
                 let ctx = crate::analysis::AnalysisContext::from_parsed(doc.parsed_module());
                 crate::hover::compute_hover_in_context(&ctx, &doc.text, position)
             })
@@ -653,10 +654,10 @@ impl LanguageServer for ReifyLanguageServer {
         // std::fs::read_to_string), so it runs inside the work too.
         let location = self
             .on_document_with(
-                &uri.clone(),
+                uri,
                 LspMethod::Definition,
                 ServerState::workspace_snapshot,
-                move |doc, workspace| {
+                move |doc, uri, workspace| {
                     let parsed = doc.parsed_module();
                     let primary_source = doc.text.as_str();
                     match workspace {
@@ -689,7 +690,7 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position.position;
 
         let items = self
-            .on_document(&uri, LspMethod::Completion, move |doc| {
+            .on_document(uri, LspMethod::Completion, move |doc| {
                 let ctx = crate::analysis::AnalysisContext::from_parsed(doc.parsed_module());
                 crate::completion::compute_completions_in_context(&ctx, &doc.text, position)
             })
@@ -704,7 +705,7 @@ impl LanguageServer for ReifyLanguageServer {
         let uri = params.text_document.uri;
 
         let symbols = self
-            .on_document(&uri, LspMethod::DocumentSymbol, move |doc| {
+            .on_document(uri, LspMethod::DocumentSymbol, move |doc| {
                 crate::symbols::compute_document_symbols_from_parsed(
                     &doc.parsed_module(),
                     &doc.text,
@@ -726,7 +727,7 @@ impl LanguageServer for ReifyLanguageServer {
         // occurrences". Its spans are inherently in-document (boundary row 7),
         // so no active-doc filtering is needed.
         let highlights = self
-            .on_document(&uri, LspMethod::DocumentHighlight, move |doc| {
+            .on_document(uri, LspMethod::DocumentHighlight, move |doc| {
                 crate::references::compute_document_highlights(
                     &doc.text,
                     &doc.parsed_module(),
@@ -753,10 +754,10 @@ impl LanguageServer for ReifyLanguageServer {
         // the editor refuses the rename.
         let target = self
             .on_document_with(
-                &uri.clone(),
+                uri,
                 LspMethod::PrepareRename,
                 ServerState::workspace_snapshot,
-                move |doc, workspace| {
+                move |doc, uri, workspace| {
                     let parsed = doc.parsed_module();
                     let primary_source = doc.text.as_str();
                     match workspace {
@@ -796,7 +797,7 @@ impl LanguageServer for ReifyLanguageServer {
         // invalid new_name.
         let edit = self
             .on_document_with(
-                &uri.clone(),
+                uri,
                 LspMethod::Rename,
                 // Task 7118: the version snapshot is read HERE, under the same lock
                 // acquisition as the document text, so the two provably describe one
@@ -809,7 +810,7 @@ impl LanguageServer for ReifyLanguageServer {
                         .then(|| state.documents.snapshot_versions());
                     (state.workspace_snapshot(), versions)
                 },
-                move |doc, (workspace, versions)| {
+                move |doc, uri, (workspace, versions)| {
                     let parsed = doc.parsed_module();
                     let primary_source = doc.text.as_str();
                     let edit = match workspace {
@@ -853,10 +854,10 @@ impl LanguageServer for ReifyLanguageServer {
         // the work, since closed importers are read from disk.
         let locations = self
             .on_document_with(
-                &uri.clone(),
+                uri,
                 LspMethod::References,
                 ServerState::workspace_snapshot,
-                move |doc, workspace| {
+                move |doc, uri, workspace| {
                     let parsed = doc.parsed_module();
                     let primary_source = doc.text.as_str();
                     match workspace {
@@ -3326,9 +3327,7 @@ structure Assembly {
     ///
     /// Expected: the `references` response includes at least one Location in
     /// `other.ri`, proving the handler picked up the closed importer via the
-    /// disk walk (step-12 wires `build_workspace_docs` into the handler).
-    ///
-    /// This test FAILS on pre-step-12 code because only open docs are scanned.
+    /// workspace snapshot's `documents()` disk walk.
     #[tokio::test]
     async fn references_handler_finds_closed_disk_importer() {
         let (service, _socket) = test_service();
@@ -3402,12 +3401,8 @@ structure Assembly {
     ///
     /// Expected: the returned `WorkspaceEdit.changes` contains an entry keyed
     /// by `other.ri`'s URI with at least one edit replacing `Hole` with `Bore`,
-    /// proving the rename handler picked up the closed importer via the disk walk
-    /// (step-14 wires `build_workspace_docs` into the handler).
-    ///
-    /// This test FAILS on pre-step-14 code because only open docs are included
-    /// in `workspace_docs`, so the closed `other.ri` is invisible to the rename
-    /// collector.
+    /// proving the rename handler picked up the closed importer via the
+    /// workspace snapshot's `documents()` disk walk.
     #[tokio::test]
     async fn rename_handler_includes_closed_disk_importer_edits() {
         let (service, _socket) = test_service();
