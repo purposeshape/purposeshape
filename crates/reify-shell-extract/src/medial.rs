@@ -2218,6 +2218,26 @@ mod tests {
         }
     }
 
+    /// `min_wall_thickness` is a pub entry point, so a 2-element spacing
+    /// vector is a typed error, not a panic indexing `spacing[2]` before
+    /// any validation runs.
+    #[test]
+    fn min_wall_thickness_rejects_short_spacing_vector_without_panicking() {
+        let mut sdf = geometry_test_field([1.0; 3], [0.0; 3], [1.0; 3]);
+        sdf.spacing = vec![1.0, 1.0];
+        assert_eq!(
+            min_wall_thickness(&sdf, 1.0),
+            Err(MedialError::GridValidation(
+                GridValidationError::AxisLengthMismatch {
+                    bounds_min_len: 3,
+                    bounds_max_len: 3,
+                    spacing_len: 2,
+                    axis_grids_len: 3,
+                }
+            ))
+        );
+    }
+
     // ── ε=4425 step-1: accuracy + anti-ambiguity RED tests ───────────────────
     //
     // References `min_feature_size_measure` and `MinFeatureSize` (neither
