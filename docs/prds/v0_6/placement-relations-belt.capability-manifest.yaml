@@ -278,15 +278,17 @@ tasks:
       - crates/reify-kernel-occt
       expect: present
   - name: sweep-consumer
-    binding: substrate — Sweep/SweepGuided exist (reify-ir geometry.rs:883–933); B11
-      sweep-along-wire consumer is landed substrate; non-contiguity typed error observed
-      by κ's own test (G6 branch 4)
+    binding: 'substrate — Sweep/SweepGuided exist (reify_ir::geometry::GeometryOp::{Sweep,
+      SweepGuided}); B11 sweep-along-wire consumer is landed substrate; non-contiguity
+      typed error observed by κ''s own test (G6 branch 4). Path repointed by #11674:
+      task 8931 moved crates/reify-ir/src/geometry.rs into the crates/reify-ir/src/geometry/
+      module.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: SweepGuided
       paths:
-      - crates/reify-ir/src/geometry.rs
+      - crates/reify-ir/src/geometry
       expect: present
 - label: λ
   task_id: 5444
