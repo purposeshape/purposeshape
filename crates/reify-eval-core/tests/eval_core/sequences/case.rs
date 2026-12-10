@@ -84,6 +84,70 @@ impl Case {
             })
     }
 
+    /// The case with each input `drop_key` holds for taken out, initially
+    /// and from every edit, and each demanded path `drop_path` holds for
+    /// taken out of every event: the case without what one feature drew.
+    pub fn without(
+        &self,
+        drop_key: impl Fn(&Key) -> bool,
+        drop_path: impl Fn(&ModelPath) -> bool,
+    ) -> Case {
+        let kept = |paths: &[ModelPath]| -> Vec<ModelPath> {
+            paths
+                .iter()
+                .filter(|path| !drop_path(path))
+                .cloned()
+                .collect()
+        };
+        let inputs = self
+            .inputs
+            .iter()
+            .filter(|(key, _)| !drop_key(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let events = self
+            .events
+            .iter()
+            .map(|event| match event {
+                HostEvent::Edit { from, changes } => HostEvent::Edit {
+                    from: *from,
+                    changes: changes
+                        .iter()
+                        .filter(|(key, _)| !drop_key(key))
+                        .cloned()
+                        .collect(),
+                },
+                HostEvent::Evaluate {
+                    on,
+                    paths,
+                    budget,
+                    then,
+                } => HostEvent::Evaluate {
+                    on: *on,
+                    paths: kept(paths),
+                    budget: *budget,
+                    then: *then,
+                },
+                HostEvent::Drive {
+                    on,
+                    paths,
+                    turns,
+                    then,
+                } => HostEvent::Drive {
+                    on: *on,
+                    paths: kept(paths),
+                    turns: *turns,
+                    then: *then,
+                },
+                HostEvent::Replace { of, paths } => HostEvent::Replace {
+                    of: *of,
+                    paths: kept(paths),
+                },
+            })
+            .collect();
+        Case { inputs, events }
+    }
+
     /// Every path an event demands.
     pub fn demanded(&self) -> impl Iterator<Item = &ModelPath> {
         self.events.iter().flat_map(|event| match event {

@@ -27,7 +27,7 @@ use crate::{
     SweepOpHistoryRecords,
 };
 use reify_core::panic_payload_to_string;
-use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
+use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
@@ -88,48 +88,61 @@ pub struct ChannelDied {
     state: ActorState,
 }
 
+impl ChannelDied {
+    /// Why the request went unanswered, from the recorded actor state.
+    fn cause(&self) -> String {
+        match &self.state {
+            ActorState::Panicked { payload } => {
+                format!("refused, the OCCT kernel thread panicked: {payload}")
+            }
+            ActorState::Shutdown => "refused, the OCCT kernel thread was shut down".to_owned(),
+            ActorState::Running => {
+                "unanswered, the OCCT kernel thread stopped without recording a cause".to_owned()
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for ChannelDied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let op = self.op;
-        match &self.state {
-            ActorState::Panicked { payload } => write!(
-                f,
-                "{op}: refused, the OCCT kernel thread panicked: {payload}"
-            ),
-            ActorState::Shutdown => {
-                write!(f, "{op}: refused, the OCCT kernel thread was shut down")
-            }
-            ActorState::Running => write!(
-                f,
-                "{op}: unanswered, the OCCT kernel thread stopped without recording a cause"
-            ),
-        }
+        write!(f, "{}: {}", self.op, self.cause())
     }
 }
 
 impl std::error::Error for ChannelDied {}
 
+/// An unanswered request is a kernel failure of its op, with the recorded
+/// cause as user text.
+impl From<ChannelDied> for KernelFault {
+    fn from(died: ChannelDied) -> Self {
+        KernelFault::KernelFailure {
+            op: died.op.to_owned(),
+            detail: died.cause(),
+        }
+    }
+}
+
 impl From<ChannelDied> for GeometryError {
     fn from(died: ChannelDied) -> Self {
-        GeometryError::OperationFailed(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
 impl From<ChannelDied> for QueryError {
     fn from(died: ChannelDied) -> Self {
-        QueryError::QueryFailed(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
 impl From<ChannelDied> for ExportError {
     fn from(died: ChannelDied) -> Self {
-        ExportError::IoError(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
 impl From<ChannelDied> for TessError {
     fn from(died: ChannelDied) -> Self {
-        TessError::TessellationFailed(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
@@ -426,9 +439,8 @@ impl OcctKernelHandle {
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
         let bytes = self.call("export", move |kernel| export_bytes(kernel, handle, format))??;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| ExportError::IoError(e.to_string()))
+        writer.write_all(&bytes)?;
+        Ok(())
     }
 
     /// Export a geometry handle honoring [`ExportOptions`] (the STEP schema),
@@ -456,9 +468,7 @@ impl OcctKernelHandle {
                 .export_with_options(handle, format, &options, &mut buf)
                 .map(|warnings| (buf, warnings))
         })??;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| ExportError::IoError(e.to_string()))?;
+        writer.write_all(&bytes)?;
         Ok(warnings)
     }
 
@@ -1232,7 +1242,7 @@ impl OcctKernelHandle {
     ///
     /// # Errors
     ///
-    /// Propagates `QueryError::InvalidHandle` or `QueryError::QueryFailed`
+    /// Propagates `QueryError::InvalidHandle` or `QueryError::Kernel`
     /// from the underlying kernel call, and [`ChannelDied`] (converted to a
     /// `QueryError`) if the kernel thread has exited.
     ///
@@ -1273,41 +1283,28 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::reset(self)
     }
 
-    /// Delegates to the channel-routed inherent `OcctKernelHandle::release`.
     fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
-        OcctKernelHandle::release(self, handle)
+        <Self as reify_ir::ShapeRelease>::release(self, handle)
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         OcctKernelHandle::query(self, query)
     }
 
-    /// Override the trait default with a real channel-routed batched
-    /// implementation. Delegates to the inherent `query_many` (which
-    /// only needs `&self`).
     fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
-        OcctKernelHandle::query_many(self, queries)
+        <Self as reify_ir::BatchQuery>::query_many(self, queries)
     }
 
-    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
-    /// the real channel-routed projection. Forwards `[f64; 3]` to the inherent
-    /// `OcctKernelHandle::closest_point_on_shape(handle, px, py, pz)` (which
-    /// routes to OCCT's BRepExtrema). This is the cycle-free projection seam:
-    /// `reify-mesh-morph` reaches it through `&dyn GeometryKernel` without
-    /// naming `OcctKernel`.
     fn closest_point_on_shape(
         &self,
         handle: GeometryHandleId,
         point: [f64; 3],
     ) -> Result<[f64; 3], QueryError> {
-        OcctKernelHandle::closest_point_on_shape(self, handle, point[0], point[1], point[2])
+        <Self as reify_ir::BRepProbe>::closest_point_on_shape(self, handle, point)
     }
 
-    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
-    /// the real channel-routed vertex-position read. Delegates to the inherent
-    /// `OcctKernelHandle::vertex_point` (`BRep_Tool::Pnt` direct).
     fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
-        OcctKernelHandle::vertex_point(self, handle)
+        <Self as reify_ir::BRepProbe>::vertex_point(self, handle)
     }
 
     fn export(
@@ -1319,9 +1316,6 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::export(self, handle, format, writer)
     }
 
-    /// Override the trait default with a real channel-routed implementation
-    /// so OCCT actually selects the STEP schema. Delegates to the inherent
-    /// `export_with_options` (which only needs `&self`).
     fn export_with_options(
         &self,
         handle: GeometryHandleId,
@@ -1329,7 +1323,7 @@ impl GeometryKernel for OcctKernelHandle {
         options: &ExportOptions,
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
-        OcctKernelHandle::export_with_options(self, handle, format, options, writer)
+        <Self as reify_ir::OptionedExport>::export_with_options(self, handle, format, options, writer)
     }
 
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
@@ -1341,29 +1335,95 @@ impl GeometryKernel for OcctKernelHandle {
         handle: GeometryHandleId,
         tolerance: f64,
     ) -> Result<TessellatedBody, GeometryError> {
-        OcctKernelHandle::tessellate_with_topology(self, handle, tolerance)
+        <Self as reify_ir::TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    /// Override the trait default with a real channel-routed implementation
-    /// (T7 `make_compound`). Delegates to the inherent `make_compound`.
     fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        OcctKernelHandle::make_compound(self, handles)
+        <Self as reify_ir::MultiBody>::make_compound(self, handles)
     }
 
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `execute_split` (which only needs `&self`).
     fn execute_split(
         &mut self,
         op: &GeometryOp,
     ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        OcctKernelHandle::execute_split(self, op)
+        <Self as reify_ir::MultiBody>::execute_split(self, op)
     }
 
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `extract_edges` (which only needs `&self`).
+    fn extract_edges(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
+    }
+
+    fn extract_faces(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
+    }
+
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
+    }
+
+    fn execute_with_history(
+        &mut self,
+        op: &GeometryOp,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        <Self as reify_ir::OpHistory>::execute_with_history(self, op)
+    }
+
+    fn measure_mesh_deviation(
+        &self,
+        handle: GeometryHandleId,
+        mesh: &Mesh,
+    ) -> Option<f64> {
+        <Self as reify_ir::BRepProbe>::measure_mesh_deviation(self, handle, mesh)
+    }
+
+    fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+        Some(self)
+    }
+
+    fn multi_body(&mut self) -> Option<&mut dyn reify_ir::MultiBody> {
+        Some(self)
+    }
+
+    fn op_history(&mut self) -> Option<&mut dyn reify_ir::OpHistory> {
+        Some(self)
+    }
+
+    fn shape_release(&mut self) -> Option<&mut dyn reify_ir::ShapeRelease> {
+        Some(self)
+    }
+
+    fn brep_probe(&self) -> Option<&dyn reify_ir::BRepProbe> {
+        Some(self)
+    }
+
+    fn batch_query(&self) -> Option<&dyn reify_ir::BatchQuery> {
+        Some(self)
+    }
+
+    fn optioned_export(&self) -> Option<&dyn reify_ir::OptionedExport> {
+        Some(self)
+    }
+
+    fn topology_tessellation(&self) -> Option<&dyn reify_ir::TopologyTessellation> {
+        Some(self)
+    }
+}
+
+impl reify_ir::TopologyExtraction for OcctKernelHandle {
+    /// Channel-routed; delegates to the inherent `extract_edges` (which only
+    /// needs `&self`).
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
@@ -1371,8 +1431,8 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::extract_edges(self, handle)
     }
 
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `extract_faces` (which only needs `&self`).
+    /// Channel-routed; delegates to the inherent `extract_faces` (which only
+    /// needs `&self`).
     fn extract_faces(
         &mut self,
         handle: GeometryHandleId,
@@ -1380,18 +1440,39 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::extract_faces(self, handle)
     }
 
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `extract_vertices` (which only needs `&self`).
+    /// Channel-routed; delegates to the inherent `extract_vertices` (which
+    /// only needs `&self`).
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         OcctKernelHandle::extract_vertices(self, handle)
     }
+}
 
-    /// Override the trait default with a real channel-routed implementation
-    /// that surfaces kernel-emitted [`AttributeHistory`] from
-    /// `OcctKernel::execute_with_history`. Delegates to the inherent
+impl reify_ir::MultiBody for OcctKernelHandle {
+    /// Channel-routed; delegates to the inherent `execute_split` (which only
+    /// needs `&self`).
+    fn execute_split(
+        &mut self,
+        op: &GeometryOp,
+    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
+        OcctKernelHandle::execute_split(self, op)
+    }
+
+    /// Channel-routed (T7 `make_compound`); delegates to the inherent
+    /// `make_compound`.
+    fn make_compound(
+        &mut self,
+        handles: &[GeometryHandleId],
+    ) -> Result<GeometryHandle, GeometryError> {
+        OcctKernelHandle::make_compound(self, handles)
+    }
+}
+
+impl reify_ir::OpHistory for OcctKernelHandle {
+    /// Channel-routed; surfaces the kernel-emitted [`AttributeHistory`] from
+    /// `OcctKernel::execute_with_history` by delegating to the inherent
     /// `execute_with_history` (which only needs `&self`).
     fn execute_with_history(
         &mut self,
@@ -1399,19 +1480,81 @@ impl GeometryKernel for OcctKernelHandle {
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         OcctKernelHandle::execute_with_history(self, op)
     }
+}
 
-    /// Override the default-absent trait method with a real channel-routed
-    /// implementation. Delegates to the inherent
+impl reify_ir::BRepProbe for OcctKernelHandle {
+    /// Task 4744 (mesh-morph β): the channel-routed vertex-position read;
+    /// delegates to the inherent `OcctKernelHandle::vertex_point`
+    /// (`BRep_Tool::Pnt` direct).
+    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
+        OcctKernelHandle::vertex_point(self, handle)
+    }
+
+    /// Channel-routed; delegates to the inherent
     /// [`measure_mesh_deviation`](OcctKernelHandle::measure_mesh_deviation)
     /// (which only needs `&self`).
     ///
     /// Returns `Some(metres)` on success; `None` on channel failure or invalid
-    /// handle (honest absence, B3 — mirrors the default for non-OCCT kernels).
+    /// handle (honest absence, B3 — the same answer a kernel without
+    /// `BRepProbe` gives).
     fn measure_mesh_deviation(
         &self,
         handle: GeometryHandleId,
         mesh: &Mesh,
     ) -> Option<f64> {
         OcctKernelHandle::measure_mesh_deviation(self, handle, mesh)
+    }
+
+    /// Task 4744 (mesh-morph β): the channel-routed projection. Forwards
+    /// `[f64; 3]` to the inherent
+    /// `OcctKernelHandle::closest_point_on_shape(handle, px, py, pz)` (which
+    /// routes to OCCT's BRepExtrema). This is the cycle-free projection seam:
+    /// `reify-mesh-morph` reaches it through `&dyn GeometryKernel` without
+    /// naming `OcctKernel`.
+    fn closest_point_on_shape(
+        &self,
+        handle: GeometryHandleId,
+        point: [f64; 3],
+    ) -> Result<[f64; 3], QueryError> {
+        OcctKernelHandle::closest_point_on_shape(self, handle, point[0], point[1], point[2])
+    }
+}
+
+impl reify_ir::BatchQuery for OcctKernelHandle {
+    /// Channel-routed batch; delegates to the inherent `query_many` (which
+    /// only needs `&self`).
+    fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
+        OcctKernelHandle::query_many(self, queries)
+    }
+}
+
+impl reify_ir::OptionedExport for OcctKernelHandle {
+    /// Channel-routed, so OCCT actually selects the STEP schema; delegates to
+    /// the inherent `export_with_options` (which only needs `&self`).
+    fn export_with_options(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        options: &ExportOptions,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<Vec<ExportWarning>, ExportError> {
+        OcctKernelHandle::export_with_options(self, handle, format, options, writer)
+    }
+}
+
+impl reify_ir::TopologyTessellation for OcctKernelHandle {
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError> {
+        OcctKernelHandle::tessellate_with_topology(self, handle, tolerance)
+    }
+}
+
+impl reify_ir::ShapeRelease for OcctKernelHandle {
+    /// Delegates to the channel-routed inherent `OcctKernelHandle::release`.
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        OcctKernelHandle::release(self, handle)
     }
 }

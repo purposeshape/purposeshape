@@ -42,8 +42,9 @@ best-effort. Precedent: 79be2e6606, the only census commit so far. Whether the
 **(c) Landing path.** Both land through reify's hook-gated commit on `main`,
 never through the merge queue: `hooks/pre-commit` → `hooks/project-checks` →
 `scripts/verify.sh all --profile debug --scope staged --include-infra`.
-`verify.sh::decide_scope` treats `docs/**`, `*.md`, `*.yaml` and `*.yml` as
-inert (`scripts/affected-crates-lib.sh::reify_is_inert_path`), so a
+The planner's `decide_scope` (`scripts/reify_verify/scope.py`) treats
+`docs/**`, `*.md`, `*.yaml` and `*.yml` as inert (the `inert` fact of
+`scripts/reify_path_attribution.py::attribute`, from `_INERT_GLOBS`), so a
 codebook-only stage gets an empty plan: "nothing to verify", exit 0 (re-measured
 2026-09-22 with `--print-plan`). The merge tier's `tests/infra/run_all.sh` pool
 never runs against these commits before they are on `main`. A `plans/*.json`

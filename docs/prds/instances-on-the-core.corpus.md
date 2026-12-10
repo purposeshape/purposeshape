@@ -4079,6 +4079,35 @@ structure def RigB { let f = Flange(d: self.m.shaft_d)   sub m : Motor { mount =
 
 ---
 
+### sub-and-value-alike-when-a-constraint-fails-whatever-the-unknown
+
+Added after the freeze, on Leo's word of 2026-12-01; the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/unknowns/`.
+
+- Tests: an instance whose constraint is violated whatever its owner's unknown is answers alike whether the owner holds it as a sub or makes it as a structure value: the unknown is decided alike, and the constraint is violated in both.
+- Rule: Leo's word of 2026-12-01 ("The two forms must answer the same"); Part 6.1 ("It makes no difference how the instance holding the constraint came to exist").
+- Provenance: the note Leo's word of 2026-12-01 added to task 10655 (instances-on-the-core μ₁), from the /team session on which undecided questions to answer now; the model is the one that note gives.
+- Needs: instance, constraint, made, braces, unknown, solve-real
+- Answer basis: stated: Leo's word of 2026-12-01, "The essential Is that when the design is broken the user gets told about it in a way that they can't miss. IMO, it's also desirable to have uniformity [...] exactly which way we handle it uniformly matters less as far as I can see." So `AsmV.u` is whatever `AsmS.u` is, and `Plate`'s `w >= 2mm`, violated by its default 1 mm whatever `t` is, is violated in each form. Which answer the two forms share is open: the value of `u` and both summaries, owner task 10610, whose solve design takes how a constraint comes to count for a solve as its first item. The braces assignment `t = u` reads the bare name `u`, which Part 4's rule for names in the braces resolves in the writer, so the entry needs `braces`.
+- Note: predicted by reading only, under the test solver's rule (the first candidate under which no constraint that depended on the trial is violated, undetermined or failed): in `AsmS` the plate is declared from source, its constraint is not flagged as depending, and 20 mm is taken with one violated verdict; in `AsmV` the plate is declared by the cell `d` after it has read `u`, so the core flags its constraint as depending, every candidate is rejected, and `u` is not decided. That is the difference this entry holds open; it needs `solve-real`, so no test solver has to pass it.
+- Candidates: AsmS.u: 10mm, 20mm. AsmV.u: 10mm, 20mm. 10 mm breaks `u == 20mm`; 20 mm meets it. Plate's own constraint is violated under both.
+
+```ri
+structure def Plate { param t : Length   param w : Length = 1mm   constraint w >= 2mm }
+structure def AsmS { let u : Length = auto   constraint u == 20mm   sub d : Plate { t = u }   constraint self.d.t <= 30mm }
+structure def AsmV { let u : Length = auto   constraint u == 20mm   let d = Plate(t: u)   constraint d.t <= 30mm }
+```
+
+| Path | Expect |
+|---|---|
+| AsmV.u | same-as AsmS.u |
+| AsmS.d/constraint[0] | verdict violated |
+| AsmV.d/made[0]/constraint[0] | verdict violated |
+| AsmS.u | open |
+| AsmS/summary | open |
+| AsmV/summary | open |
+
+---
+
 ### use-site-autos-solved-with-child-bounds
 
 - Tests: two `auto`s written at the use sites of two siblings are unknowns of the parent, decided together by the parent's constraints and both children's bounds, and the children's bounds are checked on the instances.

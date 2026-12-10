@@ -149,8 +149,10 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `flip-gate-exclude-heavy` task depend on **both** Part A's knob leaf **and** Part B's lane-live leaf,
   so the flip fires exactly when the lane can catch the offline runs (no lingering double-pay, no gap).
 - **DA3 — `DF_VERIFY_ROLE=offline` selection & footprint.** Symmetric with `task`/`merge`
-  (`verify.sh` role `case`): idle class `nice -n 19 ionice -c3` (SCHED_IDLE, design §6), single
-  **release** profile, `heavy` filter + `--run-ignored all`, **off the merge jobserver**
+  (`verify.sh` role `case`): idle class `nice -n 19 ionice -c3` (SCHED_IDLE, design §6),
+  **debug and release** profiles (task 10837; a single release profile before it): the `heavy`
+  filter in both, the debug pass without `--run-ignored`, and `--run-ignored all` on the release
+  pass only, so the convergence studies stay release-only; **off the merge jobserver**
   (`CARGO_MAKEFLAGS` left unset — the offline role draws from neither the task nor the merge FIFO).
   The role's `--print-plan` is the primary leaf signal. Update the `want task|merge` error message to
   `want task|merge|offline`.
@@ -201,7 +203,7 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   | tier | ceiling | members |
   |---|---|---|
   | default | 1200s | everything with no more specific override |
-  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50) |
+  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50); the eval_core snapshot-function gate walks, `snapshot_function::gate::*` (module-scoped, LPT tier 50) |
   | heavy | 2160s (120s x 18) | all 8 members of `REIFY_HEAVY_NEXTEST_FILTER` |
 
   `solve_elastic_static_body_e2e` was in the gate-resident tier from task 7339 until task 9910 moved it
@@ -228,11 +230,27 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   Assertion K holds the whole tier at one 1800s ceiling, and K-tier keeps that strictly under every
   heavy ceiling (2160s).
 
+  The snapshot-function gate walks joined the tier after task 11554's verify attempt 1 (log under
+  `data/verify-logs/11554`, local fallback host, loadavg1 120.4 at test start and 288.1 at end).
+  There, `two_cells_one_reading_the_other_walked_as_a_chain` hit TIMEOUT at 1201.3s,
+  `_walked_as_requests` passed at 1138.6s and `two_cells_apart_walked_with_budgets` passed at 537.6s,
+  all started unprioritised mid-run. On the remote-verify-trial runs of tasks 10571 and 11059 the same
+  17 walks took 50.2s and 62.4s at worst, about 205s and 305s summed. The walks are single-threaded, so
+  the slowdown is host CPU share, not the in-test oversubscription that task 9910 retired an override
+  for. **The 1800s ceiling's margin over the loaded runtime is unmeasured.** The chain walk's loaded
+  runtime is censored at about 1201s, so 1800s is under 1.5x it, though about 29x its quiet runs. If a
+  walk comes near the ceiling, shorten or split that walk (its `longest`, or its alphabet) rather than
+  raising it. The filter is module-scoped because the walks share no name prefix (`_walked_as_`,
+  `_walked_with_budgets`, `_walked_four_snapshots_deep`, `_walked_after_a_held_edit`), and the module's
+  other tests are witnesses taking about 1s or less.
+
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
   `harness_fea_solver_e2e` heavy atoms. Before task 11244 those atoms ran first, because nextest's
   default order puts package `reify-eval` before `reify-eval-core`. They are the latest-starting atoms
   behind `O_bound`, so on `background` its queue term grows by about Σ(shard time) / test-threads,
-  roughly 100s on the 32-core main host (an estimate, not a measurement). The heavy tier's 1440s
+  roughly 100s on the 32-core main host (an estimate, not a measurement). Tier 50 now also runs the
+  snapshot-function gate walks ahead of those atoms. They add roughly Σ(walk time) / test-threads to
+  that queue term, about 10s on the main host from the quiet-run sums (also an estimate). The heavy tier's 1440s
   headroom still covers that on paper, but 1078.7s was measured on the earlier schedule. Re-measure `O`
   before relying on it again, or take the structural alternative below, which reduces `O` to the build
   term.
@@ -278,8 +296,10 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   followed from it.
 
   **Which wall binds is a per-role fact**, and it is the joint everything else turns on. A role's
-  binding wall is the tighter of the walls for the profiles it forces. `offline` forces `release` and
-  gets a role-scoped 13h wall (46800s). `background` forces `both`, so its binding wall is the 60m
+  binding wall is the tighter of the walls for the profiles it forces. `offline` forces `both` (task
+  10837; `release` alone before it) and gets the role-scoped 13h wall (46800s) on each; its debug
+  pass's start offset is measured in `docs/notes/heavy-test-per-test-duration-measurement.md`, task
+  10837 section. `background` forces `both`, so its binding wall is the 60m
   (3600s) debug one — the TIGHTEST wall any heavy-running role imposes, and therefore the one the
   ceiling has to fit under, by the margin the paragraph above defines. `task` and `merge` do not run
   heavy members at all.
@@ -470,6 +490,20 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   synthetic-role scaffold were deleted with no live member to port, so an unreachable role is now
   simply red. The `_role_class`, `L_START_OFFSET_BUDGET_SECONDS` and `L_RESIDUAL_ROLES` mentions above
   are history.
+
+  **Addendum, 2026-12-08 (task 10837): the offline lane owns the debug run of the heavy set, and the
+  `background` sweep is off.** This DA names the `background` main-tip sweep as the role that runs the
+  heavy set in debug. That sweep is off for every project (`main_tip_sweep_enabled: false` in
+  `dark-factory-orchestrator.yaml`; Leo 2026-11-29, esc-10458-1 ruling 4), which left the debug run of
+  the heavy set with no runner. Since task 10837 the offline lane is that runner: `offline` runs the
+  heavy filter in debug and then in release, each under the role's 13h wall, and a debug red does not
+  stop the release pass, because a role that does not fail fast defers a red test pass to the end of
+  the test region. The `background` paragraphs above record the bound the 2160s ceiling was sized
+  under, and they bind again only if the sweep is switched back on. The ceiling is unchanged; the
+  offline debug pass's measured start offset is in the task-10837 section of
+  `docs/notes/heavy-test-per-test-duration-measurement.md`. That run also timed the pole test at
+  644.4s in debug, above the 545.2s M above: 2160s is 3.35x it, so the 3x floor still holds, with less
+  margin.
 
   **Follow-up tickets, both discharged by task 7552.** `tkt_0RTN426YPJ2JWVP3YGQQZ8KH7C` (measure the
   heavy set, including the `#[ignore]`d convergence studies) — done twice over: the release pass it

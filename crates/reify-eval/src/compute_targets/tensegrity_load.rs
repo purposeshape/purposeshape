@@ -4,8 +4,8 @@
 //!
 //! # Contract
 //!
-//! Receives the six `value_inputs` matching the future `tensegrity_load`
-//! signature:
+//! Receives the six `value_inputs` of the declared `std.tensegrity`
+//! `tensegrity_load` signature (crates/reify-compiler/stdlib/tensegrity.ri):
 //!
 //! ```text
 //! [0] structure       : Tensegrity              (Value::StructureInstance)

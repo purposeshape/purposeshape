@@ -6,7 +6,11 @@
 
 use std::path::Path;
 
-use reify_eval_source::{Definition, MemberTable, Names, SourceOutput, UnlistedUnknown};
+use reify_core::PathKey;
+use reify_eval_source::{
+    ArgumentRead, Definition, MemberTable, Names, Readable, SourceOutput, UnlistedUnknown,
+    WrittenReads, written_with_braces,
+};
 
 use crate::common::{accepted, entry_definition};
 
@@ -217,30 +221,215 @@ fn a_recursive_definition_reaches_a_fixpoint() {
 }
 
 #[test]
-fn a_constructor_arguments_auto_is_unlisted_and_a_subs_or_a_params_is_not() {
+fn a_constructor_auto_rule_f_gives_no_anchor_is_unlisted_and_every_other_unknown_is_not() {
     let output = compiled(
-        "structure def Plate { param t : Length }\n\
+        "structure def Plate { param t : Length   let ok = t >= 0mm }\n\
          structure def Beam { param len : Length }\n\
-         structure def Made { let d = Plate(t: auto) }\n\
+         structure def Widget { param p : Plate }\n\
+         structure def Made {\n    let d = Plate(t: auto)\n    \
+         sub w = Widget(p: Plate(t: auto))\n}\n\
+         structure def Loose {\n    constraint Plate(t: auto).ok\n    \
+         let h = 1mm where Plate(t: auto).ok\n    minimize Plate(t: auto).t\n}\n\
          structure def Braced { sub a : Beam { len = auto } }\n\
          structure def Own { param t : Length = auto }\n",
     );
-    let made = &definition(&output, "Made").members.reads().unlisted;
-    assert!(
-        matches!(
-            made.as_slice(),
-            [UnlistedUnknown::ConstructorArgument { parameter }] if parameter.as_str() == "t"
-        ),
-        "a constructor's `auto` argument waits for #10656: {made:?}"
-    );
-    for name in ["Braced", "Own"] {
+    for name in ["Made", "Braced", "Own"] {
+        let unlisted = &definition(&output, name).members.reads().unlisted;
         assert!(
-            definition(&output, name)
-                .members
-                .reads()
-                .unlisted
-                .is_empty(),
-            "{name}'s unknown is one the table lists"
+            unlisted.is_empty(),
+            "{name}'s unknowns are ones the table lists: {unlisted:?}"
         );
     }
+    let loose = &definition(&output, "Loose").members;
+    let unlisted = &loose.reads().unlisted;
+    assert_eq!(
+        unlisted.len(),
+        3,
+        "a constraint's, a guard's and an objective's: {unlisted:?}"
+    );
+    assert!(
+        unlisted.iter().all(|unknown| matches!(
+            unknown,
+            UnlistedUnknown::ConstructorArgument { parameter } if parameter.as_str() == "t"
+        )),
+        "rule F gives none of them an anchor: {unlisted:?}"
+    );
+    for member in loose.iter() {
+        assert_eq!(member.constructor_autos, [], "{member:?}");
+        assert!(
+            member
+                .arguments
+                .iter()
+                .all(|argument| argument.constructor_autos.is_empty()),
+            "{member:?}"
+        );
+    }
+}
+
+/// `source` compiled with no defect, so no unit a test reads is missing.
+fn clean(source: &str) -> SourceOutput {
+    let output = compiled(source);
+    assert!(
+        output.diagnostics.is_empty(),
+        "the source compiles clean: {:?}",
+        output.diagnostics
+    );
+    output
+}
+
+/// The argument `written` gives its definition's parameter `parameter`.
+fn argument<'w>(written: &'w WrittenReads, parameter: &str) -> &'w ArgumentRead {
+    written
+        .arguments
+        .iter()
+        .find(|argument| argument.parameter.as_str() == parameter)
+        .unwrap_or_else(|| panic!("an argument is written for `{parameter}`: {written:?}"))
+}
+
+fn reads_cell(read: &Readable, name: &str) -> bool {
+    read.cells.contains(name)
+}
+
+/// What a table writes for each instance it declares, in its own terms:
+/// each argument's read, and each constraint written in the instance's
+/// braces lifted out of them (leaf ρ reads both for `constrained`).
+#[test]
+fn each_instance_a_table_writes_records_what_its_arguments_and_braces_constraints_read() {
+    let output = clean(
+        "structure def P { param x : Length = 1mm }\n\
+         structure def A {\n    param t : Length = 1mm\n    param u : Length = 2mm\n    \
+         sub a = P(x: t)\n    sub b : P { x = self.u * 2   constraint x >= 1mm   \
+         constraint self.t >= 1mm   constraint 1mm >= 0mm }\n    sub ks : Keyed<P> {\n        \
+         \"k\" => { x = self.t }\n    }\n}\n",
+    );
+    let a = definition(&output, "A");
+    let written = &a.members.reads().written;
+    let instances: Vec<(&str, Option<&str>)> = written
+        .iter()
+        .map(|instance| {
+            (
+                instance.sub.as_str(),
+                instance.key.as_ref().map(PathKey::as_str),
+            )
+        })
+        .collect();
+    assert_eq!(instances, [("a", None), ("b", None), ("ks", Some("k"))]);
+
+    let x = &argument(&written[0], "x").read;
+    assert!(
+        reads_cell(x, "t") && !reads_cell(x, "u"),
+        "`a`'s x is given `t`: {x:?}"
+    );
+    assert!(written[0].braces_constraints.is_empty());
+
+    let x = &argument(&written[1], "x").read;
+    assert!(
+        reads_cell(x, "u") && !reads_cell(x, "t"),
+        "`b`'s x is given `u * 2`: {x:?}"
+    );
+    let [sub_x, writer_t, none] = written[1].braces_constraints.as_slice() else {
+        panic!("`b`'s braces write three constraints: {:?}", written[1]);
+    };
+    assert!(
+        reads_cell(sub_x, "u") && !reads_cell(sub_x, "t"),
+        "the sub's x is given `u * 2`: {sub_x:?}"
+    );
+    assert!(
+        reads_cell(writer_t, "t") && !reads_cell(writer_t, "u"),
+        "`self.t` is the writer's t: {writer_t:?}"
+    );
+    assert!(
+        !reads_cell(none, "t") && !reads_cell(none, "u"),
+        "`1mm >= 0mm` reads no parameter: {none:?}"
+    );
+
+    let x = &argument(&written[2], "x").read;
+    assert!(
+        reads_cell(x, "t") && !reads_cell(x, "u"),
+        "the entry's x is given `t`: {x:?}"
+    );
+
+    let braces_reads = braces(a, "b").reads();
+    assert!(braces_reads.written.is_empty() && braces_reads.making.is_empty());
+}
+
+/// Each instance a table writes is paired with the braces it is written
+/// with, where it is, in the order of the table's `written`.
+#[test]
+fn each_written_instance_is_paired_with_the_braces_it_is_written_with() {
+    let output = clean(
+        "structure def P { param x : Length = 1mm }\n\
+         structure def A {\n    param t : Length = 1mm\n    sub a = P(x: t)\n    \
+         sub b : P { constraint x >= 1mm }\n    sub ks : Keyed<P> {\n        \
+         \"k\" => { x = self.t }\n    }\n}\n",
+    );
+    let a = definition(&output, "A");
+    let paired: Vec<(&str, bool)> = written_with_braces(&a.members)
+        .into_iter()
+        .map(|(written, braces)| (written.sub.as_str(), braces.is_some()))
+        .collect();
+    assert_eq!(paired, [("a", false), ("b", true), ("ks", true)]);
+    assert!(written_with_braces(braces(a, "b")).is_empty());
+}
+
+/// What the units of a table's own text that may make instances read, a
+/// verdict's units left out: a constraint is counted as itself.
+#[test]
+fn what_the_units_that_may_make_instances_read_is_recorded_beside_the_constraints() {
+    let output = clean(
+        "structure def P { param x : Length = 1mm   constraint x >= 1mm }\n\
+         structure def Q { param p : P }\n\
+         structure def M {\n    param t : Length = 1mm\n    param u : Length = 2mm\n    \
+         param v : Length = 3mm\n    param w : Length = 4mm\n    param z : Length = 5mm\n    \
+         param s : Length = 6mm\n    let c = P(x: t)\n    let y = u * 2\n    \
+         constraint P(x: v).x >= 1mm\n    sub q = Q(p: P(x: w))\n    \
+         sub r : Q { p = P(x: self.z) }\n    sub e : P { let made = P(x: self.s) }\n}\n",
+    );
+    let m = definition(&output, "M");
+    let making = &m.members.reads().making;
+    for made in ["t", "w", "z", "s"] {
+        assert!(
+            reads_cell(making, made),
+            "an instance made from `{made}`: {making:?}"
+        );
+    }
+    assert!(
+        !reads_cell(making, "u"),
+        "`u * 2` makes no instance: {making:?}"
+    );
+    assert!(
+        !reads_cell(making, "v"),
+        "the instance a constraint makes is counted with the constraint: {making:?}"
+    );
+    assert_eq!(m.members.reads().constraints.len(), 1);
+    assert!(reads_cell(&m.members.reads().constraints[0], "v"));
+}
+
+/// `constrained(x)` reads the guards of the constraints that can read `x`,
+/// never `x`'s value, so a constraint over it does not make `x` constrained
+/// by itself; `partially_determined(y)` asks whether `y` is determined too,
+/// so it reads `y`.
+#[test]
+fn the_subject_of_constrained_alone_is_no_read() {
+    let output = clean(
+        "structure def A {\n    param x : Length = 1mm\n    param y : Length = 1mm\n    \
+         constraint constrained(x)\n    constraint partially_determined(y)\n    \
+         let k = constrained(x)\n    constraint k\n}\n",
+    );
+    let reads = definition(&output, "A").members.reads();
+    let [subject, half, through] = reads.constraints.as_slice() else {
+        panic!("A has three constraints: {reads:?}");
+    };
+    assert!(
+        !reads_cell(subject, "x"),
+        "`constrained(x)` reads no value of x: {subject:?}"
+    );
+    assert!(
+        reads_cell(half, "y"),
+        "`partially_determined(y)` reads whether y is determined: {half:?}"
+    );
+    assert!(
+        reads_cell(through, "k") && !reads_cell(through, "x"),
+        "`k` is `constrained(x)`, which reads no value of x: {through:?}"
+    );
 }

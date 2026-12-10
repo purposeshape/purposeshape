@@ -655,46 +655,11 @@ fn lower_to_sampled_overflow_axis_display_says_more_intervals_than_usize() {
 }
 
 // ---------------------------------------------------------------------------
-// Step-11 RED: read_vdb_file v0.2 stub contract
+// read_vdb_file error contract
 // ---------------------------------------------------------------------------
 
-/// Step-11: `read_vdb_file` is the v0.2 stub for the file-read entry point.
-/// Pins the FfiNotImplemented variant + the Display contract that a
-/// follow-up FFI implementation must preserve (so consumers' error parsing
-/// continues to work after the body is swapped in).
-///
-/// Display contract: the path payload is the structural part — operators
-/// must be able to identify the offending file in a multi-import workflow.
-/// The surrounding prose ("OpenVDB", task ID, etc.) is incidental and
-/// intentionally not pinned, so future rewording (or the FFI body landing)
-/// doesn't have to update test assertions.
-///
-/// This test is gated `cfg(not(has_openvdb))` because when the real FFI is
-/// present the stub body is replaced by the real read path (see task 3095
-/// step-8). The parallel `cfg(has_openvdb)` test is added in step-9.
-#[cfg(not(has_openvdb))]
-#[test]
-fn read_vdb_file_returns_ffi_not_implemented_with_path() {
-    let result = read_vdb_file("path/to/example.vdb", "voxel_grid", &Type::length());
-    let err = match result {
-        Err(IngestError::FfiNotImplemented { path }) => {
-            assert_eq!(path, "path/to/example.vdb");
-            IngestError::FfiNotImplemented { path }
-        }
-        other => panic!("expected Err(IngestError::FfiNotImplemented {{ path }}), got {other:?}"),
-    };
-
-    // Pin only the structural payload of the Display: the path. Prose is
-    // incidental and not part of the contract.
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("path/to/example.vdb"),
-        "Display message must include the path; got {msg:?}"
-    );
-}
-
-/// Step-9 (`cfg(has_openvdb)`): `read_vdb_file` with a non-existent path must
-/// return `IngestError::FileReadError { path, .. }` — NOT `FfiNotImplemented`.
+/// Step-9: `read_vdb_file` with a non-existent path must
+/// return `IngestError::FileReadError { path, .. }`.
 ///
 /// Pins the new error contract that the real FFI body introduces: the OpenVDB
 /// I/O layer raises a C++ exception (`std::runtime_error`) which the cxx bridge
@@ -703,7 +668,6 @@ fn read_vdb_file_returns_ffi_not_implemented_with_path() {
 ///
 /// The `detail` field is intentionally not asserted — its prose comes from the
 /// OpenVDB C++ layer and may differ across library versions.
-#[cfg(has_openvdb)]
 #[test]
 fn read_vdb_file_missing_path_returns_file_read_error() {
     let missing = "/nonexistent/path/does-not-exist.vdb";

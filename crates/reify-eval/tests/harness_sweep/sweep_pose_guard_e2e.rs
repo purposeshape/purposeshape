@@ -20,8 +20,8 @@
 //! - 7: a CURVE profile is refused one layer up, by the compiler.
 //! - 8: the inline posed spelling the refusal suggests realizes.
 //!
-//! Sources are embedded inline rather than read from disk, so this file adds no
-//! entry to `_RUST_COUPLED_RI_FIXTURES` (`scripts/verify.sh`).
+//! Sources are embedded inline rather than read from disk, so this file couples
+//! no prd-gate fixture to the Rust gate.
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::Value;

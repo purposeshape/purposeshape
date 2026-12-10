@@ -8,6 +8,10 @@
 //! by `KernelFault::try_from`, turned back into one by `GeometryError::from`),
 //! and every other `GeometryError` becomes the target's failure variant
 //! carrying its cause.
+//!
+//! Also the sibling sources of those targets: a bare `KernelFault` nests as
+//! `Kernel(fault)`, a `TessError` keeps its handle and kernel structure, and
+//! an `std::io::Error` becomes an export `IoError`.
 
 use reify_ir::{ExportError, GeometryError, GeometryHandleId, KernelFault, QueryError, TessError};
 
@@ -349,4 +353,94 @@ fn tess_error_corrupt_handle_display_names_the_handle_not_as_unknown() {
         TessError::from(corrupt_handle()).to_string(),
         TessError::InvalidHandle(GeometryHandleId(3)).to_string(),
     );
+}
+
+#[test]
+fn query_error_from_kernel_fault_is_kernel_with_that_fault() {
+    for fault in kernel_faults() {
+        match QueryError::from(fault.clone()) {
+            QueryError::Kernel(nested) => assert_eq!(nested, fault),
+            other => panic!("expected QueryError::Kernel({fault:?}), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn export_error_from_kernel_fault_is_kernel_with_that_fault() {
+    for fault in kernel_faults() {
+        match ExportError::from(fault.clone()) {
+            ExportError::Kernel(nested) => assert_eq!(nested, fault),
+            other => panic!("expected ExportError::Kernel({fault:?}), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn tess_error_from_kernel_fault_is_kernel_with_that_fault() {
+    for fault in kernel_faults() {
+        match TessError::from(fault.clone()) {
+            TessError::Kernel(nested) => assert_eq!(nested, fault),
+            other => panic!("expected TessError::Kernel({fault:?}), got {other:?}"),
+        }
+    }
+}
+
+fn tessellation_failure() -> TessError {
+    TessError::TessellationFailed("mesher produced no triangles".into())
+}
+
+#[test]
+fn query_error_from_tess_error_keeps_handle_and_kernel_structure() {
+    match QueryError::from(TessError::InvalidHandle(GeometryHandleId(7))) {
+        QueryError::InvalidHandle(id) => assert_eq!(id, GeometryHandleId(7)),
+        other => panic!("expected QueryError::InvalidHandle(7), got {other:?}"),
+    }
+    for fault in kernel_faults() {
+        match QueryError::from(TessError::Kernel(fault.clone())) {
+            QueryError::Kernel(nested) => assert_eq!(nested, fault),
+            other => panic!("expected QueryError::Kernel({fault:?}), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn query_error_from_tessellation_failed_carries_the_tess_display() {
+    let expected = tessellation_failure().to_string();
+    match QueryError::from(tessellation_failure()) {
+        QueryError::QueryFailed(m) => assert_eq!(m, expected),
+        other => panic!("expected QueryError::QueryFailed(tess display), got {other:?}"),
+    }
+}
+
+#[test]
+fn export_error_from_tess_error_keeps_handle_and_kernel_structure() {
+    match ExportError::from(TessError::InvalidHandle(GeometryHandleId(7))) {
+        ExportError::InvalidHandle(id) => assert_eq!(id, GeometryHandleId(7)),
+        other => panic!("expected ExportError::InvalidHandle(7), got {other:?}"),
+    }
+    for fault in kernel_faults() {
+        match ExportError::from(TessError::Kernel(fault.clone())) {
+            ExportError::Kernel(nested) => assert_eq!(nested, fault),
+            other => panic!("expected ExportError::Kernel({fault:?}), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn export_error_from_tessellation_failed_carries_the_tess_display() {
+    let expected = tessellation_failure().to_string();
+    match ExportError::from(tessellation_failure()) {
+        ExportError::FormatError(m) => assert_eq!(m, expected),
+        other => panic!("expected ExportError::FormatError(tess display), got {other:?}"),
+    }
+}
+
+#[test]
+fn export_error_from_io_error_is_io_error_carrying_its_display() {
+    let sink_refused = || std::io::Error::other("sink refused");
+    let expected = sink_refused().to_string();
+    match ExportError::from(sink_refused()) {
+        ExportError::IoError(m) => assert_eq!(m, expected),
+        other => panic!("expected ExportError::IoError(io display), got {other:?}"),
+    }
 }

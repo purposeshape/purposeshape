@@ -5,8 +5,6 @@
 //! `IsSame`) into a fresh kernel handle whose BRepKind reflects the
 //! sub-shape kind (`Edge` or `Face`).
 
-#![cfg(has_occt)]
-
 use crate::common::{self, Xyz};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};

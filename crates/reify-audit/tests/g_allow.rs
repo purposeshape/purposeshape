@@ -16,11 +16,10 @@
 //! deferred consumer or tracked task) is enforced by reviewer review; this test
 //! surfaces surface-level approvals to reviewers. See esc-3667-113 triage.
 //!
-//! Graceful skip: if `python3` or `git` are absent from PATH, the test prints
-//! a note to stderr and returns. Mirrors
-//! `crates/reify-kernel-gmsh/tests/rpath_smoke.rs`. The shared helper is
-//! `reify_test_support::run_orphan_audit`. That skip has exactly one
-//! exception, gated on `common::replay::replay_child_expects_envelope`.
+//! Graceful skip: the skip policy (and its failure under
+//! `REIFY_REQUIRE_ORPHAN_AUDIT`, which verify sets) is
+//! `reify_test_support::run_orphan_audit`'s. This file adds one exception of
+//! its own, gated on `common::replay::replay_child_expects_envelope`.
 //!
 //! # The hook-git-env trio
 //!
@@ -46,7 +45,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Output};
 
-use reify_test_support::{ORPHAN_AUDIT_SKIP_MARKER, run_orphan_audit};
+use reify_test_support::{ORPHAN_AUDIT_SKIP_MARKER, REQUIRE_ORPHAN_AUDIT_VAR, run_orphan_audit};
 
 mod common;
 
@@ -98,7 +97,7 @@ fn reify_audit_pub_fns_are_g_allow_marked() {
             "run_orphan_audit returned None inside a replay child stamped with \
              the envelope mark — stamped only by a parent that got an envelope \
              for this same scope, in this same environment, moments earlier. So \
-             a missing `python3`/`git`/script is not a plausible reading here: \
+             a missing `python3`/`git` is not a plausible reading here: \
              what changed between that run and this one is the ambient hook git \
              environment this child carries."
         );
@@ -177,13 +176,17 @@ fn orphan_audit_survives_ambient_hook_git_env() {
 }
 
 /// Spawn ONE replay child in an environment that genuinely CANNOT run the
-/// orphan audit, stamping `mark` as the replay guard's value.
+/// orphan audit, stamping `mark` as the replay guard's value and setting or
+/// clearing the require flag per `require_flag`.
 ///
 /// The fixture behind
-/// [`replay_child_hard_fails_only_when_the_parent_verified_an_envelope`]: it
-/// holds everything fixed except `mark`, so that test's two children differ
-/// only in what the mark claims. The command body is shared with the real
-/// replay via [`common::replay::replay_child_command`].
+/// [`replay_child_hard_fails_only_when_the_parent_verified_an_envelope`] and
+/// [`require_flag_fails_a_child_that_cannot_run_the_audit`]: it holds
+/// everything fixed except `mark` and `require_flag`, so the first test's two
+/// children differ only in what the mark claims, and the second test's child
+/// differs from the first test's PLAIN child only in the flag. The command
+/// body is shared with the real replay via
+/// [`common::replay::replay_child_command`].
 ///
 /// An EMPTY `PATH` makes `reify_test_support::run_orphan_audit`'s prerequisite
 /// probes fail with `NotFound`, so it takes its documented skip path — a
@@ -193,15 +196,39 @@ fn orphan_audit_survives_ambient_hook_git_env() {
 /// script, so a decoy would add no signal — what this fixture buys is the
 /// MARK's meaning, not the poison's. Spawn failures are hard failures, since
 /// `current_exe()` is this very binary.
-fn spawn_child_lacking_audit_prereqs(filters: &[&str], mark: ReplayMark) -> Output {
+///
+/// The flag is [`REQUIRE_ORPHAN_AUDIT_VAR`], set or cleared in the child
+/// explicitly, never left to the ambient: verify exports the flag to every
+/// test process, which would otherwise turn the cleared callers' graceful skip
+/// into a failure in the gate only.
+fn spawn_child_lacking_audit_prereqs(
+    filters: &[&str],
+    mark: ReplayMark,
+    require_flag: RequireFlag,
+) -> Output {
     // Held until after `output()` returns, so the child sees a PATH that exists
     // and is empty rather than one pointing at a deleted directory.
     let empty_path = tempfile::tempdir().expect("create empty PATH dir for the deprived child");
 
-    common::replay::replay_child_command(filters, mark)
-        .env("PATH", empty_path.path())
+    let mut child = common::replay::replay_child_command(filters, mark);
+    child.env("PATH", empty_path.path());
+    match require_flag {
+        RequireFlag::Cleared => child.env_remove(REQUIRE_ORPHAN_AUDIT_VAR),
+        RequireFlag::Set => child.env(REQUIRE_ORPHAN_AUDIT_VAR, "1"),
+    };
+    child
         .output()
         .expect("re-exec self with the orphan audit's prerequisites removed")
+}
+
+/// Whether a [`spawn_child_lacking_audit_prereqs`] child runs with
+/// [`REQUIRE_ORPHAN_AUDIT_VAR`] set.
+#[derive(Clone, Copy, Debug)]
+enum RequireFlag {
+    /// Removed from the child's environment: its skip is the graceful one.
+    Cleared,
+    /// Set to `1`: the child's skip must fail instead.
+    Set,
 }
 
 /// The replay child's hard failure must fire ONLY where the parent has
@@ -261,7 +288,7 @@ fn replay_child_hard_fails_only_when_the_parent_verified_an_envelope() {
     const TARGET: [&str; 1] = [TARGET_TEST];
 
     // --- Half A: an unverified mark must leave the graceful skip intact ---
-    let plain = spawn_child_lacking_audit_prereqs(&TARGET, ReplayMark::Plain);
+    let plain = spawn_child_lacking_audit_prereqs(&TARGET, ReplayMark::Plain, RequireFlag::Cleared);
     let plain_stdout = String::from_utf8_lossy(&plain.stdout);
     let plain_stderr = String::from_utf8_lossy(&plain.stderr);
 
@@ -301,7 +328,8 @@ fn replay_child_hard_fails_only_when_the_parent_verified_an_envelope() {
     );
 
     // --- Half B: the earned mark must keep the tightening's teeth ---
-    let envelope = spawn_child_lacking_audit_prereqs(&TARGET, ReplayMark::Envelope);
+    let envelope =
+        spawn_child_lacking_audit_prereqs(&TARGET, ReplayMark::Envelope, RequireFlag::Cleared);
     let envelope_stdout = String::from_utf8_lossy(&envelope.stdout);
     let envelope_stderr = String::from_utf8_lossy(&envelope.stderr);
 
@@ -339,11 +367,75 @@ fn replay_child_hard_fails_only_when_the_parent_verified_an_envelope() {
     );
 }
 
+/// With [`REQUIRE_ORPHAN_AUDIT_VAR`] set, a G-allow pin whose audit cannot run
+/// fails instead of passing vacuously — the flag verify exports, driven through
+/// the public seam `run_orphan_audit`.
+///
+/// The child is Half A of
+/// [`replay_child_hard_fails_only_when_the_parent_verified_an_envelope`] with
+/// the flag set: same target, same deprived environment, same PLAIN mark. PLAIN
+/// disarms this file's own envelope-mark tightening, so the flag is the one
+/// delta, and Half A passing with it cleared is the other side of the
+/// discrimination.
+#[test]
+fn require_flag_fails_a_child_that_cannot_run_the_audit() {
+    common::replay::assert_not_in_replay_child(
+        "require_flag_fails_a_child_that_cannot_run_the_audit",
+        "it would spawn a grandchild inside an already-nested child for no signal \
+         the outer run does not have",
+    );
+
+    let child =
+        spawn_child_lacking_audit_prereqs(&[TARGET_TEST], ReplayMark::Plain, RequireFlag::Set);
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+
+    assert!(
+        stderr.contains(ORPHAN_AUDIT_SKIP_MARKER),
+        "the deprived child did not report {ORPHAN_AUDIT_SKIP_MARKER:?}, so it is \
+         not exercising an environment that cannot run the audit.\n\
+         --- child stdout (truncated) ---\n{:.800}\n\
+         --- child stderr (truncated) ---\n{:.800}",
+        stdout,
+        stderr,
+    );
+    assert!(
+        stderr.contains(REQUIRE_ORPHAN_AUDIT_VAR),
+        "the deprived child's stderr does not name {REQUIRE_ORPHAN_AUDIT_VAR:?}, so \
+         whatever happened to it is not attributable to the require flag.\n\
+         --- child stdout (truncated) ---\n{:.800}\n\
+         --- child stderr (truncated) ---\n{:.800}",
+        stdout,
+        stderr,
+    );
+    assert!(
+        !child.status.success(),
+        "a child with {REQUIRE_ORPHAN_AUDIT_VAR}=1 exited 0 although it could not run \
+         the orphan audit: the require flag no longer turns the skip into a failure, \
+         so the gate's G-allow pins can pass vacuously.\n\
+         --- child stdout (truncated) ---\n{:.800}\n\
+         --- child stderr (truncated) ---\n{:.800}",
+        stdout,
+        stderr,
+    );
+    assert_eq!(
+        common::replay::libtest_summary_count(&stdout, SummaryField::Failed),
+        Some(1),
+        "the child exited non-zero, but its libtest summary does not report exactly \
+         1 FAILING test — so the require flag is not what made it red. A child that \
+         died before libtest ran exits non-zero too, and would prove nothing.\n\
+         --- child stdout (truncated) ---\n{:.800}\n\
+         --- child stderr (truncated) ---\n{:.800}",
+        stdout,
+        stderr,
+    );
+}
+
 /// [`common::replay::assert_not_in_replay_child`] really does refuse inside a
 /// replay child — the one branch of that helper that does anything, and one no
 /// ordinary run of this binary reaches.
 ///
-/// Both of its call sites sit in tests no replay filter here selects (every
+/// Every one of its call sites sits in a test no replay filter here selects (every
 /// replay in this binary filters on [`TARGET_TEST`]), so without this fixture
 /// the refusal is a branch that has never executed. A broken condition would
 /// then surface only the day someone widens a filter to `""` — as
@@ -359,7 +451,7 @@ fn replay_child_hard_fails_only_when_the_parent_verified_an_envelope() {
 /// within reach — would let this child run to completion, and only a PLAIN
 /// child can tell the two predicates apart.
 ///
-/// Keys on the wording BOTH call sites share rather than on either one's
+/// Keys on the wording every call site shares rather than on any one's
 /// `helper`/`consequence` text, so rewording a call site does not fail this
 /// test; the libtest count then rules out a child that died before libtest ran
 /// at all, which a bad spawn would also do.
@@ -438,8 +530,8 @@ struct AuditRun {
 /// Returns `None`, with an explanatory `stderr` note, exactly when
 /// `reify_test_support::run_orphan_audit` declines an envelope for `scope`.
 /// That one call IS the graceful-skip protocol — `python3`/`git` presence,
-/// script-on-disk, `repo_root`-is-a-git-work-tree, `EXCLUDE_CRATES` membership
-/// — and delegating inherits its LOUD half too, where a `git rev-parse` failing
+/// `repo_root`-is-a-git-work-tree, `EXCLUDE_CRATES` membership — and
+/// delegating inherits its LOUD half too, where a `git rev-parse` failing
 /// for a reason OTHER than "no repository here" panics rather than skips.
 /// Skipping rather than comparing is the only honest answer: every cause of
 /// that `None` empties BOTH halves, so a caller comparing them would fail

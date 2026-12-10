@@ -9,7 +9,8 @@
 //!   that is not here yet reads `Undef` as the walk's stand-in and is counted.
 //!   It also holds what making an instance needs (`crate::making`): the chain
 //!   of call sites the walk is in, and the read log behind each argument's
-//!   origin (`crate::argument_origin`).
+//!   origin (`crate::argument_origin`). The same chain names where a member
+//!   read opens a value (`crate::opening`).
 
 use std::cell::Cell;
 
@@ -43,6 +44,12 @@ pub trait PendingReader {
     /// instance's value, or not here yet while it has none.
     fn make(&self, request: &MakeRequest) -> CellRead;
 
+    /// The answer for the member `request` reads of the instance opened from
+    /// its structure value: the member's value, or not here yet while it has
+    /// none. The walk asks only for a member the value does not carry as a
+    /// field.
+    fn open(&self, request: &OpenRequest) -> CellRead;
+
     /// The answer for a call of the function written in source named
     /// `function` that the walk cannot enter, for the reason `why`. The
     /// walk cannot evaluate the call; a store that answers not here yet
@@ -73,6 +80,20 @@ pub struct MakeRequest<'r> {
     pub at: &'r MadeAt,
     /// The call's arguments, in the definition's parameter order.
     pub arguments: &'r [MadeArgument],
+}
+
+/// What the walk asks its store to open at one member read: a structure
+/// value that does not carry the member it reads as a field.
+#[derive(Debug)]
+pub struct OpenRequest<'r> {
+    /// The structure value read.
+    pub value: &'r Value,
+    /// The member read of it.
+    pub member: &'r str,
+    /// Where the read opens the value: the chain of sites and iteration
+    /// indices from the unit's tree to the read, then the read's number
+    /// among the member reads of its tree, or why no chain can.
+    pub at: &'r MadeAt,
 }
 
 /// One evaluated argument of a constructor call.
@@ -153,6 +174,13 @@ impl<'r> RoundReader<'r> {
     /// `Value::Undef` and is counted, as a read is.
     pub(crate) fn make(&self, request: &MakeRequest) -> Value {
         self.answer(self.store.make(request))
+    }
+
+    /// The value of the member `request` reads of the instance opened from
+    /// its value. One not here yet reads `Value::Undef` and is counted, as a
+    /// read is.
+    pub(crate) fn open(&self, request: &OpenRequest) -> Value {
+        self.answer(self.store.open(request))
     }
 
     /// The value of a call of `function`, which the walk cannot enter.

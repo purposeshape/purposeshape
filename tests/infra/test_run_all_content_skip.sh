@@ -8,15 +8,18 @@
 # byte-identical (git tree compare) to its last-executed-green main sha, so
 # an unchanged member is not re-run every merge. Ships PRODUCTION-INERT:
 # active ONLY when REIFY_RUN_ALL_CONTENT_SKIP=1 AND the inbound role is
-# `merge` AND REIFY_RUN_ALL_SKIP_STATE names a state file. Every fixture here
-# constructs its own hermetic git repo + closures manifest + state ledger and
-# drives run_all.sh with those three keys set; no fixture ever touches real
-# repo state.
+# `merge` AND a state path resolves (an explicit REIFY_RUN_ALL_SKIP_STATE or
+# REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1; run-all-ledger-paths-lib.sh). Every
+# fixture here constructs its own hermetic git repo + closures manifest + state
+# ledger and drives run_all.sh with those three keys set; no fixture ever
+# touches real repo state.
 #
-# All facets (SKIP/RUN decision lines, backstop, fail-open storm-escape, inert
-# gating, state-ledger update, under-declaration drift-guard) live in this one
-# file — one `pool` row in run-all-classification.manifest, shared fixture
-# builders, mirroring how test_run_all.sh houses many sub-cases.
+# All ENGINE facets (SKIP/RUN decision lines, backstop, fail-open storm-escape,
+# inert gating, state-ledger update) live in this one file — one `pool` row in
+# run-all-classification.manifest, shared fixture builders, mirroring how
+# test_run_all.sh houses many sub-cases. The closures MANIFEST's completeness
+# (the under-declaration guard) is a separate subject: it lives in
+# tests/infra/test_run_all_skip_closures.sh over skip_closures_guard.py.
 
 set -euo pipefail
 
@@ -68,7 +71,9 @@ mk_member() {
 # the content-skip engine keyed active (ROLE default `merge`). Captures
 # combined stdout+stderr into the global RUN_OUT and the exit code into
 # RUN_RC. Extra `KEY=VALUE` env-prefix tokens may be passed via the global
-# RUN_SKIP_ENV array (e.g. backstop-threshold overrides).
+# RUN_SKIP_ENV array (e.g. backstop-threshold overrides). STATE alone names the
+# state path: an ambient REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT (verify_env ships
+# it, task 11421) is cleared unless RUN_SKIP_ENV sets it again.
 run_skip() {
     local state="$1" closures="$2" dir="$3" role="${4:-merge}"
     RUN_RC=0
@@ -82,6 +87,7 @@ run_skip() {
             REIFY_RUN_ALL_CONTENT_SKIP=1 \
             REIFY_RUN_ALL_SKIP_STATE="$state" \
             RUN_ALL_SKIP_CLOSURES_MANIFEST="$closures" \
+            REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT= \
             "${RUN_SKIP_ENV[@]+${RUN_SKIP_ENV[@]}}" \
             bash "$RUN_ALL" "$dir" 2>&1
     )" || RUN_RC=$?
@@ -594,141 +600,6 @@ assert "S6b: the global merge counter is NOT bumped on a failed run (stays 7)" \
     test "$(ledger_merges "$S6B_STATE")" = "7"
 
 # ===========================================================================
-# Section 7 (step-13/14): under-declaration drift-guard (PRD §4.1, K3).
-#   The SKIP direction is unsound if a member's declared closure OMITS a
-#   tracked path the member actually depends on: a change to that path would
-#   leave the closure byte-identical and the member would be wrongly SKIPPED.
-#   This guard extracts every literal repo-relative path token from each
-#   manifested member's SOURCE and asserts it is covered by that member's
-#   declared closure ∪ the six implicit members (glob/dir-aware). It runs
-#   against the REAL manifest (must be CLEAN) and a synthetic under-declared
-#   fixture (must be REPORTED — non-vacuity).
-#
-#   RED at step-13: _udg_covered is a STUB (treats everything as covered), so
-#   the deliberately-omitted fixture path is NOT reported (7b fails). step-14
-#   finalizes _udg_covered; 7a stays clean because pre-1's seed rows are
-#   already complete.
-# ===========================================================================
-
-# _udg_tokens FILE — the repo-relative path tokens referenced in FILE, one per
-# line, trailing punctuation/slash stripped, de-duplicated. Anchored on known
-# top-level repo dirs + a fixed set of repo-root artifacts (Cargo.toml/.lock,
-# rust-toolchain.toml, dark-factory-orchestrator.yaml, any root-level *.toml,
-# .gitignore) so shell vars ($SCRIPT_DIR/..), absolute OS paths (/dev/null,
-# /usr/bin/env, /tmp/..) and gitignore globs (__pycache__/*) are never mistaken
-# for tracked-file references. BEST-EFFORT ONLY: this catches LITERAL source
-# references under the anchor set — it cannot see deps reached via a variable,
-# at runtime, or produced by a build step, so a green guard is a net, not a
-# proof of closure completeness (see run-all-skip-closures.manifest: NARROWING
-# a row needs human review of the member's actual inputs, not just a green run).
-_udg_tokens() {
-    { grep -oE '(scripts|tests|crates|hooks|docs|gui|\.config|\.github)/[A-Za-z0-9_./*-]+|dark-factory-orchestrator\.yaml|Cargo\.(toml|lock)|rust-toolchain(\.toml)?|[A-Za-z0-9_.-]+\.toml|\.gitignore' "$1" 2>/dev/null || true; } \
-        | sed -E 's#[./,:;)]+$##' | sort -u | sed '/^$/d'
-}
-
-# _udg_covered TOKEN CLOSURE... — 0 iff TOKEN is covered by some closure path
-# P: exact/glob match (`*` spans `/`, per the manifest), TOKEN under directory
-# P, or P under directory TOKEN (a directory reference covering a declared
-# file). Both sides have a trailing slash stripped so `gui/dist/` ≡ `gui/dist`.
-_udg_covered() {
-    local t="${1%/}"; shift
-    local p
-    for p in "$@"; do
-        p="${p%/}"
-        [ -n "$p" ] || continue
-        # shellcheck disable=SC2053  -- $p is an intentional glob pattern.
-        if [[ "$t" == $p ]] || [[ "$t" == $p/* ]] || [[ "$p" == $t/* ]]; then
-            return 0
-        fi
-    done
-    return 1
-}
-
-# udg_uncovered MANIFEST INFRA_DIR — echo `<member> <token>` for every source
-# path token NOT covered by that member's declared closure ∪ the six implicit
-# members. INFRA_DIR must be inside a git repo (implicit prefix = show-prefix,
-# so the real merge (tests/infra/) and a hermetic fixture (its own root) both
-# resolve). Only members whose source is present are guarded.
-udg_uncovered() {
-    local manifest="$1" infra="$2"
-    local rel; rel="$(git -C "$infra" rev-parse --show-prefix 2>/dev/null || true)"
-    local _line _trim member _t
-    while IFS= read -r _line; do
-        _trim="${_line#"${_line%%[![:space:]]*}"}"
-        case "$_trim" in ''|'#'*) continue ;; esac
-        local -a _f
-        IFS=$' \t' read -ra _f <<< "$_line"
-        member="${_f[0]:-}"
-        [ -n "$member" ] || continue
-        [ -f "$infra/$member" ] || continue
-        local -a closure=("${_f[@]:1}")
-        closure+=(
-            "${rel}${member}" "${rel}test_helpers.sh" "${rel}run_all.sh"
-            "${rel}run-all-classification-lib.sh" "${rel}load_tolerance_lib.sh"
-            "${rel}run-all-classification.manifest" "${rel}run-all-ambient-vars.manifest"
-        )
-        while IFS= read -r _t; do
-            [ -n "$_t" ] || continue
-            _udg_covered "$_t" "${closure[@]}" || echo "$member $_t"
-        done < <(_udg_tokens "$infra/$member")
-    done < "$manifest"
-    return 0
-}
-
-# -- 7a: the REAL manifest is fully declared (every referenced path covered) ---
-echo ""
-echo "--- Section 7a (step-13/14): real run-all-skip-closures.manifest is complete ---"
-S7_REAL_UNCOVERED="$(udg_uncovered "$SCRIPT_DIR/run-all-skip-closures.manifest" "$SCRIPT_DIR")"
-[ -n "$S7_REAL_UNCOVERED" ] && printf 'UNDER-DECLARED (member token):\n%s\n' "$S7_REAL_UNCOVERED"
-assert "S7a: no manifested member under-declares a repo path it references" \
-    test -z "$S7_REAL_UNCOVERED"
-
-# -- 7b: non-vacuity — a deliberately under-declared fixture row is REPORTED ---
-echo ""
-echo "--- Section 7b (step-13/14): synthetic under-declared row is caught ---"
-S7B_DIR="$(mktemp -d)"; _TMPDIRS+=("$S7B_DIR")
-git_init_fixture "$S7B_DIR"
-# Mock member references scripts/under_dep.sh; its manifest row OMITS it.
-{
-    printf '#!/usr/bin/env bash\n'
-    printf '# member depends on scripts/under_dep.sh (a real tracked input)\n'
-    printf 'source "scripts/under_dep.sh"\n'
-    printf 'exit 0\n'
-} > "$S7B_DIR/test_under.sh"
-chmod +x "$S7B_DIR/test_under.sh"
-git -C "$S7B_DIR" add -A; git -C "$S7B_DIR" commit -q -m base
-S7B_MANIFEST="$S7B_DIR/_meta_closures.manifest"
-printf 'test_under.sh docs/unrelated.md\n' > "$S7B_MANIFEST"   # omits scripts/under_dep.sh
-S7B_UNCOVERED="$(udg_uncovered "$S7B_MANIFEST" "$S7B_DIR")"
-assert "S7b: the guard REPORTS the omitted scripts/under_dep.sh (non-vacuity)" \
-    out_has "$S7B_UNCOVERED" "test_under.sh scripts/under_dep.sh"
-
-# -- 7c: non-vacuity for the BROADENED anchor set (task 5273 amendment) — a
-#        repo-ROOT artifact (dark-factory-orchestrator.yaml) that lives outside
-#        the anchored top-level dirs, referenced literally but omitted from the
-#        row, is REPORTED. Proves the widened _udg_tokens anchors are load-
-#        bearing, not a dead regex branch that could silently rot. ---------
-echo ""
-echo "--- Section 7c (task 5273 amend): broadened root-artifact anchor is caught ---"
-S7C_DIR="$(mktemp -d)"; _TMPDIRS+=("$S7C_DIR")
-git_init_fixture "$S7C_DIR"
-# Mock member reads a repo-ROOT artifact (not under scripts/tests/... etc.);
-# its manifest row OMITS it.
-{
-    printf '#!/usr/bin/env bash\n'
-    printf '# member reads the orchestrator config dark-factory-orchestrator.yaml\n'
-    printf 'grep verify_env dark-factory-orchestrator.yaml\n'
-    printf 'exit 0\n'
-} > "$S7C_DIR/test_root_art.sh"
-chmod +x "$S7C_DIR/test_root_art.sh"
-git -C "$S7C_DIR" add -A; git -C "$S7C_DIR" commit -q -m base
-S7C_MANIFEST="$S7C_DIR/_meta_closures.manifest"
-printf 'test_root_art.sh docs/unrelated.md\n' > "$S7C_MANIFEST"   # omits the root yaml
-S7C_UNCOVERED="$(udg_uncovered "$S7C_MANIFEST" "$S7C_DIR")"
-assert "S7c: the guard REPORTS the omitted dark-factory-orchestrator.yaml (broadened anchor)" \
-    out_has "$S7C_UNCOVERED" "test_root_art.sh dark-factory-orchestrator.yaml"
-
-# ===========================================================================
 # Section 8 (step-15): activation-surface contract — the ambient-vars ledger
 #   declares the engine's plan-line activation flag.
 #   tests/infra/run-all-ambient-vars.manifest is the acknowledged keys-only
@@ -738,9 +609,9 @@ assert "S7c: the guard REPORTS the omitted dark-factory-orchestrator.yaml (broad
 #   content-skip flag REIFY_RUN_ALL_CONTENT_SKIP is injected by verify.sh's
 #   run_all plan line (step-16), so its ledger row co-lands there — the
 #   set-equality guard forces that co-landing and needs no edit itself.
-#   REIFY_RUN_ALL_SKIP_STATE is deliberately NOT asserted here: its ledger row
-#   co-lands with task δ's yaml verify_env wiring (design decision), because its
-#   live source lands in δ, not γ. RED until step-16 adds the flag's ledger row.
+#   The state path's activation, REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT, is
+#   live-sourced from the yaml verify_env block, so its row co-lands with that
+#   line (task 11421).
 # ===========================================================================
 echo ""
 echo "--- Section 8 (step-15): REIFY_RUN_ALL_CONTENT_SKIP declared in run-all-ambient-vars.manifest ---"
@@ -756,31 +627,24 @@ assert "S8: run-all-ambient-vars.manifest exists" \
 assert "S8: REIFY_RUN_ALL_CONTENT_SKIP is a declared ambient-vars key row (task 5273)" \
     bash -c 'grep -qxE "[[:space:]]*REIFY_RUN_ALL_CONTENT_SKIP[[:space:]]*" "$1"' _ "$S8_MANIFEST"
 
-# Contract co-landing guard (task δ / 5276 supplies this row): REIFY_RUN_ALL_SKIP_STATE's
+# Contract co-landing guard (task 11421): REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT's
 # live source (dark-factory-orchestrator.yaml verify_env) AND this ledger row
-# co-land in δ's single diff, keeping test_run_all_ambient_isolation.sh's
-# set-equality guard balanced. This was the γ-era negative assertion (row must
-# be ABSENT); δ flips it to the S8a-shaped positive form (the declared bare-key
-# row is PRESENT). RED until step-2 adds the row to run-all-ambient-vars.manifest.
-assert "S8: REIFY_RUN_ALL_SKIP_STATE is a declared ambient-vars key row (task δ / 5276)" \
-    bash -c 'grep -qxE "[[:space:]]*REIFY_RUN_ALL_SKIP_STATE[[:space:]]*" "$1"' _ "$S8_MANIFEST"
+# co-land in one diff, keeping test_run_all_ambient_isolation.sh's set-equality
+# guard balanced.
+assert "S8: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT is a declared ambient-vars key row (task 11421)" \
+    bash -c 'grep -qxE "[[:space:]]*REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT[[:space:]]*" "$1"' _ "$S8_MANIFEST"
 
 # ===========================================================================
-# Section 9 (task δ / 5276): REIFY_RUN_ALL_SKIP_STATE durable verify_env wiring.
-#   The content-skip engine stays inert until REIFY_RUN_ALL_SKIP_STATE names a
-#   state file (run_all.sh two-key + state-path gate). Task δ wires that path
-#   into dark-factory-orchestrator.yaml's verify_env block at a DURABLE
-#   main-checkout ABSOLUTE path under data/verify-logs/, so the keys-only
-#   ledger survives warm-lane reseeds and accumulates at the merge tier — the
-#   anti-amnesia contract of docs/prds/merge-gate-riders.md §4.3 (mirrors the
-#   REIFY_RUN_ALL_FLAKY_LEDGER durable-path precedent). The keys-only
-#   set-equality guard in test_run_all_ambient_isolation.sh proves the var is
-#   WIRED but never that its VALUE is the durable absolute path; this Section is
-#   the sole guard that a future edit cannot silently revert it to a relative /
-#   in-lane value. RED until step-2 adds the verify_env line.
+# Section 9 (task δ / 5276, task 11421): the skip state's verify_env activation.
+#   The content-skip engine's state path is activated per host by
+#   REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1, which keeps it in each verify
+#   host's own main checkout (docs/prds/merge-gate-riders.md §4.3 amnesia
+#   lesson: never the reseeded lane). verify_env must carry no explicit
+#   ledger path: the merge spec ships verify_env to every remote verify host and
+#   wins over the host's own, so one path would pin every host (task 11421).
 # ===========================================================================
 echo ""
-echo "--- Section 9 (task δ): REIFY_RUN_ALL_SKIP_STATE durable verify_env wiring ---"
+echo "--- Section 9 (task 11421): ledger activation in verify_env, no explicit ledger path ---"
 
 # verify_env_exports — parse KEY=VALUE from the yaml verify_env block: the awk
 # form of the parse contract stated in the docstring of
@@ -823,33 +687,128 @@ S9_VERIFY_ENV_KV="$(verify_env_exports "$S9_YAML")"
 assert "S9: verify_env block parse is non-empty" \
     test -n "$S9_VERIFY_ENV_KV"
 
-# Parser sanity: the durable-path SIBLING already wired by W5a must be visible
-# to this parser, so an S9 SKIP_STATE miss below is a real absence, not a
-# parser-shape regression.
-assert "S9: verify_env parse sees REIFY_RUN_ALL_FLAKY_LEDGER (durable-path sibling sanity)" \
-    bash -c 'grep -qE "^REIFY_RUN_ALL_FLAKY_LEDGER=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
+# Parser sanity: a known-wired sibling must be visible to this parser, so a
+# miss below is a real absence, not a parser-shape regression.
+assert "S9: verify_env parse sees REIFY_RUN_ALL_EXCLUDE_HOST_INFRA (sibling sanity)" \
+    bash -c 'grep -qE "^REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
 
-# (1) KEY presence — task δ wires REIFY_RUN_ALL_SKIP_STATE into verify_env.
-#     RED now (the yaml line lands in step-2).
-assert "S9: REIFY_RUN_ALL_SKIP_STATE is wired into the yaml verify_env block (task δ)" \
-    bash -c 'grep -qE "^REIFY_RUN_ALL_SKIP_STATE=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
-
-# (2) durable-path VALUE — must be the main-checkout ABSOLUTE path under
-#     /home/leo/src/reify/data/verify-logs/ (PRD §4.3 amnesia lesson: a
-#     relative / in-lane default is wiped on every warm-lane reseed and never
-#     accumulates). Prefix-only assertion: the basename/extension is cosmetic
-#     (design decision — the .json label is honored but opaque to the reader)
-#     and deliberately NOT asserted. Self-contained (grep + case inside the
-#     bash -c), so an absent key yields empty → exit 1 (clean RED), never a
-#     set -e abort of the outer suite.
-assert "S9: REIFY_RUN_ALL_SKIP_STATE value is the durable main-checkout path (/home/leo/src/reify/data/verify-logs/…)" \
+assert "S9: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT is wired with value exactly \"1\"" \
     bash -c '
-        val="$(grep -E "^REIFY_RUN_ALL_SKIP_STATE=" <<< "$1" | head -n1)"
-        val="${val#REIFY_RUN_ALL_SKIP_STATE=}"
-        case "$val" in
-            /home/leo/src/reify/data/verify-logs/*) exit 0 ;;
-            *) exit 1 ;;
-        esac
+        val="$(grep -E "^REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=" <<< "$1" | head -n1)"
+        [ "$val" = "REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1" ]
     ' _ "$S9_VERIFY_ENV_KV"
+assert "S9: verify_env carries no explicit REIFY_RUN_ALL_SKIP_STATE path" \
+    bash -c '! grep -qE "^REIFY_RUN_ALL_SKIP_STATE=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
+assert "S9: verify_env carries no explicit REIFY_RUN_ALL_FLAKY_LEDGER path" \
+    bash -c '! grep -qE "^REIFY_RUN_ALL_FLAKY_LEDGER=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
+
+# ===========================================================================
+# Section 10 (task 11421): the skip state lives in the verify host's OWN main
+#   checkout. With REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 and no explicit
+#   state path, a run on a linked _merge-verify worktree of a main checkout at
+#   /home/verify/src/reify (a remote verify host's layout) keeps its state in
+#   <that main checkout>/data/verify-logs/, so the second run finds it and the
+#   third skips. With the knob off and no explicit path the engine stays inert.
+#   With the knob on and no main checkout to resolve, a merge run says so in a
+#   WARNING and runs the full pool; a task run stays silent.
+#   The empty FLAKY_LEDGER / MAIN_CHECKOUT assignments defeat ambient values an
+#   outer verify may ship.
+# ===========================================================================
+
+# make_main_and_lane_fixture VARPREFIX — a main checkout at
+# <tmp>/home/verify/src/reify holding a mapped test_alpha.sh, and a linked
+# worktree of it at <main>/.worktrees/_merge-verify. Sets <VARPREFIX>_DIR /
+# _MAIN / _MAIN_REAL / _LANE / _LANE_HEAD / _CLOSURES.
+make_main_and_lane_fixture() {
+    local _pfx="$1" _dir _main _lane
+    _dir="$(mktemp -d)"; _TMPDIRS+=("$_dir")
+    _main="$_dir/home/verify/src/reify"
+    mkdir -p "$_main"
+    git_init_fixture "$_main"
+    mk_member "$_main" test_alpha.sh 0
+    printf 'stable\n' > "$_main/alpha_dep.txt"
+    git -C "$_main" add -A
+    git -C "$_main" commit -q -m "base"
+    _lane="$_main/.worktrees/_merge-verify"
+    git -C "$_main" worktree add -q --detach "$_lane"
+    printf 'test_alpha.sh alpha_dep.txt\n' > "$_dir/_meta_closures.manifest"
+    printf -v "${_pfx}_DIR" '%s' "$_dir"
+    printf -v "${_pfx}_MAIN" '%s' "$_main"
+    printf -v "${_pfx}_MAIN_REAL" '%s' "$(cd "$_main" && pwd -P)"
+    printf -v "${_pfx}_LANE" '%s' "$_lane"
+    printf -v "${_pfx}_LANE_HEAD" '%s' "$(git -C "$_lane" rev-parse HEAD)"
+    printf -v "${_pfx}_CLOSURES" '%s' "$_dir/_meta_closures.manifest"
+}
+
+echo ""
+echo "--- Section 10 (task 11421): knob on, state in the linked lane's MAIN checkout ---"
+
+make_main_and_lane_fixture S10
+S10_STATE_AT_MAIN="$S10_MAIN_REAL/data/verify-logs/run-all-skip-state.json"
+RUN_SKIP_ENV=(REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 REIFY_RUN_ALL_FLAKY_LEDGER= \
+    REIFY_MAIN_CHECKOUT= HOME="$S10_DIR/home/verify")
+
+run_skip "" "$S10_CLOSURES" "$S10_LANE"
+assert "S10 run 1: run_all.sh exits 0" test "$RUN_RC" -eq 0
+assert "S10 run 1: the knob alone activates the engine (absent-state WARNING)" \
+    out_has "$RUN_OUT" "absent or unparseable"
+assert "S10 run 1: the WARNING names the main checkout's state path" \
+    out_has "$RUN_OUT" "'$S10_STATE_AT_MAIN'"
+assert "S10 run 1: the state is written in the main checkout" \
+    test -f "$S10_STATE_AT_MAIN"
+assert "S10 run 1: no state is written in the linked lane" \
+    test ! -e "$S10_LANE/data/verify-logs/run-all-skip-state.json"
+
+run_skip "" "$S10_CLOSURES" "$S10_LANE"
+assert "S10 run 2: the state written by run 1 is found (no WARNING)" \
+    out_lacks "$RUN_OUT" "absent or unparseable"
+assert "S10 run 2: the mapped member runs with no baseline yet" \
+    out_has "$RUN_OUT" "RUN (no-baseline): test_alpha.sh"
+
+run_skip "" "$S10_CLOSURES" "$S10_LANE"
+assert "S10 run 3: the green recorded by run 2 skips the unchanged member" \
+    out_has "$RUN_OUT" "SKIP (content-clean): test_alpha.sh green=$S10_LANE_HEAD"
+
+echo ""
+echo "--- Section 10 (task 11421): knob off, no explicit state path ⇒ inert ---"
+
+make_main_and_lane_fixture S10OFF
+RUN_SKIP_ENV=(REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT= REIFY_RUN_ALL_FLAKY_LEDGER= \
+    REIFY_MAIN_CHECKOUT= HOME="$S10OFF_DIR/home/verify")
+
+run_skip "" "$S10OFF_CLOSURES" "$S10OFF_LANE"
+assert "S10 off: no WARNING" out_lacks "$RUN_OUT" "absent or unparseable"
+assert "S10 off: no RUN decision line" out_lacks "$RUN_OUT" "RUN ("
+assert "S10 off: no SKIP decision line" out_lacks "$RUN_OUT" "SKIP ("
+assert "S10 off: no state is written in the main checkout" \
+    test ! -e "$S10OFF_MAIN_REAL/data/verify-logs/run-all-skip-state.json"
+
+echo ""
+echo "--- Section 10 (task 11421): knob on, no main checkout resolves ⇒ WARNING, full run ---"
+
+S10NOGIT_DIR="$(mktemp -d)"; _TMPDIRS+=("$S10NOGIT_DIR")
+S10NOGIT_DIR="$(cd "$S10NOGIT_DIR" && pwd -P)"
+S10NOGIT_INFRA="$S10NOGIT_DIR/plain"
+mkdir -p "$S10NOGIT_INFRA"
+mk_member "$S10NOGIT_INFRA" test_alpha.sh 0
+S10NOGIT_CLOSURES="$S10NOGIT_DIR/_meta_closures.manifest"
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S10NOGIT_CLOSURES"
+# The ceiling keeps git from finding a repo that encloses TMPDIR.
+RUN_SKIP_ENV=(REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 REIFY_RUN_ALL_FLAKY_LEDGER= \
+    REIFY_MAIN_CHECKOUT= GIT_CEILING_DIRECTORIES="$S10NOGIT_DIR" HOME="$S10NOGIT_DIR")
+S10NOGIT_WARNING="WARNING: run_all.sh content-skip: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 but no main checkout resolves from '$S10NOGIT_INFRA'"
+
+run_skip "" "$S10NOGIT_CLOSURES" "$S10NOGIT_INFRA"
+assert "S10 unresolved: run_all.sh exits 0" test "$RUN_RC" -eq 0
+assert "S10 unresolved: a WARNING names the knob and INFRA_DIR" \
+    out_has "$RUN_OUT" "$S10NOGIT_WARNING"
+assert "S10 unresolved: the member is executed" \
+    out_has "$RUN_OUT" "--- Running: test_alpha.sh ---"
+assert "S10 unresolved: no SKIP decision line" out_lacks "$RUN_OUT" "SKIP ("
+
+run_skip "" "$S10NOGIT_CLOSURES" "$S10NOGIT_INFRA" task
+assert "S10 unresolved, role=task: no WARNING" \
+    out_lacks "$RUN_OUT" "no main checkout resolves"
+RUN_SKIP_ENV=()
 
 test_summary

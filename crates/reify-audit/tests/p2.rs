@@ -18,7 +18,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject,
     TaskMetadata, p2_consumer_stub,
 };
-use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -39,6 +38,8 @@ fn benign_meta(task_id: &str, files: Vec<String>) -> TaskMetadata {
         has_old_core_release: false,
         has_deferred_watch: false,
         trigger_met: false,
+        do_not_complete: false,
+        delivered_checks: vec![],
     }
 }
 
@@ -69,7 +70,6 @@ mod tests {
     /// (which would force two-place edits on any future label rename).
     #[test]
     fn detects_canonical_stub_patterns_on_added_lines() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9001";
         let paths: Vec<&str> = vec![
             "crates/x/a.rs",
@@ -116,7 +116,7 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -158,7 +158,7 @@ mod tests {
             assert!(found, "no finding with EvidenceRef::File for {path}");
         }
 
-        // Structural pin: every path must produce a finding whose summary uses
+        // Structural pin: every path must produce a finding whose detail uses
         // the "line N [<non-empty label>]: snippet" format.  This guards the
         // rendering contract without hardcoding all eleven label strings.
         for path in &paths {
@@ -171,13 +171,13 @@ mod tests {
                     return false;
                 }
                 // Verify "[label]:" appears with a non-empty label between the brackets.
-                f.summary().find('[').and_then(|open| {
-                    f.summary()[open + 1..].find("]:").map(|close| close > 0)
+                f.detail().find('[').and_then(|open| {
+                    f.detail()[open + 1..].find("]:").map(|close| close > 0)
                 }).unwrap_or(false)
             });
             assert!(
                 has_structural_label,
-                "no finding for {path} with '[<label>]:' rendering in summary; findings: {:?}",
+                "no finding for {path} with '[<label>]:' rendering in detail; findings: {:?}",
                 findings
             );
         }
@@ -191,7 +191,7 @@ mod tests {
             f.evidence().iter().any(|e| match e {
                 EvidenceRef::File { path: p } => p == "crates/x/a.rs",
                 _ => false,
-            }) && f.summary().contains(family1_bracketed)
+            }) && f.detail().contains(family1_bracketed)
         });
         assert!(
             family1_ok,
@@ -204,7 +204,7 @@ mod tests {
             f.evidence().iter().any(|e| match e {
                 EvidenceRef::File { path: p } => p == "crates/x/i.rs",
                 _ => false,
-            }) && f.summary().contains(family6_bracketed)
+            }) && f.detail().contains(family6_bracketed)
         });
         assert!(
             family6_ok,
@@ -224,7 +224,6 @@ mod tests {
     /// an empty seam produces no output.
     #[test]
     fn moved_code_preexisting_not_flagged() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9002";
         let path = "crates/x/moved.rs";
 
@@ -250,7 +249,7 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -276,7 +275,6 @@ mod tests {
     /// finding must emerge and it must reference `src/foo.rs`.
     #[test]
     fn test_file_paths_excluded() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9003";
         let task_branch = format!("task/{}", task_id);
 
@@ -307,7 +305,7 @@ mod tests {
         task_metadata.insert(task_id.to_string(), benign_meta(task_id, all_files));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -345,7 +343,6 @@ mod tests {
     ///   (b) title = "Wire placeholder for bar"    — contains "placeholder"
     #[test]
     fn stub_in_title_downgrades_to_low() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let path = "src/foo.rs";
         let stub_line = vec![(5usize, "    unimplemented!()".to_string())];
 
@@ -374,10 +371,12 @@ mod tests {
                     has_old_core_release: false,
                     has_deferred_watch: false,
                     trigger_met: false,
+                    do_not_complete: false,
+                    delivered_checks: vec![],
                 },
             );
             let jc = MockJCodemunchOps::new();
-            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+            let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
                 .with_tasks(task_metadata);
             p2_consumer_stub::check(&ctx)
         };
@@ -437,7 +436,6 @@ mod tests {
             "precondition: byte 60 must be mid-char (inside the U+2026 glyph)"
         );
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let mut git = MockGitOps::new();
         git.set_diff_added_lines(
             "main",
@@ -451,7 +449,7 @@ mod tests {
             .insert("9020".to_string(), benign_meta("9020", vec!["src/foo.rs".to_string()]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         // Before the fix this panics with "byte index 60 is not a char boundary".
@@ -503,7 +501,6 @@ mod tests {
     /// regression in `line_matches_stub`'s discrimination logic has been introduced.
     #[test]
     fn near_miss_lines_not_flagged() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9100";
         let near_miss_paths: Vec<&str> = vec![
             "crates/x/near_a.rs",
@@ -542,7 +539,7 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -560,7 +557,6 @@ mod tests {
     /// hermetic — no diff calls fire.
     #[test]
     fn sweep_over_more_than_fifty_tasks_does_not_panic() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
 
@@ -570,7 +566,7 @@ mod tests {
             task_metadata.insert(id.clone(), benign_meta(&id, vec![]));
         }
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -586,7 +582,6 @@ mod tests {
     /// reports nothing, and targeting 600050 reports exactly its one marker.
     #[test]
     fn targeting_narrows_the_check_to_the_target_task() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let marked_id = "600050";
         let marked_path = "crates/x/marked.rs";
 
@@ -610,7 +605,7 @@ mod tests {
             task_metadata.insert(id.clone(), benign_meta(&id, files));
         }
 
-        let benign_target = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let benign_target = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata.clone())
             .targeting("600000");
         let findings = p2_consumer_stub::check(&benign_target);
@@ -620,7 +615,7 @@ mod tests {
             findings
         );
 
-        let marked_target = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let marked_target = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata)
             .targeting(marked_id);
         let findings = p2_consumer_stub::check(&marked_target);
@@ -640,7 +635,6 @@ mod tests {
     /// added line at widget.rs:42. The introducer is 7002 (smaller done_at).
     #[test]
     fn shared_file_markers_attributed_once_to_introducer() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let path = "crates/shared/widget.rs";
         let shared_line = (42usize, "    unimplemented!()".to_string());
 
@@ -663,6 +657,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
         task_metadata.insert("7002".to_string(), TaskMetadata {
             task_id: "7002".to_string(),
@@ -678,10 +674,12 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -704,7 +702,6 @@ mod tests {
     /// 3035/3049 live inside `#[cfg(test)] mod tests {` opened at line 2688.
     #[test]
     fn cfg_test_inline_module_markers_suppressed() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9204";
         let path = "crates/reify-ir/src/geometry.rs";
 
@@ -726,7 +723,7 @@ mod tests {
         task_metadata.insert(task_id.to_string(), benign_meta(task_id, vec![path.to_string()]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -745,7 +742,6 @@ mod tests {
     /// content.
     #[test]
     fn detector_own_source_excluded() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9203";
         let task_branch = format!("task/{}", task_id);
         let self_path = "crates/reify-audit/src/p2_consumer_stub.rs";
@@ -765,7 +761,7 @@ mod tests {
         ]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -785,7 +781,6 @@ mod tests {
     /// Only a `.rs` control path must produce a finding.
     #[test]
     fn non_code_extension_paths_excluded() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9202";
         let task_branch = format!("task/{}", task_id);
 
@@ -808,7 +803,7 @@ mod tests {
         ]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -833,7 +828,6 @@ mod tests {
     /// Lines 546–548 are label-form markers that must still flag.
     #[test]
     fn bare_comment_prose_not_flagged_label_form_still_flagged() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9201";
         let path = "crates/reify-ir/src/expr.rs";
 
@@ -854,7 +848,7 @@ mod tests {
         task_metadata.insert(task_id.to_string(), benign_meta(task_id, vec![path.to_string()]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -873,7 +867,6 @@ mod tests {
     /// falsely flagged. Line 102 is a genuine code-level `unimplemented!()`.
     #[test]
     fn doc_comment_prose_not_flagged() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9200";
         let path = "crates/reify-ir/src/geometry.rs";
 
@@ -893,7 +886,7 @@ mod tests {
         task_metadata.insert(task_id.to_string(), benign_meta(task_id, vec![path.to_string()]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -919,7 +912,6 @@ mod tests {
     /// which blindly matched `not(test)` and permanently suppressed all lines after it.
     #[test]
     fn cfg_not_test_does_not_suppress_production_stubs() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9205";
         let path = "crates/x/prod_guarded.rs";
 
@@ -939,7 +931,7 @@ mod tests {
         task_metadata.insert(task_id.to_string(), benign_meta(task_id, vec![path.to_string()]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -963,7 +955,6 @@ mod tests {
     /// test alongside `is_code_ext`, making the decision discoverable.
     #[test]
     fn python_and_other_extensions_excluded() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9206";
         let task_branch = format!("task/{}", task_id);
 
@@ -989,7 +980,7 @@ mod tests {
         ]));
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -1020,7 +1011,6 @@ mod tests {
     /// `title_signals_stub` branch.
     #[test]
     fn low_severity_preserved_after_dedup() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let path = "crates/shared/stub_module.rs";
         let shared_line = (10usize, "    unimplemented!()".to_string());
 
@@ -1045,6 +1035,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
         task_metadata.insert("8002".to_string(), TaskMetadata {
             task_id: "8002".to_string(),
@@ -1060,10 +1052,12 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -1100,7 +1094,6 @@ mod tests {
     /// branch → empty diff → missed).
     #[test]
     fn reaped_branch_recall_via_provenance_commit() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "4500";
         let path = "crates/x/widget.rs";
 
@@ -1139,11 +1132,13 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -1188,7 +1183,6 @@ mod tests {
     /// post-gate stub is suppressed.  Current behaviour (pre-step-8): 0 findings.
     #[test]
     fn unreachable_commit_falls_back_to_content_scan() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "4600";
         let path = "crates/x/recycled.rs";
 
@@ -1230,11 +1224,13 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -1290,7 +1286,6 @@ mod tests {
     /// error NOTE comment in `p2_consumer_stub::check`.
     #[test]
     fn content_scan_fallback_attributes_preexisting_stubs_to_unreachable_commit_task() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "4700";
         let path = "crates/x/legacy.rs";
 
@@ -1332,11 +1327,13 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -1386,7 +1383,6 @@ mod tests {
     /// Fails on current code (fixme → Medium).
     #[test]
     fn fixme_label_downgrades_to_low() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "FX1";
         let task_branch = format!("task/{}", task_id);
 
@@ -1436,7 +1432,7 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -1486,7 +1482,6 @@ mod tests {
     /// recognise pending / post- / later / task_N — not the `#`+digit form.
     #[test]
     fn family1_recognizes_canonical_hash_cite_form() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "9300";
         let path = "crates/x/canon.rs";
 
@@ -1505,7 +1500,7 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
@@ -1539,7 +1534,6 @@ mod tests {
     /// Fails on current code (Families 2/5 fire on the comment lines).
     #[test]
     fn code_token_families_skip_pure_comment_lines() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let task_id = "CP1";
         let task_branch = format!("task/{}", task_id);
 
@@ -1584,7 +1578,7 @@ mod tests {
         );
 
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);

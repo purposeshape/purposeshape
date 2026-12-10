@@ -11,13 +11,13 @@
 //! - **Cylinder r=5**: curved side → K = 0, H = 1/10, κ_min = 0, κ_max = 1/5;
 //!   flat caps → K = H = κ_min = κ_max = 0.
 
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use std::f64::consts::PI;
 
 use crate::common::{Xyz, parse_xyz};
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -158,21 +158,22 @@ fn surface_normal_at_unknown_handle_returns_invalid_handle() {
     }
 }
 
-/// Passing a solid handle (not a face) returns `QueryError::QueryFailed` with
-/// a message containing "not a face".
+/// Passing a solid handle (not a face) returns a `KernelFailure` of the
+/// `surface_normal_at` op whose detail contains "not a face".
 #[test]
-fn surface_normal_at_non_face_shape_returns_query_failed_with_not_a_face() {
+fn surface_normal_at_non_face_shape_is_a_kernel_failure_naming_not_a_face() {
     let (kernel, cyl_id) = cylinder_kernel(5.0, 10.0);
     // cyl_id is the solid handle, not a face.
     match kernel.surface_normal_at(cyl_id, 0.0, 0.0) {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::KernelFailure { op, detail: msg })) => {
+            assert_eq!(op, "surface_normal_at");
             assert!(
                 msg.contains("not a face"),
                 "expected error containing 'not a face', got: {msg}"
             );
         }
         other => panic!(
-            "expected Err(QueryFailed(\"...not a face...\")) for solid handle, got {other:?}"
+            "expected Err(Kernel(KernelFailure)) naming \"not a face\" for solid handle, got {other:?}"
         ),
     }
 }
@@ -249,12 +250,14 @@ fn face_outward_unit_normal_for_test_unknown_handle_returns_invalid_handle() {
 }
 
 #[test]
-fn face_outward_unit_normal_for_test_non_face_shape_returns_query_failed() {
+fn face_outward_unit_normal_for_test_non_face_shape_is_a_kernel_failure() {
     let (kernel, cyl_id) = cylinder_kernel(5.0, 10.0);
     // cyl_id is the solid handle, not a face.
     match kernel.face_outward_unit_normal_for_test(cyl_id) {
-        Err(QueryError::QueryFailed(_)) => {}
-        other => panic!("expected Err(QueryFailed(_)) for solid handle, got {other:?}"),
+        Err(QueryError::Kernel(KernelFault::KernelFailure { op, .. })) => {
+            assert_eq!(op, "query_face_normal");
+        }
+        other => panic!("expected Err(Kernel(KernelFailure)) for solid handle, got {other:?}"),
     }
 }
 
@@ -681,20 +684,21 @@ fn curvature_at_unknown_handle_returns_invalid_handle() {
     }
 }
 
-/// Passing a solid handle (not a face) returns `QueryError::QueryFailed` with
-/// a message containing "not a face".
+/// Passing a solid handle (not a face) returns a `KernelFailure` of the
+/// `curvature_at` op whose detail contains "not a face".
 #[test]
-fn curvature_at_non_face_shape_returns_query_failed_with_not_a_face() {
+fn curvature_at_non_face_shape_is_a_kernel_failure_naming_not_a_face() {
     let (kernel, cyl_id) = cylinder_kernel(5.0, 10.0);
     match kernel.curvature_at(cyl_id, 0.0, 0.0) {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::KernelFailure { op, detail: msg })) => {
+            assert_eq!(op, "curvature_at");
             assert!(
                 msg.contains("not a face"),
                 "expected error containing 'not a face', got: {msg}"
             );
         }
         other => panic!(
-            "expected Err(QueryFailed(\"...not a face...\")) for solid handle, got {other:?}"
+            "expected Err(Kernel(KernelFailure)) naming \"not a face\" for solid handle, got {other:?}"
         ),
     }
 }

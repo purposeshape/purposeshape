@@ -12,10 +12,10 @@ Leaf labels match the decomposition (§9): α vocabulary · β Appearance seam �
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| `enum CoatingProcess`/`FinishProcess`/`TreatmentProcess` + `structure def Coating`/`Treatment` + `trait SurfaceTreated` parse | `grammar-fixture: docs/prds/v0_6/fixtures/surface_finish_functional.ri` → `tree-sitter parse --quiet` exit 0, **0 ERROR** | **PASS** |
+| `enum CoatingProcess`/`FinishProcess`/`TreatmentProcess` + `structure def Coating`/`Treatment` + `trait SurfaceTreated` parse | `grammar-fixture: tests/prd-gate/fixtures/surface_finish_functional.ri` → `tree-sitter parse --quiet` exit 0, **0 ERROR** | **PASS** |
 | `pub type ArealCostRate = Money / Area` resolves; `cost_per_area = 0USD/m^2` literal type-checks | live `reify eval` → `Coating.cost_per_area = 0 USD·m^-2` (alias mechanism: `units.ri Velocity = Length / Time` precedent) | **PASS** |
 | `um` (micro) resolves to `Length`; `thickness = 15um` checks | live: `1um < 1mm` & `1um > 0.0001mm` constraints OK; `µm` micro-sign does **not** parse (use `um`) | **PASS** |
-| all-defaulted trait ⇒ additive conformance (`Uncoated`/`AsMachined`/`Anneal` sentinels) | `reify check docs/prds/v0_6/fixtures/surface_finish_functional.ri` exit 0, "All constraints satisfied.", zero unresolved | **PASS** |
+| all-defaulted trait ⇒ additive conformance (`Uncoated`/`AsMachined`/`Anneal` sentinels) | `reify check tests/prd-gate/fixtures/surface_finish_functional.ri` exit 0, "All constraints satisfied.", zero unresolved | **PASS** |
 | stdlib load order: new module sees `Color`/`Finish`/`Appearance` (+ optionally `SurfaceFinish`) | `stdlib_loader.rs`: `materials_appearance` `:62`, `tolerancing` `:145` — register the new module after both | **PASS** (register-after; α's job) |
 | consumer named (anti-orphan) | β (Rust seam) + δ/ε (egress) + γ (cost) all consume α's types | **PASS** (intermediate, unlocks β/γ/δ/ε) |
 

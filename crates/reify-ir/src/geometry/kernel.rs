@@ -285,6 +285,235 @@ pub fn unsupported_release<K: ?Sized>() -> GeometryError {
     ))
 }
 
+/// The error a kernel `K` returns for
+/// [`GeometryKernel::mesh_surface_to_volume_attributed`] when it does not
+/// produce attributed volume meshes — the one home of that message.
+pub fn unsupported_attributed_volume_meshing<K: ?Sized>() -> GeometryError {
+    GeometryError::OperationFailed(format!(
+        "{} does not produce attributed volume meshes",
+        std::any::type_name::<K>()
+    ))
+}
+
+/// Extracting the edges, faces and vertices of a shape as new handles.
+pub trait TopologyExtraction: Send + Sync {
+    /// See [`GeometryKernel::extract_edges`].
+    fn extract_edges(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError>;
+    /// See [`GeometryKernel::extract_faces`].
+    fn extract_faces(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError>;
+    /// See [`GeometryKernel::extract_vertices`].
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError>;
+}
+
+/// Splitting a solid into several and assembling several solids into one.
+pub trait MultiBody: Send + Sync {
+    /// See [`GeometryKernel::execute_split`].
+    fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError>;
+    /// See [`GeometryKernel::make_compound`].
+    fn make_compound(
+        &mut self,
+        handles: &[GeometryHandleId],
+    ) -> Result<GeometryHandle, GeometryError>;
+}
+
+/// Executing an op together with the attribute history it produces.
+pub trait OpHistory: Send + Sync {
+    /// See [`GeometryKernel::execute_with_history`].
+    fn execute_with_history(
+        &mut self,
+        op: &GeometryOp,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError>;
+}
+
+/// Storing an externally supplied triangle mesh under a handle.
+pub trait MeshIngest: Send + Sync {
+    /// See [`GeometryKernel::ingest_mesh`].
+    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError>;
+    /// See [`GeometryKernel::register_mesh_handle`].
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError>;
+}
+
+/// Building voxel grids from meshes and dense SDF samples, and densifying them.
+pub trait Voxelization: Send + Sync {
+    /// See [`GeometryKernel::ingest_mesh_at_resolution`].
+    fn ingest_mesh_at_resolution(
+        &mut self,
+        mesh: &Mesh,
+        resolution: VoxelResolution,
+    ) -> Result<GeometryHandle, GeometryError>;
+    /// See [`GeometryKernel::densify_grid_to_sampled`].
+    fn densify_grid_to_sampled(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<SampledField, QueryError>;
+    /// See [`GeometryKernel::ingest_dense_sdf`].
+    fn ingest_dense_sdf(
+        &mut self,
+        grid: &DenseSdfGrid,
+        opts: &ImplicitOptions,
+    ) -> Result<GeometryHandle, GeometryError>;
+}
+
+/// Surfacing a voxel grid into a triangle mesh by marching cubes.
+pub trait VoxelSurfacing: Send + Sync {
+    /// See [`GeometryKernel::realize_mesh_from_voxel`].
+    fn realize_mesh_from_voxel(
+        &self,
+        handle: GeometryHandleId,
+        iso_level: f64,
+        adaptive: bool,
+    ) -> Result<Mesh, GeometryError>;
+    /// See [`GeometryKernel::surface_options_content_hash`].
+    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash;
+}
+
+/// Producing, storing and reading back volumetric tetrahedral meshes.
+pub trait VolumeMeshing: Send + Sync {
+    /// See [`GeometryKernel::volume_mesh`].
+    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError>;
+    /// See [`GeometryKernel::mesh_surface_to_volume`].
+    fn mesh_surface_to_volume(
+        &self,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
+    ) -> Result<VolumeMesh, GeometryError>;
+    /// See [`GeometryKernel::mesh_surface_to_volume_attributed`].
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
+        face_anchors: &[(GeometryHandleId, [f64; 3])],
+        match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError>;
+    /// See [`GeometryKernel::store_volume_mesh`].
+    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError>;
+}
+
+/// Point reads against an exact B-rep: vertex positions, closest points and
+/// mesh deviation.
+pub trait BRepProbe: Send + Sync {
+    /// See [`GeometryKernel::vertex_point`].
+    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError>;
+    /// See [`GeometryKernel::measure_mesh_deviation`].
+    fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64>;
+    /// See [`GeometryKernel::closest_point_on_shape`].
+    fn closest_point_on_shape(
+        &self,
+        handle: GeometryHandleId,
+        point: [f64; 3],
+    ) -> Result<[f64; 3], QueryError>;
+}
+
+/// Answering a batch of queries in one round-trip.
+pub trait BatchQuery: Send + Sync {
+    /// See [`GeometryKernel::query_many`].
+    fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError>;
+}
+
+/// Exporting under per-export options.
+pub trait OptionedExport: Send + Sync {
+    /// See [`GeometryKernel::export_with_options`].
+    fn export_with_options(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        options: &ExportOptions,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<Vec<ExportWarning>, ExportError>;
+}
+
+/// Tessellating into a welded mesh paired with the B-rep identity of its parts.
+pub trait TopologyTessellation: Send + Sync {
+    /// See [`GeometryKernel::tessellate_with_topology`].
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError>;
+}
+
+/// Freeing one resident shape.
+pub trait ShapeRelease: Send + Sync {
+    /// See [`GeometryKernel::release`].
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError>;
+}
+
+/// An optional kernel capability. Each variant is named exactly after the
+/// sub-trait that carries it, and is served when the [`GeometryKernel`]
+/// accessor for that sub-trait returns `Some`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    strum::EnumIter,
+    strum::IntoStaticStr,
+)]
+pub enum KernelCapability {
+    /// [`TopologyExtraction`], via [`GeometryKernel::topology_extraction`].
+    TopologyExtraction,
+    /// [`MultiBody`], via [`GeometryKernel::multi_body`].
+    MultiBody,
+    /// [`OpHistory`], via [`GeometryKernel::op_history`].
+    OpHistory,
+    /// [`MeshIngest`], via [`GeometryKernel::mesh_ingest`].
+    MeshIngest,
+    /// [`Voxelization`], via [`GeometryKernel::voxelization`].
+    Voxelization,
+    /// [`VoxelSurfacing`], via [`GeometryKernel::voxel_surfacing`].
+    VoxelSurfacing,
+    /// [`VolumeMeshing`], via [`GeometryKernel::volume_meshing`].
+    VolumeMeshing,
+    /// [`BRepProbe`], via [`GeometryKernel::brep_probe`].
+    BRepProbe,
+    /// [`BatchQuery`], via [`GeometryKernel::batch_query`].
+    BatchQuery,
+    /// [`OptionedExport`], via [`GeometryKernel::optioned_export`].
+    OptionedExport,
+    /// [`TopologyTessellation`], via [`GeometryKernel::topology_tessellation`].
+    TopologyTessellation,
+    /// [`ShapeRelease`], via [`GeometryKernel::shape_release`].
+    ShapeRelease,
+    /// [`KernelAttributeHook`], via [`GeometryKernel::attribute_hook`].
+    KernelAttributeHook,
+}
+
+/// Whether `kernel` serves `capability`: its accessor returns `Some`.
+// G-allow: the one KernelCapability→accessor map; named consumers are the KernelCapability::iter() sweeps of #8966 (forward_kernel_capabilities! test) and #8998 (descriptor_accessor_parity), both tests; no S10 leaf names a production caller yet
+pub fn has_capability<K: GeometryKernel + ?Sized>(
+    kernel: &mut K,
+    capability: KernelCapability,
+) -> bool {
+    match capability {
+        KernelCapability::TopologyExtraction => kernel.topology_extraction().is_some(),
+        KernelCapability::MultiBody => kernel.multi_body().is_some(),
+        KernelCapability::OpHistory => kernel.op_history().is_some(),
+        KernelCapability::MeshIngest => kernel.mesh_ingest().is_some(),
+        KernelCapability::Voxelization => kernel.voxelization().is_some(),
+        KernelCapability::VoxelSurfacing => kernel.voxel_surfacing().is_some(),
+        KernelCapability::VolumeMeshing => kernel.volume_meshing().is_some(),
+        KernelCapability::BRepProbe => kernel.brep_probe().is_some(),
+        KernelCapability::BatchQuery => kernel.batch_query().is_some(),
+        KernelCapability::OptionedExport => kernel.optioned_export().is_some(),
+        KernelCapability::TopologyTessellation => kernel.topology_tessellation().is_some(),
+        KernelCapability::ShapeRelease => kernel.shape_release().is_some(),
+        KernelCapability::KernelAttributeHook => kernel.attribute_hook().is_some(),
+    }
+}
+
 /// Trait for geometry kernels. Lives in reify-types for dependency inversion —
 /// implemented in reify-kernel-occt, consumed by reify-eval via reify-geometry.
 pub trait GeometryKernel: Send + Sync {
@@ -965,10 +1194,7 @@ pub trait GeometryKernel: Send + Sync {
         _face_anchors: &[(GeometryHandleId, [f64; 3])],
         _match_tolerance: f64,
     ) -> Result<VolumeMesh, GeometryError> {
-        Err(GeometryError::OperationFailed(format!(
-            "{} does not produce attributed volume meshes",
-            std::any::type_name::<Self>()
-        )))
+        Err(unsupported_attributed_volume_meshing::<Self>())
     }
 
     /// Store a produced [`VolumeMesh`] and return the [`GeometryHandleId`] under
@@ -1099,6 +1325,66 @@ pub trait GeometryKernel: Send + Sync {
     /// needs a distinguishing options key.
     fn surface_options_content_hash(&self, _iso_level: f64, _adaptive: bool) -> ContentHash {
         ContentHash(0)
+    }
+
+    /// This kernel's [`TopologyExtraction`], or `None` when it does not serve it.
+    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
+        None
+    }
+
+    /// This kernel's [`MultiBody`], or `None` when it does not serve it.
+    fn multi_body(&mut self) -> Option<&mut dyn MultiBody> {
+        None
+    }
+
+    /// This kernel's [`OpHistory`], or `None` when it does not serve it.
+    fn op_history(&mut self) -> Option<&mut dyn OpHistory> {
+        None
+    }
+
+    /// This kernel's [`MeshIngest`], or `None` when it does not serve it.
+    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
+        None
+    }
+
+    /// This kernel's [`Voxelization`], or `None` when it does not serve it.
+    fn voxelization(&mut self) -> Option<&mut dyn Voxelization> {
+        None
+    }
+
+    /// This kernel's [`ShapeRelease`], or `None` when it does not serve it.
+    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease> {
+        None
+    }
+
+    /// This kernel's [`VoxelSurfacing`], or `None` when it does not serve it.
+    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing> {
+        None
+    }
+
+    /// This kernel's [`VolumeMeshing`], or `None` when it does not serve it.
+    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing> {
+        None
+    }
+
+    /// This kernel's [`BRepProbe`], or `None` when it does not serve it.
+    fn brep_probe(&self) -> Option<&dyn BRepProbe> {
+        None
+    }
+
+    /// This kernel's [`BatchQuery`], or `None` when it does not serve it.
+    fn batch_query(&self) -> Option<&dyn BatchQuery> {
+        None
+    }
+
+    /// This kernel's [`OptionedExport`], or `None` when it does not serve it.
+    fn optioned_export(&self) -> Option<&dyn OptionedExport> {
+        None
+    }
+
+    /// This kernel's [`TopologyTessellation`], or `None` when it does not serve it.
+    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
+        None
     }
 }
 

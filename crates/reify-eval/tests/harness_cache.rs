@@ -61,6 +61,8 @@ mod cache_hit_facets;
 mod compute_cache_key_population;
 #[path = "harness_cache/eval_cached_diagnostics.rs"]
 mod eval_cached_diagnostics;
+#[path = "harness_cache/fea_options_in_process_redispatch.rs"]
+mod fea_options_in_process_redispatch;
 #[path = "harness_cache/flat_sort_kahn_core_delegation.rs"]
 mod flat_sort_kahn_core_delegation;
 #[path = "harness_cache/freshness_only_production_trigger.rs"]

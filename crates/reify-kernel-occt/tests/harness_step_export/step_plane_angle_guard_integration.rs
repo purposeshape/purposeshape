@@ -4,7 +4,7 @@
 //! `Interface_InterfaceModel` and BEFORE any bytes reach a file, that every
 //! representation context declares the *unprefixed SI radian* for plane
 //! angles. A violation is REFUSED (`ContractViolation` → `ExportError::
-//! FormatError`), not warned about: a mislabelled angular unit is a
+//! Kernel(KernelFault::ContractViolation)`), not warned about: a mislabelled angular unit is a
 //! correctness defect in the emitted bytes, and a warning on stderr does not
 //! stop the wrong file from reaching an external CAD tool.
 //!
@@ -53,9 +53,9 @@
 //! file-wide `contains(".RADIAN.")` grep passes and an association walk must
 //! fail.
 
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
-use reify_ir::{ExportError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{ExportError, GeometryHandleId, GeometryOp, KernelFault, Value};
 use reify_kernel_occt::{OcctKernel, StepGuardFault, StepGuardProbeResult};
 
 // ---------------------------------------------------------------------------
@@ -190,46 +190,29 @@ fn guard_accepts_a_real_multi_context_export() {
     );
 }
 
-/// Helper: assert a refusal carries Reify attribution, not OCCT's.
+/// Helper: run one fault and require it to be REFUSED as Reify's own
+/// contract violation, returning the refusal's detail.
 ///
-/// `wrap_occt_call` renders a Reify-detected `ContractViolation` as
-/// `"<op>: <message>"` and reserves `"OCCT <op>: unexpected: …"` for genuine
-/// OCCT-originated or unforeseen failures. Asserting all three properties —
-/// the `"export_step: "` prefix, the absence of a leading `"OCCT "`, and the
-/// absence of `"unexpected"` — is what proves the refusal is the guard's own
-/// deliberate diagnostic rather than an OCCT crash that happened to fire. This
-/// is the idiom `loft_guided_integration.rs` uses.
-fn assert_reify_authored_refusal(msg: &str) {
-    assert!(
-        msg.starts_with("export_step: "),
-        "a Reify contract violation must surface as \"export_step: \" + \
-         message; got: {msg}"
-    );
-    assert!(
-        !msg.starts_with("OCCT "),
-        "the refusal must not be attributed to OCCT — it is Reify's own \
-         postcondition check; got: {msg}"
-    );
-    assert!(
-        !msg.contains("unexpected"),
-        "\"unexpected\" framing is reserved for unforeseen exceptions; a \
-         deliberate guard refusal must not use it; got: {msg}"
-    );
-}
-
-/// Helper: run one fault and require it to be REFUSED, returning the message.
+/// The fault class IS the attribution. `wrap_occt_call` throws a
+/// Reify-detected `ContractViolation` as a Contract fault, which arrives as
+/// `KernelFault::ContractViolation`, and reserves `KernelFailure` for genuine
+/// OCCT-originated or unforeseen failures. Requiring the ContractViolation
+/// variant, and rejecting a KernelFailure, is what proves the refusal is the
+/// guard's own deliberate diagnostic rather than an OCCT crash that happened
+/// to fire.
 fn refusal_message(
     kernel: &OcctKernel,
     id: GeometryHandleId,
     fault: StepGuardFault,
 ) -> String {
     match kernel.export_step_with_injected_fault_for_test(id, "AP214", fault) {
-        Err(ExportError::FormatError(msg)) => {
-            assert_reify_authored_refusal(&msg);
-            msg
-        }
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => detail,
+        Err(ExportError::Kernel(KernelFault::KernelFailure { op, detail })) => panic!(
+            "fault {fault:?} must be refused as Reify's own ContractViolation, not \
+             attributed to OCCT as a KernelFailure of {op:?}; got detail: {detail}"
+        ),
         Err(other) => panic!(
-            "fault {fault:?} must be refused as ExportError::FormatError; got \
+            "fault {fault:?} must be refused as Reify's own ContractViolation; got \
              Err({other:?})"
         ),
         Ok(_) => panic!(
@@ -243,8 +226,8 @@ fn refusal_message(
 /// diagnostic next to the guard's structured audit of that same corruption.
 ///
 /// WHY BOTH, AND WHY NEITHER ALONE. The refusing hook is where the production
-/// behaviour lives: a violation must surface as `ExportError::FormatError`
-/// carrying Reify's own attribution, and must yield no file. The reporting
+/// behaviour lives: a violation must surface as Reify's own
+/// `KernelFault::ContractViolation`, and must yield no file. The reporting
 /// probe is what makes the audit available as `u32` fields. Before it, every
 /// negative test re-extracted those four numbers from the English header with
 /// a hand-rolled digit scanner — the meaningful-strings-instead-of-structured-
@@ -253,8 +236,8 @@ fn refusal_message(
 /// mentioned a count silently changed what every assertion read.
 ///
 /// THE EQUALITY ASSERTION IS THE SEAM. Both dispositions render from one
-/// `step_export_guard_refusal` call, so the probe's `refusal` must be the
-/// thrown diagnostic minus its op prefix. Pinning that is what stops the
+/// `step_export_guard_refusal` call, so the probe's `refusal` must equal the
+/// thrown ContractViolation's detail. Pinning that is what stops the
 /// reported text — and therefore the counts asserted against it — from drifting
 /// away from what a user actually sees.
 fn refusal(
@@ -273,8 +256,7 @@ fn refusal(
             )
         });
     assert_eq!(
-        msg,
-        format!("export_step: {}", probe.refusal),
+        msg, probe.refusal,
         "the probe must REPORT byte-for-byte what the production path THROWS, \
          or the counts read off the probe describe a different run from the \
          message asserted beside them"

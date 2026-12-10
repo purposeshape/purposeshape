@@ -1511,9 +1511,9 @@ bool shape_is_null(const OcctShape& shape);
 
 // --- Test fixture helpers ---
 // These functions build deliberately malformed or exotic shapes that are only
-// useful for conformance integration tests. They are gated by `#[cfg(has_occt)]`
-// (not `cfg(test)`) in the Rust layer so that integration-test crates — which
-// compile the library in normal (non-test) mode — can call them.
+// useful for conformance integration tests. The Rust layer reaches them through
+// the `test-fixtures` feature (not `cfg(test)`), so that integration-test
+// crates — which compile the library in normal (non-test) mode — can call them.
 
 /// Build three planar faces sharing a common edge, assembled into a compound.
 /// The shared edge has 3 incident faces, making the compound non-manifold.

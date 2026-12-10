@@ -4,7 +4,7 @@ use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
     KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet};
+use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
 
 use crate::port_path::PortPath;
 
@@ -280,8 +280,8 @@ pub struct CompiledPurposeLet {
 pub struct ResolvedSchemaQuery {
     /// The purpose parameter name this query was on (e.g., "subject").
     pub param_name: String,
-    /// The kind of schema query (e.g., "params", "geometric_params", "ports").
-    pub query_kind: String,
+    /// The schema query resolved.
+    pub query_kind: ReflectiveQueryKind,
     /// The resolved ValueCellIds from the bound entity's TopologyTemplate.
     pub resolved_ids: Vec<ValueCellId>,
 }
@@ -2126,6 +2126,21 @@ pub fn is_material_param_type(ty: &Type) -> bool {
     matches!(ty, Type::StructureRef(n) | Type::TraitObject(n) if n == MATERIAL_TYPE_NAME)
 }
 
+/// The single decision of which value cells a reflective purpose query admits, used by
+/// `compile_purpose` and the engine's activation fallback.
+pub fn reflective_query_admits(
+    kind: ReflectiveQueryKind,
+    cell_kind: &ValueCellKind,
+    cell_type: &Type,
+) -> bool {
+    matches!(cell_kind, ValueCellKind::Param | ValueCellKind::Auto { .. })
+        && match kind {
+            ReflectiveQueryKind::Params => true,
+            ReflectiveQueryKind::GeometricParams => is_geometric_param_type(cell_type),
+            ReflectiveQueryKind::MaterialParams => is_material_param_type(cell_type),
+        }
+}
+
 #[cfg(test)]
 mod kind_display_tests {
     //! Display-impl round-trip tests for op-kind enums.
@@ -2252,8 +2267,13 @@ mod reflective_param_type_predicate_tests {
     //! boundary, independent of the parse/compile pipeline. They are the
     //! ground-truth complement to the integration tests in
     //! `purpose_compile_tests.rs` and `purpose_activation.rs`.
-    use super::{MATERIAL_TYPE_NAME, is_geometric_param_type, is_material_param_type};
+    use super::{
+        MATERIAL_TYPE_NAME, ValueCellKind, is_geometric_param_type, is_material_param_type,
+        reflective_query_admits,
+    };
     use reify_core::{DimensionVector, Type};
+    use reify_ir::ReflectiveQueryKind;
+    use strum::IntoEnumIterator;
 
     // ── is_geometric_param_type ───────────────────────────────────────────────
 
@@ -2372,6 +2392,59 @@ mod reflective_param_type_predicate_tests {
             !is_material_param_type(&Type::length()),
             "Length must be excluded"
         );
+    }
+
+    // ── reflective_query_admits ───────────────────────────────────────────────
+
+    /// Which value cells each reflective query admits: only param and auto
+    /// cells, further filtered by the kind's type predicate.
+    #[test]
+    fn reflective_query_admits_matches_kind_cell_kind_and_type() {
+        use ReflectiveQueryKind::{GeometricParams, MaterialParams, Params};
+        let strict = ValueCellKind::Auto { free: false };
+        let free = ValueCellKind::Auto { free: true };
+        let material = || Type::StructureRef(MATERIAL_TYPE_NAME.to_string());
+        let rows: Vec<(ReflectiveQueryKind, ValueCellKind, Type, bool)> = vec![
+            (Params, ValueCellKind::Param, Type::length(), true),
+            (Params, strict, Type::dimensionless_scalar(), true),
+            (Params, free, Type::Bool, true),
+            (Params, ValueCellKind::Let, Type::length(), false),
+            (GeometricParams, ValueCellKind::Param, Type::length(), true),
+            (GeometricParams, strict, Type::angle(), true),
+            (
+                GeometricParams,
+                ValueCellKind::Param,
+                Type::dimensionless_scalar(),
+                false,
+            ),
+            (GeometricParams, ValueCellKind::Param, material(), false),
+            (GeometricParams, ValueCellKind::Let, Type::length(), false),
+            (MaterialParams, ValueCellKind::Param, material(), true),
+            (
+                MaterialParams,
+                strict,
+                Type::TraitObject(MATERIAL_TYPE_NAME.to_string()),
+                true,
+            ),
+            (MaterialParams, ValueCellKind::Param, Type::length(), false),
+            (MaterialParams, ValueCellKind::Let, material(), false),
+        ];
+
+        for (kind, cell_kind, cell_type, expected) in &rows {
+            assert_eq!(
+                reflective_query_admits(*kind, cell_kind, cell_type),
+                *expected,
+                "{kind:?} on a {cell_kind:?} cell of type {cell_type:?}"
+            );
+        }
+        for kind in ReflectiveQueryKind::iter() {
+            for admitted in [true, false] {
+                assert!(
+                    rows.iter().any(|(k, _, _, e)| *k == kind && *e == admitted),
+                    "{kind:?} needs a row with expected = {admitted}"
+                );
+            }
+        }
     }
 }
 

@@ -1,11 +1,4 @@
 //! End-to-end mesh-to-volume tests for the real `GmshKernel::mesh_to_volume`.
-//!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On stub
-//! builds this file is empty and the test binary contains zero tests —
-//! preserving the all-OK posture of `cargo test -p reify-kernel-gmsh` on
-//! hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 // The shared size-option read-back. Declared by `#[path]`; see
 // `common/clamp_probe.rs` for why, and why one copy of the loop matters.

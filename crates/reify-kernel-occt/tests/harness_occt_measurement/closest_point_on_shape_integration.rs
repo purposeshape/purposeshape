@@ -10,15 +10,13 @@
 //! - Off-center interior point at (1,0,0) → OCCT returns nearest face point (5,0,0) at distance 4.0 (regression sentinel).
 //! - Oblique external (10,10,10) → corner witness (5,5,5) at distance 5√3.
 //! - Non-solid Face sub-shape input → "any TopoDS_Shape" contract holds (Ok with witness on face, distance ≈ 5.0).
-//! - NaN query coords → `Err(QueryError::QueryFailed(_))` (regression sentinel, OCCT rejects NaN vertex).
+//! - NaN query coords → `Err(QueryError::Kernel(KernelFailure))` (regression sentinel, OCCT rejects NaN vertex).
 //! - Unknown handle → `QueryError::InvalidHandle`.
 //! - Interior origin (0,0,0) → shell-fallback witness on box face at distance ≈5.0 (regression sentinel for `dist < 1e-10` path).
 
-#![cfg(has_occt)]
-
 use crate::common::{Xyz, parse_xyz};
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -274,7 +272,7 @@ fn closest_point_for_interior_origin_returns_face_witness_after_shell_recompute(
 /// OCCT does not validate vertex constructor inputs: a NaN coordinate may
 /// succeed at vertex construction but produce `BRepExtrema_DistShapeShape`
 /// failure (`IsDone() == false` or `NbSolution() < 1`), yielding
-/// `Err(QueryError::QueryFailed(_))` in the Rust wrapper.  The exact observed
+/// a `KernelFailure` of the `closest_point_on_shape` op.  The exact observed
 /// outcome is pinned below so a future OCCT/cxx upgrade that flips this
 /// behaviour is caught.
 ///
@@ -286,15 +284,18 @@ fn closest_point_for_nan_query_coords_locks_current_behavior() {
     // the upgrade ticket lands.
     let result = kernel.closest_point_on_shape(box_id, f64::NAN, 0.0, 0.0);
     match result {
-        Err(QueryError::QueryFailed(_)) => {
+        Err(QueryError::Kernel(KernelFault::KernelFailure { op, .. })) => {
             // Expected: OCCT rejects the NaN vertex — lock in this branch.
+            assert_eq!(op, "closest_point_on_shape");
         }
         Ok([x, y, z]) => panic!(
-            "expected Err(QueryError::QueryFailed(_)) for NaN query coords, \
+            "expected Err(QueryError::Kernel(KernelFailure)) for NaN query coords, \
              got Ok([{x}, {y}, {z}]) — if OCCT changed behaviour, pin the Ok branch instead"
         ),
         Err(e) => {
-            panic!("expected Err(QueryError::QueryFailed(_)) for NaN query coords, got Err({e:?})")
+            panic!(
+                "expected Err(QueryError::Kernel(KernelFailure)) for NaN query coords, got Err({e:?})"
+            )
         }
     }
 }

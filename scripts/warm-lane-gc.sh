@@ -157,10 +157,15 @@
 #     the lane's source tree is an mtime re-stamp, never a content change and
 #     never a deletion (sizing-lifecycle T1; pinned by
 #     tests/infra/test_seed_warm_lane.sh Block X).
-#     The re-stamp is the seed's own: seed-warm-lane.sh:1243 walks $LANE_DIR
-#     with `-exec touch -h -d 2020-01-01`, plus the *.rs relink touch at :1525.
-#     The `git clean -xfd -e target` named in that seed's comments (:136, :323,
-#     :1139) is DARK-FACTORY's acquire-step operation acting on the lane from
+#     The re-stamp is the seed's own. Its `mtime normalization (D5)` block
+#     bulk-stamps $LANE_DIR with `find ... -exec touch -h -d 2020-01-01`, then
+#     touches the delta to now (`_touch_explicit_delta`, `_touch_git_delta`).
+#     `_relink_env_path_tests` also touches the env!()-baked tests/ and
+#     benches/ *.rs files to now.
+#     The `git clean -xfd -e target` that the seed's comments name (the header's
+#     `--reset-in-place:` mtime line, `_usage`'s S2 trash-sidecar entry, and the
+#     `WHY THE SIBLING PATH` rationale in its mode-split block) is
+#     DARK-FACTORY's acquire-step operation acting on the lane from
 #     outside; the seed runs none of git clean/checkout/reset/restore/rm/stash,
 #     and every rm/mv it performs is scoped to $LANE_TARGET or the pool-level
 #     trash sibling (measured, task 7227 / esc-7227-3).

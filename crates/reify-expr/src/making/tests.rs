@@ -12,7 +12,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Val
 use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
-    PendingReader, UncalledFunction, eval_expr, eval_expr_or_pending,
+    OpenRequest, PendingReader, UncalledFunction, call_chains, eval_expr, eval_expr_or_pending,
 };
 
 /// Every structure and function the cases below read; each case is one
@@ -21,6 +21,7 @@ use crate::{
 const SOURCE: &str = r#"
 structure def Plate { param t : Length }
 structure def Holder { param ts : List<Length>  param o : Option<Length> }
+structure def Wrap { param p : Plate }
 fn mk(t : Length) -> Plate { Plate(t: t) }
 fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
 structure def Probe {
@@ -49,6 +50,7 @@ structure def Probe {
     let mapped_err = map_err(Err { error: 2mm }, |e : Length| Plate(t: e))
     let sampled = sample(fn_field(|p : Real| Plate(t: p * 1mm).t / 1mm), 2.0)
     let sampled_gradient = sample(gradient(fn_field(|p : Real| Plate(t: p * 1mm).t / 1mm)), 2.0)
+    let numbered = mk(x).t + Wrap(p: Plate(t: 1mm)).p.t + generate(2, |k| Plate(t: k * 1mm))[0].t
 }
 "#;
 
@@ -199,6 +201,10 @@ impl PendingReader for StubReader {
         } else {
             CellRead::Here(self.made.clone())
         }
+    }
+
+    fn open(&self, request: &OpenRequest) -> CellRead {
+        panic!("a made value here is no structure value, so nothing opens: {request:?}")
     }
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
@@ -548,4 +554,171 @@ fn under_the_old_reader_a_constructor_builds_its_value_as_today() {
             assert_eq!(instance.type_name, "Plate", "{member}");
         }
     }
+}
+
+// ── (10) a call's static chain, seen from outside the walk ──────────────────
+
+/// Each constructor node of `tree` by its place, the child indices from the
+/// root in `for_each_child` order, with the definition it names and whether
+/// it is inside a lambda body.
+fn constructors_by_place(tree: &CompiledExpr) -> Vec<(Vec<usize>, String, bool)> {
+    fn visit(
+        node: &CompiledExpr,
+        place: &mut Vec<usize>,
+        in_lambda: bool,
+        found: &mut Vec<(Vec<usize>, String, bool)>,
+    ) {
+        if let CompiledExprKind::StructureInstanceCtor { type_name, .. } = &node.kind {
+            found.push((place.clone(), type_name.clone(), in_lambda));
+        }
+        let in_lambda = in_lambda || matches!(node.kind, CompiledExprKind::Lambda { .. });
+        let mut index = 0;
+        node.for_each_child(&mut |child| {
+            place.push(index);
+            visit(child, place, in_lambda, found);
+            place.pop();
+            index += 1;
+        });
+    }
+    let mut found = Vec::new();
+    visit(tree, &mut Vec::new(), false, &mut found);
+    found
+}
+
+/// One constructor of a tree, seen from outside the walk.
+struct StaticChain {
+    place: Vec<usize>,
+    definition: String,
+    in_lambda: bool,
+    chain: Option<Vec<u64>>,
+}
+
+/// The static chain of each constructor of `member`'s tree, by place, and
+/// every chain one real walk of that tree asks `reader` to make at.
+fn static_and_walked_chains(
+    compiled: &Compiled,
+    member: &str,
+    reader: &StubReader,
+) -> (Vec<StaticChain>, BTreeSet<Vec<u64>>) {
+    let tree = compiled.cell(member);
+    pending_eval(compiled, member, reader);
+    let constructors = constructors_by_place(tree);
+    let chains = call_chains(
+        tree,
+        constructors.iter().map(|(place, ..)| place.as_slice()),
+    );
+    let statics = constructors
+        .into_iter()
+        .zip(chains)
+        .map(|((place, definition, in_lambda), chain)| StaticChain {
+            place,
+            definition,
+            in_lambda,
+            chain,
+        })
+        .collect();
+    (statics, reader.chains().into_iter().collect())
+}
+
+/// The definition of each make `reader` was asked at `chain`.
+fn made_at(reader: &StubReader, chain: &[u64]) -> Vec<String> {
+    reader
+        .asked()
+        .into_iter()
+        .filter(|asked| matches!(&asked.at, MadeAt::Chain(at) if at == chain))
+        .map(|asked| asked.definition)
+        .collect()
+}
+
+#[test]
+fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
+    let compiled = compiled();
+    let reader = StubReader::new().with("x", mm(1.0));
+    let (statics, walked) = static_and_walked_chains(&compiled, "numbered", &reader);
+    for StaticChain {
+        place,
+        definition,
+        in_lambda,
+        chain,
+    } in &statics
+    {
+        if *in_lambda {
+            assert_eq!(
+                *chain, None,
+                "the constructor at {place:?} is in a lambda body"
+            );
+        }
+        if let Some(chain) = chain {
+            assert_eq!(
+                made_at(&reader, chain),
+                std::slice::from_ref(definition),
+                "the `{definition}` at {place:?} is statically at {chain:?}, so the walk \
+                 makes it there and nothing else: {walked:?}"
+            );
+        }
+    }
+    assert_eq!(
+        statics
+            .iter()
+            .filter(|constructor| constructor.in_lambda)
+            .count(),
+        1,
+        "one constructor is in `generate`'s lambda"
+    );
+    let static_chains: BTreeSet<Vec<u64>> = statics
+        .iter()
+        .filter_map(|constructor| constructor.chain.clone())
+        .collect();
+    let walked_at_no_site: BTreeSet<Vec<u64>> = walked
+        .iter()
+        .filter(|chain| chain.len() == 1)
+        .cloned()
+        .collect();
+    assert_eq!(static_chains, walked_at_no_site);
+    let by_definition: Vec<(&str, &[u64])> = statics
+        .iter()
+        .filter_map(|constructor| {
+            let chain = constructor.chain.as_deref()?;
+            Some((constructor.definition.as_str(), chain))
+        })
+        .collect();
+    assert_eq!(
+        by_definition,
+        [("Wrap", &[1_u64][..]), ("Plate", &[2_u64][..])],
+        "`mk` is site 0, `Wrap` 1, its `Plate` 2"
+    );
+    assert!(
+        walked.contains(&vec![0, 0]),
+        "`mk`'s body makes at its call's site, then its own: {walked:?}"
+    );
+}
+
+#[test]
+fn a_call_in_a_quantifiers_predicate_has_no_static_chain() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    let (statics, walked) = static_and_walked_chains(&compiled, "over_list", &reader);
+    assert_eq!(statics.len(), 1, "one `Plate`, in the predicate");
+    assert_eq!(
+        statics[0].chain, None,
+        "a call in a quantifier's predicate is made at the element's index"
+    );
+    assert_eq!(
+        walked,
+        BTreeSet::from([vec![0, 0, 1], vec![0, 1, 1]]),
+        "the quantifier is site 0 and the `Plate` site 1, so a static [1] \
+         would name an instance never made"
+    );
+}
+
+#[test]
+fn a_place_holding_no_site_has_no_static_chain() {
+    let compiled = compiled();
+    let tree = compiled.cell("numbered");
+    let places: [&[usize]; 2] = [&[], &[9, 9, 9]];
+    assert_eq!(
+        call_chains(tree, places),
+        [None, None],
+        "the root is a sum, and no node stands at [9, 9, 9]"
+    );
 }

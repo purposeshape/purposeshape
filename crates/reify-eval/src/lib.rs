@@ -17,6 +17,7 @@ pub(crate) mod cell_commit;
 // the crate.
 pub(crate) mod detectors;
 pub mod compute_cache_key;
+mod compute_options_hash;
 pub mod compute_targets;
 /// The registration selector for
 /// [`Engine::register_production_compute_fns`][crate::Engine::register_production_compute_fns],
@@ -91,10 +92,6 @@ pub mod freshness_walk;
 pub mod gating;
 pub mod kernel_attribute_hook;
 pub mod kernel_registry;
-/// Re-exported for integration tests that need to assert against the progress
-/// throttle cadence without duplicating the constant.  Hidden from public docs.
-#[doc(hidden)]
-pub use compute_targets::elastic_static::PROGRESS_STRIDE;
 #[doc(hidden)]
 pub use engine_eval::ASSERT_MSG_PREFIX;
 #[doc(hidden)]

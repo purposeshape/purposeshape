@@ -11,6 +11,7 @@
 
 use crate::caller_lookup::CallerLookups;
 use crate::kind::{Kind, UnexaminedScope};
+use crate::task_rows::DbUse;
 use crate::{
     AuditContext, ChangedSymbol, EvidenceRef, Finding, GitCommit, GitError, JCodemunchCallFailed,
     Severity, TaskMetadata,
@@ -238,7 +239,18 @@ pub const PRODUCTION_COMPLETED_TASKS_QUERY: &str = "SELECT DISTINCT task_id FROM
 ///    cite each contributing sibling SHA via `EvidenceRef::Commit`.
 ///
 /// Mismatches that survive both guards produce `Severity::High`.
+///
+/// The findings projection of [`check_with_runs_db_use`].
+// G-allow: findings-only projection for library callers; tests/p5.rs and tests/audit_integration.rs pin the sweep contract through it, while the bin reads check_with_runs_db_use for its runs.db use
 pub fn check(ctx: &AuditContext) -> Vec<Finding> {
+    check_with_runs_db_use(ctx).0
+}
+
+/// [`check`], plus how the sweep used the run's runs.db: asked once, before
+/// any task is audited. When runs.db cannot answer, no task gets a runs.db
+/// verdict; the returned [`DbUse`] reports that once, for the dispatcher to
+/// render.
+pub fn check_with_runs_db_use(ctx: &AuditContext) -> (Vec<Finding>, DbUse) {
     check_with_target(ctx, ctx.target_task_id())
 }
 
@@ -274,14 +286,27 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
 ///
 /// Slice-1 ships the wrapper; T-4 will host the CLI subprocess that the
 /// hook actually invokes.
+///
+/// The findings projection of [`check_pre_done_with_runs_db_use`].
+// G-allow: findings-only projection for library callers; tests/p5.rs pins the pre-done contract through it, while the bin reads check_pre_done_with_runs_db_use for its runs.db use
 pub fn check_pre_done(ctx: &AuditContext, task_id: &str) -> Vec<Finding> {
-    let Some(meta) = ctx.task_metadata().get(task_id) else {
-        return vec![];
+    check_pre_done_with_runs_db_use(ctx, task_id).0
+}
+
+/// [`check_pre_done`], plus how it used the run's runs.db: one query, and only
+/// for a task with persisted merged provenance, so a provenance-less hook call
+/// never touches runs.db.
+pub fn check_pre_done_with_runs_db_use(ctx: &AuditContext, task_id: &str) -> (Vec<Finding>, DbUse) {
+    let meta = ctx.task_metadata().get(task_id);
+    let prefetch = SweepPrefetch::pre_done(ctx, meta.filter(|meta| claims_merged(meta)));
+    let Some(meta) = meta else {
+        return (vec![], prefetch.runs_db_use);
     };
     if let Some(msg) = h2_inert_skip_breadcrumb(ctx, &[meta]) {
         eprintln!("{msg}");
     }
-    check_task(ctx, meta, CheckMode::PreDone, &SweepPrefetch::none())
+    let findings = check_task(ctx, meta, CheckMode::PreDone, &prefetch);
+    (findings, prefetch.runs_db_use)
 }
 
 /// Inner loop for the [`check`] periodic-sweep entry point. Iterates all
@@ -295,7 +320,7 @@ pub fn check_pre_done(ctx: &AuditContext, task_id: &str) -> Vec<Finding> {
 ///
 /// Collects the audited tasks once, so the [`SweepPrefetch`] asks git about
 /// exactly the tasks the passes then audit.
-fn check_with_target(ctx: &AuditContext, target_task_id: Option<&str>) -> Vec<Finding> {
+fn check_with_target(ctx: &AuditContext, target_task_id: Option<&str>) -> (Vec<Finding>, DbUse) {
     let audited: Vec<&TaskMetadata> = swept_tasks(ctx, target_task_id)
         .filter(|meta| CheckMode::Sweep.audits(meta))
         .collect();
@@ -303,41 +328,52 @@ fn check_with_target(ctx: &AuditContext, target_task_id: Option<&str>) -> Vec<Fi
     if let Some(msg) = h2_inert_skip_breadcrumb(ctx, &audited) {
         eprintln!("{msg}");
     }
-    audited
+    let findings = audited
         .into_iter()
         .flat_map(|meta| check_task(ctx, meta, CheckMode::Sweep, &prefetch))
-        .collect()
+        .collect();
+    (findings, prefetch.runs_db_use)
 }
 
-/// What a sweep asks git once for all its audited tasks, rather than once per
-/// task. Every lookup that misses asks git per call, so what was prefetched is
-/// never a correctness premise.
+/// What a P5 run asks once, before auditing any task, rather than once per
+/// task: git's gitignore answers, and runs.db's. Built once and only read
+/// after, so every audited task sees the same runs.db answer.
 struct SweepPrefetch {
     /// `git check-ignore` answers for the declared paths of every audited
     /// task, or none when git left the batch unanswered. A path it does not
     /// hold is asked again per call, exactly as a sweep without the prefetch
-    /// would.
+    /// would, so what was prefetched is never a correctness premise.
     gitignored: HashMap<String, bool>,
-    /// Every task id runs.db holds a `task_completed` event for, or `None`
-    /// when that was not asked or runs.db could not answer; each merged task
-    /// then runs [`PRODUCTION_QUERY`] itself, so an unreadable runs.db still
-    /// yields its per-task Medium.
+    /// Every asked task id runs.db holds a `task_completed` event for, or
+    /// `None` when runs.db could not answer. Then no task gets a runs.db
+    /// verdict, and [`SweepPrefetch::runs_db_use`] reports why, once.
     completed_tasks: Option<HashSet<String>>,
+    /// How this run used runs.db, for the dispatcher's one degradation report.
+    runs_db_use: DbUse,
 }
 
 impl SweepPrefetch {
-    /// Ask git per call for everything: the pre-done hook's single task gains
-    /// nothing from a batch.
-    fn none() -> Self {
+    /// The pre-done hook's single task: git is asked per call, since one task
+    /// gains nothing from a batch, and runs.db only about `merged_task`, the
+    /// task when it claims merged provenance.
+    fn pre_done(ctx: &AuditContext, merged_task: Option<&TaskMetadata>) -> Self {
+        let (completed_tasks, runs_db_use) = ask_runs_db(ctx, |conn| match merged_task {
+            Some(meta) if has_task_completed_event(conn, &meta.task_id)? => {
+                Ok(HashSet::from([meta.task_id.clone()]))
+            }
+            _ => Ok(HashSet::new()),
+        });
         Self {
             gitignored: HashMap::new(),
-            completed_tasks: None,
+            completed_tasks,
+            runs_db_use,
         }
     }
 
     /// One batched gitignore probe over the unique union of the audited tasks'
-    /// declared files. A batch git leaves unanswered prefetches nothing, so
-    /// every path is then asked on its own.
+    /// declared files, and one runs.db query for every completed task. A batch
+    /// git leaves unanswered prefetches nothing, so every path is then asked
+    /// on its own; a runs.db that cannot answer is not asked again.
     fn gather(ctx: &AuditContext, audited: &[&TaskMetadata]) -> Self {
         let mut seen: HashSet<&str> = HashSet::new();
         let union: Vec<String> = audited
@@ -350,9 +386,11 @@ impl SweepPrefetch {
             Ok(answers) => union.into_iter().zip(answers).collect(),
             Err(_) => HashMap::new(),
         };
+        let (completed_tasks, runs_db_use) = ask_runs_db(ctx, completed_task_ids);
         Self {
             gitignored,
-            completed_tasks: completed_task_ids(ctx).ok(),
+            completed_tasks,
+            runs_db_use,
         }
     }
 
@@ -365,13 +403,44 @@ impl SweepPrefetch {
         }
     }
 
-    /// [`has_task_completed_event`], answered from the prefetch when it holds
-    /// runs.db's completed set.
-    fn task_completed(&self, ctx: &AuditContext, task_id: &str) -> Result<bool, rusqlite::Error> {
-        match &self.completed_tasks {
-            Some(completed) => Ok(completed.contains(task_id)),
-            None => has_task_completed_event(ctx, task_id),
-        }
+    /// Whether runs.db holds a `task_completed` event for `task_id`, or `None`
+    /// when runs.db could not answer.
+    fn task_completed(&self, task_id: &str) -> Option<bool> {
+        self.completed_tasks
+            .as_ref()
+            .map(|completed| completed.contains(task_id))
+    }
+}
+
+/// `true` when `meta`'s persisted provenance claims a merge, the one kind
+/// [`check_one`] corroborates against runs.db.
+fn claims_merged(meta: &TaskMetadata) -> bool {
+    meta.done_provenance
+        .as_ref()
+        .and_then(|prov| prov.kind.as_deref())
+        == Some("merged")
+}
+
+/// Ask the run's runs.db once: the completed task ids `query` returns, with
+/// [`DbUse::Read`]; or `None` with [`DbUse::NotRead`] when the run has no
+/// usable handle, or with [`DbUse::Failed`] naming the handle's path when the
+/// query fails.
+fn ask_runs_db(
+    ctx: &AuditContext,
+    query: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<HashSet<String>>,
+) -> (Option<HashSet<String>>, DbUse) {
+    let runs_db = ctx.runs_db();
+    let Some(conn) = runs_db.conn() else {
+        return (None, DbUse::NotRead);
+    };
+    match query(conn) {
+        Ok(completed) => (Some(completed), DbUse::Read),
+        Err(e) => (
+            None,
+            DbUse::Failed {
+                cause: format!("'{}': {e}", runs_db.path().display()),
+            },
+        ),
     }
 }
 
@@ -1311,17 +1380,17 @@ fn check_one(
     // (Memory: procedural_runs_db_forensics.md.)
     //
     // Three states:
-    //   Ok(true)  — event exists, proceed to git corroboration
-    //   Ok(false) — event genuinely missing → High, evidence=RunsDb row
-    //   Err(e)    — runs.db is unreadable (table missing, db locked,
-    //               permission denied, etc.). Operators need to distinguish
-    //               this from a real phantom-done, so emit a Medium finding
-    //               citing the unreadable runs.db rather than mass-flagging
-    //               every merged task as High.
+    //   Some(true)  — event exists, proceed to git corroboration
+    //   Some(false) — event genuinely missing → High, evidence=RunsDb row
+    //   None        — runs.db could not answer this run (no usable handle, or
+    //                 its query failed). That is not "no event": only this
+    //                 leg is skipped, the git-diff leg below still runs, and
+    //                 the loss is reported once for the whole run through the
+    //                 prefetch's DbUse, never as a per-task finding.
     if kind == "merged" {
-        match prefetch.task_completed(ctx, &meta.task_id) {
-            Ok(true) => {}
-            Ok(false) => {
+        match prefetch.task_completed(&meta.task_id) {
+            Some(true) | None => {}
+            Some(false) => {
                 // Ancestor-corroboration rescue. If the claimed commit is a
                 // valid ancestor of main, the work is literally on main — a
                 // sufficient corroboration regardless of the runs.db gap (e.g.
@@ -1453,38 +1522,14 @@ fn check_one(
                     }],
                 ));
             }
-            Err(e) => {
-                // Surface a low-noise breadcrumb so operators aren't left
-                // wondering why nothing flagged — but only emit one finding
-                // per task, not a torrent of stderr lines.
-                eprintln!(
-                    "reify-audit: runs.db unreadable while checking task {}: {}",
-                    meta.task_id, e
-                );
-                return Some(Finding::for_task(
-                    Kind::P5PhantomDone,
-                    Severity::Medium,
-                    &meta.task_id,
-                    format!(
-                        "runs.db unreadable — cannot corroborate merged provenance for task {}: {}",
-                        meta.task_id, e
-                    ),
-                )
-                .with_evidence(EvidenceRef::RunsDb {
-                    table: "events".to_string(),
-                    key: format!(
-                        "task_id={} AND event_type=task_completed",
-                        meta.task_id
-                    ),
-                }));
-            }
         }
     }
 
     // No files claimed → no git provenance to corroborate; treat as clean for
     // the git-diff leg only. The runs.db check above was already decisive for
-    // kind="merged" tasks: if that check passed (Ok(true)), the task is
-    // corroborated by the orchestrator record even without a file-list. Only
+    // kind="merged" tasks: if that check passed (Some(true)), the task is
+    // corroborated by the orchestrator record even without a file-list; if
+    // runs.db could not answer, the run's one degradation report says so. Only
     // gate the expensive git-diff work that follows.
     if meta.files.is_empty() {
         return None;
@@ -1713,22 +1758,19 @@ fn note_git_failure(degraded: &mut Option<String>, e: &GitError) {
     });
 }
 
-/// Run the runs.db existence query: returns `Ok(true)` if at least one
+/// Run the runs.db existence query: `Ok(true)` if at least one
 /// `task_completed` event exists for `task_id`, `Ok(false)` if no row
-/// matches, and `Err` if the database itself can't be queried (missing
-/// table, locked file, permission denied, etc.).
+/// matches, and `Err` if the database cannot be queried (missing column,
+/// locked file, etc.).
 ///
-/// The three-way return is load-bearing for [`check_one`]: a missing row
-/// is genuine evidence of phantom-done (High), but an unreadable database
-/// is a different operator-actionable signal (Medium "runs.db unreadable")
-/// — earlier versions collapsed both into `false` and risked mass-flagging
-/// every merged task on a malformed runs.db.
-fn has_task_completed_event(
-    ctx: &AuditContext,
-    task_id: &str,
-) -> Result<bool, rusqlite::Error> {
-    let mut stmt = ctx.conn().prepare(PRODUCTION_QUERY)?;
-    match stmt.query_row::<i64, _, _>(rusqlite::params![task_id], |row| row.get(0)) {
+/// The `Err` arm is NOT "no event": [`ask_runs_db`] turns it into the run's
+/// one [`DbUse::Failed`], and [`check_one`] then skips the runs.db leg for
+/// every task rather than flagging each as missing its event.
+fn has_task_completed_event(conn: &rusqlite::Connection, task_id: &str) -> rusqlite::Result<bool> {
+    match conn
+        .prepare(PRODUCTION_QUERY)?
+        .query_row::<i64, _, _>(rusqlite::params![task_id], |row| row.get(0))
+    {
         Ok(_) => Ok(true),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
         Err(e) => Err(e),
@@ -1737,8 +1779,8 @@ fn has_task_completed_event(
 
 /// Every task id with a `task_completed` event, by
 /// [`PRODUCTION_COMPLETED_TASKS_QUERY`].
-fn completed_task_ids(ctx: &AuditContext) -> Result<HashSet<String>, rusqlite::Error> {
-    let mut stmt = ctx.conn().prepare(PRODUCTION_COMPLETED_TASKS_QUERY)?;
+fn completed_task_ids(conn: &rusqlite::Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(PRODUCTION_COMPLETED_TASKS_QUERY)?;
     stmt.query_map([], |row| row.get(0))?.collect()
 }
 
@@ -2200,7 +2242,6 @@ mod tests {
     /// observable contract.
     #[test]
     fn h2_vacuous_path_returns_no_findings() {
-        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
         let git = MockGitOps::new();
         // Default MockJCodemunchOps: get_changed_symbols returns vec![] for
         // any (since_sha, until_sha) pair not explicitly seeded — mirrors
@@ -2229,9 +2270,11 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         };
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = check_live_path_stranded(&ctx, &meta);
         assert!(
@@ -2264,6 +2307,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         }
     }
 
@@ -2272,13 +2317,11 @@ mod tests {
     /// silent under a live seam or when no audited task is one H2 queries.
     #[test]
     fn h2_inert_skip_breadcrumb_counts_the_tasks_h2_would_have_queried() {
-        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
         let git = MockGitOps::new();
         let inert_jc = crate::NoopJCodemunchOps;
         let live_jc = MockJCodemunchOps::new();
-        let context_over = |jcodemunch| {
-            AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, jcodemunch)
-        };
+        let context_over =
+            |jcodemunch| AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, jcodemunch);
         let inert = context_over(&inert_jc);
         let live = context_over(&live_jc);
         let cross = cross_crate_meta("1");
@@ -2354,10 +2397,13 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc)
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(crate::task_rows::RunsDb::from_connection(":memory:", conn))
             .with_tasks(task_metadata);
 
         let findings = check_pre_done(&ctx, "9001");

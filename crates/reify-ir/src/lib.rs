@@ -41,6 +41,7 @@ pub mod product_tree;
 pub mod provenance;
 pub mod ranked;
 pub mod realized_query;
+pub mod reflective_query;
 pub mod resolution_profile;
 pub mod ri_literal;
 pub mod sampled;
@@ -107,6 +108,9 @@ pub use geometry::{
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
     TopologyAttribute, TopologyAttributeTable, VolumeConnectivity, VolumeMesh, VoxelResolution, debug_assert_query_many_invariant,
     unsupported_dense_sdf_ingest, unsupported_release,
+    BRepProbe, BatchQuery, KernelCapability, MeshIngest, MultiBody, OpHistory, OptionedExport,
+    ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
+    Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,
@@ -135,6 +139,7 @@ pub use product_tree::{
 pub use provenance::{FieldImportProvenance, SnapshotProvenance};
 pub use completeness::{Completeness, PartialReason, SolutionSet};
 pub use ranked::{BestFoundReason, OptimalityStatus, RankedCandidate, RankedSolveResult};
+pub use reflective_query::ReflectiveQueryKind;
 pub use structure_registry::{StructureMeta, StructureRegistry};
 pub use structure_type_id::StructureTypeId;
 pub use traits::{EnumDef, EnumVariantDef, VariantPayload, TraitBound, TraitDef, TraitMember, TraitRef, TypeParam};

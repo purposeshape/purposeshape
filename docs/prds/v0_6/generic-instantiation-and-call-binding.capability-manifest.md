@@ -103,9 +103,9 @@ leaf's own deliverable; "producer:task-N" an upstream filed task wired as a depe
 | trait-method-arg-unchecked-today | `gicb_gamma_trait_method_arg_conformance.ri`: `All constraints satisfied.` rc 0, eval `Top.bad = 1`; the control `gicb_gamma_free_fn_arg_conformance_control.ri` errors `type 'Foam' does not conform to trait 'Rigid' required by param 'other'` | PASS | — |
 | padded-calls-checked-today | correction to the brief: a padded call re-resolves and its bound check fires (`type argument 'Foam' does not satisfy bound 'Rigid' …`), so padding is not γ₁'s observable | PASS | — |
 | intrinsic-stamp-upstream | producer: #8897 (S8 ζ) | PASS | — |
-| fnref-type | producer-self | PASS | grep `pub struct FnRef` present in `crates/reify-ir/src` (0 now) |
-| variant-carries-callee | producer-self | PASS | grep `callee: FnRef` present in `crates/reify-ir/src/expr.rs` (0 now) |
-| name-only-variant-gone | producer-self | PASS | grep `function_name: String,` absent in `crates/reify-ir/src/expr.rs` (2 now: variant field + constructor param) |
+| fnref-type | `producer:task-11484 upstream` | PASS | none here (moved 2026-12-08 to task #11484, lexical-scoping β, which builds it before this task; three-write correction) |
+| variant-carries-callee | `producer:task-11484 upstream` | PASS | none here (moved 2026-12-08 to task #11484, lexical-scoping β, which builds it before this task; three-write correction) |
+| name-only-variant-gone | `producer:task-11484 upstream` | PASS | none here (moved 2026-12-08 to task #11484, lexical-scoping β, which builds it before this task; three-write correction) |
 | binder-fn | producer-self | PASS | grep `fn bind_user_call` present in `crates/reify-compiler/src` (0 now) |
 | post-pass-reresolve-gone | producer-self; not scoped to the `function_name` binding, which a rename would satisfy | PASS | grep `resolve_function_overload\(` absent in `entities_phase.rs` (1 now) |
 

@@ -5,13 +5,12 @@ process: the invariants its records and build_steps enforce, and the seams no
 --print-plan reaches (S18 γ1 task 9098, γ2 task 9099; PRD
 docs/prds/v0_6/verify-structured-plan-and-role-table.md D2, D8, D12).
 
-The plan-parity members (test_verify_plan_parity*.py) compare whole plans
-through the CLI and never import reify_verify. What is out of their reach is
-here:
+test_verify_plan_cases.py checks whole plans through the scripts/verify.sh
+shim and never imports reify_verify. What is out of its reach is here:
 
 - the invariants, each stated by the test class that pins it;
 - the region's refusal of a quote-bearing path knob for every path it
-  renders, of which B1 asserts one (the attempt sidecar), and the retry
+  renders, of which the plan cases assert one (the attempt sidecar), and the retry
   subset's own lines;
 - nextest.nextest_config_path's generate arm, which only the executor reaches,
   and the removal of a generated config when planning fails after it, a real
@@ -32,6 +31,7 @@ thin wrapper tests/infra/test_verify_plan_model.sh.
 """
 
 import dataclasses
+import json
 import shlex
 import shutil
 import subprocess
@@ -65,7 +65,7 @@ from reify_verify import (  # noqa: E402
     testregion,
 )
 from reify_verify.bashcall import BashCallError, SourcedFile  # noqa: E402
-from reify_verify.invocation import Action  # noqa: E402
+from reify_verify.invocation import Action, Scope  # noqa: E402
 from reify_verify.nextest import (  # noqa: E402
     ConfigOrigin,
     ConfirmPaths,
@@ -80,7 +80,6 @@ from reify_verify.plan import (  # noqa: E402
     ArtifactAssertion,
     AttemptStamp,
     Cargo,
-    CargoTestRun,
     Chain,
     ConfirmRecorded,
     Guarded,
@@ -90,14 +89,17 @@ from reify_verify.plan import (  # noqa: E402
     NodeProject,
     Packages,
     Phase,
+    Plan,
+    PlanHeader,
     Refused,
     Script,
+    SemaphoreRelease,
     SlotFdClosed,
     Step,
     StepKind,
     Workspace,
 )
-from reify_verify.policy import HeavyPartition, Profile, Role  # noqa: E402
+from reify_verify.policy import HeavyPartition, Profile, ProfileSelection, Role  # noqa: E402
 
 LINT_ALL_INFRA = ["lint", "--scope", "all", "--include-infra", "--print-plan"]
 GUI_CRATE = Packages((narrowing.GUI_CRATE,))
@@ -583,7 +585,7 @@ class TestPlanInputsTestRegion(unittest.TestCase):
 
     def region(self) -> testregion.TestRegion:
         runner = nextest.TestRunner(
-            prio="", test_threads=None, nextest=False, config=None, heavy_filter="H",
+            prio="", test_threads=None, config=None, heavy_filter="H",
             no_fail_fast=False, confirm=None,
         )
         return testregion.TestRegion(
@@ -619,8 +621,8 @@ class TestQuotedRegionRecords(unittest.TestCase):
 
     def flags(self, **overrides):
         fields = dict(
-            heavy=HeavyPartition.EXCLUDED, heavy_filter="package(a)", no_fail_fast=False,
-            test_threads=None, retry_ids=(),
+            heavy=HeavyPartition.EXCLUDED, heavy_filter="package(a)", run_ignored=False,
+            no_fail_fast=False, test_threads=None, retry_ids=(),
         )
         fields.update(overrides)
         return NextestFlags(**fields)
@@ -662,7 +664,7 @@ class TestQuotedRegionRecords(unittest.TestCase):
 def nextest_run(**overrides) -> NextestRun:
     fields = dict(
         selector=Workspace(), release=False, features=(), wall="60m", prio="",
-        flags=NextestFlags(HeavyPartition.INCLUDED, "H", False, None, ()), config_file="c.toml",
+        flags=NextestFlags(HeavyPartition.INCLUDED, "H", False, False, None, ()), config_file="c.toml",
     )
     fields.update(overrides)
     return NextestRun(**fields)
@@ -670,7 +672,7 @@ def nextest_run(**overrides) -> NextestRun:
 
 def recording_runner(**overrides) -> TestRunner:
     fields = dict(
-        prio="", test_threads=None, nextest=True, config=OVERRIDE_CONFIG, heavy_filter="H",
+        prio="", test_threads=None, config=OVERRIDE_CONFIG, heavy_filter="H",
         no_fail_fast=True, confirm=RECORDING,
     )
     fields.update(overrides)
@@ -691,7 +693,6 @@ def region_inputs(role: Role, raw_env=None, **overrides) -> testregion.RegionInp
         prio="",
         test_threads=None,
         heavy_filter="H",
-        nextest=True,
         executing=False,
         raw_env=env,
         planning_env=env,
@@ -706,11 +707,10 @@ class TestSlotFdClosed(unittest.TestCase):
 
     def test_a_bare_or_guarded_test_pass_is_held(self):
         nextest_pass = nextest_run()
-        cargo_test_pass = CargoTestRun(Workspace(), False, (), "60m", "", 1)
         recorded_pass = ConfirmRecorded(nextest_pass, "j.xml", "m.txt", "s.json", Profile.DEBUG)
-        bare = (nextest_pass, cargo_test_pass, recorded_pass)
+        bare = (nextest_pass, recorded_pass)
         # the bodies emit_pass puts behind a crate guard: a recording pass carries none
-        guarded = (nextest_pass, cargo_test_pass)
+        guarded = (nextest_pass,)
         shapes = [(record, False) for record in bare] + [(record, True) for record in guarded]
         for record, is_guarded in shapes:
             with self.subTest(record=type(record).__name__, guarded=is_guarded):
@@ -747,6 +747,7 @@ class TestPassInvariants(unittest.TestCase):
         for label, extra in (
             ("heavy excluded", {"heavy": HeavyPartition.EXCLUDED}),
             ("retry ids", {"retry_ids": ("a::b",)}),
+            ("ignored tests", {"run_ignored": True}),
         ):
             with self.subTest(label):
                 with self.assertRaises(ValueError) as raised:
@@ -792,7 +793,6 @@ class TestPassInvariants(unittest.TestCase):
         gui = PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m")
         cases = (
             (gui, runner, Phase.GUI_FEATURE_NEXTEST),
-            (gui, dataclasses.replace(runner, nextest=False, config=None), Phase.GUI_FEATURE_CARGO_TEST),
             (PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", features=("x",)), runner, Phase.DEBUG_NEXTEST),
             (PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), runner, Phase.RELEASE_NEXTEST),
         )
@@ -811,9 +811,61 @@ class TestPassInvariants(unittest.TestCase):
                     self.assertNotIn(CONFIRM_RECORDER, render.render_step(step))
 
 
+class TestDeferredFailure(unittest.TestCase):
+    """Only a CARGO step defers its failure, and a test pass does exactly when its runner runs --no-fail-fast;
+    the text plan notes that exception to stop-on-first-failure above each deferring step, and its JSON
+    step record carries the fact."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
+
+    def plan(self, steps) -> Plan:
+        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE)
+        return Plan(
+            retry_marker=None, header=header, selective_infra_note=False, scope=self.inputs.decision,
+            narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,
+        )
+
+    def test_only_a_cargo_step_defers_its_failure(self):
+        for kind, command in ((StepKind.TOOL, Script("scripts/x.sh")), (StepKind.SENTINEL, SemaphoreRelease())):
+            with self.subTest(kind=kind.value):
+                with self.assertRaises(ValueError) as raised:
+                    Step(kind, Phase.OTHER, command, None, None, defers_failure=True)
+                message = str(raised.exception)
+                self.assertIn("Step", message)
+                self.assertIn(kind.value, message)
+
+    def test_a_pass_defers_exactly_when_its_runner_runs_no_fail_fast(self):
+        spec = PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m")
+        self.assertTrue(nextest.emit_pass(spec, recording_runner()).defers_failure)
+        fail_fast = recording_runner(confirm=None, no_fail_fast=False)
+        self.assertFalse(nextest.emit_pass(spec, fail_fast).defers_failure)
+
+    def test_the_plan_notes_each_deferring_step(self):
+        deferring = nextest.emit_pass(
+            PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()
+        )
+        plain = nextest.emit_pass(
+            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"),
+            recording_runner(confirm=None, no_fail_fast=False),
+        )
+        plan = self.plan((deferring, plain))
+        lines = render.render_text(plan)
+        self.assertEqual(lines.count(render.DEFERRED_FAILURE_NOTE), 1)
+        self.assertEqual(lines[lines.index(render.render_step(deferring)) - 1], render.DEFERRED_FAILURE_NOTE)
+        self.assertNotEqual(lines[lines.index(render.render_step(plain)) - 1], render.DEFERRED_FAILURE_NOTE)
+        steps = [
+            record for record in map(json.loads, render.render_json(plan)) if record["record"] == "step"
+        ]
+        self.assertEqual([step["defers_failure"] for step in steps], [True, False])
+        self.assertEqual(
+            [step["render"] for step in steps], [render.render_step(deferring), render.render_step(plain)]
+        )
+
+
 class TestRunnerArm(unittest.TestCase):
-    """The runner states whether nextest or the cargo-test fallback runs its passes; config None
-    only means no pass names a config."""
+    """Every pass the runner emits names its config; config None only means no pass names a config."""
 
     def test_a_nextest_runner_without_a_config_refuses_to_emit_a_pass(self):
         runner = recording_runner(config=None, confirm=None, no_fail_fast=False)
@@ -825,44 +877,19 @@ class TestRunnerArm(unittest.TestCase):
         self.assertIn("kind=profile", message)
         self.assertIn("profile=release", message)
 
-    def test_the_cargo_test_fallback_names_no_config(self):
-        with self.assertRaises(ValueError) as raised:
-            recording_runner(nextest=False, confirm=None, no_fail_fast=False)
-        message = str(raised.exception)
-        self.assertIn("TestRunner", message)
-        self.assertIn("config", message)
-
-    def test_the_cargo_test_fallback_records_nothing(self):
-        with self.assertRaises(ValueError) as raised:
-            recording_runner(nextest=False, config=None)
-        message = str(raised.exception)
-        self.assertIn("TestRunner", message)
-        self.assertIn("confirm", message)
-
-    def test_the_fallback_runs_cargo_test(self):
-        runner = recording_runner(nextest=False, config=None, confirm=None, no_fail_fast=False)
-        step = nextest.emit_pass(PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), runner)
-        self.assertIsInstance(step.command, SlotFdClosed)
-        self.assertIsInstance(step.command.body, CargoTestRun)
-        self.assertEqual(step.phase, Phase.DEBUG_CARGO_TEST)
-
     def test_a_region_with_no_pass_naming_a_config_keeps_its_arm(self):
-        for has_nextest in (True, False):
-            with self.subTest(nextest=has_nextest):
-                region = testregion.resolve(
-                    region_inputs(
-                        Role.MERGE, profiles=(Profile.RELEASE,), release_delta_skips=True,
-                        reaches_gui=False, nextest=has_nextest,
-                    )
-                )
-                self.assertIsInstance(region, testregion.TestRegion)
-                self.assertFalse(
-                    any(isinstance(spec, PassSpec) for spec in region.passes),
-                    "premise: the release-delta decision skipped the only pass",
-                )
-                self.assertIsNone(region.gui_feature, "premise: no gui-feature pass")
-                self.assertIsNone(region.runner.config)
-                self.assertIs(region.runner.nextest, has_nextest)
+        region = testregion.resolve(
+            region_inputs(
+                Role.MERGE, profiles=(Profile.RELEASE,), release_delta_skips=True, reaches_gui=False,
+            )
+        )
+        self.assertIsInstance(region, testregion.TestRegion)
+        self.assertFalse(
+            any(isinstance(spec, PassSpec) for spec in region.passes),
+            "premise: the release-delta decision skipped the only pass",
+        )
+        self.assertIsNone(region.gui_feature, "premise: no gui-feature pass")
+        self.assertIsNone(region.runner.config)
 
 
 class TestRolePolicyInvariants(unittest.TestCase):
@@ -892,6 +919,63 @@ class TestRolePolicyInvariants(unittest.TestCase):
         self.assertNotIn(CONFIRM_RECORDER, gui[0])
 
 
+class TestRunIgnoredIsAPassFact(unittest.TestCase):
+    """`--run-ignored all` is a pass's own fact, not a consequence of the heavy partition: only a
+    heavy-only pass may carry it, and the role names the profiles whose pass does."""
+
+    def flags(self, **overrides):
+        fields = dict(
+            heavy=HeavyPartition.ONLY, heavy_filter="H", run_ignored=False, no_fail_fast=True,
+            test_threads=None, retry_ids=(),
+        )
+        fields.update(overrides)
+        return NextestFlags(**fields)
+
+    def assert_unscoped_refused(self, build_record, owner):
+        with self.assertRaises(ValueError) as raised:
+            build_record()
+        message = str(raised.exception)
+        for part in (owner, "heavy-only", "heavy_only=False", "run_ignored=True"):
+            self.assertIn(part, message)
+
+    def test_a_heavy_only_pass_runs_ignored_tests_only_when_it_says_so(self):
+        without = render.render_command(nextest_run(flags=self.flags()))
+        self.assertIn(' -E "(H)" --no-fail-fast', without)
+        self.assertNotIn("--run-ignored", without)
+        with_ignored = render.render_command(nextest_run(flags=self.flags(run_ignored=True)))
+        self.assertIn(' -E "(H)" --run-ignored all --no-fail-fast', with_ignored)
+
+    def test_a_retry_subset_of_a_pass_running_ignored_tests_still_runs_them(self):
+        text = render.render_command(
+            nextest_run(flags=self.flags(run_ignored=True, retry_ids=("a::b", "c::d")))
+        )
+        self.assertIn(" --run-ignored all", text)
+        self.assertIn(" -E '((H)) & (test(=a::b) | test(=c::d))'", text)
+
+    def test_flags_outside_a_heavy_only_pass_refuse_ignored_tests(self):
+        for heavy in (HeavyPartition.EXCLUDED, HeavyPartition.INCLUDED):
+            with self.subTest(heavy=heavy.value):
+                self.assert_unscoped_refused(
+                    lambda: self.flags(heavy=heavy, run_ignored=True), "NextestFlags"
+                )
+
+    def test_a_role_outside_the_heavy_only_partition_runs_no_ignored_tests(self):
+        background = policy.ROLE_TABLE[Role.BACKGROUND]
+        self.assertIsNot(background.heavy, policy.HeavyFilter.ONLY, "premise: background is not heavy-only")
+        self.assert_unscoped_refused(
+            lambda: dataclasses.replace(background, runs_ignored_in=(Profile.RELEASE,)), "RolePolicy"
+        )
+
+    def test_the_offline_role_runs_ignored_tests_in_its_release_pass_only(self):
+        for profiles in ((Profile.DEBUG, Profile.RELEASE), (Profile.RELEASE,)):
+            with self.subTest(profiles=[profile.value for profile in profiles]):
+                region = testregion.resolve(region_inputs(Role.OFFLINE, profiles=profiles))
+                self.assertIsInstance(region, testregion.TestRegion)
+                run_ignored = {spec.profile: spec.run_ignored for spec in region.passes}
+                expected = {Profile.DEBUG: False, Profile.RELEASE: True}
+                self.assertEqual(run_ignored, {profile: expected[profile] for profile in profiles})
+
+
 class TestUnknownRoleText(unittest.TestCase):
     """policy names the unknown-role fact bare, and the CLI prefixes it once (end to end: test_verify_policy.py TestRolePolicyTable.test_a_query_takes_the_same_validation_path)."""
 
@@ -905,8 +989,8 @@ class TestUnknownRoleText(unittest.TestCase):
 
 
 class TestInternalErrorLine(unittest.TestCase):
-    """PRD D8: an internal Python error is one line naming its type and message (end to end: B1's
-    missing-path-attribution-is-internal-error divergence)."""
+    """PRD D8: an internal Python error is one line naming its type and message (end to end:
+    test_verify_plan_cases.py's TestStartup.test_internal_error_traceback_only_under_debug)."""
 
     def test_the_line_names_type_and_message(self):
         self.assertEqual(
@@ -972,13 +1056,8 @@ class TestQuotedPathKnobs(unittest.TestCase):
 
     def test_only_the_paths_a_pass_records_to_are_read(self):
         env = base_env(REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE='target/m"x')
-        for label, overrides in (
-            ("debug only", {"profiles": (Profile.DEBUG,)}),
-            ("cargo test records nothing", {"nextest": False}),
-        ):
-            with self.subTest(label):
-                outcome = testregion.resolve(region_inputs(Role.OFFLINE, env, **overrides))
-                self.assertIsInstance(outcome, testregion.TestRegion)
+        outcome = testregion.resolve(region_inputs(Role.OFFLINE, env, profiles=(Profile.DEBUG,)))
+        self.assertIsInstance(outcome, testregion.TestRegion)
 
 
 class TestRetrySubsetLines(unittest.TestCase):

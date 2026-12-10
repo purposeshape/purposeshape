@@ -38,6 +38,8 @@ reify-git-env.workspace = true
 reify-eval = { workspace = true, optional = true }
 reify-constraints = { workspace = true, optional = true }
 serde_json.workspace = true
+strum.workspace = true
+syn = { version = "2", features = ["full"] }
 tracing.workspace = true
 # Normal (not dev) dependency: `temp_dirs::prefixed_tempdir` is a PUBLIC fn
 # returning `tempfile::TempDir`, which a dev-dependency cannot back.

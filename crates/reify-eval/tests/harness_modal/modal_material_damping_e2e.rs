@@ -65,10 +65,7 @@
 //! geometry, material or boundary conditions, only in the damping descriptor.
 //!
 //! The source is inlined as a `&str` rather than committed as a `.ri` fixture,
-//! copying `mechanism_modal_damping_e2e.rs`'s choice and its stated reason: a
-//! committed `.ri` read by a Rust test must be registered in
-//! `_RUST_COUPLED_RI_FIXTURES` in `scripts/verify.sh`, a verify-pipeline file
-//! that escalates this change to the full global gate.
+//! copying `mechanism_modal_damping_e2e.rs`'s choice.
 
 use std::collections::HashMap;
 use std::f64::consts::PI;

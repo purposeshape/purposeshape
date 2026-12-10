@@ -25,10 +25,10 @@
 //!   marker-free files at `pub fn` granularity — so a file move/rename/deletion
 //!   still fails (anti-vacuous-green) and (2) a synthetic `done`-cite control
 //!   that must yield exactly one g-allow-orphaned.
-//! - **Test B** (live, on-demand `#[ignore]`): open the real
-//!   .taskmaster/tasks/tasks.db read-only and fail loud when it cannot be
-//!   opened; skip when the scan yields no cites (the graduated steady state);
-//!   assert ZERO g-allow-orphaned when cites are present.
+//! - **Test B** (live, on-demand `#[ignore]`): read the live task statuses
+//!   through the task API and fail loud when they are unavailable or empty;
+//!   skip when the scan yields no cites (the graduated steady state); assert
+//!   ZERO g-allow-orphaned when cites are present.
 //!
 //! Scan scope: `// G-allow:` lines in the source files pinned by
 //! `engine_seam_orphans_g_allow.rs` PLUS the PINS array per-entry `//`
@@ -36,10 +36,10 @@
 
 mod common;
 
-use common::schema::{insert_task, seed_tasks_db};
+use common::task_store;
+use reify_audit::fused_memory_client::{default_url, open_status_source};
 use reify_audit::ptodo::{
-    extract_g_allow_owner_cites, g_allow_marker_body, open_tasks_db,
-    resolve_g_allow_owner_liveness, tasks_db_path,
+    extract_g_allow_owner_cites, g_allow_marker_body, resolve_g_allow_owner_liveness,
 };
 use reify_audit::Severity;
 use std::path::Path;
@@ -329,18 +329,18 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
     // cite (e.g. a regression re-adding `#4744` without a `(done)` annotation)
     // WOULD resolve as orphaned and fail assertion (a) below.
     // 9999 = done (synthetic control — must NOT appear in real scanned cites).
-    let conn = seed_tasks_db();
-    insert_task(&conn, "master", 4744, "done");
-    insert_task(&conn, "master", 4743, "done");
-    insert_task(&conn, "master", 5007, "done");
-    insert_task(&conn, "master", 3429, "cancelled");
-    insert_task(&conn, "master", 2947, "cancelled");
-    insert_task(&conn, "master", 2949, "done");
-    insert_task(&conn, "master", 9999, "done"); // synthetic control only
+    let statuses = task_store::statuses(&[
+        ("4744", "done"),
+        ("4743", "done"),
+        ("5007", "done"),
+        ("3429", "cancelled"),
+        ("2947", "cancelled"),
+        ("2949", "done"),
+        ("9999", "done"), // synthetic control only
+    ]);
 
     // (a) Real scanned cites must yield ZERO g-allow-orphaned findings.
-    let real_findings = resolve_g_allow_owner_liveness(&conn, &all_cites)
-        .expect("resolve_g_allow_owner_liveness");
+    let real_findings = resolve_g_allow_owner_liveness(&statuses, &all_cites);
     let orphaned: Vec<_> = real_findings
         .iter()
         .filter(|f| f.summary().starts_with("g-allow-orphaned:"))
@@ -368,8 +368,7 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
         vec![9999_u32],
         "// G-allow: synthetic done-cite control for test-has-teeth".to_string(),
     )];
-    let control_findings = resolve_g_allow_owner_liveness(&conn, &control)
-        .expect("resolve control");
+    let control_findings = resolve_g_allow_owner_liveness(&statuses, &control);
     let control_orphaned: Vec<_> = control_findings
         .iter()
         .filter(|f| f.summary().starts_with("g-allow-orphaned:"))
@@ -389,17 +388,17 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
 }
 
 // -----------------------------------------------------------------------
-// Test B: live drift check, on demand — real tasks.db.
+// Test B: live drift check, on demand — live task statuses.
 // -----------------------------------------------------------------------
 
 /// Live drift check, on demand: resolve the real scanned engine-seam cites
-/// against the real `.taskmaster/tasks/tasks.db` and assert ZERO
-/// g-allow-orphaned. Run it with `--ignored` in the main checkout, or with
-/// `REIFY_PTODO_TASKS_DB` pointing at the main checkout's DB.
+/// against the live task statuses, read through the task API at
+/// `fused_memory_client::default_url()`, and assert ZERO g-allow-orphaned.
+/// Run it with `--ignored` on a host whose fused-memory serves this project.
 ///
 /// `#[ignore]`d because liveness never reds a commit gate (PRD §19(c)); the
 /// cadenced dark-factory 5796 sweep owns live drift. Because it only runs when
-/// asked for, an unopenable DB fails loud rather than skipping. Post-graduation
+/// asked for, unavailable or empty statuses fail loud rather than skipping. Post-graduation
 /// (task #5255) the scan yields no cites, which is a legitimate skip; a
 /// regression that re-adds a bare terminal owner cite to a SOURCE_FILES marker
 /// or a PINS comment block makes `all_cites` non-empty and fails here.
@@ -408,15 +407,18 @@ fn engine_seam_g_allow_owner_cites_resolve_live_hermetic() {
 fn engine_seam_g_allow_owner_cites_resolve_live_real_db() {
     let ws_root = workspace_root();
 
-    let db_path = tasks_db_path(&ws_root);
-    let conn = open_tasks_db(&db_path).unwrap_or_else(|e| {
-        panic!(
-            "the task DB at {} cannot be opened ({e}), so cite liveness cannot be \
-             checked. Run in the main checkout, or set \
-             REIFY_PTODO_TASKS_DB=/home/leo/src/reify/.taskmaster/tasks/tasks.db",
-            db_path.display()
-        )
-    });
+    let url = default_url();
+    let source = open_status_source(&url, &ws_root);
+    let statuses = source
+        .statuses()
+        .filter(|statuses| !statuses.is_empty())
+        .unwrap_or_else(|| {
+            panic!(
+                "no task statuses from fused-memory at '{url}' ({}), so cite \
+                 liveness cannot be checked",
+                source.unavailable_cause().unwrap_or("an empty census")
+            )
+        });
 
     // Collect owner-cite tuples.
     let mut all_cites: Vec<(String, usize, Vec<u32>, String)> = Vec::new();
@@ -433,9 +435,8 @@ fn engine_seam_g_allow_owner_cites_resolve_live_real_db() {
         return;
     }
 
-    // Resolve real cites against the live DB; assert ZERO g-allow-orphaned.
-    let findings = resolve_g_allow_owner_liveness(&conn, &all_cites)
-        .expect("resolve_g_allow_owner_liveness against real DB");
+    // Resolve real cites against the live statuses; assert ZERO g-allow-orphaned.
+    let findings = resolve_g_allow_owner_liveness(statuses, &all_cites);
     let orphaned: Vec<_> = findings
         .iter()
         .filter(|f| f.summary().starts_with("g-allow-orphaned:"))
@@ -443,7 +444,7 @@ fn engine_seam_g_allow_owner_cites_resolve_live_real_db() {
     assert!(
         orphaned.is_empty(),
         "ZERO g-allow-orphaned expected for real engine-seam markers against \
-         the live tasks.db. A cite has drifted to a terminal task. \
+         the live task statuses. A cite has drifted to a terminal task. \
          Repoint the G-allow marker(s) and PINS entry to a live owner task.\n\
          {} orphaned finding(s):\n{}",
         orphaned.len(),

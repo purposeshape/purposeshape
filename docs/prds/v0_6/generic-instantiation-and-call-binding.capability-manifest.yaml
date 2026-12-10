@@ -251,32 +251,14 @@ tasks:
     binding: 'producer:task-8897 upstream (S8 ζ intrinsic: Option<StdlibIntrinsic> on UserFunctionCall; pending; not on main).'
     verdict: PASS
   - name: fnref-type
-    binding: 'producer-self — pub struct FnRef in crates/reify-ir/src/fn_ref.rs; absent on main.'
+    binding: '`producer:task-11484 upstream` — pub struct FnRef in crates/reify-ir/src/fn_ref.rs (with `def: DefRef` in place of the `origin` field). Moved 2026-12-08 at the cross-module-lexical-scoping decompose: task #11484 (lexical-scoping β, docs/prds/v0_6/cross-module-lexical-scoping.md decision D-12) builds it before this task and carries the check; removed from task 9362''s delivered_checks in the same correction (three writes).'
     verdict: PASS
-    delivered_check:
-      kind: grep
-      pattern: pub struct FnRef
-      expect: present
-      paths:
-      - crates/reify-ir/src
   - name: variant-carries-callee
-    binding: 'producer-self — `callee: FnRef` in the UserFunctionCall variant; absent on main.'
+    binding: '`producer:task-11484 upstream` — `callee: FnRef` in the UserFunctionCall variant. Moved 2026-12-08 at the cross-module-lexical-scoping decompose: task #11484 (lexical-scoping β, docs/prds/v0_6/cross-module-lexical-scoping.md decision D-12) builds it before this task and carries the check; removed from task 9362''s delivered_checks in the same correction (three writes).'
     verdict: PASS
-    delivered_check:
-      kind: grep
-      pattern: 'callee: FnRef'
-      expect: present
-      paths:
-      - crates/reify-ir/src/expr.rs
   - name: name-only-variant-gone
-    binding: 'producer-self — `function_name: String,` (2 lines at main: the variant field and the user_function_call constructor parameter) is gone.'
+    binding: '`producer:task-11484 upstream` — `function_name: String,` (the variant field and the constructor parameter) is gone. Moved 2026-12-08 at the cross-module-lexical-scoping decompose: task #11484 (lexical-scoping β, docs/prds/v0_6/cross-module-lexical-scoping.md decision D-12) builds it before this task and carries the check; removed from task 9362''s delivered_checks in the same correction (three writes).'
     verdict: PASS
-    delivered_check:
-      kind: grep
-      pattern: 'function_name: String,'
-      expect: absent
-      paths:
-      - crates/reify-ir/src/expr.rs
   - name: binder-fn
     binding: 'producer-self — bind_user_call in crates/reify-compiler/src/call_binding.rs; absent on main.'
     verdict: PASS

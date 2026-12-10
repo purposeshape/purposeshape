@@ -57,10 +57,9 @@ use crate::datum_projection::{
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
-    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result,
-    is_comparison_op, is_equatable_kind, is_mul_div_gradualism_skip, is_orderable_scalar,
-    is_syntactic_zero_literal, modulo_operands_are_int, mul_div_result_or_placeholder,
-    resolve_binop, resolve_unop,
+    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
+    is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
+    modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
 };
 use crate::overload_resolution::{
     OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
@@ -71,6 +70,7 @@ use crate::type_resolution::nameable_enums;
 use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
+use reify_ir::ReflectiveQueryKind;
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -1152,26 +1152,6 @@ fn resolve_cluster_inner_member(
 /// Also used by the general method-call path to infer result types for collection methods.
 const COLLECTION_AGGREGATION_MEMBERS: &[&str] = &["count", "sum", "keys", "values"];
 
-/// Reflective aggregation member names for purpose subjects.
-///
-/// When a purpose body accesses `subject.<name>` where `subject` has type
-/// `StructureRef(_)` and `<name>` is in this list, the compiler emits an empty
-/// `ListLiteral` with `result_type = Type::List(Box::new(Type::dimensionless_scalar()))`.
-///
-/// Semantics:
-/// - Compile-time only: runtime expansion of the list elements against the bound
-///   entity's actual params is deferred to a follow-up task.
-/// - The empty list means `forall p in subject.params: ...` evaluates vacuously
-///   true at eval time, which is safe and anti-cascade-consistent.
-/// - `Type::dimensionless_scalar()` element type is future-proof; a later task can refine to
-///   `List<ParamRef>` without changing call-site patterns.
-///
-/// Deferred names (documented in `crates/reify-mcp/src/tools/chunks/purposes.md`
-/// but not yet exercised by `examples/m5_purpose.ri`): `sub_entities`, `ports`,
-/// `constraints`. Add them here and to the activation-time expansion when ready.
-const PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS: &[&str] =
-    &["params", "geometric_params", "material_params"];
-
 /// Structural-query accessor names on `self` in entity scope.
 ///
 /// When a structure body accesses `self.<name>` where `<name>` is in this list
@@ -1220,24 +1200,24 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
     }
 }
 
-/// Map a determinacy-intrinsic name to its reflective member name.
+/// Map a determinacy-intrinsic name to the reflective query it desugars over.
 ///
-/// Returns the `PurposeReflectiveAggregation` member name for the two
+/// Returns the `PurposeReflectiveAggregation` query kind for the two
 /// compiler-sugar intrinsics (task-4197 α):
 ///
-/// - `"AllParamsDetermined"`   → `Some("params")`
-/// - `"AllGeometryDetermined"` → `Some("geometric_params")`
+/// - `"AllParamsDetermined"`   → `Some(ReflectiveQueryKind::Params)`
+/// - `"AllGeometryDetermined"` → `Some(ReflectiveQueryKind::GeometricParams)`
 /// - anything else             → `None`
 ///
-/// This is the **single source of truth** for the intrinsic→member mapping.
+/// This is the **single source of truth** for the intrinsic→query mapping.
 /// It is consulted by:
-/// 1. `traits.rs::desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
+/// 1. `traits.rs::try_desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
 /// 2. `expr.rs::compile_expr_guarded` FunctionCall arm — scope guard that fires
 ///    for any intrinsic call that reaches `compile_expr` without desugaring.
-pub(crate) fn determinacy_intrinsic_member(name: &str) -> Option<&'static str> {
+pub(crate) fn determinacy_intrinsic_query(name: &str) -> Option<ReflectiveQueryKind> {
     match name {
-        "AllParamsDetermined" => Some("params"),
-        "AllGeometryDetermined" => Some("geometric_params"),
+        "AllParamsDetermined" => Some(ReflectiveQueryKind::Params),
+        "AllGeometryDetermined" => Some(ReflectiveQueryKind::GeometricParams),
         _ => None,
     }
 }
@@ -2297,7 +2277,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // `infer_mul_div_result` a second time.
                     //
                     // Gradualism: skip (no poison, no diagnostic) when either operand
-                    // matches `operator_typing::is_mul_div_gradualism_skip` — mirrors the
+                    // matches `operator_typing::is_gradual_operand` — mirrors the
                     // Cmp/logical guards' Error/TypeParam skip (PRD decision 3 / §8 row 8),
                     // extended to also defer on `Projection`/`ScalarParam` operands. See
                     // that predicate's doc for the full per-variant rationale, including
@@ -2318,8 +2298,8 @@ fn compile_expr_guarded_with_expected_inner(
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
                     if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
-                        && !is_mul_div_gradualism_skip(&compiled_left.result_type)
-                        && !is_mul_div_gradualism_skip(&compiled_right.result_type)
+                        && !is_gradual_operand(&compiled_left.result_type)
+                        && !is_gradual_operand(&compiled_right.result_type)
                     {
                         result_type = poison_arith_operand_kind(
                             diagnostics,
@@ -2524,7 +2504,7 @@ fn compile_expr_guarded_with_expected_inner(
             // (e.g. inside a structure or function body).  Emit
             // `E_DETERMINACY_INTRINSIC_SCOPE` and return a non-cascading poison
             // literal; do NOT fall through to overload resolution (invariant A3).
-            if determinacy_intrinsic_member(name).is_some() {
+            if determinacy_intrinsic_query(name).is_some() {
                 return make_poison_literal(
                     diagnostics,
                     Diagnostic::error(format!(
@@ -3705,6 +3685,12 @@ fn compile_expr_guarded_with_expected_inner(
                     // Task 6249: a third diagnostic-only check, with the same
                     // contract as the two above.
                     math_signatures::check_forward_trig_arg_dimensions(
+                        name,
+                        &compiled_args,
+                        expr.span,
+                        diagnostics,
+                    );
+                    math_signatures::check_min_max_arg_types(
                         name,
                         &compiled_args,
                         expr.span,
@@ -7438,21 +7424,17 @@ fn member_access_on_structure_like(
         && !scope.is_entity_scope
         && let Some(param_root) = scope.purpose_param_root(&id.member)
     {
-        if PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS.contains(&member) {
+        if let Some(query_kind) = ReflectiveQueryKind::from_member_name(member) {
             // Reflective-aggregation placeholder (task-2289).
             //
             // Emits the marker variant `PurposeReflectiveAggregation`,
             // which `Engine::activate_purpose` (in
             // `crates/reify-eval/src/engine_purposes.rs`) walks and
             // replaces with a populated `ListLiteral` of `ValueRef`s
-            // built from `CompiledPurpose.resolved_queries`. For the
-            // currently-resolved `params` query that yields the bound
-            // entity's param cells, flipping `forall p in
-            // subject.params: determined(p)` from a vacuous-true
-            // result to a real check. For `geometric_params`/
-            // `material_params` the activation walk currently emits an
-            // empty list (no resolved query — task-1904 follow-up
-            // territory), preserving today's vacuous-true behaviour.
+            // built from `CompiledPurpose.resolved_queries`. Each
+            // reflective query yields the bound entity's admitted cells,
+            // flipping `forall p in subject.params: determined(p)` from
+            // a vacuous-true result to a real check.
             //
             // The compile-time placeholder element type stays
             // `List<Real>`; activation refines each element's
@@ -7463,7 +7445,7 @@ fn member_access_on_structure_like(
             // `crates/reify-eval/tests/purpose_activation.rs`.
             return CompiledExpr::purpose_reflective_aggregation(
                 id.member.clone(),
-                member.to_string(),
+                query_kind,
                 Type::List(Box::new(Type::dimensionless_scalar())),
             );
         } else {
@@ -10324,7 +10306,7 @@ structure S {
     /// `scalar_param_order_comparison_in_generic_fn_is_accepted` (the Cmp
     /// guard's sibling regression for the same `std.fields::threshold<D, Q:
     /// Dimension>`-shaped body), but for the Mul/Div guard's own
-    /// `is_mul_div_gradualism_skip` check, which was previously exercised only
+    /// `is_gradual_operand` check, which was previously exercised only
     /// at the `infer_mul_div_result`/`mul_div_result_or_placeholder` unit
     /// level, never through the actual guard in `compile_binop`.
     #[test]

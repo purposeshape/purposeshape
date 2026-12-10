@@ -9,11 +9,13 @@
 # scripts/verify-pipeline-infra-tests.txt both already reference this path;
 # renaming would churn two gates for no behavioural gain.
 #
-# WHY this guard exists: a missing native dep is SILENT, not merely cryptic,
-# and all three build.rs scripts stay deliberately fail-OPEN — so the GATE
-# lives outside the build, in scripts/check-manifold-deps.sh. That script's
-# header states the mechanism under "THE SILENT-VACUITY RULE"; this file pins
-# the preflight that converts the vacuity into a red gate.
+# WHY this guard exists: since kernel-interface β₁ (#8935) every build.rs
+# that detects a native dep fails closed through reify_build_utils::require,
+# and scripts/check-manifold-deps.sh is the FAST first failure — seconds
+# before any multi-minute compile, one actionable message per dep, plus the
+# checks the build does not make (OCCT's SONAME pin, the XDE toolkits). That
+# script's header states the mechanism under "THE FAIL-CLOSED RULE"; this file
+# pins the preflight.
 #
 # Script under test: scripts/check-manifold-deps.sh (emitted by
 # scripts/verify.sh as a plan entry whenever RUN_RUST=1, so the arms it guards
@@ -45,8 +47,8 @@
 #   3. OCCT LIB-ONLY MISSING: headers present, libs absent => non-zero, output
 #      names libTKernel.so and the offending lib dir.
 #   4. OCCT INCLUDE-ONLY MISSING: libs present, headers absent => non-zero,
-#      output names Standard_Failure.hxx and the offending include dir. This is
-#      the mixed case that silently produces a stub build.
+#      output names Standard_Failure.hxx and the offending include dir. The
+#      build fails on this mixed case too; the guard names it first.
 #   6. OCCT SONAME pin — ACCEPTED + RECORDING (a Debian-shaped chain carrying
 #      the first OCCT_ACCEPTED_SONAMES value => exit 0, and the guard prints
 #      the version and both dirs); PATCH-SHAPED (`-> ....<accepted>.1`, a
@@ -56,7 +58,7 @@
 #      release, so the case survives any future pin bump => non-zero naming the
 #      version and the accepted set); CONDA-SHAPED one-hop (`-> ....7.9.3`, the
 #      live /opt/reify-deps layout => names 7.9.3 VERBATIM, not 7.9);
-#      UNDETERMINABLE (sentinel is a REGULAR FILE => non-zero, because find()
+#      UNDETERMINABLE (sentinel is a REGULAR FILE => non-zero, because require()
 #      still reports the dir resolved, has_occt IS set, and build.rs falls back
 #      to a hard-coded version — linking something nobody verified).
 #   7. CROSS-ARTIFACT PIN: the version scripts/setup-dev.sh's OCCT block
@@ -286,7 +288,7 @@ _mk_conda_lib_fixture() {
 }
 
 # _mk_plainfile_lib_fixture <name> [<sentinel>] — dir whose lib sentinel is a
-# REGULAR FILE, not a symlink. The sentinel exists (so find() resolves the dir
+# REGULAR FILE, not a symlink. The sentinel exists (so require() resolves the dir
 # and the dep's has_* cfg IS set) but no SONAME can be read from it. Sentinel
 # defaults to OCCT's libTKernel.so, matching the other _mk_*_lib_fixture
 # helpers.
@@ -1005,8 +1007,8 @@ assert "guard output NAMES libTKernel.so and the offending lib dir" \
 
 # ---------------------------------------------------------------------------
 # 4. INCLUDE-ONLY MISSING — libs resolve, headers do not.
-#    find() returns None when EITHER half is unresolved, so this mixed case
-#    is a silent stub build today.
+#    require() fails the build when EITHER half is unresolved; the guard
+#    names the missing half before any compile starts.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- 4: include-only missing => red gate naming Standard_Failure.hxx ---"
@@ -1050,7 +1052,7 @@ assert "guard exits 0 for an accepted SONAME ('$_ACCEPTED_FIRST', Debian two-hop
 # The RECORDING half of the arm. Every other green-path assert runs through
 # _guard_exits_zero, which discards stdout — so without this one, deleting the
 # guard's [ok] line (or regressing it to name the wrong dir) leaves the whole
-# suite passing: the silent-vacuity rule one level up.
+# suite passing: a vacuous green one level up.
 #
 # The needle carries the trailing " at " so this arm's FIRST-LEVEL-only rule is
 # pinned HERE and not merely transitively. The fixture is a Debian two-hop
@@ -1091,7 +1093,7 @@ assert "guard exits NON-zero for the conda one-level layout (libTKernel.so -> li
 assert "guard output NAMES the verbatim trailing segment 7.9.3 (not 7.9, not 7)" \
     _guard_output_names "$_SON_CONDA" "$_SON_INC" "7.9.3"
 
-# 11 — undeterminable: sentinel present but not a symlink. find() resolves the
+# 11 — undeterminable: sentinel present but not a symlink. require() resolves the
 # dir, has_occt IS set, and build.rs silently substitutes a hard-coded version.
 _SON_PLAIN="$(_mk_plainfile_lib_fixture soname-plainfile)"
 assert "guard exits NON-zero when libTKernel.so is a regular file (no readable SONAME)" \
@@ -1142,12 +1144,11 @@ assert "setup-dev.sh's OCCT version ('$_SETUP_DEV_VER') projects (major.minor) i
     bash -c 'printf "%s\n" "$1" | grep -qxF -- "$2"' _ "$_ACCEPTED_MAJMIN" "$_SETUP_DEV_MAJMIN"
 
 # ---------------------------------------------------------------------------
-# 8. GMSH PRESENCE — the silent-vacuity rule, one dep over (task #6493).
+# 8. GMSH PRESENCE — the fast first failure, one dep over (task #6493).
 #
-# crates/reify-kernel-gmsh/build.rs is byte-for-byte the fail-OPEN
-# find()/warning/return shape OCCT had before task #6343, and 81
-# has_gmsh-gated items vanish with it. The GATE therefore lives in
-# check-manifold-deps.sh, exactly as it does for OCCT.
+# crates/reify-kernel-gmsh/build.rs now fails closed through
+# reify_build_utils::require, as OCCT's does; check-manifold-deps.sh names
+# the missing dep before any compile, exactly as it does for OCCT.
 #
 # EVERY case supplies healthy OCCT overrides, for the sequential-arms reason
 # this file's KNOWN CAVEAT states: without them a `_guard_env_exits_nonzero`
@@ -1198,8 +1199,8 @@ assert "guard exits 0 when BOTH Gmsh override dirs carry their sentinels (positi
 # ---------------------------------------------------------------------------
 # 9. OPENVDB PRESENCE — the third instance of the same rule (task #6493).
 #
-# crates/reify-kernel-openvdb/build.rs is byte-for-byte gmsh's fail-OPEN shape,
-# so the GATE lives in check-manifold-deps.sh for the same reason.
+# crates/reify-kernel-openvdb/build.rs fails closed through require like
+# gmsh's, and check-manifold-deps.sh is its fast first failure the same way.
 #
 # EVERY case supplies healthy OCCT *and* Gmsh overrides: both arms run AHEAD of
 # the OpenVDB arm in the same script, so without them a
@@ -1241,8 +1242,8 @@ assert "guard exits 0 when BOTH OpenVDB override dirs carry their sentinels (pos
 # nothing about WHICH gmsh or openvdb produced it. Worse, every other
 # green-path assert in this file runs through `_guard_env_exits_zero`, which
 # discards stdout — so deleting an arm's `[ok]` line, or regressing it to name
-# the wrong dir, would leave the entire suite passing: the silent-vacuity rule
-# one level up.
+# the wrong dir, would leave the entire suite passing: a vacuous green one
+# level up.
 #
 # The SONAME is asserted as RECORDED ONLY. It is deliberately NOT compared
 # against an accepted set: OCCT's version pin is justified by a mechanism these
@@ -1312,9 +1313,8 @@ assert "guard RECORDS 'OpenVDB unknown at ' rather than hard-failing on the unde
 # ---------------------------------------------------------------------------
 # 12. EVERY ROW GATES — each table row's arm reds on a missing dir (task #6493).
 #
-# A DECLARED arm and a GATING arm are not the same thing. Gmsh and OpenVDB sat
-# behind byte-for-byte the same fail-OPEN build.rs as OCCT for the whole time
-# OCCT had a gate and they did not. The guard now dispatches every table row
+# A DECLARED arm and a GATING arm are not the same thing. Gmsh and OpenVDB
+# once had no arm while OCCT had one. The guard now dispatches every table row
 # to an arm and fails closed on a row without one (section 14), but an arm
 # that reads its row and gates nothing would pass that check. This loop is
 # the behavioural one.

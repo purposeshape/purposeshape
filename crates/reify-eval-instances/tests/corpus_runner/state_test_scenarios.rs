@@ -1,0 +1,205 @@
+//! What `constrained`, `partially_determined` and `undetermined` answer
+//! (PRD D3, leaf ρ) where no corpus entry says it: `Host` driven over small
+//! sources, each asking `A.k` or the paths it names.
+
+use reify_eval_instances::{AnswerFailure, Host, HostAnswer, MemberKinds, Settings};
+use reify_ir::Value;
+
+use crate::scenario_builders::{compiled, failed, in_entry, path};
+
+/// The answers at `paths` of the root `A` of `source`.
+fn answers(source: &str, paths: &[&str]) -> Vec<HostAnswer> {
+    let definitions = compiled(source);
+    let mut host = Host::new();
+    let loaded = host.load(
+        &definitions,
+        &MemberKinds::built(),
+        &[in_entry("A")],
+        &Settings::default(),
+    );
+    paths
+        .iter()
+        .map(|at| {
+            host.answer(&loaded, &path(at))
+                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
+        })
+        .collect()
+}
+
+/// What `A.k` of `source` answers.
+fn k(source: &str) -> HostAnswer {
+    answers(source, &["A.k"]).remove(0)
+}
+
+fn boolean(holds: bool) -> HostAnswer {
+    HostAnswer::Value(Value::Bool(holds))
+}
+
+/// A plate whose `x` its own constraint reads.
+const P: &str = "structure def P { param x : Length = 1mm  constraint x >= 1mm }\n";
+
+/// The only constraint reading `t` is present as its guard says: undefined
+/// where the guard is, false where it is false, true where true.
+#[test]
+fn an_own_constraint_counts_as_its_guard_says() {
+    let source = |g: &str| {
+        format!(
+            "structure def A {{ param t : Length = 1mm  param g : Bool{g}  \
+             constraint t >= 1mm where g  let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("")), HostAnswer::Value(Value::Undef));
+    assert_eq!(k(&source(" = false")), boolean(false));
+    assert_eq!(k(&source(" = true")), boolean(true));
+}
+
+/// A constraint a definition writes in its own sub's braces is that
+/// definition's text and counts for it; the sub's own definition does not
+/// count it.
+#[test]
+fn a_constraint_written_in_an_own_sub_s_braces_counts_for_the_writer() {
+    let source = "structure def P { param x : Length = 1mm  pub let c = constrained(x) }\n\
+                  structure def A { param t : Length = 1mm  \
+                  sub b : P { constraint self.t >= 1mm }  let k = constrained(t) }\n";
+    assert_eq!(
+        answers(source, &["A.k", "A.b.c"]),
+        [boolean(true), boolean(false)]
+    );
+}
+
+/// An argument written for a sub counts where the sub's own constraints can
+/// read the parameter it is given, and the sub is present.
+#[test]
+fn a_sub_s_constraint_counts_through_the_argument_it_is_given() {
+    let source = |sub: &str| {
+        format!(
+            "{P}structure def A {{ param t : Length = 1mm  param on : Bool = false  {sub}  \
+             let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("sub a = P(x: t)")), boolean(true));
+    assert_eq!(k(&source("sub a = P(x: 2mm)")), boolean(false));
+    assert_eq!(k(&source("sub a = P(x: t) where on")), boolean(false));
+}
+
+/// No constraint of an absent instance is present.
+#[test]
+fn a_member_of_an_absent_holder_is_not_constrained() {
+    let source = format!(
+        "{P}structure def A {{ param on : Bool = false  sub s : P where on  \
+         let k = constrained(self.s.x) }}\n"
+    );
+    assert_eq!(k(&source), boolean(false));
+}
+
+/// A member at or below an alternative is θ₂'s (#10648): a constraint, an
+/// instance written there and a unit that may make one are each refused,
+/// and so blocking, unless another counting constraint is present.
+#[test]
+fn a_member_below_an_alternative_is_refused_unless_another_counts() {
+    let source = |member: &str, more: &str| {
+        format!(
+            "{P}structure def Q {{ param x : Length = 1mm }}\n\
+             structure def A {{ param t : Length = 1mm  param c : Bool = false  \
+             where c {{ let w = 1mm }} else {{ {member} }}  {more}  \
+             let k = constrained(t) }}\n"
+        )
+    };
+    for member in [
+        "constraint t >= 1mm",
+        "sub a = P(x: t)",
+        "sub b : Q { constraint self.t >= 1mm }",
+        "sub ks : Keyed<P> { \"k\" => { x = self.t } }",
+        "let m = P(x: t)",
+    ] {
+        assert_eq!(
+            k(&source(member, "")),
+            failed(AnswerFailure::Blocked),
+            "{member}"
+        );
+        assert_eq!(
+            k(&source(member, "constraint t >= 0mm")),
+            boolean(true),
+            "{member}"
+        );
+    }
+}
+
+/// A node below that refuses is read as failed, so it blocks the holder at
+/// once, before a candidate after it: which of blocked and true the holder
+/// answers turns on the order its subs are declared in.
+#[test]
+fn a_refusal_below_blocks_the_holder_before_a_later_candidate() {
+    let source = |subs: &str| {
+        format!(
+            "structure def R {{ param x : Length = 1mm  param c : Bool = false  \
+             where c {{ let w = 1mm }} else {{ constraint x >= 1mm }} }}\n\
+             structure def Q {{ param y : Length = 1mm  constraint y >= 1mm }}\n\
+             structure def A {{ param t : Length = 1mm  {subs}  let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(
+        k(&source("sub a = R(x: t)  sub b = Q(y: t)")),
+        failed(AnswerFailure::Blocked)
+    );
+    assert_eq!(
+        k(&source("sub b = Q(y: t)  sub a = R(x: t)")),
+        boolean(true)
+    );
+}
+
+/// Whether an instance a unit makes counts is not built: refused, and so
+/// blocking, unless another counting constraint is present.
+#[test]
+fn an_instance_a_unit_makes_is_refused_unless_another_constraint_counts() {
+    let source = |more: &str| {
+        format!(
+            "{P}structure def A {{ param t : Length = 1mm  let c = P(x: t)  {more}  \
+             let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("")), failed(AnswerFailure::Blocked));
+    assert_eq!(k(&source("constraint t >= 0mm")), boolean(true));
+}
+
+/// `constrained(x)` reads no value of `x`, so a constraint over it does not
+/// make `x` constrained by itself.
+#[test]
+fn a_constraint_over_constrained_does_not_constrain_its_subject() {
+    let source = "structure def A { param x : Length = 1mm  constraint constrained(x)  \
+                  let k = constrained(x) }\n";
+    assert_eq!(k(source), boolean(false));
+}
+
+/// Nor does it read the guards its node reads: a constraint over
+/// `constrained(x)` does not make `g`, the guard of the constraint that can
+/// read `x`, constrained.
+#[test]
+fn a_constraint_over_constrained_does_not_constrain_the_guards_its_node_reads() {
+    let source = "structure def A { param x : Length = 1mm  param g : Bool = false  \
+                  constraint x >= 1mm where g  constraint constrained(x)  \
+                  let k = constrained(g) }\n";
+    assert_eq!(k(source), boolean(false));
+}
+
+/// `partially_determined` is constrained and not determined; `undetermined`
+/// is neither (the spec's "undef with no constraints").
+#[test]
+fn partially_determined_and_undetermined_combine_constrained_and_determined() {
+    let source = "structure def A { param t : Length  param u : Length  \
+                  param w : Length = 2mm  constraint t >= 1mm  constraint w >= 1mm  \
+                  let pt = partially_determined(t)  let ut = undetermined(t)  \
+                  let pu = partially_determined(u)  let uu = undetermined(u)  \
+                  let pw = partially_determined(w)  let uw = undetermined(w) }\n";
+    assert_eq!(
+        answers(source, &["A.pt", "A.ut", "A.pu", "A.uu", "A.pw", "A.uw"]),
+        [
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            boolean(true),
+            boolean(false),
+            boolean(false)
+        ]
+    );
+}

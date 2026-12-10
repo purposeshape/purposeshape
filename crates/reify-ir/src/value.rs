@@ -109,7 +109,9 @@ pub struct SampledField {
     pub axis_grids: Vec<Vec<f64>>,
     /// Interpolation method declared in `interpolation = …` config.
     pub interpolation: InterpolationKind,
-    /// Flat row-major data values (in SI units).  Length must equal the
+    /// Flat data values (in SI units), axis 0 outermost and the last axis
+    /// fastest: for `Regular3D`, node `(i, j, k)` is `data[i*nj*nk + j*nk + k]`
+    /// as [`SampledField::flat_index_3d`] defines.  Length must equal the
     /// product `axis_grids[0].len() * axis_grids[1].len() * …`.
     pub data: Vec<f64>,
     /// Once-per-session OOB warning suppression flag.  Atomic so concurrent

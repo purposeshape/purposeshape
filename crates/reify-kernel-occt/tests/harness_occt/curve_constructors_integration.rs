@@ -1,9 +1,6 @@
 //! Integration tests for curve constructor operations via the public OcctKernel API.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
-use reify_kernel_occt::RUST_GUARD_MARKER;
 use reify_ir::{BRepKind, GeometryError, GeometryOp};
 
 // --- LineSegment ---
@@ -34,16 +31,10 @@ fn line_segment_coincident_points_returns_error() {
         y2: 2.0,
         z2: 3.0,
     });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains(RUST_GUARD_MARKER),
-                "expected Rust-guard error (containing {RUST_GUARD_MARKER:?} marker), got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected error for coincident points, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
+    assert!(
+        matches!(result, Err(GeometryError::ContractViolation { .. })),
+        "expected the Rust guard's ContractViolation for coincident points, got: {result:?}"
+    );
 }
 
 // --- Arc ---

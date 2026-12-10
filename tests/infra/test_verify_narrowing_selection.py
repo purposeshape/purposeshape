@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """
 test_verify_narrowing_selection.py — the `narrowing` and `infra_selection`
-sections of the Python --print-scope record against live bash, in B1's shared
-clone (S18 β, task 9097; PRD
-docs/prds/v0_6/verify-structured-plan-and-role-table.md D5, D6, D13, D14).
+sections of the Python --print-scope record, in the shared clone (S18 β, task
+9097; PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md D5, D6, D13,
+D14).
 
 Every check drives a public seam as a subprocess: `python3 -I -B
-scripts/verify.py ... --print-scope` and `bash scripts/verify.sh ...
---print-plan`. This module never imports reify_verify. Bash is the oracle: the
-closure, the narrowing, the vitest lane and the selective-infra leaves,
-degraded inputs included, are expected to be what bash plans in the same
-tree. The kloc crate set is probed through the lib function the planner
-calls, harness_layout_consolidatable_crates. The reify-audit predicate copies
+scripts/verify.py ... --print-scope` direct and scripts/verify.sh, the shim the
+gate runs, for its `--print-plan` text. This module never imports
+reify_verify. The record and the text plan are two projections of one plan:
+the closure, the narrowing, the vitest lane and the selective-infra leaves,
+degraded inputs included, must read the same in both. Both projections render
+one plan, so agreement alone pins no selector: each scenario also states the
+narrowing or the leaves it must produce. The kloc crate set is probed through
+the lib function the planner calls, harness_layout_consolidatable_crates. The reify-audit predicate copies
 are tests/infra/test_verify_selector_copies.py's.
 
 The shared clone, the hermetic env and the side-by-side runner live in
-tests/infra/scope_record_harness.py.
+tests/infra/scope_record_harness.py. The clone replays `cargo metadata`
+answers through tests/infra/cargo_metadata_replay.py.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_narrowing_selection.sh.
@@ -26,16 +29,20 @@ import re
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
+from cargo_metadata_replay import ReplayMode  # noqa: E402
 from scope_record_harness import (  # noqa: E402
     BRANCH_SCOPE,
     CLOSURE_WITHOUT_GUI,
     DOCS_PATH,
     ERROR_PREFIX,
     GATHER_FAILURES,
+    NARROWING_HEADER,
     STAGED_SCOPE,
     FailingGit,
     InClone,
@@ -46,10 +53,6 @@ from scope_record_harness import (  # noqa: E402
     scope_record,
 )
 
-NARROWING_HEADER = re.compile(
-    r"^# narrowing — NARROW_ACTIVE=(\d+) affected=(.*?) closure=(.*?) from_diff=(\d+)$",
-    re.MULTILINE | re.DOTALL,
-)
 RETRY_SPECS_MARK = "REIFY_GUI_RETRY_SPECS"
 SELECTED_LEAF = re.compile(
     r'\( for _vt in (\S+); do \[ -f "\$_vt" \] \|\| continue; '
@@ -60,6 +63,7 @@ KLOC_LIB = "tests/infra/harness-layout-lib.sh"
 KLOC_ELIGIBLE_TEST = "crates/reify-eval/tests/zz_probe.rs"
 INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 MAPPED_ARTIFACT = "scripts/verify-pipeline-guard.sh"
+MAPPED_ARTIFACT_LEAF = "tests/infra/test_verify_pipeline_guard.sh"
 CLOSURE_WITH_GUI = "crates/reify-eval/src/lib.rs"
 
 
@@ -67,22 +71,24 @@ def tearDownModule():
     discard_clone()
 
 
-def bash_narrowing(stdout):
-    """bash's `# narrowing —` header, which spans lines while a crate list holds newlines (defect 7)."""
-    found = NARROWING_HEADER.findall(stdout)
-    assert len(found) == 1, f"{len(found)} narrowing headers"
-    narrow_active, affected, closure, from_diff = found[0]
+def plan_narrowing(stdout):
+    """A text plan's one-line `# narrowing —` header, its crate lists comma-joined."""
+    fields = header_fields(stdout, NARROWING_HEADER)
     return {
-        "narrow_active": int(narrow_active),
-        "affected": affected.split(),
-        "closure": closure.split(),
-        "from_diff": int(from_diff),
+        "narrow_active": int(fields["NARROW_ACTIVE"]),
+        "affected": crate_list(fields["affected"]),
+        "closure": crate_list(fields["closure"]),
+        "from_diff": int(fields["from_diff"]),
         "run_gui_vitest": int(header_fields(stdout)["RUN_GUI_VITEST"]),
     }
 
 
-def bash_leaves(stdout):
-    """bash's selective-infra plan leaves, in plan order, as (glob, {name: value})."""
+def crate_list(text):
+    return text.split(",") if text else []
+
+
+def plan_leaves(stdout):
+    """A text plan's selective-infra leaves, in plan order, as (glob, {name: value})."""
     return [
         (glob, dict(token.split("=", 1) for token in assignments.split()))
         for glob, assignments in SELECTED_LEAF.findall(stdout)
@@ -93,23 +99,26 @@ def python_leaves(record):
     return [(leaf["glob"], leaf["env"]) for leaf in record["infra_selection"]]
 
 
-class TestNarrowingMatchesBash(InClone):
-    """The closure, narrowing and the vitest lane as bash's Phase-2 block computes them."""
+class TestNarrowingMatchesPlanText(InClone):
+    """The record's closure, narrowing and vitest lane, as the shim's text plan states them."""
+
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     def assert_narrowing(self, scope, change=None, env=None, flags=(), label=""):
         if change is not None:
             change(self.clone)
-        record, py, bash = self.side_by_side(scope, env, flags)
-        expected = bash_narrowing(bash.stdout)
+        record, py, shim = self.side_by_side(scope, env, flags)
+        expected = plan_narrowing(shim.stdout)
         narrowing = record["narrowing"]
         for key, value in expected.items():
             self.assertEqual(narrowing[key], value, f"{label}: {key}")
-        self.assert_stderr_within_bash(py, bash, label)
-        return narrowing, py, bash
+        self.assert_record_stderr_within_plan_stderr(py, shim, label)
+        return narrowing, py, shim
 
     def test_staged_crate_computes_the_closure(self):
         narrowing, _, _ = self.assert_narrowing("staged", lambda c: c.stage(CLOSURE_WITHOUT_GUI))
         self.assertEqual((narrowing["from_diff"], narrowing["narrow_active"]), (1, 0))
+        self.assertGreater(len(narrowing["closure"]), 1, "premise: a multi-crate closure")
         self.assertIn("reify-doc", narrowing["closure"])
         self.assertEqual(narrowing["run_gui_vitest"], 0, "a closure without reify-gui skips vitest")
 
@@ -140,7 +149,16 @@ class TestNarrowingMatchesBash(InClone):
         self.assertEqual(narrowing["run_gui_vitest"], 1)
 
     def test_the_override_shapes(self):
-        for override in ("reify-eval", "   ", "*", "ALL", "reify-gui"):
+        """The override is taken verbatim; ALL and a blank one narrow nothing."""
+        expected = {
+            "reify-eval": (1, ["reify-eval"], ["reify-eval"], 0),
+            "   ": (0, [], [], 1),
+            "*": (1, ["*"], ["*"], 1),
+            "ALL": (0, ["ALL"], [], 1),
+            "reify-gui": (1, ["reify-gui"], ["reify-gui"], 1),
+            "reify-eval\nreify-gui": (1, ["reify-eval", "reify-gui"], ["reify-eval", "reify-gui"], 1),
+        }
+        for override, (narrow_active, affected, packages, run_gui_vitest) in expected.items():
             with self.subTest(override=override):
                 self.clone.reset()
                 narrowing, _, _ = self.assert_narrowing(
@@ -151,15 +169,20 @@ class TestNarrowingMatchesBash(InClone):
                     label=f"override {override!r}",
                 )
                 self.assertEqual(narrowing["from_diff"], 0)
+                self.assertEqual(
+                    (narrowing["narrow_active"], narrowing["affected"], narrowing["packages"],
+                     narrowing["run_gui_vitest"]),
+                    (narrow_active, affected, packages, run_gui_vitest),
+                )
 
     def test_retry_specs_without_a_vitest_lane_warn(self):
         env = base_env(REIFY_GUI_RETRY_SPECS="src/__tests__/bridge.test.ts")
-        narrowing, py, bash = self.assert_narrowing("staged", lambda c: c.stage(DOCS_PATH), env=env)
+        narrowing, py, shim = self.assert_narrowing("staged", lambda c: c.stage(DOCS_PATH), env=env)
         self.assertEqual(narrowing["run_gui_vitest"], 0)
         py_warnings = [line for line in py.stderr.splitlines() if RETRY_SPECS_MARK in line]
-        bash_warnings = [line for line in bash.stderr.splitlines() if RETRY_SPECS_MARK in line]
+        shim_warnings = [line for line in shim.stderr.splitlines() if RETRY_SPECS_MARK in line]
         self.assertEqual(len(py_warnings), 1, py.stderr)
-        self.assertEqual(py_warnings, bash_warnings)
+        self.assertEqual(py_warnings, shim_warnings)
 
     def test_retry_specs_force_the_vitest_lane(self):
         env = base_env(REIFY_GUI_RETRY_SPECS="src/__tests__/bridge.test.ts")
@@ -207,54 +230,116 @@ def branch_commit(*paths, removed=()):
     return change
 
 
+PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
+CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
+CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
+KLOC = (KLOC_LEAF, {})
+PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
+PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
+STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
+SELECTOR_LEAF_GLOBS = frozenset(
+    glob for glob, _ in (PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, KLOC, PDIAG, PDOCCOVER)
+)
+
+
+@dataclass(frozen=True)
+class SelectionScenario:
+    """A change, and the leaves it selects.
+
+    `selected` is every leaf a built-in selector adds, in plan order, with its
+    env. `mapped` names leaves the infra map must add too; the map's other
+    rows are its own data, so they are not enumerated here.
+    """
+
+    scope: str
+    change: Callable | None
+    selected: tuple = ()
+    mapped: tuple = ()
+
+
 SELECTION_SCENARIOS = {
-    "staged infra-map artifact": ("staged", staged("scripts/verify-pipeline-guard.sh")),
-    "staged crate source": ("staged", staged("crates/reify-doc/src/lib.rs")),
-    "staged docs only": ("staged", staged(DOCS_PATH)),
-    "staged upper-case extension": ("staged", staged("docs/Probe.TS")),
-    "staged deletion": ("staged", lambda c: c.git("rm", "-q", "--", "crates/reify-doc/src/util.rs")),
-    "staged .task/ only": ("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
-    "branch added top-level test": ("branch", branch_commit(KLOC_ELIGIBLE_TEST)),
-    "branch modified harness root": ("branch", branch_commit("crates/reify-eval/tests/harness_cache.rs")),
-    "branch modified standalone": ("branch", branch_commit("crates/reify-eval/tests/achieved_repr_tol.rs")),
-    "branch added nested non-harness": ("branch", branch_commit("crates/reify-eval/tests/common/zz.rs")),
-    "branch added non-consolidatable crate test": ("branch", branch_commit("crates/reify-doc/tests/zz.rs")),
-    "branch new compiler source": ("branch", branch_commit("crates/reify-compiler/src/zz.rs")),
-    "branch new compiler _tests source": ("branch", branch_commit("crates/reify-compiler/src/zz_tests.rs")),
-    "branch pdiag baseline": ("branch", branch_commit("crates/reify-audit/pdiag-baseline.txt")),
-    "branch deleted pdoccover baseline": (
+    "staged infra-map artifact": SelectionScenario(
+        "staged", staged(MAPPED_ARTIFACT), (PTODO_STAGED, *STAGED_WHOLE_TREE), (MAPPED_ARTIFACT_LEAF,)
+    ),
+    "staged crate source": SelectionScenario(
+        "staged", staged("crates/reify-doc/src/lib.rs"), (PTODO_STAGED, *STAGED_WHOLE_TREE)
+    ),
+    "staged docs only": SelectionScenario("staged", staged(DOCS_PATH), STAGED_WHOLE_TREE),
+    "staged upper-case extension": SelectionScenario(
+        "staged", staged("docs/Probe.TS"), (PTODO_STAGED, *STAGED_WHOLE_TREE)
+    ),
+    "staged deletion": SelectionScenario(
+        "staged",
+        lambda c: c.git("rm", "-q", "--", "crates/reify-doc/src/util.rs"),
+        (PTODO_STAGED, *STAGED_WHOLE_TREE),
+    ),
+    "staged .task/ only": SelectionScenario("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
+    "branch added top-level test": SelectionScenario("branch", branch_commit(KLOC_ELIGIBLE_TEST), (KLOC,)),
+    "branch modified harness root": SelectionScenario(
+        "branch", branch_commit("crates/reify-eval/tests/harness_cache.rs"), (KLOC,)
+    ),
+    "branch modified standalone": SelectionScenario(
+        "branch", branch_commit("crates/reify-eval/tests/achieved_repr_tol.rs")
+    ),
+    "branch added nested non-harness": SelectionScenario(
+        "branch", branch_commit("crates/reify-eval/tests/common/zz.rs")
+    ),
+    "branch added non-consolidatable crate test": SelectionScenario(
+        "branch", branch_commit("crates/reify-doc/tests/zz.rs")
+    ),
+    "branch new compiler source": SelectionScenario(
+        "branch", branch_commit("crates/reify-compiler/src/zz.rs"), (PDIAG, PDOCCOVER)
+    ),
+    "branch new compiler _tests source": SelectionScenario(
+        "branch", branch_commit("crates/reify-compiler/src/zz_tests.rs"), (PDOCCOVER,)
+    ),
+    "branch pdiag baseline": SelectionScenario(
+        "branch", branch_commit("crates/reify-audit/pdiag-baseline.txt"), (PDIAG,)
+    ),
+    "branch deleted pdoccover baseline": SelectionScenario(
         "branch",
         branch_commit(removed=("crates/reify-audit/pdoccover-baseline.txt",)),
+        (PDOCCOVER,),
     ),
-    "branch-only rust change": ("branch", branch_commit("crates/reify-doc/src/lib.rs")),
-    "scope all": ("all", None),
+    "branch-only rust change": SelectionScenario(
+        "branch", branch_commit("crates/reify-doc/src/lib.rs"), (PDIAG,)
+    ),
+    "scope all": SelectionScenario("all", None),
 }
 
 
-class TestInfraSelectionMatchesBash(InClone):
-    """bash's selectors pick bash's selective-infra leaves, in bash's order, with their env."""
+class TestInfraSelectionMatchesPlanText(InClone):
+    """Each scenario selects its expected leaves, and the record's are the shim's text-plan leaves, in order, with their env."""
+
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     def test_each_selector(self):
-        for label, (scope, change) in SELECTION_SCENARIOS.items():
+        for label, scenario in SELECTION_SCENARIOS.items():
             with self.subTest(scenario=label):
                 self.clone.reset()
-                if change is not None:
-                    change(self.clone)
-                record, py, bash = self.side_by_side(scope)
+                if scenario.change is not None:
+                    scenario.change(self.clone)
+                record, py, shim = self.side_by_side(scenario.scope)
+                leaves = python_leaves(record)
                 self.assertEqual(
-                    python_leaves(record),
-                    bash_leaves(bash.stdout),
-                    f"{label}: python's infra_selection differs from bash's selective-infra leaves — "
-                    "mirror the scripts/verify.sh selector change in scripts/reify_verify/selection.py "
-                    "in the same diff (PRD D13)",
+                    [leaf for leaf in leaves if leaf[0] in SELECTOR_LEAF_GLOBS],
+                    list(scenario.selected),
+                    f"{label}: the built-in selectors' leaves",
                 )
-                self.assert_stderr_within_bash(py, bash, label)
+                for glob in scenario.mapped:
+                    self.assertIn(glob, [leaf_glob for leaf_glob, _ in leaves], f"{label}: the mapped leaf")
+                self.assertEqual(
+                    leaves,
+                    plan_leaves(shim.stdout),
+                    f"{label}: the record's infra_selection differs from the text plan's selective-infra leaves",
+                )
+                self.assert_record_stderr_within_plan_stderr(py, shim, label)
 
     def test_premise_the_scenarios_select_something(self):
         self.clone.reset()
         branch_commit("crates/reify-compiler/src/zz.rs")(self.clone)
-        _, _, bash = self.side_by_side("branch")
-        self.assertGreaterEqual(len(bash_leaves(bash.stdout)), 2, "the leaf reader reads bash's plan")
+        _, _, shim = self.side_by_side("branch")
+        self.assertGreaterEqual(len(plan_leaves(shim.stdout)), 2, "the leaf reader reads the text plan")
 
     def test_a_failing_selector_diff_selects_no_leaf(self):
         branch_commit(KLOC_ELIGIBLE_TEST)(self.clone)
@@ -265,11 +350,11 @@ class TestInfraSelectionMatchesBash(InClone):
         )
         diff = FailingGit("kloc selector diff", "diff --name-status --diff-filter=AM")
         with tempfile.TemporaryDirectory() as scratch:
-            record, py, bash = self.side_by_side("branch", diff.env(Path(scratch)))
+            record, py, shim = self.side_by_side("branch", diff.env(Path(scratch)))
         self.assertNotIn(KLOC_LEAF, leaf_globs(record))
-        self.assertEqual(python_leaves(record), bash_leaves(bash.stdout))
-        self.assertNotIn(diff.reason, py.stderr, "the selectors drop git's stderr, as bash's 2>/dev/null does")
-        self.assert_stderr_within_bash(py, bash)
+        self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
+        self.assertNotIn(diff.reason, py.stderr, "the selectors drop git's stderr")
+        self.assert_record_stderr_within_plan_stderr(py, shim)
 
     def test_a_missing_infra_map_selects_no_mapped_leaf(self):
         self.clone.stage(MAPPED_ARTIFACT)
@@ -278,10 +363,10 @@ class TestInfraSelectionMatchesBash(InClone):
         self.clone.git("rm", "-q", "--", INFRA_MAP)
         self.clone.commit("scope-record probe: no infra map")
         self.clone.stage(MAPPED_ARTIFACT)
-        record, py, bash = self.side_by_side("staged")
+        record, py, shim = self.side_by_side("staged")
         self.assertLess(set(leaf_globs(record)), mapped, "premise: the map's rows selected a leaf")
-        self.assertEqual(python_leaves(record), bash_leaves(bash.stdout))
-        self.assert_stderr_within_bash(py, bash)
+        self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
+        self.assert_record_stderr_within_plan_stderr(py, shim)
 
     def test_an_infra_map_that_is_no_file_selects_no_mapped_leaf(self):
         self.clone.stage(MAPPED_ARTIFACT)
@@ -290,10 +375,10 @@ class TestInfraSelectionMatchesBash(InClone):
         infra_map.unlink()
         infra_map.mkdir()
         self.addCleanup(infra_map.rmdir)
-        record, py, bash = self.side_by_side("staged")
+        record, py, shim = self.side_by_side("staged")
         self.assertLess(set(leaf_globs(record)), mapped, "premise: the map's rows selected a leaf")
-        self.assertEqual(python_leaves(record), bash_leaves(bash.stdout))
-        self.assert_stderr_within_bash(py, bash)
+        self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
+        self.assert_record_stderr_within_plan_stderr(py, shim)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 file")
     def test_an_unreadable_infra_map_selects_no_mapped_leaf_and_says_so(self):
@@ -311,6 +396,8 @@ class TestInfraSelectionMatchesBash(InClone):
 
 class TestHarnessKlocSetIsTheLibs(InClone):
     """The kloc guard's crate set is what harness_layout_consolidatable_crates prints (PRD D6, §2.3)."""
+
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     PROBE = "crates/reify-doc/tests/zz.rs"
     LIB_NAMING_REIFY_DOC_ALONE = "harness_layout_consolidatable_crates() {\n    printf '%s\\n' reify-doc\n}\n"

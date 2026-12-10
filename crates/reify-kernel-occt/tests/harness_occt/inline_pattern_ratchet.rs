@@ -11,7 +11,9 @@
 //! transport, δ's row (xii) caps ffi.rs's `fn <type>_op_history_<x>`
 //! declarations at one records accessor and one take fn per history type, and
 //! μ's row (xiii) builds the channel-death `ChannelDied` only in handle.rs's
-//! `chan_died`, which reads the recorded actor state. Equal
+//! `chan_died`, which reads the recorded actor state, and λ2's row (xiv) bans
+//! a `map_err` closure that flattens its bound error into a stringly failure
+//! variant as `<bound>.to_string()`, erasing the error's class. Equal
 //! validation messages across entry points are a behavioural property, guarded
 //! by `op_args_entry_point_parity.rs`, not a row here. γ2's rows (iv)–(vi) share one homed-uses mechanism: named
 //! identifiers used only inside their home fns, every home seen using one.
@@ -1299,11 +1301,13 @@ fn skip_ws(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// One past the parameter list of a `map_err(` head, whose `map_err` token
-/// starts at `at`, when its closure (`move` optional) discards its argument:
-/// the parameter is `_` or a `_`-led name such as `_e`, typed or not. `None`
-/// when the closure binds its argument.
-fn discarding_closure_body(bytes: &[u8], at: usize) -> Option<usize> {
+/// The parameter name and one past the parameter list of a `map_err(` head,
+/// whose `map_err` token starts at `at`, when it takes a one-parameter closure
+/// (`move` optional) whose parameter is an identifier, typed or not. `None`
+/// when the head takes no such closure. The one closure-head grammar rows
+/// (vii) and (xiv) share.
+fn closure_param(text: &str, at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
     let mut i = skip_ws(bytes, at + "map_err".len());
     if bytes.get(i) != Some(&b'(') {
         return None;
@@ -1316,20 +1320,30 @@ fn discarding_closure_body(bytes: &[u8], at: usize) -> Option<usize> {
         return None;
     }
     i = skip_ws(bytes, i + 1);
-    if bytes.get(i) != Some(&b'_') {
-        return None;
-    }
-    i += 1;
+    let start = i;
     while bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
         i += 1;
     }
+    if i == start {
+        return None;
+    }
+    let name = &text[start..i];
     i = skip_ws(bytes, i);
     if bytes.get(i) == Some(&b':') {
         while bytes.get(i).is_some_and(|&b| b != b'|') {
             i += 1;
         }
     }
-    (bytes.get(i) == Some(&b'|')).then_some(i + 1)
+    (bytes.get(i) == Some(&b'|')).then_some((name, i + 1))
+}
+
+/// One past the parameter list of a `map_err(` head whose [`closure_param`]
+/// discards its argument: the parameter is `_` or a `_`-led name such as `_e`.
+/// `None` when the closure binds its argument.
+fn discarding_closure_body(text: &str, at: usize) -> Option<usize> {
+    closure_param(text, at)
+        .filter(|(name, _)| name.starts_with('_'))
+        .map(|(_, body)| body)
 }
 
 /// The segments of the `::`-separated path starting at `at`.
@@ -1375,7 +1389,7 @@ fn row_vii_scan(label: &str, src: &str) -> RowVii {
     let source_lines: Vec<&str> = src.lines().collect();
     let mut scan = RowVii::default();
     for at in ident_offsets(&text, "map_err") {
-        let Some(body) = discarding_closure_body(text.as_bytes(), at) else {
+        let Some(body) = discarding_closure_body(&text, at) else {
             continue;
         };
         scan.heads += 1;
@@ -1612,8 +1626,9 @@ fn row_xii_op_history_ffi_declarations_within_baseline() {
 // `Self` inside an `impl ChannelDied` or `impl Trait for ChannelDied` body; its
 // declaration, impl headers and return types do not. Blind spot: a hand-written
 // conversion such as `.map_err(|died| GeometryError::OperationFailed(died.to_string()))`
-// names no `ChannelDied` token, so the per-family panic tests in
-// harness_occt_kernel/handle.rs hold the `?` conversion instead.
+// names no `ChannelDied` token. Row (xiv) flags that exact form, and the
+// per-family panic tests in harness_occt_kernel/handle.rs hold the `?`
+// conversion.
 const ROW_XIII: HomedRow = HomedRow {
     id: "xiii",
     idents: &["ChannelDied"],
@@ -1627,6 +1642,123 @@ const ROW_XIII: HomedRow = HomedRow {
 #[test]
 fn row_xiii_channel_died_built_only_in_chan_died() {
     assert_homed_row(&ROW_XIII);
+}
+
+// ── row (xiv): errors flattened to their Display text ───────────────────────
+
+const ROW_XIV_BASELINE: usize = 0;
+
+/// The stringly failure variants a binding `map_err` must not flatten its
+/// argument into.
+const ROW_XIV_VARIANTS: &[&str] = &[
+    "OperationFailed",
+    "QueryFailed",
+    "IoError",
+    "FormatError",
+    "TessellationFailed",
+];
+
+#[derive(Debug, Default)]
+struct RowXiv {
+    live: Vec<Finding>,
+    /// Binding `map_err` heads examined, whatever their body.
+    heads: usize,
+}
+
+/// The bound name and body offset of a `map_err(` head whose [`closure_param`]
+/// binds its argument to a name not led by `_`. The mirror of
+/// [`discarding_closure_body`]: `None` when the closure discards its argument
+/// or the head takes no closure.
+fn binding_closure_param(text: &str, at: usize) -> Option<(&str, usize)> {
+    closure_param(text, at).filter(|(name, _)| !name.starts_with('_'))
+}
+
+/// One past the token sequence `tokens` read from `at`, whitespace allowed
+/// before each token; a word token must end at a word boundary.
+fn after_tokens(bytes: &[u8], mut at: usize, tokens: &[&str]) -> Option<usize> {
+    for token in tokens {
+        at = skip_ws(bytes, at);
+        if !bytes[at..].starts_with(token.as_bytes()) {
+            return None;
+        }
+        at += token.len();
+        if token.bytes().all(is_ident_byte) && bytes.get(at).is_some_and(|&b| is_ident_byte(b)) {
+            return None;
+        }
+    }
+    Some(at)
+}
+
+/// Does the closure body at `body`, braced or not, lead with a path ending in
+/// one of [`ROW_XIV_VARIANTS`] applied to exactly `<bound>.to_string()`?
+fn flattens_to_display_text(text: &str, body: usize, bound: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = skip_ws(bytes, body);
+    if bytes.get(i) == Some(&b'{') {
+        i = skip_ws(bytes, i + 1);
+    }
+    let segments = path_segments(text, i);
+    if !segments
+        .last()
+        .is_some_and(|last| ROW_XIV_VARIANTS.contains(last))
+    {
+        return false;
+    }
+    let path_end = i + segments.iter().map(|s| s.len() + "::".len()).sum::<usize>() - "::".len();
+    after_tokens(
+        bytes,
+        path_end,
+        &["(", bound, ".", "to_string", "(", ")", ")"],
+    )
+    .is_some()
+}
+
+/// Scans the whole production text, as row (vii) does, so a brace-bodied
+/// closure split across lines is read whole.
+fn row_xiv_scan(label: &str, src: &str) -> RowXiv {
+    let text = production_view(src).skeleton_lines().join("\n");
+    let source_lines: Vec<&str> = src.lines().collect();
+    let mut scan = RowXiv::default();
+    for at in ident_offsets(&text, "map_err") {
+        let Some((bound, body)) = binding_closure_param(&text, at) else {
+            continue;
+        };
+        scan.heads += 1;
+        if flattens_to_display_text(&text, body, bound) {
+            let line = text[..at].matches('\n').count() + 1;
+            scan.live.push(Finding {
+                file: label.to_owned(),
+                line,
+                text: source_lines[line - 1].trim().to_owned(),
+            });
+        }
+    }
+    scan
+}
+
+#[test]
+fn row_xiv_no_map_err_flattens_its_error_to_a_string() {
+    let mut scan = RowXiv::default();
+    for (label, src) in production_sources(crate_sources()) {
+        let file_scan = row_xiv_scan(&label, &src);
+        scan.live.extend(file_scan.live);
+        scan.heads += file_scan.heads;
+    }
+    assert!(
+        scan.heads > 0,
+        "row (xiv): no binding `map_err` head found in production code, so the matcher may be \
+         reading nothing"
+    );
+    assert!(
+        within_baseline(scan.live.len(), ROW_XIV_BASELINE),
+        "row (xiv): {} `map_err(|e| …::<Variant>(e.to_string()))` flattening(s) > baseline \
+         {ROW_XIV_BASELINE}. Instead, propagate with `?`: an FFI fault as \
+         `.map_err(FfiFault::from)?`, and a GeometryError, TessError or std::io::Error through \
+         reify-ir's From impls, which keep the error's class; a new instance needs a visible \
+         baseline edit:\n{}",
+        scan.live.len(),
+        render(&scan.live)
+    );
 }
 
 // ── self-tests: scanner ─────────────────────────────────────────────────────
@@ -1726,7 +1858,7 @@ fn prod<'a>(s: &'a str, r: f64) -> &'a str {
 fn scanner_masks_test_gated_items() {
     let src = snippet(
         r#"
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 #[allow(clippy::needless_range_loop)]
 mod tests {
     fn t(x: f64) {
@@ -1877,7 +2009,7 @@ fn scanner_keeps_production_cfg_items() {
 fn f(a: f64) {
     if !(a.is_finite() && a > 0.0) {}
 }
-#[cfg(has_occt)]
+#[cfg(unix)]
 fn g(b: f64) {
     if !(b.is_finite() && b > 0.0) {}
 }
@@ -2115,7 +2247,7 @@ fn serve() {
     // radius.as_f64() was the old decode
     let _hint = "use .as_f64() in the kernel";
 }
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 mod tests {
     fn t(v: &Value) -> Option<f64> {
         v.as_f64()
@@ -2221,7 +2353,7 @@ fn extrude_with_history() {
     // ffi::ffi::sweep_op_history_records(&history)
     let _hint = "sweep_op_history_records";
 }
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 mod tests {
     fn t(h: &SweepOpHistory) -> FfiSweepOpHistoryRecords {
         ffi::ffi::sweep_op_history_records(h)
@@ -2630,7 +2762,7 @@ fn q() {
     // .map_err(|_| QueryError::InvalidHandle(id)) was the old erasure
     let _hint = ".map_err(|_| TessError::InvalidHandle(id))";
 }
-#[cfg(all(test, has_occt))]
+#[cfg(all(test, unix))]
 mod tests {
     fn t(k: &OcctKernel, id: GeometryHandleId) -> Result<(), QueryError> {
         k.store.get(id).map_err(|_| QueryError::InvalidHandle(id))?;
@@ -2964,5 +3096,136 @@ impl<F: Fn() -> ChannelDied> Wrapper<F> {
     assert_eq!(
         unseen_homes(&ROW_XIII, &scan.homes_seen),
         Vec::<String>::new()
+    );
+}
+
+// ── self-tests: row (xiv) ───────────────────────────────────────────────────
+
+fn row_xiv_live_lines(src: &str) -> Vec<usize> {
+    row_xiv_scan("src/lib.rs", src)
+        .live
+        .iter()
+        .map(|f| f.line)
+        .collect()
+}
+
+#[test]
+fn row_xiv_flags_each_flattening_variant_on_one_line() {
+    let src = snippet(
+        r#"
+fn x(&self, shape: &OcctShape) -> Result<(), E> {
+    let a = ffi::make_box(1.0).map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+    let b = ffi::query_volume(shape).map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+    let c = writer.write_all(bytes).map_err(|e| ExportError::IoError(e.to_string()))?;
+    let d = ffi::export_step(shape).map_err(|e| ExportError::FormatError(e.to_string()))?;
+    let f = ffi::tessellate(shape).map_err(|e| TessError::TessellationFailed(e.to_string()))?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn row_xiv_flags_a_renamed_binding_a_typed_binding_and_a_move_closure() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, QueryError> {
+    let a = ffi::query_area(shape).map_err(|err| QueryError::QueryFailed(err.to_string()))?;
+    let b = ffi::query_length(shape)
+        .map_err(|x: cxx::Exception| QueryError::QueryFailed(x.to_string()))?;
+    let c = ffi::query_volume(shape).map_err(move |e| QueryError::QueryFailed(e.to_string()))?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2, 4, 5]);
+}
+
+#[test]
+fn row_xiv_flags_the_brace_bodied_form_across_lines() {
+    let src = snippet(
+        r#"
+fn e(&self, shape: &OcctShape) -> Result<(), ExportError> {
+    let result = ffi::export_step(shape, schema)
+        .map_err(FfiFault::from)
+        .map_err(|e| {
+            ExportError::FormatError(e.to_string())
+        })?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![4]);
+}
+
+#[test]
+fn row_xiv_flags_a_qualified_error_path() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, reify_ir::QueryError> {
+    ffi::query_area(shape).map_err(|e| reify_ir::QueryError::QueryFailed(e.to_string()))
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2]);
+}
+
+#[test]
+fn row_xiv_clears_once_rewritten_to_the_question_mark() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, QueryError> {
+    Ok(ffi::query_area(shape).map_err(FfiFault::from)?)
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        scan.heads, 0,
+        "`map_err(FfiFault::from)` binds no closure parameter"
+    );
+}
+
+#[test]
+fn row_xiv_does_not_flag_added_context_another_argument_an_unlisted_target_or_a_discard() {
+    let src = snippet(
+        r#"
+fn x(&self, shape: &OcctShape, other: &str) -> Result<(), E> {
+    let a = ffi::make_box(1.0).map_err(|e| GeometryError::OperationFailed(format!("ctx: {e}")))?;
+    let b = ffi::query_area(shape).map_err(|e| QueryError::QueryFailed(other.to_string()))?;
+    let c = ffi::read_step(bytes).map_err(|e| StepBodyError::Native { detail: e.to_string() })?;
+    let d = ffi::query_length(shape).map_err(|_| QueryError::QueryFailed(area()))?;
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        scan.heads, 3,
+        "the three binding heads are examined, the `|_|` one is not"
+    );
+}
+
+#[test]
+fn row_xiv_ignores_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+/// Never `.map_err(|e| QueryError::QueryFailed(e.to_string()))`.
+fn q() {
+    // .map_err(|e| GeometryError::OperationFailed(e.to_string())) was the old flattening
+    let _hint = ".map_err(|e| TessError::TessellationFailed(e.to_string()))";
+}
+#[cfg(test)]
+mod tests {
+    fn t(shape: &OcctShape) -> Result<f64, QueryError> {
+        ffi::query_area(shape).map_err(|e| QueryError::QueryFailed(e.to_string()))
+    }
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        scan.heads, 0,
+        "no production binding `map_err` head remains"
     );
 }

@@ -248,9 +248,9 @@ enum QoIDescriptor {}
 //                            since the multi-threaded fast path is disabled.
 //                            Default `false` (the solver picks threads/modes by
 //                            problem size: tiny problems run single-threaded;
-//                            large problems parallelise). The flag is NOT part of
-//                            the FEA cache key — it changes the result's bit
-//                            pattern, not its engineering value. Use for golden
+//                            large problems parallelise). The flag IS part of the
+//                            FEA cache key, so a deterministic request is never
+//                            served a result computed without it. Use for golden
 //                            tests, regression baselines, and cross-machine
 //                            result comparison. PRD task #18.
 //   target_accuracy        — relative energy-norm error target for the

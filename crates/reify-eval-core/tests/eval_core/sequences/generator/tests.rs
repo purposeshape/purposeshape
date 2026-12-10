@@ -10,7 +10,8 @@ use super::super::reference::{Reference, first_invalid};
 use super::super::trials_rested_on::at_sibling_instances;
 use super::{
     BLOCKED_PAIR_ZERO, DEMAND_EVENTS, Features, GATE_EVENTS, GATE_SEEDS, INHERITING_EVENTS,
-    UNFINISHED_EVENTS, gate_case, gate_cases, generate, is_group_step, is_instances_root,
+    LIMIT_EVENTS, UNFINISHED_EVENTS, gate_case, gate_cases, generate, is_group_step,
+    is_instances_root,
 };
 
 /// Every input value a case sets, initially or by an edit.
@@ -59,7 +60,8 @@ fn a_seed_gives_one_case_and_another_seed_another() {
 #[test]
 fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
     for (seed, case) in gate_cases() {
-        let tail = GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS;
+        let tail =
+            GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS + LIMIT_EVENTS;
         assert!(
             (tail..=tail + 3).contains(&case.events.len()),
             "seed {seed}: {} events",
@@ -106,7 +108,9 @@ fn the_gate_runs_every_feature() {
         inherit: true,
         unfinished: true,
         probe: true,
+        on_trial: true,
         demand_changes: true,
+        limit_changes: true,
     };
     assert_eq!(Features::every(), every);
     assert!(!Features::structure().cycles);
@@ -118,7 +122,9 @@ fn the_gate_runs_every_feature() {
     assert!(!Features::structure().inherit);
     assert!(!Features::structure().unfinished);
     assert!(!Features::structure().probe);
+    assert!(!Features::structure().on_trial);
     assert!(!Features::structure().demand_changes);
+    assert!(!Features::structure().limit_changes);
     for seed in GATE_SEEDS {
         let case = generate(seed, every, GATE_EVENTS);
         assert_eq!(gate_case(seed), case, "seed {seed}");
@@ -136,7 +142,7 @@ fn allows(features: Features, kind: ToyKind) -> bool {
         ToyKind::Shape | ToyKind::Measure => features.kernel,
         ToyKind::Call => features.call || features.toggled_child,
         ToyKind::Solve | ToyKind::Solved(_) => features.solve,
-        ToyKind::Probe => features.probe,
+        ToyKind::Probe => features.probe || features.on_trial,
     }
 }
 
@@ -158,7 +164,9 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         inherit: false,
         unfinished: false,
         probe: false,
+        on_trial: false,
         demand_changes: false,
+        limit_changes: false,
     };
     let every = Features::every();
     let some_off = [
@@ -190,6 +198,10 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
             probe: false,
             ..every
         },
+        Features {
+            on_trial: false,
+            ..every
+        },
     ];
     for features in some_off {
         for seed in GATE_SEEDS {
@@ -199,7 +211,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
                 .into_iter()
                 .any(|(_, value)| matches!(value, Val::Problem(_)));
             assert!(
-                features.solve || features.probe || !problems,
+                features.solve || features.probe || features.on_trial || !problems,
                 "seed {seed}, {features:?}: a problem"
             );
             let child_root = case
@@ -229,17 +241,20 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
 /// events, and with unfinished off, without its unfinished chain: each
 /// draws nothing until the events before it are drawn. The triple
 /// follows the drawn events, after the edit a trailing Drive is owed.
-/// Demand changes are off in both, as their chain follows everything.
+/// Demand and limit changes are off in both, as their chains follow
+/// everything.
 #[test]
 fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws() {
     let inherit_off = Features {
         inherit: false,
         demand_changes: false,
+        limit_changes: false,
         ..Features::every()
     };
     let unfinished_off = Features {
         unfinished: false,
         demand_changes: false,
+        limit_changes: false,
         ..Features::every()
     };
     for (seed, case) in gate_cases() {
@@ -266,11 +281,12 @@ fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws(
     }
 }
 
-/// The gate case at `seed` drawn with demand changes off: what precedes
-/// its demand chain.
+/// The gate case at `seed` drawn with demand and limit changes off: what
+/// precedes its demand chain.
 fn without_demand_chain(seed: u64) -> Case {
     let demand_off = Features {
         demand_changes: false,
+        limit_changes: false,
         ..Features::every()
     };
     generate(seed, demand_off, GATE_EVENTS)
@@ -286,7 +302,8 @@ fn demand_chain_start(case: &Case) -> Option<usize> {
 }
 
 /// With demand changes off a case is the gate's without its demand chain,
-/// which draws nothing until every other event is drawn. The chain opens a
+/// which draws nothing until every other event but the limit chain's is
+/// drawn. The chain opens a
 /// request left live on the latest snapshot, replaces its demand with one
 /// that drops a path, edits from that snapshot, and evaluates on the edit
 /// a demand holding the dropped path, left live.
@@ -298,7 +315,7 @@ fn with_demand_changes_off_a_case_is_the_gate_case_without_its_demand_chain() {
         let drawn = before.events.len();
         assert_eq!(before.events, case.events[..drawn], "seed {seed}");
         let latest = before.snapshots().len() - 1;
-        let chain = &case.events[drawn..];
+        let chain = &case.events[drawn..drawn + DEMAND_EVENTS];
         let (kept, dropped_with, edited, demanded_again) = match chain {
             [
                 HostEvent::Evaluate {
@@ -327,6 +344,83 @@ fn with_demand_changes_off_a_case_is_the_gate_case_without_its_demand_chain() {
         let again = dropped.iter().any(|path| demanded_again.contains(path));
         assert!(again, "seed {seed}: {chain:?}");
         assert_eq!(chain.len(), DEMAND_EVENTS, "seed {seed}");
+    }
+}
+
+/// With limit changes off a case is the gate's without its limit chain,
+/// which draws nothing until every other event is drawn. The chain opens a
+/// request left live on the latest snapshot, lowers one limit setting
+/// from it, evaluates on that edit left live, raises the same setting
+/// from it to a value above the lowered one and other than the latest
+/// snapshot's, and evaluates on that.
+#[test]
+fn with_limit_changes_off_a_case_is_the_gate_case_without_its_limit_chain() {
+    let limit_off = Features {
+        limit_changes: false,
+        ..Features::every()
+    };
+    for (seed, case) in gate_cases() {
+        let before = generate(seed, limit_off, GATE_EVENTS);
+        assert_eq!(before.inputs, case.inputs, "seed {seed}");
+        let drawn = before.events.len();
+        assert_eq!(before.events, case.events[..drawn], "seed {seed}");
+        let snapshots = before.snapshots();
+        let latest = snapshots.len() - 1;
+        let chain = &case.events[drawn..];
+        assert_eq!(chain.len(), LIMIT_EVENTS, "seed {seed}: {chain:?}");
+        let (lowered, raised) = match chain {
+            [
+                HostEvent::Evaluate {
+                    on,
+                    budget: None,
+                    then: Then::Leave,
+                    ..
+                },
+                HostEvent::Edit {
+                    from,
+                    changes: lowered,
+                },
+                HostEvent::Evaluate {
+                    on: lowered_on,
+                    budget: None,
+                    then: Then::Leave,
+                    ..
+                },
+                HostEvent::Edit {
+                    from: lowered_from,
+                    changes: raised,
+                },
+                HostEvent::Evaluate {
+                    on: raised_on,
+                    budget: None,
+                    ..
+                },
+            ] if [*on, *from] == [latest; 2]
+                && [*lowered_on, *lowered_from] == [latest + 1; 2]
+                && *raised_on == latest + 2 =>
+            {
+                (lowered, raised)
+            }
+            _ => panic!("seed {seed}: {chain:?} is not the limit chain"),
+        };
+        let (key, low) = match lowered.as_slice() {
+            [(key @ Key::Limit(_), Some(Val::Bound(low)))] => (key, *low),
+            _ => panic!("seed {seed}: {lowered:?} sets no one limit setting"),
+        };
+        let source = snapshots[latest].get(key);
+        if let Some(was) = source {
+            assert!(
+                matches!(was, Val::Bound(was) if low < *was),
+                "seed {seed}: {lowered:?} lowers no setting of {was:?}"
+            );
+        }
+        let high = match raised.as_slice() {
+            [(same, Some(Val::Bound(high)))] if same == key => *high,
+            _ => panic!("seed {seed}: {raised:?} raises no {key:?}"),
+        };
+        assert!(high > low, "seed {seed}: {raised:?} after {lowered:?}");
+        let raised_to = Val::Bound(high);
+        assert_ne!(source, Some(&raised_to), "seed {seed}: {raised:?}");
     }
 }
 

@@ -14,11 +14,6 @@ source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
 
-# The nextest-absent simulation for (1q) below — task 5602 consolidated the
-# hand-rolled version that used to live there onto this shared lib.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || { echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
-
 echo "=== verify.sh + merge-exemption semaphore wiring tests (task 4502) ==="
 
 _TMPDIRS=()
@@ -81,18 +76,6 @@ assert "task plan: acquire marker ordered AFTER psi-gate" \
         [ -n "$PSI_IDX" ] && [ -n "$ACQ_IDX" ] && [ "$ACQ_IDX" -gt "$PSI_IDX" ]
     ' _ "$TASK_FULL"
 
-# HOST-INDEPENDENCE (task 5599). The test-line greps in (1f)-(1i), (1k), (1m)
-# and (1o) match `cargo (test|nextest run)` rather than the bare
-# `cargo nextest run`, so they hold on a host WITHOUT cargo-nextest, where
-# verify.sh gracefully falls back to emitting `cargo test` (plan header
-# nextest=0). Every property asserted below is a plan-SHAPE fact — ordering
-# relative to the ACQUIRE/RELEASE markers (which are emitted on the fallback
-# plan too), the trailing FD-close, the absence of --no-run — none of which is
-# nextest-specific. Before the widening, (1f)-(1i)/(1o) FAILED on such a host
-# and (1k)/(1m) passed VACUOUSLY (their grep matched no line at all). Same
-# alternation as tests/infra/test_verify_role_prio.sh; guarded by
-# tests/infra/test_verify_nextest_absent_suites.sh.
-#
 # (1f) first test pass index > acquire marker index (build+exec pass AFTER acquire).
 # Post-4862 revert: all test passes are inside the slot; no --no-run filter needed.
 assert "task plan: first test pass ordered AFTER acquire marker" \
@@ -173,77 +156,6 @@ assert "task plan: all test passes fall BETWEEN acquire and release markers" \
         [ -n "$FIRST_IDX" ] && [ -n "$LAST_IDX" ]
         [ "$FIRST_IDX" -gt "$ACQ_IDX" ] && [ "$LAST_IDX" -lt "$REL_IDX" ]
     ' _ "$TASK_FULL"
-
-# (1q) NEXTEST=0 fallback: execution line is `cargo test ... -- --test-threads=1`
-# with no `--no-run`. No separate compile pass (task 4862 revert: build+test are
-# one unbroken block inside the held slot). Forces the fallback by genuinely
-# simulating cargo-nextest ABSENT so verify.sh's probe (task 4971) takes the
-# graceful NEXTEST=0 branch — `cargo nextest --version` fails AND
-# `command -v cargo-nextest` also fails (binary genuinely off PATH) — rather than
-# the "present but probe failed" retry-then-hard-fail branch that fires when the
-# real cargo-nextest is still reachable via ~/.cargo/bin.
-#
-# Hermeticity: tests/infra/nextest_absent_lib.sh (task 5602). It supplies a temp
-# HOME so verify.sh:626 skips `. ~/.cargo/env` (which would re-prepend
-# ~/.cargo/bin — the sole home of the real cargo-nextest — and defeat the
-# absence simulation), and a symlink farm mirroring the cargo bin dir MINUS
-# cargo-nextest, first on PATH.
-#
-# STRICTLY MORE FAITHFUL than the hand-rolled harness this replaces, which used
-# a stub `cargo` that exited 1 for EVERY invocation behind
-# PATH="$_NX0_TMP:/usr/bin:/bin". That did reach NEXTEST=0, but partly for the
-# wrong reason: with `cargo nextest --version` failing because cargo itself was
-# broken, the assert could not distinguish the graceful genuine-absence branch
-# from a toolchain that simply does not work. The farm supplies a REAL cargo
-# with only cargo-nextest hidden, so verify.sh:1412 takes the NEXTEST=0 branch
-# for exactly the intended reason.
-#
-# This file registers `trap cleanup EXIT` near its top, BEFORE the init below —
-# which is the half of the lib's trap contract that composes: nextest_absent_init
-# stashes that handler and arms a dispatcher running its own teardown and then
-# this file's cleanup, on EXIT/INT/TERM/HUP. So Section 2/3's throwaway repos are
-# still removed, this file's trap is upgraded from bare EXIT to all four signals,
-# and NX_WORKDIR needs no hand-patching onto _TMPDIRS. Anything registered AFTER
-# this point would be caller-owned and would have to call nextest_absent_cleanup
-# itself — this file registers nothing after it.
-#
-# CALL LEFT DELIBERATELY UNGUARDED (see the block below for why, and note that
-# as of task 5645 this call can itself return non-zero). Do NOT "tidy" it into
-# `nextest_absent_init || true` — that guard belongs to
-# test_verify_nextest_absent_suites.sh, which genuinely wants a skip; here it
-# would reintroduce the silent-skip mode this file exists to rule out.
-nextest_absent_init
-
-# Deliberately NOT guarded on nextest_absent_available. If the simulation cannot
-# be built this assert must go RED, not skip: (1q) is meaningless without it, and
-# a silent skip is precisely the vacuous-green failure mode that
-# test_verify_nextest_absent_suites.sh's S2 pass floor of 22 exists to catch —
-# which counts this assert.
-#
-# As of task 5645 that RED arrives EARLIER and far more precisely. nextest_absent_init
-# now verifies the OBSERVABLE invariant itself — cargo-nextest must be unreachable
-# under the constructed env — and returns non-zero when it is not (e.g. a second,
-# non-mirror-source PATH directory still exposes it, which the mirror-source filter
-# by construction cannot catch). Under this file's `set -euo pipefail` that aborts
-# the suite AT the init call above, on stderr, naming the reachable cargo-nextest
-# and its directory. Previously such a host got no harness diagnostic at all: the
-# degraded env survived to fail the (1q) assert below — a statement about verify.sh's
-# plan shape that says nothing about the harness never having been built.
-#
-# So leaving this call unguarded is now load-bearing in a SECOND way: it is what
-# routes the harness's own precise diagnostic to the surface instead of swallowing
-# it into a downstream plan-shape mystery.
-NX0_FULL=""
-capture_print_plan NX0_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
-    nx_run bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
-assert "NEXTEST=0 fallback: plan capture is complete" plan_capture_complete "$NX0_FULL"
-NX0_CMDS="$(plan_strip_comments "$NX0_FULL")"
-
-assert "NEXTEST=0 fallback: execution line carries 'cargo test ... -- --test-threads=1' (no --no-run)" \
-    bash -c '
-        exec_line=$(printf "%s\n" "$1" | grep "cargo test.*-- --test-threads=1" | head -1)
-        [ -n "$exec_line" ] && ! printf "%s\n" "$exec_line" | grep -q -- "--no-run"
-    ' _ "$NX0_CMDS"
 
 # ===========================================================================
 # Section 2: pre-merge-commit merge-exemption

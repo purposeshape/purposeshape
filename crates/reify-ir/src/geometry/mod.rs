@@ -9,6 +9,7 @@ mod kernel;
 mod mesh;
 mod naming;
 mod op;
+mod parents;
 mod query;
 mod volume_mesh;
 
@@ -20,6 +21,7 @@ pub use kernel::*;
 pub use mesh::*;
 pub use naming::*;
 pub use op::*;
+pub use parents::*;
 pub use query::*;
 pub use volume_mesh::*;
 

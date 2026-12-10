@@ -8,9 +8,6 @@
 //!   3. Zero/degenerate axis → `OperationFailed` (with a diagnostic about the axis).
 //!
 //! Mirrors the structure of `extrude_symmetric_integration.rs`.
-//! Gated on `#![cfg(has_occt)]` so non-OCCT builds skip without linker errors.
-
-#![cfg(has_occt)]
 
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernel;
