@@ -474,3 +474,95 @@ mod regular_3d_layout_tests {
         field.at_3d([1, 2, 3]);
     }
 }
+
+#[cfg(test)]
+mod grid_identity_tests {
+    use crate::value::{InterpolationKind, SampledField, SampledGridKind};
+    use std::sync::atomic::Ordering;
+
+    /// Non-cubic, so a grid with two axes swapped is a different grid.
+    const COUNTS: [usize; 3] = [2, 3, 4];
+
+    fn grid_field(name: &str) -> SampledField {
+        SampledField::from_fn_3d(name, [-1.0, 0.5, 2.0], [0.5, 0.25, 1.0], COUNTS, |[x, y, z]| {
+            x + 10.0 * y + 100.0 * z
+        })
+    }
+
+    #[test]
+    fn same_grid_ignores_name_data_and_the_oob_flag() {
+        let source = grid_field("stress");
+        let mut other = grid_field("displacement");
+        other.data = vec![7.0; source.data.len() * 3];
+        other.oob_emitted.store(true, Ordering::Release);
+
+        assert!(source.same_grid(&other));
+        assert!(other.same_grid(&source));
+    }
+
+    #[test]
+    fn same_grid_rejects_a_difference_in_any_one_grid_field() {
+        let cases: Vec<(&str, fn(&mut SampledField))> = vec![
+            ("kind", |f| f.kind = SampledGridKind::Regular2D),
+            ("interpolation", |f| {
+                f.interpolation = InterpolationKind::NearestNeighbor
+            }),
+            ("bounds_min", |f| f.bounds_min[1] += 1.0),
+            ("bounds_max", |f| f.bounds_max[2] += 1.0),
+            ("spacing", |f| f.spacing[0] *= 2.0),
+            ("one axis_grids coordinate", |f| f.axis_grids[1][2] += 0.125),
+            ("outer axis_grids count", |f| {
+                f.axis_grids.pop();
+            }),
+            ("one inner axis length", |f| {
+                f.axis_grids[2].push(6.0);
+            }),
+        ];
+        let source = grid_field("f");
+        for (label, perturb) in cases {
+            let mut other = grid_field("f");
+            perturb(&mut other);
+            assert!(!source.same_grid(&other), "{label}: source.same_grid(other)");
+            assert!(!other.same_grid(&source), "{label}: other.same_grid(source)");
+        }
+    }
+
+    #[test]
+    fn same_grid_compares_floats_by_bit_pattern() {
+        let mut positive_zero = grid_field("f");
+        positive_zero.spacing[1] = 0.0;
+        let mut negative_zero = grid_field("f");
+        negative_zero.spacing[1] = -0.0;
+        assert!(!positive_zero.same_grid(&negative_zero), "+0.0 vs -0.0");
+
+        let mut nan_a = grid_field("f");
+        nan_a.bounds_max[0] = f64::NAN;
+        let mut nan_b = grid_field("f");
+        nan_b.bounds_max[0] = f64::NAN;
+        assert!(nan_a.same_grid(&nan_b), "same-bit NaNs");
+
+        let mut other_nan = grid_field("f");
+        other_nan.bounds_max[0] = f64::from_bits(f64::NAN.to_bits() ^ 1);
+        assert!(other_nan.bounds_max[0].is_nan());
+        assert!(!nan_a.same_grid(&other_nan), "NaNs with different bit patterns");
+    }
+
+    #[test]
+    fn with_data_puts_a_new_payload_on_the_source_grid_with_a_fresh_oob_flag() {
+        let mut source = grid_field("tensor");
+        source.data = (0..24 * 9).map(|n| n as f64).collect();
+        source.oob_emitted.store(true, Ordering::Release);
+        let before = source.clone();
+
+        let projected: Vec<f64> = (0..24).map(|n| -(n as f64)).collect();
+        let result = source.with_data("von_mises", projected.clone());
+
+        assert_eq!(result.name, "von_mises");
+        assert_eq!(result.data, projected);
+        assert!(result.same_grid(&source));
+        assert!(!result.oob_emitted.load(Ordering::Acquire));
+
+        assert_eq!(source, before);
+        assert!(source.oob_emitted.load(Ordering::Acquire));
+    }
+}
