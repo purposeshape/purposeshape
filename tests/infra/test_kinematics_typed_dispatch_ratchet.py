@@ -453,6 +453,7 @@ def record_key_literals(source, view):
 
 DISPATCH_AFTER_RE = re.compile(r"\s*(?:=>|\|(?!\|)|if\b|[=!]=)")
 DISPATCH_BEFORE_RE = re.compile(r"(?:(?<!\|)\||[=!]=)\s*\Z")
+CLOSURE_HEAD_BEFORE_RE = re.compile(r'\|[^|"{};=]*\|\s*\Z')
 CONTAINS_BEFORE_RE = re.compile(r"\bcontains\s*\(\s*\Z")
 CLOSE_PAREN_RE = re.compile(r"\s*\)")
 BEFORE_WINDOW = 64
@@ -460,10 +461,12 @@ BEFORE_WINDOW = 64
 
 def in_dispatch_position(text, start, end):
     """A literal that is a match arm (`=>`, `|`, guard `if`), an operand of
-    `==`/`!=`, or the sole argument of `contains(…)`."""
+    `==`/`!=`, or the sole argument of `contains(…)`; a closure's output
+    (`|x| "name"`) is no arm."""
     window = max(0, start - BEFORE_WINDOW)
     return bool(DISPATCH_AFTER_RE.match(text, end)
-                or DISPATCH_BEFORE_RE.search(text, window, start)
+                or (DISPATCH_BEFORE_RE.search(text, window, start)
+                    and not CLOSURE_HEAD_BEFORE_RE.search(text, window, start))
                 or (CONTAINS_BEFORE_RE.search(text, window, start)
                     and CLOSE_PAREN_RE.match(text, end)))
 
@@ -979,11 +982,28 @@ class SeededFixtures(unittest.TestCase):
                 '        _ => 0,\n'
                 '    }\n'
                 '}\n'}), 2)
+        with self.subTest(seed="alternation after an arm of const paths"):
+            self.assertEqual(self.count(row_id, {rel:
+                'fn g(name: &str) -> u8 {\n'
+                '    match name {\n'
+                '        A | B => 2,\n'
+                '        P | "parallel" => 1,\n'
+                '        _ => 0,\n'
+                '    }\n'
+                '}\n'}), 1)
         with self.subTest(seed="equality"):
             self.assertEqual(self.count(row_id, {rel:
                 'fn h(name: &str) -> bool { name == "fasten" }\n'}), 1)
         self.assert_clear(row_id, {
             "phrase output": {rel: 'fn p() -> String { "parallel".to_string() }\n'},
+            "closure output": {rel:
+                'fn p(v: &[u8]) -> Vec<&\'static str> {\n'
+                '    v.iter().map(|_| "parallel").collect()\n'
+                '}\n'},
+            "typed closure output": {rel:
+                'fn p(v: &[u8]) -> Vec<&\'static str> {\n'
+                '    v.iter().map(move |b: &u8| "parallel").collect()\n'
+                '}\n'},
             "not a relation name": {rel:
                 'fn f(qn: &str) -> bool { qn.contains("pt_pt_distance") }\n'},
             "out-of-scope file": {"crates/reify-constraints/src/other.rs":
