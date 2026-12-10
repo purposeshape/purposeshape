@@ -44,6 +44,9 @@ MODULE_PATH_FROM_NAME = re.compile(r'\bModulePath::single\((?!\s*")')
 STDLIB_ROOT_LITERAL = re.compile(r'"crates/reify-compiler/stdlib"')
 IMPORT_RESOLVER_CALL = re.compile(r'\.resolve_import_path\(')
 LSP_METHOD_LITERAL = re.compile(r'"(?:textDocument/[A-Za-z]*|initialized?|shutdown)"')
+# A single-line arm reading its own binding's member list; `\b` keeps
+# `CompiledDeclaration` out, and the lazy `.*?` ends each match at its own arm.
+MEMBER_LIST_ARM = re.compile(r'\bDeclaration::[A-Z]\w*\(\s*(\w+)\s*\)\s*=>.*?\b\1\.members\b')
 
 
 def rows(root):
@@ -82,6 +85,13 @@ def rows(root):
                 baseline=23, target=1,
                 lowered_by="κ #8760 (LspMethod); 1 held: gui debug_server.rs's MCP "
                            "`initialize`, an MCP method, not an LSP one"),
+        rcr.Row(row_id="member-list-arm",
+                construct=MEMBER_LIST_ARM,
+                view=rcr.View.CODE,
+                paths=production(root, (LSP_SOURCES,)),
+                baseline=23, target=0,
+                lowered_by="η #8772 (Declaration::member_scopes; it also replaces "
+                           "hover.rs member_bodies, the same member list)"),
     )
 
 
