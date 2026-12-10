@@ -100,6 +100,20 @@ pub enum OfTheFillings {
     Every,
     /// Those the family names its smallest (`Family::smallest`).
     TheSmallest,
+    /// Those the family does not name its smallest.
+    TheRest,
+}
+
+impl OfTheFillings {
+    /// Whether a line over these plays a filling, the family's smallest
+    /// where `smallest`.
+    fn plays(self, smallest: bool) -> bool {
+        match self {
+            OfTheFillings::Every => true,
+            OfTheFillings::TheSmallest => smallest,
+            OfTheFillings::TheRest => !smallest,
+        }
+    }
 }
 
 /// One line of an extent: over the fillings `fillings` names, with each
@@ -117,6 +131,17 @@ pub struct Line {
 pub struct Extent {
     pub fillings: Fillings,
     pub lines: Vec<Line>,
+}
+
+/// The domain of the slots `on_trial` of `family` as `kind`: the cross
+/// product of the outcomes of each.
+fn domain_on_trial(family: &Family, kind: KindOfFamily, on_trial: &OnTrial) -> Vec<Candidate> {
+    let outcomes: Vec<Vec<Part>> = on_trial
+        .iter()
+        .map(|at| kind.outcomes(&family.slots[*at]))
+        .collect();
+    let outcomes: Vec<&[Part]> = outcomes.iter().map(Vec::as_slice).collect();
+    domain(&outcomes)
 }
 
 /// One case of a walk.
@@ -391,7 +416,7 @@ impl Walk<'_> {
         let mut oracles: BTreeMap<Opener, Oracles> = BTreeMap::new();
         let smallest = (family.smallest)(filling);
         for line in &extent.lines {
-            if line.fillings == OfTheFillings::TheSmallest && !smallest {
+            if !line.fillings.plays(smallest) {
                 continue;
             }
             let opener = line.opener;
@@ -407,12 +432,7 @@ impl Walk<'_> {
     fn line(&mut self, filling: &Filling, line: &Line, oracles: &mut Oracles) {
         let family = self.family;
         for on_trial in line.sets.of(&family.slots_put_on_trial(self.kind)) {
-            let outcomes: Vec<Vec<Part>> = on_trial
-                .iter()
-                .map(|at| self.kind.outcomes(&family.slots[*at]))
-                .collect();
-            let outcomes: Vec<&[Part]> = outcomes.iter().map(Vec::as_slice).collect();
-            let domain = domain(&outcomes);
+            let domain = domain_on_trial(family, self.kind, &on_trial);
             for deciding in line.deciding.lists(family) {
                 let mut bodies = BTreeMap::new();
                 for play in &line.plays {
@@ -478,4 +498,120 @@ pub fn walk(
         walk.filling(filling, extent);
     }
     walk.failures.or_reached(walk.reached)
+}
+
+/// How many cases `walk` plays of `family` as `kind` over `extent`,
+/// counted without playing them.
+pub fn cases(family: &Family, kind: KindOfFamily, extent: &Extent) -> usize {
+    let slots = family.slots_put_on_trial(kind);
+    let mut cases = 0;
+    for filling in &family.fillings(extent.fillings) {
+        let smallest = (family.smallest)(filling);
+        for line in &extent.lines {
+            if !line.fillings.plays(smallest) {
+                continue;
+            }
+            let lists = line.deciding.lists(family).len();
+            for on_trial in line.sets.of(&slots) {
+                let domain = domain_on_trial(family, kind, &on_trial);
+                let plays = line.plays.iter();
+                let problems: usize = plays.map(|play| play.problems.of(&domain).len()).sum();
+                cases += lists * problems;
+            }
+        }
+    }
+    cases
+}
+
+mod tests {
+    use super::{Deciding, Extent, Line, OfTheFillings, Play, cases, walk};
+    use crate::trial_truth::families::cells::cells_over_the_unknowns;
+    use crate::trial_truth::openers::Opener;
+    use crate::trial_truth::problem::{Problems, SetsOnTrial};
+    use crate::trial_truth::reached::Count;
+    use crate::trial_truth::reading::{Reading, Views};
+    use crate::trial_truth::route::Route;
+    use crate::trial_truth::template::{Family, Fillings, KindOfFamily};
+
+    /// Over the first six fillings of `family`: each single slot on trial,
+    /// each candidate alone, read in order, cold, by `first`, deciding by
+    /// `first_deciding`; over the others than the smallest, the same with
+    /// the problem reversed read twice; and over the smallest, every set on
+    /// trial, the problem doubled, read in order and reversed, cold and
+    /// after Q, by `smallest`, deciding by `smallest_deciding`.
+    fn a_small_extent(
+        (first, first_deciding): (Opener, Deciding),
+        (smallest, smallest_deciding): (Opener, Deciding),
+    ) -> Extent {
+        let doubled = Play::each(
+            &[Problems::Doubled],
+            &[Reading::InOrder, Reading::Reversed],
+            Views::OneAtATime,
+            &[Route::Cold, Route::AfterTheRest],
+        );
+        Extent {
+            fillings: Fillings::TheFirst(6),
+            lines: vec![
+                Line {
+                    opener: first,
+                    fillings: OfTheFillings::Every,
+                    sets: SetsOnTrial::Singles,
+                    deciding: first_deciding,
+                    plays: Play::cold(&[Problems::Alone], &[Reading::InOrder]),
+                },
+                Line {
+                    opener: first,
+                    fillings: OfTheFillings::TheRest,
+                    sets: SetsOnTrial::Singles,
+                    deciding: first_deciding,
+                    plays: Play::cold(&[Problems::Reversed], &[Reading::Twice]),
+                },
+                Line {
+                    opener: smallest,
+                    fillings: OfTheFillings::TheSmallest,
+                    sets: SetsOnTrial::SinglesAndPairs,
+                    deciding: smallest_deciding,
+                    plays: doubled,
+                },
+            ],
+        }
+    }
+
+    fn played(family: &Family, kind: KindOfFamily, extent: &Extent) -> u64 {
+        let walked = walk(family, kind, extent, &Opener::core);
+        let reached = walked.unwrap_or_else(|failures| panic!("{failures}"));
+        reached.of(Count::Cases)
+    }
+
+    #[test]
+    fn the_cases_an_extent_counts_are_the_cases_its_walk_plays() {
+        let family = cells_over_the_unknowns();
+        let fillings = family.fillings(Fillings::TheFirst(6));
+        let smallest = fillings.iter().filter(|filling| (family.smallest)(filling));
+        let smallest = smallest.count();
+        assert!(
+            smallest > 0 && smallest < fillings.len(),
+            "the fillings mix the smallest and others: {smallest} of {} smallest",
+            fillings.len()
+        );
+        let probe = a_small_extent(
+            (Opener::Probe, Deciding::Nothing),
+            (Opener::Probe, Deciding::Nothing),
+        );
+        let solve = a_small_extent(
+            (Opener::ReadingSolve, Deciding::TheFirst),
+            (Opener::ToySolve, Deciding::Every),
+        );
+        for (kind, extent) in [(KindOfFamily::Probe, probe), (KindOfFamily::Solve, solve)] {
+            let counted = cases(&family, kind, &extent) as u64;
+            let played = played(&family, kind, &extent);
+            assert!(played > 0, "{}: the walk played no case", kind.in_words());
+            assert_eq!(
+                counted,
+                played,
+                "{}: counted against played",
+                kind.in_words()
+            );
+        }
+    }
 }

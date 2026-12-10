@@ -17,8 +17,9 @@
 //! a failure.
 //!
 //! The gate walks each family at the gate's extent; `trial_truth_wider`
-//! walks the templates further, by hand. What it covers, its bounds and how
-//! to read a failure: .claude/skills/eval-core-trial-truth/SKILL.md.
+//! walks the templates further, in the offline deep-test lane and by hand.
+//! What it covers, its bounds and how to read a failure:
+//! .claude/skills/eval-core-trial-truth/SKILL.md.
 
 pub(crate) mod extents;
 pub(crate) mod families;
