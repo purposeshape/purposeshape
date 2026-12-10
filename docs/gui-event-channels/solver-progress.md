@@ -109,6 +109,13 @@ producer and was removed (PRD §13 Q3).
   solve window's first tick, which proves the solve is still running. The window resets when an
   evaluation starts (a transition into `evaluating` / `resolving`) and when it goes idle, and on
   cancel and teardown. No timer is involved, so nothing can reveal the overlay after idle.
+- **Reveal latency:** the overlay, and its Cancel button, appear at the first tick at least 1 s
+  into the window, so the reveal can lag 1 s by up to one producer report interval. The CG producer
+  ticks on iterations 1, 10, 20, … (§3), so the first tick able to reveal is iteration 10's. On a
+  model where one CG iteration takes 0.5–1 s, that tick comes about 4.5–9 s into the window. The
+  constraint producer reports every `ITERATIONS_PER_REPORT` (100) iterations and lags in the same
+  way. This is the cost of revealing on a tick. A timer would reveal sooner, but it cannot tell a
+  running solve from a finished one.
 - **Subscription pattern:** store-owned subscription, props-driven panel (the
   `FeaCasePickerDropdown` precedent — PRD §7 convention).
 

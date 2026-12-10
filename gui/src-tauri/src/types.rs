@@ -1780,9 +1780,8 @@ pub struct ModeShapeFrame {
 
 /// IPC payload for the `solver-progress` Tauri event channel (GR-016 ζ).
 ///
-/// Emitted at the end of each CG iteration (after the residual-norm update,
-/// before the convergence check) by the `solve_cg_with_progress` kernel callback.
 /// `TauriSolverProgressEmitter` in `main.rs` builds it and emits it on the channel.
+/// Producers and emit cadence: `docs/gui-event-channels/solver-progress.md` §3.
 ///
 /// Field names match the TypeScript `SolverProgress` interface in `gui/src/types.ts`
 /// exactly — no `serde(rename_all)` (PRD `docs/prds/v0_3/gui-event-channel-inventory.md`

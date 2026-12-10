@@ -1013,14 +1013,12 @@ export function subscribeFeaCaseToStore(
 /**
  * Subscribe to `solver-progress` Tauri events (GR-016 ζ).
  *
- * Emitted at the end of each CG iteration by `solve_cg_with_progress` in
- * `crates/reify-solver-elastic/src/solver.rs`.
- *
  * Uses the inline structural-shape-guard idiom (listen<unknown> +
  * isPlainObject + per-field type checks + console.warn drop on malformed),
  * mirroring `onFeaCaseChanged` (bridge.ts:699-715).
  *
- * Per-channel spec: docs/gui-event-channels/solver-progress.md
+ * Per-channel spec, including producers and emit cadence (§3):
+ * docs/gui-event-channels/solver-progress.md
  */
 export async function onSolverProgress(
   callback: (payload: SolverProgress) => void,
