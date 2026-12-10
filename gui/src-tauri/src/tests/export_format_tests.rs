@@ -13,7 +13,7 @@ fn assert_written(path: &Path) {
 }
 
 #[test]
-fn parse_export_format_accepts_exactly_the_shared_vocabulary() {
+fn parse_export_format_accepts_every_shared_spelling() {
     for spelling in ExportFormat::all_spellings() {
         assert_eq!(
             parse_export_format(spelling),
