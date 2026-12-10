@@ -31,6 +31,18 @@ pub(super) enum PragmaPolicy {
     Reject,
 }
 
+/// How a body reports an `ERROR` child.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ErrorNodeReport {
+    /// Each innermost fault, anchored to the `let` whose missing `;` fused two lines when
+    /// there is one (`Lowering::diagnose_error_node`).
+    LetAnchored,
+    /// One `syntax error in <context>: <excerpt>` at the `ERROR`'s first fault, for a body
+    /// whose `ERROR` starts at the token at fault and nests only LATER debris in inner
+    /// `ERROR`s (the flat-body policy #6156 pinned).
+    FirstFault,
+}
+
 /// One container kind's member-body policy.
 pub(super) struct MemberListSpec {
     /// Names the body in diagnostics (`… in structure body`).
@@ -43,6 +55,7 @@ pub(super) struct MemberListSpec {
     pub caller_owned: &'static [&'static str],
     pub annotations: AnnotationTarget,
     pub pragmas: PragmaPolicy,
+    pub error_nodes: ErrorNodeReport,
 }
 
 impl MemberListSpec {
@@ -118,6 +131,7 @@ pub(super) const STRUCTURE_BODY: MemberListSpec = MemberListSpec {
     caller_owned: &[],
     annotations: AnnotationTarget::ParamAndLet,
     pragmas: PragmaPolicy::Collect,
+    error_nodes: ErrorNodeReport::LetAnchored,
 };
 
 pub(super) const OCCURRENCE_BODY: MemberListSpec = MemberListSpec {
@@ -133,6 +147,7 @@ pub(super) const GUARDED_BLOCK: MemberListSpec = MemberListSpec {
     caller_owned: &[],
     annotations: AnnotationTarget::ParamAndLet,
     pragmas: PragmaPolicy::Reject,
+    error_nodes: ErrorNodeReport::LetAnchored,
 };
 
 pub(super) const TRAIT_BODY: MemberListSpec = MemberListSpec {
@@ -142,6 +157,7 @@ pub(super) const TRAIT_BODY: MemberListSpec = MemberListSpec {
     caller_owned: &[],
     annotations: AnnotationTarget::Fn,
     pragmas: PragmaPolicy::Collect,
+    error_nodes: ErrorNodeReport::LetAnchored,
 };
 
 /// R7′: a specialization body (also a keyed entry's override body) has neither a pragma nor
@@ -153,4 +169,83 @@ pub(super) const SPECIALIZATION_BODY: MemberListSpec = MemberListSpec {
     caller_owned: &["param_assignment"],
     annotations: AnnotationTarget::Reject,
     pragmas: PragmaPolicy::Reject,
+    error_nodes: ErrorNodeReport::LetAnchored,
+};
+
+/// Its `default_declaration`s and nested `structure_definition`s are separate fields of the
+/// purpose, lowered by the caller. An item the purpose grammar does not admit (`param`, `sub`)
+/// becomes one `ERROR` that starts at its keyword, while the inner `ERROR`s are recovery
+/// debris, so the report sits at the first fault.
+pub(super) const PURPOSE_BODY: MemberListSpec = MemberListSpec {
+    context: "purpose body",
+    wrapper: Some("purpose_member"),
+    members: &[
+        "constraint_declaration",
+        "let_declaration",
+        "minimize_declaration",
+        "maximize_declaration",
+        "guarded_block",
+        "purpose_application",
+    ],
+    caller_owned: &["default_declaration", "structure_definition"],
+    annotations: AnnotationTarget::Reject,
+    pragmas: PragmaPolicy::Collect,
+    error_nodes: ErrorNodeReport::FirstFault,
+};
+
+/// A constraint definition's items are not members: its params, lets and predicates are
+/// lowered by the caller under their own labels.
+pub(super) const CONSTRAINT_DEF_BODY: MemberListSpec = MemberListSpec {
+    context: "constraint body",
+    wrapper: None,
+    members: &[],
+    caller_owned: &[
+        "param_declaration",
+        "let_declaration",
+        "constraint_def_predicate",
+    ],
+    annotations: AnnotationTarget::Reject,
+    pragmas: PragmaPolicy::Collect,
+    error_nodes: ErrorNodeReport::FirstFault,
+};
+
+/// Its direction and frame settings are fields of the port, lowered by the caller.
+pub(super) const PORT_BODY: MemberListSpec = MemberListSpec {
+    context: "port body",
+    wrapper: None,
+    members: &[
+        "param_declaration",
+        "let_declaration",
+        "constraint_declaration",
+    ],
+    caller_owned: &["port_direction_setting", "port_frame_setting"],
+    annotations: AnnotationTarget::Reject,
+    pragmas: PragmaPolicy::Reject,
+    error_nodes: ErrorNodeReport::FirstFault,
+};
+
+/// Its overrides, resets and dispositions are fields of the derivation, lowered by the caller.
+pub(super) const DERIVED_BODY: MemberListSpec = MemberListSpec {
+    context: "derived body",
+    wrapper: None,
+    members: &["let_declaration", "constraint_declaration"],
+    caller_owned: &[
+        "derived_param_assignment",
+        "keep_disposition",
+        "exclude_disposition",
+    ],
+    annotations: AnnotationTarget::Reject,
+    pragmas: PragmaPolicy::Reject,
+    error_nodes: ErrorNodeReport::LetAnchored,
+};
+
+/// Lets and relations stay members, so the sketch keeps their source interleaving.
+pub(super) const SKETCH_BODY: MemberListSpec = MemberListSpec {
+    context: "sketch body",
+    wrapper: None,
+    members: &["let_declaration", "relation_member"],
+    caller_owned: &[],
+    annotations: AnnotationTarget::Reject,
+    pragmas: PragmaPolicy::Reject,
+    error_nodes: ErrorNodeReport::LetAnchored,
 };

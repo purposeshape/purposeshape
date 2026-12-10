@@ -112,7 +112,7 @@ const MUST_ERROR_RI_FIXTURES: &[MustErrorFixture] = &[
         path: "tests/prd-gate/fixtures/decl_passes_purpose_body_sub_swallowed.ri",
         kind: MustErrorKind::CstFault,
         reason: "compiler-declaration-passes B4 evidence: a `sub` in a purpose body is an \
-                 ERROR the lowering drops silently",
+                 ERROR, reported by the purpose body's ERROR arm",
     },
     MustErrorFixture {
         path: "tests/prd-gate/fixtures/slc_annotation_arg_fault.ri",

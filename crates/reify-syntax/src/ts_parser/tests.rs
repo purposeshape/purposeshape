@@ -1704,10 +1704,11 @@ fn lower_port_body_directly(source: &str) -> Vec<ParseError> {
 
 #[test]
 fn lower_port_body_catch_all_emits_for_unexpected_named_children() {
-    // Pass a constraint_definition node to lower_port_body. Its named
-    // children (identifier, param_declaration, constraint_def_predicate)
-    // don't match any port_body arm and should hit the catch-all.
-    let source = "constraint def Eq { param x: Length  x > 0 }";
+    // Pass a constraint_definition node to lower_port_body. Its body's
+    // constraint_def_predicate members match no port_body kind and should hit
+    // the catch-all, one diagnostic each; its param_declaration is a port-body
+    // member and is lowered.
+    let source = "constraint def Eq { param x: Length  x > 0  x < 9 }";
     let mut ts_parser = tree_sitter::Parser::new();
     ts_parser
         .set_language(&tree_sitter_reify::language().into())
@@ -1729,8 +1730,8 @@ fn lower_port_body_catch_all_emits_for_unexpected_named_children() {
     let errors = lowering.errors.borrow();
     assert!(
         errors.len() >= 2,
-        "expected at least 2 diagnostics (identifier and constraint_def_predicate \
-         are unexpected in port body; param_declaration is handled), got {}: {:?}",
+        "expected at least 2 diagnostics (both constraint_def_predicates are \
+         unexpected in port body; param_declaration is handled), got {}: {:?}",
         errors.len(),
         errors
     );
