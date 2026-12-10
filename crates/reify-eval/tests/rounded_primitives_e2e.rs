@@ -38,15 +38,16 @@
 //!
 //! Self-skips (non-failing) when `reify_kernel_occt::OCCT_AVAILABLE` is false.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+#[path = "common/kernel_recording.rs"]
+mod kernel_recording;
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_eval::{BuildScheduler, Engine};
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Value};
-use reify_test_support::kernel_doubles::ObservingKernel;
 use reify_test_support::{compile_source, errors_only};
+
+use kernel_recording::{Recorded, recording_kernel, volume};
 
 // Litter-tray dimensions — the task's observable-signal example
 // (`examples/litter_tray.ri`).
@@ -74,6 +75,16 @@ fn parse_bbox_z(s: &str) -> (f64, f64) {
         }
     }
     (zmin, zmax)
+}
+
+/// The bounding box's (zmin, zmax) (SI metres) `kernel` reports for `handle`
+/// when both are finite; `None` for a failed query.
+fn bbox_z(kernel: &dyn GeometryKernel, handle: GeometryHandleId) -> Option<(f64, f64)> {
+    let Ok(Value::String(s)) = kernel.query(&GeometryQuery::BoundingBox(handle)) else {
+        return None;
+    };
+    let (zmin, zmax) = parse_bbox_z(&s);
+    (zmin.is_finite() && zmax.is_finite()).then_some((zmin, zmax))
 }
 
 /// The realization root's op kind, cached volume, cached bbox z-span, and
@@ -104,8 +115,10 @@ fn build_and_capture_root(source: &str) -> RootSignal {
         errors_only(&compiled)
     );
 
-    let (kernel, recording) =
-        recording_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
+    let (kernel, recording) = recording_kernel(
+        Box::new(reify_kernel_occt::OcctKernelHandle::spawn()),
+        |kernel, handle| (volume(kernel, handle), bbox_z(kernel, handle)),
+    );
 
     let mut engine = Engine::new(
         reify_eval::SolverPosture::SolverFree,
@@ -127,33 +140,26 @@ fn build_and_capture_root(source: &str) -> RootSignal {
     );
 
     let recording = recording.lock().unwrap();
-    let Recording {
-        ops,
-        op_handles,
-        volumes,
-        bboxes,
-    } = &*recording;
-
-    let last_op = ops
+    let Recorded {
+        op: last_op,
+        handle: last_handle,
+        measured: (root_volume, root_bbox_z),
+    } = recording
         .last()
-        .unwrap_or_else(|| panic!("the recording kernel captured no ops for source:\n{source}"))
-        .clone();
-    let last_handle = *op_handles
-        .last()
-        .expect("op_handles parallels ops; non-empty since ops is non-empty");
-    let volume = *volumes.get(&last_handle).unwrap_or_else(|| {
+        .unwrap_or_else(|| panic!("the recording kernel captured no ops for source:\n{source}"));
+    let root_volume = root_volume.unwrap_or_else(|| {
+        let volumes: Vec<_> = recording.iter().map(|r| (r.handle, r.measured.0)).collect();
         panic!(
             "no cached volume for the realization root's handle ({last_handle:?}); \
-             last op: {last_op:?}; all cached volumes: {volumes:?}"
+             last op: {last_op:?}; all recorded volumes: {volumes:?}"
         )
     });
-    let bbox_z = bboxes.get(&last_handle).copied();
     let geometry_output_len = result.geometry_output.as_ref().map_or(0, |s| s.len());
 
     RootSignal {
-        last_op,
-        volume,
-        bbox_z,
+        last_op: last_op.clone(),
+        volume: root_volume,
+        bbox_z: *root_bbox_z,
         geometry_output_len,
     }
 }
@@ -312,77 +318,4 @@ fn rounded_rect_extrude_volume_matches_rounded_box() {
         ext.volume,
         rb.volume
     );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// recording_kernel: an ObservingKernel — adapted from
-// `fillet_curated_edges_e2e.rs`'s recorder, extended to ALSO cache each
-// successful op's bounding-box z-span (not just volume), since this test needs
-// both signals and neither relies on the engine's `result.values` cell-fold
-// (see module docs).
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// What [`recording_kernel`] saw: every SUCCESSFUL [`GeometryOp`] dispatched
-/// through [`execute`](GeometryKernel::execute) or
-/// [`execute_with_history`](GeometryKernel::execute_with_history), its handle,
-/// and each success's volume and bbox z-span queried directly against the
-/// inner kernel.
-#[derive(Default)]
-struct Recording {
-    /// Successfully-executed ops (parallel to `op_handles`).
-    ops: Vec<GeometryOp>,
-    /// Handle ID for each successfully-executed op (parallel to `ops`).
-    op_handles: Vec<GeometryHandleId>,
-    /// Cached volumes (m³) for each handle that had a successful, finite,
-    /// positive `GeometryQuery::Volume` response from the inner kernel.
-    volumes: HashMap<GeometryHandleId, f64>,
-    /// Cached bounding-box (zmin, zmax) (SI metres) for each handle that had
-    /// a successful, finite `GeometryQuery::BoundingBox` response.
-    bboxes: HashMap<GeometryHandleId, (f64, f64)>,
-}
-
-impl Recording {
-    /// Record a successful op + its handle, and cache its volume and bbox
-    /// z-span from the inner kernel.
-    ///
-    /// Non-volume-queryable / non-bbox-queryable shapes or query errors are
-    /// silently skipped — the corresponding cache entry is simply absent.
-    fn record_success(
-        &mut self,
-        inner: &dyn GeometryKernel,
-        op: &GeometryOp,
-        handle_id: GeometryHandleId,
-    ) {
-        self.ops.push(op.clone());
-        self.op_handles.push(handle_id);
-
-        if let Ok(Value::Real(v)) = inner.query(&GeometryQuery::Volume(handle_id))
-            && v.is_finite()
-            && v > 0.0
-        {
-            self.volumes.insert(handle_id, v);
-        }
-        if let Ok(Value::String(s)) = inner.query(&GeometryQuery::BoundingBox(handle_id)) {
-            let (zmin, zmax) = parse_bbox_z(&s);
-            if zmin.is_finite() && zmax.is_finite() {
-                self.bboxes.insert(handle_id, (zmin, zmax));
-            }
-        }
-    }
-}
-
-/// Wrap `inner` in an [`ObservingKernel`] that forwards every call unchanged
-/// and records each successful execute into the returned [`Recording`];
-/// failed ops are NOT recorded.
-fn recording_kernel(
-    inner: Box<dyn GeometryKernel>,
-) -> (ObservingKernel<dyn GeometryKernel>, Arc<Mutex<Recording>>) {
-    let recording = Arc::new(Mutex::new(Recording::default()));
-    let sink = Arc::clone(&recording);
-    let kernel = ObservingKernel::new(inner).on_execute(move |inner, op, result| {
-        if let Ok(handle) = result {
-            sink.lock().unwrap().record_success(inner, op, handle.id);
-        }
-    });
-    (kernel, recording)
 }

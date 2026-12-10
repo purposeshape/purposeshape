@@ -30,16 +30,14 @@
 // intentional and is the prerequisite (`pre-1`) deliverable.
 #![allow(dead_code)]
 
+#[path = "../common/kernel_recording.rs"]
+mod kernel_recording;
+
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::{BuildResult, BuildScheduler, Engine};
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, Satisfaction, Value};
 use reify_test_support::{MockGeometryKernel, compile_source, compile_source_with_stdlib, errors_only};
-
-// Used ONLY by the real-OCCT `occt_op_recorder` (steps 1/3/5).
-use std::sync::{Arc, Mutex};
-
-use reify_test_support::kernel_doubles::ObservingKernel;
 
 /// Compile `source`, build it on a FRESH engine under the given `scheduler`
 /// with the supplied `kernel`, and return the full [`BuildResult`]
@@ -1306,33 +1304,14 @@ fn geometry_sibling_realization_cycle_produces_error_diagnostics() {
 // curated Fillet op(s) dispatched with a resolved, non-empty edge list.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Wrap `inner` in an [`ObservingKernel`] that forwards every call unchanged
-/// and records every SUCCESSFUL [`GeometryOp`] dispatched through `execute` /
-/// `execute_with_history` into the returned log. A trimmed sibling of the
-/// `recording_kernel` in `fillet_curated_edges_e2e.rs` (ops only — these
-/// scenario tests assert on the recorded Fillet edge lists, not volumes).
+/// Compile `source`, assert it typechecks clean, then build it on a FRESH engine
+/// under real OCCT + `UnifiedDag` wrapped in a
+/// [`kernel_recording::recording_kernel`] that measures nothing: these scenario
+/// tests assert on the recorded Fillet edge lists, not volumes. Returns the
+/// `(BuildResult, recorded_ops)` pair. Callers self-skip when `!OCCT_AVAILABLE`.
 ///
 /// Ops are recorded ONLY on success, so a failed curated fillet (selector Undef /
 /// unresolvable GeomRef) records NO Fillet op — exactly the RED signal.
-fn occt_op_recorder(
-    inner: Box<dyn GeometryKernel>,
-) -> (
-    ObservingKernel<dyn GeometryKernel>,
-    Arc<Mutex<Vec<GeometryOp>>>,
-) {
-    let ops = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&ops);
-    let kernel = ObservingKernel::new(inner).on_execute(move |_, op, result| {
-        if result.is_ok() {
-            sink.lock().unwrap().push(op.clone());
-        }
-    });
-    (kernel, ops)
-}
-
-/// Compile `source`, assert it typechecks clean, then build it on a FRESH engine
-/// under real OCCT + `UnifiedDag` wrapped in an [`occt_op_recorder`]. Returns the
-/// `(BuildResult, recorded_ops)` pair. Callers self-skip when `!OCCT_AVAILABLE`.
 fn build_occt_recording(source: &str) -> (BuildResult, Vec<GeometryOp>) {
     let compiled = compile_source(source);
     assert!(
@@ -1340,12 +1319,19 @@ fn build_occt_recording(source: &str) -> (BuildResult, Vec<GeometryOp>) {
         "fixture should typecheck with no errors, got: {:#?}",
         errors_only(&compiled)
     );
-    let (recorder, ops_ref) =
-        occt_op_recorder(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
+    let (recorder, recording) = kernel_recording::recording_kernel(
+        Box::new(reify_kernel_occt::OcctKernelHandle::spawn()),
+        |_, _| (),
+    );
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), Some(Box::new(recorder)));
     engine.set_build_scheduler(BuildScheduler::UnifiedDag);
     let result = engine.build(&compiled, ExportFormat::Step);
-    let ops = ops_ref.lock().unwrap().clone();
+    let ops = recording
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.op.clone())
+        .collect();
     (result, ops)
 }
 
