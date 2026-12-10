@@ -595,9 +595,12 @@ otherwise it records `SweepState::NotRun{reason}` and returns.
   (`centered_primitives_e2e.rs`, the `harness_occt_measurement` extrude/loft tests). ε also times
   `AddOptimal` against `Add` on a BSpline-heavy example and records the ratio in its description
   (selectors call it). `is_bounded`'s own `Add` is out of scope (a predicate, not a measurement).
+  As built, the selector-internal reads moved off `BoundingBox` onto
+  `GeometryQuery::ConservativeBoundingBox`, which keeps `Add`; see §11 Q7, "Resolved (ε #8492)".
 - **Stdlib `stock.ri`** (new module beside `standard_stock.ri`, registered in
-  `crates/reify-compiler/src/stdlib_loader.rs` **before** `std.determinacy.purposes`, which must stay
-  last; it ships as `std.stock.sheet` (file `stock.ri`), because `std.stock` is `standard_stock.ri`):
+  `crates/reify-compiler/src/stdlib_loader.rs`, where registration order is semantically inert and
+  the module's declared path must equal its registration name (`E_MODULE_PATH_MISMATCH`); it ships
+  as `std.stock.sheet` (file `stock.ri`), because `std.stock` is `standard_stock.ri`):
   - `structure def SheetStock { param material : String; param thickness : Length; param width :
     Length; param length : Length; param price : Money }` — a priced sheet; `material` matches
     `Material.name`.
@@ -1042,4 +1045,7 @@ dep-gated on instantiation-value-flow.
    legacy `BRepBndLib::Add(shape, box)`, an enclosing box enlarged by sub-shape tolerances, and the
    three selector-internal readers use it: `edges_at_height`, `extremal_by_bbox` and `point_on_edge`.
    Exactness scope: the tight box is exact on analytic faces and keeps a ≈1e-7 m residual on torus
-   and B-spline faces; θ1 documents that scope for authors.
+   and B-spline faces; θ1 documents that scope for authors. A shape with a face that has no surface
+   (a triangulation-only face, as OCCT's STEP reader builds from AP242 tessellated geometry) gets the
+   conservative `Add` box from `BoundingBox` too, because `AddOptimal` without triangulation skips
+   such a face.
