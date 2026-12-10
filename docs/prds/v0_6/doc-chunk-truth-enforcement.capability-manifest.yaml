@@ -10,7 +10,7 @@ tasks:
   title: "Consolidate doc-chunk smoke tests into harness_doc_chunks.rs (C1 contract; reverse #5364's baseline grandfather)"
   capabilities:
   - name: harness-root-consolidates
-    binding: "capability→producer (this leaf) — C1 contract test_harness_kloc_cap.sh sanctions harness_<subsystem>.rs by name; 4 in-crate precedents on main; absorbed module declared under original stem preserves selectors CORRECTED 2026-12-10 by #9400: cargo-native-harness-layout β₄ moved the root to crates/reify-compiler/tests/harness_doc_chunks/main.rs, where a member is a bare `mod <stem>;` line; delivered_check.paths names both root shapes and a grep row matches when any path matches. Pattern and expect unchanged."
+    binding: "capability→producer (this leaf) — C1 contract test_harness_kloc_cap.sh sanctions harness_<subsystem>.rs by name; 4 in-crate precedents on main; absorbed module declared under original stem preserves selectors. CORRECTED 2026-12-10 by #9400: cargo-native-harness-layout β₄ moved the root to crates/reify-compiler/tests/harness_doc_chunks/main.rs, where a member is a bare `mod <stem>;` line; delivered_check.paths names both root shapes and a grep row matches when any path matches. Pattern and expect unchanged."
     verdict: PASS
     delivered_check:
       kind: grep
@@ -39,7 +39,7 @@ tasks:
   title: "Chunk fence-gate module + one-time explicit-tag retag sweep of all language-reference fences"
   capabilities:
   - name: fence-gate-module-wired
-    binding: "capability→producer (this leaf) — fence_gate.rs declared from the α harness root; compile_source_with_stdlib exists (used by landed geometry_chunk_smoke.rs); chunks dir reachable via the examples_smoke CARGO_MANIFEST_DIR idiom CORRECTED 2026-12-10 by #9400: cargo-native-harness-layout β₄ moved the root to crates/reify-compiler/tests/harness_doc_chunks/main.rs, where a member is a bare `mod <stem>;` line; delivered_check.paths names both root shapes and a grep row matches when any path matches. Pattern and expect unchanged."
+    binding: "capability→producer (this leaf) — fence_gate.rs declared from the α harness root; compile_source_with_stdlib exists (used by landed geometry_chunk_smoke.rs); chunks dir reachable via the examples_smoke CARGO_MANIFEST_DIR idiom. CORRECTED 2026-12-10 by #9400: cargo-native-harness-layout β₄ moved the root to crates/reify-compiler/tests/harness_doc_chunks/main.rs, where a member is a bare `mod <stem>;` line; delivered_check.paths names both root shapes and a grep row matches when any path matches. Pattern and expect unchanged."
     verdict: PASS
     delivered_check:
       kind: grep
