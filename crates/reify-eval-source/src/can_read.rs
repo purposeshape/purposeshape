@@ -863,10 +863,11 @@ impl<'d> Pass<'d> {
 
 /// The unknowns the table `table` of `frame`'s instance holds that its
 /// `problem` cannot list yet: those written as an applied constraint
-/// definition's or an applied purpose's `auto` argument, or as a
-/// constructor's that has no anchor in `anchored`, in the units of
-/// `table`'s members, its subs' placements and its connectors' arguments,
-/// and with `arguments` those its subs' arguments write.
+/// definition's or an applied purpose's `auto` argument, a port's cells
+/// written `auto`, or as a constructor's that has no anchor in `anchored`,
+/// in the units of `table`'s members, its subs' placements, its
+/// connectors' arguments and its ports' cells, and with `arguments` those
+/// its subs' arguments write.
 fn unlisted_in_units(
     frame: Frame<'_>,
     table: &MemberTable,
@@ -904,6 +905,19 @@ fn unlisted_in_units(
         }
         if let Some(connector) = member.connector() {
             units.extend(connector.arguments.iter().flat_map(argument_units));
+        }
+        if let (Some(body), Some(port)) = (&member.port, &member.name) {
+            walk(&body.cells, &mut Vec::new(), &mut |cell, _| {
+                if cell.unknown
+                    && let Some(name) = &cell.name
+                {
+                    found.push(UnlistedUnknown::PortCell {
+                        port: port.clone(),
+                        cell: name.clone(),
+                    });
+                }
+                units.extend(own_units(cell));
+            });
         }
         for unit in units {
             let unlisted = anchored.unlisted(unit, frame.units.get(unit));

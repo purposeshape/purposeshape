@@ -33,6 +33,7 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, identifier};
 use crate::objective::Sense;
+use crate::port_body::{self, PortBody};
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
@@ -97,6 +98,9 @@ pub struct Member {
     /// ([`crate::sub_placement`]); `None` for every other member, and for a
     /// sub the braces it is written in reject.
     pub at: Option<At>,
+    /// What a port's body writes ([`crate::port_body`]); `None` for every
+    /// other form, and for a port the braces it is written in reject.
+    pub port: Option<PortBody>,
     /// The members a guarded group holds (its then-members, then its
     /// else-members) or a match group holds (one branch per arm); empty for
     /// every other kind. Which are alternatives,
@@ -130,7 +134,8 @@ impl Member {
     }
 
     /// The tables written inside this member: a group's branches, then the
-    /// braces of a single sub, or of each entry of a keyed one.
+    /// braces of a single sub, or of each entry of a keyed one, then a
+    /// port's body.
     pub(crate) fn held_tables(&self) -> impl Iterator<Item = &MemberTable> {
         let entries = match &self.collection {
             Some(CollectionMember::Keyed(entries)) => entries.as_slice(),
@@ -140,6 +145,7 @@ impl Member {
             .iter()
             .chain(&self.braces)
             .chain(entries.iter().filter_map(|entry| entry.braces.as_ref()))
+            .chain(self.port.iter().map(|port| &port.cells))
     }
 
     /// The module whose bindings the names written in this member's form
@@ -392,6 +398,7 @@ pub(crate) fn lower_definition<'p, 'm>(
                 under_guard: false,
                 in_alternative: false,
                 braces: None,
+                port: None,
                 held_by_rejected: false,
             };
             lowering.member(member.decl, &written)
@@ -482,6 +489,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         collection: None,
         connection: None,
         at: None,
+        port: None,
         branches: Vec::new(),
         braces: None,
         rejected: false,
@@ -506,6 +514,10 @@ struct WrittenIn<'l, 'm> {
     /// The braces the members are written in, a sub's or a keyed entry's;
     /// `None` for a definition's own members.
     braces: Option<&'l BracesIn<'l, 'm>>,
+    /// The port whose body the members are written in; `None` outside a
+    /// port's body. There `under_guard` says whether a group of the body
+    /// holds them.
+    port: Option<&'l str>,
     /// Whether the braces reject a member that holds the members: they are
     /// rejected with it, and judged no further.
     held_by_rejected: bool,
@@ -522,6 +534,7 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             under_guard: false,
             in_alternative: false,
             braces: None,
+            port: None,
             held_by_rejected: false,
         }
     }
@@ -536,6 +549,7 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             under_guard: true,
             in_alternative: self.in_alternative || alternative,
             braces: self.braces,
+            port: self.port,
             held_by_rejected: self.held_by_rejected,
         }
     }
@@ -550,6 +564,7 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             under_guard: self.under_guard,
             in_alternative: self.in_alternative,
             braces: self.braces,
+            port: self.port,
             held_by_rejected: true,
         }
     }
@@ -567,7 +582,35 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             under_guard: self.under_guard,
             in_alternative: self.in_alternative,
             braces: Some(braces),
+            port: self.port,
             held_by_rejected: false,
+        }
+    }
+
+    /// Where the members of the body of the port `port`, written here, are
+    /// written.
+    fn in_port<'b>(&self, port: &'b str) -> WrittenIn<'b, 'm>
+    where
+        'l: 'b,
+    {
+        WrittenIn {
+            origin: self.origin.clone(),
+            names: self.names,
+            trait_declaration: self.trait_declaration,
+            under_guard: false,
+            in_alternative: self.in_alternative,
+            braces: self.braces,
+            port: Some(port),
+            held_by_rejected: self.held_by_rejected,
+        }
+    }
+
+    /// The name the existing compile gives the cell `name` written here:
+    /// `port.name` in a port's body.
+    fn cell_name(&self, name: &str) -> String {
+        match self.port {
+            Some(port) => format!("{port}.{name}"),
+            None => name.to_string(),
         }
     }
 }
@@ -736,7 +779,8 @@ impl Lowering<'_> {
             Some(braces) => braces.scope,
             None => Some(&definition_scope),
         }
-        .filter(|_| !written.in_alternative && !rejected);
+        .filter(|_| !written.in_alternative && !rejected)
+        .filter(|_| written.port.is_none() || port_body::has_units(decl, written.under_guard));
         let guard = self.guard(decl, own, written.braces);
         let form = if rejected {
             self.rejected_member(decl, written)
@@ -749,7 +793,7 @@ impl Lowering<'_> {
         };
         let existing_type = name
             .filter(|_| written.braces.is_none())
-            .and_then(|name| self.names.cell_type(name));
+            .and_then(|name| self.names.cell_type(&written.cell_name(name)));
         let counted = self.counted(decl, written);
         let kind = match (counted, &applied_constraint) {
             (Some(_), _) => MemberKind::CountConstraint,
@@ -806,6 +850,16 @@ impl Lowering<'_> {
             ),
             _ => None,
         };
+        let port = match decl {
+            MemberDecl::Port(port) if !rejected => Some(port_body::lower(port, |members| {
+                let numbered = (self.next_guard, self.next_connect);
+                (self.next_guard, self.next_connect) = (0, 0);
+                let cells = self.table(members, &written.in_port(&port.name));
+                (self.next_guard, self.next_connect) = numbered;
+                cells
+            })),
+            _ => None,
+        };
         let (arguments, braces, applied) = match decl {
             _ if rejected => (Vec::new(), None, None),
             MemberDecl::Sub(sub) if !sub.is_collection && sub.keyed_members.is_empty() => {
@@ -821,6 +875,7 @@ impl Lowering<'_> {
         };
         if let MemberDecl::Sub(sub) = decl
             && written.braces.is_none()
+            && written.port.is_none()
             && !sub.is_collection
             && sub.keyed_members.is_empty()
             && let DeclaredType::Definition(target) = &form.declared_type
@@ -850,6 +905,7 @@ impl Lowering<'_> {
             collection,
             connection: connected.map(|connected| connected.connection),
             at,
+            port,
             branches: form.branches,
             braces,
             rejected,
@@ -895,7 +951,7 @@ impl Lowering<'_> {
         let MemberDecl::Constraint(constraint) = decl else {
             return None;
         };
-        if written.braces.is_some() {
+        if written.braces.is_some() || written.port.is_some() {
             return None;
         }
         count_constraint::counted(&constraint.expr, &self.collections.lists())
@@ -1293,6 +1349,9 @@ impl Lowering<'_> {
                     WrittenMember::new(DeclaredType::Value(Type::Error))
                         .with_unit(OwnUnit::Withheld)
                 }
+                (None, None) if written.port.is_some() => {
+                    WrittenMember::new(self.cell_type(&binding.name, binding.span, written))
+                }
                 (None, None) => self.untyped_let(binding, written),
             },
             MemberDecl::ConstraintInst(_) | MemberDecl::Constraint(_) => {
@@ -1330,27 +1389,29 @@ impl Lowering<'_> {
     }
 
     /// The existing compile's resolution of the written type of the cell
-    /// `name`: the definition's cell of that name, or for a member a trait
-    /// declares and the definition has no cell of, the trait's. An
-    /// unresolved type is reported and kept as [`Type::Error`].
+    /// `name`: the definition's cell of that name, `port.name` in a port's
+    /// body, or for a member a trait declares and the definition has no
+    /// cell of, the trait's. An unresolved type is reported and kept as
+    /// [`Type::Error`].
     fn cell_type(
         &mut self,
         name: &str,
         span: SourceSpan,
         written: &WrittenIn<'_, '_>,
     ) -> DeclaredType {
-        let resolved = match self.names.cell_type(name) {
+        let cell = written.cell_name(name);
+        let resolved = match self.names.cell_type(&cell) {
             Some(ty) => Some(ty),
             None => written
                 .trait_declaration
-                .and_then(|declared| trait_cell_type(declared, name)),
+                .and_then(|declared| trait_cell_type(declared, &cell)),
         };
         match resolved {
             Some(ty) if *ty != Type::Error => DeclaredType::Value(ty.clone()),
             _ => {
                 self.report(
                     DiagnosticCode::UnresolvedType,
-                    format!("the type of `{name}` does not resolve"),
+                    format!("the type of `{cell}` does not resolve"),
                     span,
                 );
                 DeclaredType::Value(Type::Error)

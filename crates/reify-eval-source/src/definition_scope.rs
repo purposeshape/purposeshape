@@ -319,17 +319,22 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
 }
 
 /// The type the existing compile gave the cell `name` of `template`, from its
-/// value cells, its guarded groups' members or its match-arm groups.
+/// value cells, its guarded groups' members, its ports' members, which it
+/// names `port.cell`, or its match-arm groups.
 pub(crate) fn template_cell_type<'t>(
     template: &'t TopologyTemplate,
     name: &str,
 ) -> Option<&'t Type> {
-    let cells = template.value_cells.iter().chain(
-        template
-            .guarded_groups
-            .iter()
-            .flat_map(|g| g.member_decls()),
-    );
+    let cells = template
+        .value_cells
+        .iter()
+        .chain(
+            template
+                .guarded_groups
+                .iter()
+                .flat_map(|g| g.member_decls()),
+        )
+        .chain(template.ports.iter().flat_map(|port| &port.members));
     cells
         .filter(|cell| cell.id.member == name)
         .map(|cell| &cell.cell_type)

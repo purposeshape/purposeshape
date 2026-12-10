@@ -430,7 +430,10 @@ fn refusals(ends: &[Resolution<'_>; 2], written: &ConnectWritten<'_, '_>) -> Vec
 /// The one error for a connect whose ends `in_cells`, each a root and where
 /// it is written, are values held in cells.
 fn held_in_cells(in_cells: &[(&str, SourceSpan)]) -> Diagnostic {
-    let named: Vec<String> = in_cells.iter().map(|(root, _)| format!("`{root}`")).collect();
+    let named: Vec<String> = in_cells
+        .iter()
+        .map(|(root, _)| format!("`{root}`"))
+        .collect();
     let what = match named.as_slice() {
         [one] => format!("{one} is a value held in a cell, write it as a sub"),
         [first @ .., last] => format!(

@@ -33,6 +33,7 @@ mod member_kind;
 mod member_table;
 mod module_context;
 mod objective;
+mod port_body;
 mod program_modules;
 mod purpose_application;
 mod purpose_body;
@@ -72,6 +73,7 @@ pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
 };
 pub use objective::Sense;
+pub use port_body::PortBody;
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
