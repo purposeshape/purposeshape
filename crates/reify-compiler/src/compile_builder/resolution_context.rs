@@ -38,7 +38,7 @@ pub(crate) fn resolution_context<'a>(
     // #5429 / PRD docs/prds/v0_6/uniform-member-access.md §4 M5, D8: a MODULE-LOCAL
     // `enum N` shadows a PRELUDE `structure def N` in declared-type positions, so
     // `enum Fit` + `param fit : Fit` lowers to Type::Enum("Fit") rather than being
-    // conflated with std.tolerancing's `structure def Fit` (stdlib/tolerancing.ri:268).
+    // conflated with std.tolerancing's `structure def Fit` (`stdlib/tolerancing.ri`).
     // The set-construction rules (local-only, minus local structure names) live in ONE
     // place — see `enums_phase::build_local_enum_shadow_set`. Oracles:
     // tests/harness_langcore/enum_ctor_param_binding_tests.rs.
@@ -75,8 +75,9 @@ pub(crate) fn resolution_context<'a>(
         prelude_refs,
         &decl_refs.unit_refs,
     );
-    // Mirror the resolution_enums gate (lib.rs:270-277): when prelude_refs is
-    // empty (#no_prelude pragma or empty prelude), pass &[] so prelude aliases
+    // Mirror the `resolution_enums` gate (`compile_with_prelude_context_checked_with_config`
+    // passes `prelude_refs` to `enums_phase::bind_resolution_enums`): when prelude_refs
+    // is empty (#no_prelude pragma or empty prelude), pass &[] so prelude aliases
     // are not seeded — consistent with how units, enums, traits, and functions
     // suppress prelude contribution when the pragma is active.
     let prelude_aliases = if prelude_refs.is_empty() {
