@@ -1227,6 +1227,7 @@ mod tests {
     use super::test_support::RecordingSink;
     use super::*;
     use crate::test_fixtures::test_uri;
+    use crate::workspace::WorkspaceRoots;
     use tower_lsp::LspService;
 
     /// Create a test LspService with NoOpSink (reduces boilerplate across tests).
@@ -1425,41 +1426,49 @@ mod tests {
         assert!(result.capabilities.completion_provider.is_some());
     }
 
+    /// `initialize` resolves the workspace's import roots once, as one value:
+    /// an explicit `stdlibPath` wins over the dev fallback, and without a
+    /// `rootUri` there are no roots, whatever `stdlibPath` says.
     #[tokio::test]
-    async fn initialize_stores_workspace_root_from_root_uri() {
-        let (service, _socket) = test_service();
-        let server = service.inner();
-
+    async fn initialize_resolves_the_workspace_roots_once() {
+        let root = std::path::PathBuf::from("/home/user/project");
         let root_uri = Url::parse("file:///home/user/project").unwrap();
-        let params = InitializeParams {
-            root_uri: Some(root_uri),
-            ..Default::default()
-        };
-        server.initialize(params).await.unwrap();
-
-        let state = server.state().read().await;
-        let ws_root = state
-            .workspace_root
-            .as_ref()
-            .expect("workspace_root should be set after initialize with root_uri");
-        assert_eq!(ws_root, &std::path::PathBuf::from("/home/user/project"));
-    }
-
-    #[tokio::test]
-    async fn initialize_without_root_uri_leaves_workspace_root_none() {
-        let (service, _socket) = test_service();
-        let server = service.inner();
-
-        server
-            .initialize(InitializeParams::default())
-            .await
-            .unwrap();
-
-        let state = server.state().read().await;
-        assert!(
-            state.workspace_root.is_none(),
-            "workspace_root should be None when no root_uri provided"
-        );
+        let custom_stdlib = serde_json::json!({"stdlibPath": "/custom/stdlib"});
+        let cases = [
+            (
+                "rootUri and stdlibPath",
+                Some(root_uri.clone()),
+                Some(custom_stdlib.clone()),
+                Some(WorkspaceRoots {
+                    root: root.clone(),
+                    stdlib_root: std::path::PathBuf::from("/custom/stdlib"),
+                }),
+            ),
+            (
+                "rootUri only",
+                Some(root_uri),
+                None,
+                Some(WorkspaceRoots {
+                    root: root.clone(),
+                    stdlib_root: reify_compiler::module_dag::dev_stdlib_root(&root),
+                }),
+            ),
+            ("stdlibPath only", None, Some(custom_stdlib), None),
+            ("neither", None, None, None),
+        ];
+        for (case, root_uri, initialization_options, expected) in cases {
+            let (service, _socket) = test_service();
+            let server = service.inner();
+            server
+                .initialize(InitializeParams {
+                    root_uri,
+                    initialization_options,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(server.state().read().await.workspace, expected, "{case}");
+        }
     }
 
     /// The client's `workspace.workspaceEdit.documentChanges` capability decides
@@ -2873,46 +2882,6 @@ mod tests {
         assert!(
             state.documents.get(&uri).is_none(),
             "document should be removed after did_close"
-        );
-    }
-
-    #[tokio::test]
-    async fn initialize_stores_stdlib_path_from_initialization_options() {
-        let (service, _socket) = test_service();
-        let server = service.inner();
-
-        server
-            .initialize(InitializeParams {
-                initialization_options: Some(serde_json::json!({"stdlibPath": "/custom/stdlib"})),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-
-        let state = server.state().read().await;
-        assert_eq!(
-            state.stdlib_path,
-            Some(PathBuf::from("/custom/stdlib")),
-            "stdlib_path should be parsed from initialization_options"
-        );
-    }
-
-    #[tokio::test]
-    async fn initialize_without_options_has_no_stdlib_path() {
-        let (service, _socket) = test_service();
-        let server = service.inner();
-
-        server
-            .initialize(InitializeParams {
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-
-        let state = server.state().read().await;
-        assert!(
-            state.stdlib_path.is_none(),
-            "stdlib_path should be None when initialization_options are absent"
         );
     }
 
