@@ -24,11 +24,6 @@
 //!     6-vector twist suitable for stacking into a Newton residual.
 //!   * [`joint_range_midpoint`] — joint-range midpoint for fresh-snapshot
 //!     start strategy; recurses through `coupling` joints to the parent.
-//!   * [`per_joint_jacobian_local`] — wraps the existing `joint_jacobian`
-//!     builtin to return an analytic per-joint twist column as `[f64; 6]`.
-//!     Returns `None` for joint kinds that lack an analytic form (used as
-//!     the FD-fallback signal once task 4–7's spherical/cylindrical/planar
-//!     joints land).
 //!   * [`chain_jacobian_fd`] — central-difference chain Jacobian, one
 //!     `[f64; 6]` column per free joint index.
 //!
@@ -43,9 +38,6 @@
 //! coupling, fixed); planar, spherical, and cylindrical are deferred to PRD
 //! v0.2 kinematic task 2 (taskmaster #2670 — "FD fallback for multi-DOF
 //! kinds") because their f64-per-joint scalar representation is insufficient.
-//! The analytic per-joint twist column is exposed via [`per_joint_jacobian_local`]
-//! for future adjoint-transport composition; that optimisation is out of scope
-//! for this task and deferred for future consideration.
 //!
 //! See `docs/prds/v0_2/kinematic-constraints.md` §"Loop-closure solver" for the
 //! design rationale and convergence-tolerance defaults (1 µm position, 1 µrad
