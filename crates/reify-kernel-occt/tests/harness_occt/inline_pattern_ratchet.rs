@@ -1485,6 +1485,7 @@ const ROW_IX: HomedRow = HomedRow {
         "query_centroid",
         "query_face_centroid",
         "query_bbox",
+        "query_bbox_conservative",
         "query_distance",
         "query_moment_of_inertia",
         "query_inertia_tensor",
@@ -1497,9 +1498,11 @@ const ROW_IX: HomedRow = HomedRow {
         ("query.rs", "query"),
         ("query.rs", "volume_measurement"),
         ("query.rs", "bounds"),
+        ("query.rs", "conservative_bounds"),
     ],
     baseline: 0,
-    remedy: "answer through query::query / query::volume_measurement / query::bounds",
+    remedy: "answer through query::query / query::volume_measurement / query::bounds / \
+             query::conservative_bounds",
 };
 
 #[test]

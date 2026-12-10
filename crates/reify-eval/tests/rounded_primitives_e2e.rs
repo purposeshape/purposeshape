@@ -249,7 +249,7 @@ fn rounded_box_volume_matches_formula_and_less_than_sharp() {
     );
 
     // (d) bbox(rb) is symmetric about z and spans ±40mm (height 80mm,
-    // centred). OCCT's BRepBndLib padding tolerance mirrors
+    // centred). The bounding-box tolerance mirrors
     // `centered_primitives_e2e.rs`.
     let (zmin, zmax) = rb
         .bbox_z

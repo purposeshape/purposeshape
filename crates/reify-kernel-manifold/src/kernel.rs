@@ -548,8 +548,10 @@ impl GeometryKernel for ManifoldKernel {
             // string. A sub-shape (face/edge) bounds its stored points; a
             // whole mesh delegates to Manifold::bounding_box() (None =>
             // empty/degenerate => QueryError). For a planar face, the bbox
-            // spans all corners of all its coplanar triangles.
-            GeometryQuery::BoundingBox(id) => {
+            // spans all corners of all its coplanar triangles. A mesh's
+            // vertex box encloses it exactly, so the conservative box and the
+            // tight box coincide.
+            GeometryQuery::BoundingBox(id) | GeometryQuery::ConservativeBoundingBox(id) => {
                 if let Some(sub) = self.sub_shapes.get(&id.0) {
                     let (min, max) = match sub {
                         SubShape::Face(tris) => crate::queries::face_points_bbox(tris),
@@ -2028,6 +2030,30 @@ mod tests {
                  check_mesh_contract_welded, so this is a distinct error class \
                  from MeshContractViolation; got {other:?}"
             ),
+        }
+    }
+
+    /// The topology selectors read `ConservativeBoundingBox`, so a mesh handle
+    /// must answer it with the `BoundingBox` payload, whole mesh and sub-shapes
+    /// alike.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn conservative_bounding_box_matches_bounding_box_for_mesh_face_and_edge() {
+        let mut kernel = ManifoldKernel::new();
+        let cube = kernel
+            .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+            .expect("unit_cube_mesh must ingest as a valid manifold")
+            .id;
+        let face = kernel.extract_faces(cube).expect("extract_faces")[0];
+        let edge = kernel.extract_edges(cube).expect("extract_edges")[0];
+        for (what, id) in [("mesh", cube), ("face", face), ("edge", edge)] {
+            let tight = kernel
+                .query(&GeometryQuery::BoundingBox(id))
+                .unwrap_or_else(|e| panic!("{what}: BoundingBox: {e:?}"));
+            let conservative = kernel
+                .query(&GeometryQuery::ConservativeBoundingBox(id))
+                .unwrap_or_else(|e| panic!("{what}: ConservativeBoundingBox: {e:?}"));
+            assert_eq!(conservative, tight, "{what}");
         }
     }
 

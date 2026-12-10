@@ -106,8 +106,8 @@ fn cylinder_centered_centroid_at_z_zero() {
     match &bbox_val {
         Value::String(s) => {
             let (zmin, zmax) = parse_bbox_z(s);
-            // OCCT's BRepBndLib pads bounding boxes by a small epsilon (typically
-            // ≤ 1e-6 for metre-scale shapes); use a matching tolerance.
+            // The bounding-box query is exact on analytic faces and errs by at most
+            // ~1e-7 m on B-spline ones; 1e-6 is a safe margin.
             let tol = 1e-6_f64;
             let expected_half = 0.01_f64; // 10mm in SI metres
             assert!(
@@ -164,7 +164,7 @@ fn box_kernel_op_centred_at_origin() {
         Value::String(s) => {
             let (zmin, zmax) = parse_bbox_z(s);
             let expected_half_z = 0.015_f64; // size_z/2 = 15mm in SI metres
-            let bbox_tol = 1e-6_f64; // OCCT BRepBndLib padding tolerance
+            let bbox_tol = 1e-6_f64; // margin over the bounding-box query's ≤ ~1e-7 m error
             assert!(
                 (zmin - (-expected_half_z)).abs() < bbox_tol,
                 "Box bbox zmin should be ≈ -{expected_half_z:.4} m, got {zmin}; JSON: {s}"
