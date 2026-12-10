@@ -19,8 +19,7 @@ pub mod as_printed_material;
 pub mod as_printed_material_r0;
 /// Task 4092: pure boundary-condition resolution helpers bridging a typed
 /// predicate topology selector and the realized tet mesh's per-node
-/// `BoundaryAssociation` (`resolve_selector_faces` / `build_face_anchors` /
-/// `boundary_node_set`).
+/// `BoundaryAssociation` (`build_face_anchors` / `boundary_node_set`).
 pub mod bc_resolve;
 pub mod buckling;
 /// Task 4654 (R3a): carried-topology bundle for result values — the kernel-free
@@ -46,6 +45,9 @@ pub(crate) mod elastic_result;
 /// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
 pub(crate) mod modal_result;
 pub mod multi_case;
+/// Task 7189: coordinate-addressed `PointSupport` targets and their
+/// resolution to FE nodes on the mesh a static or modal solve runs on.
+pub(crate) mod point_support;
 pub mod shell_solve;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
 /// the one point where a decode error becomes a `Failed` outcome.

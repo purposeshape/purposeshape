@@ -1353,7 +1353,7 @@ fn fmt_deg(radians: f64) -> String {
 /// this walk covers every template in the module — so the nested scope is verified
 /// by THIS pass in its own right, exactly once. Measured, not assumed, by
 /// `a_nested_zero_auto_scope_is_verified_once_by_the_outer_pass` in
-/// `harness_engine/relate_static_verification_e2e.rs`; the prose this replaced
+/// `harness_constraint_verdicts/relate_static_verification_e2e.rs`; the prose this replaced
 /// asserted that operand structures simply carry no relations, which nothing in the
 /// compiler enforces.
 ///
@@ -1396,7 +1396,7 @@ pub fn solve_scopes(
     // structures adds map entries without altering any existing one.
     //
     // That is reasoning, not evidence, so it is also MEASURED: the V1 pins in
-    // `harness_engine/relate_static_verification_e2e.rs` solve the same auto-ful
+    // `harness_constraint_verdicts/relate_static_verification_e2e.rs` solve the same auto-ful
     // scope with and without a zero-auto companion sharing these leaf structures and
     // compare the DOF partition exactly and the solved pose to the solver's
     // convergence rung. If that ever reds, do NOT repair it by reverting to a

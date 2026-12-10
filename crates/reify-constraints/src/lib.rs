@@ -15,6 +15,7 @@ pub mod hc4;
 mod inequality;
 pub mod interval;
 pub mod linalg;
+mod mixed_solve;
 mod predicates;
 pub mod relate_solve;
 mod registry;
@@ -23,6 +24,8 @@ pub mod sketch;
 mod slvs_sys;
 mod solver;
 mod solvespace;
+#[cfg(test)]
+mod test_entity;
 // Test-only: every item in it is `#[cfg(test)]`; its module doc says why.
 mod test_support;
 mod trial;

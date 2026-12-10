@@ -12,9 +12,10 @@
 //! at the boolean producer.
 //!
 //! It lives instead at the ops that MINT AN ARTIFACT from a shape and cannot
-//! mint one from nothing: the profile-solidifying sweep family, and STEP
-//! export. Those are what this file pins, in one place, together with the
-//! exclusions:
+//! mint one from nothing: the profile-solidifying sweep family, and export in
+//! EVERY format (STEP, STL, 3MF; OBJ, which has no writer, is refused by the
+//! same guard before its format is even considered). Those are what this file
+//! pins, in one place, together with the exclusions:
 //!
 //!   * NOT guarded — the booleans (the ruling, and the gate above);
 //!     `volume`/`area`/mass-property queries (an empty shape's 0.0 IS the GD&T
@@ -30,13 +31,12 @@
 //! empty". Their expected volumes are exact closed forms for axis-aligned
 //! boxes, not tuned thresholds.
 
-#![cfg(has_occt)]
-
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryOp,
-    GeometryQuery, Value,
+    GeometryQuery, KernelFault, Value,
 };
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::stl_bytes::binary_stl_aabb;
 
 /// Build an axis-aligned cube of side `side`, centred on the origin
 /// (`make_box` centres its output — cpp/occt_wrapper.cpp).
@@ -178,30 +178,26 @@ fn assert_volume_near(kernel: &OcctKernel, id: GeometryHandleId, expected: f64, 
     );
 }
 
-/// Assert `result` is `Err(GeometryError::OperationFailed(msg))` naming the
-/// input as `empty` and naming the argument role the guard reports
-/// (`role_word`, e.g. "profile"), so a designer reading it knows WHICH of their
-/// arguments collapsed.
+/// Assert `result` is the guard's `Err(GeometryError::ContractViolation)`
+/// whose detail names the argument role the guard reports (`role_word`, e.g.
+/// "profile"), so a designer reading it knows WHICH of their arguments
+/// collapsed.
 ///
-/// Substring matching is deliberately loose so re-wording the diagnostic does
-/// not make these tests brittle. Generic over the `Ok` type so one assertion
+/// The role word is the one substring kept: no structured field says which
+/// argument was empty. Generic over the `Ok` type so one assertion
 /// covers `execute(..)` (a `GeometryHandle`) and the with-history entry points
 /// (a `(GeometryHandle, …Records)` pair).
 fn assert_empty_input_rejected<T>(result: Result<T, GeometryError>, role_word: &str) {
     match result {
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::ContractViolation { detail }) => {
             assert!(
-                msg.contains("empty"),
-                "expected a message naming the input as empty, got: {msg}"
-            );
-            assert!(
-                msg.contains(role_word),
-                "expected a message naming '{role_word}', got: {msg}"
+                detail.contains(role_word),
+                "expected a detail naming '{role_word}', got: {detail}"
             );
         }
-        Ok(_) => panic!("expected OperationFailed for an empty '{role_word}', got Ok"),
+        Ok(_) => panic!("expected ContractViolation for an empty '{role_word}', got Ok"),
         Err(other) => {
-            panic!("expected OperationFailed for an empty '{role_word}', got {other:?}")
+            panic!("expected ContractViolation for an empty '{role_word}', got {other:?}")
         }
     }
 }
@@ -519,42 +515,64 @@ fn execute_loft_of_real_profiles_still_succeeds() {
     );
 }
 
-// --- STEP export: the LAST line of defence ---
+// --- Export, in every format: the LAST line of defence ---
 //
 // A design whose whole product geometry collapsed reaches export even when no
-// sweep was involved, and `writer.Transfer` reports `IFSelect_RetDone` for an
-// empty compound (measured, OCCT 7.8), so `export_step`'s Transfer-status
-// check cannot see it: without the empty-input guard it would write a
-// geometry-free file and the CLI would exit 0 on a phantom artifact.
+// sweep was involved, and no format's writer can see the emptiness on its own:
+// `writer.Transfer` reports `IFSelect_RetDone` for an empty compound (measured,
+// OCCT 7.8), so `export_step`'s Transfer-status check passes it; and STL and
+// 3MF are written from a tessellation, which deliberately accepts an empty
+// shape and yields an empty mesh. Without the empty-input guard each would
+// write a geometry-free file — a header-only STEP, an 84-byte zero-triangle
+// STL, a 3MF package with no triangles — and the CLI would exit 0 on a
+// phantom artifact. The guard runs before the format is dispatched, so OBJ
+// (which has no writer and otherwise reports "unsupported export format")
+// reports the empty shape too.
 //
 // The error TYPE differs from the sweep guards: this path returns
-// `ExportError::FormatError`, not `GeometryError::OperationFailed`
-// (src/lib.rs:4316 in `export`, :4366 in `export_with_options`), so
-// `assert_empty_input_rejected` does not apply and these get their own sibling
-// assertion rather than one helper straddling two error enums.
+// `ExportError::Kernel(KernelFault::ContractViolation)`, not
+// `GeometryError::ContractViolation`, so `assert_empty_input_rejected` does
+// not apply and these get their own sibling assertion rather than one helper
+// straddling two error enums.
 
-/// Assert an export was refused as `ExportError::FormatError` naming the shape
-/// as empty. On `Ok`, the panic REPORTS the phantom artifact that was written
-/// instead — byte count and `ADVANCED_FACE` count — so the pre-guard behaviour
-/// is measured by the test rather than asserted from memory.
+/// Every format `OcctKernel` can be asked to export, other than STEP, which has
+/// its own named tests below. Through `OcctKernel` all of them are refused by
+/// the one format-independent guard, so none of these tests reaches
+/// `export_step`'s own C++ check; that is pinned in-crate, through the bridge,
+/// by `export_step_empty_input_ffi_tests.rs`.
+const NON_STEP_FORMATS: [ExportFormat; 3] =
+    [ExportFormat::Stl, ExportFormat::Obj, ExportFormat::ThreeMF];
+
+/// Assert an export was refused as a `ContractViolation` naming the shape as
+/// empty, and that it wrote NO bytes — a refusal that still leaves a partial
+/// artifact behind is not a refusal. On `Ok`, the panic REPORTS the phantom
+/// artifact's size instead, so the pre-guard behaviour is measured by the test
+/// rather than asserted from memory.
 fn assert_export_rejected_as_empty<T>(result: Result<T, ExportError>, buf: &[u8], what: &str) {
     match result {
-        Err(ExportError::FormatError(msg)) => {
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => {
             assert!(
-                msg.contains("empty"),
-                "{what}: expected a message naming the shape as empty, got: {msg}"
+                detail.contains("empty"),
+                "{what}: expected a detail naming the shape as empty, got: {detail}"
+            );
+            assert!(
+                buf.is_empty(),
+                "{what}: a refused export must write no artifact bytes, but {} were written",
+                buf.len()
             );
         }
         Ok(_) => panic!(
-            "{what}: expected ExportError::FormatError, got Ok — {} bytes written, \
-             {} ADVANCED_FACE",
-            buf.len(),
-            String::from_utf8_lossy(buf)
-                .matches("ADVANCED_FACE")
-                .count()
+            "{what}: expected Kernel(ContractViolation), got Ok — {} bytes written",
+            buf.len()
         ),
-        Err(other) => panic!("{what}: expected FormatError, got {other:?}"),
+        Err(other) => panic!("{what}: expected Kernel(ContractViolation), got {other:?}"),
     }
+}
+
+/// The number of `<triangle ` elements in a 3MF package. `write_3mf` stores
+/// every part uncompressed, so the model XML is readable in the raw bytes.
+fn three_mf_triangle_count(buf: &[u8]) -> usize {
+    String::from_utf8_lossy(buf).matches("<triangle ").count()
 }
 
 #[test]
@@ -583,6 +601,40 @@ fn export_step_with_options_of_an_empty_shape_is_rejected() {
         &mut buf,
     );
     assert_export_rejected_as_empty(result, &buf, "export_with_options of an empty shape");
+}
+
+#[test]
+fn non_step_exports_of_an_empty_shape_are_rejected() {
+    let mut kernel = OcctKernel::new();
+    let empty = empty_intersection(&mut kernel);
+
+    for format in NON_STEP_FORMATS {
+        let mut buf = Vec::new();
+        let result = kernel.export(empty, format, &mut buf);
+        assert_export_rejected_as_empty(
+            result,
+            &buf,
+            &format!("{format:?} export of an empty shape"),
+        );
+    }
+}
+
+/// The same formats through `export_with_options`, the entry point both
+/// production export paths use.
+#[test]
+fn non_step_export_with_options_of_an_empty_shape_is_rejected() {
+    let mut kernel = OcctKernel::new();
+    let empty = empty_intersection(&mut kernel);
+
+    for format in NON_STEP_FORMATS {
+        let mut buf = Vec::new();
+        let result = kernel.export_with_options(empty, format, &ExportOptions::default(), &mut buf);
+        assert_export_rejected_as_empty(
+            result,
+            &buf,
+            &format!("{format:?} export_with_options of an empty shape"),
+        );
+    }
 }
 
 // --- OVER-FIRE CONTROLS for the export guard ---
@@ -638,6 +690,62 @@ fn export_step_of_a_compound_holding_an_empty_member_still_succeeds() {
             .count(),
         2,
         "both real solids must survive the export; the empty member contributes none"
+    );
+}
+
+/// The mesh formats' ordinary case. An axis-aligned box meshes to exactly two
+/// triangles per planar face, so 12 — the count
+/// `reify-eval`'s `geometry_query_kernel_dispatch` also asserts through this
+/// same OCCT STL path.
+#[test]
+fn stl_and_3mf_export_of_a_real_box_still_succeeds() {
+    let mut kernel = OcctKernel::new();
+    let solid = cube(&mut kernel, 0.020);
+
+    let mut stl = Vec::new();
+    kernel
+        .export(solid, ExportFormat::Stl, &mut stl)
+        .expect("STL export of a real solid must succeed");
+    assert_eq!(
+        binary_stl_aabb(&stl).triangles,
+        12,
+        "a box's STL must carry 2 triangles per face"
+    );
+
+    let mut three_mf = Vec::new();
+    kernel
+        .export(solid, ExportFormat::ThreeMF, &mut three_mf)
+        .expect("3MF export of a real solid must succeed");
+    assert_eq!(
+        three_mf_triangle_count(&three_mf),
+        12,
+        "a box's 3MF must carry 2 triangles per face"
+    );
+}
+
+/// The mesh-format twin of the STEP compound control above: the guard's blast
+/// radius argument does not depend on the format. Two boxes are 24 triangles;
+/// the empty member contributes none.
+#[test]
+fn stl_export_of_a_compound_holding_an_empty_member_still_succeeds() {
+    let mut kernel = OcctKernel::new();
+    let a = cube(&mut kernel, 0.020);
+    let b_raw = cube(&mut kernel, 0.020);
+    let b = translated_x(&mut kernel, b_raw, 0.100);
+    let empty = empty_intersection(&mut kernel);
+
+    let compound = kernel
+        .make_compound(&[a, b, empty])
+        .expect("make_compound of two boxes plus an empty member must succeed");
+
+    let mut buf = Vec::new();
+    kernel
+        .export(compound.id, ExportFormat::Stl, &mut buf)
+        .expect("STL export of a compound that holds real solids must succeed");
+    assert_eq!(
+        binary_stl_aabb(&buf).triangles,
+        24,
+        "both boxes must survive the STL export; the empty member contributes none"
     );
 }
 

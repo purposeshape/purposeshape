@@ -4,9 +4,8 @@
 //!
 //! Membership rule: a member drives only pub methods, the `test-fixtures` `*_for_test`
 //! constructors and `reify_ir`. Like `harness_occt`, no member uses `tests/common/`, so this
-//! root declares no `mod common;`. Every member carries `#![cfg(has_occt)]` and this root is
-//! deliberately ungated, for the same reason `harness_occt.rs` gives. The layout contract
-//! lives in `docs/contributor/harness-layout-contract.md` (C1).
+//! root declares no `mod common;`. Neither the members nor this root carry a cfg. The layout
+//! contract lives in `docs/contributor/harness-layout-contract.md` (C1).
 
 #[path = "harness_occt_kernel/capability_accessors.rs"]
 mod capability_accessors;

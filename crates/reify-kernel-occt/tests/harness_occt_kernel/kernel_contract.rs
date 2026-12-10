@@ -1,13 +1,11 @@
 //! The shared cross-cfg `GeometryKernel` contract suite (`reify_test_support::assert_kernel_contract!`),
 //! real arm, instantiated against `OcctKernelHandle`.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryOp, Value};
 use reify_kernel_occt::OcctKernelHandle;
 
 // Shared cross-cfg `GeometryKernel` contract (INV-GEO-4) against the
-// real actor-backed kernel, so the has_occt merge gate actually runs
+// real actor-backed kernel, so the merge gate actually runs
 // the OCCT arm of the suite. Previously only reify-test-support's own
 // self-test (against a fake `TestRealKernel`) exercised this arm; the
 // genuine OCCT kernel was never driven through it. `OcctKernelHandle`

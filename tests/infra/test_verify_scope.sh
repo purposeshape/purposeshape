@@ -710,8 +710,8 @@ echo ""
 echo "--- Scenario PG-DRIFT-LEDGER: the reviewed 'pg-drift:allow' fixture mentions are counted ---"
 _PG_ALLOWED_MENTIONS="$(git -C "$REPO_ROOT" grep -h -E "$_PG_FIX_PAT" -- '*.rs' \
     | grep 'pg-drift:allow' | wc -l || true)"
-assert "PG-DRIFT-LEDGER: exactly twenty-one reviewed 'pg-drift:allow' fixture mentions are expected in *.rs (tangent_operand_check_tests.rs x1, the uncoupled-probe sentence; harness_ctor_conformance_survey/render.rs x2, the SYNTHETIC one.ri drift-render inputs; overload.rs + result_combinator_resolution_tests.rs x2, the S-4 witness citations of getar_wildcard_headed_arg_silent.ri, task 8014; sweep_pose_guard_e2e.rs x1, the pose-proxy citation of pnrg_envelope_sweep.ri, task 7248; generic_enum_pattern_binder_tests.rs x1, the structure-param-row mirror of getar_bare_result_annotation_match_panics.ri, task 8013; direction_form_corpus_compile.rs x1, the inline mirror of pnrg_envelope_spline.ri's nested rotate, task 9646; flexure_e2e.rs x1, the inline copy of dcr_material_dimension_correct.ri, task 6941; and task 6431's twelve citations of fixtures no compiled target reads: inert_objective.rs x2 (dic_min_no_autos, dic_min_unread), objective_conflict.rs x3 (comment-stripped mirrors of dic_min_no_autos, dic_min_unread, dic_min_unconstrained), reify-constraints registry.rs x2 (dic_min_unconstrained), solver/derive.rs x1 (discrete_mixed), objective_consumption_e2e.rs x2 (dic_min_unconstrained), gui/src-tauri engine_tests.rs x1 (multi_pane_surface, inline mirror), direction_form_corpus_compile.rs x1 (helix_sweep_dep_5342, inline mirror)); found $_PG_ALLOWED_MENTIONS" \
-    test "$_PG_ALLOWED_MENTIONS" -eq 21
+assert "PG-DRIFT-LEDGER: exactly twenty reviewed 'pg-drift:allow' fixture mentions are expected in *.rs (tangent_operand_check_tests.rs x1, the uncoupled-probe sentence; harness_ctor_conformance_survey/render.rs x2, the SYNTHETIC one.ri drift-render inputs; overload.rs + result_combinator_resolution_tests.rs x2, the S-4 witness citations of getar_wildcard_headed_arg_silent.ri, task 8014; sweep_pose_guard_e2e.rs x1, the pose-proxy citation of pnrg_envelope_sweep.ri, task 7248; generic_enum_pattern_binder_tests.rs x1, the structure-param-row mirror of getar_bare_result_annotation_match_panics.ri, task 8013; direction_form_corpus_compile.rs x1, the inline mirror of pnrg_envelope_spline.ri's nested rotate, task 9646; flexure_e2e.rs x1, the inline copy of dcr_material_dimension_correct.ri, task 6941; and eleven citations of fixtures no compiled target reads: inert_objective.rs x2 (dic_min_no_autos, dic_min_unread), objective_conflict.rs x3 (comment-stripped mirrors of dic_min_no_autos, dic_min_unread, dic_min_unconstrained), reify-constraints registry.rs x2 (dic_min_unconstrained), objective_consumption_e2e.rs x2 (dic_min_unconstrained), gui/src-tauri engine_tests.rs x1 (multi_pane_surface, inline mirror), direction_form_corpus_compile.rs x1 (helix_sweep_dep_5342, inline mirror)); found $_PG_ALLOWED_MENTIONS" \
+    test "$_PG_ALLOWED_MENTIONS" -eq 20
 
 echo ""
 echo "--- Scenario PG-DRIFT-DIR: no tracked *.rs/*.ts walks the fixtures DIRECTORY unreviewed (the carve-out's load-bearing premise) ---"
@@ -1155,17 +1155,8 @@ plan_for staged crates/reify-doc/src/lib.rs
 assert "reify-doc: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0" \
     bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
 assert "reify-doc: clippy present" plan_has 'cargo clippy --workspace'
-# RUNNER-AGNOSTIC PLAN-SHAPE ASSERTS (task 5604). From here on, every
-# plan_has/plan_lacks that names the test pass matches the ERE alternation
-# `cargo (test|nextest run)` rather than the literal `cargo nextest run`, so
-# these asserts check plan SHAPE rather than runner identity. Rationale and
-# verify.sh's two emission branches: see the "WHY THE FALLBACK IS
-# SHAPE-IDENTICAL" block in tests/infra/test_verify_nextest_absent_suites.sh,
-# which is the canonical copy and is what pins this suite (S5, floor 153).
-# Runner identity itself is pinned separately by the `nextest=N` plan header,
-# which tests/infra/test_verify_nextest_probe.sh owns.
-# The assert TITLES still say "nextest" — deliberately left alone, so they
-# keep matching the FAIL lines recorded in that guard's audit trail.
+# Runner identity: verify refuses to plan without cargo-nextest
+# (test_verify_plan_cases.py TestStartup).
 assert "reify-doc: nextest workspace pass present (no --exclude, OCCT folded in, task 4451)" plan_has 'cargo (test|nextest run) --workspace'
 assert "reify-doc: nextest workspace pass has NO --exclude (task 4451: OCCT in pool)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
 assert "reify-doc: gated OCCT pass ABSENT" plan_lacks 'cargo-test-occt-gated\.sh'
@@ -2283,7 +2274,7 @@ assert "B7/Cargo.lock: clippy keeps --workspace (affected=ALL, no narrowing)" \
 assert "B7/Cargo.lock: ungated tail keeps --workspace (affected=ALL, no narrowing)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_OUT"
 assert "B7/Cargo.lock: NO affected -p narrowing (affected=ALL, no narrowing)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo clippy.*-p reify-"' _ "$PLAN_OUT"
+    refute plan_narrowing_axis_match "$PLAN_OUT" 'cargo clippy.*-p reify-'
 
 # ---------------------------------------------------------------------------
 # Scenario B9-default: staged without --narrow -> current --workspace behavior

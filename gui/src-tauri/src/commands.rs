@@ -285,7 +285,7 @@ pub(crate) fn update_source_impl(
 /// Does the caller's `requested` path name the session's `active` file?
 ///
 /// Pure (bar the `canonicalize` probe): the same headless-testability
-/// contract as `debug_server::filter_diagnostics_for_file`, so the
+/// contract as `debug_protocol::filter_diagnostics_for_file`, so the
 /// discrimination is pinned directly over path literals.
 ///
 /// Accepts three spellings of the SAME file and nothing else:
@@ -310,7 +310,7 @@ pub(crate) fn update_source_impl(
 /// **Call this with NO engine lock held.** The `canonicalize` fallback is
 /// filesystem I/O, and #5193 forbids holding the engine mutex across it.
 /// Both callers, the debug door
-/// (`debug_server::reify_update_source_on_engine_and_refresh_baseline`) and
+/// (`debug_protocol::reify_update_source_on_engine_and_refresh_baseline`) and
 /// [`refuse_unless_entry_file`], read `canonical_file_path()` in a short lock
 /// of their own and then evaluate this outside it.
 pub(crate) fn update_source_target_matches_active(
@@ -954,7 +954,7 @@ impl UnresolvedGuiState {
 /// `EngineSession::load_file` (`FilePathUpdate::Set`).
 ///
 /// The debug open funnel's choke-point
-/// (`debug_server::open_source_into_engine_and_refresh_baseline`, behind the
+/// (`debug_protocol::open_source_into_engine_and_refresh_baseline`, behind the
 /// debug bridge's open_file/load_fixture tools). It refuses a source the
 /// engine rejects, so those MCP tools report it as an error; the GUI's own
 /// open adopts such a file instead, through
@@ -966,10 +966,6 @@ impl UnresolvedGuiState {
 /// [`UnresolvedGuiState::resolve`] to obtain a `GuiState` fit to hand to a
 /// caller. See that method's docs for why the step is separate rather than
 /// inlined here.
-///
-/// Gated to its consumer, the `#[cfg(feature = "gui")]` `debug_server`: in the
-/// default-feature build it would be dead code under clippy's `-D warnings`.
-#[cfg(feature = "gui")]
 pub(crate) fn load_file_into_engine(
     session: &mut EngineSession,
     canonical: &Path,

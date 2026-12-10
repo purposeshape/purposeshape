@@ -193,7 +193,6 @@ test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Carg
 # AUDITED-NO-ROW test_lib_task_citation.sh E3 its E7 sweep `find scripts hooks -type f` also reads ignored lane files such as __pycache__/*.pyc (test_lib_task_citation.sh _no_other_carriers)
 # AUDITED-NO-ROW test_live_refs_namespace.sh E2 runs its holder under the host bwrap and SKIPs without a mount namespace (test_live_refs_namespace.py setUp)
 # AUDITED-NO-ROW test_nan_safe_ordering_guard_wired.sh E4 runs the guard on the real repo (test_nan_safe_ordering_guard_wired.sh, block (g)), which sweeps crates/ pathspecs (scripts/check-nan-safe-ordering.sh, its SCOPE_PATHSPECS `git ls-files` loop)
-# AUDITED-NO-ROW test_nextest_absent_lib.sh E2 runs the host cargo and probes host cargo-nextest presence (test_nextest_absent_lib.sh, Test 4's nested `nx_run cargo --version`)
 # AUDITED-NO-ROW test_no_prebuilt_reify_bin_spawn.sh E4 `git ls-files '*.rs'` over the real repo (test_no_prebuilt_reify_bin_spawn.sh _tracked_rs_outside_cli)
 # AUDITED-NO-ROW test_occt_deps_preflight.sh E2 its positive controls reach the deps guard's live /opt/reify-deps arms, which have no override seam (scripts/check-manifold-deps.sh, the TBB pin dir preflight's fixed TBB_PIN_DIR)
 # AUDITED-NO-ROW test_occt_flock_gate.sh E2 runs the real verify.sh --print-plan (test_occt_flock_gate.sh, its CAPTURE SHAPE --print-plan sites), whose planner executes the host `cargo nextest --version` and branches on it (scripts/reify_verify/environment.py nextest_probe)

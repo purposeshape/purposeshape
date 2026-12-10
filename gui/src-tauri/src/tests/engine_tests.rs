@@ -1692,7 +1692,7 @@ fn export_end_to_end() {
 // `EngineSession::export` is the single chokepoint every GUI export caller reaches.
 // There are THREE of them: `commands::export_impl` (the Tauri command the frontend
 // calls), `mcp_context::TauriToolContext::export` (the MCP tool context) and
-// `debug_server::reify_export_on_engine_and_refresh_baseline` (the `reify_export` AI
+// `debug_protocol::reify_export_on_engine_and_refresh_baseline` (the `reify_export` AI
 // write tool). That all three delegate is PINNED rather than asserted — one refusal
 // test per caller lives in `commands_tests.rs`, so a refactor giving any of them its
 // own build path goes red instead of silently reopening the bypass.
@@ -22691,7 +22691,7 @@ fn whole_file_reload_resets_geometry_kernel_once_per_reload_slider_does_not() {
 
 
 /// `source_key_matches_path` is DIRECTIONAL, and both of its live call sites
-/// depend on that. `debug_server::filter_diagnostics_for_file` calls it
+/// depend on that. `debug_protocol::filter_diagnostics_for_file` calls it
 /// `(stamped_key, caller_path)`; `commands::update_source_target_matches_active`
 /// calls it `(caller_spelling, active_path)`. Both put the possibly-stem-only
 /// spelling first and the real filesystem path second — but only the second

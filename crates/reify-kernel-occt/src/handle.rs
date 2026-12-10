@@ -27,7 +27,7 @@ use crate::{
     SweepOpHistoryRecords,
 };
 use reify_core::panic_payload_to_string;
-use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
+use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
@@ -88,48 +88,61 @@ pub struct ChannelDied {
     state: ActorState,
 }
 
+impl ChannelDied {
+    /// Why the request went unanswered, from the recorded actor state.
+    fn cause(&self) -> String {
+        match &self.state {
+            ActorState::Panicked { payload } => {
+                format!("refused, the OCCT kernel thread panicked: {payload}")
+            }
+            ActorState::Shutdown => "refused, the OCCT kernel thread was shut down".to_owned(),
+            ActorState::Running => {
+                "unanswered, the OCCT kernel thread stopped without recording a cause".to_owned()
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for ChannelDied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let op = self.op;
-        match &self.state {
-            ActorState::Panicked { payload } => write!(
-                f,
-                "{op}: refused, the OCCT kernel thread panicked: {payload}"
-            ),
-            ActorState::Shutdown => {
-                write!(f, "{op}: refused, the OCCT kernel thread was shut down")
-            }
-            ActorState::Running => write!(
-                f,
-                "{op}: unanswered, the OCCT kernel thread stopped without recording a cause"
-            ),
-        }
+        write!(f, "{}: {}", self.op, self.cause())
     }
 }
 
 impl std::error::Error for ChannelDied {}
 
+/// An unanswered request is a kernel failure of its op, with the recorded
+/// cause as user text.
+impl From<ChannelDied> for KernelFault {
+    fn from(died: ChannelDied) -> Self {
+        KernelFault::KernelFailure {
+            op: died.op.to_owned(),
+            detail: died.cause(),
+        }
+    }
+}
+
 impl From<ChannelDied> for GeometryError {
     fn from(died: ChannelDied) -> Self {
-        GeometryError::OperationFailed(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
 impl From<ChannelDied> for QueryError {
     fn from(died: ChannelDied) -> Self {
-        QueryError::QueryFailed(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
 impl From<ChannelDied> for ExportError {
     fn from(died: ChannelDied) -> Self {
-        ExportError::IoError(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
 impl From<ChannelDied> for TessError {
     fn from(died: ChannelDied) -> Self {
-        TessError::TessellationFailed(died.to_string())
+        KernelFault::from(died).into()
     }
 }
 
@@ -426,9 +439,8 @@ impl OcctKernelHandle {
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
         let bytes = self.call("export", move |kernel| export_bytes(kernel, handle, format))??;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| ExportError::IoError(e.to_string()))
+        writer.write_all(&bytes)?;
+        Ok(())
     }
 
     /// Export a geometry handle honoring [`ExportOptions`] (the STEP schema),
@@ -456,9 +468,7 @@ impl OcctKernelHandle {
                 .export_with_options(handle, format, &options, &mut buf)
                 .map(|warnings| (buf, warnings))
         })??;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| ExportError::IoError(e.to_string()))?;
+        writer.write_all(&bytes)?;
         Ok(warnings)
     }
 
@@ -1232,7 +1242,7 @@ impl OcctKernelHandle {
     ///
     /// # Errors
     ///
-    /// Propagates `QueryError::InvalidHandle` or `QueryError::QueryFailed`
+    /// Propagates `QueryError::InvalidHandle` or `QueryError::Kernel`
     /// from the underlying kernel call, and [`ChannelDied`] (converted to a
     /// `QueryError`) if the kernel thread has exited.
     ///

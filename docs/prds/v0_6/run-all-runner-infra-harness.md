@@ -404,12 +404,12 @@ Labels are Greek. Real task ids are backfilled at decompose time. **Every leaf l
 - **Signal:** each file runs green standalone, and the lib-inventory file needs nothing from the wrapper test.
 - **Prereq:** α.
 
-**υ — Run-all bucket declared in the test (`# run-all-bucket:` pragma)** (#9303; medium; keys **fk-4df7cbc5aeaf**; gap-fill 2026-10-16, plans/gap-fill-deliberation-reify-20261016.md §D-K8-4; `run-all-classification-lib.sh`, every `tests/infra` member header, `run-all-classification.manifest` (deleted), `test_run_all_classification.sh`, `nextest_absent_lib.sh`, `govtest_slice_reaper_lib.sh`, `scripts/check-infra-classification-manifest.sh`, `tests/infra/README.md`).
+**υ — Run-all bucket declared in the test (`# run-all-bucket:` pragma)** (#9303; medium; keys **fk-4df7cbc5aeaf**; gap-fill 2026-10-16, plans/gap-fill-deliberation-reify-20261016.md §D-K8-4; `run-all-classification-lib.sh`, every `tests/infra` member header, `run-all-classification.manifest` (deleted), `test_run_all_classification.sh`, `govtest_slice_reaper_lib.sh`, `scripts/check-infra-classification-manifest.sh`, `tests/infra/README.md`).
 - **Done:**
   - Every discovered member carries `# run-all-bucket: pool|intra-run-serial|host-exclusive` in its first 20 lines (comment form, so the same line works in a `.py` member for #7445). The pass over the members is mechanical, derived from today's rows.
   - `classification_discovered_set` and `classification_bucket` read the pragma and fail closed on a missing or unknown bucket.
   - `run-all-classification.manifest` is deleted with its coverage / undeclared / orphaned / overlap / malformed drift checks; the rationale of the 12 non-pool rows moves into those tests' headers.
-  - `nextest_absent_lib.sh` and `govtest_slice_reaper_lib.sh` repoint to the lib API.
+  - `govtest_slice_reaper_lib.sh` repoints to the lib API.
   - `scripts/check-infra-classification-manifest.sh` becomes a pragma validator, or dies through S18's registry; no bash edit to `scripts/verify.sh` ahead of S18 ζ #9112.
   - `tests/infra/README.md` documents the one-block member header (`# run-all-bucket:` now; S18's `# guards:` line joins the same block), and amended D2/D8.
   - Subsumes #6483 (its header-count drift disappears with the manifest).

@@ -69,7 +69,7 @@
 # would carry knowledge of, and a stop path for, units only tests create.
 # tests/infra/*_lib.sh is the established house pattern for logic shared
 # between infra tests (cpu_load_fixture.sh, load_tolerance_lib.sh,
-# nextest_absent_lib.sh, run-all-classification-lib.sh). It is also not a
+# run-all-classification-lib.sh). It is also not a
 # `test_*.sh`, so run_all.sh's auto-discovery skips it and it needs no
 # run-all-classification.manifest row.
 #

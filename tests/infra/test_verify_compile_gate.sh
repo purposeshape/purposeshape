@@ -15,7 +15,7 @@
 #       (runtime-bypassed, plan-shape is role-invariant — CAVEAT 1)
 #   (The runtime merge bypass itself, per role, is pinned by
 #   tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole.)
-#   W7: preservation — clippy, gui-feature cargo check, psi-gate, and nextest
+#   W7: preservation — workspace clippy, gui-feature clippy, psi-gate, and nextest
 #       run still present in the 'all' plan; compile-gate carries no
 #       nice/ionice prefix and no 'cargo' token
 #
@@ -164,15 +164,6 @@ assert "W3-all: compile-gate index < psi-gate index" \
 # Ordering: compile-gate < ACQUIRE marker (block-entry gate for unified build+test block).
 # No --no-run line exists in the plan (task 4862 revert: build+test in one slot-held block).
 # (PLAN_TEST_FULL includes comment lines so the ACQUIRE marker is visible)
-#
-# The test-line greps below match `cargo (test|nextest run)` — the same
-# alternation already used at W7 and throughout test_verify_role_prio.sh — so
-# they hold on a host WITHOUT cargo-nextest, where verify.sh gracefully emits
-# `cargo test` instead (plan header nextest=0). Both the ordering property and
-# the absence of --no-run are plan-shape facts, not nextest-specific ones; the
-# bare `cargo nextest run` form made the ordering assert FAIL and the --no-run
-# assert pass VACUOUSLY on such a host (task 5599). Guarded by
-# tests/infra/test_verify_nextest_absent_suites.sh.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- W4: test plan contains compile-gate ordered before ACQUIRE (block-entry gate, tasks 4853/4862) ---"
@@ -225,11 +216,13 @@ assert "W5: merge-role all plan contains compile-gate line (plan-shape role-inva
 echo ""
 echo "--- W7: preservation and compile-gate line properties in all plan ---"
 
-assert "W7: all plan still contains cargo clippy" \
-    bash -c 'printf "%s\n" "$1" | grep -q "cargo clippy"' _ "$PLAN_ALL"
+# The workspace clippy line OPENS with its timeout; the gui-feature clippy line
+# opens with the gui-crate guard, so this assertion stays distinct from the next.
+assert "W7: all plan still contains the workspace cargo clippy" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^timeout --kill-after=60 [^ ]+ .*cargo clippy"' _ "$PLAN_ALL"
 
-assert "W7: all plan still contains gui-feature cargo check -p reify-gui" \
-    bash -c 'printf "%s\n" "$1" | grep -q "cargo check -p reify-gui"' _ "$PLAN_ALL"
+assert "W7: all plan still contains gui-feature cargo clippy -p reify-gui" \
+    bash -c 'printf "%s\n" "$1" | grep -q "cargo clippy -p reify-gui --features gui"' _ "$PLAN_ALL"
 
 assert "W7: all plan still contains psi-gate" \
     bash -c 'printf "%s\n" "$1" | grep -q "verify\.sh psi-gate"' _ "$PLAN_ALL"

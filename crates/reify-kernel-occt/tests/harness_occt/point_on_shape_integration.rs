@@ -25,14 +25,15 @@
 //! - Zero tolerance with exact face point (5,0,0) → true (dist=0 exactly).
 //! - Off-face coplanar point (5,100,100): on plane x=5 but outside face extent → false.
 //! - Non-solid (wire) fixture: point 1 unit off the wire returns false (no OCCT overlap).
-//! - Negative tolerance → `Err(QueryError::QueryFailed(_))` (regression sentinel for tolerance precondition throw).
-//! - NaN tolerance → `Err(QueryError::QueryFailed(_))` (regression sentinel for tolerance precondition throw).
-//! - Infinite tolerance → `Err(QueryError::QueryFailed(_))` (regression sentinel for tolerance precondition throw).
-
-#![cfg(has_occt)]
+//! - Negative tolerance → `Err(QueryError::Kernel(ContractViolation))` (regression sentinel for tolerance precondition throw).
+//! - NaN tolerance → `Err(QueryError::Kernel(ContractViolation))` (regression sentinel for tolerance precondition throw).
+//! - Infinite tolerance → `Err(QueryError::Kernel(ContractViolation))` (regression sentinel for tolerance precondition throw).
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{DEFAULT_POINT_ON_SHAPE_TOLERANCE_M, GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_ir::{
+    DEFAULT_POINT_ON_SHAPE_TOLERANCE_M, GeometryHandleId, GeometryOp, GeometryQuery, KernelFault,
+    QueryError, Value,
+};
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -304,12 +305,16 @@ fn point_on_shape_negative_tolerance_returns_error() {
     let (kernel, box_id) = box_kernel();
     let result = kernel.point_on_shape(box_id, 5.0, 0.0, 0.0, -1.0);
     match result {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         Ok(v) => {
-            panic!("expected Err(QueryError::QueryFailed(_)) for tolerance=-1.0, got Ok({v:?})")
+            panic!(
+                "expected Err(QueryError::Kernel(ContractViolation)) for tolerance=-1.0, got Ok({v:?})"
+            )
         }
         Err(e) => {
-            panic!("expected Err(QueryError::QueryFailed(_)) for tolerance=-1.0, got Err({e:?})")
+            panic!(
+                "expected Err(QueryError::Kernel(ContractViolation)) for tolerance=-1.0, got Err({e:?})"
+            )
         }
     }
 }
@@ -332,12 +337,16 @@ fn point_on_shape_nan_tolerance_returns_error() {
     let (kernel, box_id) = box_kernel();
     let result = kernel.point_on_shape(box_id, 5.0, 0.0, 0.0, f64::NAN);
     match result {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         Ok(v) => {
-            panic!("expected Err(QueryError::QueryFailed(_)) for tolerance=NaN, got Ok({v:?})")
+            panic!(
+                "expected Err(QueryError::Kernel(ContractViolation)) for tolerance=NaN, got Ok({v:?})"
+            )
         }
         Err(e) => {
-            panic!("expected Err(QueryError::QueryFailed(_)) for tolerance=NaN, got Err({e:?})")
+            panic!(
+                "expected Err(QueryError::Kernel(ContractViolation)) for tolerance=NaN, got Err({e:?})"
+            )
         }
     }
 }
@@ -360,10 +369,14 @@ fn point_on_shape_infinite_tolerance_returns_error() {
     let (kernel, box_id) = box_kernel();
     let result = kernel.point_on_shape(box_id, 5.0, 0.0, 0.0, f64::INFINITY);
     match result {
-        Err(QueryError::QueryFailed(_)) => {}
-        Ok(v) => panic!("expected Err(QueryError::QueryFailed(_)) for tolerance=+∞, got Ok({v:?})"),
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
+        Ok(v) => panic!(
+            "expected Err(QueryError::Kernel(ContractViolation)) for tolerance=+∞, got Ok({v:?})"
+        ),
         Err(e) => {
-            panic!("expected Err(QueryError::QueryFailed(_)) for tolerance=+∞, got Err({e:?})")
+            panic!(
+                "expected Err(QueryError::Kernel(ContractViolation)) for tolerance=+∞, got Err({e:?})"
+            )
         }
     }
 }

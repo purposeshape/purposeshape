@@ -46,6 +46,7 @@ HANG_GUARD_SECS = 600
 CONCURRENT_READS = 8
 ERROR_PREFIX = "verify.sh: ERROR — "
 SCOPE_HEADER = "# scope decision — "
+NARROWING_HEADER = "# narrowing — "
 PLAN_HEADER_FLAGS = {"run_rust": "RUN_RUST", "run_gui": "RUN_GUI", "run_occt_gate": "RUN_OCCT_GATE"}
 STAGED_SCOPE = ["test", "--scope", "staged", "--print-scope"]
 BRANCH_SCOPE = ["test", "--scope", "branch", "--print-scope"]

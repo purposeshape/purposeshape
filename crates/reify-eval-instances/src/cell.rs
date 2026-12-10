@@ -35,6 +35,12 @@
 //! it answers the argument it was made with, which holds why it is
 //! undefined where it is ([`crate::made_arguments`]).
 //!
+//! A cell whose own unit writes `auto`s as constructor calls' arguments
+//! that rule F anchors, its own default under a false braces guard
+//! included, reads each at its site below the instance its names are read
+//! through, the owner that declares that unknown's cell
+//! ([`crate::auto_sites`]).
+//!
 //! A cell whose value is exactly one its unit's last round made answers,
 //! beside it, the class of the arguments that value was made with that had
 //! no value (D10(h), [`crate::cell_result`]).
@@ -51,13 +57,14 @@ use reify_ir::Value;
 
 use crate::adapter::drive::{self, Ended};
 use crate::adapter::open;
+use crate::auto_sites::AutosAt;
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
 use crate::decision::Decision;
 use crate::declarations::{
-    ARGUMENT_GUARD, AT_ROOT, AtRoot, DECISION, DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT,
-    UNIT, WRITER, WRITERS_UNKNOWN,
+    ARGUMENT_GUARD, AT_ROOT, AUTOS_AT, AtRoot, DECISION, DEFAULT, GUARDED_ARGUMENT, INSTANCE,
+    MADE_ARGUMENT, UNIT, WRITER, WRITERS_UNKNOWN,
 };
 use crate::failure::InstanceFailure;
 use crate::guards::{self, GuardReading};
@@ -70,14 +77,14 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 10;
+    const VERSION: u32 = 12;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
             return answered;
         }
         match core_seam::optional::<Unit, _>(cx, &Ref::binding(UNIT)).await {
-            Ok(Some(unit)) => evaluated(cx, &unit).await,
+            Ok(Some(unit)) => own_unit_evaluated(cx, &unit).await,
             Ok(None) => {
                 match core_seam::optional::<MadeArgument, _>(cx, &Ref::binding(MADE_ARGUMENT)).await
                 {
@@ -191,7 +198,7 @@ async fn under_argument_guard(cx: &Cx, k: u64) -> Produced<CellResult> {
 /// else with no value given.
 async fn own_default(cx: &Cx) -> Produced<CellResult> {
     match core_seam::optional::<Unit, _>(cx, &Ref::binding(DEFAULT)).await {
-        Ok(Some(unit)) => evaluated(cx, &unit).await,
+        Ok(Some(unit)) => own_unit_evaluated(cx, &unit).await,
         Ok(None) => match core_seam::optional::<Decision, _>(cx, &Ref::binding(DECISION)).await {
             Ok(Some(decision)) => core_seam::value(decision.cell_result()),
             Ok(None) => no_value_given(cx).await,
@@ -205,7 +212,7 @@ async fn own_default(cx: &Cx) -> Produced<CellResult> {
 /// none bound, with no value given.
 async fn from_unit(cx: &Cx, unit: &str) -> Produced<CellResult> {
     match core_seam::optional::<Unit, _>(cx, &Ref::binding(unit)).await {
-        Ok(Some(unit)) => evaluated(cx, &unit).await,
+        Ok(Some(unit)) => evaluated(cx, &unit, None).await,
         Ok(None) => no_value_given(cx).await,
         Err(answered) => answered,
     }
@@ -219,8 +226,19 @@ async fn no_value_given(cx: &Cx) -> Produced<CellResult> {
     }
 }
 
-async fn evaluated(cx: &Cx, unit: &Unit) -> Produced<CellResult> {
-    match drive::run(cx, unit).await {
+/// The cell evaluated from its own unit `unit`, the constructor `auto`s it
+/// writes named where its binding `AUTOS_AT` says, where it is bound one.
+async fn own_unit_evaluated(cx: &Cx, unit: &Unit) -> Produced<CellResult> {
+    match core_seam::optional::<AutosAt, _>(cx, &Ref::binding(AUTOS_AT)).await {
+        Ok(autos_at) => evaluated(cx, unit, autos_at.as_deref()).await,
+        Err(answered) => answered,
+    }
+}
+
+/// The cell evaluated from `unit`, the constructor `auto`s it writes named
+/// at `autos_at`, where it writes any.
+async fn evaluated(cx: &Cx, unit: &Unit, autos_at: Option<&AutosAt>) -> Produced<CellResult> {
+    match drive::run(cx, unit, autos_at).await {
         Ended::Finished(end) => core_seam::value(
             CellResult::new(end.value, end.undefined, &end.diagnostics).made_with(end.made_with),
         ),

@@ -923,25 +923,29 @@ impl<T: SolvedPart> Kind for Solved<T> {
             Outcome::Absent => return Produced::Outcome(Outcome::Absent),
             Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
         };
-        let part = usize::try_from(index)
-            .ok()
-            .and_then(|at| solution.0.get(at));
-        Produced::Outcome(match part {
-            None => Outcome::Absent,
-            Some(part) => T::of(*part).map_or_else(
-                || {
-                    Outcome::Failure(Failure::WrongType {
-                        expected: type_name::<T>(),
-                        found: part.value_type_name(),
-                    })
-                },
-                Outcome::of,
-            ),
-        })
+        Produced::Outcome(part_as(&solution.0, index))
     }
 
     fn content(out: &T) -> Option<Hash128> {
         Some(out.content())
+    }
+}
+
+/// Part `index` of `parts` as `T`, as a solved kind answers it: past the
+/// end, absent; a part of the other type, a wrong type naming both.
+pub fn part_as<T: SolvedPart>(parts: &[Part], index: i64) -> Outcome<T> {
+    let part = usize::try_from(index).ok().and_then(|at| parts.get(at));
+    match part {
+        None => Outcome::Absent,
+        Some(part) => T::of(*part).map_or_else(
+            || {
+                Outcome::Failure(Failure::WrongType {
+                    expected: type_name::<T>(),
+                    found: part.value_type_name(),
+                })
+            },
+            Outcome::of,
+        ),
     }
 }
 

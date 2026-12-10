@@ -21,7 +21,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, Subject, UntestedSymbol, puntested,
 };
-use rusqlite::Connection;
 use std::path::PathBuf;
 
 fn untested(
@@ -67,7 +66,6 @@ mod tests {
     /// - evidence is the symbol's line and name in that file
     #[test]
     fn untested_symbol_yields_finding() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
 
@@ -80,7 +78,7 @@ mod tests {
             0.75,
         )]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = puntested::check(&ctx);
 
@@ -145,7 +143,6 @@ mod tests {
     /// confidence floor.
     #[test]
     fn reached_symbol_is_suppressed() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
 
@@ -157,7 +154,7 @@ mod tests {
             0.9,
         )]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = puntested::check(&ctx);
         assert!(
@@ -170,11 +167,10 @@ mod tests {
     /// Default-empty mock yields zero findings.
     #[test]
     fn empty_mock_yields_no_findings() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = puntested::check(&ctx);
         assert!(
@@ -192,7 +188,6 @@ mod tests {
     /// any symbol the seam returns; the bracket isolates the seam's threshold.
     #[test]
     fn confidence_floor_excludes_below_0_5() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
 
@@ -201,7 +196,7 @@ mod tests {
             untested("a", "above_fn", "crates/reify-x/src/c.rs", false, 0.51),
         ]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = puntested::check(&ctx);
 
@@ -229,7 +224,6 @@ mod tests {
     /// check() must yield exactly ONE finding citing live.rs.
     #[test]
     fn scope_excludes_stdlib_and_test_paths() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
 
@@ -240,7 +234,7 @@ mod tests {
             untested("s4", "live_sym",     "crates/reify-x/src/live.rs",         false, 0.9),
         ]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = puntested::check(&ctx);
 
@@ -266,12 +260,11 @@ mod tests {
     #[test]
     fn a_failed_untested_symbols_query_reports_puntested_unexamined_not_clean() {
         const TIMEOUT: &str = "read body: timed out reading response";
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.fail_untested_symbols(TIMEOUT);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = puntested::check(&ctx);
         assert_eq!(

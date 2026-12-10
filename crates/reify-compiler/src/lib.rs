@@ -165,18 +165,21 @@ pub(crate) use traits::*;
 pub(crate) use type_compat::*;
 pub(crate) use type_resolution::*;
 pub(crate) use units::*;
-// The cross-crate re-exports below (8 name families + 2 result-type fns,
+// The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
 // `registry_drift_tests` module can compare the compiler-side builtin-name
 // registries against the eval-side dispatch oracles directly, instead of
 // hand-duplicating name lists (task 5055 γ; see
 // `reify-eval/src/invariants.rs`'s `DYNAMICS_QUERY_NAMES`/
-// `KINEMATIC_QUERY_NAMES` local literals for the drift this closes).
+// `KINEMATIC_QUERY_NAMES` local literals for the drift this closes). Its
+// pins against the reify-stdlib dispatchers' exported name lists read the
+// orientation and datum-constructor families here too.
+pub use orientation_signatures::{ORIENTATION_DECOMPOSER_FN_NAMES, ORIENTATION_TYPED_FN_NAMES};
 pub use units::{
-    DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES, FIELD_OP_NAMES,
-    GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES, GEOMETRY_QUERY_HELPER_NAMES,
-    GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, UnitEntry, UnitRegistry,
-    UnitResolveError, WHOLE_HANDLE_GEOMETRY_QUERY_NAMES, geometry_query_result_type,
+    DATUM_CONSTRUCTOR_NAMES, DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES,
+    FIELD_OP_NAMES, GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES,
+    GEOMETRY_QUERY_HELPER_NAMES, GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, UnitEntry,
+    UnitRegistry, UnitResolveError, WHOLE_HANDLE_GEOMETRY_QUERY_NAMES, geometry_query_result_type,
     resolve_unit_expr, topology_selector_result_type,
 };
 /// Closed-world builtin-name membership oracle (task #5371).
@@ -199,53 +202,6 @@ use reify_ir::{
     SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH, TAG_USER_FUNCTION_CALL, UnOp,
     Value,
 };
-
-/// Expose `validate_annotations` to integration tests without plumbing a full
-/// compilation context.
-///
-/// # Stability
-///
-/// This function is intentionally named with `__` prefix to signal that it is
-/// an internal test shim and **not part of the public API**. It may be removed
-/// or changed at any time. Gated behind `feature = "test-support"` (or
-/// `cfg(test)` for in-crate tests); not part of the released public API.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-// G-allow: task #3530 (done) parity shim — test-support-gated (feature = "test-support"), consumed by the validate_annotations parity test (tests/annotation_schema_registry_parity.rs); schema-delegation migration landed (validate_annotations now delegates to schema::validate_via_schema), shim retained for its live test consumer
-pub fn __validate_annotations_for_parity_test(
-    annotations: &[reify_ir::Annotation],
-    context: &str,
-) -> Vec<reify_core::Diagnostic> {
-    let mut diagnostics = Vec::new();
-    annotations::validate_annotations(annotations, context, &mut diagnostics);
-    diagnostics
-}
-
-/// Expose `infer_mul_div_result` to the static-vs-runtime Mul/Div parity
-/// integration test without widening the compiler's public API.
-///
-/// `None` means no static result type, which a runtime `Undef` mirrors for
-/// both refusals: unsupported operand kinds, and a combined dimension whose
-/// exponent overflows `Rational`.
-///
-/// # Stability
-///
-/// This function is intentionally named with `__` prefix to signal that it is
-/// an internal test shim and **not part of the public API**. It may be removed
-/// or changed at any time. Gated behind `feature = "test-support"` (or
-/// `cfg(test)` for in-crate tests); not part of the released public API.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-// G-allow: task #5063 (done) — test-support-gated parity shim, consumed by
-// tests/mul_div_static_runtime_parity.rs (static-vs-runtime Mul/Div parity,
-// INV-COMP-3 enforcement).
-pub fn __infer_mul_div_result_for_parity_test(
-    op: reify_ir::BinOp,
-    left: &reify_core::Type,
-    right: &reify_core::Type,
-) -> Option<reify_core::Type> {
-    operator_typing::infer_mul_div_result(op, left, right).ok()
-}
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
 ///

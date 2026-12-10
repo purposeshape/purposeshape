@@ -36,6 +36,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
 
 echo "=== verify.sh LD_LIBRARY_PATH scope guard (task 5730) ==="
 
@@ -51,6 +53,21 @@ contains() {
         *"$2"*) return 0 ;;
         *)      return 1 ;;
     esac
+}
+
+# The one convention for every fixture repository this file builds (Section F's
+# branch fixture, Section I's ratchet repo): git with the ambient repository
+# environment stripped, because a hook-exported GIT_INDEX_FILE outranks
+# `git -C` (task 7106); and a commit that cannot reach a hook or a signing key.
+_scrubbed_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"
+}
+
+# _scrubbed_commit_all <repo> <message> — stages everything and commits it.
+_scrubbed_commit_all() {
+    _scrubbed_git -C "$1" add -A || return 1
+    _scrubbed_git -C "$1" -c user.name=t -c user.email=t@invalid -c core.hooksPath=/dev/null \
+        -c commit.gpgsign=false commit -q -m "$2"
 }
 
 # Host OCCT dirs — the two apply_env() may prepend (scripts/verify.sh).
@@ -389,13 +406,13 @@ expect_unscrubbed "$PLAN_DUMP"      'cargo build --release -p reify-cli'   'merg
 # at worst the status quo ante.
 #
 # Needled on the CARGO half, not on 'ensure-gui-sidecar-placeholder.sh': task
-# 5076 added a second line running that same helper (the gui-feature TEST pass
-# at verify.sh:2312, alongside the long-standing compile check at :2565), so the
-# bare helper name now matches TWO plan lines. _none_scrubbed still passed, but
+# 5076 added a second line running that same helper (the gui-feature TEST pass,
+# alongside the long-standing gui-feature lint pass, a clippy pass since task
+# 6964), so the bare helper name now matches TWO plan lines. _none_scrubbed still passed, but
 # the needle no longer isolated the line this comment describes, and a future
 # scrub of either would surface as a baffling 1/2 failure.
-expect_unscrubbed "$PLAN_ALL" 'cargo check -p reify-gui' \
-    'all+infra / MIXED shell+cargo compile check, untouched by design'
+expect_unscrubbed "$PLAN_ALL" 'cargo clippy -p reify-gui --features gui' \
+    'all+infra / MIXED shell+cargo gui-feature clippy pass, untouched by design'
 expect_unscrubbed "$PLAN_ALL" 'nextest run -p reify-gui' \
     'all+infra / MIXED shell+cargo gui-feature test pass (task 5076), untouched by design'
 
@@ -424,13 +441,14 @@ expect_unscrubbed "$PLAN_ALL" 'nextest run -p reify-gui' \
 echo ""
 echo "--- Section F: verify.sh's own subprocesses run on the ambient loader path ---"
 
-# BEHAVIOURAL. A PATH shim of recording wrappers. Each appends
-# "<tool><TAB><inherited LD_LIBRARY_PATH>" to a log, then execs the REAL binary
+# BEHAVIOURAL. A PATH shim of recording wrappers. Each appends one record to a
+# log (format: at the wrapper heredoc below), then execs the REAL binary
 # through $SHIM_DIR/real/<tool> — a symlink resolved HERE, before the shim dir
 # joins PATH, so the exec can never recurse into the wrapper. `bash` and `env`
 # are deliberately NOT shimmed: the probe is invoked through both, and the real
 # PATH stays BEHIND the shim dir because apply_env() sources $HOME/.cargo/env
-# (prior art, read not sourced: tests/infra/nextest_absent_lib.sh:22-53).
+# (prior art: the symlink-farm recipe of the former nextest_absent_lib.sh,
+# task 5602, removed by #11182).
 SHIM_DIR="$(mktemp -d "${TMPDIR:-/tmp}/reify-ld-shim-6392.XXXXXX")"
 # The ONE exit trap for the whole file; Section G's NLP_FIX joins it once made.
 trap 'rm -rf "$SHIM_DIR" ${NLP_FIX:+"$NLP_FIX"}' EXIT INT TERM HUP
@@ -440,11 +458,15 @@ mkdir -p "$SHIM_DIR/bin" "$SHIM_DIR/real"
 
 # One wrapper body for all seven, dispatching on $0's basename — a symlinked
 # script's $0 is the path as INVOKED, never resolved. It lives outside
-# $SHIM_DIR/bin so PATH lookup cannot reach it directly.
+# $SHIM_DIR/bin so PATH lookup cannot reach it directly. Each record is
+# "<tool><US><inherited LD_LIBRARY_PATH><US><argv>", argv newlines flattened so
+# one fork stays one record. The separator is US (0x1f), not a tab: tab is IFS
+# whitespace, so `read` would collapse the empty field of a forked process whose
+# inherited loader path is "" and misparse its argv as the loader path.
 cat > "$SHIM_DIR/wrapper" <<EOF
 #!/usr/bin/env bash
 _t="\${0##*/}"
-printf '%s\t%s\n' "\$_t" "\${LD_LIBRARY_PATH-<UNSET>}" >> '$SHIM_LOG'
+printf '%s\x1f%s\x1f%s\n' "\$_t" "\${LD_LIBRARY_PATH-<UNSET>}" "\${*//\$'\n'/ }" >> '$SHIM_LOG'
 exec '$SHIM_DIR/real'/"\$_t" "\$@"
 EOF
 chmod +x "$SHIM_DIR/wrapper"
@@ -456,28 +478,66 @@ for _tool in git grep sed cut dirname cat ls; do
     ln -s "$SHIM_DIR/wrapper" "$SHIM_DIR/bin/$_tool"
 done
 
-# Same ambient pin and invocation envelope as the Section A capture, so these
-# assertions are a function of verify.sh alone (esc-5730-2). DF_VERIFY_ROLE=task
-# is load-bearing: merge/background force --scope all (scripts/reify_verify/scope.py::resolve_scope),
-# skipping the very scope-decision git calls this probe exists to observe.
+# build_shim_branch_fixture <dir> — a verify sandbox committed as `main`, plus a
+# `task-branch` whose fixed diff adds one crate source and one prd-gate fixture.
+# --scope branch diffs the branch against main, so that diff, not the checkout
+# this suite runs in, decides which planner seams fork: the crate path seeds the
+# crate-seeded OCCT declared-set read, the fixture path reaches the
+# fixture-coupling `git grep`. Every command is chained, because the caller
+# invokes this in an `||` context where `set -e` is suspended.
+build_shim_branch_fixture() {
+    local dir="$1"
+    copy_verify_sandbox "$dir" || return 1
+    _scrubbed_git init -q "$dir" || return 1
+    _scrubbed_commit_all "$dir" "base" || return 1
+    _scrubbed_git -C "$dir" branch -M main || return 1
+    _scrubbed_git -C "$dir" checkout -q -b task-branch || return 1
+    mkdir -p "$dir/crates/reify-core/src" "$dir/tests/prd-gate/fixtures" || return 1
+    printf '// ld shim probe\n' > "$dir/crates/reify-core/src/lib.rs" || return 1
+    printf 'x\n' > "$dir/tests/prd-gate/fixtures/ld_shim_probe.ri" || return 1
+    _scrubbed_commit_all "$dir" "task changes" || return 1
+}
+
+# Built BEFORE the shim dir joins PATH (below), so no setup git call is recorded,
+# and under $SHIM_DIR so the file's one exit trap removes it. A build failure is
+# an assert, never an exit: the seam asserts then fail on the empty log and
+# Sections G onward still run.
+_SHIM_REPO="$SHIM_DIR/repo"
+_SHIM_FIXTURE_RC=0
+build_shim_branch_fixture "$_SHIM_REPO" || _SHIM_FIXTURE_RC=$?
+assert "Section F fixture: copy_verify_sandbox built a branch fixture (main + task-branch; rc $_SHIM_FIXTURE_RC)" \
+    test "$_SHIM_FIXTURE_RC" -eq 0
+
+# Same ambient pin and invocation envelope as the Section A capture. The pin and
+# the fixture's fixed diff together make these assertions a function of
+# verify.sh alone (esc-5730-2): the diff is chosen to reach the crate-seeded
+# OCCT set and the prd-gate fixture coupling on every branch.
+# DF_VERIFY_ROLE=task is load-bearing: merge/background force --scope all
+# (scripts/reify_verify/scope.py::resolve_scope), skipping the very
+# scope-decision git calls this probe exists to observe.
 _SHIM_PLAN="$SHIM_DIR/plan.out"
 _SHIM_RC=0
 PATH="$SHIM_DIR/bin:$PATH" env -u REIFY_INFRA_SUITE_ACTIVE LD_LIBRARY_PATH="$LD_AMBIENT_SENTINEL" \
     DF_VERIFY_ROLE=task REIFY_NEXTEST_PROBE_RETRY_SLEEP=0 \
-    bash "$REPO_ROOT/scripts/verify.sh" test --scope branch --print-plan >"$_SHIM_PLAN" 2>/dev/null || _SHIM_RC=$?
+    bash "$_SHIM_REPO/scripts/verify.sh" test --scope branch --print-plan >"$_SHIM_PLAN" 2>/dev/null || _SHIM_RC=$?
 
 # Fork-free tally (a redirect, not a pipe — esc-4574-42 house style), with a
-# bounded sample of offenders kept for the failure message.
+# bounded sample of offenders kept for the failure message and one flag per
+# planner seam the probe must observe.
 _SHIM_TOTAL=0
-_SHIM_GIT=0
-_SHIM_GREP=0
 _SHIM_HOSTILE=0
 _SHIM_SAMPLE=""
-while IFS=$'\t' read -r _tool _val; do
+_SEAM_SCOPE_DIFF=0
+_SEAM_OCCT_SET=0
+_SEAM_FIXTURE_COUPLING=0
+_SEAM_RELEASE_SET=0
+while IFS=$'\x1f' read -r _tool _val _argv; do
     _SHIM_TOTAL=$((_SHIM_TOTAL + 1))
-    case "$_tool" in
-        git)  _SHIM_GIT=$((_SHIM_GIT + 1)) ;;
-        grep) _SHIM_GREP=$((_SHIM_GREP + 1)) ;;
+    case "$_tool:$_argv" in
+        git:*" diff "*)                      _SEAM_SCOPE_DIFF=1 ;;&
+        git:*" grep "*)                      _SEAM_FIXTURE_COUPLING=1 ;;&
+        grep:*occt-touching-crates.txt*)     _SEAM_OCCT_SET=1 ;;&
+        grep:*release-sensitive-crates.txt*) _SEAM_RELEASE_SET=1 ;;&
     esac
     [ "$_val" = "$LD_AMBIENT_SENTINEL" ] && continue
     _SHIM_HOSTILE=$((_SHIM_HOSTILE + 1))
@@ -489,21 +549,22 @@ done < "$SHIM_LOG"
 
 # Non-vacuity FIRST: a broken shim or a scope degradation must fail HERE rather
 # than pass an empty enumeration. A printed plan proves the probe got through
-# plan construction, and the lib seams' 'grep' records (the declared release
-# list's read) prove the shim saw that phase's forks, even if --scope branch
-# degraded to all.
+# plan construction; one flag per planner seam proves the shim saw that phase's
+# forks, so a seam that stops forking fails by name.
 _SHIM_COMMANDS=0
 while IFS= read -r _line; do
     case "$_line" in "# --- commands"*) _SHIM_COMMANDS=1 ;; esac
 done < "$_SHIM_PLAN"
-assert "non-vacuity: the PATH shim recorded verify.sh subprocesses at all (>=15; got $_SHIM_TOTAL)" \
-    test "$_SHIM_TOTAL" -ge 15
-assert "non-vacuity: the shim intercepted the scope-decision 'git' calls (>=3; got $_SHIM_GIT)" \
-    test "$_SHIM_GIT" -ge 3
 assert "non-vacuity: the probe printed a plan — exit 0 and a commands section (rc $_SHIM_RC)" \
     test "$_SHIM_RC" -eq 0 -a "$_SHIM_COMMANDS" -eq 1
-assert "non-vacuity: the shim saw the plan-construction lib seams' 'grep' calls (>=1; got $_SHIM_GREP)" \
-    test "$_SHIM_GREP" -ge 1
+assert "non-vacuity: the shim saw the scope decision's 'git diff' (scripts/reify_verify/scope.py)" \
+    test "$_SEAM_SCOPE_DIFF" -eq 1
+assert "non-vacuity: the shim saw the OCCT declared-set read of occt-touching-crates.txt (scripts/occt-scope-lib.sh::occt_declared_set)" \
+    test "$_SEAM_OCCT_SET" -eq 1
+assert "non-vacuity: the shim saw the fixture-coupling 'git grep' (scripts/reify_verify/scope.py::_rust_coupled)" \
+    test "$_SEAM_FIXTURE_COUPLING" -eq 1
+assert "non-vacuity: the shim saw the release declared-set read of release-sensitive-crates.txt" \
+    test "$_SEAM_RELEASE_SET" -eq 1
 
 # THE INVARIANT. Equality against the pinned sentinel, not absence of
 # $DEPS_OCCT_LIB: the absent-substring form is trivially true on an OCCT-less
@@ -718,12 +779,6 @@ declare -A _LD_PREPEND_ALLOWED=(
 # or a plain set (no reference) does not match.
 _LD_PREPEND_ERE='LD_LIBRARY_PATH="?[^"[:space:]]+\$\{?[A-Za-z_]*LD_LIBRARY_PATH'
 
-# git with the ambient repository environment stripped: a hook-exported
-# GIT_INDEX_FILE outranks `git -C` (task 7106).
-_nlp_git() {
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"
-}
-
 # _count_ld_prepends <repo-root> — sets _LD_PREPEND_RC (git grep's rc: 0 match,
 # 1 none, >=2 error), _LD_PREPEND_MATCHES (one "path:line:text" per line),
 # _LD_PREPEND_EXCESS (" path=N" for every path holding more prepends than it is
@@ -737,7 +792,7 @@ _count_ld_prepends() {
     local _line _path
     local -A _count=()
     _LD_PREPEND_RC=0
-    _LD_PREPEND_MATCHES="$(_nlp_git -C "$1" grep -nE "$_LD_PREPEND_ERE" -- '*.sh')" || _LD_PREPEND_RC=$?
+    _LD_PREPEND_MATCHES="$(_scrubbed_git -C "$1" grep -nE "$_LD_PREPEND_ERE" -- '*.sh')" || _LD_PREPEND_RC=$?
     while IFS= read -r _line; do
         [ -n "$_line" ] || continue
         _path="${_line%%:*}"
@@ -765,16 +820,12 @@ _ld_prepend_none_over() { _ld_prepend_scan_ran && [ -z "$_LD_PREPEND_EXCESS" ]; 
 # _nlp_assign <lhs> <rhs> — prints "<lhs>=<rhs>". The fixture lines are joined
 # here, so this file never matches the pattern it tests.
 _nlp_assign() { printf '%s=%s\n' "$1" "$2"; }
-_nlp_ratchet_commit() {
-    _nlp_git -C "$NLP_RATCHET_REPO" add -A
-    _nlp_git -C "$NLP_RATCHET_REPO" -c user.name=t -c user.email=t@invalid -c core.hooksPath=/dev/null \
-        -c commit.gpgsign=false commit -q -m "$1"
-}
+_nlp_ratchet_commit() { _scrubbed_commit_all "$NLP_RATCHET_REPO" "$1"; }
 
 # I1, sensitivity: every prepend form flags, the forms that are not prepends do
 # not, and an allowed path over its count flags too.
 NLP_RATCHET_REPO="$NLP_FIX/ratchet-repo"
-_nlp_git init -q "$NLP_RATCHET_REPO"
+_scrubbed_git init -q "$NLP_RATCHET_REPO"
 mkdir -p "$NLP_RATCHET_REPO/scripts"
 {
     _nlp_assign 'export LD_LIBRARY_PATH' '"$D${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"'
@@ -803,7 +854,7 @@ assert "I1: an allowed path holding a second prepend beyond its allowance flags 
 assert "I1: an allowance with fewer prepends than its row reports as stale (under:${_LD_PREPEND_STALE:- none})" \
     contains "$_LD_PREPEND_STALE" " scripts/lib_native_ld_path.sh=0"
 
-_nlp_git -C "$NLP_RATCHET_REPO" rm -q prepends.sh
+_scrubbed_git -C "$NLP_RATCHET_REPO" rm -q prepends.sh
 _nlp_assign 'export LD_LIBRARY_PATH' '"$PIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' > "$NLP_RATCHET_REPO/scripts/lib_gui_launch.sh"
 _nlp_ratchet_commit clear
 _count_ld_prepends "$NLP_RATCHET_REPO"

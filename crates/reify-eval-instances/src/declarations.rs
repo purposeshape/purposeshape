@@ -8,8 +8,11 @@
 //! the sub's braces where it wrote braces, and binds that declarer as its
 //! writer. A cell binds its unit and the instance its unit's names are
 //! read through, or, with no unit, the root marker passed from its
-//! instance. A cell given an `auto` argument binds the site of the unknown
-//! of its writer it reads, and its writer. A cell given a braces argument
+//! instance; one whose unit writes `auto`s as constructor calls' arguments
+//! that rule F anchors also binds, as a constant, where they are named
+//! ([`AUTOS_AT`]), below the instance its unit's names are read through. A
+//! cell given an `auto` argument binds the site of the unknown of its
+//! writer it reads, and its writer. A cell given a braces argument
 //! under a guard binds that guard's `k` and what is on either side of it,
 //! a unit, its writer's unknown, its own decision or nothing, in place of
 //! a unit. A constraint binds its unit and its own instance, as a cell of
@@ -77,6 +80,7 @@
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
 
+use crate::auto_sites::AutosAt;
 use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::failure::{InstanceFailure, Unbuilt};
@@ -169,6 +173,12 @@ pub(crate) const WRITTEN_UNDER: &str = "written_under";
 /// The site of the unknown of the writer that a parameter given an `auto`
 /// argument reads, below its writer.
 pub(crate) const WRITERS_UNKNOWN: &str = "writers_unknown";
+/// Where the constructor `auto`s of the cell's own unit are named, below
+/// the instance its names are read through: for a cell under a braces
+/// argument's guard, of its own default. Bound only on a cell whose unit
+/// writes one that rule F anchors; the guarded argument's own unit is a
+/// braces assignment, which is unanchored, and is evaluated with none.
+pub(crate) const AUTOS_AT: &str = "autos_at";
 /// The member of its instance a `constrained` node answers for.
 pub(crate) const SUBJECT: &str = "subject";
 
@@ -208,22 +218,24 @@ fn given_solves(declaration: Declaration, solve: Binding) -> Declaration {
 }
 
 /// The solve of its declarer's unknowns: of the kind `kind` the `solves`
-/// row gives, bound its declarer as its instance and, where `given`, the
-/// declarer's own declarer's solve passed on; unsupplied, naming the solve,
+/// row gives, bound its declarer as its instance; where `given`, the
+/// declarer's own declarer's solve passed on; and where `in_braces`, the
+/// declarer was written with braces, whose constraints read names of the
+/// writer, the declarer's writer passed on. Unsupplied, naming the solve,
 /// where the row is empty.
-pub(crate) fn solves(kind: Option<KindId>, given: bool) -> Declaration {
+pub(crate) fn solves(kind: Option<KindId>, given: bool, in_braces: bool) -> Declaration {
     let Some(kind) = kind else {
         return unsupplied(&InstanceFailure::NotBuilt(Unbuilt::Solve));
     };
-    let declaration = Declaration::new(kind).bind(INSTANCE, Binding::Declarer(Vec::new()));
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    let mut declaration = Declaration::new(kind).bind(INSTANCE, Binding::Declarer(Vec::new()));
     if given {
-        declaration.bind(
-            DECLARER_SOLVES,
-            Binding::Passed(Ref::binding(DECLARER_SOLVES)),
-        )
-    } else {
-        declaration
+        declaration = declaration.bind(DECLARER_SOLVES, passed(DECLARER_SOLVES));
     }
+    if in_braces {
+        declaration = declaration.bind(WRITER, passed(WRITER));
+    }
+    declaration
 }
 
 /// An unknown, declared at `place` by its instance: the decision at its
@@ -263,11 +275,19 @@ fn definition_constant(definition: &DefinitionName) -> Binding {
 /// Where a cell's value comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum CellSource {
-    /// The unit at `unit`, its names read at the cell's own instance.
-    Own { unit: InputKey },
+    /// The unit at `unit`, its names read at the cell's own instance, and
+    /// where the constructor `auto`s it writes are named, if any.
+    Own {
+        unit: InputKey,
+        autos_at: Option<AutosAt>,
+    },
     /// A call-form argument: the writer's unit at `unit`, the caller's
-    /// expression, its names read at the writer.
-    Call { unit: InputKey },
+    /// expression, its names read at the writer, and where the constructor
+    /// `auto`s it writes are named, if any.
+    Call {
+        unit: InputKey,
+        autos_at: Option<AutosAt>,
+    },
     /// A braces assignment: the writer's unit at `unit`, a bare name read at
     /// the cell's own instance and `self` at the writer.
     Braces { unit: InputKey },
@@ -303,8 +323,12 @@ pub(crate) enum GuardedArgument {
 /// that guard is false.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum GuardedDefault {
-    /// Its own default, the unit at this key.
-    Unit(InputKey),
+    /// Its own default, the unit at `unit`, and where the constructor
+    /// `auto`s it writes are named, if any.
+    Unit {
+        unit: InputKey,
+        autos_at: Option<AutosAt>,
+    },
     /// Its own default `auto`: the decision its instance's solve made for
     /// it, at its own step below that solve.
     Decision,
@@ -413,10 +437,15 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
     let own_instance = Binding::Declarer(Vec::new());
     let writer = Binding::Passed(Ref::binding(WRITER));
     match source {
-        CellSource::Own { unit } => runs(own_unit(declaration, unit)),
-        CellSource::Call { unit } => runs(declaration)
-            .bind(UNIT, Binding::Input(unit.clone()))
-            .bind(INSTANCE, writer),
+        CellSource::Own { unit, autos_at } => {
+            writing_autos(runs(own_unit(declaration, unit)), autos_at.as_ref())
+        }
+        CellSource::Call { unit, autos_at } => writing_autos(
+            runs(declaration)
+                .bind(UNIT, Binding::Input(unit.clone()))
+                .bind(INSTANCE, writer),
+            autos_at.as_ref(),
+        ),
         CellSource::Braces { unit } => runs(declaration)
             .bind(UNIT, Binding::Input(unit.clone()))
             .bind(INSTANCE, own_instance)
@@ -441,9 +470,10 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
                 GuardedArgument::WritersUnknown(site) => writers_unknown(guarded, site),
             };
             match default {
-                GuardedDefault::Unit(default) => {
-                    guarded.bind(DEFAULT, Binding::Input(default.clone()))
-                }
+                GuardedDefault::Unit { unit, autos_at } => writing_autos(
+                    guarded.bind(DEFAULT, Binding::Input(unit.clone())),
+                    autos_at.as_ref(),
+                ),
                 GuardedDefault::Decision => guarded.bind(
                     DECISION,
                     Binding::Declarer(vec![step_map::solves(), place.step.clone()]),
@@ -459,6 +489,19 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
             Binding::Constant(Input::of(argument.clone(), content_of(argument))),
         ),
         CellSource::Nothing => declaration.bind(AT_ROOT, Binding::Passed(Ref::binding(AT_ROOT))),
+    }
+}
+
+/// `declaration`, of a cell whose unit writes constructor `auto`s named at
+/// `autos_at`, where it writes any: bound only there, so that cells of
+/// equal units writing none stay equal in content.
+fn writing_autos(declaration: Declaration, autos_at: Option<&AutosAt>) -> Declaration {
+    match autos_at {
+        Some(autos_at) => declaration.bind(
+            AUTOS_AT,
+            Binding::Constant(Input::of(autos_at.clone(), content_of(autos_at))),
+        ),
+        None => declaration,
     }
 }
 

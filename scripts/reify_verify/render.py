@@ -3,9 +3,10 @@
 render_text is `--print-plan`: byte-identical to scripts/verify.sh's print
 loop. render_json is `--print-plan=json`: one JSON record per text section
 item, each with "v": 1, and each env and step record's `render` the exact text
-line render_text prints for it. Every line it returns is printed with a trailing newline; the narrowing
-header keeps the closure's text verbatim, so it spans several physical lines
-when affected_crates printed one crate per line (PRD §2.4 defect 7).
+line render_text prints for it. Every line it returns is one physical line,
+printed with a trailing newline; the narrowing header comma-joins its crate
+lists, so it stays one line however many crates the closure holds (PRD §2.4
+defect 7).
 
 render_step is the one producer of a step's text. The kind decides the
 loader-path scrub: a TOOL step's text starts with it, a CARGO or BUILTIN
@@ -26,7 +27,6 @@ from reify_verify.plan import (
     Cargo,
     CargoEnvMissing,
     CargoEnvSourced,
-    CargoTestRun,
     Chain,
     Command,
     ConfirmRecorded,
@@ -115,7 +115,6 @@ def _header_data(header: PlanHeader) -> dict:
         "profiles": [profile.value for profile in header.profiles],
         "scope": header.scope.value,
         "include_infra": int(header.include_infra),
-        "nextest": int(header.nextest),
         "role": header.role.value,
     }
 
@@ -198,12 +197,6 @@ def render_command(command: Command) -> str:
             return _infra_leaf_loop(command)
         case NextestRun():
             return _nextest_run(command)
-        case CargoTestRun():
-            return (
-                f"{KILL_AFTER} {command.wall} {command.prio}cargo test "
-                f"{_test_target(command.selector, command.release, command.features)}"
-                f" -- --test-threads={command.test_threads}"
-            )
         case ConfirmRecorded():
             return _confirm_recorded(command)
         case SlotFdClosed(body=body):
@@ -368,8 +361,7 @@ def _header(plan: Plan) -> tuple[str, ...]:
     lines = [
         f"# verify.sh plan — action={header.action.value} "
         f"profile={header.profile_selection.value} scope={header.scope.value} "
-        f"include_infra={int(header.include_infra)} nextest={int(header.nextest)} "
-        f"role={header.role.value}",
+        f"include_infra={int(header.include_infra)} role={header.role.value}",
     ]
     if plan.selective_infra_note:
         lines.append(
@@ -384,9 +376,13 @@ def _header(plan: Plan) -> tuple[str, ...]:
     )
     lines.append(
         f"# narrowing — NARROW_ACTIVE={int(narrowing.narrow_active)} "
-        f"affected={narrowing.affected_text} closure={narrowing.closure.text} "
+        f"affected={_crate_list(narrowing.affected)} closure={_crate_list(narrowing.closure.words)} "
         f"from_diff={int(narrowing.closure.from_diff)}"
     )
     if plan.heavy_partition is not None:
         lines.append(f"# heavy partition — HEAVY={plan.heavy_partition.value}")
     return tuple(lines)
+
+
+def _crate_list(words: tuple[str, ...]) -> str:
+    return ",".join(words)

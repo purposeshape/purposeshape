@@ -1511,9 +1511,9 @@ bool shape_is_null(const OcctShape& shape);
 
 // --- Test fixture helpers ---
 // These functions build deliberately malformed or exotic shapes that are only
-// useful for conformance integration tests. They are gated by `#[cfg(has_occt)]`
-// (not `cfg(test)`) in the Rust layer so that integration-test crates — which
-// compile the library in normal (non-test) mode — can call them.
+// useful for conformance integration tests. The Rust layer reaches them through
+// the `test-fixtures` feature (not `cfg(test)`), so that integration-test
+// crates — which compile the library in normal (non-test) mode — can call them.
 
 /// Build three planar faces sharing a common edge, assembled into a compound.
 /// The shared edge has 3 incident faces, making the compound non-manifold.
@@ -1671,6 +1671,10 @@ StepGuardProbeResult step_guard_probe_for_test(
 /// exports. For AP242, falls back to AP214DIS if the linked build rejects
 /// the token, reporting it via `ExportStepResult::ap242_fell_back`.
 ExportStepResult export_step(const OcctShape& shape, rust::Str schema);
+
+/// Throw a `ContractViolation` if `shape` carries no topology — the
+/// format-independent precondition every `OcctKernel` export runs first.
+void reject_empty_export_shape(const OcctShape& shape);
 
 // --- STEP import (XDE) ---
 

@@ -136,7 +136,6 @@ Each failure mode yields exit code 125. The skill should surface the human-reada
 | Failure | Error message pattern | Recovery hint to user |
 |---------|-----------------------|-----------------------|
 | fused-memory unreachable or erroring | `error connecting to fused-memory at '<url>': …` or `error loading tasks from fused-memory: …` | Check `systemctl --user status fused-memory`, and that `--fused-memory-url` (or `$FUSED_MEMORY_URL`) names the live endpoint, with no trailing slash |
-| Unreadable runs.db | `error opening runs-db 'data/orchestrator/runs.db': …` | DB may not exist yet; confirm orchestrator has run at least once |
 | Broken stderr serialization | `error serializing findings to JSON (broken stderr?)` | Rare; may indicate a resource limit; retry or report as infra issue |
 | Unknown flag or missing value | `error: unknown flag '…'` or `error: --<flag> requires a value` | Bug in skill argv construction — check `references/modes.md` |
 | Unusable jcodemunch index (**conditional**) | `E_JC_INDEX_STALE` / `E_JC_INDEX_EMPTY` / `E_JC_INDEX_UNREADABLE`, or a token-less `cannot verify jcodemunch index freshness for …` | Only refuses on an all-jcodemunch `--pattern` set; a mixed or pattern-less run fail-softs instead. Codes, remedies and the two-arm rule: §4.1 |
@@ -145,16 +144,33 @@ Each failure mode yields exit code 125. The skill should surface the human-reada
 
 ### §4.1 jcodemunch unreachable — fail-soft (NOT an infra error)
 
-**The structural lanes — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK — are unaffected by jcodemunch outages.** Whether they run in the default sweep or because `--pattern` names them, each uses only deterministic tracked-file enumeration and working-tree reads, plus read-only sqlite for PTODO and PDCHECK. None opens a jcodemunch connection, so none degrades on a down serve. Two of them read `tasks.db` and degrade gracefully without it, with the exit class unchanged:
+**The structural lanes — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK — are unaffected by jcodemunch outages.** Whether they run in the default sweep or because `--pattern` names them, each uses only deterministic tracked-file enumeration and working-tree reads, plus, for PTODO and PDCHECK, the run's task statuses. Those come through the task API: one paged `get_statuses` per run at the fused-memory endpoint, read before any detector runs. None opens a jcodemunch connection, so none degrades on a down serve. The two that read task statuses degrade gracefully when the statuses are unavailable, with the exit class unchanged:
 
-- PTODO's `tasks.db`-backed lanes (liveness, inverse and G-allow) are skipped together behind one stderr breadcrumb; its structural lane still runs.
-- PDCHECK is skipped entirely. Like the jcodemunch breadcrumb below, its breadcrumb precedes the JSON array in the stderr tempfile:
-  ```
-  reify-audit: PDCHECK delivered_checks dead-path lane skipped — tasks.db absent at '<project-root>/.taskmaster/tasks/tasks.db': …; this is NOT a clean bill of health
-  ```
-  (`absent` reads `query failed` when the file exists but cannot be queried.) Zero PDCHECK findings behind that line mean "not checked", not "clean". Run from the main checkout, or point `REIFY_PTODO_TASKS_DB` at the DB.
+- PTODO's status lanes (liveness, inverse and G-allow) contribute nothing; its structural lane still runs.
+- PDCHECK contributes nothing at all.
 
-PPRDSTATUS and POLDCORE are unaffected too: neither opens a jcodemunch connection or reads `tasks.db`. Their task source is the task corpus the fused-memory live loader returns, so an empty corpus is their one degraded state, handled with the same two arms as an unusable index. A run whose every selected detector needs the corpus (PPRDSTATUS, POLDCORE, or both) refuses with exit 125 and prints no JSON array (§4 table). In a mixed run the other detectors still run, and each corpus-only detector prints `reify-audit: <TOKEN> skipped — the task corpus is empty; this is NOT a clean bill of health` ahead of the JSON array; zero findings from it behind that line mean "not checked".
+Each degraded detector gets the same one-line breadcrumb from the dispatcher, ahead of the JSON array in the stderr tempfile, like the jcodemunch breadcrumb below:
+```
+reify-audit: <TOKEN>: task statuses unavailable — <cause>; its status lanes degraded, so its findings are NOT a clean bill of health
+```
+`<cause>` names what failed: the fused-memory URL and its error, a `--statuses-file` that would not decode, or a `--tasks-file` run given no `--statuses-file`. Zero PDCHECK findings, or no PTODO liveness findings, behind that line mean "not checked", not "clean". Recover by making fused-memory reachable at `--fused-memory-url` (or `$FUSED_MEMORY_URL`); a worktree root resolves to the same project as the main checkout. `--statuses-file <path>` is the fixtures-only partner of `--tasks-file`: a recorded `get_statuses` reply, rejected with exit 125 without `--tasks-file`.
+
+To make a missing census (the breadcrumb above) a refusal instead, pass `--require-tasks-db`: the run exits 255 naming the cause, before the task load and with no JSON array. It guards both status-reading detectors, PTODO and PDCHECK, and is an argument error (exit 125) on a run set that selects neither.
+
+A second breadcrumb marks the case where the statuses WERE available but a status-reading detector ran none of its status lanes, typically because the tree could not be enumerated:
+```
+reify-audit: <TOKEN>: its status lanes did not run although task statuses were available; its findings are NOT a clean bill of health
+```
+The detector's High run-level `unexamined` finding names the cause (e.g. `git ls-files` failed). This is not a missing census: it is never a `--require-tasks-db` refusal, and the run exits on its High count.
+
+PPRDSTATUS and POLDCORE are unaffected too: neither opens a jcodemunch connection or reads task statuses. Their task source is the task corpus the fused-memory live loader returns, so an empty corpus is their one degraded state, handled with the same two arms as an unusable index. A run whose every selected detector needs the corpus (PPRDSTATUS, POLDCORE, or both) refuses with exit 125 and prints no JSON array (§4 table). In a mixed run the other detectors still run, and each corpus-only detector prints `reify-audit: <TOKEN> skipped — the task corpus is empty; this is NOT a clean bill of health` ahead of the JSON array; zero findings from it behind that line mean "not checked".
+
+**runs.db is fail-soft too, and never an exit 125.** P5 checks merged provenance against runs.db's `task_completed` events. The binary opens runs.db once per run, read-only, through `task_rows::RunsDb::open`, and never creates the file. The path is `--runs-db` when given, else `<project-root>/data/orchestrator/runs.db`. Three cases count as runs.db being unable to answer: the file is absent, it opens but is unusable (it is not SQLite, or it has no `events` table), or a runs.db query fails mid-run. In each, P5 skips only its runs.db leg, and its git-diff leg still runs. No task gets a per-task runs.db finding. Instead the run prints exactly one breadcrumb ahead of the JSON array, and its exit class is unchanged:
+```
+reify-audit: P5: runs.db unavailable — '<path>': <cause>; its runs.db corroboration degraded, so its findings are NOT a clean bill of health
+reify-audit: P5: a runs.db query failed — '<path>': <cause>; its runs.db corroboration degraded, so its findings are NOT a clean bill of health
+```
+Behind either line, a merged task with no P5 finding has not been checked against runs.db, so it is not proven clean. `--require-tasks-db` does not guard runs.db.
 
 See `references/modes.md` §4 notes for detail.
 

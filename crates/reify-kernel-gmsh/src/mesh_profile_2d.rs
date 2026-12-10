@@ -54,7 +54,6 @@ pub struct MeshPlane2dResult {
 /// with the failing gmsh function name). A failure inside the capture window
 /// also carries the tail of gmsh's captured Info/Warning stream (see
 /// [`crate::log_capture`]).
-#[cfg(has_gmsh)]
 pub fn mesh_plane_2d(
     outer: &[[f64; 2]],
     holes: &[Vec<[f64; 2]>],
@@ -124,7 +123,6 @@ pub fn mesh_plane_2d(
 /// `GMSH_LOCK` is a precondition the compiler checks. Split out of
 /// [`mesh_plane_2d`] so this span's failures reach the caller's `LogCapture`
 /// at one seam.
-#[cfg(has_gmsh)]
 fn build_plane_surface(
     _guard: &crate::init::GmshGuard,
     outer: &[[f64; 2]],
@@ -187,7 +185,6 @@ fn build_plane_surface(
 /// [`mesh_plane_2d`] for the same reason: one `LogCapture` seam for the whole
 /// readback. `outer_len` and `holes_len` reach [`verify_plane_readback`]'s
 /// message only.
-#[cfg(has_gmsh)]
 fn read_back_plane_mesh(
     _guard: &crate::init::GmshGuard,
     outer_len: usize,
@@ -304,7 +301,6 @@ fn read_back_plane_mesh(
 ///
 /// `outer_len` and `holes_len` describe the outline that produced nothing and
 /// reach the message only.
-#[cfg(has_gmsh)]
 fn verify_plane_readback(
     triangle_indices: &[u32],
     quad_indices: &[u32],
@@ -331,7 +327,7 @@ fn verify_plane_readback(
 /// clean-recombine quad-only mesh, the whole happy case of
 /// `reify_solver_elastic::mesher::mesh_swept_profile_2d`'s HexPreferred path,
 /// and still ship green.
-#[cfg(all(test, has_gmsh))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

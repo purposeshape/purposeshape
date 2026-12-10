@@ -1,9 +1,13 @@
-//! The unknowns a table writes as arguments (PRD 5.6, design 6.2): each
-//! `auto` written as an argument of a sub, in braces or a call, or of a
-//! keyed collection's entry. Each is an unknown of the instance whose text
-//! wrote it, a cell at `/auto[site]` below that instance, present under the
-//! guards of the member it is written for and under its own braces guard,
-//! a cell of the instance it is written for.
+//! The unknowns a table writes as arguments (PRD 5.6, design 6.2 and 6.3):
+//! each `auto` written as an argument of a sub, in braces or a call, or of a
+//! keyed collection's entry; and each `auto` written as a constructor
+//! call's argument that rule F anchors, in a `param`'s default or a `let`'s
+//! value, or in a sub's call-form argument (reify-eval-source's
+//! `auto_anchors`). Each is an unknown of the instance whose text wrote it,
+//! a cell at `/auto[site]` below that instance ([`crate::auto_sites`]),
+//! present under the guards of the member it is written in or for, and an
+//! argument written in braces under its own braces guard too, a cell of the
+//! instance it is written for.
 //!
 //! This is the one enumeration of them: the instance declares a cell for
 //! each, and its problem lists each, so the two agree by construction, as
@@ -15,38 +19,23 @@ use reify_core::{AutoSite, PathElement, PathKey};
 use reify_eval_core::Step;
 use reify_eval_source::{Argument, CollectionMember, Member, MemberKind, MemberTable};
 
+use crate::auto_sites::AutosAt;
 use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::written_arguments::WrittenFor;
 
-/// An `auto` written as an argument.
+/// An `auto` written as an argument, or as a constructor call's argument.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ArgumentUnknown {
     pub(crate) site: AutoSite,
-    /// The steps, below the instance that wrote it, of the instance it is
-    /// written for: the sub's, or the collection's then the entry's.
-    pub(crate) written_for: Vec<Step>,
-    /// The guard cells of the member it is written for, of the instance
-    /// that wrote it, outermost first.
+    /// The guard cells of the member it is written in or for, of the
+    /// instance that wrote it, outermost first.
     pub(crate) guards: Vec<Step>,
-    /// The `k` of the braces guard it is written under, a cell of the
-    /// instance it is written for, where it has one.
-    pub(crate) braces_guard: Option<u64>,
-}
-
-impl ArgumentUnknown {
-    /// The steps, below the instance that wrote it, of its own braces
-    /// guard cell, where it has one.
-    pub(crate) fn braces_guard_steps(&self) -> Option<Vec<Step>> {
-        self.braces_guard.map(|k| {
-            self.written_for
-                .iter()
-                .cloned()
-                .chain([step_map::braces_guard(k)])
-                .collect()
-        })
-    }
+    /// The steps, below the instance that wrote it, of the braces guard
+    /// cell it is written under, a cell of the instance it is written for,
+    /// where it has one.
+    pub(crate) written_under: Option<Vec<Step>>,
 }
 
 /// Each `auto` the members of `table`, written at `site`, write as
@@ -67,8 +56,9 @@ pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<Argument
 }
 
 /// Each `auto` `member`, written at `site` and `placement`, writes as an
-/// argument: a sub's, or each of a keyed collection's entries', in written
-/// order; none for any other member.
+/// argument or as an anchored constructor call's argument: its own
+/// expression's, then a sub's arguments', or each of a keyed collection's
+/// entries', in written order.
 pub(crate) fn of_member(
     member: &Member,
     placement: &Placement,
@@ -78,43 +68,66 @@ pub(crate) fn of_member(
         return Vec::new();
     };
     let guards = placement.under(site, member.guard);
+    let unknown = |site: AutoSite, written_under: Option<Vec<Step>>| ArgumentUnknown {
+        site,
+        guards: guards.clone(),
+        written_under,
+    };
+    let own = AutosAt::of_own_unit(member);
+    let mut unknowns: Vec<ArgumentUnknown> = own
+        .iter()
+        .flat_map(|own| {
+            member
+                .constructor_autos
+                .iter()
+                .map(|auto| unknown(own.site(auto), None))
+        })
+        .collect();
     let at = step_map::member(name);
     let written = |key: Option<&PathKey>, written_for: Vec<Step>, arguments: &[Argument]| {
         let site = WrittenFor {
             member: name.clone(),
             key: key.cloned(),
         };
-        arguments
-            .iter()
-            .filter(|argument| argument.unknown)
-            .map(|argument| ArgumentUnknown {
-                site: site.unknown_site(&argument.parameter),
-                written_for: written_for.clone(),
-                guards: guards.clone(),
-                braces_guard: argument.guard.map(|guard| guard.index),
-            })
-            .collect::<Vec<_>>()
+        let mut found = Vec::new();
+        for argument in arguments {
+            let autos_at = site.autos_at(&argument.parameter);
+            if argument.unknown {
+                let under = argument.guard.map(|guard| {
+                    let braces_guard = step_map::braces_guard(guard.index);
+                    written_for.iter().cloned().chain([braces_guard]).collect()
+                });
+                found.extend(autos_at.whole_argument().map(|whole| unknown(whole, under)));
+            }
+            found.extend(
+                argument
+                    .constructor_autos
+                    .iter()
+                    .map(|auto| unknown(autos_at.site(auto), None)),
+            );
+        }
+        found
     };
     match (member.kind, &member.collection) {
-        (MemberKind::Sub, _) => written(None, vec![at], &member.arguments),
-        (MemberKind::Collection, Some(CollectionMember::Keyed(entries))) => entries
-            .iter()
-            .flat_map(|entry| {
+        (MemberKind::Sub, _) => unknowns.extend(written(None, vec![at], &member.arguments)),
+        (MemberKind::Collection, Some(CollectionMember::Keyed(entries))) => {
+            for entry in entries {
                 let element = step_map::element(&PathElement::Key(entry.key.clone()));
-                written(
+                unknowns.extend(written(
                     Some(&entry.key),
                     vec![at.clone(), element],
                     &entry.arguments,
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
+                ));
+            }
+        }
+        _ => {}
     }
+    unknowns
 }
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{AutoSite, PathElement, PathKey, PathName};
+    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
 
     use super::of_table;
     use crate::step_map;
@@ -153,55 +166,87 @@ mod tests {
             .map(|unknown| {
                 (
                     unknown.site.clone(),
-                    unknown.written_for.clone(),
                     unknown.guards.clone(),
-                    unknown.braces_guard,
+                    unknown.written_under.clone(),
                 )
             })
             .collect();
         let member = |text: &str| step_map::member(&name(text));
-        let keyed = step_map::element(&PathElement::Key(PathKey::new("k")));
         let len = name("len");
         assert_eq!(
             listed,
             [
-                (
-                    site_of(&name("a"), None, &len),
-                    vec![member("a")],
-                    vec![],
-                    None
-                ),
+                (site_of(&name("a"), None, &len), vec![], None),
                 (
                     site_of(&name("a"), None, &name("t")),
-                    vec![member("a")],
                     vec![],
-                    Some(0)
+                    Some(vec![member("a"), step_map::braces_guard(0)])
                 ),
-                (
-                    site_of(&name("b"), None, &len),
-                    vec![member("b")],
-                    vec![],
-                    None
-                ),
+                (site_of(&name("b"), None, &len), vec![], None),
                 (
                     site_of(&name("c"), None, &len),
-                    vec![member("c")],
                     vec![step_map::guard(0)],
                     None
                 ),
                 (
                     site_of(&name("vents"), Some(&PathKey::new("k")), &len),
-                    vec![member("vents"), keyed],
                     vec![],
                     None
                 ),
             ],
             "`d`, in an else branch, writes none"
         );
+    }
+
+    /// `auto`s written as constructor calls' arguments: in a `let`'s value,
+    /// in a guarded sub's call-form argument, in a `where` block's
+    /// then-branch, and in its else branch.
+    const CONSTRUCTOR_AUTOS: &str = "structure def Plate { param t : Length }\n\
+                                     structure def Widget { param p : Plate }\n\
+                                     structure def Made { param on : Bool = true  let d = \
+                                     Plate(t: auto)  sub w = Widget(p: Plate(t: auto)) where on  \
+                                     where on { let x = Plate(t: auto) } else { let y = Plate(t: \
+                                     auto) } }\n";
+
+    /// The site of the `auto` given `t` by the call at chain `[0]` that
+    /// `member`'s own expression, or its argument `argument`, writes.
+    fn constructor_site(member: &str, argument: Option<&str>) -> AutoSite {
+        let anchor = AutoAnchor::Member {
+            name: name(member),
+            key: None,
+        };
+        let segments = argument
+            .map(|argument| AutoSiteSegment::Argument(name(argument)))
+            .into_iter()
+            .chain([
+                AutoSiteSegment::Chain(CallChain::new(vec![0]).expect("one index")),
+                AutoSiteSegment::Argument(name("t")),
+            ])
+            .collect();
+        AutoSite::new(anchor, segments).expect("each chain followed by its argument")
+    }
+
+    #[test]
+    fn each_anchored_constructor_auto_is_listed_with_its_members_guards_and_no_braces_guard() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        let made = in_entry("Made");
+        let table = &definitions.get(&made).expect("defines Made").members;
+        let listed: Vec<_> = of_table(table, TableSite::Definition(&made))
+            .into_iter()
+            .map(|unknown| (unknown.site, unknown.guards, unknown.written_under))
+            .collect();
         assert_eq!(
-            unknowns[1].braces_guard_steps(),
-            Some(vec![member("a"), step_map::braces_guard(0)])
+            listed,
+            [
+                (constructor_site("d", None), vec![], None),
+                (
+                    constructor_site("w", Some("p")),
+                    vec![step_map::guard(0)],
+                    None
+                ),
+                (constructor_site("x", None), vec![step_map::guard(1)], None),
+            ],
+            "`y`, in an else branch, writes none"
         );
-        assert_eq!(unknowns[0].braces_guard_steps(), None);
     }
 }
