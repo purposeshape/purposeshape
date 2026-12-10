@@ -1680,6 +1680,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn enclosing_decl_name_at_inside_a_purpose_nested_structure_names_the_structure() {
+        use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, purpose_nested_members_uri};
+        let source = PURPOSE_NESTED_MEMBERS;
+        let ctx = AnalysisContext::new(source, &purpose_nested_members_uri());
+        let depth_use = source.find("depth * 2").unwrap();
+        assert_eq!(ctx.enclosing_decl_name_at(depth_use), Some("Probe"));
+        let minimize = source.find("minimize").unwrap();
+        assert_eq!(ctx.enclosing_decl_name_at(minimize), Some("exploration"));
+    }
+
     // --- enclosing_decl_name_at (renamed method) tests ---
 
     #[test]

@@ -952,6 +952,24 @@ mod tests {
 
     // --- cross-structure scoping tests ---
 
+    #[test]
+    fn hover_on_a_purpose_nested_member_use_shows_its_param() {
+        use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, purpose_nested_members_uri};
+        let source = PURPOSE_NESTED_MEMBERS;
+        let depth_use = source.find("depth * 2").unwrap();
+        let position = offset_to_position(source, depth_use as u32 + 1);
+        let hover = compute_hover(source, &purpose_nested_members_uri(), position)
+            .expect("the `depth` use inside a purpose-nested structure has a hover");
+        let HoverContents::Markup(markup) = hover.contents else {
+            panic!("hover must be markdown");
+        };
+        assert!(
+            markup.value.contains("param depth"),
+            "expected the `param depth` member hover, got: {}",
+            markup.value
+        );
+    }
+
     /// Characterization test: hover intentionally does NOT fall back to unscoped
     /// member lookup when the scoped lookup returns None. This is the key
     /// difference from goto_def.rs, which does a two-pass search (scoped, then
