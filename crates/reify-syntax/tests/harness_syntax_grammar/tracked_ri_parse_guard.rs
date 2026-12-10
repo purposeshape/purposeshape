@@ -151,6 +151,12 @@ const MUST_ERROR_RI_FIXTURES: &[MustErrorFixture] = &[
                  ERROR",
     },
     MustErrorFixture {
+        path: "tests/prd-gate/fixtures/slc_spec_body_pragma_dropped.ri",
+        kind: MustErrorKind::ErrorsOnly,
+        reason: "syntax-lowering-contract δ (R7′) evidence: a pragma and an annotation in a \
+                 specialization body, rejected by its MemberListSpec",
+    },
+    MustErrorFixture {
         path: "tests/prd-gate/fixtures/slc_struct_header_fault.ri",
         kind: MustErrorKind::CstFault,
         reason: "syntax-lowering-contract §2.2 evidence: a faulty type-parameter bound in a \
@@ -160,6 +166,12 @@ const MUST_ERROR_RI_FIXTURES: &[MustErrorFixture] = &[
         path: "tests/prd-gate/fixtures/slc_trait_body_port.ri",
         kind: MustErrorKind::CstFault,
         reason: "syntax-lowering-contract §2.2 evidence: a `port` member in a trait body",
+    },
+    MustErrorFixture {
+        path: "tests/prd-gate/fixtures/slc_where_pragma_dropped.ri",
+        kind: MustErrorKind::ErrorsOnly,
+        reason: "syntax-lowering-contract δ (R7′) evidence: a pragma in a guarded block, \
+                 rejected by its MemberListSpec",
     },
     MustErrorFixture {
         path: "tests/prd-gate/fixtures/step_import_surface.ri",
