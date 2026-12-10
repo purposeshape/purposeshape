@@ -14,6 +14,7 @@ use crate::blocking_work::BlockingWorkPlacement;
 use crate::cfg_option::cfg_from_initialization_options;
 use crate::diagnostics::EvalState;
 use crate::document::{DocumentState, DocumentStore};
+use crate::lsp_method::LspMethod;
 
 /// One server log line, addressed to the client rather than to a stream.
 ///
@@ -224,11 +225,11 @@ impl ReifyLanguageServer {
     async fn on_document<T: Send + 'static>(
         &self,
         uri: &Url,
-        label: &'static str,
+        method: LspMethod,
         work: impl FnOnce(Arc<DocumentState>) -> T + Send + 'static,
     ) -> Option<T> {
         let doc = self.state.read().await.documents.get(uri)?;
-        self.blocking_work.run(label, move || work(doc)).await
+        self.blocking_work.run(method, move || work(doc)).await
     }
 
     /// Lock `eval_state`, recovering from a poisoned mutex and reporting the
@@ -600,7 +601,7 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position_params.position;
 
         let hover = self
-            .on_document(&uri, "hover", move |doc| {
+            .on_document(&uri, LspMethod::Hover, move |doc| {
                 let ctx = crate::analysis::AnalysisContext::from_parsed(doc.parsed_module());
                 crate::hover::compute_hover_in_context(&ctx, &doc.text, position)
             })
@@ -638,7 +639,7 @@ impl LanguageServer for ReifyLanguageServer {
         // request after an edit — runs there.
         let location = self
             .blocking_work
-            .run("goto_definition", move || {
+            .run(LspMethod::Definition, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
                 if let Some(root) = workspace_root {
@@ -687,7 +688,7 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position.position;
 
         let items = self
-            .on_document(&uri, "completion", move |doc| {
+            .on_document(&uri, LspMethod::Completion, move |doc| {
                 let ctx = crate::analysis::AnalysisContext::from_parsed(doc.parsed_module());
                 crate::completion::compute_completions_in_context(&ctx, &doc.text, position)
             })
@@ -702,7 +703,7 @@ impl LanguageServer for ReifyLanguageServer {
         let uri = params.text_document.uri;
 
         let symbols = self
-            .on_document(&uri, "document_symbol", move |doc| {
+            .on_document(&uri, LspMethod::DocumentSymbol, move |doc| {
                 crate::symbols::compute_document_symbols_from_parsed(
                     &doc.parsed_module(),
                     &doc.text,
@@ -724,7 +725,7 @@ impl LanguageServer for ReifyLanguageServer {
         // occurrences". Its spans are inherently in-document (boundary row 7),
         // so no active-doc filtering is needed.
         let highlights = self
-            .on_document(&uri, "document_highlight", move |doc| {
+            .on_document(&uri, LspMethod::DocumentHighlight, move |doc| {
                 crate::references::compute_document_highlights(
                     &doc.text,
                     &doc.parsed_module(),
@@ -761,7 +762,7 @@ impl LanguageServer for ReifyLanguageServer {
 
         let target = self
             .blocking_work
-            .run("prepare_rename", move || {
+            .run(LspMethod::PrepareRename, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
                 if let Some(root) = workspace_root {
@@ -834,7 +835,7 @@ impl LanguageServer for ReifyLanguageServer {
 
         let edit = self
             .blocking_work
-            .run("rename", move || {
+            .run(LspMethod::Rename, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
                 if let Some(root) = workspace_root {
@@ -897,7 +898,7 @@ impl LanguageServer for ReifyLanguageServer {
 
         let locations = self
             .blocking_work
-            .run("references", move || {
+            .run(LspMethod::References, move || {
                 let parsed = doc.parsed_module();
                 let primary_source = doc.text.as_str();
                 if let Some(root) = workspace_root {

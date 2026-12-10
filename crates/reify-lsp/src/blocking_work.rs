@@ -11,6 +11,8 @@
 //! Both placements share one failure contract: a panic in the work is logged
 //! once and resolves `None`; it never unwinds the awaiting request.
 
+use crate::lsp_method::LspMethod;
+
 /// Where [`ReifyLanguageServer`](crate::server::ReifyLanguageServer) runs its
 /// handlers' blocking work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,10 +26,10 @@ pub enum BlockingWorkPlacement {
 
 impl BlockingWorkPlacement {
     /// Run `work` per this placement. `None` means the work panicked; the
-    /// panic is logged under `label`.
+    /// panic is logged under `method`.
     pub(crate) async fn run<T: Send + 'static>(
         self,
-        label: &'static str,
+        method: LspMethod,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
         let outcome = match self {
@@ -38,7 +40,7 @@ impl BlockingWorkPlacement {
                 .map_err(|payload| reify_core::panic_payload_to_string(payload.as_ref())),
         };
         outcome
-            .inspect_err(|reason| tracing::error!("{label} blocking work failed: {reason}"))
+            .inspect_err(|reason| tracing::error!("{method} blocking work failed: {reason}"))
             .ok()
     }
 }
