@@ -212,6 +212,19 @@ What the 32 caught do not show: a variant that changes only how many index entri
     - With gate tests failed first, so caught by the gate as well:
       - `Walk::next` always none (17 failed).
       - `Walk::defer` doing nothing (2 failed).
+- `confirming.rs`: 46 mutants: 24 caught, 8 missed, 10 unviable, 4 timed out. None of the missed is one of #11049's branches: the gate caught every mutant of `covering`.
+  - Missed:
+    - `Confirming::is_paused` always false. This also disarms `walk_on`'s assertion that a paused walk is not taken on.
+    - `Confirming::assert_walk_matches_index` doing nothing.
+    - `Confirming::forget` doing nothing.
+    - `Confirming::is_current`: always true; always false; `!=` in place of `==`.
+    - `Confirming::settled` doing nothing.
+    - `Confirming::rechecks` empty.
+  - Timed out, with no gate test failed:
+    - `Confirming::dropped` doing nothing (the held-shape walk and the two-cells requests walk still running).
+    - `Confirming::walk_on`: `!` deleted in `moved` (nine walks still running).
+    - `Confirming::working` empty (the two-cells chain walk still running).
+    - `Confirming::end` doing nothing (23 walks still running).
 
 To apply a variant again: make the edit, run the command under "Run it", read the printed session against the row, and `git checkout -- crates/reify-eval-core/src`.
 
