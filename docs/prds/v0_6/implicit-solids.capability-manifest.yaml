@@ -53,7 +53,10 @@ tasks:
   - name: field-source-kind-sdf-variant
     binding: 'producer-self (§7.2) — FieldSourceKind::Sdf in crates/reify-ir/src/value.rs;
       every exhaustive match on FieldSourceKind gains an arm (R35: no ''~4 sites''
-      count).'
+      count). CORRECTED 2026-12-10 by #11702: kernel-interface α₄ (#8933) moves
+      value.rs into the crates/reify-ir/src/value/ directory module; delivered_check.paths
+      names both shapes and a grep row matches when any path matches. Pattern and
+      expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -61,11 +64,15 @@ tasks:
       expect: present
       paths:
       - crates/reify-ir/src/value.rs
+      - crates/reify-ir/src/value
   - name: value-sdfexpr-variant-hashed
-    binding: producer-self (§7.2, R1) — Value::SdfExpr(Arc<SdfExpr>) with the next
+    binding: 'producer-self (§7.2, R1) — Value::SdfExpr(Arc<SdfExpr>) with the next
       free content_hash tag, a discriminant-rank entry and membership in the content_hash
       tag-uniqueness test. Pattern requires a match-arm binding, so a doc mention
-      cannot satisfy it.
+      cannot satisfy it. CORRECTED 2026-12-10 by #11702: kernel-interface α₄ (#8933)
+      moves value.rs into the crates/reify-ir/src/value/ directory module; delivered_check.paths
+      names both shapes and a grep row matches when any path matches. Pattern and
+      expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -73,6 +80,7 @@ tasks:
       expect: present
       paths:
       - crates/reify-ir/src/value.rs
+      - crates/reify-ir/src/value
   - name: field-lambda-slot-carriage
     binding: 'existing-substrate — crates/reify-ir/src/value.rs::Value::Field { domain_type,
       codomain_type, source, lambda: Arc<Value> }, the data-in-lambda-slot precedent
