@@ -1538,6 +1538,14 @@ pub mod ffi {
         /// Read the calling thread's BOP parallelism mode.
         fn boolean_run_parallel() -> bool;
 
+        /// Set whether the calling thread's BOP algorithms leave their
+        /// arguments untouched (task 7441); per-thread, like the parallelism
+        /// mode.
+        fn set_boolean_preserves_operands(preserve: bool);
+
+        /// Read the calling thread's BOP operand preservation mode.
+        fn boolean_preserves_operands() -> bool;
+
         /// Read the calling thread's count of completed BOP Builds that OCCT
         /// itself ran in parallel mode (the algorithm's `RunParallel()` after
         /// `Build()`).

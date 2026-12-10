@@ -596,6 +596,22 @@ bool boolean_run_parallel() {
     return t_boolean_run_parallel;
 }
 
+// --- Boolean operand preservation mode (task 7441) ---
+
+// Whether build_bop_algorithm leaves its arguments untouched (OCCT's
+// non-destructive mode), per calling thread like the parallelism mode above.
+// Rationale and contract: src/boolean_operand_preservation.rs.
+constexpr bool kBooleanPreservesOperandsByDefault = true;
+static thread_local bool t_boolean_preserves_operands = kBooleanPreservesOperandsByDefault;
+
+void set_boolean_preserves_operands(bool preserve) {
+    t_boolean_preserves_operands = preserve;
+}
+
+bool boolean_preserves_operands() {
+    return t_boolean_preserves_operands;
+}
+
 // Completed BOP Builds that OCCT itself ran in parallel mode, read back from
 // each algorithm rather than from t_boolean_run_parallel, so a policy point that
 // stopped handing the mode to OCCT shows up here. Test observability only.
@@ -1008,9 +1024,11 @@ TopTools_ListOfShape single_shape_list(const TopoDS_Shape& shape) {
 }
 
 // The policy point: every BOP algorithm in this file (booleans, fuse_shape_list,
-// Splitter) is Build()-ed here, in the calling thread's parallelism mode.
+// Splitter) is Build()-ed here, in the calling thread's parallelism and operand
+// preservation modes.
 void build_bop_algorithm(BRepAlgoAPI_BuilderAlgo& op, const char* failure_message) {
     op.SetRunParallel(t_boolean_run_parallel);
+    op.SetNonDestructive(t_boolean_preserves_operands);
     op.Build();
     if (!op.IsDone()) {
         throw std::runtime_error(failure_message);
