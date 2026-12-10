@@ -6,6 +6,7 @@
 //! test drives one entry point — `Engine::eval`, a fresh `Engine::eval_cached`,
 //! and the post-solve let re-run — and every projected cell must hold its exact
 //! value, in SI metres.
+//! `tests/prd-gate/fixtures/s8_frame_datum_planes.ri` (S8 θ) is pinned the same way.
 
 use reify_constraints::DimensionalSolver;
 use reify_core::{ValueCellId, VersionId};
@@ -172,4 +173,51 @@ fn self_datum_consumers_survive_the_post_solve_let_rerun() {
         "p",
     );
     assert_point(cell(&result.values, "S", "fo"), [0.004, 0.005, 0.006], "fo");
+}
+
+const S8_ENTITY: &str = "S8FrameDatumPlanes";
+
+/// Each frame plane's cell suffix and its normal on a world-aligned frame.
+const PLANE_NORMALS: [(&str, [f64; 3]); 3] = [
+    ("xy", [0.0, 0.0, 1.0]),
+    ("yz", [1.0, 0.0, 0.0]),
+    ("zx", [0.0, 1.0, 0.0]),
+];
+
+/// S8 θ's fixture: an identity frame and a `frame_at` frame built from
+/// `self.x`/`self.z` (`f`) and from the identity frame's `.x`/`.z` (`g`).
+#[test]
+fn s8_frame_datum_planes_fixture_projects_every_member_on_every_frame_path() {
+    let path = reify_test_support::workspace_root::workspace_root()
+        .join("tests/prd-gate/fixtures/s8_frame_datum_planes.ri");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
+    let module = compile_source_with_stdlib(&source);
+    let errors = collect_errors(&module.diagnostics);
+    assert!(
+        errors.is_empty(),
+        "s8_frame_datum_planes.ri should compile without errors: {errors:#?}"
+    );
+
+    let result = make_engine().eval(&module);
+    let get = |member: &str| cell(&result.values, S8_ENTITY, member);
+
+    let identity_origin = [0.0, 0.0, 0.0];
+    assert_point(get("i_o"), identity_origin, "i_o");
+    assert_direction(get("i_x"), [1.0, 0.0, 0.0], "i_x");
+    for (plane, normal) in PLANE_NORMALS {
+        let member = format!("i_{plane}");
+        assert_plane(get(&member), identity_origin, normal, &member);
+    }
+
+    let frame_at_origin = [0.004, 0.005, 0.006];
+    for frame in ["f", "g"] {
+        let member = |suffix: &str| format!("{frame}_{suffix}");
+        assert_point(get(&member("o")), frame_at_origin, &member("o"));
+        assert_direction(get(&member("x")), [1.0, 0.0, 0.0], &member("x"));
+        assert_direction(get(&member("z")), [0.0, 0.0, 1.0], &member("z"));
+        for (plane, normal) in PLANE_NORMALS {
+            assert_plane(get(&member(plane)), frame_at_origin, normal, &member(plane));
+        }
+    }
 }
