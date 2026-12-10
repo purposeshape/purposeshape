@@ -45,8 +45,8 @@ use crate::math::{MIN_JACOBIAN_DET, inverse_transpose_3x3};
 /// 2. Compute `J⁻ᵀ` via [`crate::math::inverse_transpose_3x3`].
 /// 3. Push reference gradients to physical: `∇x N_i = J⁻ᵀ · ∇ξ N_i`.
 /// 4. Build the 6×12 strain-displacement matrix `B` with the same
-///    engineering-shear Voigt convention as
-///    `assembly/tet.rs:208-222`.
+///    engineering-shear Voigt convention as the B-matrix column fill in
+///    `element_stiffness_generic_with_d_global` (`assembly/tet.rs`).
 /// 5. Compute `ε_voigt = B · u_e` (engineering strain, length 6).
 /// 6. Compute `σ_voigt = D · ε_voigt` via
 ///    [`IsotropicElastic::d_matrix`].
@@ -116,7 +116,8 @@ pub fn element_stress_p1(
     }
 
     // Build B and compute ε_voigt = B · u_e in one fused loop.
-    // B is 6×12; row layout matches `assembly/tet.rs:208-222`:
+    // B is 6×12; row layout matches the B-matrix column fill in
+    // `element_stiffness_generic_with_d_global`:
     //   row 0 ε_xx ← ∂N/∂x for u_x
     //   row 1 ε_yy ← ∂N/∂y for u_y
     //   row 2 ε_zz ← ∂N/∂z for u_z
@@ -172,7 +173,8 @@ pub fn element_stress_p1(
 ///    from all 10 nodes.
 /// 3. Push reference gradients to physical: `∇x N_i = J⁻ᵀ · ∇ξ N_i`.
 /// 4. Build the 6×30 strain-displacement matrix `B` with the same
-///    engineering-shear Voigt convention as `assembly/tet.rs:208-222`.
+///    engineering-shear Voigt convention as the B-matrix column fill in
+///    `element_stiffness_generic_with_d_global`.
 /// 5. Compute `ε_voigt = B · u_e` (engineering strain, length 6).
 /// 6. Compute `σ_voigt = D · ε_voigt` via [`IsotropicElastic::d_matrix`].
 /// 7. Unpack to the symmetric 3×3 tensor.
@@ -233,8 +235,9 @@ pub fn element_stress_p2(
     }
 
     // Build B (6×30) and compute ε_voigt = B · u_e in one fused loop.
-    // Same engineering-shear Voigt row layout as element_stress_p1 / assembly/tet.rs:208-222,
-    // generalised to N_NODES nodes (30 DOFs instead of 12).
+    // Same engineering-shear Voigt row layout as element_stress_p1 and the B-matrix
+    // column fill in element_stiffness_generic_with_d_global, generalised to N_NODES
+    // nodes (30 DOFs instead of 12).
     let mut eps = [0.0_f64; 6];
     for i in 0..N_NODES {
         let (gx, gy, gz) = (grads_phys[i][0], grads_phys[i][1], grads_phys[i][2]);
