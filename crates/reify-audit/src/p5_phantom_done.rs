@@ -1339,10 +1339,9 @@ fn check_one(
 /// The sweep's verdict on a task whose provenance `prov` does not corroborate
 /// on its own, or `None` when it does.
 ///
-/// Two claim gaps send a task to the rescues, each with its own ordered list:
-/// a kind="merged" claim with no task_completed event in runs.db
-/// ([`NO_COMPLETION_EVENT_RESCUES`]), and a claimed delta that leaves declared
-/// entries uncovered ([`UNCOVERED_DELTA_RESCUES`]).
+/// Two claim gaps send a task to the rescues, each with its own ordered list
+/// ([`Gap::rescues`]): a kind="merged" claim with no task_completed event in
+/// runs.db, and a claimed delta that leaves declared entries uncovered.
 ///
 /// runs.db answers through `prefetch`, in three states: `Some(true)` (the
 /// event exists, so git corroborates), `Some(false)` (the event is genuinely
@@ -1366,11 +1365,7 @@ fn sweep_verdict(
     if prov.kind.as_deref() == Some("merged")
         && prefetch.task_completed(&meta.task_id) == Some(false)
     {
-        return Some(corroborate(
-            claim(Gap::NoCompletionEvent),
-            &cx,
-            &NO_COMPLETION_EVENT_RESCUES,
-        ));
+        return Some(corroborate(claim(Gap::NoCompletionEvent), &cx));
     }
 
     // No files claimed → nothing for the git-diff leg to corroborate. A
@@ -1395,11 +1390,7 @@ fn sweep_verdict(
     if missing.is_empty() {
         return None;
     }
-    Some(corroborate(
-        claim(Gap::Uncovered(missing)),
-        &cx,
-        &UNCOVERED_DELTA_RESCUES,
-    ))
+    Some(corroborate(claim(Gap::Uncovered(missing)), &cx))
 }
 
 /// A done task's claim the sweep could not corroborate directly: its
@@ -1416,6 +1407,18 @@ enum Gap {
     NoCompletionEvent,
     /// The claimed commit's delta leaves these declared entries uncovered.
     Uncovered(Vec<String>),
+}
+
+impl Gap {
+    /// The rescues asked of a claim with this gap, in order: the one place a
+    /// gap is paired with its list, so a step written for one gap is never
+    /// asked about the other.
+    fn rescues(&self) -> &'static [RescueStep] {
+        match self {
+            Gap::NoCompletionEvent => &NO_COMPLETION_EVENT_RESCUES,
+            Gap::Uncovered(_) => &UNCOVERED_DELTA_RESCUES,
+        }
+    }
 }
 
 /// What one task's rescues may ask: the audit context, plus the task's
@@ -1471,16 +1474,17 @@ const UNCOVERED_DELTA_RESCUES: [RescueStep; 3] = [
     deliverables_tracked_on_main,
 ];
 
-/// The first rescue in `steps` that corroborates `claim`, else phantom-done.
+/// The first of its gap's rescues ([`Gap::rescues`]) that corroborates
+/// `claim`, else phantom-done.
 ///
 /// The phantom-done verdict is uncorroborated when any rescue question went
 /// unanswered: a High rests on every rescue having answered "no". The first
 /// failure names it (see [`note_git_failure`]). Only rescues arm it: an
 /// ancestry or primary-delta failure on the CLAIMED commit reads as
 /// not-an-ancestor / covers-nothing, which the rescues exist to second-guess.
-fn corroborate(claim: Claim, cx: &CheckCtx, steps: &[RescueStep]) -> Verdict {
+fn corroborate(claim: Claim, cx: &CheckCtx) -> Verdict {
     let mut degraded: Option<String> = None;
-    for step in steps {
+    for step in claim.gap.rescues() {
         match step(&claim, cx) {
             Ok(Some(rescue)) => return Verdict::Landed(rescue),
             Ok(None) => {}
@@ -1502,13 +1506,14 @@ fn corroborate(claim: Claim, cx: &CheckCtx, steps: &[RescueStep]) -> Verdict {
 /// The claimed commit is an ancestor of main, so the work is literally on
 /// main whatever runs.db's gap (a rebuild coverage gap, a recycled task id).
 ///
-/// Answers only a claim with no completion event: under an uncovered delta
-/// the claimed commit's ancestry already chose the delta that fell short. An
-/// unanswered ancestry question reads as no, never `Err`: the claimed commit
-/// being unreachable is the premise of a High, not a degraded read of one.
+/// Listed only for a claim with no completion event ([`Gap::rescues`]): under
+/// an uncovered delta the claimed commit's ancestry already chose the delta
+/// that fell short. An unanswered ancestry question reads as no, never `Err`:
+/// the claimed commit being unreachable is the premise of a High, not a
+/// degraded read of one.
 fn ancestor_of_main(claim: &Claim, cx: &CheckCtx) -> Result<Option<Rescue>, GitError> {
     let Gap::NoCompletionEvent = claim.gap else {
-        return Ok(None);
+        unreachable!("Gap::rescues lists ancestor_of_main only under Gap::NoCompletionEvent");
     };
     Ok(claim
         .commit
@@ -1521,11 +1526,12 @@ fn ancestor_of_main(claim: &Claim, cx: &CheckCtx) -> Result<Option<Rescue>, GitE
 /// Main absorbed an unrelated dependency bump after the task wrote its
 /// lockfile: the lone uncovered entry is a Cargo.lock and every other
 /// declared entry corroborates (see [`is_cargo_lock_only`] for why a task
-/// declaring only Cargo.lock does not qualify). Memory:
+/// declaring only Cargo.lock does not qualify). Listed only for an uncovered
+/// delta ([`Gap::rescues`]). Memory:
 /// `project_post_merge_equivalence_false_positive_cargo_lock.md`.
 fn cargo_lock_only(claim: &Claim, _cx: &CheckCtx) -> Result<Option<Rescue>, GitError> {
     let Gap::Uncovered(missing) = &claim.gap else {
-        return Ok(None);
+        unreachable!("Gap::rescues lists cargo_lock_only only under Gap::Uncovered");
     };
     let lockfile_only = is_cargo_lock_only(missing, claim.meta.files.len());
     Ok(lockfile_only.then(|| Rescue::CargoLockOnly {
