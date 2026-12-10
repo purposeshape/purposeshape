@@ -120,6 +120,58 @@ impl SampledField {
             oob_emitted: AtomicBool::new(false),
         }
     }
+
+    /// Whether `self` and `other` sample the same physical grid: equal kind,
+    /// interpolation, bounds, spacing and axis grids, with floats compared by
+    /// bit pattern as `PartialEq` does (`+0.0` and `-0.0` differ, same-bit
+    /// NaNs match).
+    ///
+    /// The predicate ignores `name`, `data` and `oob_emitted`, so a caller
+    /// that needs equal payload lengths checks `data.len()` itself.
+    pub fn same_grid(&self, other: &SampledField) -> bool {
+        let SampledField {
+            name: _,
+            kind,
+            bounds_min,
+            bounds_max,
+            spacing,
+            axis_grids,
+            interpolation,
+            data: _,
+            oob_emitted: _,
+        } = self;
+        *kind == other.kind
+            && *interpolation == other.interpolation
+            && floats_bit_eq(bounds_min, &other.bounds_min)
+            && floats_bit_eq(bounds_max, &other.bounds_max)
+            && floats_bit_eq(spacing, &other.spacing)
+            && axis_grids.len() == other.axis_grids.len()
+            && axis_grids
+                .iter()
+                .zip(&other.axis_grids)
+                .all(|(axis, other_axis)| floats_bit_eq(axis, other_axis))
+    }
+
+    /// A field named `name` holding `data` on this field's grid, with a fresh
+    /// out-of-bounds warning flag. `data` may hold a different number of
+    /// components per node than `self.data` does.
+    pub fn with_data(&self, name: impl Into<String>, data: Vec<f64>) -> SampledField {
+        SampledField {
+            name: name.into(),
+            kind: self.kind,
+            bounds_min: self.bounds_min.clone(),
+            bounds_max: self.bounds_max.clone(),
+            spacing: self.spacing.clone(),
+            axis_grids: self.axis_grids.clone(),
+            interpolation: self.interpolation,
+            data,
+            oob_emitted: AtomicBool::new(false),
+        }
+    }
+}
+
+fn floats_bit_eq(xs: &[f64], ys: &[f64]) -> bool {
+    xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// Maximum number of intervals allowed per axis in [`linspace_inclusive`].
@@ -484,9 +536,13 @@ mod grid_identity_tests {
     const COUNTS: [usize; 3] = [2, 3, 4];
 
     fn grid_field(name: &str) -> SampledField {
-        SampledField::from_fn_3d(name, [-1.0, 0.5, 2.0], [0.5, 0.25, 1.0], COUNTS, |[x, y, z]| {
-            x + 10.0 * y + 100.0 * z
-        })
+        SampledField::from_fn_3d(
+            name,
+            [-1.0, 0.5, 2.0],
+            [0.5, 0.25, 1.0],
+            COUNTS,
+            |[x, y, z]| x + 10.0 * y + 100.0 * z,
+        )
     }
 
     #[test]
@@ -522,8 +578,14 @@ mod grid_identity_tests {
         for (label, perturb) in cases {
             let mut other = grid_field("f");
             perturb(&mut other);
-            assert!(!source.same_grid(&other), "{label}: source.same_grid(other)");
-            assert!(!other.same_grid(&source), "{label}: other.same_grid(source)");
+            assert!(
+                !source.same_grid(&other),
+                "{label}: source.same_grid(other)"
+            );
+            assert!(
+                !other.same_grid(&source),
+                "{label}: other.same_grid(source)"
+            );
         }
     }
 
@@ -544,7 +606,10 @@ mod grid_identity_tests {
         let mut other_nan = grid_field("f");
         other_nan.bounds_max[0] = f64::from_bits(f64::NAN.to_bits() ^ 1);
         assert!(other_nan.bounds_max[0].is_nan());
-        assert!(!nan_a.same_grid(&other_nan), "NaNs with different bit patterns");
+        assert!(
+            !nan_a.same_grid(&other_nan),
+            "NaNs with different bit patterns"
+        );
     }
 
     #[test]

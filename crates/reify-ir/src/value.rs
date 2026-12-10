@@ -132,17 +132,8 @@ pub struct SampledField {
 }
 
 impl SampledField {
-    /// Returns `true` if all spatial-geometry fields of `self` and `other` are
-    /// bit-identical, i.e. the two fields sample the same physical grid.
-    ///
-    /// ## Relationship to `PartialEq`
-    ///
-    /// This is a strict subset of `SampledField::PartialEq`: it compares every
-    /// field that `PartialEq` compares **except** `data` (the value payload,
-    /// compared element-wise with tolerance by callers) and `oob_emitted` (a
-    /// runtime-mutability slot deliberately excluded from all equality/ordering
-    /// impls).  When only grid geometry matters — regardless of what data values
-    /// happen to be stored at those coordinates — use this method.
+    /// [`SampledField::same_grid`] plus `name` equality: the two fields carry
+    /// the same name on the same physical grid, whatever data they hold.
     ///
     /// ## `#[doc(hidden)]` rationale
     ///
@@ -150,55 +141,9 @@ impl SampledField {
     /// significance filter, lives in a downstream crate.  It is `#[doc(hidden)]`
     /// because it is an internal contract between the two crates and is not part
     /// of `SampledField`'s stable public API.
-    ///
-    /// ## Bit-equality rationale
-    ///
-    /// Float fields (`bounds_min`, `bounds_max`, `spacing`, `axis_grids`) are
-    /// compared with `to_bits()` to match the behaviour of `PartialEq`.  This
-    /// means `+0.0` and `-0.0` compare as **different** (a grid spec that
-    /// switches sign on a spacing entry is a physically distinct grid even
-    /// though the two values are numerically equal under `f64::PartialEq`).
-    /// Same-bit-pattern NaN values compare as equal.
     #[doc(hidden)]
     pub fn grid_metadata_eq(&self, other: &Self) -> bool {
-        // Destructure `self` so that adding a new field to `SampledField`
-        // without updating this method produces a compile error.  `data` and
-        // `oob_emitted` are bound to `_` because they are intentionally
-        // excluded from the geometry-only comparison.
-        let Self {
-            name,
-            kind,
-            bounds_min,
-            bounds_max,
-            spacing,
-            axis_grids,
-            interpolation,
-            data: _,
-            oob_emitted: _,
-        } = self;
-        if name != &other.name || kind != &other.kind || interpolation != &other.interpolation {
-            return false;
-        }
-        let vecs_bit_eq = |xs: &[f64], ys: &[f64]| -> bool {
-            xs.len() == ys.len()
-                && xs
-                    .iter()
-                    .zip(ys.iter())
-                    .all(|(x, y)| x.to_bits() == y.to_bits())
-        };
-        if !vecs_bit_eq(bounds_min, &other.bounds_min)
-            || !vecs_bit_eq(bounds_max, &other.bounds_max)
-            || !vecs_bit_eq(spacing, &other.spacing)
-        {
-            return false;
-        }
-        if axis_grids.len() != other.axis_grids.len() {
-            return false;
-        }
-        axis_grids
-            .iter()
-            .zip(other.axis_grids.iter())
-            .all(|(ag, bg)| vecs_bit_eq(ag, bg))
+        self.same_grid(other) && self.name == other.name
     }
 }
 
