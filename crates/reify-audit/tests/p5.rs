@@ -5291,6 +5291,74 @@ mod tests {
         );
     }
 
+    /// Reproduces the defect PRD D12 names: a declared directory entry, with
+    /// or without a trailing slash, that the claimed commit's own delta
+    /// changed beneath was a High phantom-done, because the sweep matched
+    /// declared entries against the delta by exact string equality.
+    #[test]
+    fn a_declared_directory_the_claimed_commit_changed_beneath_is_corroborated() {
+        for (task_id, directory) in [("7120", "crates/x/feature/"), ("7121", "crates/x/feature")] {
+            let claimed = format!("claimed_{task_id}");
+            let conn = seed_db();
+            insert_task_completed_event(&conn, task_id);
+            let mut git = MockGitOps::new();
+            git.set_diff_changed_paths(
+                "main",
+                &claimed,
+                vec![
+                    "crates/x/feature/a.rs".to_string(),
+                    "crates/x/b.rs".to_string(),
+                ],
+            );
+
+            let findings = sweep_phantom_done(
+                runs_db(conn),
+                &git,
+                swept_meta(task_id, "merged", &claimed, &[directory, "crates/x/b.rs"]),
+            );
+            assert!(
+                findings.is_empty(),
+                "declared {directory:?} is covered by the claimed delta; got {findings:?}"
+            );
+        }
+    }
+
+    /// Reproduces the defect PRD D12 names on the sibling rescue: sibling
+    /// deltas that changed files beneath a declared directory cover it, so
+    /// the claim is a convergent fast-forward rather than the
+    /// pure-reachability Low that leaves the directory unconfirmed.
+    #[test]
+    fn sibling_commits_covering_a_declared_directory_are_a_convergent_fast_forward() {
+        let claimed = "claimed_7122";
+        let conn = seed_db();
+        insert_task_completed_event(&conn, "7122");
+        let sibling = landing_commit("7122", "sib_7122");
+        let mut git = MockGitOps::new();
+        git.set_diff_changed_paths("main", claimed, vec![]);
+        git.set_log_grep("main", "7122", vec![sibling.clone()]);
+        git.set_diff_changed_paths(
+            "main",
+            &sibling.sha,
+            vec!["crates/x/feature/a.rs".to_string()],
+        );
+
+        let findings = sweep_phantom_done(
+            runs_db(conn),
+            &git,
+            swept_meta("7122", "merged", claimed, &["crates/x/feature/"]),
+        );
+        assert_eq!(
+            verdict_of(&findings),
+            (
+                Severity::Low,
+                "convergent fast-forward: claimed commit not reachable but sibling commit(s) \
+                 on main cover every missing metadata.files entry"
+                    .to_string(),
+                vec![cited(&sibling), files_evidence(&["crates/x/feature/"])],
+            )
+        );
+    }
+
     // -----------------------------------------------------------------------
     // An unanswerable runs.db is one run-level degradation, never per task
     // -----------------------------------------------------------------------

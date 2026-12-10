@@ -1106,7 +1106,7 @@ impl GitOps for RealGitOps {
 #[cfg(test)]
 mod tests {
     use super::{
-        EnumerationError, GitMethod, GitOps, MockGitOps, RealGitOps, TrackedFiles,
+        EnumerationError, GitMethod, GitOps, MockGitOps, RealGitOps, TrackedFiles, covers,
         parse_rename_target,
     };
 
@@ -1128,6 +1128,28 @@ mod tests {
         assert_eq!(tracked.paths(), owned(&["b.rs", "a.rs"]).as_slice());
         assert!(tracked.contains("a.rs"));
         assert!(!tracked.contains("c.rs"));
+    }
+
+    #[test]
+    fn covers_matches_the_declared_entry_or_a_directory_holding_the_landed_path() {
+        let table = [
+            ("crates/x/a.rs", "crates/x/a.rs", true),
+            ("crates/x/gone", "crates/x/gone/a.rs", true),
+            ("crates/x/gone/", "crates/x/gone/a.rs", true),
+            ("crates/x/gone/", "crates/x/gone", true),
+            ("crates/x/gone", "crates/x/gone_too/a.rs", false),
+            ("crates/x/gone/", "crates/x/gone_too/a.rs", false),
+            ("crates/x/gone/a.rs", "crates/x/gone", false),
+            ("/", "a.rs", false),
+            ("", "a.rs", false),
+        ];
+        for (declared, landed, expected) in table {
+            assert_eq!(
+                covers(declared, landed),
+                expected,
+                "covers({declared:?}, {landed:?})"
+            );
+        }
     }
 
     #[test]
