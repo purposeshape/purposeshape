@@ -47,7 +47,9 @@ impl BlockingWorkPlacement {
 
 /// Test fixtures that tell the two placements apart without reaching into
 /// the server: a runtime whose blocking pool cannot run anything, and the
-/// requests whose handlers run blocking work.
+/// method set split by [`LspMethod::runs_blocking_work`] — requests for the
+/// methods whose handlers run blocking work, and the methods whose handlers
+/// run inline.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use std::cell::Cell;
@@ -148,6 +150,15 @@ pub mod test_support {
                 });
                 (method, params)
             })
+            .collect()
+    }
+
+    /// The methods whose handlers run no blocking work (per
+    /// [`LspMethod::runs_blocking_work`]), in declaration order.
+    pub fn inline_work_methods() -> Vec<LspMethod> {
+        LspMethod::ALL
+            .into_iter()
+            .filter(|method| !method.runs_blocking_work())
             .collect()
     }
 
