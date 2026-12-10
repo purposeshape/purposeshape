@@ -108,6 +108,7 @@ test_cargo_inputs_lib.sh pool
 test_cargo_metadata_replay.sh pool
 test_cargo_test_tally.sh pool
 test_check_event_inventory.sh pool
+test_check_surface_ratchets.sh pool
 test_cited_test_paths_resolve.sh pool
 test_compiler_decl_pass_ratchets.sh pool
 test_compiler_namespace_ratchet.sh pool
