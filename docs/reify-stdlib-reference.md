@@ -546,9 +546,14 @@ itself gives the identity, up to rounding. It replaces the flip_ab /
 converse-pair idiom of a raw 180° `orient_axis_angle` placement, e.g.
 `sub b = Rail() at c2_about(point3(10mm, 0mm, 0mm), dir(0, 0, 1))`.
 
+A `dir` that is not a `Direction` is an `ArgTypeMismatch` error, exactly as for
+`orient_axis_angle`'s axis. It is reported at check time when its static type is
+known: `c2_about(p, vec3(0, 0, 1))` is rejected with the hint
+`write dir(x, y, z)`. Otherwise it is reported at eval.
+
 Like `transform3`, both return a silent `Undef` for wrong arity, a pivot that is
-not a `Point3<Length>` (a `Vector` or a bare-number point is rejected), a `dir`
-that is not a `Direction`, or an angle `orient_axis_angle` rejects.
+not a `Point3<Length>` (a `Vector` or a bare-number point is rejected), or an
+angle `orient_axis_angle` rejects.
 
 The names are fixed by
 [`v0_6/assembly-derivation-toolbox.md`](prds/v0_6/assembly-derivation-toolbox.md)
