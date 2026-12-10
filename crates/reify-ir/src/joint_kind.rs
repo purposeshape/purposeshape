@@ -1,3 +1,150 @@
+//! The closed set of joint kinds and their kind facts: PRD
+//! docs/prds/v0_6/kinematics-typed-kinds-and-mechanism-record.md §4 C1.
+
+/// A joint kind, in the order the stdlib has always listed them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+pub enum JointKind {
+    Prismatic,
+    Revolute,
+    Coupling,
+    Fixed,
+    Cylindrical,
+    Planar,
+    Spherical,
+}
+
+impl JointKind {
+    /// Every kind once, in variant order; its length is the variant count.
+    pub const ALL: [JointKind; <JointKind as strum::EnumCount>::COUNT] = [
+        JointKind::Prismatic,
+        JointKind::Revolute,
+        JointKind::Coupling,
+        JointKind::Fixed,
+        JointKind::Cylindrical,
+        JointKind::Planar,
+        JointKind::Spherical,
+    ];
+
+    /// The kind tag a joint value carries, e.g. `"prismatic"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            JointKind::Prismatic => "prismatic",
+            JointKind::Revolute => "revolute",
+            JointKind::Coupling => "coupling",
+            JointKind::Fixed => "fixed",
+            JointKind::Cylindrical => "cylindrical",
+            JointKind::Planar => "planar",
+            JointKind::Spherical => "spherical",
+        }
+    }
+
+    /// The kinematic.ri structure that models this kind, e.g. `"Prismatic"`.
+    pub const fn nominal_type_name(self) -> &'static str {
+        match self {
+            JointKind::Prismatic => "Prismatic",
+            JointKind::Revolute => "Revolute",
+            JointKind::Coupling => "Coupling",
+            JointKind::Fixed => "Fixed",
+            JointKind::Cylindrical => "Cylindrical",
+            JointKind::Planar => "Planar",
+            JointKind::Spherical => "Spherical",
+        }
+    }
+
+    /// The builtin constructors that build a joint of this kind.
+    pub const fn ctor_names(self) -> &'static [&'static str] {
+        match self {
+            JointKind::Prismatic => &["prismatic"],
+            JointKind::Revolute => &["revolute"],
+            JointKind::Coupling => &["couple", "gear", "screw", "rack_and_pinion"],
+            JointKind::Fixed => &["fixed"],
+            JointKind::Cylindrical => &["cylindrical"],
+            JointKind::Planar => &["planar"],
+            JointKind::Spherical => &["spherical"],
+        }
+    }
+
+    /// Whether a joint of this kind is a driving joint with a bindable position.
+    pub const fn is_driving(self) -> bool {
+        match self {
+            JointKind::Prismatic
+            | JointKind::Revolute
+            | JointKind::Cylindrical
+            | JointKind::Planar
+            | JointKind::Spherical => true,
+            JointKind::Coupling | JointKind::Fixed => false,
+        }
+    }
+
+    /// Manifold degrees of freedom of the joint's motion.
+    pub const fn motion_dof(self) -> usize {
+        match self {
+            JointKind::Prismatic | JointKind::Revolute | JointKind::Coupling => 1,
+            JointKind::Fixed => 0,
+            JointKind::Cylindrical => 2,
+            JointKind::Planar | JointKind::Spherical => 3,
+        }
+    }
+
+    /// Number of `f64`s the joint's motion value occupies in a flat buffer;
+    /// a spherical joint stores a 4-component quaternion for its 3 DOF.
+    pub const fn storage_width(self) -> usize {
+        match self {
+            JointKind::Prismatic | JointKind::Revolute | JointKind::Coupling | JointKind::Fixed => {
+                1
+            }
+            JointKind::Cylindrical => 2,
+            JointKind::Planar => 3,
+            JointKind::Spherical => 4,
+        }
+    }
+
+    /// The position variant that carries a driving joint's bound position.
+    pub const fn position_variant_name(self) -> Option<&'static str> {
+        match self {
+            JointKind::Prismatic => Some("PrismaticPosition"),
+            JointKind::Revolute => Some("RevolutePosition"),
+            JointKind::Cylindrical => Some("CylindricalPosition"),
+            JointKind::Planar => Some("PlanarPosition"),
+            JointKind::Spherical => Some("SphericalPosition"),
+            JointKind::Coupling | JointKind::Fixed => None,
+        }
+    }
+
+    /// Whether a joint of this kind may mount a relate between two bodies.
+    pub const fn accepts_relate_mount(self) -> bool {
+        match self {
+            JointKind::Prismatic
+            | JointKind::Revolute
+            | JointKind::Fixed
+            | JointKind::Cylindrical
+            | JointKind::Planar
+            | JointKind::Spherical => true,
+            JointKind::Coupling => false,
+        }
+    }
+
+    /// The kind whose [`as_str`](Self::as_str) tag is `s`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<JointKind> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    /// The kind whose [`nominal_type_name`](Self::nominal_type_name) is `name`.
+    pub fn from_nominal_type_name(name: &str) -> Option<JointKind> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.nominal_type_name() == name)
+    }
+
+    /// The kind built by the builtin constructor `name`.
+    pub fn from_ctor_name(name: &str) -> Option<JointKind> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.ctor_names().contains(&name))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,10 +248,7 @@ mod tests {
     fn all_lists_every_kind_once_in_variant_order() {
         let table_kinds: Vec<JointKind> = FACTS.iter().map(|row| row.kind).collect();
         assert_eq!(JointKind::ALL.to_vec(), table_kinds);
-        assert_eq!(
-            JointKind::ALL.len(),
-            <JointKind as strum::EnumCount>::COUNT
-        );
+        assert_eq!(JointKind::ALL.len(), <JointKind as strum::EnumCount>::COUNT);
         let distinct: HashSet<JointKind> = JointKind::ALL.into_iter().collect();
         assert_eq!(distinct.len(), JointKind::ALL.len(), "ALL repeats a kind");
     }
@@ -143,7 +287,11 @@ mod tests {
     #[test]
     fn parsers_invert_their_name_methods() {
         for k in JointKind::ALL {
-            assert_eq!(JointKind::from_str(k.as_str()), Some(k), "from_str of {k:?}");
+            assert_eq!(
+                JointKind::from_str(k.as_str()),
+                Some(k),
+                "from_str of {k:?}"
+            );
             assert_eq!(
                 JointKind::from_nominal_type_name(k.nominal_type_name()),
                 Some(k),
@@ -164,7 +312,14 @@ mod tests {
         for s in ["", "Prismatic", "couple", "world", "ball", "prismatic "] {
             assert_eq!(JointKind::from_str(s), None, "from_str({s:?})");
         }
-        for name in ["", "prismatic", "Joint", "DrivingJoint", "Mechanism", "World"] {
+        for name in [
+            "",
+            "prismatic",
+            "Joint",
+            "DrivingJoint",
+            "Mechanism",
+            "World",
+        ] {
             assert_eq!(
                 JointKind::from_nominal_type_name(name),
                 None,
@@ -196,7 +351,11 @@ mod tests {
             .collect();
         assert_eq!(ctors.len(), 10, "{ctors:?}");
         let distinct: HashSet<&str> = ctors.iter().copied().collect();
-        assert_eq!(distinct.len(), ctors.len(), "a ctor name repeats: {ctors:?}");
+        assert_eq!(
+            distinct.len(),
+            ctors.len(),
+            "a ctor name repeats: {ctors:?}"
+        );
     }
 
     #[test]
