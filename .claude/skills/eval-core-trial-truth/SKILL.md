@@ -23,11 +23,11 @@ It complements three checks that are already there. The random-sequence test (`s
 cargo test -p reify-eval-core --test eval_core trial_truth:: -- --nocapture
 ```
 
-Thirty tests: twenty walks and ten wrong kinds. The filter also runs the nineteen unit tests of the check's own pieces. About 9,700 cases, 45,000 trials and 354,000 reads judged, 325,000 of them against an edited snapshot; 4,000 solves that decide and 1,250 where no candidate holds. After the build, in the dev profile, a passing run took about 150 CPU-seconds (146 with the twenty walks, task 11592), and between 70 seconds and 9 minutes of wall time on 32 cores at load averages between 130 and 230 (2026-12-09). `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached. A walk that fails keeps the first failure of each check and goes on, so one run shows every check a change breaks.
+Thirty tests: twenty walks and ten wrong kinds. The filter also runs the twenty-one unit tests of the check's own pieces. About 9,700 cases, 45,000 trials and 354,000 reads judged, 325,000 of them against an edited snapshot; 4,000 solves that decide and 1,250 where no candidate holds. After the build, in the dev profile, a passing run took about 150 CPU-seconds (146 with the twenty walks, task 11592), and between 70 seconds and 9 minutes of wall time on 32 cores at load averages between 130 and 230 (2026-12-09). `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached. A walk that fails keeps the first failure of each check and goes on, so one run shows every check a change breaks.
 
 To run one walk, give its test's name, for example `trial_truth::gate::a_solve_s_trials_over_a_guard_on_trial_are_the_truth_about_the_decided_design`.
 
-The wider walks are the same template families with nothing narrowed, in `crates/reify-eval-core/tests/eval_core/trial_truth_wider.rs`. They are `#[ignore]`d, so the gate skips them, and nothing else runs them: they are not in the offline deep-test lane's filterset. Run one by hand for a change to the covered code that you want checked harder:
+The wider walks are the same template families walked further, in `crates/reify-eval-core/tests/eval_core/trial_truth_wider.rs`; "What the gate narrows, and the wider walks keep" says how far. They are `#[ignore]`d, so the gate skips them. The offline deep-test lane runs them in release, after merges and at idle priority: they are the eleventh atom of its heavy filterset (`scripts/heavy-test-filter-lib.sh`, with the matching ceiling block in `.config/nextest.toml`). Run one by hand for a change to the covered code that you want checked harder:
 
 ```
 cargo test --release -p reify-eval-core --test eval_core trial_truth_wider::<test name> -- --ignored --nocapture
@@ -140,7 +140,15 @@ In a solve family lines 1 and 2 are played with the family's first deciding list
 - In the failure family: D = b, the swap of D = a.
 - Everywhere: the cross product of the problems with the orders of reads; every int input edited; the ended request on an edit of "i0"; the routes and held views on the guard, count, failure, call, instance and opener-inside-an-instance families.
 
-A wider walk plays every filling, every set on trial, every problem read every way, views held together on every problem, and every route over every int input, one up and one down, live and ended. The three families under `fixed/` have no wider walk: the gate plays each whole.
+A wider walk plays its family's whole extent where that is at most `WIDER_CASES_AT_MOST` cases (6,500, in `extents.rs`): every filling, every set on trial, every problem read every way, views held together on every problem, and every route over every int input, one up and one down, live and ended, with every deciding list under the reading solve and the toy solve in a solve family. Otherwise it plays the narrowed extent (`probe_wider` and `solve_wider`). `walk::cases` counts a walk's cases without playing it, and a unit test of `extents.rs` holds every wider walk to the budget, so a family that grows is narrowed rather than nearing the offline lane's ceiling. Today the cells, guard, count and call families are narrowed as both kinds of family, and the failure, instance and opener-inside-an-instance families as solve families. Their probe families play whole, as do the shape family's two and the opener-met family's. The three families under `fixed/` have no wider walk: the gate plays each whole.
+
+What a narrowed wider walk no longer keeps:
+
+- Over the fillings the family does not name its smallest: anything but the problem in order, read in order, cold. No candidate alone, no other problem or reading, no routes and no held views there. Only the cells family has such fillings (240 of its 256); the others name every filling their smallest. So the narrowed cells walk does not contain the cells gate walk: on the gate's 87 fillings that are not the smallest, the gate plays each candidate alone and the whole domain, and the wider walk only the problem in order.
+- Over its smallest fillings: the routes and the held views with any problem or reading but the problem in order read in order.
+- In a solve family: every deciding list but the first, except on the problem in order, read in order, cold; and the toy solve on anything else. A deciding list changes the decision and nothing a trial reads.
+
+What a narrowed wider walk still keeps beyond the gate: every filling, so in the cells family all sixteen term lists and both halves of each swap, on the problem in order; and over its smallest fillings, the cross product of problems with readings, cold, and every route over every int input, one up and one down, live and ended.
 
 ## Coverage record
 
@@ -272,7 +280,7 @@ Real fault or fault in the check:
 - **The edited snapshot or `single_view_reads.rs`**: a family's bound on K1 may move. A read newly left out needs a reason you can state. A place newly holdable belongs on trial in a solve family.
 - **A change after which a view's answer differs from the edited snapshot's on purpose**: that is a change to what a view means (contract 6). Bring it to Leo before touching a family or an oracle.
 - **A row of "Shown to fail" whose function you changed**: apply the variant again and see it fail. Where the rule it breaks is gone, take the row out and say so in the commit message. The store-validity skill has rows for `step_check` too: bring both tables into line.
-- **Cost**: a family's cases are its fillings, times the sets on trial, times what the gate plays. Prefer narrowing a hole in the gate, and keeping it in the wider walk, over dropping a line. Never drop what a family is for. Keep the gate near its present time.
+- **Cost**: a family's cases are its fillings, times the sets on trial, times what the gate plays. Prefer narrowing a hole in the gate, and keeping it in the wider walk, over dropping a line. Never drop what a family is for. Keep the gate near its present time. A wider walk past `WIDER_CASES_AT_MOST` cases is played narrowed, and each wider test must stay under DA6's 3x floor of the heavy tier's per-test ceiling, 720 s of 2,160 s (`docs/prds/offline-deep-test-lane.md`): where one comes near it, lower the budget or narrow further, and never raise the ceiling.
 - **A new family** supplies its template, the gate's list for each hole, what a swap of two slots is (or none), its smallest fillings, each slot's type and seat, its deciding lists and its bound on K1. It gets a gate test for each kind with the counts it must reach, and a wider walk.
 
 ## Not covered
