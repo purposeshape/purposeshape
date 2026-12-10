@@ -1373,3 +1373,64 @@ fn a_summary_counts_purpose_instances_in_the_purposes_group() {
     assert_eq!(summary.arguments, nothing);
     assert_eq!(summary.members, nothing);
 }
+
+/// A purpose instance passes its subjects on to every node below it that
+/// runs a unit (PRD 5.4): a guard cell, a constraint a guard holds, and each
+/// constraint a `forall` block over a range or a list of values declares (a
+/// purpose's body holds a `forall` line only in a `where` block). The two
+/// applications bind plates of different thickness, so a node that read the
+/// other application's subject, or none, shows.
+#[test]
+fn a_purposes_subjects_are_passed_on_to_its_guards_and_forall_blocks() {
+    let source = "structure def Plate { param t : Length = 3mm }\n\
+                  purpose fits(subject : Structure) {\n\
+                  \x20   where subject.t > 2mm { constraint subject.t < 4mm }\n\
+                  \x20   where subject.t > 0mm {\n\
+                  \x20       forall i in 1..2 : constraint subject.t > i * 2mm\n\
+                  \x20       forall w in [1mm, 5mm] : constraint subject.t > w\n\
+                  \x20   }\n\
+                  }\n\
+                  structure def Asm {\n\
+                  \x20   sub p : Plate\n\
+                  \x20   sub q : Plate { t = 1mm }\n\
+                  \x20   purpose fits(self.p)\n\
+                  \x20   purpose fits(self.q)\n\
+                  }\n";
+    let verdict = |verdict| HostAnswer::Verdict(verdict);
+    let (satisfied, violated) = (
+        verdict(VerdictAnswer::Satisfied),
+        verdict(VerdictAnswer::Violated),
+    );
+    let expected = [
+        ("Asm/purpose[0]/constraint[0]", satisfied.clone()),
+        ("Asm/purpose[0]/constraint[1][0]", satisfied.clone()),
+        ("Asm/purpose[0]/constraint[1][1]", violated.clone()),
+        ("Asm/purpose[0]/constraint[2][0]", satisfied.clone()),
+        ("Asm/purpose[0]/constraint[2][1]", violated.clone()),
+        ("Asm/purpose[1]/constraint[0]", HostAnswer::Absent),
+        ("Asm/purpose[1]/constraint[1][0]", violated.clone()),
+        ("Asm/purpose[1]/constraint[1][1]", violated.clone()),
+        ("Asm/purpose[1]/constraint[2][0]", violated.clone()),
+        ("Asm/purpose[1]/constraint[2][1]", violated),
+    ];
+    let guards = [
+        ("Asm/purpose[0]/guard[0]", "true"),
+        ("Asm/purpose[0]/guard[1]", "true"),
+        ("Asm/purpose[1]/guard[0]", "false"),
+        ("Asm/purpose[1]/guard[1]", "true"),
+    ];
+    let paths: Vec<&str> = guards
+        .iter()
+        .map(|(at, _)| *at)
+        .chain(expected.iter().map(|(at, _)| *at))
+        .collect();
+    let answered = answers(source, "Asm", &MemberKinds::built(), &paths);
+
+    let (guard_answers, verdict_answers) = answered.split_at(guards.len());
+    for ((at, value), answer) in guards.iter().zip(guard_answers) {
+        assert_value(at, answer, value);
+    }
+    for ((at, expected), answer) in expected.iter().zip(verdict_answers) {
+        assert_eq!(answer, expected, "`{at}`");
+    }
+}
