@@ -15,6 +15,7 @@
 //! unknown, where a value argument is written `auto`, which the applier's
 //! `problem` refuses too (`UnlistedUnknown::PurposeArgument`).
 
+use reify_core::PathName;
 use reify_eval_core::{Declaration, Step};
 use reify_eval_source::{Member, MemberKind, MemberTable};
 
@@ -25,7 +26,7 @@ use crate::member_kinds::MemberKinds;
 use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
-use crate::written_arguments::WrittenArguments;
+use crate::written_arguments::{WrittenArguments, WrittenFor};
 
 /// A purpose instance, how it is evaluated, and the guard cells it is
 /// declared under, outermost first.
@@ -106,9 +107,40 @@ fn evaluation(
     };
     PurposeEvaluation::Instance(PurposeInstantiation {
         definition: applied.purpose.clone(),
-        arguments: WrittenArguments::of_application(site.owner().clone(), member.arguments.clone()),
+        arguments: application_arguments(site, member, applied.purpose.name()),
         subjects,
     })
+}
+
+/// The value arguments `site`'s owner wrote on the application `member` of
+/// the purpose `purpose`. A line names no member, and the arguments keep
+/// none: none is `auto`, which `evaluation` refuses first, and rule F
+/// anchors no constructor `auto` in an application's arguments
+/// (reify-eval-source's `auto_anchors`), so `WrittenArguments::new` drops
+/// the purpose's name given in the member's place.
+///
+/// # Panics
+///
+/// If an argument writes an anchored constructor `auto`, whose site needs
+/// the member written for.
+fn application_arguments(
+    site: TableSite<'_>,
+    member: &Member,
+    purpose: &PathName,
+) -> WrittenArguments {
+    assert!(
+        member
+            .arguments
+            .iter()
+            .all(|argument| !argument.unknown && argument.constructor_autos.is_empty()),
+        "an application's arguments name no unknown with a site: {:?}",
+        member.arguments
+    );
+    let unnamed = WrittenFor {
+        member: purpose.clone(),
+        key: None,
+    };
+    WrittenArguments::new(site.owner().clone(), unnamed, member.arguments.clone())
 }
 
 /// The step of each of `purposes`, in order.
