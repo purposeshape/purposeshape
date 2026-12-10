@@ -19,6 +19,7 @@ mod helix_sweep_integration;
 mod inline_pattern_ratchet;
 mod interference_integration;
 mod inventory_registration;
+mod kernel_projector;
 mod max_deviation_query;
 mod mesh_deviation;
 mod nurbs_surface_integration;

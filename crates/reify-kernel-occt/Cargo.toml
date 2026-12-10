@@ -61,3 +61,5 @@ reify-eval.workspace = true
 reify-kernel-occt = { path = ".", features = ["test-fixtures", "mesh-morph"] }
 reify-test-support.workspace = true
 serde_json = { workspace = true }
+# Used by tests/harness_occt/kernel_projector.rs (KernelProjector over OcctKernelHandle).
+reify-mesh-morph.workspace = true
