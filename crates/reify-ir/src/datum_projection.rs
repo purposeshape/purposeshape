@@ -1,3 +1,419 @@
+//! The one datum-projection table: which member each datum receiver projects,
+//! the codomain it types to, and how it evaluates.
+
+use reify_core::Type;
+use strum::IntoEnumIterator;
+
+use crate::direction::UnitVec3;
+use crate::direction_decode::{decode_direction, frame_basis};
+use crate::value::Value;
+
+/// A member written after a datum receiver: `receiver.<member>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter)]
+pub enum DatumMember {
+    Dir,
+    Normal,
+    Origin,
+    X,
+    Y,
+    Z,
+    Frame,
+    XyPlane,
+    YzPlane,
+    ZxPlane,
+    Axis,
+    Plane,
+    Point,
+}
+
+impl DatumMember {
+    /// The one place a member's source name is spelled.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DatumMember::Dir => "dir",
+            DatumMember::Normal => "normal",
+            DatumMember::Origin => "origin",
+            DatumMember::X => "x",
+            DatumMember::Y => "y",
+            DatumMember::Z => "z",
+            DatumMember::Frame => "frame",
+            DatumMember::XyPlane => "xy_plane",
+            DatumMember::YzPlane => "yz_plane",
+            DatumMember::ZxPlane => "zx_plane",
+            DatumMember::Axis => "axis",
+            DatumMember::Plane => "plane",
+            DatumMember::Point => "point",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        DatumMember::iter().find(|m| m.as_str() == name)
+    }
+}
+
+/// A datum a realized feature carries, answered by the realized world from the
+/// feature's trait bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FeatureDatumMember {
+    Axis,
+    Plane,
+    Point,
+    Dir,
+}
+
+impl FeatureDatumMember {
+    pub const fn member(self) -> DatumMember {
+        match self {
+            FeatureDatumMember::Axis => DatumMember::Axis,
+            FeatureDatumMember::Plane => DatumMember::Plane,
+            FeatureDatumMember::Point => DatumMember::Point,
+            FeatureDatumMember::Dir => DatumMember::Dir,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.member().as_str()
+    }
+}
+
+/// The receiver classes the table keys its rows on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter)]
+pub enum ReceiverKind {
+    Axis,
+    Plane,
+    Frame,
+    Direction,
+    /// A realized feature or a topology selection.
+    Feature,
+    /// A structure's `self`, whose datums are those of its identity frame.
+    SelfAnchor,
+}
+
+impl ReceiverKind {
+    pub fn of_type(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Axis => Some(ReceiverKind::Axis),
+            Type::Plane => Some(ReceiverKind::Plane),
+            Type::Frame(_) => Some(ReceiverKind::Frame),
+            Type::Direction => Some(ReceiverKind::Direction),
+            Type::Geometry | Type::Selector(_) | Type::AnySelector => Some(ReceiverKind::Feature),
+            Type::StructureRef(_) => Some(ReceiverKind::SelfAnchor),
+            _ => None,
+        }
+    }
+
+    /// Never [`ReceiverKind::SelfAnchor`]: `self` has no runtime value.
+    pub fn of_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Axis { .. } => Some(ReceiverKind::Axis),
+            Value::Plane { .. } => Some(ReceiverKind::Plane),
+            Value::Frame { .. } => Some(ReceiverKind::Frame),
+            Value::Direction(_) => Some(ReceiverKind::Direction),
+            Value::GeometryHandle { .. } | Value::Selector(_) => Some(ReceiverKind::Feature),
+            _ => None,
+        }
+    }
+}
+
+/// The type a projection yields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter)]
+pub enum Codomain {
+    Direction,
+    Point3Length,
+    Plane,
+    Axis,
+    Frame3,
+    Real,
+}
+
+impl Codomain {
+    pub fn ty(self) -> Type {
+        match self {
+            Codomain::Direction => Type::Direction,
+            Codomain::Point3Length => Type::point3(Type::length()),
+            Codomain::Plane => Type::Plane,
+            Codomain::Axis => Type::Axis,
+            Codomain::Frame3 => Type::Frame(3),
+            Codomain::Real => Type::dimensionless_scalar(),
+        }
+    }
+
+    /// Whether `value` is a value of this codomain's kind. A plane's normal and
+    /// an axis's direction must be a `Direction`, never a raw vector.
+    pub fn admits(self, value: &Value) -> bool {
+        match self {
+            Codomain::Direction => matches!(value, Value::Direction(_)),
+            Codomain::Point3Length => matches!(value, Value::Point(c) if c.len() == 3),
+            Codomain::Plane => matches!(
+                value,
+                Value::Plane { normal, .. } if matches!(**normal, Value::Direction(_))
+            ),
+            Codomain::Axis => matches!(
+                value,
+                Value::Axis { direction, .. } if matches!(**direction, Value::Direction(_))
+            ),
+            Codomain::Frame3 => matches!(value, Value::Frame { .. }),
+            Codomain::Real => matches!(value, Value::Real(_)),
+        }
+    }
+}
+
+/// How a projection evaluates.
+#[derive(Debug, Clone, Copy)]
+pub enum ProjectionBinding {
+    /// Purely from the receiver value; `None` when the datum is degenerate.
+    Value(fn(&Value) -> Option<Value>),
+    /// From the structure's identity frame, with no receiver value.
+    SelfDatum,
+    /// By the realized world, from the feature's trait bundle.
+    FeatureDatum(FeatureDatumMember),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DatumProjection {
+    pub receiver: ReceiverKind,
+    pub member: DatumMember,
+    pub codomain: Codomain,
+    pub binding: ProjectionBinding,
+}
+
+/// What the table says about `receiver.member`.
+#[derive(Debug, Clone, Copy)]
+pub enum Disposition {
+    Resolved(&'static DatumProjection),
+    /// The member could mean any of `suggestions`.
+    Ambiguous {
+        suggestions: &'static [DatumMember],
+    },
+    /// The receiver has no such projection; `hint` names the member most
+    /// likely meant, when one is obvious.
+    Unavailable {
+        hint: Option<DatumMember>,
+    },
+}
+
+const fn value_row(
+    receiver: ReceiverKind,
+    member: DatumMember,
+    codomain: Codomain,
+    evaluate: fn(&Value) -> Option<Value>,
+) -> DatumProjection {
+    DatumProjection {
+        receiver,
+        member,
+        codomain,
+        binding: ProjectionBinding::Value(evaluate),
+    }
+}
+
+const fn self_row(member: DatumMember, codomain: Codomain) -> DatumProjection {
+    DatumProjection {
+        receiver: ReceiverKind::SelfAnchor,
+        member,
+        codomain,
+        binding: ProjectionBinding::SelfDatum,
+    }
+}
+
+const fn feature_row(feature: FeatureDatumMember, codomain: Codomain) -> DatumProjection {
+    DatumProjection {
+        receiver: ReceiverKind::Feature,
+        member: feature.member(),
+        codomain,
+        binding: ProjectionBinding::FeatureDatum(feature),
+    }
+}
+
+const ROWS: &[DatumProjection] = {
+    use Codomain as C;
+    use DatumMember as M;
+    use ReceiverKind as R;
+    &[
+        feature_row(FeatureDatumMember::Axis, C::Axis),
+        feature_row(FeatureDatumMember::Plane, C::Plane),
+        feature_row(FeatureDatumMember::Point, C::Point3Length),
+        feature_row(FeatureDatumMember::Dir, C::Direction),
+        value_row(R::Axis, M::Dir, C::Direction, axis_direction),
+        value_row(R::Axis, M::Origin, C::Point3Length, datum_origin),
+        value_row(R::Plane, M::Normal, C::Direction, plane_normal),
+        value_row(R::Plane, M::Origin, C::Point3Length, datum_origin),
+        value_row(R::Frame, M::X, C::Direction, |f| frame_axis(f, 0)),
+        value_row(R::Frame, M::Y, C::Direction, |f| frame_axis(f, 1)),
+        value_row(R::Frame, M::Z, C::Direction, |f| frame_axis(f, 2)),
+        value_row(R::Frame, M::Origin, C::Point3Length, datum_origin),
+        value_row(R::Frame, M::XyPlane, C::Plane, |f| frame_plane(f, 2)),
+        value_row(R::Frame, M::YzPlane, C::Plane, |f| frame_plane(f, 0)),
+        value_row(R::Frame, M::ZxPlane, C::Plane, |f| frame_plane(f, 1)),
+        value_row(R::Direction, M::X, C::Real, |d| direction_component(d, 0)),
+        value_row(R::Direction, M::Y, C::Real, |d| direction_component(d, 1)),
+        value_row(R::Direction, M::Z, C::Real, |d| direction_component(d, 2)),
+        self_row(M::Origin, C::Point3Length),
+        self_row(M::Frame, C::Frame3),
+        self_row(M::X, C::Direction),
+        self_row(M::Y, C::Direction),
+        self_row(M::Z, C::Direction),
+        self_row(M::XyPlane, C::Plane),
+        self_row(M::YzPlane, C::Plane),
+        self_row(M::ZxPlane, C::Plane),
+    ]
+};
+
+enum Refused {
+    Ambiguous(&'static [DatumMember]),
+    RedirectTo(DatumMember),
+}
+
+struct Refusal {
+    receiver: ReceiverKind,
+    member: DatumMember,
+    refused: Refused,
+}
+
+const FRAME_BASIS_AXES: &[DatumMember] = &[DatumMember::X, DatumMember::Y, DatumMember::Z];
+
+const REFUSALS: &[Refusal] = &[
+    Refusal {
+        receiver: ReceiverKind::Frame,
+        member: DatumMember::Dir,
+        refused: Refused::Ambiguous(FRAME_BASIS_AXES),
+    },
+    Refusal {
+        receiver: ReceiverKind::Frame,
+        member: DatumMember::Normal,
+        refused: Refused::Ambiguous(FRAME_BASIS_AXES),
+    },
+    Refusal {
+        receiver: ReceiverKind::Plane,
+        member: DatumMember::Dir,
+        refused: Refused::RedirectTo(DatumMember::Normal),
+    },
+];
+
+pub fn rows() -> &'static [DatumProjection] {
+    ROWS
+}
+
+fn row(receiver: ReceiverKind, member: DatumMember) -> Option<&'static DatumProjection> {
+    ROWS.iter()
+        .find(|row| row.receiver == receiver && row.member == member)
+}
+
+/// `None` is a receiver that is no datum at all, such as a point.
+pub fn disposition(receiver: Option<ReceiverKind>, member: DatumMember) -> Disposition {
+    let Some(receiver) = receiver else {
+        return Disposition::Unavailable { hint: None };
+    };
+    if let Some(row) = row(receiver, member) {
+        return Disposition::Resolved(row);
+    }
+    let refusal = REFUSALS
+        .iter()
+        .find(|refusal| refusal.receiver == receiver && refusal.member == member);
+    match refusal.map(|refusal| &refusal.refused) {
+        Some(Refused::Ambiguous(suggestions)) => Disposition::Ambiguous { suggestions },
+        Some(Refused::RedirectTo(hint)) => Disposition::Unavailable { hint: Some(*hint) },
+        None => Disposition::Unavailable { hint: None },
+    }
+}
+
+/// The projection of a datum value by a Value-bound row, `Undef` for a
+/// degenerate datum; `None` when no such row exists for the value's kind.
+pub fn project_value(receiver: &Value, member: DatumMember) -> Option<Value> {
+    let row = row(ReceiverKind::of_value(receiver)?, member)?;
+    match row.binding {
+        ProjectionBinding::Value(evaluate) => Some(evaluate(receiver).unwrap_or(Value::Undef)),
+        ProjectionBinding::SelfDatum | ProjectionBinding::FeatureDatum(_) => None,
+    }
+}
+
+/// `self.<member>`: the structure's identity frame, or what that frame projects.
+pub fn project_self(member: DatumMember) -> Option<Value> {
+    let row = row(ReceiverKind::SelfAnchor, member)?;
+    match (row.binding, member) {
+        (ProjectionBinding::SelfDatum, DatumMember::Frame) => Some(identity_frame()),
+        (ProjectionBinding::SelfDatum, _) => project_value(&identity_frame(), member),
+        (ProjectionBinding::Value(_) | ProjectionBinding::FeatureDatum(_), _) => None,
+    }
+}
+
+/// The feature datum a feature receiver's `member` asks the realized world for.
+pub fn feature_member(member: DatumMember) -> Option<FeatureDatumMember> {
+    match row(ReceiverKind::Feature, member)?.binding {
+        ProjectionBinding::FeatureDatum(feature) => Some(feature),
+        ProjectionBinding::Value(_) | ProjectionBinding::SelfDatum => None,
+    }
+}
+
+fn axis_direction(axis: &Value) -> Option<Value> {
+    let Value::Axis { direction, .. } = axis else {
+        return None;
+    };
+    decode_direction(direction).ok().map(Value::Direction)
+}
+
+fn plane_normal(plane: &Value) -> Option<Value> {
+    let Value::Plane { normal, .. } = plane else {
+        return None;
+    };
+    decode_direction(normal).ok().map(Value::Direction)
+}
+
+fn datum_origin(datum: &Value) -> Option<Value> {
+    match datum {
+        Value::Axis { origin, .. } | Value::Plane { origin, .. } | Value::Frame { origin, .. } => {
+            Some((**origin).clone())
+        }
+        _ => None,
+    }
+}
+
+/// Basis axis `axis` (0=x, 1=y, 2=z) of a frame.
+fn frame_axis_unit(frame: &Value, axis: usize) -> Option<UnitVec3> {
+    frame_basis(frame)
+        .ok()
+        .and_then(|rows| UnitVec3::from_vector(rows[axis]).ok())
+}
+
+fn frame_axis(frame: &Value, axis: usize) -> Option<Value> {
+    frame_axis_unit(frame, axis).map(Value::Direction)
+}
+
+/// The frame's principal plane at its origin whose normal is basis axis
+/// `normal_axis`.
+fn frame_plane(frame: &Value, normal_axis: usize) -> Option<Value> {
+    let Value::Frame { origin, .. } = frame else {
+        return None;
+    };
+    let normal = frame_axis_unit(frame, normal_axis)?;
+    Some(Value::Plane {
+        origin: origin.clone(),
+        normal: Box::new(Value::Direction(normal)),
+    })
+}
+
+fn direction_component(direction: &Value, component: usize) -> Option<Value> {
+    let Value::Direction(u) = direction else {
+        return None;
+    };
+    Some(Value::Real(u.components()[component]))
+}
+
+fn identity_frame() -> Value {
+    Value::Frame {
+        origin: Box::new(Value::Point(vec![
+            Value::length(0.0),
+            Value::length(0.0),
+            Value::length(0.0),
+        ])),
+        basis: Box::new(Value::Orientation {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
