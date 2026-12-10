@@ -873,6 +873,9 @@ pub(crate) struct PreludeRegistries<'r, 't> {
     /// from the prelude). Suppresses the prelude fallback for a name the
     /// module owns; see property 1 of [`resolve_sub_target_template`].
     pub(crate) local_entity_names: &'r HashSet<String>,
+    /// Each imported trait's defining-module enum names, by trait name, which
+    /// that trait's default code may spell.
+    pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
 }
 
 /// Resolve a **sub-target** template by name: module-local first, stdlib

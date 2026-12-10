@@ -8,6 +8,8 @@
 //! the ambient prelude. [`bind_scopes`]/[`resolve_in_scopes`] add a middle
 //! scope: local definitions, then each direct import's `pub` surface in order,
 //! then the ambient prelude (resolution-unification I6, D-5).
+//! [`bind_visible`]/[`resolve_visible`] split one compile prelude by tier:
+//! local, a direct import's `pub` surface, every std module (D-5 by tier).
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -510,13 +512,36 @@ where
     D::Key<'a>: Borrow<Q>,
     Q: Eq + ?Sized,
 {
-    let of_tier = |tier: Tier| {
-        prelude
-            .iter()
-            .copied()
-            .filter(move |module| module_tier(&module.path) == tier)
-    };
-    resolve_in_scopes(local, of_tier(Tier::Import), of_tier(Tier::Stdlib), key)
+    resolve_in_scopes(
+        local,
+        of_tier(prelude, Tier::Import),
+        of_tier(prelude, Tier::Stdlib),
+        key,
+    )
+}
+
+/// Every key's binding plus every shadowing, by the same rule as
+/// [`resolve_visible`].
+pub fn bind_visible<'a, D: Definition>(
+    local: &'a [D],
+    prelude: &[&'a CompiledModule],
+) -> Bindings<'a, D> {
+    bind_scopes(
+        local,
+        of_tier(prelude, Tier::Import),
+        of_tier(prelude, Tier::Stdlib),
+    )
+}
+
+/// The modules of `prelude` whose path puts them in `tier`, in slice order.
+fn of_tier<'p, 'a>(
+    prelude: &'p [&'a CompiledModule],
+    tier: Tier,
+) -> impl Iterator<Item = &'a CompiledModule> + Clone + 'p {
+    prelude
+        .iter()
+        .copied()
+        .filter(move |module| module_tier(&module.path) == tier)
 }
 
 /// Every key's binding plus every shadowing, by the same rule as [`resolve`].
@@ -759,10 +784,10 @@ mod tests {
         }
     }
 
-    fn first_named<'a>(templates: &'a [TopologyTemplate], name: &str) -> &'a TopologyTemplate {
-        templates
+    fn first_named<'a, D: Definition>(definitions: &'a [D], name: &str) -> &'a D {
+        definitions
             .iter()
-            .find(|t| t.name == name)
+            .find(|d| d.name() == name)
             .unwrap_or_else(|| panic!("fixture declares {name}"))
     }
 
@@ -867,6 +892,48 @@ mod tests {
                 visible("StdOnly")
                     .is_some_and(|t| std::ptr::eq(t, first_named(&std.templates, "StdOnly"))),
                 "a std module's non-pub template is visible (prelude {order:?})"
+            );
+        }
+    }
+
+    /// An import binds only its `pub` enums, a std module every enum, and an
+    /// import outranks std whatever the prelude's slice order.
+    #[test]
+    fn bind_visible_binds_an_imports_pub_enums_and_every_std_enum() {
+        let import = compile_at(
+            ModulePath::single("parts"),
+            "pub enum Shared { A }\nenum Hidden { B }\n",
+        );
+        let std = compile_at(
+            ModulePath(vec!["std".into(), "lo".into()]),
+            "enum Shared { C }\nenum StdOnly { D }\n",
+        );
+        let local = compile_at(ModulePath::single("local"), "enum Own { E }\n").enum_defs;
+
+        for prelude in [[&import, &std], [&std, &import]] {
+            let bound = bind_visible::<EnumDef>(&local, &prelude);
+            let order: Vec<_> = prelude.iter().map(|m| m.path.to_string()).collect();
+            assert!(
+                bound
+                    .get("Own")
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&local, "Own"))),
+                "a local enum binds (prelude {order:?})"
+            );
+            assert!(
+                bound
+                    .get("Shared")
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&import.enum_defs, "Shared"))),
+                "an import's pub enum outranks std's (prelude {order:?})"
+            );
+            assert!(
+                bound.get("Hidden").is_none() && bound.winners().all(|e| e.name != "Hidden"),
+                "an import's non-pub enum is unbound (prelude {order:?})"
+            );
+            assert!(
+                bound
+                    .get("StdOnly")
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&std.enum_defs, "StdOnly"))),
+                "a std module's non-pub enum binds (prelude {order:?})"
             );
         }
     }

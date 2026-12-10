@@ -14,6 +14,7 @@ use reify_ir::EnumDef;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase;
 use crate::compile_builder::resolution_context::{ResolutionContext, resolution_context};
+use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_resolution::{
     EnumNameScope, LocalEnumShadowScope, TypeAliasRegistry, resolve_type_expr_with_aliases,
@@ -25,7 +26,7 @@ pub struct WrittenTypes {
     aliases: TypeAliasRegistry,
     structures: HashSet<String>,
     traits: HashSet<String>,
-    /// The enums the module's scope binds, the ambient fallback.
+    /// The enums the module may name, the ambient fallback.
     enums: Vec<EnumDef>,
     /// The module's own enums that shadow a prelude structure of their name.
     local_enum_shadow: HashSet<String>,
@@ -40,7 +41,10 @@ impl WrittenTypes {
             parsed,
             resolution.prelude_refs,
         );
-        enums_phase::bind_resolution_enums(&mut resolution.ctx, resolution.prelude_refs);
+        let enums = name_env::bind_visible(&resolution.ctx.enum_defs, resolution.prelude_refs)
+            .winners()
+            .cloned()
+            .collect();
         let structures = structure_names(&resolution);
         let local_enum_shadow = enums_phase::build_local_enum_shadow_set(&resolution.ctx);
         let ctx = resolution.ctx;
@@ -48,7 +52,7 @@ impl WrittenTypes {
             aliases: ctx.alias_registry,
             structures,
             traits: ctx.resolution_trait_names,
-            enums: ctx.resolution_enums,
+            enums,
             local_enum_shadow,
         }
     }

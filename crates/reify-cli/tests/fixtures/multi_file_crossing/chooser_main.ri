@@ -1,0 +1,13 @@
+module chooser_main
+
+import hidden
+import chooser
+
+structure def Pad : Chooser {
+    param width : Length = 2mm
+}
+
+structure def Entry {
+    sub pad : Pad
+    let v = pad.(Chooser::choice)()
+}

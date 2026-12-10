@@ -1161,14 +1161,22 @@ mod tests {
 
     /// Run `compile_trait` with empty enum/alias/name registries.
     fn run(decl: &reify_ast::TraitDecl) -> (CompiledTrait, Vec<Diagnostic>) {
-        let enums: Vec<reify_ir::EnumDef> = vec![];
+        run_with_enums(decl, &[])
+    }
+
+    /// Run `compile_trait` with `enums` as its enum table and empty
+    /// alias/name registries.
+    fn run_with_enums(
+        decl: &reify_ast::TraitDecl,
+        enums: &[reify_ir::EnumDef],
+    ) -> (CompiledTrait, Vec<Diagnostic>) {
         let alias_registry = TypeAliasRegistry::new();
         let structure_names = HashSet::new();
         let trait_names = HashSet::new();
         let mut diagnostics = Vec::new();
         let compiled = compile_trait(
             decl,
-            &enums,
+            enums,
             &alias_registry,
             &structure_names,
             &trait_names,
@@ -1423,5 +1431,57 @@ mod tests {
                 other => panic!("expected RequirementKind::Param, got: {:?}", other),
             }
         }
+    }
+
+    // ── λ (task #5525): a trait's member types honour its module's hide set. ──
+    //
+    // `compile_trait` compiles the module's OWN traits, so a member type sees
+    // the module's names: a direct import's non-pub enum is hidden from it
+    // (resolution-unification D-5). An imported trait's member types were
+    // resolved in its defining module, so esc-5525-9's reveal never reaches here.
+
+    /// The enum table holding one non-pub enum `Pick`, as a direct import
+    /// declares it.
+    fn non_pub_pick() -> Vec<reify_ir::EnumDef> {
+        vec![reify_ir::EnumDef {
+            name: "Pick".to_string(),
+            variants: vec!["Left".into(), "Right".into()],
+            doc: None,
+            type_params: vec![],
+            is_pub: false,
+        }]
+    }
+
+    fn required_param_type(compiled: &CompiledTrait) -> Type {
+        match &compiled.required_members[0].kind {
+            RequirementKind::Param(ty) => ty.clone(),
+            other => panic!("expected RequirementKind::Param, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_trait_member_type_cannot_spell_an_enum_its_module_hides() {
+        let decl = trait_decl(vec![ds_param_member(named_type("Pick"))]);
+
+        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        assert_eq!(
+            required_param_type(&compiled),
+            Type::Enum("Pick".to_string())
+        );
+        assert!(
+            diags.is_empty(),
+            "an unhidden enum resolves cleanly, got: {diags:?}"
+        );
+
+        let _hidden =
+            crate::type_resolution::HiddenEnumNameScope::new(HashSet::from(["Pick".to_string()]));
+        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        assert!(required_param_type(&compiled).is_error());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message == "unresolved type in trait 'T': Pick"),
+            "a hidden enum must not type a trait member, got: {diags:?}"
+        );
     }
 }
