@@ -31,7 +31,8 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
 - `census-gap-real` → PASS. `Value::is_undef` exists
   (`crates/reify-ir/src/value.rs:1591`); **no** `contains_undef` — a List of
   undef elements evades the notes loop's `v.is_undef()` filter (probe: the
-  printed `P.holes` produced no note even though the loop ran).
+  printed `P.holes` produced no note even though the loop ran). **[Amended 2026-12-10, #11702]**
+  delivered check `census-helper-added` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches.
 - `cli-skip-site` → PASS. Empty-cause `continue` in `cmd_eval`'s undef-notes
   loop (`crates/reify-cli/src/main.rs`, "if causes.is_empty() { continue; }"). **[Amended 2026-10-22, υ #8775 BLK-1]**
   delivered check `cli-empty-cause-loud` re-scoped from `crates/reify-cli/src/main.rs` to `crates/reify-cli/src`: its future home is `cmd_eval`'s undef-notes loop, which moved to `crates/reify-cli/src/cmd/eval.rs`.
@@ -57,7 +58,8 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
 - `variant-slot-exists` → PASS. `UndefCause` enum
   (`crates/reify-ir/src/value.rs:3855`, 5 variants, `Eq+Hash`, side-map
   recorded — A1 transparency) — additive variant is enum-churn-free by the
-  same pattern task γ(#4323-era) used for `OpContractFailed`.
+  same pattern task γ(#4323-era) used for `OpContractFailed`. **[Amended 2026-12-10, #11702]**
+  delivered check `variant-added` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches. #6937, the backlog-sweep coalesce of γ+δ, carries the same two `variant-added` rows in its task metadata, widened the same way.
 - `silent-seam-real` (signal premise) → PASS. #5360's probe-anchored repro
   (2026-07-23, main `0408733da2`): 2-level nested-sub member read →
   `Parent.echo = undef` + `Parent.m.relay = undef`, zero diagnostics.
@@ -69,7 +71,8 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
 
 ## δ — CollectionEvalFailed provenance
 
-- `variant-slot-exists` → PASS (same enum evidence as γ).
+- `variant-slot-exists` → PASS (same enum evidence as γ). **[Amended 2026-12-10, #11702]**
+  delivered check `variant-added` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches. #6937, the backlog-sweep coalesce of γ+δ, carries the same two `variant-added` rows in its task metadata, widened the same way.
 - `sink-substrate` → PASS. reify-expr undef-cause sink exists:
   `push_op_contract_failure` (`crates/reify-expr/src/lib.rs:620/2898`),
   `with_undef_cause_sink` (consumed in `engine_eval.rs`
