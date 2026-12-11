@@ -34,8 +34,8 @@ def _git(*args, stdin=None):
     )
 
 
-def ignore_sources(paths):
-    """Map each path to (source, linenum, pattern) of the rule deciding it; '' source = not ignored."""
+def deciding_rules(paths):
+    """Map each path to (source, linenum, pattern) of the last rule matching it; '' source = no rule matches."""
     result = _git("check-ignore", "-v", "-n", "-z", "--stdin",
                   stdin="".join(f"{p}\0" for p in paths))
     if result.returncode not in (0, 1):
@@ -44,6 +44,12 @@ def ignore_sources(paths):
     records = [fields[i:i + CHECK_IGNORE_FIELDS]
                for i in range(0, len(fields), CHECK_IGNORE_FIELDS)]
     return {path: (source, linenum, pattern) for source, linenum, pattern, path in records}
+
+
+def rule_ignores(rule):
+    """A `!` pattern is reported as deciding too, but it re-includes its path."""
+    source, _, pattern = rule
+    return bool(source) and not pattern.startswith("!")
 
 
 def is_tracked(path):
@@ -55,12 +61,13 @@ class OrchestratorRuntimeDirsGitignored(unittest.TestCase):
         for runtime_dir in RUNTIME_DIRS:
             with self.subTest(dir=runtime_dir):
                 probes = [f"{runtime_dir}/{name}" for name in PROBE_NAMES]
-                decided = ignore_sources(probes)
+                decided = deciding_rules(probes)
                 for probe in probes:
-                    source, linenum, pattern = decided.get(probe, ("", "", ""))
-                    verdict = f"{source}:{linenum}:{pattern}" if source else "not ignored"
+                    rule = decided.get(probe, ("", "", ""))
+                    source, linenum, pattern = rule
+                    verdict = f"{source}:{linenum}:{pattern}" if source else "no matching rule"
                     self.assertTrue(
-                        bool(source) and is_tracked(source),
+                        rule_ignores(rule) and is_tracked(source),
                         f"{runtime_dir}: probe {probe} must be ignored by a rule in a "
                         f"tracked file; got {verdict}",
                     )
