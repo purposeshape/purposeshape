@@ -23,13 +23,16 @@
 //!   narrowed single-fault report is located.
 //! - [`node_ids`] — the id set behind the walks' O(1) test for a `skipped` child.
 //!
-//! The exception is [`fault_backstop`], INV-SF-7's safety half at module level: one error for
-//! each faulty top-level unit that no emitted error touches, so a CST fault never parses
-//! silently. It is the one place here that words a diagnostic, and it words it by the unit's
-//! kind alone (`syntax error in <kind>`): no source excerpt, and no claim about the cause.
+//! Two functions word a diagnostic, each by CST kind alone: no source excerpt, and no claim
+//! about the cause.
 //!
-//! Everything here takes a bare `tree_sitter::Node` (and, for the backstop, the errors
-//! already emitted) and reads no lowering state. The policy that consumes the `ERROR`-node
+//! - [`fault_backstop`], INV-SF-7's safety half at module level: one error for each faulty
+//!   top-level unit that no emitted error touches, so a CST fault never parses silently.
+//! - [`frame_fault_reports`]: one error for each faulty part of a container's frame (header,
+//!   braces, guard condition) that no emitted error touches, named by what it breaks.
+//!
+//! Everything here takes a bare `tree_sitter::Node` (and, for those two, the errors already
+//! emitted) and reads no lowering state. The policy that consumes the `ERROR`-node
 //! facts, meaning which fault earns which message and how the budget is spent, stays with
 //! `Lowering::diagnose_error_node`.
 
@@ -37,6 +40,8 @@ use std::collections::HashSet;
 
 use reify_ast::{ParseError, ParseErrorKind};
 use reify_core::SourceSpan;
+
+use crate::member_continuation::member_bodies;
 
 /// Upper bound on diagnostics from a single `ERROR` node, so a badly broken file cannot bury
 /// its first real error under recovery noise. Truncation is always announced — never silent.
@@ -449,6 +454,101 @@ fn fault_context(kind: &str) -> String {
     match kind {
         "ERROR" => "source file".to_string(),
         _ => kind.replace('_', " "),
+    }
+}
+
+/// The errors naming each faulty part of `container`'s frame that no element of `emitted`
+/// touches, in source order (docs/prds/v0_6/syntax-lowering-contract.md η, §7 "Header faults
+/// named"; INV-SF-7).
+///
+/// The frame is `container`'s direct children outside its member bodies: header parts,
+/// braces, purpose params, a guard's condition. Each faulty one is reported at its first
+/// fault, worded by [`FramePart`]. A body fault is its member list's to report, so a header
+/// fault is reported beside it and neither is doubled.
+pub(super) fn frame_fault_reports(
+    container: tree_sitter::Node<'_>,
+    emitted: &[ParseError],
+) -> Vec<ParseError> {
+    let body_members: Vec<_> = member_bodies(container)
+        .iter()
+        .flat_map(|body| body.members().iter().copied())
+        .collect();
+    let body_ids = node_ids(&body_members);
+    let context = fault_context(container.kind());
+    let mut cursor = container.walk();
+    container
+        .children(&mut cursor)
+        .filter(|child| !body_ids.contains(&child.id()) && is_faulty(*child))
+        .filter(|child| !emitted.iter().any(|e| touches(e.span, *child)))
+        .map(|child| {
+            let anchor = first_error_or_missing_descendant(child).unwrap_or(child);
+            ParseError::new(
+                ParseErrorKind::Syntax,
+                FramePart::of(container, child).message(&context),
+                SourceSpan::new(anchor.start_byte() as u32, anchor.end_byte() as u32),
+            )
+        })
+        .collect()
+}
+
+/// The containers whose grammar has `optional(seq(':', $.trait_bound_list))`.
+const TRAIT_BOUND_CONTAINERS: &[&str] = &[
+    "structure_definition",
+    "occurrence_definition",
+    "trait_declaration",
+];
+
+/// What a faulty frame child of a container breaks, read from CST kinds alone.
+enum FramePart<'t> {
+    /// A token or node recovery inserted, named by its kind.
+    Missing {
+        kind: &'t str,
+        named: bool,
+    },
+    TypeParameterList,
+    TraitBoundList,
+    /// Any other frame fault: recovery debris among the header parts.
+    Header,
+}
+
+impl<'t> FramePart<'t> {
+    fn of(container: tree_sitter::Node<'_>, child: tree_sitter::Node<'t>) -> Self {
+        if child.is_missing() {
+            return FramePart::Missing {
+                kind: child.kind(),
+                named: child.is_named(),
+            };
+        }
+        match child.kind() {
+            "type_parameters" => FramePart::TypeParameterList,
+            "trait_bound_list" => FramePart::TraitBoundList,
+            "ERROR" if Self::is_trait_bound_debris(container, child) => FramePart::TraitBoundList,
+            _ => FramePart::Header,
+        }
+    }
+
+    /// An `ERROR` opening on `:` or `+` in a container that can carry a trait bound list: a
+    /// bound list left empty or dangling.
+    fn is_trait_bound_debris(
+        container: tree_sitter::Node<'_>,
+        error: tree_sitter::Node<'_>,
+    ) -> bool {
+        TRAIT_BOUND_CONTAINERS.contains(&container.kind())
+            && error
+                .child(0)
+                .is_some_and(|token| matches!(token.kind(), ":" | "+"))
+    }
+
+    fn message(&self, context: &str) -> String {
+        match self {
+            FramePart::Missing { kind, named: false } => format!("missing '{kind}' in {context}"),
+            FramePart::Missing { kind, named: true } => {
+                format!("missing {} in {context}", kind.replace('_', " "))
+            }
+            FramePart::TypeParameterList => "syntax error in type parameter list".to_string(),
+            FramePart::TraitBoundList => "syntax error in trait bound list".to_string(),
+            FramePart::Header => format!("syntax error in {context} header"),
+        }
     }
 }
 

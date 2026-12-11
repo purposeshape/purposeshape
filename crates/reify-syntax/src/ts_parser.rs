@@ -15,7 +15,8 @@ mod unit_exponent;
 
 use fault_diagnosis::{
     MAX_DIAGNOSTICS, collect_let_anchors, fault_backstop, faults_strictly_inside,
-    first_error_or_missing_descendant, is_faulty, last_let_anchor_before, node_ids,
+    first_error_or_missing_descendant, frame_fault_reports, is_faulty, last_let_anchor_before,
+    node_ids,
 };
 use member_list::{
     AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport, GUARDED_BLOCK,
@@ -274,6 +275,15 @@ impl<'a> Lowering<'a> {
             self.push_fault_error_with_excerpt(node, &format!("invalid {label}"));
         }
         None
+    }
+
+    /// Report each fault in a container's frame (header, braces, guard condition) that no
+    /// error yet touches, by [`frame_fault_reports`]. Called after the header is lowered, so a
+    /// precise header report wins, and before the member bodies, so no body error can hide a
+    /// missing brace.
+    fn report_frame_faults(&self, container: tree_sitter::Node) {
+        let reports = frame_fault_reports(container, &self.errors.borrow());
+        self.errors.borrow_mut().extend(reports);
     }
 
     /// Diagnose an `ERROR` node, anchoring the report to the `let` binding whose missing `;`
@@ -1884,6 +1894,7 @@ impl<'a> Lowering<'a> {
         // Extract refinements from optional trait_bound_list child;
         // each entry carries its precise byte-offset span for diagnostics.
         let refinements = self.find_trait_refinement_list(node);
+        self.report_frame_faults(node);
 
         let MemberList {
             members, pragmas, ..
@@ -2020,6 +2031,7 @@ impl<'a> Lowering<'a> {
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
         let params = self.lower_purpose_params(node);
+        self.report_frame_faults(node);
         let (members, pragmas, defaults, structures) = self.lower_purpose_members(node);
 
         Some(PurposeDef {
@@ -2045,6 +2057,7 @@ impl<'a> Lowering<'a> {
 
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
+        self.report_frame_faults(node);
 
         let MemberList {
             pragmas,
@@ -2800,6 +2813,7 @@ impl<'a> Lowering<'a> {
 
         // Extract optional trait bounds (as TraitBoundRef with type args)
         let trait_bounds = self.find_trait_bound_refs(node);
+        self.report_frame_faults(node);
 
         let MemberList {
             members, pragmas, ..
@@ -2829,6 +2843,7 @@ impl<'a> Lowering<'a> {
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
         let trait_bounds = self.find_trait_bound_refs(node);
+        self.report_frame_faults(node);
         let MemberList {
             members, pragmas, ..
         } = self.lower_container_members(node, &OCCURRENCE_BODY);
@@ -2851,8 +2866,10 @@ impl<'a> Lowering<'a> {
     // ── Guarded block lowering ─────────────────────────────────
 
     fn lower_guarded_block(&mut self, node: tree_sitter::Node) -> Option<MemberDecl> {
-        let condition_node = node.child_by_field_name("condition")?;
-        let condition = self.lower_expr(condition_node)?;
+        let condition = node
+            .child_by_field_name("condition")
+            .and_then(|condition| self.lower_expr(condition));
+        self.report_frame_faults(node);
 
         // The `where` body is the first member body; an `else` body is the second. Pragmas
         // are rejected (GUARDED_BLOCK), so only the members are kept.
@@ -2866,7 +2883,7 @@ impl<'a> Lowering<'a> {
             .collect();
 
         Some(MemberDecl::GuardedGroup(GuardedGroupDecl {
-            condition,
+            condition: condition?,
             members: main_members,
             else_members,
             span: self.span(node),
