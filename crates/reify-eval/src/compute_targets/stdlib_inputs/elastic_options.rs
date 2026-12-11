@@ -31,7 +31,10 @@ const STRUCTURE: &str = "ElasticOptions";
 /// INV-PD-1's C1 declaration for `solver::elastic_static`. The shell-extract
 /// node the engine wires upstream of the shell route reads
 /// `shell_voxel_size` and `shell_branch_prune_ratio`; `solver::multi_case`
-/// solves each `LoadCase.options` through this trampoline.
+/// solves each `LoadCase.options` through this trampoline. The body overload
+/// forces the tet route, so the `shell_*` params reach no kernel there: the
+/// known limit PRD §12.2 records.
+#[rustfmt::skip]
 pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
     trampoline: "solver::elastic_static",
     structure: "ElasticOptions",

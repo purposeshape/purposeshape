@@ -14,8 +14,9 @@ use crate::value::{StructureInstanceData, Value};
 
 /// What one trampoline does with every param of one options structure.
 ///
-/// Written as a `const` literal, one entry per line, beside the trampoline's
-/// extraction code (PRD §12.1/§12.2).
+/// Written as a `#[rustfmt::skip]` `const` literal, one entry per line,
+/// beside the trampoline's extraction code (PRD §12.1/§12.2). Its sets hold
+/// for the trampoline as a whole: there is no overload or path axis.
 #[derive(Debug, Clone, Copy)]
 pub struct HonoredSetDeclaration {
     /// The `@optimized` target id, e.g. `solver::elastic_static`.
@@ -123,6 +124,7 @@ impl HonoredSetDeclaration {
 
     /// C1 invariant 1: honored, ignored and not_applicable are disjoint and
     /// their union equals `declared_params`.
+    // G-allow: consumed by each declaration's partition test via reify-eval's stdlib_inputs::test_support::assert_partitions_its_structure, and by the PDROP gate's redundant check (#7085)
     pub fn check_partition(
         &self,
         declared_params: &[&str],
