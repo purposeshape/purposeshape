@@ -1,3 +1,102 @@
+//! Format-neutral view of the doc model: the decisions every formatter
+//! shares, so each formatter keeps only its markup emitters.
+
+use std::collections::BTreeMap;
+
+use crate::cross_refs::CrossRefs;
+use crate::model::{AnnotationDoc, ItemDoc};
+
+/// A [`CrossRefs`] plus its inverse, conformer name to the traits it conforms
+/// to, built once per render so each item's "Conforms to" lookup is a map
+/// lookup rather than a scan over every trait.
+pub(crate) struct CrossRefIndex<'a> {
+    cross_refs: &'a CrossRefs,
+    /// Inverse of `cross_refs.trait_to_conformers`, each list sorted and
+    /// deduplicated.
+    conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> CrossRefIndex<'a> {
+    pub(crate) fn new(cross_refs: &'a CrossRefs) -> Self {
+        let mut conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
+        for (trait_name, conformers) in &cross_refs.trait_to_conformers {
+            for conformer in conformers {
+                conformer_to_traits
+                    .entry(conformer.as_str())
+                    .or_default()
+                    .push(trait_name.as_str());
+            }
+        }
+        for v in conformer_to_traits.values_mut() {
+            v.sort();
+            v.dedup();
+        }
+        Self {
+            cross_refs,
+            conformer_to_traits,
+        }
+    }
+
+    /// The traits `name` conforms to, sorted and deduplicated; empty when it
+    /// conforms to none.
+    pub(crate) fn conforms_to(&self, name: &str) -> &[&'a str] {
+        self.conformer_to_traits
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// The items that contain `name` as a sub-component, sorted and
+    /// deduplicated; empty when none does.
+    pub(crate) fn used_by(&self, name: &str) -> Vec<&'a str> {
+        let mut containers: Vec<&'a str> = self
+            .cross_refs
+            .entity_to_containers
+            .get(name)
+            .map(|cs| cs.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        containers.sort();
+        containers.dedup();
+        containers
+    }
+}
+
+/// Whether `item` is a `@test` item, which the formatters list apart from the
+/// public API surface.
+pub(crate) fn is_test(item: &ItemDoc) -> bool {
+    find_annotation(item.annotations(), "test").is_some()
+}
+
+/// The `@deprecated` message: `None` when the annotation is absent.
+pub(crate) fn deprecation(anns: &[AnnotationDoc]) -> Option<&str> {
+    first_arg_of(anns, "deprecated")
+}
+
+/// The `@optimized` target: `None` when the annotation is absent.
+pub(crate) fn optimized_target(anns: &[AnnotationDoc]) -> Option<&str> {
+    first_arg_of(anns, "optimized")
+}
+
+/// The `@solver_hint` strategy: `None` when the annotation is absent.
+pub(crate) fn solver_hint(anns: &[AnnotationDoc]) -> Option<&str> {
+    first_arg_of(anns, "solver_hint")
+}
+
+/// The first `name` annotation's first argument with a string literal's quotes
+/// stripped, or `""` when it has no argument; `None` when no such annotation.
+fn first_arg_of<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a str> {
+    find_annotation(anns, name).map(|a| {
+        a.args
+            .first()
+            .map(|s| crate::util::unquote(s))
+            .unwrap_or("")
+    })
+}
+
+fn find_annotation<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a AnnotationDoc> {
+    anns.iter().find(|a| a.name == name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

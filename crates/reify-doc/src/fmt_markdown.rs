@@ -11,46 +11,8 @@ use std::collections::BTreeMap;
 
 use crate::cross_refs::CrossRefs;
 use crate::expr_text::ExprText;
-use crate::model::{AnnotationDoc, ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
-
-/// A `CrossRefs` plus a precomputed *inverse* map from conformer name to the
-/// list of traits the conformer implements.
-///
-/// `CrossRefs::trait_to_conformers` answers "for trait T, which items conform?";
-/// the inverse `conformer_to_traits` answers "for item N, which traits does it
-/// conform to?".  Building the inverse once at the entry point of
-/// [`render_single`] / [`render_split`] turns the per-item "Conforms to" lookup
-/// from an O(traits × avg_conformers) scan into a single O(log N) BTreeMap
-/// lookup.  See suggestion #3 in the reviewer's amendment notes.
-struct CrossRefIndex<'a> {
-    cross_refs: &'a CrossRefs,
-    /// Inverse of `cross_refs.trait_to_conformers`.  Each value list is
-    /// sorted and deduplicated so the rendered `### Conforms to` bullet list
-    /// is deterministic without per-item resorting.
-    conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>>,
-}
-
-impl<'a> CrossRefIndex<'a> {
-    fn new(cross_refs: &'a CrossRefs) -> Self {
-        let mut conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
-        for (trait_name, conformers) in &cross_refs.trait_to_conformers {
-            for conformer in conformers {
-                conformer_to_traits
-                    .entry(conformer.as_str())
-                    .or_default()
-                    .push(trait_name.as_str());
-            }
-        }
-        for v in conformer_to_traits.values_mut() {
-            v.sort();
-            v.dedup();
-        }
-        Self {
-            cross_refs,
-            conformer_to_traits,
-        }
-    }
-}
+use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
+use crate::view::{self, CrossRefIndex};
 
 /// A precomputed name-to-kind-and-module index used by cross-reference link
 /// resolvers in split-mode rendering.
@@ -170,7 +132,7 @@ fn render_single(model: &DocModel, xrefs: Option<&CrossRefIndex<'_>>) -> String 
         let (non_tests, tests): (Vec<&ItemDoc>, Vec<&ItemDoc>) = module
             .items
             .iter()
-            .partition(|i| find_annotation(i.annotations(), "test").is_none());
+            .partition(|i| !view::is_test(i));
         // Table of contents — sits between the H1/doc and the first item H2.
         // Single-file mode: all items live in the same document so fragment
         // links (`#Name`) are correct and stable.
@@ -279,12 +241,6 @@ fn emit_paragraphs(out: &mut String, doc: &str) {
     }
 }
 
-/// Find the first annotation matching `name` in `anns`. Returns `None` if no
-/// such annotation exists.
-fn find_annotation<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a AnnotationDoc> {
-    anns.iter().find(|a| a.name == name)
-}
-
 /// Render a single `ItemDoc` to `out`.
 ///
 /// Emits the H2 heading with explicit anchor, optional annotation callouts,
@@ -325,12 +281,7 @@ fn render_item(
     // doc-comment paragraphs so the most operationally significant tags appear
     // first to the reader.
     let anns = item.annotations();
-    if let Some(dep) = find_annotation(anns, "deprecated") {
-        let msg = dep
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(msg) = view::deprecation(anns) {
         out.push_str("> **Deprecated:**");
         if !msg.is_empty() {
             out.push(' ');
@@ -338,12 +289,7 @@ fn render_item(
         }
         out.push_str("\n\n");
     }
-    if let Some(opt) = find_annotation(anns, "optimized") {
-        let target = opt
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(target) = view::optimized_target(anns) {
         out.push_str("*Optimized: `");
         out.push_str(target);
         out.push_str("`*\n\n");
@@ -420,10 +366,6 @@ fn render_item(
 /// `resolve_link` maps a referenced item name to the link target string
 /// (between `](` and `)`) — callers supply a fragment resolver for single-file
 /// mode or a filename resolver for split-mode per-item files.
-///
-/// "Conforms to" reads from `xrefs.conformer_to_traits` — the precomputed
-/// inverse of `trait_to_conformers` — so each lookup is O(log N) instead of
-/// the O(traits × avg_conformers) scan a naive renderer would perform.
 fn render_cross_refs(
     out: &mut String,
     name: &str,
@@ -433,11 +375,8 @@ fn render_cross_refs(
     let Some(xrefs) = xrefs else {
         return;
     };
-    // Conforms to: direct lookup in the precomputed inverse index. The list is
-    // already sorted + deduplicated when CrossRefIndex was built.
-    if let Some(traits) = xrefs.conformer_to_traits.get(name)
-        && !traits.is_empty()
-    {
+    let traits = xrefs.conforms_to(name);
+    if !traits.is_empty() {
         out.push_str("### Conforms to\n\n");
         for t in traits {
             out.push_str("- [`");
@@ -449,15 +388,10 @@ fn render_cross_refs(
         out.push('\n');
     }
 
-    // Used by: direct lookup in entity_to_containers.
-    if let Some(containers) = xrefs.cross_refs.entity_to_containers.get(name)
-        && !containers.is_empty()
-    {
-        let mut sorted: Vec<&str> = containers.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        sorted.dedup();
+    let containers = xrefs.used_by(name);
+    if !containers.is_empty() {
         out.push_str("### Used by\n\n");
-        for c in sorted {
+        for c in containers {
             out.push_str("- [`");
             out.push_str(c);
             out.push_str("`](");
@@ -647,12 +581,7 @@ fn render_params_table(out: &mut String, params: &[ParamDoc]) {
         };
         // Description = doc text + optional `*hint: <solver_hint arg>*` suffix.
         let mut description = p.doc.as_deref().unwrap_or("").trim().to_string();
-        if let Some(hint) = find_annotation(&p.annotations, "solver_hint") {
-            let hint_arg = hint
-                .args
-                .first()
-                .map(|s| crate::util::unquote(s))
-                .unwrap_or("");
+        if let Some(hint_arg) = view::solver_hint(&p.annotations) {
             if !description.is_empty() {
                 description.push(' ');
             }
@@ -804,7 +733,7 @@ fn render_split(model: &DocModel, xrefs: Option<&CrossRefIndex<'_>>) -> Vec<(Str
         let items_for_toc: Vec<&ItemDoc> = module
             .items
             .iter()
-            .filter(|i| find_annotation(i.annotations(), "test").is_none())
+            .filter(|i| !view::is_test(i))
             .collect();
         if multi_module {
             // H2 per module — reader sees the module path as the section

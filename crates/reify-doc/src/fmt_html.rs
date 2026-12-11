@@ -11,11 +11,10 @@
 //! per item with H2 heading and kind-specific body, and a trailing `<h2>Tests</h2>`
 //! subsection for `@test`-annotated items.
 
-use std::collections::BTreeMap;
-
 use crate::cross_refs::CrossRefs;
 use crate::expr_text::ExprText;
-use crate::model::{AnnotationDoc, ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
+use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
+use crate::view::{self, CrossRefIndex};
 
 /// Hand-written CSS embedded inside the document's `<style>` block.
 ///
@@ -102,43 +101,6 @@ p.optimized {
 }
 ";
 
-/// A `CrossRefs` plus a precomputed *inverse* map from conformer name to the
-/// list of traits the conformer implements.
-///
-/// Mirrors `fmt_markdown::CrossRefIndex`: building the inverse once at the
-/// entry point of [`render_html`] turns the per-item "Conforms to" lookup
-/// from an O(traits × avg_conformers) scan into a single O(log N) BTreeMap
-/// lookup.
-struct CrossRefIndex<'a> {
-    cross_refs: &'a CrossRefs,
-    /// Inverse of `cross_refs.trait_to_conformers`.  Each value list is
-    /// sorted and deduplicated so the rendered `<h3>Conforms to</h3>` bullet
-    /// list is deterministic without per-item resorting.
-    conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>>,
-}
-
-impl<'a> CrossRefIndex<'a> {
-    fn new(cross_refs: &'a CrossRefs) -> Self {
-        let mut conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
-        for (trait_name, conformers) in &cross_refs.trait_to_conformers {
-            for conformer in conformers {
-                conformer_to_traits
-                    .entry(conformer.as_str())
-                    .or_default()
-                    .push(trait_name.as_str());
-            }
-        }
-        for v in conformer_to_traits.values_mut() {
-            v.sort();
-            v.dedup();
-        }
-        Self {
-            cross_refs,
-            conformer_to_traits,
-        }
-    }
-}
-
 /// Render a [`DocModel`] as one self-contained HTML5 document.
 ///
 /// `cross_refs` is optional so callers that haven't yet computed the inverted
@@ -175,7 +137,7 @@ pub fn render_html(model: &DocModel, cross_refs: Option<&CrossRefs>) -> String {
         let (non_tests, tests): (Vec<&ItemDoc>, Vec<&ItemDoc>) = module
             .items
             .iter()
-            .partition(|i| find_annotation(i.annotations(), "test").is_none());
+            .partition(|i| !view::is_test(i));
         // Table of contents covers non-tests only.
         render_toc(&mut out, &non_tests);
         for item in &non_tests {
@@ -234,7 +196,7 @@ pub fn render_html_pages(model: &DocModel, cross_refs: Option<&CrossRefs>) -> Ve
             let items_for_toc: Vec<&ItemDoc> = module
                 .items
                 .iter()
-                .filter(|i| find_annotation(i.annotations(), "test").is_none())
+                .filter(|i| !view::is_test(i))
                 .collect();
             if multi_module {
                 idx.push_str("<h2>");
@@ -278,7 +240,7 @@ pub fn render_html_pages(model: &DocModel, cross_refs: Option<&CrossRefs>) -> Ve
         for item in module
             .items
             .iter()
-            .filter(|i| find_annotation(i.annotations(), "test").is_none())
+            .filter(|i| !view::is_test(i))
         {
             let filename = html_item_filename(item, module_prefix);
             let mut body = String::new();
@@ -506,12 +468,7 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
     // doc-comment paragraphs so the most operationally significant tags appear
     // first to the reader.  Mirrors `fmt_markdown::render_item`'s ordering.
     let anns = item.annotations();
-    if let Some(dep) = find_annotation(anns, "deprecated") {
-        let msg = dep
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(msg) = view::deprecation(anns) {
         out.push_str("<aside class=\"deprecated\"><strong>Deprecated:</strong>");
         if !msg.is_empty() {
             out.push(' ');
@@ -519,12 +476,7 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
         }
         out.push_str("</aside>\n");
     }
-    if let Some(opt) = find_annotation(anns, "optimized") {
-        let target = opt
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(target) = view::optimized_target(anns) {
         out.push_str("<p class=\"optimized\"><em>Optimized: <code>");
         escape_into(out, target);
         out.push_str("</code></em></p>\n");
@@ -597,21 +549,15 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
 }
 
 /// Render the `<h3>Conforms to</h3>` and `<h3>Used by</h3>` sections from
-/// `xrefs`, keyed on this item's name.  Each section is emitted only when its
-/// link list is non-empty.
-///
-/// "Conforms to" reads from `xrefs.conformer_to_traits` — the precomputed
-/// inverse of `trait_to_conformers` — so each lookup is O(log N).  "Used by"
-/// reads from `xrefs.cross_refs.entity_to_containers` directly.  Both lists
-/// are sorted and deduplicated before emission.  Mirrors
+/// `xrefs` (see [`crate::view::CrossRefIndex`]), keyed on this item's name.
+/// Each section is emitted only when its link list is non-empty.  Mirrors
 /// `fmt_markdown::render_cross_refs`.
 fn render_cross_refs(out: &mut String, name: &str, xrefs: Option<&CrossRefIndex<'_>>) {
     let Some(xrefs) = xrefs else {
         return;
     };
-    if let Some(traits) = xrefs.conformer_to_traits.get(name)
-        && !traits.is_empty()
-    {
+    let traits = xrefs.conforms_to(name);
+    if !traits.is_empty() {
         out.push_str("<h3>Conforms to</h3>\n");
         out.push_str("<ul>\n");
         for t in traits {
@@ -625,15 +571,11 @@ fn render_cross_refs(out: &mut String, name: &str, xrefs: Option<&CrossRefIndex<
         out.push_str("</ul>\n");
     }
 
-    if let Some(containers) = xrefs.cross_refs.entity_to_containers.get(name)
-        && !containers.is_empty()
-    {
-        let mut sorted: Vec<&str> = containers.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        sorted.dedup();
+    let containers = xrefs.used_by(name);
+    if !containers.is_empty() {
         out.push_str("<h3>Used by</h3>\n");
         out.push_str("<ul>\n");
-        for c in sorted {
+        for c in containers {
             let escaped = html_escape(c);
             out.push_str("<li><a href=\"#");
             out.push_str(&escaped);
@@ -643,12 +585,6 @@ fn render_cross_refs(out: &mut String, name: &str, xrefs: Option<&CrossRefIndex<
         }
         out.push_str("</ul>\n");
     }
-}
-
-/// Find the first annotation matching `name` in `anns`. Returns `None` if no
-/// such annotation exists.  Mirrors `fmt_markdown::find_annotation`.
-fn find_annotation<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a AnnotationDoc> {
-    anns.iter().find(|a| a.name == name)
 }
 
 /// Render the `<h3>Parameters</h3>` table.  No-op when `params` is empty.
@@ -698,12 +634,7 @@ fn render_params_table(out: &mut String, params: &[ParamDoc]) {
         if !doc_text.is_empty() {
             escape_into(out, doc_text);
         }
-        if let Some(hint) = find_annotation(&p.annotations, "solver_hint") {
-            let hint_arg = hint
-                .args
-                .first()
-                .map(|s| crate::util::unquote(s))
-                .unwrap_or("");
+        if let Some(hint_arg) = view::solver_hint(&p.annotations) {
             if !doc_text.is_empty() {
                 out.push(' ');
             }
