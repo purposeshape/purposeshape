@@ -50,10 +50,13 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cargo_depinfo  # noqa: E402  (imported after sys.path manipulation)
+
 PROG = "evict-dirty-target-units"
 RECORD_GLOB_DEPTHS = (  # <profile>/ and <triple>/<profile>/
-    "*/.fingerprint/*/run-build-script-*.json",
-    "*/*/.fingerprint/*/run-build-script-*.json",
+    "*/.fingerprint/*/*.json",
+    "*/*/.fingerprint/*/*.json",
 )
 UNIT_DIR = re.compile(r"^(.+)-([0-9a-f]{16})$")
 KNOWN_LOCAL_KINDS = frozenset({"RerunIfChanged", "RerunIfEnvChanged", "Precalculated",
@@ -76,22 +79,53 @@ class Refusal(Exception):
 
 @dataclass(frozen=True)
 class Rerun:
-    """A record's RerunIfChanged entry: the freshness reference, relative to
-    the target, and the inputs cargo compares against it."""
-    output_rel: str
-    inputs: tuple[str, ...]
+    """A build-script run's RerunIfChanged entry: its freshness reference, the
+    run's `output` relative to the target, and the paths cargo compares
+    against it, relative to the package."""
+    reference_rel: str
+    paths: tuple[str, ...]
+
+    def inputs(self, pkg_root, target):
+        return [os.path.normpath(os.path.join(pkg_root, raw)) for raw in self.paths]
 
 
 @dataclass(frozen=True)
-class RunRecord:
+class DepInfoCheck:
+    """A compile unit's CheckDepInfo entry: its freshness reference is the
+    encoded dep-info file, relative to the target, which also lists the
+    inputs cargo compares against it."""
+    reference_rel: str
+
+    def inputs(self, pkg_root, target):
+        dep_info = os.path.join(target, self.reference_rel)
+        try:
+            with open(dep_info, "rb") as handle:
+                info = cargo_depinfo.decode(handle.read())
+        except OSError as error:
+            raise Refusal(dep_info, f"cannot read ({error})") from None
+        return [path for path in (judged_path(entry, pkg_root) for entry in info.entries)
+                if path is not None]
+
+
+def judged_path(entry, pkg_root):
+    """Where cargo looks for a dep-info entry; None for a target-relative one,
+    which names a file inside the target itself."""
+    path = os.fsdecode(entry.path)
+    if entry.path_type == cargo_depinfo.PathType.PACKAGE_ROOT:
+        return os.path.join(pkg_root, path)
+    return path if os.path.isabs(path) else None
+
+
+@dataclass(frozen=True)
+class UnitRecord:
     json_path: str
     package: str
-    rerun: Rerun | None
+    reference: Rerun | DepInfoCheck | None
 
 
 @dataclass(frozen=True)
 class Eviction:
-    output_rel: str
+    reference_rel: str
     offending: str
     why: str
 
@@ -109,8 +143,8 @@ def parse_record(json_path):
     if match is None:
         raise Refusal(json_path, f"fingerprint dir {unit_dir!r} is not "
                                  f"<package>-<16 lowercase hex>")
-    return RunRecord(json_path, match.group(1),
-                     rerun_if_changed(json_path, read_local(json_path)))
+    return UnitRecord(json_path, match.group(1),
+                      freshness_reference(json_path, read_local(json_path)))
 
 
 def read_local(json_path):
@@ -123,6 +157,17 @@ def read_local(json_path):
     if not isinstance(local, list):
         raise Refusal(json_path, "has no `local` list")
     return local
+
+
+def freshness_reference(json_path, local):
+    """The record's freshness reference: a Rerun, a DepInfoCheck, or None."""
+    rerun = rerun_if_changed(json_path, local)
+    return rerun if rerun is not None else check_dep_info(json_path, local)
+
+
+def check_dep_info(json_path, local):
+    entries = [entry for entry in local if local_kind(json_path, entry) == "CheckDepInfo"]
+    return DepInfoCheck(entries[0]["CheckDepInfo"]["dep_info"]) if entries else None
 
 
 def rerun_if_changed(json_path, local):
@@ -225,65 +270,65 @@ def is_inside(path, root):
     return os.path.commonpath([root, path]) == root
 
 
-def eviction_for(rerun, pkg_root, build_root, reference_ns):
-    """The Eviction of `rerun`'s output, naming its first input inside
+def eviction_for(reference_rel, inputs, build_root, reference_ns):
+    """The Eviction of `reference_rel`, naming the first of `inputs` inside
     `build_root` that cargo would call stale against `reference_ns`; None when
     every such input is fresh."""
-    for raw in rerun.inputs:
-        path = os.path.normpath(os.path.join(pkg_root, raw))
+    for path in inputs:
         if not is_inside(os.path.realpath(path), build_root):
             continue
         try:
             mtime = newest_mtime_ns(path)
         except OSError:
-            return Eviction(rerun.output_rel, path, "is missing")
+            return Eviction(reference_rel, path, "is missing")
         if mtime > reference_ns:
-            return Eviction(rerun.output_rel, path, "is newer than it")
+            return Eviction(reference_rel, path, "is newer than it")
     return None
 
 
-def judge(rerun, pkg_root, build_root, target):
-    """The eviction `rerun` needs, or None when it is fresh or has no output."""
-    output = os.path.join(target, rerun.output_rel)
+def judge(reference, pkg_root, build_root, target):
+    """The eviction `reference` needs, or None when it is fresh or absent."""
+    path = os.path.join(target, reference.reference_rel)
     try:
-        reference_ns = os.stat(output).st_mtime_ns
+        reference_ns = os.stat(path).st_mtime_ns
     except FileNotFoundError:
         return None
     except OSError as error:
-        raise Refusal(output, f"cannot stat ({error})") from None
-    return eviction_for(rerun, pkg_root, build_root, reference_ns)
+        raise Refusal(path, f"cannot stat ({error})") from None
+    return eviction_for(reference.reference_rel, reference.inputs(pkg_root, target),
+                        build_root, reference_ns)
 
 
 def judge_target(target, build_root):
-    """(records found, member runs judged, the evictions they need)."""
+    """(records found, member records judged, the evictions they need)."""
     records = [parse_record(path) for path in discover(target)]
-    rerun_records = [record for record in records if record.rerun is not None]
+    referencing = [record for record in records if record.reference is not None]
     roots = {}
-    if rerun_records:
+    if referencing:
         roots = member_roots(build_root)
         require_real_mtimes(build_root, roots)
-    member_records = [record for record in rerun_records if record.package in roots]
+    member_records = [record for record in referencing if record.package in roots]
     real_root = os.path.realpath(build_root)
     evictions = [eviction for eviction in (
-        judge(record.rerun, roots[record.package], real_root, target)
+        judge(record.reference, roots[record.package], real_root, target)
         for record in member_records) if eviction is not None]
     return len(records), len(member_records), evictions
 
 
 def evict(target, eviction):
-    output = os.path.join(target, eviction.output_rel)
+    reference = os.path.join(target, eviction.reference_rel)
     try:
-        os.unlink(output)
+        os.unlink(reference)
     except OSError as error:
-        raise Refusal(output, f"unlink failed ({error})") from None
-    print(f"evicted {eviction.output_rel}: {eviction.offending} {eviction.why}",
+        raise Refusal(reference, f"unlink failed ({error})") from None
+    print(f"evicted {eviction.reference_rel}: {eviction.offending} {eviction.why}",
           file=sys.stderr)
 
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog=f"{PROG}.py", description=(
-        "Unlink the freshness reference of every build-script run the build "
-        "root's cargo would rerun."))
+        "Unlink the freshness reference of every build-script run and compile "
+        "unit the build root's cargo would rerun or rebuild."))
     parser.add_argument("--build-root", required=True, metavar="DIR",
                         help="the worktree the target was built from")
     parser.add_argument("target", metavar="TARGET_DIR", help="the cargo target dir to trim")
