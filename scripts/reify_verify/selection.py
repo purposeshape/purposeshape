@@ -60,7 +60,10 @@ PDOCCOVER_INPUTS = (
 KLOC_TEST_GLOB = "crates/*/tests/*.rs"
 
 INFRA_LEAF_WALL = "10m"
-LONG_LEAF_WALLS = MappingProxyType({"tests/infra/test_tree_sitter_pipeline.sh": "30m"})
+LONG_LEAF_WALLS = MappingProxyType({
+    "tests/infra/test_tree_sitter_build_rs.sh": "30m",
+    "tests/infra/test_tree_sitter_generate_stamp.sh": "30m",
+})
 
 _MAP_SKIPPED = re.compile(r"\s*(#.*)?", re.ASCII)
 _FIELD_SEPARATOR = re.compile(r"[ \t]+")

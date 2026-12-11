@@ -22,7 +22,9 @@ source "$SCRIPT_DIR/lib.sh"
 source "$ROOT/tests/infra/test_helpers.sh"
 
 # ts_outputs_manifest_check — the ONE test-side verifier for
-# .generated_outputs.stamp, shared with tests/infra/test_tree_sitter_pipeline.sh.
+# .generated_outputs.stamp, shared with tests/infra/tree_sitter_test_lib.sh's
+# ts_assert_outputs_manifest_matches_disk (used by the generate_stamp and
+# build_rs members).
 # The manifest has two writers (this script's target and build_support.rs); it
 # must not also grow a verifier per test file, or each would accept only the
 # shape its own writer emits.
@@ -66,7 +68,8 @@ assert "outputs manifest exists after generation" \
     test -f "$OUTPUTS_STAMP_FILE"
 
 # ONE verifier, checking BOTH the name set and every hash, and shared with
-# tests/infra/test_tree_sitter_pipeline.sh so the two writers of this format
+# tests/infra/tree_sitter_test_lib.sh's ts_assert_outputs_manifest_matches_disk
+# (used by the generate_stamp and build_rs members) so the two writers of this format
 # cannot each be graded by their own grader.  It is also the reason this is not
 # an inline loop any more: `_actual=$(compute_sha256 ... )` unguarded propagated
 # an unhashable output's exit status under `set -euo pipefail` and killed the

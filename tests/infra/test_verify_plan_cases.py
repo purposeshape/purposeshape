@@ -805,15 +805,17 @@ REGION_TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE",
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
 )
-TREE_SITTER_CHANGE = "scripts/tree-sitter-generate.sh"
+TREE_SITTER_CHANGE = "tree-sitter-reify/build_support.rs"
+GENERATE_SCRIPT_CHANGE = "scripts/tree-sitter-generate.sh"
 
 
 def _leaf_prefix(member: str, wall: str) -> str:
     return '( for _vt in ' + member + '; do [ -f "$_vt" ] || continue; timeout --kill-after=60 ' + wall + ' '
 
 
-PIPELINE_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_pipeline.sh", "30m")
+BUILD_RS_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_build_rs.sh", "30m")
 ABI_PIN_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_abi_pin.sh", "10m")
+GENERATE_STAMP_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_generate_stamp.sh", "30m")
 INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 WILDCARD_PROBE = "scripts/plan-cases-leaf-wall-probe.txt"
 TREE_SITTER_WILDCARD = "tests/infra/test_tree_sitter_*.sh"
@@ -957,20 +959,27 @@ class TestSelectiveInfraLeafWalls(PlanCases):
     takes that member's wall.
     """
 
-    def test_the_pipeline_member_outlasts_its_sibling(self):
+    def test_the_build_rs_member_outlasts_its_sibling(self):
         self.clone.stage(TREE_SITTER_CHANGE)
         self.check(Case(
             plan(f"test staged {TREE_SITTER_CHANGE}", "test", "--scope", "staged"),
-            stdout=(PIPELINE_LEAF_WALL, ABI_PIN_LEAF_WALL),
+            stdout=(BUILD_RS_LEAF_WALL, ABI_PIN_LEAF_WALL),
         ))
 
-    def test_a_wildcard_row_selecting_the_pipeline_member_carries_its_wall(self):
+    def test_the_generate_stamp_member_outlasts_its_siblings(self):
+        self.clone.stage(GENERATE_SCRIPT_CHANGE)
+        self.check(Case(
+            plan(f"test staged {GENERATE_SCRIPT_CHANGE}", "test", "--scope", "staged"),
+            stdout=(GENERATE_STAMP_LEAF_WALL, ABI_PIN_LEAF_WALL),
+        ))
+
+    def test_a_wildcard_row_selecting_the_build_rs_member_carries_its_wall(self):
         self.clone.append(INFRA_MAP, f"{WILDCARD_PROBE}    {TREE_SITTER_WILDCARD}\n")
         self.clone.stage(WILDCARD_PROBE)
         self.check(Case(
             plan(f"test staged {WILDCARD_PROBE} via {TREE_SITTER_WILDCARD}", "test", "--scope", "staged"),
             stdout=(WILDCARD_LEAF_WALL,),
-            absent=(PIPELINE_LEAF_WALL,),
+            absent=(BUILD_RS_LEAF_WALL,),
         ))
 
 

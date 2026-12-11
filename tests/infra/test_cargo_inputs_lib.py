@@ -35,7 +35,7 @@ ADOPTERS = (
     "test_affected_crates_lib.sh",
     "test_engine_hash_closure.sh",
     "test_run_gui_scripts.sh",
-    "test_tree_sitter_pipeline.sh",
+    "test_tree_sitter_build_rs.sh",
 )
 
 SOURCES_LIB = re.compile(r"^\s*(source|\.)\s+\S*cargo_inputs_lib\.sh", re.M)
