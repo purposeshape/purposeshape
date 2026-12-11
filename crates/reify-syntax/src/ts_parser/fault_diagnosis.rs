@@ -1094,6 +1094,78 @@ mod tests {
         });
     }
 
+    fn rendered_frame(reports: &[FrameFaultReport<'_>]) -> Vec<(String, u32, u32)> {
+        reports
+            .iter()
+            .map(|r| {
+                let (start, end) = byte_range(r.part);
+                (r.message.clone(), start, end)
+            })
+            .collect()
+    }
+
+    /// The container a fixture declares first.
+    fn first_container<'t>(root: tree_sitter::Node<'t>) -> tree_sitter::Node<'t> {
+        root.child(0).expect("premise: the root has a child")
+    }
+
+    /// A faulty frame part is reported once, unless an emitted error touches it: by the
+    /// same inclusive rule as the backstop, so a header report is never doubled.
+    #[test]
+    fn frame_fault_reports_skips_a_part_an_emitted_error_touches() {
+        let source = "structure S junk { param a : Real }";
+        let junk = source.find("junk").expect("fixture holds `junk`");
+        with_root(source, |root| {
+            let container = first_container(root);
+            let reports = frame_fault_reports(container, &[]);
+            assert_eq!(
+                reports.len(),
+                1,
+                "premise: one faulty frame part, got {:?}",
+                rendered_frame(&reports),
+            );
+            assert_eq!(
+                reports[0].message,
+                "syntax error in structure definition header"
+            );
+            let (start, end) = byte_range(reports[0].part);
+            assert!(
+                start as usize <= junk && junk < end as usize,
+                "the part must hold `junk`: {:?}",
+                rendered_frame(&reports),
+            );
+
+            let touching = parse_error(end as usize, end as usize);
+            assert!(
+                frame_fault_reports(container, &[touching]).is_empty(),
+                "an error touching the part must suppress its report",
+            );
+            let disjoint = parse_error(0, 1);
+            assert_eq!(
+                frame_fault_reports(container, &[disjoint]).len(),
+                1,
+                "a disjoint error must not suppress the report",
+            );
+        });
+    }
+
+    /// A body member's fault is its member list's to report, never the frame's.
+    #[test]
+    fn frame_fault_reports_leave_a_body_fault_to_the_member_list() {
+        with_root("structure S { param a : Real = ) }", |root| {
+            let container = first_container(root);
+            assert!(is_faulty(container), "premise: the container is faulty");
+            assert_eq!(rendered_frame(&frame_fault_reports(container, &[])), vec![]);
+        });
+    }
+
+    #[test]
+    fn frame_fault_reports_are_empty_for_a_clean_container() {
+        with_root("structure S : A { param a : Real }", |root| {
+            assert!(frame_fault_reports(first_container(root), &[]).is_empty());
+        });
+    }
+
     #[test]
     fn fault_backstop_is_empty_on_a_clean_tree() {
         with_root("structure S { param x: Real = 1 }", |root| {

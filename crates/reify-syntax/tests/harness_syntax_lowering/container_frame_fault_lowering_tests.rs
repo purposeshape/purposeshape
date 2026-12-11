@@ -145,6 +145,20 @@ const FRAME_FAULTS: &[FrameFault] = &[
         0,
     ),
     row(
+        "η review: a `:` after a constraint def, which has no trait bound list",
+        "constraint def C : { param x: Real\n x > 0 }",
+        "syntax error in constraint definition header",
+        ":",
+        0,
+    ),
+    row(
+        "η review: a `:` after a purpose, which has no trait bound list",
+        "purpose P(x: Real) : { let y = 1 }",
+        "syntax error in purpose declaration header",
+        ") :",
+        2,
+    ),
+    row(
         "δ #9347 review: structure junk",
         "structure S junk { param a : Real }",
         "syntax error in structure definition header",
