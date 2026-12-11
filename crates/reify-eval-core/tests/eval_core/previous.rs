@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::thread::ThreadId;
 
 use reify_eval_core::{
@@ -14,7 +15,9 @@ use reify_eval_core::{
     Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot, Wanted,
 };
 
-use crate::toy::{self, BoxHandle, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work};
+use crate::toy::{
+    self, BoxHandle, BoxShape, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work,
+};
 use crate::warm::{self, WarmSolve};
 
 /// The base of the fields a `Seen` result packs into one i64.
@@ -330,6 +333,8 @@ fn builder() -> Builder {
         .and_then(|builder| builder.kind::<Claiming>())
         .and_then(|builder| builder.kind::<OpaqueClaiming>())
         .and_then(|builder| builder.kind::<Dragger>())
+        .and_then(|builder| builder.kind::<Reshape>())
+        .and_then(|builder| builder.kind::<Again>())
         .expect("toy kind ids are distinct")
 }
 
@@ -1135,4 +1140,209 @@ fn the_pointer_kept_for_previous_keeps_no_result_alive() {
     core.end(request);
     drop(s2);
     core.drain();
+}
+
+/// How far a `Reshape`'s side may move from the side it kept before it
+/// makes a new box.
+const RESHAPE_TOLERANCE: u64 = 1;
+
+/// A toy shape that starts from what was there last time: reads the i64 at
+/// "side", asks `previous`, and keeps its side. Given last time's box and,
+/// kept beside it, a side within `RESHAPE_TOLERANCE` of this one, it
+/// returns that box again, the same result (contract 5.6); otherwise it
+/// makes a box of this side on the toy kernel in a section. It is not
+/// hashed by value, and claims its result deterministic only where
+/// `previous` gave nothing. Absent or a failure at "side" is its answer.
+struct Reshape;
+
+impl Kind for Reshape {
+    type Out = BoxShape;
+    const ID: KindId = KindId("test.previous.reshape");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<BoxShape> {
+        let side = match cx.read::<i64>(&Ref::binding("side")).await {
+            Outcome::Value(side) => *side,
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+        };
+        let given = cx.previous::<BoxShape, i64>();
+        cx.keep(side);
+        let warm = given.is_some();
+        if let Some(Previous {
+            outcome: Outcome::Value(last),
+            state: Some(kept),
+        }) = given
+            && side.abs_diff(*kept) <= RESHAPE_TOLERANCE
+        {
+            return Produced::NotDeterministic(Outcome::Value(last));
+        }
+        let (handle, built_on) = cx
+            .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
+            .await;
+        let made = Outcome::of(BoxShape {
+            handle,
+            volume: side * side * side,
+            built_on,
+        });
+        if warm {
+            Produced::NotDeterministic(made)
+        } else {
+            Produced::Deterministic(made)
+        }
+    }
+}
+
+/// A root scope whose member f is a `Reshape` of the input side, m a toy
+/// measure of f, and r a toy cell reading m.
+fn reshaped(side: i64) -> Vec<(InputKey, Input)> {
+    vec![
+        toy::root("root", toy::scope("members")),
+        toy::named(
+            "members",
+            toy::members([
+                (
+                    "f",
+                    Declaration::new(Reshape::ID).bind("side", toy::input("side")),
+                ),
+                ("m", toy::measure(toy::sibling(&["f"]))),
+                ("r", toy::cell_over([toy::sibling(&["m"])])),
+            ]),
+        ),
+        toy::named("side", side),
+    ]
+}
+
+/// Contract 5.6's last bullet: a result that is the previous result
+/// returned again keeps its content, so its readers' lookups find what
+/// they found before. S2 inherits from S1 where S1's request is left live
+/// (contract 4.4), and starts empty, finding its readers in the store,
+/// where it was ended first.
+#[test]
+fn returning_the_previous_result_keeps_its_content_and_spares_its_readers() {
+    for s1_live in [true, false] {
+        let watch = Watch::default();
+        let mut core = toy::ungated(builder(), &watch);
+        let r = toy::member("r");
+        let kinds = [Reshape::ID, toy::Measure::ID, toy::Cell::ID];
+        let s1 = core.snapshot(reshaped(2));
+        let first = core.evaluate(&s1, toy::demand([&r]), Budget::unlimited());
+        core.run();
+        let answer = toy::the_answer(&core.take_events(), &first, &r);
+        assert_eq!(toy::got(answer), Got::Int(8));
+        let live = if s1_live {
+            Some(first)
+        } else {
+            core.end(first);
+            None
+        };
+
+        let s2 = toy::edited(&s1, [toy::named("side", 3_i64)]);
+        let before = Work::of(&core, &kinds);
+        let answer = ran(&mut core, &s2, &r);
+        let work = Work::of(&core, &kinds).since(&before);
+        assert_eq!(
+            toy::got(answer),
+            Got::Int(8),
+            "r's answer is unchanged (S1's request live: {s1_live})"
+        );
+        assert_eq!(
+            work.runs_of(Reshape::ID),
+            1,
+            "f's body runs once (S1's request live: {s1_live})"
+        );
+        assert_eq!(
+            work.runs_of(toy::Measure::ID) + work.runs_of(toy::Cell::ID),
+            0,
+            "f returned S1's box again, which keeps its content, so neither its measure nor r \
+             runs (S1's request live: {s1_live})"
+        );
+        assert_eq!(
+            not_deterministic(&core, Reshape::ID),
+            1,
+            "f's S2 result is not claimed deterministic (S1's request live: {s1_live})"
+        );
+        assert_eq!(watch.sides_in_order(), [2], "S2 made no box");
+        if let Some(first) = live {
+            core.end(first);
+        }
+    }
+}
+
+/// How far the target of an `Again` may move from the target it kept
+/// before it answers anew.
+const AGAIN_TOLERANCE: u64 = 1;
+
+/// Reads, asks and keeps what a `Seen` does. Given last time's result and,
+/// kept beside it, a target within `AGAIN_TOLERANCE` of this one, it
+/// returns that result again (contract 5.6); otherwise it answers what it
+/// was given, as a `Seen` does. It is not hashed by value, and claims its
+/// result deterministic only where `previous` gave nothing.
+struct Again;
+
+impl Kind for Again {
+    type Out = i64;
+    const ID: KindId = KindId("test.previous.again");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        match Asked::of(cx).await {
+            Ok(asked) => asked.again(),
+            Err(outcome) => Produced::Deterministic(outcome),
+        }
+    }
+}
+
+impl Asked {
+    /// The `Again` result of what it read and was given.
+    fn again(self) -> Produced<i64> {
+        if let Some(Previous {
+            outcome: Outcome::Value(last),
+            state: Some(kept),
+        }) = &self.given
+            && self.target.abs_diff(**kept) <= AGAIN_TOLERANCE
+        {
+            return Produced::NotDeterministic(Outcome::Value(Arc::clone(last)));
+        }
+        self.seen()
+    }
+}
+
+/// Contract 5.7: the state kept beside a result returned again is the
+/// returning run's. S2 returns S1's result again and keeps its own target;
+/// S3, beyond the tolerance of S2's target, is given S1's value with S2's
+/// kept state.
+#[test]
+fn the_state_kept_beside_a_result_returned_again_is_the_returning_runs() {
+    let mut core = builder().build();
+    let a = toy::at("a");
+    let s1 = core.snapshot([
+        toy::root(
+            "a",
+            Declaration::new(Again::ID).bind("target", toy::input("x")),
+        ),
+        toy::named("x", 100_i64),
+    ]);
+    assert_eq!(sight(&mut core, &s1, &a), Sight::cold(100));
+
+    let s2 = toy::edited(&s1, [toy::named("x", 101_i64)]);
+    let before = core.counters().body_runs(Again::ID);
+    assert_eq!(
+        sight(&mut core, &s2, &a),
+        Sight::cold(100),
+        "S2 returns S1's result again"
+    );
+    assert_eq!(core.counters().body_runs(Again::ID) - before, 1);
+
+    let s3 = toy::edited(&s2, [toy::named("x", 103_i64)]);
+    assert_eq!(
+        sight(&mut core, &s3, &a),
+        Sight {
+            target: 103,
+            kept: 101,
+            last: 100,
+            changed: Some(true),
+        },
+        "S3 is given S1's value, returned again in S2, with the state S2 kept beside it"
+    );
 }
