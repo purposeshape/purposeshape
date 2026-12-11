@@ -659,7 +659,7 @@ ROWS = (
         exempt=(),
         view=View.PRODUCTION,
         pattern=relation_name_dispatch,
-        baseline=39,
+        baseline=16,
         target=0,
         lowered_by="γ#8830",
     ),

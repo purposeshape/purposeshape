@@ -3138,6 +3138,9 @@ structure PerpendicularScope {
 }
 
 #[cfg(test)]
+mod tests_relation_kind;
+
+#[cfg(test)]
 mod tests_driving_set_failure {
     //! Kernel-free unit tests of a failed driving-set solve's renderer
     //! (`failure_diagnostic`) and conflict search: `first_certified_pair`, driven
