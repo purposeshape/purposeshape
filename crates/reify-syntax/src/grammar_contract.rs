@@ -4,6 +4,7 @@
 //! cannot drift. docs/prds/v0_6/syntax-lowering-contract.md §6.4.
 
 /// Every CST kind `lower_expr` dispatches on.
+// G-allow: contract surface (PRD syntax-lowering-contract D8, §6.4); its consumer is harness_syntax_grammar::grammar_contract_tests, which cannot name ts_parser's private EXPR_LOWERERS
 pub fn expression_kinds() -> Vec<&'static str> {
     crate::ts_parser::expression_kinds()
 }
@@ -17,6 +18,7 @@ pub const EXCLUDED_EXPRESSION_KINDS: &[(&str, &str)] = &[(
 )];
 
 /// Every CST kind `lower_source_file`'s declaration table dispatches on.
+// G-allow: contract surface (PRD syntax-lowering-contract D8, §6.4); its consumer is harness_syntax_grammar::grammar_contract_tests, which cannot name ts_parser's private DECLARATION_LOWERERS
 pub fn declaration_kinds() -> Vec<&'static str> {
     crate::ts_parser::declaration_kinds()
 }
@@ -34,6 +36,7 @@ pub struct HandledChildKinds {
 }
 
 /// Every container a member-list spec lowers, and `source_file`.
+// G-allow: contract surface (PRD syntax-lowering-contract D8, §6.4); its consumer is harness_syntax_grammar::grammar_contract_tests, and S9 γ #8732's B2 matrix is its planned second reader
 pub fn handled_child_kinds() -> Vec<HandledChildKinds> {
     crate::ts_parser::member_list_contracts()
         .into_iter()
