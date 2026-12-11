@@ -253,14 +253,20 @@ fn an_inner_type_argument_report_is_not_doubled() {
     let source = "structure S : A<,> { param x: Real = 1 }";
     let module = parse(source);
     assert_error_count(&module, 1);
-    assert_eq!(module.errors[0].message, "syntax error in type argument list");
+    assert_eq!(
+        module.errors[0].message,
+        "syntax error in type argument list"
+    );
 }
 
 #[test]
 fn leaf_type_parameter_faults_keep_their_leaf_refusal() {
     for (source, prefix) in [
         ("enum E<T: > { A }", "invalid enum declaration: "),
-        ("fn f<T: >(x: T) -> T { x }", "invalid function definition: "),
+        (
+            "fn f<T: >(x: T) -> T { x }",
+            "invalid function definition: ",
+        ),
     ] {
         let module = parse(source);
         assert_error_count(&module, 1);
@@ -287,5 +293,61 @@ fn a_container_with_a_header_fault_is_kept() {
         matches!(structure.members.as_slice(), [MemberDecl::Param(p)] if p.name == "a"),
         "expected the sole member `param a`, got {:?}",
         structure.members,
+    );
+}
+
+// ── Purpose params are leaves (#8080) ───────────────────────────────────────
+
+#[track_caller]
+fn purpose<'m>(module: &'m ParsedModule, name: &str) -> &'m reify_ast::PurposeDef {
+    module
+        .declarations
+        .iter()
+        .find_map(|d| match d {
+            Declaration::Purpose(p) if p.name == name => Some(p),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no purpose {name} in {:?}", module.declarations))
+}
+
+#[test]
+fn a_purpose_param_missing_its_kind_is_refused_at_the_gap() {
+    let source = "purpose P(x: ) { }";
+    let module = parse(source);
+    assert_error_count(&module, 1);
+    let gap = offset_of(source, "x:", 2);
+    let error = error_at(&module, "invalid purpose parameter: x:", gap);
+    assert_eq!(error.kind, ParseErrorKind::Syntax, "{error:?}");
+    assert_eq!(error.span.end as usize, gap, "zero-width: {error:?}");
+    let params = &purpose(&module, "P").params;
+    assert!(params.is_empty(), "the faulty param was kept: {params:?}");
+}
+
+#[test]
+fn a_purpose_param_fault_is_reported_beside_a_body_fault() {
+    let source = "purpose P(x: ) { let y = }";
+    let module = parse(source);
+    assert_error_count(&module, 2);
+    error_at(
+        &module,
+        "invalid purpose parameter: x:",
+        offset_of(source, "x:", 2),
+    );
+    error_at(
+        &module,
+        "invalid let: let y =",
+        offset_of(source, "let y = ", "let y = ".len()),
+    );
+}
+
+#[test]
+fn a_well_formed_purpose_param_list_is_unchanged() {
+    let source = "purpose P(x: Real, ) { }";
+    let module = parse(source);
+    assert_error_count(&module, 0);
+    let params = &purpose(&module, "P").params;
+    assert!(
+        matches!(params.as_slice(), [p] if p.name == "x" && p.entity_kind == "Real"),
+        "expected the sole param `x: Real`, got {params:?}",
     );
 }
