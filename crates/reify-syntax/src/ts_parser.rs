@@ -574,8 +574,11 @@ enum Guard {
 /// What a top-level declaration does with the annotations and `#cfg` pragmas before it.
 enum PendingAnnotations {
     Attach,
-    /// Defaults are not annotatable in v1: each pending attachment is reported.
-    Reject,
+    /// Each pending attachment is reported: `… on <target> is not supported; <reason>`.
+    Reject {
+        target: &'static str,
+        reason: &'static str,
+    },
 }
 
 /// One `lower_source_file` dispatch row.
@@ -667,7 +670,10 @@ static DECLARATION_LOWERERS: &[DeclarationLowerer] = &[
     DeclarationLowerer {
         kind: "default_declaration",
         guard: Guard::Leaf("default declaration"),
-        annotations: PendingAnnotations::Reject,
+        annotations: PendingAnnotations::Reject {
+            target: "a default declaration",
+            reason: "defaults are not annotatable in v1",
+        },
         lower: |s, n| s.lower_default_decl(n).map(Declaration::Default),
     },
 ];
@@ -857,12 +863,11 @@ impl<'a> Lowering<'a> {
     ) {
         let annotations = std::mem::take(&mut pending.annotations);
         let cfg = std::mem::take(&mut pending.cfg);
-        if let PendingAnnotations::Reject = row.annotations {
+        if let PendingAnnotations::Reject { target, reason } = row.annotations {
             for ann in &annotations {
                 self.push_error(
                     format!(
-                        "annotation '@{}' on a default declaration is not supported; \
-                         defaults are not annotatable in v1",
+                        "annotation '@{}' on {target} is not supported; {reason}",
                         ann.name
                     ),
                     ann.span,
@@ -871,8 +876,7 @@ impl<'a> Lowering<'a> {
             for cfg in &cfg {
                 self.push_error(
                     format!(
-                        "'#[{}]' attribute on a default declaration is not supported; \
-                         defaults are not annotatable in v1",
+                        "'#[{}]' attribute on {target} is not supported; {reason}",
                         cfg.name
                     ),
                     cfg.span,
