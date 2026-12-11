@@ -323,6 +323,77 @@ assert "B9k: cgroup_self_path with the knob unset reads /proc/self/cgroup" \
         [ "$got" = "$want" ]
     ' _ "$LIB"
 
+# B10: lib_cgroup.sh only ever writes RUNTIME slice properties (task 8826).
+# A persistent set-property leaves a drop-in under ~/.config/systemd/
+# user.control that outlives the unit. A logging systemctl stub shadows the
+# real one, so no unit is touched.
+B10_BIN="$WORK/b10_stub_bin"
+B10_LOG="$WORK/b10.log"
+mkdir -p "$B10_BIN"
+cat > "$B10_BIN/systemctl" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$B10_SYSTEMCTL_LOG"
+exit 0
+STUB
+chmod +x "$B10_BIN/systemctl"
+
+# b10_run <lib function> [args...]: truncate the log, run the function from a
+# fresh source of the lib with the stub first on PATH, then print the log so a
+# failing assert shows it.
+b10_run() {
+    : > "$B10_LOG"
+    local rc=0
+    bash -c 'export PATH="$2:$PATH" B10_SYSTEMCTL_LOG="$3"; source "$1"; shift 3; "$@"' \
+        _ "$LIB" "$B10_BIN" "$B10_LOG" "$@" || rc=$?
+    echo "rc=$rc; systemctl log:"
+    cat "$B10_LOG"
+    return "$rc"
+}
+
+# b10_log_is <expected lines...>: the log holds exactly these lines, in order.
+b10_log_is() {
+    local want
+    want=$(printf '%s\n' "$@")
+    [ "$(<"$B10_LOG")" = "$want" ]
+}
+
+# b10_no_persistent_set_property: no logged call is a set-property that lacks
+# --runtime.
+b10_no_persistent_set_property() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            *set-property*)
+                case "$line" in
+                    *--runtime*) ;;
+                    *) echo "persistent set-property: [$line]"; return 1 ;;
+                esac
+                ;;
+        esac
+    done < "$B10_LOG"
+}
+
+b10a_check() {
+    b10_run cgroup_set_slice_weight probe8826.slice 250 &&
+        b10_log_is "--user start probe8826.slice" \
+            "--user set-property --runtime probe8826.slice CPUWeight=250"
+}
+b10b_check() {
+    b10_run cgroup_set_slice_weight probe8826.slice 250 &&
+        b10_no_persistent_set_property
+}
+b10c_check() {
+    b10_run cgroup_set_slice_runtime_property probe8826.slice CPUQuota=200% &&
+        b10_log_is "--user start probe8826.slice" \
+            "--user set-property --runtime probe8826.slice CPUQuota=200%"
+}
+assert "B10a: cgroup_set_slice_weight starts the slice, then sets CPUWeight with --runtime" \
+    b10a_check
+assert "B10b: cgroup_set_slice_weight never issues a set-property without --runtime" \
+    b10b_check
+assert "B10c: cgroup_set_slice_runtime_property starts the slice, then sets the assignment with --runtime" \
+    b10c_check
+
 # ---------------------------------------------------------------------------
 # C: fail-open / degrade assertions — host-independent.
 # (added in step-5)
