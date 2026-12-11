@@ -535,16 +535,10 @@ impl JoinEvidence {
             }
             _ => {}
         }
-        if matches!(
-            step,
-            Step::Move(Move::Wait | Move::Run | Move::Drain) | Step::Drain
-        ) {
+        if step.delivers_sections() {
             self.may_be_filed.extend(&self.needed);
         }
-        if matches!(
-            step,
-            Step::Move(Move::Turn | Move::Wait | Move::Run | Move::Drain)
-        ) {
+        if step.turns() {
             self.asked_since_paced.clear();
         }
     }
@@ -604,10 +598,7 @@ impl Counting<'_, '_> {
     fn joined_a_run_in_flight(&mut self) {
         let played = self.played;
         let boxes = self.live_boxes();
-        let paced = matches!(
-            played.step,
-            Step::Move(Move::Turn | Move::Run | Move::Drain)
-        );
+        let paced = played.step.turns_before_delivering();
         let no_body_ran = played.before.work.runs() == played.after.work.runs();
         let evidence = &mut self.census.join_evidence;
         let joined = paced && no_body_ran && evidence.met_by_one_that_asked(&boxes);

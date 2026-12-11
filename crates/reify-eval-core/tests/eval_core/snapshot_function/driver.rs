@@ -51,8 +51,7 @@ impl Played {
     /// Whether the step leaves the core idle: a run to rest, a drain, or a
     /// `Turn` or `Wait` that returned idle.
     pub fn leaves_idle(&self) -> bool {
-        let runs = matches!(self.step, Step::Move(Move::Run | Move::Drain) | Step::Drain);
-        runs || self.turned == Some(Turn::Idle)
+        self.step.rests() || self.turned == Some(Turn::Idle)
     }
 
     /// `request`, if it was live in the step.
@@ -224,7 +223,7 @@ impl Pace {
             Step::Move(Move::Open { .. } | Move::Replace { .. }) | Step::Probe(_) => {
                 self.known_idle = false;
             }
-            Step::Move(Move::Run | Move::Drain) | Step::Drain => {
+            _ if step.rests() => {
                 self.known_idle = true;
                 self.sections_running = false;
             }
@@ -433,11 +432,7 @@ impl<'f> Driver<'f> {
     /// probe starts.
     fn note_held(&mut self, step: Step, live: &[Live]) {
         self.probing |= matches!(step, Step::Probe(_));
-        let turns = matches!(
-            step,
-            Step::Move(Move::Turn | Move::Wait | Move::Run | Move::Drain)
-        );
-        if self.probing || !turns {
+        if self.probing || !step.turns() {
             return;
         }
         for live in live {
