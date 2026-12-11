@@ -43,7 +43,7 @@ use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum
 use crate::conformance::arg_conformance::{
     check_fn_arg_conformance, check_param_default_conformance, check_trait_arg_conformance,
 };
-use crate::conformance::check_expr_mechanism_joint_bound;
+use crate::conformance::joint_bound::check_expr_mechanism_joint_bound;
 use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{
