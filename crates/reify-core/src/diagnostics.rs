@@ -3345,6 +3345,35 @@ pub enum DiagnosticCode {
     /// `docs/prds/v0_6/shift-invert-eigensolve.md`) retires it by honoring the
     /// shift on the lumped path. Advisory: the solve continues at the default.
     ModalOptionUnsupported,
+    /// Origin: `reify_ir::honored_set` (`ParamNotHonored::to_error`), raised at
+    /// trampoline extraction by each trampoline's C1 `HonoredSetDeclaration`;
+    /// the first is `solver::elastic_static`.
+    ///
+    /// Canonical message form:
+    /// `"E_PARAM_NOT_HONORED: <Struct>.<param> = <value> is declared but not yet honored by <trampoline> (declared default <default>); honoring it is owned by #<owner>"`,
+    /// with `it declares no default` in place of `declared default <default>`
+    /// for a defaultless param.
+    ///
+    /// `Severity::Error`: the solve fails. Fires (C3) on a value that departs
+    /// from the structure_def's declared default (a defaultless param fires on
+    /// presence); a param spelled at its default, absent, or `Undef` is silent.
+    ///
+    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
+    /// C1–C3 and INV-PD-1.
+    ParamNotHonored,
+    /// Origin: `reify_ir::honored_set` (`ParamNotApplicable::to_warning`),
+    /// raised at trampoline extraction by each trampoline's C1
+    /// `HonoredSetDeclaration`.
+    ///
+    /// Canonical message form:
+    /// `"W_PARAM_NOT_APPLICABLE: <Struct>.<param> = <value> has no effect on <trampoline>: <reason>"`.
+    ///
+    /// `Severity::Warning`: the solve completes. Fires under the same C3 rule
+    /// as `ParamNotHonored`.
+    ///
+    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
+    /// C1–C3 and INV-PD-1.
+    ParamNotApplicable,
     /// Origin: `crates/reify-eval/src/compute_targets/buckling.rs` and
     /// `crates/reify-eval/src/modal_ops.rs`, via the shift-honoring solve paths
     /// (leaves γ #7260 and δ #7261).  Minted here unemitted by leaf α (#7258) so
