@@ -10,7 +10,9 @@ member is the sibling test_debug_server_gating_boundary.sh.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -213,6 +215,38 @@ def gui_feature_pass_lines(plan_text: str) -> tuple[tuple[int, str], ...]:
     return tuple((number, line) for number, line in enumerate(plan_text.split("\n"), start=1)
                  if not re.match(r"\s*#", line) and re.search(TEST_VERB, line)
                  and "-p reify-gui" in line and "--features gui" in line)
+
+
+VERIFY_SH = REPO_ROOT / "scripts" / "verify.sh"
+PLAN_ARGS = ("test", "--profile", "both", "--scope", "all", "--print-plan")
+MERGE_PLAN_SOURCE = f"scripts/verify.sh {' '.join(PLAN_ARGS)} (merge role)"
+STUB_CARGO = '#!/bin/sh\necho "cargo-nextest 0.0.0-stub"\nexit 0\n'
+
+
+def emitted_merge_test_plan(root: Path) -> str:
+    """The merge gate's test plan, with a stub `cargo` answering the planner's only cargo
+    call (the `cargo nextest --version` probe), so no cargo runs."""
+    with tempfile.TemporaryDirectory() as stubdir:
+        stub = Path(stubdir) / "cargo"
+        stub.write_text(STUB_CARGO, encoding="utf-8")
+        stub.chmod(0o755)
+        env = {**os.environ, "PATH": stubdir + os.pathsep + os.environ.get("PATH", ""),
+               "DF_VERIFY_ROLE": "merge"}
+        try:
+            run = subprocess.run(
+                ["bash", str(VERIFY_SH), *PLAN_ARGS],
+                cwd=root, env=env, capture_output=True, text=True, timeout=90,
+            )
+        except subprocess.TimeoutExpired:
+            raise AssertionError(
+                f"{Clause.C4.value}: {VERIFY_SH} {' '.join(PLAN_ARGS)} did not finish within "
+                "90s (cargo was stubbed to answer only the nextest probe)") from None
+    if run.returncode != 0:
+        raise AssertionError(
+            f"{Clause.C4.value}: {VERIFY_SH} {' '.join(PLAN_ARGS)} exited {run.returncode} "
+            "with DF_VERIFY_ROLE=merge (cargo was stubbed to answer only the nextest probe); "
+            f"stderr tail:\n{run.stderr[-2000:]}")
+    return run.stdout
 
 
 def c4_no_filter(plan_text: str, source: str) -> tuple[Violation, ...]:
