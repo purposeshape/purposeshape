@@ -50,7 +50,7 @@ CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
 STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
 LOCK_CHARTER_LEAF = "tests/infra/test_lock_charter_guard.sh"
-ADDED_PATHS = ("--name-only", "--no-renames", "--diff-filter=A")
+ADDED_PATH_DIFF_ARGS = ("--name-only", "--no-renames", "--diff-filter=A")
 
 PTODO_SWEPT_EXTENSIONS = (".rs", ".ri", ".sh", ".py", ".ts", ".tsx", ".js")
 PDIAG_BASELINE = "crates/reify-audit/pdiag-baseline.txt"
@@ -224,9 +224,10 @@ def _merge_base_diff(
 ) -> tuple[str, ...]:
     """`git diff <args> <merge base>` lines under --scope branch; none outside branch, or when
     git fails, its stderr dropped (the selectors' `2>/dev/null || return 0`)."""
-    if decision.mode is not Scope.BRANCH or not decision.merge_base:
+    diff_args = _scope_diff_args(decision, *args) if decision.mode is Scope.BRANCH else None
+    if diff_args is None:
         return ()
-    found = gitcall.run(repo_root, env, "diff", *args, decision.merge_base)
+    found = gitcall.run(repo_root, env, *diff_args)
     return found.lines if found.returncode == 0 else ()
 
 
@@ -264,7 +265,7 @@ def _lock_charter(
     A diff that cannot be read, or a guard that cannot answer, selects the
     leaf (fail wide, contract C5).
     """
-    diff_args = _scope_diff_args(decision, *ADDED_PATHS)
+    diff_args = _scope_diff_args(decision, *ADDED_PATH_DIFF_ARGS)
     if diff_args is None:
         return (), ()
     added = gitcall.run(repo_root, env, *diff_args)
