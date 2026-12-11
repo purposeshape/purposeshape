@@ -1,3 +1,49 @@
+//! INV-PD-1's check of a trampoline's options value against its C1
+//! declaration (`reify_ir::honored_set`): the defaults are the stdlib's own
+//! zero-arg ctor, and a param left unhonored fails through
+//! [`InputDecodeError::into_failed`].
+
+use reify_core::Diagnostic;
+use reify_ir::Value;
+use reify_ir::honored_set::{HonoredSetDeclaration, ParamNotApplicable};
+
+use super::{DecodeFailure, InputDecodeError, structure_fields};
+
+/// The stdlib's zero-arg `structure()`: every field at its `.ri`-declared
+/// default, a defaultless one absent.
+///
+/// # Panics
+/// If the stdlib's own ctor does not evaluate, an invariant breach every
+/// declaration's tests exercise.
+pub(crate) fn declared_default_value(structure: &'static str) -> Value {
+    crate::stdlib_defaults::declared_default_instance(structure).unwrap_or_else(|err| {
+        panic!("INV-PD-1 C3: the stdlib's zero-arg {structure}() did not evaluate: {err}")
+    })
+}
+
+/// C2/C3 of `decl` on the options `value`: the first ignored param set off
+/// its declared default is a `NotHonored` error; otherwise each
+/// not-applicable one so set is a coded warning for the Completed outcome.
+pub(crate) fn check_honored_set(
+    value: &Value,
+    decl: &HonoredSetDeclaration,
+) -> Result<Vec<Diagnostic>, InputDecodeError> {
+    let actual = structure_fields(value, decl.structure)?;
+    let defaults = declared_default_value(decl.structure);
+    let defaults = structure_fields(&defaults, decl.structure)?;
+    match decl.check(actual, defaults) {
+        Ok(warnings) => Ok(warnings
+            .iter()
+            .map(ParamNotApplicable::to_warning)
+            .collect()),
+        Err(not_honored) => Err(InputDecodeError::new(
+            decl.structure,
+            Some(not_honored.param),
+            DecodeFailure::NotHonored(not_honored),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::{DiagnosticCode, DimensionVector, Severity};
