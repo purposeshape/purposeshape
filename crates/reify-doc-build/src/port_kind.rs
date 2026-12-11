@@ -1,3 +1,62 @@
+//! Resolves a port's domain kind from the std.ports domain trait its type
+//! refines.
+
+use std::collections::HashMap;
+
+use reify_compiler::stdlib_loader::load_stdlib;
+use reify_compiler::{CompiledTrait, satisfies_trait_bound};
+use reify_ir::TypeParam;
+
+/// The std.ports domain base traits, each with the word its ports' kind shows.
+const PORT_DOMAINS: [(&str, &str); 4] = [
+    ("ElectricalPort", "electrical"),
+    ("FluidPort", "fluid"),
+    ("MechanicalPort", "mechanical"),
+    ("ThermalPort", "thermal"),
+];
+
+/// The traits a port's type can name: every stdlib module's, then the
+/// documented module's own, which shadow a stdlib trait of the same name.
+pub(crate) struct PortKinds<'a> {
+    registry: HashMap<String, &'a CompiledTrait>,
+}
+
+impl<'a> PortKinds<'a> {
+    pub(crate) fn new(local: &'a [CompiledTrait]) -> Self {
+        let mut registry: HashMap<String, &'a CompiledTrait> = HashMap::new();
+        for t in load_stdlib().iter().flat_map(|m| &m.trait_defs) {
+            registry.insert(t.name.clone(), t);
+        }
+        for t in local {
+            registry.insert(t.name.clone(), t);
+        }
+        Self { registry }
+    }
+
+    /// The domains a port typed `type_name` reaches, joined by `", "` in
+    /// [`PORT_DOMAINS`] order; `None` when it reaches none.  When `type_name`
+    /// names one of `type_params`, that parameter's bounds are what it reaches
+    /// through.
+    pub(crate) fn kind_of(&self, type_name: &str, type_params: &[TypeParam]) -> Option<String> {
+        let traits: Vec<String> = match type_params.iter().find(|p| p.name == type_name) {
+            Some(param) => param
+                .bounds
+                .iter()
+                .map(|b| b.trait_ref.name.clone())
+                .collect(),
+            None => vec![type_name.to_string()],
+        };
+        let domains: Vec<&str> = PORT_DOMAINS
+            .iter()
+            .filter(|(domain_trait, _)| {
+                satisfies_trait_bound(&traits, domain_trait, &self.registry)
+            })
+            .map(|(_, word)| *word)
+            .collect();
+        (!domains.is_empty()).then(|| domains.join(", "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

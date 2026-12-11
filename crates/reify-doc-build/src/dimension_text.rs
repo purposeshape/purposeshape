@@ -1,3 +1,84 @@
+//! Renders a resolved type's physical dimension as base dimensions in words,
+//! for the doc model's Dimension column.
+
+use reify_core::{DimensionVector, Rational, Type};
+
+/// Each base dimension's word, keyed by reify-core's basis vector so the slot
+/// order is reify-core's own.
+const BASE_DIMENSION_WORDS: [(DimensionVector, &str); 10] = [
+    (DimensionVector::LENGTH, "length"),
+    (DimensionVector::MASS, "mass"),
+    (DimensionVector::TIME, "time"),
+    (DimensionVector::CURRENT, "current"),
+    (DimensionVector::TEMPERATURE, "temperature"),
+    (DimensionVector::AMOUNT_OF_SUBSTANCE, "amount of substance"),
+    (DimensionVector::LUMINOUS_INTENSITY, "luminous intensity"),
+    (DimensionVector::ANGLE, "angle"),
+    (DimensionVector::SOLID_ANGLE, "solid angle"),
+    (DimensionVector::MONEY, "money"),
+];
+
+/// `ty`'s dimension in words (e.g. `"length · mass / time^2"`), or `None` when
+/// `ty` carries no quantity.
+pub(crate) fn dimension_of(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Scalar { dimension } => Some(in_words(dimension)),
+        Type::Point { quantity, .. }
+        | Type::Vector { quantity, .. }
+        | Type::Tensor { quantity, .. }
+        | Type::Complex(quantity) => dimension_of(quantity),
+        _ => None,
+    }
+}
+
+/// Positive-exponent bases, then ` / ` and the negative-exponent bases, each
+/// group joined by ` · ` in [`BASE_DIMENSION_WORDS`] order.
+fn in_words(dimension: &DimensionVector) -> String {
+    let mut numerator = Vec::new();
+    let mut denominator = Vec::new();
+    for (basis, word) in BASE_DIMENSION_WORDS {
+        let exponent = exponent_on(dimension, &basis);
+        if exponent.is_zero() {
+            continue;
+        }
+        if exponent.num() > 0 {
+            numerator.push(power(word, exponent));
+        } else {
+            denominator.push(power(word, -exponent));
+        }
+    }
+    if numerator.is_empty() && denominator.is_empty() {
+        return "dimensionless".to_string();
+    }
+    let above = if numerator.is_empty() {
+        "1".to_string()
+    } else {
+        numerator.join(" · ")
+    };
+    if denominator.is_empty() {
+        above
+    } else {
+        format!("{above} / {}", denominator.join(" · "))
+    }
+}
+
+fn exponent_on(dimension: &DimensionVector, basis: &DimensionVector) -> Rational {
+    let slot = basis
+        .0
+        .iter()
+        .position(|r| *r == Rational::ONE)
+        .expect("a basis vector has one unit slot");
+    dimension.0[slot]
+}
+
+fn power(word: &str, exponent: Rational) -> String {
+    if exponent == Rational::ONE {
+        word.to_string()
+    } else {
+        format!("{word}^{exponent}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1399,6 +1399,9 @@ fn port_kinds_come_from_the_std_ports_domain_traits() {
 fn dimension_and_kind_cells_render_in_every_format() {
     let compiled = compile_clean(DIMENSION_KIND_SOURCE);
     let model = build_doc_model(&compiled, DIMENSION_KIND_SOURCE);
+    // The Type cell is the resolved type's rendering, which this test does
+    // not pin; it pins the Dimension cell that follows it.
+    let length_type = &template_body(find_item(&model.modules[0], "Shaft")).params[0].type_repr;
 
     let md = match render_markdown(&model, None, &MarkdownOptions::default()) {
         MarkdownOutput::Single(s) => s,
@@ -1406,7 +1409,7 @@ fn dimension_and_kind_cells_render_in_every_format() {
     };
     assert!(
         md.lines()
-            .any(|l| l == "| `length` | `Length` | length | `10mm` |  |"),
+            .any(|l| l == format!("| `length` | `{length_type}` | length | `10mm` |  |")),
         "the length row must carry its Dimension cell; got markdown:\n{md}"
     );
     assert!(
@@ -1416,7 +1419,9 @@ fn dimension_and_kind_cells_render_in_every_format() {
 
     let html = render_html(&model, None);
     assert!(
-        html.contains("<td><code>length</code></td><td><code>Length</code></td><td>length</td>"),
+        html.contains(&format!(
+            "<td><code>length</code></td><td><code>{length_type}</code></td><td>length</td>"
+        )),
         "the length row must carry its Dimension cell; got html:\n{html}"
     );
     assert!(
