@@ -32,6 +32,7 @@ pub mod dense_sdf;
 pub mod direction;
 pub mod direction_decode;
 pub mod expr;
+pub mod field_disposition;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
