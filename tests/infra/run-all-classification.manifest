@@ -308,6 +308,7 @@ test_target_per_lane_independence.sh pool
 test_task_branch_contamination_sweep.sh pool
 test_test_binary_concurrency_sampler.sh pool
 test_test_helpers.sh pool
+test_test_helpers_warm_lane.sh pool
 test_test_pycache_gitignored.sh pool
 test_test_run_semaphore.sh pool
 test_thin_warm_lane.sh pool
