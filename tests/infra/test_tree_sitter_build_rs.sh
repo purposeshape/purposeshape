@@ -285,16 +285,6 @@ ts_normalize_lane_mtimes() {
 
 # --- Predicates (for assert; each prints what it saw when it fails) ---
 
-# ts_require <desc> <predicate...> || return 1
-#
-# assert, returning non-zero when <desc> FAILed: for a precondition whose failure
-# leaves the case's later steps nothing to prove.
-ts_require() {
-    local fails_before="$FAIL"
-    assert "$@"
-    [ "$FAIL" -eq "$fails_before" ]
-}
-
 # ts_watch_set_is <build-script output file> <expected path...>
 #
 # The script's `cargo:rerun-if-changed` set, read from cargo's verbatim capture of
@@ -627,8 +617,8 @@ test_build_rs_generates_into_out_dir_and_leaves_src_untouched() {
     assert "OUT_DIR generation: \$OUT_DIR/src holds every generated file and the scanner copy" \
         ts_files_present "$out/src" parser.c grammar.json node-types.json \
         tree_sitter/alloc.h tree_sitter/array.h tree_sitter/parser.h scanner.c
-    assert "OUT_DIR generation: \$OUT_DIR/src/.generated_outputs.stamp matches the files on disk" \
-        ts_assert_outputs_manifest_matches_disk "$out/src"
+    ts_assert_outputs_manifest_matches_disk \
+        "OUT_DIR generation: \$OUT_DIR/src/.generated_outputs.stamp matches the files on disk" "$out/src"
     assert "OUT_DIR generation: the package's src/ holds exactly lib.rs and scanner.c after a build" \
         ts_text_is $'./lib.rs\n./scanner.c' "$(cd "$fix/src" && find . -mindepth 1 | LC_ALL=C sort)"
 }
@@ -786,8 +776,8 @@ test_build_rs_regenerates_a_deleted_or_modified_out_dir_output() {
             ts_digest_is "$hash_a" "$out/src/parser.c"
         assert "OUT_DIR repair ($victim): every \$OUT_DIR/src/tree_sitter header is back" \
             ts_files_present "$out/src" "${headers[@]}"
-        assert "OUT_DIR repair ($victim): \$OUT_DIR/src/.generated_outputs.stamp matches the files on disk" \
-            ts_assert_outputs_manifest_matches_disk "$out/src"
+        ts_assert_outputs_manifest_matches_disk \
+            "OUT_DIR repair ($victim): \$OUT_DIR/src/.generated_outputs.stamp matches the files on disk" "$out/src"
     done
 
     # A grammar change reruns the script through cargo's own trigger.

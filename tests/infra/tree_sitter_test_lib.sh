@@ -260,18 +260,21 @@ ts_assert_fills_only_given_dir() {
         _ts_dir_is_empty "$private"
 }
 
-# ts_assert_outputs_manifest_matches_disk <src-dir>
+# ts_assert_outputs_manifest_matches_disk <desc> <src-dir>
 #
-# ts_outputs_manifest_check's tri-state as a predicate: a host with no hasher
-# cannot verify anything, and must SKIP rather than report a defect in the
-# pipeline.
+# Asserts <desc> on ts_outputs_manifest_check <src-dir>: PASS when the manifest
+# matches the bytes on disk, FAIL with the check's diagnostic when it does not.
+# A host with no hasher can verify nothing, so <desc> is SKIPped and records no
+# verdict: neither a defect in the pipeline nor a PASS for a check never made.
+# The check runs outside assert, whose capture would swallow that SKIP.
 ts_assert_outputs_manifest_matches_disk() {
-    local rc=0
-    ts_outputs_manifest_check "$1" || rc=$?
-    case "$rc" in
-        0|2) return 0 ;;   # 2 = no hasher; the SKIP line is already printed
-        *)   return 1 ;;
-    esac
+    local desc="$1" src="$2" out rc=0
+    out=$(ts_outputs_manifest_check "$src") || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        echo "  SKIP: $desc (no sha256sum/shasum on PATH)"
+        return 0
+    fi
+    assert "$desc" ts_rc_is 0 "$rc" "$out"
 }
 
 # run_guarded_cargo_check <out_file> <cmd...>
@@ -325,6 +328,16 @@ ts_assert_cargo() {
     [ "$rc" -ne "$TS_INFRA_RC" ] || return "$TS_INFRA_RC"
     assert "$desc" _ts_cargo_rc_is_zero "$rc" "$out_file"
     return "$rc"
+}
+
+# ts_require <desc> <predicate...> || return 1
+#
+# assert, returning non-zero when <desc> FAILed: for a precondition whose failure
+# leaves the case's later steps nothing to prove.
+ts_require() {
+    local fails_before="$FAIL"
+    assert "$@"
+    [ "$FAIL" -eq "$fails_before" ]
 }
 
 _ts_build_inputs_unchanged() {

@@ -182,8 +182,8 @@ test_generate_outputs_are_untracked_and_ignored() {
     fix=$(mktemp -d) || return 1
     CLEANUP_ACTIONS+=("rm -rf '$fix'")
     mk_ts_generate_fixture "$fix" || return 1
-    assert "untracked outputs: a forced generate succeeds in the fixture" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force
+    ts_require "untracked outputs: a forced generate succeeds in the fixture" \
+        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
 
     local src="$fix/tree-sitter-reify/src"
     local -a written=()
@@ -212,14 +212,15 @@ test_generate_writes_a_content_manifest_for_its_outputs() {
     fix=$(mktemp -d) || return 1
     CLEANUP_ACTIONS+=("rm -rf '$fix'")
     mk_ts_generate_fixture "$fix" || return 1
-    assert "content manifest: a forced generate succeeds in the fixture" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force
+    ts_require "content manifest: a forced generate succeeds in the fixture" \
+        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
 
     # Exactly the three EXPECTED_OUTPUTS, sorted, every hash matching the file
     # actually on disk — checked by the SAME verifier that checks the manifest
     # build.rs writes.
-    assert "content manifest: .generated_outputs.stamp names exactly the outputs on disk, by hash" \
-        ts_assert_outputs_manifest_matches_disk "$fix/tree-sitter-reify/src"
+    ts_assert_outputs_manifest_matches_disk \
+        "content manifest: .generated_outputs.stamp names exactly the outputs on disk, by hash" \
+        "$fix/tree-sitter-reify/src"
 }
 
 test_generate_keeps_the_grammar_stamp_format_intact() {
@@ -234,8 +235,8 @@ test_generate_keeps_the_grammar_stamp_format_intact() {
     fix=$(mktemp -d) || return 1
     CLEANUP_ACTIONS+=("rm -rf '$fix'")
     mk_ts_generate_fixture "$fix" || return 1
-    assert "grammar stamp: a forced generate succeeds in the fixture" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force
+    ts_require "grammar stamp: a forced generate succeeds in the fixture" \
+        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
 
     local stamp content expected
     stamp=$(ts_generate_grammar_stamp "$fix")
@@ -265,8 +266,8 @@ test_generate_regenerates_when_parser_c_is_corrupt() {
     fix=$(mktemp -d) || return 1
     CLEANUP_ACTIONS+=("rm -rf '$fix'")
     mk_ts_generate_fixture "$fix" || return 1
-    assert "corrupt parser.c: the baseline generate succeeds" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force
+    ts_require "corrupt parser.c: the baseline generate succeeds" \
+        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
 
     local parser="$fix/tree-sitter-reify/src/parser.c"
     local good
@@ -299,8 +300,8 @@ test_generate_regenerates_when_a_header_is_missing() {
     fix=$(mktemp -d) || return 1
     CLEANUP_ACTIONS+=("rm -rf '$fix'")
     mk_ts_generate_fixture "$fix" || return 1
-    assert "missing header: the baseline generate succeeds" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force
+    ts_require "missing header: the baseline generate succeeds" \
+        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
 
     local hdr_dir="$fix/tree-sitter-reify/src/tree_sitter"
     local -a headers=()
@@ -373,12 +374,12 @@ test_generate_failure_leaves_no_stamp_vouching_for_deleted_outputs() {
     fix=$(mktemp -d) || return 1
     CLEANUP_ACTIONS+=("rm -rf '$fix'")
     mk_ts_generate_fixture "$fix" || return 1
-    assert "failed generate: the baseline generate succeeds" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force
-    assert "failed generate: the baseline wrote .grammar_hash.stamp" \
-        test -f "$(ts_generate_grammar_stamp "$fix")"
-    assert "failed generate: the baseline wrote .generated_outputs.stamp" \
-        test -f "$(ts_generate_outputs_stamp "$fix")"
+    ts_require "failed generate: the baseline generate succeeds" \
+        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
+    ts_require "failed generate: the baseline wrote .grammar_hash.stamp" \
+        test -f "$(ts_generate_grammar_stamp "$fix")" || return 1
+    ts_require "failed generate: the baseline wrote .generated_outputs.stamp" \
+        test -f "$(ts_generate_outputs_stamp "$fix")" || return 1
 
     # A stub tree-sitter that writes partial outputs and then fails — the same
     # shape scripts/test_tree_sitter_generate.sh Test 17 uses.

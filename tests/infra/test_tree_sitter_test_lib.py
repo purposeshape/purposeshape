@@ -18,12 +18,17 @@ lib's runner, ends with test_summary, and reads the exit status and output:
 - run_guarded_cargo_check and its assert adapter ts_assert_cargo: the 0 / 1 /
   TS_INFRA_RC contract, the column-0 cargo_timeout marker, and the killed
   command's output tail behind "  | ".
+- ts_require: an assert whose own FAIL makes it return non-zero, for a
+  precondition the case's later steps depend on.
+- ts_assert_outputs_manifest_matches_disk: PASS or FAIL by name, or on a host
+  with no hasher a SKIP by name that records no verdict.
 - Sourcing the lib alone does nothing observable.
 
 Every snippet redirects TS_DIR to a run-private copy of the four build inputs,
 so no test reads or writes this lane's tree-sitter-reify.
 """
 
+import hashlib
 import os
 import re
 import subprocess
@@ -275,6 +280,90 @@ class CargoAssertAdapterTest(LibTestCase):
         self.assertNotRegex(out, r"(?m)^[ \t]*(PASS|FAIL): build C")
 
 
+class RequireTest(LibTestCase):
+    """ts_require <desc> <predicate>: an assert that returns non-zero on its own FAIL."""
+
+    def require(self, before, desc, predicate):
+        return self.run_snippet(
+            before
+            + "rc=0\n"
+            + f'ts_require "{desc}" {predicate} || rc=$?\n'
+            + 'echo "require-rc=$rc"\n'
+            + "test_summary\n"
+        )
+
+    def test_a_held_precondition_passes_and_returns_zero(self):
+        rc, out, _ = self.require("", "precondition A", "true")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"(?m)^  PASS: precondition A$")
+        self.assertIn("require-rc=0", out)
+
+    def test_a_broken_precondition_fails_by_name_and_returns_non_zero(self):
+        rc, out, _ = self.require("", "precondition B", "false")
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"(?m)^  FAIL: precondition B$")
+        self.assertNotIn("require-rc=0", out)
+
+    def test_an_earlier_fail_does_not_fail_a_held_precondition(self):
+        rc, out, _ = self.require(
+            'assert "an earlier step" false\n', "precondition C", "true"
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"(?m)^  PASS: precondition C$")
+        self.assertIn("require-rc=0", out)
+
+
+class OutputsManifestAssertTest(LibTestCase):
+    """ts_assert_outputs_manifest_matches_disk <desc> <src>: PASS, FAIL, or SKIP."""
+
+    OUTPUTS = ("grammar.json", "node-types.json", "parser.c")
+
+    def make_src(self, tamper=None):
+        src = self.tmp / "src"
+        src.mkdir()
+        lines = []
+        for rel in self.OUTPUTS:
+            data = f"generated {rel}\n".encode()
+            (src / rel).write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            if rel == tamper:
+                digest = "0" * 64
+            lines.append(f"{digest}  {rel}\n")
+        (src / ".generated_outputs.stamp").write_text("".join(lines))
+
+    def check(self, desc, call_prefix=""):
+        return self.run_snippet(
+            "rc=0\n"
+            + f'{call_prefix}ts_assert_outputs_manifest_matches_disk "{desc}" '
+            + '"$TSL_TMP/src" || rc=$?\n'
+            + 'echo "helper-rc=$rc"\n'
+            + "test_summary\n"
+        )
+
+    def test_a_manifest_matching_the_disk_passes_by_name(self):
+        self.make_src()
+        rc, out, _ = self.check("manifest A")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"(?m)^  PASS: manifest A$")
+
+    def test_a_manifest_off_the_disk_fails_by_name_with_its_diagnostic(self):
+        self.make_src(tamper="parser.c")
+        rc, out, _ = self.check("manifest B")
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"(?m)^  FAIL: manifest B$")
+        self.assertIn("manifest hash for parser.c does not match", out)
+
+    def test_a_host_with_no_hasher_skips_by_name_and_records_no_verdict(self):
+        self.make_src()
+        no_hasher = self.tmp / "no-hasher-bin"
+        no_hasher.mkdir()
+        rc, out, _ = self.check("manifest C", call_prefix=f'PATH="{no_hasher}" ')
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"(?m)^  SKIP: manifest C")
+        self.assertNotRegex(out, r"(?m)^[ \t]*(PASS|FAIL): manifest C")
+        self.assertIn("helper-rc=0", out)
+
+
 class ExplicitCaseListTest(LibTestCase):
     """ts_run_cases <case...> [-- <requested...>]: the listed cases, or a subset."""
 
@@ -304,7 +393,7 @@ class ExplicitCaseListTest(LibTestCase):
             + "test_summary\n"
         )
         self.assertEqual(rc, 0, out)
-        self.assertEqual(sorted(self.ran()), ["one", "three"], out)
+        self.assertEqual(self.ran(), ["three", "one"], out)
 
     def test_a_requested_name_outside_the_list_fails_by_name(self):
         rc, out, _ = self.run_snippet(
