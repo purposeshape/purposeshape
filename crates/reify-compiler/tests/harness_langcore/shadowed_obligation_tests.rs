@@ -7,12 +7,14 @@
 //! enum. Conformance must report exactly one `ShadowedNameTraitObligation`
 //! Error per (structure, member), naming the trait, the member, the declaring
 //! module and the remedy, and never the generic `TypeMismatchForTraitMember`
-//! beside it (C2, row 9). The controls pin C3: shadowing alone and the renamed
-//! enum stay clean, and a `sub` obligation is not a collision.
+//! beside it (C2, row 9), whether the member is written out or omitted (D3).
+//! The controls pin C3: shadowing alone and the renamed enum stay clean, and a
+//! `sub` obligation is not a collision.
 //!
-//! The fixtures and the inline controls compile through
+//! The fixtures and the std-backed sources compile through
 //! `reify_test_support::strict_compile`, the NS-V1 compile `reify check` runs,
-//! so zero Errors here means exit 0 there (INV-SF-2).
+//! so zero Errors here means exit 0 there (INV-SF-2). The sources that need a
+//! user library compile against it as their prelude.
 
 use std::path::Path;
 
@@ -24,6 +26,7 @@ use reify_test_support::{compile_source_named, compile_source_with_prelude};
 const REDECLARED: &str =
     include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_redeclared.ri");
 const REQUIRED: &str = include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_required.ri");
+const OMITTED: &str = include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_omitted.ri");
 
 /// `source` compiled as the entry file `<stem>.ri`, the way `reify check`
 /// compiles it.
@@ -247,4 +250,121 @@ structure def S : HasMount {
         obligations.is_empty(),
         "a sub obligation is not an obligation collision; got: {obligations:?}"
     );
+}
+
+// ── Omitted members (R2, D3) ─────────────────────────────────────────────────
+
+/// Row 2 (D3): an OMITTED defaulted obligation draws the same Error as the
+/// redeclared one. Writing the member out and omitting it must agree.
+#[test]
+fn omitted_defaulted_obligation_emits_the_same_error_as_redeclared() {
+    let omitted = strict("shadow_oblig_omitted", OMITTED);
+    assert_obligation_shape(
+        &omitted,
+        OMITTED,
+        &["'Visual'", "'appearance'", "'std.materials.appearance'"],
+        "enum Appearance",
+    );
+    let redeclared = strict("shadow_oblig_redeclared", REDECLARED);
+    assert_eq!(
+        sole_obligation_error(&omitted).message,
+        sole_obligation_error(&redeclared).message,
+        "omitting the member and writing it out must draw the same Error"
+    );
+}
+
+/// An omitted REQUIRED obligation draws the obligation Error, not
+/// `MissingRequiredMember`: the member cannot be written without renaming the
+/// enum, so "missing" would send the user toward this Error anyway.
+#[test]
+fn omitted_required_obligation_emits_the_obligation_error_not_missing_member() {
+    const SOURCE: &str = r#"module shadow_missing
+
+import std.io
+
+enum Provenance { Internal, Vendor }
+
+structure def ImportedBlock : Input {
+    param source : String = "vendor.step"
+}
+"#;
+    let module = strict("shadow_missing", SOURCE);
+    let error = sole_obligation_error(&module);
+    for word in ["'Input'", "'provenance'"] {
+        assert!(
+            error.message.contains(word),
+            "the obligation Error must name {word}; got: {}",
+            error.message
+        );
+    }
+    let missing = with_code(&module.diagnostics, DiagnosticCode::MissingRequiredMember);
+    assert!(
+        missing.is_empty(),
+        "the missing-member Error must not fire; got: {missing:?}"
+    );
+}
+
+/// A library whose `NeedsFinish` requires a `Finish` that `GivesFinish`
+/// defaults, so a conformer to both may omit `finish`.
+const FINISH_LIB: &str = r#"pub structure def Finish {
+    param g : Real = 0.5
+}
+
+pub trait NeedsFinish {
+    param finish : Finish
+}
+
+pub trait GivesFinish {
+    param finish : Finish = Finish()
+}
+"#;
+
+/// A conformer to both `FINISH_LIB` traits that omits `finish`, in a module
+/// that declares `enum <local_enum> { Matte }`.
+fn finish_consumer(local_enum: &str) -> CompiledModule {
+    let lib = compile_source_named(FINISH_LIB, "parts_lib");
+    let consumer = format!(
+        "enum {local_enum} {{ Matte }}\n\n\
+         structure def S : NeedsFinish + GivesFinish {{\n    param w : Real = 1.0\n}}\n"
+    );
+    compile_source_with_prelude(&consumer, &[lib])
+}
+
+/// A requirement met by ANOTHER trait's same-kind default (the requirements
+/// loop's `available_defaults` path) is still an obligation the shadow makes
+/// unwritable, so it draws the obligation Error instead of passing silently.
+#[test]
+fn requirement_filled_by_another_traits_default_emits_the_obligation_error() {
+    let module = finish_consumer("Finish");
+    let obligations = obligation_errors(&module.diagnostics);
+    assert_eq!(
+        obligations.len(),
+        1,
+        "exactly one obligation Error expected; got: {:?}",
+        module.diagnostics
+    );
+    for word in ["'NeedsFinish'", "'finish'", "'parts_lib'"] {
+        assert!(
+            obligations[0].message.contains(word),
+            "the obligation Error must name {word}; got: {}",
+            obligations[0].message
+        );
+    }
+    let mismatches = with_code(
+        &module.diagnostics,
+        DiagnosticCode::TypeMismatchForTraitMember,
+    );
+    assert!(
+        mismatches.is_empty(),
+        "the generic mismatch must not co-fire; got: {mismatches:?}"
+    );
+}
+
+/// Control for the test above: the same consumer with the enum renamed has no
+/// Error, so that Error is the shadow's and not the fixture's.
+#[test]
+fn requirement_filled_by_another_traits_default_is_clean_without_the_shadow() {
+    let module = finish_consumer("Gloss");
+    let errors = errors(&module.diagnostics);
+    assert!(errors.is_empty(), "no Error expected; got: {errors:?}");
 }
