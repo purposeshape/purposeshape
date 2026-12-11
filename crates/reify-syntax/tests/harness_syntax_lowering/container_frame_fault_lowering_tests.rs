@@ -184,6 +184,13 @@ const FRAME_FAULTS: &[FrameFault] = &[
         0,
     ),
     row(
+        "guard with no condition: the MISSING condition",
+        "structure S { where { param a : Real } }",
+        "missing condition in guarded block",
+        "where",
+        5,
+    ),
+    row(
         "unclosed body at end of input: the zero-width MISSING `}`",
         "structure S {\n",
         "missing '}' in structure definition",
