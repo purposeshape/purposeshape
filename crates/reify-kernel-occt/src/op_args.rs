@@ -4,21 +4,7 @@
 use reify_ir::{GeometryError, GeometryOp, QueryError, Value};
 
 use crate::ffi::ffi::Point3;
-
-/// Minimum squared magnitude for axis/direction vectors.
-///
-/// Vectors with mag² below this threshold are treated as zero-length and rejected.
-/// This catches physically meaningless axes (e.g. sub-micrometer) while allowing
-/// any vector representable in normal CAD geometry.
-///
-/// Value: 1e-12 → minimum magnitude ~1e-6 → ~1 micrometer.
-pub(crate) const AXIS_MAG_SQ_MIN: f64 = 1e-12;
-
-/// Minimum absolute angle (radians) for revolve operations.
-/// Angles below this are treated as effectively zero.
-/// Matches the C++ ANGLE_ABS_MIN threshold (1e-30).
-/// Value: 1e-30 radians ≈ 5.7e-29 degrees — far below any physical relevance.
-pub(crate) const ANGLE_ABS_MIN: f64 = 1e-30;
+use crate::floor_constants::{RUST_ANGLE_ABS_MIN, RUST_AXIS_MAG_SQ_MIN};
 
 /// Extract an f64 from a Value (Int, Real, or Scalar → SI value).
 ///
@@ -144,13 +130,13 @@ pub(crate) fn validate_extrude_distance(
 }
 
 /// Validate revolve parameters, in order: origin finite, axis finite, angle
-/// finite, angle non-zero ([`ANGLE_ABS_MIN`]), axis non-zero-length
-/// ([`AXIS_MAG_SQ_MIN`]).
+/// finite, angle non-zero ([`RUST_ANGLE_ABS_MIN`]), axis non-zero-length
+/// ([`RUST_AXIS_MAG_SQ_MIN`]).
 ///
-/// Defense in depth: this Rust layer validates with stricter thresholds than
-/// the C++ FFI layer (`occt_wrapper.cpp`, 1e-30 for mag²) and names the
-/// parameter and its value in the message. The C++ checks stay as a safety net
-/// for any path that calls the FFI directly.
+/// Defense in depth: this Rust layer's floors are at least as tight as the C++
+/// FFI layer's (the `CPP_*` partners in `floor_constants.rs`, order-asserted
+/// there) and its messages name the parameter and its value. The C++ checks
+/// stay as a safety net for any path that calls the FFI directly.
 pub(crate) fn validate_revolve_params(
     axis_origin: [f64; 3],
     axis_dir: [f64; 3],
@@ -174,14 +160,14 @@ pub(crate) fn validate_revolve_params(
             angle_rad
         )));
     }
-    if angle_rad.abs() < ANGLE_ABS_MIN {
+    if angle_rad.abs() < RUST_ANGLE_ABS_MIN {
         return Err(GeometryError::OperationFailed(format!(
             "revolve angle must not be zero, got {}",
             angle_rad
         )));
     }
     let mag_sq = axis_dir[0].powi(2) + axis_dir[1].powi(2) + axis_dir[2].powi(2);
-    if mag_sq < AXIS_MAG_SQ_MIN {
+    if mag_sq < RUST_AXIS_MAG_SQ_MIN {
         return Err(GeometryError::OperationFailed(format!(
             "revolve axis_dir must not be zero-length: [{}, {}, {}]",
             axis_dir[0], axis_dir[1], axis_dir[2]
