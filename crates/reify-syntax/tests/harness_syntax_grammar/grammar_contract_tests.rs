@@ -277,3 +277,206 @@ fn declaration_lowerers_match_the_declaration_supertype() {
         offenders.join("\n  ")
     );
 }
+
+/// `kind` itself, or, when it names a supertype, its expanded subtypes.
+fn expanded_kind(node_types: &[Value], kind: &str) -> BTreeSet<String> {
+    let is_supertype =
+        node_type_entry(node_types, kind).is_some_and(|e| e.get("subtypes").is_some());
+    if is_supertype {
+        subtypes_expanded(node_types, kind)
+    } else {
+        BTreeSet::from([kind.to_string()])
+    }
+}
+
+/// The named kinds of a node-types `types` array, supertypes expanded.
+fn expanded_types(node_types: &[Value], types: &Value) -> BTreeSet<String> {
+    types
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["named"].as_bool() == Some(true))
+        .flat_map(|t| expanded_kind(node_types, t["type"].as_str().expect("a type has a name")))
+        .collect()
+}
+
+fn container_entry<'a>(node_types: &'a [Value], container: &str) -> &'a Value {
+    node_type_entry(node_types, container).unwrap_or_else(|| {
+        panic!(
+            "node-types.json has no entry for '{container}': the grammar renamed or removed \
+             it, so its row in the lowering's contract is dead"
+        )
+    })
+}
+
+/// Every named kind the grammar can place directly in a `container` body: its
+/// children, with a `wrapper` kind replaced by the wrapper's own children, plus the
+/// kinds of every field whose kinds overlap `member_kinds` (a field holding an
+/// expression or a name is the expression contract's concern, not this one's).
+fn produced_kinds(
+    node_types: &[Value],
+    container: &str,
+    wrapper: Option<&str>,
+    member_kinds: &BTreeSet<&str>,
+) -> BTreeSet<String> {
+    let entry = container_entry(node_types, container);
+    let mut produced = BTreeSet::new();
+    for child in expanded_types(node_types, &entry["children"]["types"]) {
+        if Some(child.as_str()) == wrapper {
+            let wrapped = container_entry(node_types, &child);
+            produced.extend(expanded_types(node_types, &wrapped["children"]["types"]));
+        } else {
+            produced.insert(child);
+        }
+    }
+    for field in entry["fields"]
+        .as_object()
+        .into_iter()
+        .flat_map(|f| f.values())
+    {
+        let kinds = expanded_types(node_types, &field["types"]);
+        if kinds.iter().any(|k| member_kinds.contains(k.as_str())) {
+            produced.extend(kinds);
+        }
+    }
+    produced
+}
+
+#[test]
+fn handled_containers_match_the_grammar_child_sets() {
+    use reify_syntax::grammar_contract::{
+        EXCLUDED_CHILD_KINDS, SHARED_CHILD_KINDS, handled_child_kinds,
+    };
+
+    let node_types = node_types();
+    let handled = handled_child_kinds();
+
+    // Non-vacuity: an empty or truncated table would vouch for nothing.
+    assert!(
+        handled.len() >= 10,
+        "only {} handled containers were checked: the contract surface lost its rows",
+        handled.len()
+    );
+    assert!(
+        handled
+            .iter()
+            .any(|h| h.container == "structure_definition"),
+        "`structure_definition`, the canonical member body, is not among the handled \
+         containers"
+    );
+
+    let member_kinds: BTreeSet<&str> = handled
+        .iter()
+        .flat_map(|h| h.kinds.iter().copied())
+        .collect();
+    let mut offenders = Vec::new();
+    for h in &handled {
+        let produced = produced_kinds(&node_types, h.container, h.wrapper, &member_kinds);
+        let excluded: BTreeSet<&str> = EXCLUDED_CHILD_KINDS
+            .iter()
+            .filter(|(container, _, _)| *container == h.container)
+            .map(|(_, kind, _)| *kind)
+            .collect();
+        let lowered: BTreeSet<&str> = h.kinds.iter().copied().collect();
+
+        offenders.extend(
+            produced
+                .iter()
+                .filter(|k| {
+                    let k = k.as_str();
+                    !lowered.contains(k)
+                        && !SHARED_CHILD_KINDS.contains(&k)
+                        && !excluded.contains(k)
+                })
+                .map(|k| {
+                    format!(
+                        "{}: grammar child kind '{k}' has no lowering arm and no \
+                         EXCLUDED_CHILD_KINDS row",
+                        h.container
+                    )
+                }),
+        );
+        offenders.extend(
+            lowered
+                .union(&excluded)
+                .filter(|k| !produced.contains(**k))
+                .map(|k| {
+                    format!(
+                        "{}: '{k}' is handled or excluded but the grammar no longer produces it",
+                        h.container
+                    )
+                }),
+        );
+    }
+    assert!(
+        offenders.is_empty(),
+        "member-body dispatch and the grammar disagree:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+#[test]
+fn excluded_tables_are_reasoned_and_live() {
+    use reify_syntax::grammar_contract::{
+        EXCLUDED_CHILD_KINDS, EXCLUDED_CONTAINERS, handled_child_kinds,
+    };
+
+    let node_types = node_types();
+    let handled: BTreeSet<&str> = handled_child_kinds().iter().map(|h| h.container).collect();
+    let mut offenders = Vec::new();
+
+    for (container, kind, reason) in EXCLUDED_CHILD_KINDS {
+        if reason.trim().is_empty() {
+            offenders.push(format!(
+                "EXCLUDED_CHILD_KINDS ({container}, {kind}) carries no reason"
+            ));
+        }
+        if !handled.contains(container) {
+            offenders.push(format!(
+                "EXCLUDED_CHILD_KINDS ({container}, {kind}) names a container no member-list \
+                 spec or source-file row handles, so it excludes nothing"
+            ));
+        }
+    }
+    for (container, reason) in EXCLUDED_CONTAINERS {
+        if reason.trim().is_empty() {
+            offenders.push(format!(
+                "EXCLUDED_CONTAINERS '{container}' carries no reason"
+            ));
+        }
+        if node_type_entry(&node_types, container).is_none() {
+            offenders.push(format!(
+                "EXCLUDED_CONTAINERS '{container}' is not a named node type in node-types.json"
+            ));
+        }
+        if handled.contains(container) {
+            offenders.push(format!(
+                "EXCLUDED_CONTAINERS '{container}' is also a handled container, which is \
+                 incoherent"
+            ));
+        }
+    }
+
+    // (a′) a new member-list repeat must be routed through a spec or excused with a reason.
+    let routed: BTreeSet<&str> = handled
+        .iter()
+        .copied()
+        .chain(EXCLUDED_CONTAINERS.iter().map(|(container, _)| *container))
+        .collect();
+    let unrouted: BTreeSet<String> = member_repeat_sites(&grammar_json())
+        .into_iter()
+        .filter(|rule| !routed.contains(rule.as_str()))
+        .collect();
+    offenders.extend(unrouted.iter().map(|rule| {
+        format!(
+            "grammar.json rule '{rule}' has a member-list repeat but is neither a handled \
+             container nor an EXCLUDED_CONTAINERS row"
+        )
+    }));
+
+    assert!(
+        offenders.is_empty(),
+        "the container contract's exclusion tables are stale:\n  {}",
+        offenders.join("\n  ")
+    );
+}
