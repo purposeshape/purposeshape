@@ -137,6 +137,11 @@ def write_unit_record(target, profile_rel, pkg, hash16, files):
     return dep_info
 
 
+def unit_files(target, profile_rel, pkg, hash16):
+    unit_dir = target / profile_rel / ".fingerprint" / f"{pkg}-{hash16}"
+    return [unit_dir / f"lib-{pkg}", unit_dir / f"lib-{pkg}.json"]
+
+
 def record_files(target, profile_rel, pkg, hash16):
     unit_dir = target / profile_rel / ".fingerprint" / f"{pkg}-{hash16}"
     return [unit_dir / RUN_RECORD, unit_dir / f"{RUN_RECORD}.json"]
@@ -161,6 +166,9 @@ class EvictHarness(unittest.TestCase):
         self.alpha = self.root / "crates" / "alpha"
         self.target = self.tmp / "target"
         self.target.mkdir()
+
+    def tree(self):
+        return snapshot(sorted(p for p in self.target.rglob("*") if p.is_file()))
 
     def run_evict(self, *args, env=None):
         argv = [str(SCRIPT), *map(str, args)]
@@ -263,9 +271,6 @@ class Rule(EvictHarness):
 class Boundaries(EvictHarness):
     """What the evictor does not judge, and where it looks for records."""
 
-    def tree(self):
-        return snapshot(sorted(p for p in self.target.rglob("*") if p.is_file()))
-
     def test_an_input_outside_the_build_root_is_not_judged(self):
         outside = self.tmp / "outside.txt"
         write_file(outside, "the seed never re-stamps me\n")
@@ -329,7 +334,7 @@ class Boundaries(EvictHarness):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tree(), before)
 
-    def test_cargo_is_never_asked_without_a_rerun_if_changed_record(self):
+    def test_cargo_is_never_asked_without_a_record_to_judge(self):
         stub_dir = self.tmp / "stub-bin"
         calls = self.tmp / "cargo-calls"
         calls.touch()
@@ -346,6 +351,140 @@ class Boundaries(EvictHarness):
             result = self.run_evict(env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls.read_text(), "")
+
+
+class DepInfoRule(EvictHarness):
+    """Compile units: a CheckDepInfo record's freshness reference is the
+    dep-info file it names, judged against the inputs that file lists."""
+
+    def assertKept(self, result, dep_infos):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual([str(p) for p in dep_infos if not p.exists()], [])
+        self.assertNotRegex(result.stderr, re.compile(r"^evicted ", re.M))
+
+    def test_a_newer_package_relative_input_evicts_the_dep_info_and_keeps_the_record(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "1111111111111111",
+                                     [(0, "src/lib.rs")])
+        records = unit_files(self.target, "release", "alpha", "1111111111111111")
+        before = snapshot(records)
+        set_mtime_ns(self.alpha / "src" / "lib.rs", NEWER_NS)
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, dep_info, self.alpha / "src" / "lib.rs")
+        self.assertEqual(snapshot(records), before)
+
+    def test_a_newer_absolute_input_is_judged_and_named_as_cargo_recorded_it(self):
+        recorded = f"{self.root}/crates/alpha/src/../../shared/src/x.rs"
+        dep_info = write_unit_record(self.target, "release", "alpha", "2222222222222222",
+                                     [(0, "src/lib.rs"), (1, recorded)])
+        set_mtime_ns(self.root / "crates" / "shared" / "src" / "x.rs", NEWER_NS)
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, dep_info, recorded)
+
+    def test_inputs_older_or_tied_keep_the_dep_info(self):
+        older = write_unit_record(self.target, "release", "alpha", "3333333333333333",
+                                  [(0, "src/lib.rs")])
+        tied = write_unit_record(self.target, "debug", "alpha", "4444444444444444",
+                                 [(0, "build.rs"), (1, str(self.root / "crates/shared/src/x.rs"))])
+        set_mtime_ns(self.alpha / "src" / "lib.rs", OLDER_NS)
+        set_mtime_ns(self.alpha / "build.rs", REF_NS)
+        set_mtime_ns(self.root / "crates" / "shared" / "src" / "x.rs", REF_NS)
+        before = snapshot([older, tied])
+
+        result = self.run_evict()
+
+        self.assertKept(result, [older, tied])
+        self.assertEqual(snapshot([older, tied]), before)
+
+    def test_a_missing_package_relative_input_evicts_the_dep_info(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "5555555555555555",
+                                     [(0, "src/lib.rs"), (0, "src/generated.rs")])
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, dep_info, self.alpha / "src" / "generated.rs")
+        self.assertIn("is missing", result.stderr)
+
+    def test_a_target_relative_input_is_not_judged(self):
+        """The target sits inside the build root here, so the recorded path
+        would be in-root under either join."""
+        target = self.root / "target"
+        generated = "release/build/alpha-5656565656565656/out/gen.rs"
+        newer = target / "release/build/alpha-5656565656565656/out/newer.rs"
+        write_file(newer, "")
+        set_mtime_ns(newer, NEWER_NS)
+        dep_info = write_unit_record(target, "release", "alpha", "5757575757575757",
+                                     [(0, "src/lib.rs"), (1, generated),
+                                      (1, str(newer.relative_to(target)))])
+        before = snapshot([dep_info])
+
+        result = self.run_evict("--build-root", self.root, target)
+
+        self.assertKept(result, [dep_info])
+        self.assertEqual(snapshot([dep_info]), before)
+
+    def test_an_absolute_input_outside_the_build_root_is_not_judged(self):
+        outside = self.tmp / "outside.txt"
+        write_file(outside, "the seed never re-stamps me\n")
+        set_mtime_ns(outside, NEWER_NS)
+        dep_info = write_unit_record(self.target, "release", "alpha", "6666666666666666",
+                                     [(0, "src/lib.rs"), (1, str(outside))])
+
+        result = self.run_evict()
+
+        self.assertKept(result, [dep_info])
+
+    def test_a_non_member_record_is_never_decoded(self):
+        dep_info = write_unit_record(self.target, "release", "anyhow", "7777777777777777",
+                                     [(0, "src/nowhere.rs")])
+        dep_info.write_bytes(b"not cargo's dep-info encoding")
+        set_mtime_ns(dep_info, REF_NS)
+        before = snapshot([dep_info])
+
+        result = self.run_evict()
+
+        self.assertKept(result, [dep_info])
+        self.assertEqual(snapshot([dep_info]), before)
+
+    def test_stale_units_lose_their_dep_info_under_every_profile_and_triple(self):
+        profiles = ["debug", "release", "x86_64-unknown-linux-gnu/release"]
+        dep_infos = [write_unit_record(self.target, profile, "alpha", f"{i:016x}",
+                                       [(0, "src/generated.rs")])
+                     for i, profile in enumerate(profiles, start=0xb0)]
+
+        result = self.run_evict()
+
+        for dep_info in dep_infos:
+            self.assertEvicted(result, dep_info, self.alpha / "src" / "generated.rs")
+
+    def test_only_the_variant_older_than_the_input_change_is_evicted(self):
+        unselected = write_unit_record(self.target, "release", "alpha", "8888888888888888",
+                                       [(0, "src/lib.rs")])
+        rebuilt = write_unit_record(self.target, "release", "alpha", "9999999999999999",
+                                    [(0, "src/lib.rs")])
+        set_mtime_ns(self.alpha / "src" / "lib.rs", NEWER_NS)
+        set_mtime_ns(rebuilt, NEWER_NS + SECOND_NS)
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, unselected, self.alpha / "src" / "lib.rs")
+        self.assertTrue(rebuilt.is_file(), "the variant rebuilt after the change was evicted")
+
+    def test_a_stale_unit_whose_dep_info_is_already_absent_changes_nothing(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "cccccccccccccccc",
+                                     [(0, "src/generated.rs")])
+        dep_info.unlink()
+        before = self.tree()
+
+        result = self.run_evict()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.tree(), before)
 
 
 class FailsClosed(EvictHarness):
