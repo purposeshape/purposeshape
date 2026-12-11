@@ -467,6 +467,22 @@ trap '_cleanup_all' EXIT
 # one shared per-user systemd session.
 govtest_reap_stale "$$"
 
+# Private test slice names — siblings under the unique per-run parent
+# reify-govtest$$.slice ($$ = this script's PID).  Shared across Cycle ROW1 /
+# ROW2_3 / ROW4 so every confined+pinned burn in this run nests under the
+# SAME parent, bounding the whole script invocation's aggregate footprint to
+# ~confine-cores CPUs (not per-cycle).  Must differ from the production role
+# slices scripts/lib_cgroup.sh::cgroup_role_slice defaults to, to isolate
+# usage_usec deltas from concurrent production agent placement (ζ) — and from
+# the legacy pre-9998 reify-governed-* names older host listings still show.
+_ROW4_SLICE_TASK="reify-govtest$$-agents.slice"
+_ROW4_SLICE_MERGE="reify-govtest$$-merge.slice"
+# Exported suite-wide so every cpu-governed-exec.sh spawn in this suite
+# inherits the private per-run slices: none can fall back to the production
+# df-reify-governed-* role slices (task 8826).  govtest_slice_teardown already
+# covers these names, since it derives them from $$.
+export REIFY_CPU_GOVERN_SLICE_TASK="$_ROW4_SLICE_TASK" REIFY_CPU_GOVERN_SLICE_MERGE="$_ROW4_SLICE_MERGE"
+
 # _govtest_seam_armed SEAM_VAR — 0 when REIFY_GOVTEST_TEST_MODE=1 arms the
 # exit-early seam SEAM_VAR; otherwise refuses it loudly and returns 1.
 #
@@ -972,17 +988,6 @@ _slice_isolation_got="$(bash -c 'source "$1"; printf "%s %s\n" "$(cgroup_role_sl
     _ "$LIB_CGROUP" 2>&1 || true)"
 assert "SLICE-ISOLATION-1: an unprefixed wrapper spawn resolves the private slices '${_slice_isolation_want}' (got '${_slice_isolation_got}')" \
     test "$_slice_isolation_got" = "$_slice_isolation_want"
-
-# Private test slice names — siblings under the unique per-run parent
-# reify-govtest$$.slice ($$ = this script's PID).  Shared across Cycle ROW1 /
-# ROW2_3 / ROW4 so every confined+pinned burn in this run nests under the
-# SAME parent, bounding the whole script invocation's aggregate footprint to
-# ~confine-cores CPUs (not per-cycle).  Must differ from the production role
-# slices scripts/lib_cgroup.sh::cgroup_role_slice defaults to, to isolate
-# usage_usec deltas from concurrent production agent placement (ζ) — and from
-# the legacy pre-9998 reify-governed-* names older host listings still show.
-_ROW4_SLICE_TASK="reify-govtest$$-agents.slice"
-_ROW4_SLICE_MERGE="reify-govtest$$-merge.slice"
 
 # systemd derives a slice's parent by stripping the trailing ".slice" suffix
 # then the last '-'-separated segment. Both slice names must derive ONE
