@@ -74,9 +74,6 @@ crates/reify-compiler/src/conformance/checker.rs :: expr.rs:388
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:3
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:66
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:81
-crates/reify-compiler/src/conformance/mod.rs :: examples/m6_result_recovery.ri:30
-crates/reify-compiler/src/conformance/mod.rs :: expr.rs:782
-crates/reify-compiler/src/conformance/mod.rs :: stdlib/trajectory.ri:103
 crates/reify-compiler/src/entity.rs :: checker.rs:908
 crates/reify-compiler/src/entity.rs :: compile_builder/hash.rs:69
 crates/reify-compiler/src/entity.rs :: conformance/checker.rs:1813

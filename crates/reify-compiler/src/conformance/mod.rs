@@ -1493,8 +1493,9 @@ fn check_leaf_trait_conformance(
     //   2. it is a `FunctionCall` whose callee is in
     //      [`is_geometry_function`] — `box(...)` etc. compile to a
     //      `Type::dimensionless_scalar()` *placeholder* in the expression
-    //      compiler (see `expr.rs:782`); without this fallback the placeholder
-    //      Scalar would route to the generic-cascade arm.
+    //      compiler (see the `is_geometry_function` arm of
+    //      `compile_expr_guarded_with_expected_inner` in `expr.rs`); without this
+    //      fallback the placeholder Scalar would route to the generic-cascade arm.
     let is_geometry_arg = matches!(effective_arg_type, Type::Geometry)
         || extract_function_call_name(compiled_arg)
             .map(is_geometry_function)
@@ -4185,7 +4186,7 @@ mod tests {
     /// FENCE (a-i), task 5766 unknown-ness boundary: a dimension-GENERIC param
     /// slot accepts a concretely-dimensioned arg.
     ///
-    /// `Vec3<Q: Dimension>` (`stdlib/trajectory.ri:103`) resolves its quantity to
+    /// `Vec3<Q: Dimension>` in `stdlib/trajectory.ri` resolves its quantity to
     /// `Type::ScalarParam("Q")`. A generic slot names no dimension, so there is
     /// nothing to conflict with and the rule must stay silent — otherwise every
     /// instantiation of a dimension-generic vector wrapper would warn.
@@ -4776,7 +4777,7 @@ mod tests {
     /// constructed variant. This pairing is the mirror image, reachable from a
     /// `ValueRef` to a cell declared with the applied annotation or from a fn
     /// whose return annotation is the applied form (cf.
-    /// `examples/m6_result_recovery.ri:30`); constructing the two `Type`s
+    /// `parse_len` in `examples/m6_result_recovery.ri`); constructing the two `Type`s
     /// directly pins it without depending on which surface spellings happen to
     /// survive inference today.
     ///
