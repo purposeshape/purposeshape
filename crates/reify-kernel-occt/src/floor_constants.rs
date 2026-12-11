@@ -7,9 +7,10 @@
 //! relate, and so which layer's message a user sees.
 //!
 //! `build.rs` compiles this file through `#[path]` (evaluating the asserts a
-//! second time) and writes the `CPP_*` values into a generated header that
-//! `occt_wrapper.cpp` includes; `cargo:rerun-if-changed=src/floor_constants.rs`
-//! regenerates it whenever this file changes.
+//! second time) and writes every `CPP_*` value, under its Rust name, into
+//! `$OUT_DIR/floor_constants.h`, which `occt_wrapper.cpp` includes;
+//! `cargo:rerun-if-changed=src/floor_constants.rs` regenerates it whenever this
+//! file changes.
 
 /// Minimum squared length (m²) for `make_line_wire` endpoints — primary Rust-layer floor.
 ///
@@ -61,9 +62,6 @@ pub(crate) fn line_segment_rust_guard(dx: f64, dy: f64, dz: f64) -> Result<(), S
 ///
 /// See the constant value below for the exact threshold; the corresponding
 /// minimum segment length is its square root.
-///
-/// This value is emitted into `$OUT_DIR/line_wire_floors.h` by `build.rs` and
-/// consumed by `cpp/occt_wrapper.cpp` via `#include "line_wire_floors.h"`.
 pub(crate) const CPP_LINE_WIRE_MIN_LENGTH_SQ: f64 = 1e-10;
 
 // Rust floor strictly below the C++ floor: a segment between the two passes the
