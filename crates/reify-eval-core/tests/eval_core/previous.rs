@@ -316,12 +316,14 @@ impl<const BY_VALUE: bool> Kind for ClaimingIn<BY_VALUE> {
     }
 }
 
-/// Every toy kind `warm::with_warm` has, the toy call and pair, and the
-/// kinds of this module.
+/// Every toy kind `warm::with_warm` has, the toy call, pair, shape and
+/// measure, and the kinds of this module.
 fn builder() -> Builder {
     warm::with_warm()
         .kind::<toy::Call>()
         .and_then(|builder| builder.kind::<toy::Pair>())
+        .and_then(|builder| builder.kind::<toy::Shape>())
+        .and_then(|builder| builder.kind::<toy::Measure>())
         .and_then(|builder| builder.kind::<Seen>())
         .and_then(|builder| builder.kind::<Minimise>())
         .and_then(|builder| builder.kind::<BoxOpener>())

@@ -102,6 +102,18 @@ impl Cx {
         self.mailbox.previous().map(|given| given.typed())
     }
 
+    /// Whether this run's last read of `wanted` in its own state found a
+    /// content other than the one last time's answer read at the same place
+    /// (contract 5.7): "what changed", limited to what the body reads
+    /// anyway. A place last time's answer did not read counts as changed.
+    /// None where this run has made no such read, where `previous` gives
+    /// nothing, or where the read named no place (a constant or an unset
+    /// binding). A read through a view is not one: last time's answer
+    /// records the reads of its own state only. Asking is no request.
+    pub fn changed(&self, wanted: &Wanted) -> Option<bool> {
+        self.mailbox.changed(wanted)
+    }
+
     /// Keeps `state` beside this run's result (contract 2.3, 5.7): it is
     /// not part of the result's content, and comes back through `previous`.
     /// A later `keep` in the same run replaces an earlier one. It asks

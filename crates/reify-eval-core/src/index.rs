@@ -814,10 +814,34 @@ pub(crate) struct Indexes {
     views: u64,
     /// How many answers have been filed.
     filed: u64,
-    /// The pointer to the last final answer at each path (contract 5.7):
-    /// the most recent the core gave there in any snapshot of the session,
-    /// outside any view. It keeps no result alive.
-    last: BTreeMap<PathId, Pointer>,
+    /// The last final answer at each path (contract 5.7): the most recent
+    /// the core gave there in any snapshot of the session, outside any
+    /// view. It keeps no result alive.
+    last: BTreeMap<PathId, Last>,
+}
+
+/// The pointer to the last final answer at a path, and what that answer
+/// read, which owns no result.
+struct Last {
+    pointer: Pointer,
+    reads: Reads,
+}
+
+impl Last {
+    fn of(entry: &Entry) -> Self {
+        Last {
+            pointer: Pointer::to(&entry.outcome, entry.kept.as_ref()),
+            reads: Arc::clone(&entry.reads),
+        }
+    }
+}
+
+/// What a run is given from the last final answer at its path (contract
+/// 5.7): its outcome and the state kept beside it, and what it read in its
+/// own state.
+pub(crate) struct LastAnswer {
+    pub given: Given,
+    pub reads: Reads,
 }
 
 impl Indexes {
@@ -985,17 +1009,21 @@ impl Indexes {
         self.filed += 1;
         entry.seq = self.filed;
         if state.view.is_none() {
-            self.last
-                .insert(path, Pointer::to(&entry.outcome, entry.kept.as_ref()));
+            self.last.insert(path, Last::of(&entry));
         }
         index.file(path, entry, paths)
     }
 
     /// What a run at `path` is given from last time (contract 5.7): the
     /// last final answer at the path, outside any view, with the state kept
-    /// beside it; none where there is none or its result is gone.
-    pub fn previous(&self, path: PathId) -> Option<Given> {
-        self.last.get(&path)?.given()
+    /// beside it and what it read; none where there is none or its result
+    /// is gone.
+    pub fn previous(&self, path: PathId) -> Option<LastAnswer> {
+        let last = self.last.get(&path)?;
+        Some(LastAnswer {
+            given: last.pointer.given()?,
+            reads: Arc::clone(&last.reads),
+        })
     }
 
     /// Adds a keeper to the path at `key`, a node a live request on its
@@ -1034,8 +1062,7 @@ impl Indexes {
         match &mut index.settled {
             Some(settled) if index.entries.contains_key(&key.path) => {
                 settled.insert(key.path);
-                let pointer = Pointer::to(&entry.outcome, entry.kept.as_ref());
-                self.last.insert(key.path, pointer);
+                self.last.insert(key.path, Last::of(&entry));
                 0
             }
             _ => self.file(key.state, key.path, entry, paths),

@@ -3,6 +3,7 @@
 //! body makes one request at a time (O2) by construction.
 
 use std::any::{Any, TypeId};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
@@ -13,7 +14,9 @@ use std::task::{Context, Poll};
 use crate::job::Product;
 use crate::outcome::{Erased, Outcome};
 use crate::previous::{Given, KeptState};
+use crate::reference::Ref;
 use crate::section::SectionParts;
+use crate::step::Step;
 use crate::substitution::Substitution;
 use crate::wanted::Wanted;
 
@@ -94,6 +97,28 @@ pub(crate) struct Mailbox {
     /// The state the body last kept beside its result: a note, which asks
     /// nothing of the core.
     kept: Mutex<Option<KeptState>>,
+    /// Whether each read the run made in its own state of an item that
+    /// named a place found there a content other than last time's answer
+    /// read: notes the core leaves with its replies, a later read of the
+    /// same item replacing an earlier note.
+    changed: Mutex<BTreeMap<Asked, bool>>,
+}
+
+/// An item a body read, as a note of what changed is filed under: a ref,
+/// or the step of a child, which within a run names one child.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Asked {
+    Ref(Ref),
+    Child(Step),
+}
+
+impl Asked {
+    fn of(wanted: &Wanted) -> Self {
+        match wanted {
+            Wanted::Ref(r) => Asked::Ref(r.clone()),
+            Wanted::Child(step, _) => Asked::Child(step.clone()),
+        }
+    }
 }
 
 impl Mailbox {
@@ -106,6 +131,7 @@ impl Mailbox {
             given,
             used_previous: AtomicBool::new(false),
             kept: Mutex::new(None),
+            changed: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -116,6 +142,24 @@ impl Mailbox {
             self.used_previous.store(true, Ordering::Relaxed);
         }
         self.given.as_ref()
+    }
+
+    /// Notes whether the run's read of `wanted` found a content other than
+    /// last time's answer read at the place it named.
+    pub fn note_changed(&self, wanted: &Wanted, changed: bool) {
+        lock(&self.changed).insert(Asked::of(wanted), changed);
+    }
+
+    /// Whether the run's last read of `wanted` found a content other than
+    /// last time's answer read there, noting that the body used what it
+    /// was given from last time where that is known; none where no such
+    /// read was noted.
+    pub fn changed(&self, wanted: &Wanted) -> Option<bool> {
+        let changed = lock(&self.changed).get(&Asked::of(wanted)).copied();
+        if changed.is_some() {
+            self.used_previous.store(true, Ordering::Relaxed);
+        }
+        changed
     }
 
     /// Whether the body asked what it was given from last time and was
