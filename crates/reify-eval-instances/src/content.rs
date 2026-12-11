@@ -16,7 +16,8 @@ use std::hash::{Hash, Hasher};
 use reify_eval_core::Hash128;
 use reify_eval_source::{
     Argument, ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, ForallOver, Guard,
-    KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId, Visibility,
+    KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId, UnresolvedTypeArgument,
+    Visibility,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -65,6 +66,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         constructor_autos,
         objective,
         arguments,
+        applied,
         collection,
         branches,
         braces,
@@ -82,6 +84,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     constructor_autos.hash(state);
     hash_objective(*objective, state);
     hash_arguments(arguments, state);
+    applied.hash(state);
     hash_collection(collection.as_ref(), state);
     state.write_usize(branches.len());
     for branch in branches {
@@ -222,6 +225,16 @@ fn hash_declared_type<H: Hasher>(declared_type: &DeclaredType, state: &mut H) {
         DeclaredType::Written(written) => {
             state.write_u8(3);
             written.hash(state);
+        }
+        DeclaredType::UnresolvedTypeArgument(UnresolvedTypeArgument {
+            definition,
+            position,
+            problem,
+        }) => {
+            state.write_u8(4);
+            definition.hash(state);
+            position.hash(state);
+            problem.hash(state);
         }
     }
 }

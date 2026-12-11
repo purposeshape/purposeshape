@@ -204,7 +204,7 @@ when omitted, the first populated viewport is targeted.
 
 | Tool | Args | Returns |
 |------|------|---------|
-| `load_fixture` | `{name}` | `{ok}` — loads a named fixture from debug_server.rs catalogue |
+| `load_fixture` | `{name}` | `{ok}` — loads a named fixture from debug_protocol.rs catalogue |
 | `open_file` | `{path}` | `{ok}` — opens an arbitrary .ri path |
 | `inject_diagnostics` | `{diagnostics:[…], source}` | `{ok}` |
 | `reset_app_state` | `{}` | `{ok}` — clears openFiles + selection, resets the camera view, injected diagnostics and layout pane dimensions, turns the edges-in-black toggle off (persisted), and clears the Start view's document and mode errors (the Recent list and the mode stay, and so does an in-flight attempt's `pending` path) |
@@ -227,7 +227,7 @@ when omitted, the first populated viewport is targeted.
 | `reify_update_source` | `{file_path, content}` | `{success, diagnostics_count, diagnostics}` — active file only, in memory; writes no disk |
 | `reify_open_file` | `{file_path}` | `{success, source}` |
 | `reify_save_file` | `{file_path?}` | `{success}` — saves the active file when `file_path` is omitted |
-| `reify_export` | `{format, output_path}` | `{success, path}` — `format` is one of the tool schema's `format` enum, derived from `EXPORT_FORMAT_SPELLINGS` in `gui/src-tauri/src/commands.rs`; the geometry kernel refuses a format it cannot write |
+| `reify_export` | `{format, output_path}` | `{success, path}` — `format` is one of the tool schema's `format` enum, derived from `ExportFormat::all_spellings()` in `crates/reify-ir/src/geometry/export.rs`; the geometry kernel refuses a format it cannot write |
 
 Their write semantics are specified in
 [debug-mcp-contract.md](debug-mcp-contract.md) §0 "AI write tools" and are not

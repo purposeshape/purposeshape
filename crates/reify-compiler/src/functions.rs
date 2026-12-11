@@ -168,8 +168,8 @@ pub(crate) fn resolve_fn_signature(
     let mut params: Vec<(String, Type)> = Vec::new();
     let mut param_type_resolved: Vec<bool> = Vec::new();
     {
-        // Install the module's enum names as the ambient fallback set for
-        // type resolution of this fn's params (mirrors entity.rs's
+        // Install the enum names the module may spell as the ambient fallback
+        // set for type resolution of this fn's params (mirrors entity.rs's
         // struct-param resolution, task 2998), so an enum may appear as an
         // inner type arg of a parameterized builtin in a param type (e.g.
         // `Option<Color>`). Scoped to this block — dropped before default
@@ -231,8 +231,8 @@ pub(crate) fn resolve_fn_signature(
 
     // Resolve return type
     let return_type = {
-        // Install the module's enum names as the ambient fallback set for type
-        // resolution of this fn's return type (return-position sibling of the
+        // Install the enum names the module may spell as the ambient fallback
+        // set for type resolution of this fn's return type (return-position sibling of the
         // param-position scope above), so an enum may appear as an inner type
         // arg of a parameterized builtin in the return type (e.g.
         // `Option<Color>`). Scoped to this block — dropped before the function

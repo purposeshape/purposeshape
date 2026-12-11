@@ -107,7 +107,7 @@ pub(crate) enum Fate {
 pub(crate) async fn need<T: Value, Out: Value>(cx: &Cx, at: &Ref) -> Result<Arc<T>, Produced<Out>> {
     match optional::<T, Out>(cx, at).await? {
         Some(value) => Ok(value),
-        None => Err(Produced::Outcome(Outcome::Absent)),
+        None => Err(Produced::Deterministic(Outcome::Absent)),
     }
 }
 
@@ -130,7 +130,7 @@ pub(crate) async fn optional_sharing_cycle<T: Value, Out: Value>(
         Outcome::Value(value) => Ok(Some(value)),
         Outcome::Absent => Ok(None),
         Outcome::Failure(Failure::Cycle) => {
-            Err(Produced::Outcome(Outcome::Failure(Failure::Cycle)))
+            Err(Produced::Deterministic(Outcome::Failure(Failure::Cycle)))
         }
         Outcome::Failure(_) => Err(blocked_by(at.clone())),
     }
@@ -225,7 +225,7 @@ pub(crate) async fn child_value<T: Value, Out: Value>(
     match cx.child::<T>(step, declaration).await {
         Outcome::Value(value) => Ok(Some(value)),
         Outcome::Absent => Ok(None),
-        Outcome::Failure(failure) => Err(Produced::Outcome(Outcome::Failure(failure))),
+        Outcome::Failure(failure) => Err(Produced::Deterministic(Outcome::Failure(failure))),
     }
 }
 
@@ -300,26 +300,26 @@ fn wanted(at: &[Ref]) -> Vec<Wanted> {
 }
 
 pub(crate) fn blocked_by<T: Value>(at: Ref) -> Produced<T> {
-    Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at }))
+    Produced::Deterministic(Outcome::Failure(Failure::BlockedBy { at }))
 }
 
 pub(crate) fn value<T: Value>(value: T) -> Produced<T> {
-    Produced::Outcome(Outcome::of(value))
+    Produced::Deterministic(Outcome::of(value))
 }
 
 pub(crate) fn passed_on<T: Value>(value: Arc<T>) -> Produced<T> {
-    Produced::Outcome(Outcome::Value(value))
+    Produced::Deterministic(Outcome::Value(value))
 }
 
 pub(crate) fn absent<T: Value>() -> Produced<T> {
-    Produced::Outcome(Outcome::Absent)
+    Produced::Deterministic(Outcome::Absent)
 }
 
 pub(crate) fn presence_undetermined<T: Value>(
     kind: KindId,
     undetermined: &PresenceUndetermined,
 ) -> Produced<T> {
-    Produced::Outcome(Outcome::Failure(Failure::Described {
+    Produced::Deterministic(Outcome::Failure(Failure::Described {
         kind,
         code: PresenceUndetermined::CODE,
         description: Description::of(undetermined.clone(), undetermined.content()),
@@ -327,7 +327,7 @@ pub(crate) fn presence_undetermined<T: Value>(
 }
 
 pub(crate) fn failed<T: Value>(kind: KindId, failure: &InstanceFailure) -> Produced<T> {
-    Produced::Outcome(Outcome::Failure(Failure::Described {
+    Produced::Deterministic(Outcome::Failure(Failure::Described {
         kind,
         code: failure.code(),
         description: Description::of(failure.clone(), failure.content()),

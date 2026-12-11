@@ -32,8 +32,6 @@
 //!   one whose regression is a SIGSEGV that would take the whole harness
 //!   binary down, not a bad message.
 
-#![cfg(has_occt)]
-
 use crate::common;
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
@@ -116,7 +114,7 @@ fn loft_guided_smooth_surface_between_profiles() {
     // Bounding box: finite extents that span both profiles in Z.
     // The lofted shape should span at least from ~0 to ~0.1 in Z
     // (profile-1 at z=0, profile-2 at z=0.1). Allow a small numerical
-    // margin for OCCT's bbox padding.
+    // margin for the bounding-box residual on the loft's B-spline faces.
     let (_, _, z_span) = bbox_spans(&kernel, result.id);
     assert!(
         z_span > 0.09,

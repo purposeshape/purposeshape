@@ -88,17 +88,18 @@ def role_label(role) -> str:
 
 # The profile each role plans when no --profile is given.
 ROLE_DEFAULT_PROFILE = {None: "debug", "merge": "both", "offline": "both", "background": "both"}
-WALL = re.compile(r"^timeout --kill-after=60 (\S+) ")
+WALL = re.compile(r"timeout --kill-after=60 (\S+) ")
 
 
 def wall_of(stdout: str, command: str) -> str:
-    """The outer wall of the one plan line that starts `command`'s run."""
+    """The outer wall of the one plan line that runs `command`: the last timeout ahead of it on that line,
+    so a guard such as the gui-crate `if test -f …; then` may open the line."""
     walls = [
-        match.group(1)
+        found[-1]
         for line in stdout.splitlines()
         if command in line
-        for match in [WALL.match(line)]
-        if match
+        for found in [WALL.findall(line[: line.index(command)])]
+        if found
     ]
     assert len(walls) == 1, f"{len(walls)} plan lines run {command!r}:\n{stdout}"
     return walls[0]
@@ -310,6 +311,10 @@ PLAIN_GUI_PROJECT = f"{LD_SCRUB}if test -d gui; then (cd gui && "
 FULL_GUI_SUITE = "../scripts/gui-vitest-run.sh'); fi"
 VALID_GUI_SPECS = "src/__tests__/a.test.ts src/__tests__/b.test.ts"
 GUI_SPECS_REJECTED = "REIFY_GUI_RETRY_SPECS contains characters outside [A-Za-z0-9._/ -]"
+GUI_FEATURE_CLIPPY = "cargo clippy -p reify-gui --features gui"
+GUI_FEATURE_LINT = f"{GUI_FEATURE_CLIPPY} --all-targets -- -D warnings"
+SIDECAR_PLACEHOLDER = "./scripts/ensure-gui-sidecar-placeholder.sh && "
+LEGACY_GUI_FEATURE_CHECK = "cargo check -p reify-gui --features gui"
 
 
 class TestCommands(PlanCases):
@@ -394,6 +399,23 @@ class TestCommands(PlanCases):
         ))
         self.assertEqual(wall_of(lint.stdout, "cargo clippy --workspace"), "7m")
         self.assertEqual(wall_of(typecheck.stdout, "cargo check --workspace --tests"), "11m")
+
+    def test_gui_feature_lint_pass_is_clippy(self):
+        """The gui-feature static pass is clippy, so the `#[cfg(feature = "gui")]` code the workspace pass cannot
+        see is linted, not only type-checked. It runs under the clippy knob's wall, and the test action plans none."""
+        lint, everything, walled, _ = self.check(
+            Case(plan("lint --scope all", "lint", "--scope", "all"), absent=(LEGACY_GUI_FEATURE_CHECK,)),
+            Case(plan("all --scope all", "all", "--scope", "all"), absent=(LEGACY_GUI_FEATURE_CHECK,)),
+            Case(plan("lint --scope all, clippy wall 7m", "lint", "--scope", "all",
+                      env={"REIFY_VERIFY_CLIPPY_TIMEOUT": "7m"})),
+            Case(plan("test --scope all", "test", "--scope", "all"), absent=(GUI_FEATURE_CLIPPY,)),
+        )
+        for label, outcome in (("lint", lint), ("all", everything)):
+            with self.subTest(label):
+                lines = [line for line in outcome.stdout.splitlines() if GUI_FEATURE_LINT in line]
+                self.assertEqual(len(lines), 1, outcome.stdout)
+                self.assertIn(SIDECAR_PLACEHOLDER, lines[0])
+        self.assertEqual(wall_of(walled.stdout, GUI_FEATURE_CLIPPY), "7m")
 
     def test_test_only_knobs_leave_lint_unchanged(self):
         plain, heavy, threads = self.check(
@@ -783,15 +805,17 @@ REGION_TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE",
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
 )
-TREE_SITTER_CHANGE = "scripts/tree-sitter-generate.sh"
+TREE_SITTER_CHANGE = "tree-sitter-reify/build_support.rs"
+GENERATE_SCRIPT_CHANGE = "scripts/tree-sitter-generate.sh"
 
 
 def _leaf_prefix(member: str, wall: str) -> str:
     return '( for _vt in ' + member + '; do [ -f "$_vt" ] || continue; timeout --kill-after=60 ' + wall + ' '
 
 
-PIPELINE_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_pipeline.sh", "30m")
+BUILD_RS_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_build_rs.sh", "30m")
 ABI_PIN_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_abi_pin.sh", "10m")
+GENERATE_STAMP_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_generate_stamp.sh", "30m")
 INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 WILDCARD_PROBE = "scripts/plan-cases-leaf-wall-probe.txt"
 TREE_SITTER_WILDCARD = "tests/infra/test_tree_sitter_*.sh"
@@ -935,20 +959,27 @@ class TestSelectiveInfraLeafWalls(PlanCases):
     takes that member's wall.
     """
 
-    def test_the_pipeline_member_outlasts_its_sibling(self):
+    def test_the_build_rs_member_outlasts_its_sibling(self):
         self.clone.stage(TREE_SITTER_CHANGE)
         self.check(Case(
             plan(f"test staged {TREE_SITTER_CHANGE}", "test", "--scope", "staged"),
-            stdout=(PIPELINE_LEAF_WALL, ABI_PIN_LEAF_WALL),
+            stdout=(BUILD_RS_LEAF_WALL, ABI_PIN_LEAF_WALL),
         ))
 
-    def test_a_wildcard_row_selecting_the_pipeline_member_carries_its_wall(self):
+    def test_the_generate_stamp_member_outlasts_its_siblings(self):
+        self.clone.stage(GENERATE_SCRIPT_CHANGE)
+        self.check(Case(
+            plan(f"test staged {GENERATE_SCRIPT_CHANGE}", "test", "--scope", "staged"),
+            stdout=(GENERATE_STAMP_LEAF_WALL, ABI_PIN_LEAF_WALL),
+        ))
+
+    def test_a_wildcard_row_selecting_the_build_rs_member_carries_its_wall(self):
         self.clone.append(INFRA_MAP, f"{WILDCARD_PROBE}    {TREE_SITTER_WILDCARD}\n")
         self.clone.stage(WILDCARD_PROBE)
         self.check(Case(
             plan(f"test staged {WILDCARD_PROBE} via {TREE_SITTER_WILDCARD}", "test", "--scope", "staged"),
             stdout=(WILDCARD_LEAF_WALL,),
-            absent=(PIPELINE_LEAF_WALL,),
+            absent=(BUILD_RS_LEAF_WALL,),
         ))
 
 

@@ -25,6 +25,10 @@ fn in_module(segments: &[&str], definition: &str) -> DefinitionName {
     DefinitionName::new(Some(module), n(definition))
 }
 
+fn specialised(generic: DefinitionName, arguments: Vec<DefinitionName>) -> DefinitionName {
+    generic.with_type_arguments(arguments)
+}
+
 fn path(root: DefinitionName, steps: Vec<PathStep>) -> InstancePath {
     InstancePath::from_steps(root, steps).expect("a valid path")
 }
@@ -267,6 +271,56 @@ fn scenario_h1() {
             "Asm/braces.x",
             path(asm(), vec![PathStep::Braces, member("x")]),
         ),
+        (
+            "Asm/defs[Bearing<GraphiteSeal>]",
+            path(
+                asm(),
+                vec![PathStep::Defs(specialised(
+                    entry("Bearing"),
+                    vec![entry("GraphiteSeal")],
+                ))],
+            ),
+        ),
+        (
+            "Bearing<GraphiteSeal>.n",
+            path(
+                specialised(entry("Bearing"), vec![entry("GraphiteSeal")]),
+                vec![member("n")],
+            ),
+        ),
+        (
+            "std.kinematic::Coupling<std.kinematic::Prismatic>",
+            path(
+                specialised(
+                    in_module(&["std", "kinematic"], "Coupling"),
+                    vec![in_module(&["std", "kinematic"], "Prismatic")],
+                ),
+                vec![],
+            ),
+        ),
+        (
+            "Asm/defs[Outer<Holder,std.units::Plate>]",
+            path(
+                asm(),
+                vec![PathStep::Defs(specialised(
+                    entry("Outer"),
+                    vec![entry("Holder"), in_module(&["std", "units"], "Plate")],
+                ))],
+            ),
+        ),
+        (
+            "Pair<Pair<A,B>,C>/summary",
+            path(
+                specialised(
+                    entry("Pair"),
+                    vec![
+                        specialised(entry("Pair"), vec![entry("A"), entry("B")]),
+                        entry("C"),
+                    ],
+                ),
+                vec![PathStep::Summary],
+            ),
+        ),
     ];
     for (text, built) in rows {
         assert_eq!(text.parse::<InstancePath>().as_ref(), Ok(&built), "{text}");
@@ -398,6 +452,9 @@ fn draw<T>(rng: &mut Rng, draws: &[Draw<T>]) -> Option<T> {
 #[derive(Default)]
 struct Coverage {
     roots: [u32; 2],
+    /// Definitions, at the root, in a `/defs` step and as type arguments,
+    /// with no type arguments and with some.
+    specialisations: [u32; 2],
     steps: [u32; STEPS.len()],
     elements: [u32; ELEMENTS.len()],
     anchors: [u32; ANCHORS.len()],
@@ -407,9 +464,11 @@ struct Coverage {
 impl Coverage {
     fn record(&mut self, path: &InstancePath) {
         self.roots[usize::from(path.root().module().is_some())] += 1;
+        self.record_definition(path.root());
         for step in path.steps() {
             self.steps[step_kind(step)] += 1;
             match step {
+                PathStep::Defs(definition) => self.record_definition(definition),
                 PathStep::Element(element) => self.elements[element_kind(element)] += 1,
                 PathStep::Auto(site) => {
                     self.anchors[anchor_kind(site.anchor())] += 1;
@@ -422,9 +481,18 @@ impl Coverage {
         }
     }
 
+    fn record_definition(&mut self, definition: &DefinitionName) {
+        let arguments = definition.type_arguments();
+        self.specialisations[usize::from(!arguments.is_empty())] += 1;
+        for argument in arguments {
+            self.record_definition(argument);
+        }
+    }
+
     fn assert_every_choice_drawn(&self) {
-        let groups: [(&str, &[u32]); 5] = [
+        let groups: [(&str, &[u32]); 6] = [
             ("root kind", &self.roots),
+            ("type arguments (none, some)", &self.specialisations),
             ("step kind", &self.steps),
             ("element kind", &self.elements),
             ("anchor kind", &self.anchors),
@@ -476,13 +544,29 @@ fn draw_chain(rng: &mut Rng) -> CallChain {
     CallChain::new(indices).expect("at least one index")
 }
 
+/// How deep a drawn definition's type arguments nest.
+const MAX_TYPE_ARGUMENT_DEPTH: usize = 2;
+
 fn draw_definition(rng: &mut Rng) -> DefinitionName {
-    if rng.below(2) == 0 {
-        return DefinitionName::new(None, draw_name(rng));
+    draw_definition_nesting(rng, MAX_TYPE_ARGUMENT_DEPTH)
+}
+
+/// A definition whose type arguments nest at most `depth` deep.
+fn draw_definition_nesting(rng: &mut Rng, depth: usize) -> DefinitionName {
+    let generic = if rng.below(2) == 0 {
+        DefinitionName::new(None, draw_name(rng))
+    } else {
+        let segments = (0..=rng.below(3)).map(|_| draw_name(rng)).collect();
+        let module = ModuleName::new(segments).expect("at least one segment");
+        DefinitionName::new(Some(module), draw_name(rng))
+    };
+    if depth == 0 {
+        return generic;
     }
-    let segments = (0..=rng.below(3)).map(|_| draw_name(rng)).collect();
-    let module = ModuleName::new(segments).expect("at least one segment");
-    DefinitionName::new(Some(module), draw_name(rng))
+    let arguments = (0..rng.below(3))
+        .map(|_| draw_definition_nesting(rng, depth - 1))
+        .collect();
+    generic.with_type_arguments(arguments)
 }
 
 fn draw_site(rng: &mut Rng) -> Option<AutoSite> {
@@ -574,6 +658,15 @@ fn text_that_is_not_canonical_is_refused_where_it_goes_wrong() {
         ("lib::", 5),
         ("a::b::C", 4),
         ("lib..x::Asm", 4),
+        ("Bearing<>", 8),
+        ("Bearing<A,>", 10),
+        ("Bearing<A", 9),
+        ("Bearing< A>", 8),
+        ("Bearing<A >", 9),
+        ("Bearing<A>>", 10),
+        ("Bearing.n<A>", 9),
+        ("std.k<A>::B", 5),
+        ("Asm/defs[Bearing<A>.n]", 19),
     ];
     for (text, offset) in rows {
         assert_eq!(refusal(text).offset(), *offset, "`{text}`");

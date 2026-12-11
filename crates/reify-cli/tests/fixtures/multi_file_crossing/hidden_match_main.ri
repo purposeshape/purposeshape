@@ -1,0 +1,10 @@
+module hidden_match_main
+
+import hidden
+
+structure def Entry {
+    sub k = Picker()
+    let c = match k.p {
+        Left => 1.0
+    }
+}

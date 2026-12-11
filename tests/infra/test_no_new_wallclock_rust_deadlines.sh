@@ -102,19 +102,19 @@
 #
 # SCOPE, stated first because it bounds every other claim here. `_LIVE_ROOTS`
 # is the glob expansion of crates/*/tests plus gui/src-tauri/src/tests,
-# gui/src-tauri/src/debug_server/tests, gui/src-tauri/tests and
-# tree-sitter-reify/tests, scanned RECURSIVELY. #6438 shipped this guard scoped to the single
+# gui/src-tauri/tests and tree-sitter-reify/tests, scanned RECURSIVELY. #6438 shipped this guard scoped to the single
 # non-recursive directory gui/src-tauri/src/tests, where all four flakes
 # happened, and said plainly that the rest of the Rust tree was unguarded;
 # #6597 closed that. The glob is deliberate: a new crate's tests are ratcheted
 # the day they land, so the guard does not need editing to stay honest, and an
 # unmatched glob is rejected loudly rather than skipped.
 #
-# "EVERY TEST ROOT" IS CHECKED, NOT PROMISED. The four enumerated roots are the
+# "EVERY TEST ROOT" IS CHECKED, NOT PROMISED. The three enumerated roots are the
 # part no glob covers, and an enumeration is exactly where a root goes missing:
 # the #6597 review found gui/src-tauri/src/debug_server/tests unscanned -- 31
 # test fns, a CHILD of debug_server::tests, so recursing gui/src-tauri/src/tests
-# never reaches it -- in the very crate that produced all four flakes. So the
+# never reaches it -- in the very crate that produced all four flakes. (Those
+# tests have since moved under gui/src-tauri/src/tests, task #6964.) So the
 # claim is derived rather than trusted. Section 3 builds ground truth from the
 # tree (see SCOPE IS CARGO'S TARGET MODEL below) and reds on any root this list
 # does not cover, naming it. A test directory split out tomorrow therefore reds
@@ -1617,20 +1617,6 @@ echo "--- Section 3: live scan of every Rust test root ---"
 _LIVE_ROOTS=(
     crates/*/tests
     gui/src-tauri/src/tests
-    # A test root under src/, and not reachable from the one above it. Its
-    # CONTENTS are tests -- 31 #[test]/#[tokio::test] fns in write_tools.rs --
-    # split out of debug_server.rs's `mod tests` for SIZE alone, and deliberately
-    # a CHILD of debug_server::tests rather than a sibling under src/tests/, so
-    # `use super::*` still reaches the private production items. That parentage is
-    # why recursing gui/src-tauri/src/tests never reaches it, and why the #6597
-    # review found it unscanned -- in the crate that produced all four flakes.
-    #
-    # ENUMERATED rather than globbed as `gui/src-tauri/src/*/tests`: a glob with
-    # one member today collapses to its literal pattern string the day that member
-    # moves, which _wallclock_assert_roots would then report as a missing root --
-    # a hard error for a tree that is actually fine. The completeness check below
-    # is what keeps the enumeration honest instead of a glob.
-    gui/src-tauri/src/debug_server/tests
     gui/src-tauri/tests
     tree-sitter-reify/tests
 )
@@ -1654,11 +1640,11 @@ assert "live scan: every _LIVE_ROOTS entry exists on disk" \
 # `crates/*/tests` that matched nothing still leaves the enumerated roots
 # behind, and the list would look plausible. Naming two crates known to hold
 # baselined sites means the list cannot shrink silently.
-# gui/src-tauri/src/debug_server/tests is named for a different reason: it is
-# the root the #6597 review found MISSING, so it is pinned by name as well as
-# by the general completeness check below -- a specific regression and a
-# general property, which are not the same assertion.
-for _s3_want in gui/src-tauri/src/tests gui/src-tauri/src/debug_server/tests \
+# The root the #6597 review found MISSING, gui/src-tauri/src/debug_server/tests,
+# is gone: its tests moved under gui/src-tauri/src/tests (task #6964), which
+# recursion reaches. A root like it reappearing is the general completeness
+# check's job below.
+for _s3_want in gui/src-tauri/src/tests \
                 gui/src-tauri/tests \
                 crates/reify-audit/tests crates/reify-fdm/tests \
                 tree-sitter-reify/tests; do

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::Diagnostic;
 use reify_expr::RealizedAnswer;
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind};
+use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
+use reify_ir::realized_query::RealizedQueryKind;
 use reify_ir::{
     GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, ValueMap, decode_direction,
 };
@@ -7368,23 +7369,10 @@ pub(crate) fn try_eval_resolve_selector(
     }
 }
 
-/// Feature → datum projection member names (geometric-relations ε): the four
-/// projections a realized feature's trait bundle carries, spelled once by
-/// [`DatumMember`]. LOCKSTEP with the compiler typing table
-/// (`datum_projection.rs` `Type::Geometry`/`Selector` arm) — these are exactly
-/// the members `datum_projection_result_type` resolves for a feature receiver.
-/// Used by [`is_feature_datum_projection_call`] to recognise feature→datum
-/// projection `MethodCall`s, leaving β's pure datum→datum projections (and any
-/// other method call) to the pure eval path.
-const FEATURE_DATUM_PROJECTION_MEMBERS: [&str; 4] = {
-    let [axis, plane, point, dir] = DatumMember::ALL;
-    [axis.as_str(), plane.as_str(), point.as_str(), dir.as_str()]
-};
-
-/// `true` iff `expr` is a feature→datum projection `MethodCall` — the
-/// geometric-relations ε `feature.axis`/`.plane`/`.point`/`.dir` family that
-/// [`try_eval_feature_datum_projection`] resolves. These are, like
-/// [`is_geometry_consumer_call`]'s builtins, resolvable ONLY via
+/// `true` iff `expr` is a feature→datum projection `MethodCall` — a
+/// `FeatureDatum` row of the datum-projection table (`reify_ir::datum_projection`)
+/// on a feature receiver, which [`try_eval_feature_datum_projection`] resolves.
+/// These are, like [`is_geometry_consumer_call`]'s builtins, resolvable ONLY via
 /// `engine_build.rs`'s `post_process_feature_datum_projections` — the pure
 /// `eval_datum_projection` (`reify-expr/src/lib.rs`) has no arm for a
 /// `Value::GeometryHandle`/`Value::Selector` receiver, so a feature→datum
@@ -7395,25 +7383,18 @@ const FEATURE_DATUM_PROJECTION_MEMBERS: [&str; 4] = {
 /// this build()-only class needs its own clause-8 classifier entry — mirrors
 /// `is_geometry_consumer_call`'s existing partition).
 ///
-/// Gated on the RECEIVER's static type (`object.result_type`), mirroring the
-/// compiler's own lowering decision (`datum_projection.rs`'s
-/// `datum_projection_result_type` `Type::Geometry | Type::Selector(_) |
-/// Type::AnySelector` arm) — NOT on method name alone: `dir` is ALSO a valid
-/// β pure datum→datum projection member (`Axis.dir`), resolved entirely by
-/// `eval_datum_projection` at plain eval time, so it must stay a plain
-/// (non-build-only) dependency when its receiver is a datum, not a feature.
+/// Gated on the RECEIVER's static type ([`ReceiverKind::of_type`]), NOT on
+/// method name alone: `dir` is ALSO a pure datum→datum projection member
+/// (`Axis.dir`), resolved entirely by `eval_datum_projection` at plain eval
+/// time, so it must stay a plain (non-build-only) dependency when its receiver
+/// is a datum, not a feature.
 pub(crate) fn is_feature_datum_projection_call(expr: &reify_ir::CompiledExpr) -> bool {
     matches!(
         &expr.kind,
         reify_ir::CompiledExprKind::MethodCall { object, method, args }
             if args.is_empty()
-                && FEATURE_DATUM_PROJECTION_MEMBERS.contains(&method.as_str())
-                && matches!(
-                    object.result_type,
-                    reify_core::Type::Geometry
-                        | reify_core::Type::Selector(_)
-                        | reify_core::Type::AnySelector
-                )
+                && ReceiverKind::of_type(&object.result_type) == Some(ReceiverKind::Feature)
+                && FeatureDatumMember::from_name(method).is_some()
     )
 }
 
@@ -7424,7 +7405,8 @@ pub(crate) fn is_feature_datum_projection_call(expr: &reify_ir::CompiledExpr) ->
 /// cell; the pure `eval_datum_projection` cannot evaluate it (it reaches the
 /// kernel, the construction history, and the dedup primitive), so it is resolved
 /// HERE, mirroring the `ResolveSelector` coercion in
-/// [`try_eval_resolve_selector`].
+/// [`try_eval_resolve_selector`]. The member is read from the datum-projection
+/// table's `FeatureDatum` rows ([`FeatureDatumMember::from_name`]).
 ///
 /// Resolves the receiver to its realized feature handle (or its hydrated
 /// selector) and asks `world` for the datum through
@@ -7456,7 +7438,7 @@ pub(crate) fn try_eval_feature_datum_projection(
             object,
             method,
             args,
-        } if args.is_empty() => (object.as_ref(), DatumMember::from_method(method)?),
+        } if args.is_empty() => (object.as_ref(), FeatureDatumMember::from_name(method)?),
         _ => return None,
     };
 
@@ -7522,7 +7504,7 @@ pub(crate) fn try_eval_feature_datum_projection(
 /// `world`'s answer to the datum `member` of `receiver`, `Undef` when it has
 /// none, with what the world reported moved into `diagnostics`.
 fn ask_feature_datum(
-    member: DatumMember,
+    member: FeatureDatumMember,
     receiver: reify_ir::Value,
     world: &RealizedWorld<'_>,
     diagnostics: &mut Vec<Diagnostic>,

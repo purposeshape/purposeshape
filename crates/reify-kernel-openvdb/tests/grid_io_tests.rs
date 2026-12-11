@@ -16,7 +16,6 @@
 /// presence, non-degenerate bounds, per-axis spacing, structural span/spacing
 /// alignment, and active-voxel count under the canonical isotropic FloatGrid
 /// contract.
-#[cfg(has_openvdb)]
 #[test]
 fn vdb_grid_round_trip_preserves_metadata_and_active_count() {
     use reify_kernel_openvdb::{OpenVdbKernel, ingest::read_vdb_file};
@@ -231,7 +230,6 @@ fn vdb_grid_round_trip_preserves_metadata_and_active_count() {
 ///
 /// Any of these saturate to the POSITIVE band-limit value, flipping the
 /// negative-SDF assertion below.
-#[cfg(has_openvdb)]
 #[test]
 fn vdb_round_trip_data_layout_is_axis0_x_outermost() {
     use reify_expr::interp::{InterpolationMethod, interpolate_3d};
@@ -365,7 +363,6 @@ fn vdb_round_trip_data_layout_is_axis0_x_outermost() {
 /// Regression guard: any future revision that re-introduces an in-place
 /// `setName` (or any other mutation) on the registered grid inside
 /// `write_vdb_grid_ffi` will flip the assertion.
-#[cfg(has_openvdb)]
 #[test]
 fn write_vdb_grid_does_not_mutate_registered_handle_grid_name() {
     use reify_kernel_openvdb::OpenVdbKernel;

@@ -630,7 +630,9 @@ impl<'d> Pass<'d> {
                         read.writer.absorb(&names);
                     }
                 }
-                (_, ReferenceRoot::Element, _) => {}
+                // A purpose's read of its subject is no read of the table
+                // it is written in, and bears on no owner (PRD 5.6 item 10).
+                (_, ReferenceRoot::Element | ReferenceRoot::Subject(_), _) => {}
             }
         }
         read
@@ -855,8 +857,9 @@ fn unlisted(frame: Frame<'_>, table: &MemberTable, anchored: &Anchored) -> Vec<U
     found
 }
 
-/// The unknowns written as an applied constraint definition's `auto`
-/// argument, or as a constructor's that has no anchor in `anchored`, in the
+/// The unknowns written as an applied constraint definition's or an applied
+/// purpose's `auto` argument, or as a constructor's that has no anchor in
+/// `anchored`, in the
 /// units of `table`'s members, in `frame`, and with `arguments` those its
 /// subs' arguments write.
 fn unlisted_in_units(
@@ -877,6 +880,17 @@ fn unlisted_in_units(
                 }
                 units.extend(argument_units(argument));
             }
+        }
+        if member.kind == MemberKind::AppliedPurpose {
+            found.extend(
+                member
+                    .arguments
+                    .iter()
+                    .filter(|argument| argument.unknown)
+                    .map(|argument| UnlistedUnknown::PurposeArgument {
+                        parameter: argument.parameter.clone(),
+                    }),
+            );
         }
         if arguments {
             for written in written_instances(member) {

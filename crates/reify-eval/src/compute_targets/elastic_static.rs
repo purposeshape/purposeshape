@@ -317,11 +317,7 @@ pub(crate) struct CantileverFeaSolve {
 /// Emit a `SolverProgressUpdate` on iteration 1 and every `PROGRESS_STRIDE`
 /// iterations thereafter, bounding IPC overhead for non-converging solves
 /// (e.g. max_iter=2000 → ≤200 sink calls rather than 2000).
-///
-/// Exposed `pub(crate)` so integration tests can assert cadence without
-/// duplicating the constant.  Re-exported via `#[doc(hidden)] pub use` in
-/// `lib.rs` for tests/ access.
-pub const PROGRESS_STRIDE: usize = 10;
+const PROGRESS_STRIDE: usize = 10;
 
 /// CG solver iteration limit shared between `solve_cantilever_fea` (which configures
 /// `CgSolverOptions`) and the trampoline's `classify_convergence` call.
@@ -1024,7 +1020,6 @@ pub fn solve_elastic_static_trampoline(
     // Emit every PROGRESS_STRIDE iterations (and always on iter 1) to bound IPC
     // overhead — a non-converging solve with max_iter=2000 fires at most
     // ~200 emit calls rather than 2000.  The cancel poll is unaffected.
-    // (`PROGRESS_STRIDE` is the module-level pub(crate) const above.)
     let mut progress_closure = |iter: usize, residual: f64| -> CgIterationControl {
         if let Some(ref sink) = ctx_sink
             && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
@@ -2105,7 +2100,7 @@ pub(crate) fn has_usable_realized_solver_mesh(
 ///   design_decision[6]). A side with NO `target` (`None`) emits nothing.
 ///
 /// The face handles are resolved at BUILD time
-/// (`bc_resolve::resolve_selector_faces`, live kernel) and threaded onto the
+/// (`topology_selectors::resolve`, live kernel) and threaded onto the
 /// Load/Support `target` field; this helper runs in the kernel-less trampoline
 /// and only maps already-resolved handles → node indices (design_decision[3]).
 pub(crate) fn loads_supports_to_bc_node_sets(
@@ -2236,8 +2231,7 @@ fn target_node_set(
 /// top/mid/bottom are sampled at the SAME mesh nodes (MITC3+ per-element
 /// integration points share the element geometry), so reusing mid's
 /// `SampledField` grid/bounds/spacing is physically correct, not a shortcut.
-/// Mirrors the metadata-clone/data-swap pattern in `reify-stdlib/src/fea.rs`
-/// (`out_stress_sf` construction at ~line 281).
+/// Each channel is built by [`SampledField::with_data`] on mid's grid.
 ///
 /// # Defensive fallback
 ///
@@ -2303,17 +2297,7 @@ fn build_channel_field(template: &Value, data: Vec<f64>, name: &str) -> Value {
             name,
         );
         if data.len() == expected_len {
-            let channel_sf = SampledField {
-                name: name.to_string(),
-                kind: sf.kind,
-                bounds_min: sf.bounds_min.clone(),
-                bounds_max: sf.bounds_max.clone(),
-                spacing: sf.spacing.clone(),
-                axis_grids: sf.axis_grids.clone(),
-                interpolation: sf.interpolation,
-                data,
-                oob_emitted: AtomicBool::new(false),
-            };
+            let channel_sf = sf.with_data(name, data);
             return Value::Field {
                 domain_type: domain_type.clone(),
                 codomain_type: codomain_type.clone(),
@@ -4195,7 +4179,7 @@ fn element_stress_anisotropic(
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "element_stress_anisotropic: degenerate tet |det J| = {:.3e} \
-         (must be > {:.3e} and finite — see PRD task #21 for the future diagnostic path)",
+         (must be > {:.3e} and finite)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );

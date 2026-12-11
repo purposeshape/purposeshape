@@ -20,7 +20,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, TaskMetadata, TrackedFiles,
 };
-use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::Path;
 use tempfile::TempDir;
@@ -96,9 +95,8 @@ impl Project {
     fn check_with(&self, git: &MockGitOps) -> Vec<Finding> {
         let tracked =
             TrackedFiles::new(self.tracked.clone()).expect("a fixture tracks at least one file");
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jcodemunch = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(self.root.path().to_path_buf(), &conn, git, &jcodemunch)
+        let ctx = AuditContext::new(self.root.path().to_path_buf(), git, &jcodemunch)
             .with_tasks(self.tasks.clone());
         reify_audit::pprdstatus::check(&ctx, &tracked)
     }

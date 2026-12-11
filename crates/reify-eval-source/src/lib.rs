@@ -7,6 +7,7 @@
 //! resolver; its diagnostics are not forwarded, since the two lowerings
 //! disagree by design on what compiles.
 
+mod applied_constraint;
 mod auto_anchors;
 mod auto_placement;
 mod braces;
@@ -32,13 +33,23 @@ mod member_table;
 mod module_context;
 mod objective;
 mod program_modules;
+mod purpose_application;
+mod purpose_body;
+mod purpose_definition;
+mod purpose_parameters;
 mod reached_functions;
 mod recursion;
 mod reference_table;
 mod refusal;
+mod specialisation;
+mod specialisation_reports;
 mod stdlib_modules;
+mod structure_names;
+mod subject_path;
+mod subject_reads;
 mod table_collections;
 mod table_reads;
+mod type_arguments;
 mod unit;
 mod unit_content;
 mod unit_id;
@@ -55,7 +66,7 @@ pub use can_read::written_with_braces;
 pub use constructor_auto::ConstructorAuto;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;
-pub use definition_list::{Definition, DefinitionList, Marks};
+pub use definition_list::{Definition, DefinitionForm, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
 pub use guard::Guard;
 pub use member_kind::MemberKind;
@@ -63,9 +74,12 @@ pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
 };
 pub use objective::Sense;
+pub use purpose_application::AppliedPurpose;
+pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
 pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};
+pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
 pub use unit::{Argument, ArgumentScope, Unit, Units};
 pub use unit_content::UnitContent;
 pub use unit_id::UnitId;

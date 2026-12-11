@@ -1,8 +1,6 @@
 //! Helpers shared by two or more `harness_occt_kernel` members. A leaf: it imports no
 //! member.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 

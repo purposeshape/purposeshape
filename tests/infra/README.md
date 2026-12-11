@@ -79,8 +79,8 @@ behaviour-preserving move, not new authorship, consistent with the policy's
 
 ## Shared test helpers
 
-All test files (except `test_tree_sitter_pipeline.sh`, see below) source
-`test_helpers.sh` for the `assert()` / `test_summary()` pattern:
+All test files source `test_helpers.sh` for the `assert()` / `test_summary()`
+pattern:
 
 ```bash
 source "$SCRIPT_DIR/test_helpers.sh"
@@ -89,10 +89,6 @@ assert "my condition" test -f "$SOME_FILE"
 # ...
 test_summary   # exits 0 if all passed, 1 if any failed
 ```
-
-`test_tree_sitter_pipeline.sh` uses its own richer assert API (colored output,
-`assert_cmd_success` / `assert_cmd_fails`, trap-based cleanup) and is intentionally
-excluded from the shared module.
 
 ## CI wiring
 
@@ -788,9 +784,10 @@ target dir, or a wait on the build-directory lock, can push it past the bound.
 That is the same infrastructure verdict: a column-0
 `@@REIFY_INFRA_UNAVAILABLE@@ kind=cargo_timeout` line on stderr, then exit 75.
 It is never a SKIP (a vacuous pass) and never a FAIL.
-`test_tree_sitter_pipeline.sh`'s `run_guarded_cargo_check` is the first user.
-That suite stops at the first such case, because each timeout spends 300s of
-its 30m selective-infra wall, and an assertion that already FAILed still wins.
+`tree_sitter_test_lib.sh`'s `run_guarded_cargo_check` is the first user, through
+`test_tree_sitter_build_rs.sh`. That member stops at the first such case,
+because each timeout spends 300s of its 30m selective-infra wall, and an
+assertion that already FAILed still wins.
 A build that hangs on a real defect also reads as 75, on every run: the guard
 prints the tail of cargo's output so a lock wait can be told from a hang.
 
@@ -833,6 +830,9 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `run-all-spawn-weights.manifest` | Expected durations of the heavy pool members, read by `run-all-spawn-order-lib.sh` |
 | `test_run_all_spawn_order.sh` | Tests the pool's spawn order: the lib, `run_all.sh` starting its pool heaviest-first, and the tracked weights file |
 | `test_run_all_spawn_order.py` | Its stdlib-unittest body |
+| `run-all-ledger-paths-lib.sh` | Shared library: where the flaky ledger (`run_all_flaky_ledger_path`) and the content-skip state (`run_all_skip_state_path`) live; with `REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1`, in the verify host's own main checkout, and `run_all_ledgers_main_checkout_unresolved` reports a knob that resolved none |
+| `test_run_all_ledger_paths.sh` | Tests the ledger-path lib against a main checkout and a linked worktree of it |
+| `test_run_all_ledger_paths.py` | Its stdlib-unittest body |
 | `adoption_ratchet.py` | Adoption-ratchet engine and report CLI |
 | `adoption-ratchet.manifest` | Adoption-ratchet rows (grammar in its header) |
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
@@ -862,7 +862,13 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_setup_worktree_debug_port.sh` | Tests `allocate_free_port()` and `scripts/setup-worktree-debug-port.sh` |
 | `test_sync_comments_grep.sh` | Tests sync_comments grep pattern correctness |
 | `test_test_helpers.sh` | Tests the `test_helpers.sh` shared library |
-| `test_tree_sitter_pipeline.sh` | Integration tests for `scripts/tree-sitter-generate.sh` |
+| `tree_sitter_test_lib.sh` | Shared library of the tree-sitter members: the `ts_case` / `ts_run_cases` runner (per-case cleanup, the #10144 build-input mtime guard, stop at the first INFRA case) and `run_guarded_cargo_check` |
+| `test_tree_sitter_test_lib.sh` | Tests `tree_sitter_test_lib.sh`'s runner, guard and cargo adapter |
+| `test_tree_sitter_test_lib.py` | Its stdlib-unittest body |
+| `test_tree_sitter_pipeline.sh` | The tree-sitter pipeline's place in `verify.sh`'s plans (generation, the freshness leaves' placement and LD scrub) and its infra-test routing |
+| `test_tree_sitter_freshness.sh` | Tests `scripts/tree-sitter-freshness.sh`: its inputs, check and ensure verdicts and test-only overrides |
+| `test_tree_sitter_generate_stamp.sh` | Tests `scripts/tree-sitter-generate.sh`: its stamps, regeneration, failure handling and untracked outputs |
+| `test_tree_sitter_build_rs.sh` | Tests `tree-sitter-reify/build.rs` on a fixture crate: generation into `$OUT_DIR`, rerun triggers, the repair of a stale archive |
 | `verify_events.py` | Stdlib reader and CLI for the `REIFY_VERIFY_EVENT_LOG` verify event channel |
 | `test_verify_events.sh` | Tests the verify event channel: its writers, member isolation and `verify_events.py` |
 | `test_verify_events.py` | Its stdlib-unittest body |

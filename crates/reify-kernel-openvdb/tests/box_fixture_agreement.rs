@@ -8,8 +8,7 @@
 //! outward-wound only under one corner order. Comparing the two builders at the
 //! origin pins this crate's corner order to that contract.
 //!
-//! Pure fixture data, so no `cfg(has_openvdb)` gate: it runs whether or not the
-//! OpenVDB library was found.
+//! Pure fixture data: no test here drives the OpenVDB library.
 
 use reify_kernel_openvdb::test_fixtures::{axis_aligned_box, box_mesh, vertex_and_triangle_arrays};
 use reify_test_support::mesh_fixtures::prismatic_box_mesh;

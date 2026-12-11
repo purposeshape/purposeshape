@@ -2,8 +2,6 @@
 //! circular and arbitrary patterns, mirror, uniform and non-uniform scale, rotate-around and
 //! `AffineApply`.
 
-#![cfg(has_occt)]
-
 use crate::support::assert_operation_fails_with;
 use reify_ir::{BRepKind, GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
@@ -12,7 +10,7 @@ use reify_kernel_occt::OcctKernel;
 // `[x0,y0,z0,x1,y1,z1,...]` vertex buffer) is shared via
 // `reify_test_support::mesh_aabb` (task 4959 dedup). Distinct from
 // `ffi::ffi::query_bbox` (which computes the exact-geometry AABB via
-// `BRepBndLib::Add`) — this reads the tessellation directly, so the
+// `BRepBndLib::AddOptimal`) — this reads the tessellation directly, so the
 // result is bounded by the tessellation deflection passed to
 // `OcctKernel::tessellate`, not `Precision::Confusion()`.
 use reify_test_support::mesh_aabb;

@@ -512,8 +512,7 @@ mod tests {
         MedialMask, MidSurfaceMesh, RegionClassification, RegionInfo, SegmentationError,
         SegmentationOptions, SegmentationResult, SingleBodyMask, segment_regions,
     };
-    use reify_ir::value::{InterpolationKind, SampledField, SampledGridKind};
-    use std::sync::atomic::AtomicBool;
+    use reify_ir::value::SampledField;
 
     // ── Test helpers (mirrored from mid_surface.rs) ───────────────────────────
 
@@ -521,33 +520,14 @@ mod tests {
     /// `φ(x,y,z) = |z| - half_thickness_voxels` on an N×N×N grid
     /// centred at the origin with unit spacing.
     fn slab_sdf_3d(half_thickness_voxels: f64, voxel_count: usize) -> SampledField {
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-        let axis_grid: Vec<f64> = (0..n)
-            .map(|idx| bounds_min + (idx as f64) * spacing)
-            .collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &_x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    data.push(z.abs() - half_thickness_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-{half_thickness_voxels}-{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        let bounds_min = -(voxel_count as f64 - 1.0) / 2.0;
+        SampledField::from_fn_3d(
+            format!("slab-{half_thickness_voxels}-{voxel_count}"),
+            [bounds_min; 3],
+            [1.0; 3],
+            [voxel_count; 3],
+            |[_, _, z]| z.abs() - half_thickness_voxels,
+        )
     }
 
     /// Build the centerline MedialMask for a z-slab on an N×N×N grid:

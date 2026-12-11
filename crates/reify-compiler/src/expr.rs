@@ -52,8 +52,7 @@ use super::*;
 // name-only precheck — see the ladder arm below for why the call site needs it.
 use crate::builtin_registry::{registry_owns, registry_result_type};
 use crate::datum_projection::{
-    datum_projection_result_type, datum_projection_unavailable_hint, DatumProjectionResolution,
-    DATUM_PROJECTION_MEMBERS,
+    DatumProjectionResolution, datum_projection_result_type, datum_projection_unavailable_hint,
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
@@ -66,9 +65,12 @@ use crate::overload_resolution::{
     resolve_function_overload, try_default_padding,
 };
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
+use crate::type_resolution::nameable_enums;
 use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
+use reify_ir::ReflectiveQueryKind;
+use reify_ir::datum_projection::DatumMember;
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -1150,26 +1152,6 @@ fn resolve_cluster_inner_member(
 /// Also used by the general method-call path to infer result types for collection methods.
 const COLLECTION_AGGREGATION_MEMBERS: &[&str] = &["count", "sum", "keys", "values"];
 
-/// Reflective aggregation member names for purpose subjects.
-///
-/// When a purpose body accesses `subject.<name>` where `subject` has type
-/// `StructureRef(_)` and `<name>` is in this list, the compiler emits an empty
-/// `ListLiteral` with `result_type = Type::List(Box::new(Type::dimensionless_scalar()))`.
-///
-/// Semantics:
-/// - Compile-time only: runtime expansion of the list elements against the bound
-///   entity's actual params is deferred to a follow-up task.
-/// - The empty list means `forall p in subject.params: ...` evaluates vacuously
-///   true at eval time, which is safe and anti-cascade-consistent.
-/// - `Type::dimensionless_scalar()` element type is future-proof; a later task can refine to
-///   `List<ParamRef>` without changing call-site patterns.
-///
-/// Deferred names (documented in `crates/reify-mcp/src/tools/chunks/purposes.md`
-/// but not yet exercised by `examples/m5_purpose.ri`): `sub_entities`, `ports`,
-/// `constraints`. Add them here and to the activation-time expansion when ready.
-const PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS: &[&str] =
-    &["params", "geometric_params", "material_params"];
-
 /// Structural-query accessor names on `self` in entity scope.
 ///
 /// When a structure body accesses `self.<name>` where `<name>` is in this list
@@ -1218,24 +1200,24 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
     }
 }
 
-/// Map a determinacy-intrinsic name to its reflective member name.
+/// Map a determinacy-intrinsic name to the reflective query it desugars over.
 ///
-/// Returns the `PurposeReflectiveAggregation` member name for the two
+/// Returns the `PurposeReflectiveAggregation` query kind for the two
 /// compiler-sugar intrinsics (task-4197 α):
 ///
-/// - `"AllParamsDetermined"`   → `Some("params")`
-/// - `"AllGeometryDetermined"` → `Some("geometric_params")`
+/// - `"AllParamsDetermined"`   → `Some(ReflectiveQueryKind::Params)`
+/// - `"AllGeometryDetermined"` → `Some(ReflectiveQueryKind::GeometricParams)`
 /// - anything else             → `None`
 ///
-/// This is the **single source of truth** for the intrinsic→member mapping.
+/// This is the **single source of truth** for the intrinsic→query mapping.
 /// It is consulted by:
-/// 1. `traits.rs::desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
+/// 1. `traits.rs::try_desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
 /// 2. `expr.rs::compile_expr_guarded` FunctionCall arm — scope guard that fires
 ///    for any intrinsic call that reaches `compile_expr` without desugaring.
-pub(crate) fn determinacy_intrinsic_member(name: &str) -> Option<&'static str> {
+pub(crate) fn determinacy_intrinsic_query(name: &str) -> Option<ReflectiveQueryKind> {
     match name {
-        "AllParamsDetermined" => Some("params"),
-        "AllGeometryDetermined" => Some("geometric_params"),
+        "AllParamsDetermined" => Some(ReflectiveQueryKind::Params),
+        "AllGeometryDetermined" => Some(ReflectiveQueryKind::GeometricParams),
         _ => None,
     }
 }
@@ -1576,15 +1558,17 @@ pub(crate) fn compile_expr_guarded_with_expected(
 
 /// The enum `object` names when `object.member` is an enum access: the
 /// parser's own rule (an identifier naming a known enum, then `.V`), applied
-/// with the compile env's bound enum set. The parser knows only the enum names
-/// it was seeded with, so an imported enum's `E.V` arrives here as a member
-/// access (PRD resolution-unification D-9).
+/// with the compile env's [`nameable_enums`]. The parser knows only the enum
+/// names it was seeded with, so an imported enum's `E.V` arrives here as a
+/// member access (PRD resolution-unification D-9).
 fn enum_access_type_name<'e>(
     object: &'e reify_ast::Expr,
     enum_defs: &[reify_ir::EnumDef],
 ) -> Option<&'e str> {
     match &object.kind {
-        reify_ast::ExprKind::Ident(name) if enum_defs.iter().any(|e| e.name == *name) => Some(name),
+        reify_ast::ExprKind::Ident(name) if nameable_enums(enum_defs).any(|e| e.name == *name) => {
+            Some(name)
+        }
         _ => None,
     }
 }
@@ -1598,8 +1582,7 @@ fn compile_enum_access(
     enum_defs: &[reify_ir::EnumDef],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // Look up the enum type in the registry
-    if let Some(enum_def) = enum_defs.iter().find(|e| e.name == type_name) {
+    if let Some(enum_def) = nameable_enums(enum_defs).find(|e| e.name == type_name) {
         if enum_def.contains_variant(variant) {
             CompiledExpr::literal(
                 Value::enum_unit(type_name, variant),
@@ -2521,7 +2504,7 @@ fn compile_expr_guarded_with_expected_inner(
             // (e.g. inside a structure or function body).  Emit
             // `E_DETERMINACY_INTRINSIC_SCOPE` and return a non-cascading poison
             // literal; do NOT fall through to overload resolution (invariant A3).
-            if determinacy_intrinsic_member(name).is_some() {
+            if determinacy_intrinsic_query(name).is_some() {
                 return make_poison_literal(
                     diagnostics,
                     Diagnostic::error(format!(
@@ -4171,11 +4154,13 @@ fn compile_expr_guarded_with_expected_inner(
                         t
                     } else if is_orientation_typed_fn(name) {
                         // Orientation / transform / frame constructor family
-                        // (task 5344) — 18 names, each with a FIXED nominal
+                        // (task 5344) — each name has a FIXED nominal
                         // result type. Eval dispatch is name-based in
                         // reify_stdlib (orientation::eval_orientation for
                         // orient_*, geometry::eval_geometry for the
-                        // frame/transform names); the call STAYS a FunctionCall.
+                        // frame/transform names, and
+                        // axis_line_rotation::eval_axis_line_rotation for
+                        // rotation_about / c2_about); the call STAYS a FunctionCall.
                         //
                         // Set the cell type up-front. This REPLACES the wrong
                         // first-arg fallback below, which mistyped every call
@@ -4600,11 +4585,12 @@ fn compile_expr_guarded_with_expected_inner(
                             // an otherwise-unresolved member naming an intrinsic
                             // self-datum (origin/frame/x/y/z/xy_plane/yz_plane/
                             // zx_plane) projects the structure's own identity frame.
-                            // Resolve the codomain via the η projection-table
-                            // StructureRef arm and lower to the SAME `MethodCall`
-                            // node shape β uses (receiver = the `__self`
-                            // StructureRef ref, method = member, no args) so
-                            // reify-eval's self-datum projection path dispatches it.
+                            // Resolve the codomain via the datum-projection
+                            // table's `ReceiverKind::StructureAnchor` rows and
+                            // lower to the SAME `MethodCall` node shape β uses
+                            // (receiver = the `__self` StructureRef ref, method =
+                            // member, no args) so reify-eval's self-datum
+                            // projection path dispatches it.
                             // Placed alongside STRUCTURAL_QUERY_ACCESSORS (the
                             // sibling built-in-on-self surface), before it — the two
                             // name sets are disjoint, so order is unobservable.
@@ -7441,21 +7427,17 @@ fn member_access_on_structure_like(
         && !scope.is_entity_scope
         && let Some(param_root) = scope.purpose_param_root(&id.member)
     {
-        if PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS.contains(&member) {
+        if let Some(query_kind) = ReflectiveQueryKind::from_member_name(member) {
             // Reflective-aggregation placeholder (task-2289).
             //
             // Emits the marker variant `PurposeReflectiveAggregation`,
             // which `Engine::activate_purpose` (in
             // `crates/reify-eval/src/engine_purposes.rs`) walks and
             // replaces with a populated `ListLiteral` of `ValueRef`s
-            // built from `CompiledPurpose.resolved_queries`. For the
-            // currently-resolved `params` query that yields the bound
-            // entity's param cells, flipping `forall p in
-            // subject.params: determined(p)` from a vacuous-true
-            // result to a real check. For `geometric_params`/
-            // `material_params` the activation walk currently emits an
-            // empty list (no resolved query — task-1904 follow-up
-            // territory), preserving today's vacuous-true behaviour.
+            // built from `CompiledPurpose.resolved_queries`. Each
+            // reflective query yields the bound entity's admitted cells,
+            // flipping `forall p in subject.params: determined(p)` from
+            // a vacuous-true result to a real check.
             //
             // The compile-time placeholder element type stays
             // `List<Real>`; activation refines each element's
@@ -7466,7 +7448,7 @@ fn member_access_on_structure_like(
             // `crates/reify-eval/tests/purpose_activation.rs`.
             return CompiledExpr::purpose_reflective_aggregation(
                 id.member.clone(),
-                member.to_string(),
+                query_kind,
                 Type::List(Box::new(Type::dimensionless_scalar())),
             );
         } else {
@@ -7651,17 +7633,18 @@ fn member_access_on_structure_like(
         // (`a.frame`, `a.origin`, `a.xy_plane`, …): origin/frame/x/y/z/
         // *_plane are NOT declared members of the sub's structure, but
         // every `StructureRef` carries the intrinsic identity-frame datums
-        // (the datum_projection `StructureRef` arm, η step-6). Resolve the
-        // codomain via that table and lower to the SAME cross-sub datum-
-        // access shape a declared member uses below (`IndexAccess { ValueRef
-        // (sub), Literal(String(member)) }`) — the node `reify-eval`'s
+        // (the datum-projection table's `ReceiverKind::StructureAnchor`
+        // rows, whose `SelfDatum` binding evaluates only `self.<datum>`).
+        // Resolve the codomain via those rows and lower to the SAME cross-sub
+        // datum-access shape a declared member uses below (`IndexAccess {
+        // ValueRef(sub), Literal(String(member)) }`) — the node `reify-eval`'s
         // `decode_operand` decodes as a sub datum and the relate-solve
         // grounds/places against (e.g. `ground(a)` → `fasten(a.frame,
         // self.frame)`). Placed BEFORE the "no member" poison so an
         // intrinsic datum is accepted; a user-declared member of the same
         // name still shadows (`member_known` is true → this is skipped and
-        // the declared-member path runs). TraitObject receivers do not
-        // match the `StructureRef` arm → `Unavailable` → unchanged.
+        // the declared-member path runs). TraitObject receivers have no
+        // `StructureAnchor` rows → `Unavailable` → unchanged.
         if !member_known
             && let DatumProjectionResolution::Resolved(datum_type) =
                 datum_projection_result_type(&compiled_obj.result_type, member)
@@ -7853,7 +7836,7 @@ fn member_access_on_type_param(
 /// Factored out of `member_access_on_datum` and `member_access_on_feature`
 /// (reviewer amendment, code_reuse_duplication): both callers guard entry
 /// with their own distinct receiver-kind condition
-/// (`DATUM_PROJECTION_MEMBERS.contains` for a datum receiver;
+/// (`DatumMember::from_name(member).is_some()` for a datum receiver;
 /// `!COLLECTION_AGGREGATION_MEMBERS.contains` for a feature receiver) but,
 /// once inside, resolved the projection via a byte-identical
 /// `match datum_projection_result_type(...)` — the pre-ε1-step-4 code shared
@@ -7884,7 +7867,7 @@ fn resolve_datum_projection_or_poison(
             if let Some(hint) =
                 datum_projection_unavailable_hint(&compiled_obj.result_type, member)
             {
-                message.push_str(&format!("; use {hint}"));
+                message.push_str(&format!("; use .{}", hint.as_str()));
             }
             make_poison_literal(
                 diagnostics,
@@ -7935,10 +7918,10 @@ fn member_access_on_datum(
     // `<datum>.<member>` where the receiver is a datum type
     // (Axis/Plane/Frame/Direction) — or a `Point`, which has no datum
     // projections — and `<member>` is a recognized datum-projection
-    // member name (`DATUM_PROJECTION_MEMBERS`). Consults the projection
-    // table (`datum_projection.rs`, the single source of truth) to
-    // type-check and lower the projection per the "implicit projection
-    // iff unique" rule.
+    // member name (a `DatumMember`). Consults the projection table
+    // (`reify_ir::datum_projection`, the single source of truth, through
+    // `datum_projection.rs`'s typing view) to type-check and lower the
+    // projection per the "implicit projection iff unique" rule.
     //
     // Placement: AFTER the StructureRef/TraitObject field-projection
     // branch above (a datum is neither) and BEFORE the collection-
@@ -7952,7 +7935,7 @@ fn member_access_on_datum(
     // becomes a `MethodCall` (method = projection name, no args); eval
     // dispatches the datum-projection method names on datum Values
     // (the projection member names are disjoint from count/sum/keys/values).
-    if DATUM_PROJECTION_MEMBERS.contains(&member) {
+    if DatumMember::from_name(member).is_some() {
         return resolve_datum_projection_or_poison(compiled_obj, member, span, diagnostics);
     }
     member_access_aggregation_or_unsupported(compiled_obj, member, span, diagnostics)
@@ -7974,7 +7957,7 @@ fn member_access_on_feature(
     // datum their trait bundle carries (`feature.axis : Axis`,
     // `.plane : Plane`, `.point : Point3<Length>`, `.dir : Direction`;
     // design §2.2). Whereas a β *datum* receiver only enters here for a
-    // recognized projection member (`DATUM_PROJECTION_MEMBERS`), a feature
+    // recognized projection member (a `DatumMember`), a feature
     // receiver enters for *any* non-aggregation member: a geometry/selector
     // has no other member-access semantics, so every such `.member` is a
     // feature→datum projection attempt and an unrecognized one
@@ -10522,10 +10505,10 @@ structure S {
     }
 
     /// (c) A datum receiver (`Axis`) accessed with a member that is neither a
-    /// recognized datum-projection member (`DATUM_PROJECTION_MEMBERS`) nor a
+    /// recognized datum-projection member (a `DatumMember`) nor a
     /// collection-aggregation member must fall through PAST the datum-
     /// projection arm entirely — that arm only fires for a RECOGNIZED member
-    /// (guard: `receiver_is_datum && DATUM_PROJECTION_MEMBERS.contains(...)`)
+    /// (guard: `DatumMember::from_name(member).is_some()`)
     /// — to the generic poison tail, NOT `DatumProjectionUnavailable` (that
     /// code is reserved for a recognized-but-inapplicable projection, e.g.
     /// `point.dir`). Proves the datum fall-through residual routes to the

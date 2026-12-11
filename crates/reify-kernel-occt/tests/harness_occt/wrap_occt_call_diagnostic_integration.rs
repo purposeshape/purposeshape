@@ -11,8 +11,6 @@
 //! vector reaches the C++ wrapper where `gp_Dir(0,0,0)` raises
 //! `gp_VectorWithNullMagnitude` (a `Standard_Failure` subclass).
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
 

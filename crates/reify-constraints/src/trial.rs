@@ -225,9 +225,10 @@ pub(crate) fn build_trial_values(model: &TrialModel<'_>, x: &[f64]) -> ValueMap 
 ///    only a dependent cell evaluates to a non-`Bool` and is never able to
 ///    prune. It passes only the cells not yet exact at its depth.
 ///
-/// A fourth (ζ's mixed outer loop) is expected. Do NOT copy this body into a
-/// caller: the two invariants a copy silently loses are consumption in STORED
-/// topological order with the `EvalContext` rebuilt against the RUNNING map
+/// ζ's mixed outer loop (`mixed_solve`) folds each enumerated leaf through
+/// `build_scoring_values`, so it is no fourth consumer. Do NOT copy this body
+/// into a caller: the two invariants a copy silently loses are consumption in
+/// STORED topological order with the `EvalContext` rebuilt against the RUNNING map
 /// each iteration (PRD §6.3 single-authority-on-order), and the
 /// `is_solver_owned` guard that stops a fold from clobbering a trial auto.
 ///

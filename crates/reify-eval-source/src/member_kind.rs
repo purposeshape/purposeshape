@@ -16,7 +16,10 @@ pub enum MemberKind {
     /// which gives no verdict. The lowering tells it from a constraint, since
     /// that takes the definition's collections.
     CountConstraint,
-    /// `constraint Name(..)`, applying a `constraint def`.
+    /// `constraint Name(..)`, applying a `constraint def`; in a purpose's
+    /// body, where the grammar has no such line, a constraint whose
+    /// expression is a call of a constraint definition. The lowering tells
+    /// that from a constraint, since it takes the names the module binds.
     AppliedConstraintDefinition,
     /// `purpose Name(..)`, applying a purpose.
     AppliedPurpose,

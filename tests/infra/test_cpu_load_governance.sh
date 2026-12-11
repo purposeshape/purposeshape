@@ -1875,6 +1875,41 @@ EOF_SETPRIV_SHIM
         test "$_fixture_hold5b_rc" -eq 0
     _fixture_hold_reap_tree "$_fixture_hold_victim5"
     _fixture_hold_reap_tree "$_fixture_hold_ready5"
+
+    # ── group 6: a worker handle that dies without forwarding TERM must not leave
+    # its spinner burning.  GNU timeout 9.4 does exactly that when a TERM lands
+    # between its fork and its record of the child's pid: it _exits without
+    # signalling the child.  SIGKILL of the handle places the same death
+    # deterministically, so every spinner must end through its own parent-death
+    # anchor.
+    _fixture_hold_ready6="$WORK/fixture-hold-ready-6"
+    _fixture_hold_spinners6="$WORK/fixture-hold-spinners-6"
+    bash "$FIXTURE" "$_ROW4_CONFINE_W" 0 --pin-cpus "$_ROW4_CONFINE_CPUS" \
+        --ready-file "$_fixture_hold_ready6" >/dev/null 2>&1 &
+    _fixture_hold_pid6=$!
+
+    _fixture_hold6a_rc=0
+    _row4_await_ready 30 "$_fixture_hold_ready6" || _fixture_hold6a_rc=$?
+    if [ "$_fixture_hold6a_rc" -eq 0 ]; then
+        _row4_collect_spinners 30 "$_fixture_hold_ready6" "$_fixture_hold_spinners6" \
+            || _fixture_hold6a_rc=$?
+    fi
+    assert "FIXTURE-HOLD-6a: the burn reports ready and every worker handle has a spinner child (rc ${_fixture_hold6a_rc}; spinners=$(tr '\n' ',' < "$_fixture_hold_spinners6" 2>/dev/null || true); the 30 s deadline is an anti-hang guard only); precondition of -6b" \
+        test "$_fixture_hold6a_rc" -eq 0
+
+    if [ "$_fixture_hold6a_rc" -ne 0 ]; then
+        assert "FIXTURE-HOLD-6b: burn not ready or a spinner was never found (HOLD-6a rc ${_fixture_hold6a_rc}) -- vanish check not run" \
+            false
+    else
+        while IFS= read -r _fixture_hold6_handle; do
+            kill -KILL "$_fixture_hold6_handle" 2>/dev/null || true
+        done < "$_fixture_hold_ready6"
+        _fixture_hold6b_rc=0
+        _row4_await_vanished 30 "$_fixture_hold_spinners6" || _fixture_hold6b_rc=$?
+        assert "FIXTURE-HOLD-6b: after SIGKILL of every worker handle, which forwards nothing to its spinner, every spinner has vanished (rc ${_fixture_hold6b_rc}; the 30 s deadline is an anti-hang guard only)" \
+            test "$_fixture_hold6b_rc" -eq 0
+    fi
+    _fixture_hold_reap "$_fixture_hold_pid6" "$_fixture_hold_ready6" "$_fixture_hold_spinners6"
 fi
 
 # ----------------------------------------------------------------------------

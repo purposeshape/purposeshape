@@ -1,8 +1,6 @@
 //! The capabilities `OcctKernelHandle` serves are exactly the sub-traits its
 //! source implements, and its flat capability overrides agree with them.
 
-#![cfg(has_occt)]
-
 use std::collections::BTreeSet;
 
 use reify_ir::KernelCapability;

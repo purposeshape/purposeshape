@@ -18,8 +18,6 @@
 //! `Err(QueryError::QueryFailed("FaceAnalyticDatum: unimplemented"))`, so the
 //! `.expect(...)` on the query panics.
 
-#![cfg(has_occt)]
-
 use crate::common::{self, Xyz};
 use reify_core::dimension::DimensionVector;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};

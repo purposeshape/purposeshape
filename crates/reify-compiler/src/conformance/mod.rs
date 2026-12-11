@@ -119,6 +119,9 @@ pub(crate) fn diag_at(severity: Severity, message: impl Into<String>) -> Diagnos
 pub(crate) fn check_trait_conformance(
     structure: &EntityDefRef<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
+    // esc-5525-9: each imported trait's defining-module enum names, by trait
+    // name, which that trait's default code may spell.
+    trait_home_enums: &HashMap<String, HashSet<String>>,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
     scope: &mut CompilationScope,
@@ -247,6 +250,7 @@ pub(crate) fn check_trait_conformance(
         &structure_all_members,
         structure.name,
         scope,
+        trait_home_enums,
         enum_defs,
         functions,
         diagnostics,
@@ -299,6 +303,7 @@ pub(crate) fn check_trait_conformance(
         &ctx,
         structure,
         &conformer_member_names,
+        trait_home_enums,
         enum_defs,
         calls,
         alias_registry,
@@ -324,6 +329,7 @@ pub(crate) fn check_trait_conformance(
         value_cells,
         constraints,
         constraint_index,
+        trait_home_enums,
         enum_defs,
         functions,
         diagnostics,
@@ -1819,6 +1825,7 @@ mod tests {
         check_trait_conformance(
             &entity_ref,
             &trait_registry,
+            &HashMap::new(),
             structure_names,
             trait_names,
             &mut scope,

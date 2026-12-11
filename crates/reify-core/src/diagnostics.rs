@@ -1863,10 +1863,10 @@ pub enum DiagnosticCode {
     /// (variant payload-field type resolution failure arm, gated on
     /// `!type_param_names.is_empty()`).
     ///
-    /// Only emitted when the enclosing enum IS generic (`<T, …>`). Non-generic
-    /// enums with an unknown payload field type name continue to resolve
-    /// silently to `Type::Error` with no diagnostic (pre-existing behavior,
-    /// unchanged — see `enum_unknown_type_param_tests.rs` regression pins).
+    /// Only emitted when the enclosing enum IS generic (`<T, …>`). A
+    /// non-generic enum's unknown payload field type draws `UnresolvedType`
+    /// (`"unresolved type: <T>"`) from the same arm instead, pinned by
+    /// `enum_unknown_type_param_tests.rs` (B).
     ///
     /// Canonical message form:
     /// `"type '<expr>' in variant '<variant>' of generic enum '<enum>' is not a declared type parameter or a known type"`
@@ -2239,10 +2239,9 @@ pub enum DiagnosticCode {
     /// Emitted as `Severity::Error` when the body SDF is present but is not a
     /// usable Regular3D voxel grid: any `GridValidationError` other than
     /// `EmptyAxisGrid` (an unsupported grid kind, an axis-vector length
-    /// mismatch), and any `MedialError` that is not `GridValidation`
-    /// (`InvalidAxisGeometry`, `DataLengthMismatch`, `AxisExtentsOverflow`).
-    /// ν #8714 moves those three into `GridValidationError`; the mapping
-    /// already routes them to this code either way.
+    /// mismatch, invalid axis geometry, a flat-data length mismatch or an
+    /// axis-extents overflow), from either the medial-mask or the mid-surface
+    /// phase.
     ///
     /// Canonical message form:
     /// `"shell-extract::extract: <phase> phase: {error}"`.

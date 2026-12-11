@@ -1,8 +1,6 @@
 //! Sweep-family parameter validation and volumes through `OcctKernel::execute`: extrude,
 //! revolve, sweep, pipe and loft, on profiles from the `*_for_test` constructors.
 
-#![cfg(has_occt)]
-
 use crate::support::{assert_operation_fails_with, assert_volume_near, circle_torus_profile};
 use reify_ir::{GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;

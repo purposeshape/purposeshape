@@ -1,29 +1,45 @@
-//! The wider walk of the snapshot-function check (`snapshot_function`):
-//! each gate walk with its sessions one move longer, and the same counts
-//! required. It costs too much for the task and merge gates, which skip
-//! it; run it by hand with `--ignored`, in release:
+//! The wider walks of the snapshot-function check (`snapshot_function`):
+//! each gate walk with its sessions one move longer, or two where its test
+//! calls `one_longer` twice, and the same counts required. They cost too
+//! much for the task and merge gates, so they run in the offline deep-test
+//! lane, whose heavy filterset names this module
+//! (scripts/heavy-test-filter-lib.sh), and by hand with `--ignored`, in
+//! release:
 //!
 //! ```text
 //! cargo test --release -p reify-eval-core --test eval_core snapshot_function_wider -- --ignored --nocapture
 //! ```
 //!
-//! Each test has the name of the gate test whose walk it lengthens. What
-//! it covers: .claude/skills/eval-core-snapshot-function/SKILL.md.
+//! They are a module of their own at the top of the binary so that one
+//! test-scoped atom of that filterset names them. Each test has the name of
+//! the gate test whose walk it lengthens. What they cover:
+//! .claude/skills/eval-core-snapshot-function/SKILL.md. Where a test calls
+//! `runs_judged_one_move_shorter`, the run rules of
+//! .claude/skills/eval-core-no-extra-work/SKILL.md stop one move short of the
+//! walk's longest sessions; that skill says why for each.
 
 use crate::snapshot_function::gate::{
     a_call_declaring_its_child_as_a_chain, a_cell_an_edit_leaves_as_it_was_as_a_chain,
     a_cell_past_a_depth_setting_as_a_chain, a_measure_over_a_shape_as_a_chain,
-    a_measure_over_a_shape_as_requests, a_picker_beside_a_held_shape_after_a_held_edit,
-    a_picker_leaving_a_costly_arm_as_a_chain, a_picker_leaving_an_arm_over_a_shape_as_a_chain,
+    a_measure_over_a_shape_as_requests, a_measure_over_a_shape_joined,
+    a_picker_beside_a_held_shape_after_a_held_edit, a_picker_leaving_a_costly_arm_as_a_chain,
+    a_picker_leaving_an_arm_over_a_shape_as_a_chain,
     a_reader_deferred_behind_an_earlier_read_as_a_chain, a_ring_that_an_input_opens_as_a_chain,
     a_ring_that_an_input_opens_as_requests, a_solve_its_solved_part_and_a_probe_as_a_chain,
     two_cells_apart_with_budgets, two_cells_one_reading_the_other_as_a_chain,
     two_cells_one_reading_the_other_as_requests, two_cells_one_reading_the_other_branching,
     two_cells_one_reading_the_other_four_snapshots_deep,
 };
+use crate::snapshot_function::gate_runs::{
+    a_sibling_no_demand_reaches_as_a_chain,
+    a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain, a_trial_that_makes_a_box_as_a_chain,
+    twins_asked_reader_first_as_a_chain, two_instances_of_one_solve_as_a_chain,
+    two_instances_of_one_solve_as_requests, two_shapes_of_one_side_as_a_chain,
+    two_shapes_of_one_side_as_requests,
+};
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_as_a_chain() {
     two_cells_one_reading_the_other_as_a_chain()
         .one_longer()
@@ -31,29 +47,34 @@ fn two_cells_one_reading_the_other_walked_as_a_chain() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
     two_cells_one_reading_the_other_four_snapshots_deep()
         .one_longer()
-        .walked();
-}
-
-#[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
-fn two_cells_one_reading_the_other_walked_as_requests() {
-    two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .walked();
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
-fn two_cells_apart_walked_with_budgets() {
-    two_cells_apart_with_budgets().one_longer().walked();
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_one_reading_the_other_walked_as_requests() {
+    two_cells_one_reading_the_other_as_requests()
+        .one_longer()
+        .runs_judged_one_move_shorter()
+        .walked();
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_apart_walked_with_budgets() {
+    two_cells_apart_with_budgets()
+        .one_longer()
+        .runs_judged_one_move_shorter()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_picker_leaving_a_costly_arm_walked_as_a_chain() {
     a_picker_leaving_a_costly_arm_as_a_chain()
         .one_longer()
@@ -61,23 +82,26 @@ fn a_picker_leaving_a_costly_arm_walked_as_a_chain() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain() {
     a_picker_leaving_an_arm_over_a_shape_as_a_chain()
         .one_longer()
-        .walked();
-}
-
-#[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
-fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
-    a_picker_beside_a_held_shape_after_a_held_edit()
         .one_longer()
         .walked();
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
+    a_picker_beside_a_held_shape_after_a_held_edit()
+        .one_longer()
+        .one_longer()
+        .runs_judged_one_move_shorter()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_as_branches() {
     two_cells_one_reading_the_other_branching()
         .one_longer()
@@ -85,7 +109,7 @@ fn two_cells_one_reading_the_other_walked_as_branches() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_reader_deferred_behind_an_earlier_read_walked_as_a_chain() {
     a_reader_deferred_behind_an_earlier_read_as_a_chain()
         .one_longer()
@@ -93,27 +117,38 @@ fn a_reader_deferred_behind_an_earlier_read_walked_as_a_chain() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_measure_over_a_shape_walked_as_a_chain() {
-    a_measure_over_a_shape_as_a_chain().one_longer().walked();
+    a_measure_over_a_shape_as_a_chain()
+        .one_longer()
+        .one_longer()
+        .runs_judged_one_move_shorter()
+        .walked();
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_measure_over_a_shape_walked_as_requests() {
     a_measure_over_a_shape_as_requests().one_longer().walked();
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_measure_over_a_shape_walked_joined() {
+    a_measure_over_a_shape_joined().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_cell_past_a_depth_setting_walked_as_a_chain() {
     a_cell_past_a_depth_setting_as_a_chain()
+        .one_longer()
         .one_longer()
         .walked();
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
     a_cell_an_edit_leaves_as_it_was_as_a_chain()
         .one_longer()
@@ -121,7 +156,7 @@ fn a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_call_declaring_its_child_walked_as_a_chain() {
     a_call_declaring_its_child_as_a_chain()
         .one_longer()
@@ -129,7 +164,7 @@ fn a_call_declaring_its_child_walked_as_a_chain() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_solve_its_solved_part_and_a_probe_walked_as_a_chain() {
     a_solve_its_solved_part_and_a_probe_as_a_chain()
         .one_longer()
@@ -137,7 +172,7 @@ fn a_solve_its_solved_part_and_a_probe_walked_as_a_chain() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_ring_that_an_input_opens_walked_as_a_chain() {
     a_ring_that_an_input_opens_as_a_chain()
         .one_longer()
@@ -145,9 +180,65 @@ fn a_ring_that_an_input_opens_walked_as_a_chain() {
 }
 
 #[test]
-#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_ring_that_an_input_opens_walked_as_requests() {
     a_ring_that_an_input_opens_as_requests()
         .one_longer()
         .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_shapes_of_one_side_walked_as_a_chain() {
+    two_shapes_of_one_side_as_a_chain().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_shapes_of_one_side_walked_as_requests() {
+    two_shapes_of_one_side_as_requests().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_sibling_no_demand_reaches_walked_as_a_chain() {
+    a_sibling_no_demand_reaches_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn twins_asked_reader_first_walked_as_a_chain() {
+    twins_asked_reader_first_as_a_chain().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
+    a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_instances_of_one_solve_walked_as_a_chain() {
+    two_instances_of_one_solve_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_instances_of_one_solve_walked_as_requests() {
+    two_instances_of_one_solve_as_requests()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_trial_that_makes_a_box_walked_as_a_chain() {
+    a_trial_that_makes_a_box_as_a_chain().one_longer().walked();
 }

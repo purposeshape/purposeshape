@@ -828,10 +828,10 @@ pub(crate) fn compile_entity(
     // `unresolved name` noise to its own diagnostic.
     let instantiate = |inst: &reify_ast::ConstraintInstDecl| {
         let def = *constraint_def_registry.get(&inst.name)?;
-        unbound_required_params(def, inst)
+        unbound_required_params(def, &inst.args)
             .next()
             .is_none()
-            .then(|| instantiate_constraint_predicates(def, inst))
+            .then(|| instantiate_constraint_predicates(def, &inst.args))
     };
     // `query_only_names` is the EXACT set of synthetic `__geoq_<N>` names minted
     // above; empty on the common (no-hoist) path. Realization lowering consults
@@ -1134,8 +1134,8 @@ pub(crate) fn compile_entity(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Install the module's enums as the ambient fallback for type resolution of
-    // this structure's members (task 2998), so an enum may appear as an inner
+    // Install the enums the module may name as the ambient fallback for type
+    // resolution of this structure's members (task 2998), so an enum may appear as an inner
     // type arg of a parameterized builtin in a `param` type — e.g.
     // `target_quantity_of_interest : Option<QoIDescriptor>` in std.solver.elastic.
     // Bare enum params (e.g. `element_order : ElementOrder`) resolve through the
@@ -1867,6 +1867,7 @@ pub(crate) fn compile_entity(
         check_trait_conformance(
             structure,
             trait_registry,
+            prelude.trait_home_enums,
             structure_names,
             trait_names,
             &mut scope,
@@ -5939,7 +5940,7 @@ pub(crate) fn expand_constraint_inst(
 
     // Validate: check for missing required arguments.
     let mut has_validation_error = false;
-    for param in unbound_required_params(def, ci) {
+    for param in unbound_required_params(def, &ci.args) {
         diagnostics.push(
             Diagnostic::error(format!(
                 "missing argument '{}' in constraint instantiation of '{}'",
@@ -6053,7 +6054,7 @@ pub(crate) fn expand_constraint_inst(
     // and compile the resulting expression in the calling entity's scope.
     // `annotations_optimized_target` was cached at def-compile time; clone it
     // directly per predicate rather than creating an extra intermediate clone.
-    let instantiated = instantiate_constraint_predicates(def, ci);
+    let instantiated = instantiate_constraint_predicates(def, &ci.args);
     let predicates = hoists
         .rewritten(&instantiated)
         .unwrap_or(instantiated.as_slice());
@@ -6108,17 +6109,18 @@ pub(crate) fn expand_constraint_inst(
     }
 }
 
-/// `def`'s predicates with `ci`'s named arguments substituted for its params
-/// ([`substitute_expr`]). The one instantiation both [`expand_constraint_inst`]
-/// and the inline geometry-query desugar's `instantiate` callback use, so the
-/// desugar's [`InstantiationHoists`] keys are exactly what the expansion looks
-/// up.
-fn instantiate_constraint_predicates(
+/// `def`'s predicates with the named arguments `args` substituted for its
+/// params ([`substitute_expr`]); a param `args` does not name is left as
+/// written. The one instantiation [`expand_constraint_inst`], the inline
+/// geometry-query desugar's `instantiate` callback and the second output's
+/// applied constraint definitions use, so the desugar's
+/// [`InstantiationHoists`] keys are exactly what the expansion looks up.
+#[doc(hidden)]
+pub fn instantiate_constraint_predicates(
     def: &CompiledConstraintDef,
-    ci: &reify_ast::ConstraintInstDecl,
+    args: &[(String, reify_ast::Expr)],
 ) -> Vec<reify_ast::Expr> {
-    let arg_map: HashMap<String, reify_ast::Expr> = ci
-        .args
+    let arg_map: HashMap<String, reify_ast::Expr> = args
         .iter()
         .map(|(name, expr)| (name.clone(), expr.clone()))
         .collect();
@@ -6128,14 +6130,15 @@ fn instantiate_constraint_predicates(
         .collect()
 }
 
-/// The params of `def` with no default that `ci` binds no argument to. Any
-/// one of them stops the instantiation from expanding.
-fn unbound_required_params<'d>(
+/// The params of `def` with no default that the named arguments `args` bind
+/// nothing to. Any one of them stops the instantiation from expanding.
+#[doc(hidden)]
+pub fn unbound_required_params<'d>(
     def: &'d CompiledConstraintDef,
-    ci: &reify_ast::ConstraintInstDecl,
+    args: &[(String, reify_ast::Expr)],
 ) -> impl Iterator<Item = &'d CompiledConstraintParam> {
     def.params.iter().filter(|param| {
-        param.default.is_none() && !ci.args.iter().any(|(name, _)| *name == param.name)
+        param.default.is_none() && !args.iter().any(|(name, _)| *name == param.name)
     })
 }
 

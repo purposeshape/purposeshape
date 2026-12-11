@@ -4,8 +4,6 @@
 //! welded mesh has no two nodes at one position and is closed wherever the
 //! body is.
 
-#![cfg(has_occt)]
-
 use std::collections::BTreeSet;
 
 use reify_ir::{

@@ -590,8 +590,8 @@ assert "P: gate still exits 1 on a violation (hint must not perturb the exit cod
     test "$_HINT_RC" -eq 1
 assert "P: stderr carries a '[hint] remedy:' anchor line" \
     grep -Eq '^\[hint\] remedy:' "$_HINT_ERR"
-assert "P: the exemplar harness root the hint cites (extracted from the emitted text) is a real file" \
-    bash -c 'p=$(grep -oE "crates/[A-Za-z0-9_./-]+harness_[A-Za-z0-9_]+\.rs" "$1" | head -1); [ -n "$p" ] && [ -f "$2/$p" ]' _ "$_HINT_ERR" "$REPO_ROOT"
+assert "P: the hint cites an existing harness_<x>/main.rs root as its exemplar (the shape every unit has after β₁–β₅)" \
+    bash -c 'p=$(grep -oE "crates/[A-Za-z0-9_./-]+/tests/harness_[A-Za-z0-9_]+/main\.rs" "$1" | head -1); [ -n "$p" ] && [ -f "$2/$p" ]' _ "$_HINT_ERR" "$REPO_ROOT"
 
 _HINT_EXPECTED_OUT="$(mktemp)"; _TMPDIRS+=("$_HINT_EXPECTED_OUT")
 printf 'HARNESS_BASELINE_REG FAIL crate=reify-eval file=crates/reify-eval/tests/newthing.rs reason=unregistered-standalone\nHARNESS_BASELINE_REG SUMMARY added=1 violations=1\n' \

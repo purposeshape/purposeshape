@@ -24,7 +24,6 @@ fn box_2mm() -> reify_ir::Mesh {
 ///
 /// RED: the trait default returns `Err(OperationFailed("… does not accept
 /// Mesh inputs"))`, so the `Ok(handle)` assertion fails.
-#[cfg(has_openvdb)]
 #[test]
 fn ingest_mesh_valid_box_returns_handle_with_no_repr_and_active_voxels() {
     use reify_ir::{GeometryHandleId, GeometryKernel};
@@ -57,7 +56,6 @@ fn ingest_mesh_valid_box_returns_handle_with_no_repr_and_active_voxels() {
 /// `ingest_mesh` with an empty mesh (no vertices) must return
 /// `Err(GeometryError::OperationFailed(_))` because `honest_floor` returns
 /// `None` for an empty mesh.
-#[cfg(has_openvdb)]
 #[test]
 fn ingest_mesh_empty_mesh_returns_operation_failed() {
     use reify_ir::{GeometryError, GeometryKernel, Mesh};
@@ -76,7 +74,6 @@ fn ingest_mesh_empty_mesh_returns_operation_failed() {
 /// must return `Err(GeometryError::OperationFailed(_))` with a diagnostic that
 /// names the buffer-layout cause — NOT the misleading "bbox extent" message
 /// that `honest_floor` would emit if called directly on the malformed mesh.
-#[cfg(has_openvdb)]
 #[test]
 fn ingest_mesh_non_multiple_of_3_vertices_returns_layout_error() {
     use reify_ir::{GeometryError, GeometryKernel, Mesh};
@@ -117,7 +114,6 @@ fn ingest_mesh_non_multiple_of_3_vertices_returns_layout_error() {
 /// - An invalid handle returns `Err(QueryError::InvalidHandle(_))`.
 ///
 /// RED: `densify_grid_to_sampled` does not exist yet (compile error).
-#[cfg(has_openvdb)]
 #[test]
 fn densify_grid_to_sampled_from_ingested_box_mesh() {
     use reify_expr::interp::{InterpolationMethod, interpolate_3d};
@@ -208,7 +204,6 @@ fn densify_grid_to_sampled_from_ingested_box_mesh() {
 /// - `field.spacing.len() == 3`
 /// - `Err(QueryError::InvalidHandle(_))` for an unknown handle via the same
 ///   trait object — ensures the override, not the default, is dispatched.
-#[cfg(has_openvdb)]
 #[test]
 fn densify_grid_to_sampled_via_trait_object() {
     use reify_ir::{GeometryHandleId, GeometryKernel, QueryError, SampledGridKind};

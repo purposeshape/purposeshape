@@ -35,8 +35,6 @@
 //! table; it is covered in
 //! `crates/reify-kernel-occt/tests/harness_occt_kernel/lifecycle.rs`.
 
-#![cfg(has_occt)]
-
 mod common;
 
 use std::collections::HashSet;

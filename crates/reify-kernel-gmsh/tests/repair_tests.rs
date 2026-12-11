@@ -159,10 +159,6 @@ fn well_formed_mesh_passes_through_unchanged() {
 /// perf-canary code path only.
 #[test]
 fn large_vertex_count_emits_warn_does_not_panic() {
-    // Prime the callsite cache so per-test with_default subscribers see events
-    // even if a prior test thread hit the callsite with no subscriber active.
-    reify_test_support::prime_tracing_callsite_cache();
-
     // 100_001 vertices all at origin: vertices.len() == 300_003.
     let vertices: Vec<f32> = vec![0.0_f32; 100_001 * 3];
     let mesh = Mesh {

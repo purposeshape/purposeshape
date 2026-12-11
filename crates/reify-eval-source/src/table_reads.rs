@@ -174,6 +174,9 @@ pub enum UnlistedUnknown {
     /// An `auto` written as an applied constraint definition's argument for
     /// `parameter`, which is not evaluated.
     AppliedConstraintArgument { parameter: PathName },
+    /// An `auto` written as a purpose application's value argument for
+    /// `parameter`, which no ruling places.
+    PurposeArgument { parameter: PathName },
     /// An `auto` written as a connector's parameter `parameter` (#10659).
     ConnectorParameter { parameter: PathName },
     /// A sub placed `at auto` (#10659).

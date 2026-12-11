@@ -65,7 +65,7 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass; a role's test_wall_default replaces this default |
 | `REIFY_VERIFY_TEST_TIMEOUT_RELEASE` | duration | `90m` | outer wall of the release cargo nextest pass; a role's test_wall_default replaces this default |
 | `REIFY_VERIFY_PREBUILD_TIMEOUT` | duration | `45m` | outer wall of each merge-path release pre-build (cargo build --release -p reify-audit / -p reify-cli) |
-| `REIFY_VERIFY_CLIPPY_TIMEOUT` | duration | `45m` | outer wall of cargo clippy and of the gui-feature cargo check pass |
+| `REIFY_VERIFY_CLIPPY_TIMEOUT` | duration | `45m` | outer wall of both cargo clippy passes, the workspace pass and the gui-feature pass |
 | `REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT` | duration | `45m` | outer wall of the gui-feature test pass (-p reify-gui --features gui), build plus execution |
 | `REIFY_VERIFY_CHECK_TIMEOUT` | duration | `30m` | outer wall of cargo check --workspace --tests |
 | **Heavy filter and release delta** | | | |
@@ -207,7 +207,7 @@ This matters because needle-list checks can only catch plan lines they already k
 
 **Three deliberate exception classes:**
 
-1. The **gui-feature steps** are *mixed* — each runs `./scripts/ensure-gui-sidecar-placeholder.sh` **and** cargo (`cargo check -p reify-gui` on the compile check; the task-5076 gui-feature test pass runs `cargo nextest run -p reify-gui`). Both are CARGO steps: the boundary rule is conservative, and any step that reaches cargo keeps the export.
+1. The **gui-feature steps** are *mixed* — each runs `./scripts/ensure-gui-sidecar-placeholder.sh` **and** cargo (`cargo clippy -p reify-gui --features gui` on the gui-feature clippy pass; the task-5076 gui-feature test pass runs `cargo nextest run -p reify-gui`). Both are CARGO steps: the boundary rule is conservative, and any step that reaches cargo keeps the export.
 2. The **backgrounded node lane** is a `MAIN_SHELL` step the executor runs structurally, in the background. It carries the scrub at the head of its own command (`render.node_lane_command`), not through `StepKind.scrubs`. The executor routes it by its kind and record, never by its text.
 3. **Builtin steps** (`echo`, `test`, `false`) and the two semaphore `SENTINEL` steps, which the executor handles itself. Nothing external to shadow.
 
@@ -225,14 +225,21 @@ The six `LD_LIBRARY_PATH="" sqlite3` workarounds in `tests/infra/test_reify_audi
 
 ## Selective-infra leaf walls (task 10313)
 
-Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_pipeline.sh` gets **30m**. The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins both walls, for an exact-path row and a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
+Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh` and `tests/infra/test_tree_sitter_generate_stamp.sh` get **30m**. The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins each 30m member beside a 10m sibling for an exact-path row, and the 30m for a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
 
-**Derivation of the 30m.**
+**Derivation of the 30m.** Measured on `test_tree_sitter_pipeline.sh` before #8725 split it into members; `test_tree_sitter_build_rs.sh` inherited all 9 cold builds and the 300s per-build bound, so it inherits the wall.
 - Standalone in a task lane, the suite took 183s for 49/49 cases, with the loadavg falling from 167 to 97. Its 9 `mk_ts_build_fixture` cold builds were about 80s of that.
 - Under verify contention, full runs took 515s (loadavg 160-180) and 598s (174-207, 21% CPU, so latency-dominated). One run was cut at 600s at case 36/49 at loadavg 213. Scaled from the standalone run's 80%-done-at-case-35 point, that run projects to about 750s.
 - So the suite is roughly 3-4x load-sensitive. 30m is about 3x the worst completed run and 2.4x the projected cut run. It stays a backstop above the suite's own 300s per-cargo-build bound (`run_guarded_cargo_check`), which ends the suite with an INFRA verdict at the first build timeout.
 
-If it is ever cut at 30m, measure again and re-derive; do not multiply. When #8725 partitions the suite into several members, re-target the wall at whichever members inherit the slow cases.
+If it is ever cut at 30m, measure again and re-derive; do not multiply. The wall's move to the build_rs member was introduced by #8725's partition, which re-targeted it at the member that inherited the slow cases.
+
+**The partitioned members, measured (#8725, 2026-12-11).** Each tree-sitter member ran standalone once in a task lane on 32 cores, at a far higher host load than the derivation above. A member other than build_rs takes 30m when its standalone run exceeds 150s, which is 600s divided by the suite's roughly 4x load sensitivity.
+- `test_tree_sitter_build_rs.sh`: 1906s, 128 passed, loadavg 180-330. That is past its 30m wall. At that load the pre-split suite's own baseline took 2168s, so the partition did not cause it; a run cut there is the re-derive case above.
+- `test_tree_sitter_generate_stamp.sh`: 265s, 98 passed, loadavg 128-209. Over 150s, so it takes 30m.
+- `test_tree_sitter_pipeline.sh`: 120s, 122 passed, loadavg about 200.
+- `test_tree_sitter_freshness.sh`: 96s, 119 passed, loadavg 128-138.
+- `test_tree_sitter_test_lib.sh`: 24s, 2 passed, loadavg 138-143.
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 

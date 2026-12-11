@@ -139,7 +139,8 @@ Environment overrides:
 
 Exit codes mirror reify-audit:
   0       No High-severity findings
-  1-254   Count of High-severity findings
+  1-123   Count of High-severity findings
+  124     124 or more High-severity findings (saturated)
   125     Infrastructure error: a missing flag; MCP unavailability (reported
           by reify-audit itself); or the freshness guard refusing: no
           runnable reify-audit binary [E_AUDIT_BIN_MISSING], or a stale one
@@ -296,7 +297,7 @@ fi
 # having to parse $@. No --fused-memory-url: reify-audit owns the endpoint.
 #
 # Idiomatic exit-code forwarding under `set -e`: reify-audit deliberately
-# returns 1-254 to indicate the count of High-severity findings (the EXPECTED
+# returns 1-124, the High count saturating at 124 (the EXPECTED
 # gating signal, not an error). A bare `cmd; rc=$?; exit $rc` would abort on
 # `set -e` BEFORE `rc=$?` ran — the propagation would still work by accident
 # (bash exits with the child's code on set-e abort), but `rc=$?; exit $rc`

@@ -16,8 +16,9 @@
 # bundle.externalBin — concretely, it panics with "resource path … doesn't
 # exist" when gui/src-tauri/sidecar/reify-sidecar-<triple> is absent from disk.
 # That file is always gitignored and absent on a clean checkout, so without this
-# stub the `cargo check -p reify-gui --features gui --tests` gate added by
-# verify.sh would immediately panic in build.rs instead of type-checking code.
+# stub verify.sh's gui-feature passes (`cargo clippy -p reify-gui --features gui`
+# and the gui-feature test pass) would immediately panic in build.rs instead of
+# linting and testing the code.
 #
 # This script creates the stub iff the file is absent, so:
 #   - A real built sidecar (from build-sidecar.sh / run-gui.sh) is NEVER clobbered.

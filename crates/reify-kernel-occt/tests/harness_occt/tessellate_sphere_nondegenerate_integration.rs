@@ -23,8 +23,6 @@
 //! index-emission time; see `docs/prds/kernel-seam-contracts.md` §2
 //! obligation 3).
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
 

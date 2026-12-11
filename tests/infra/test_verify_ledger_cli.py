@@ -199,6 +199,26 @@ class ClassifyTests(unittest.TestCase):
             self.assertTrue(entry["cargo"])
             self.assertFalse(entry["nextest"])
 
+    def test_gui_feature_lint_lines_are_the_gui_feature_check(self):
+        # The pass is clippy now, and an archived ledger still holds the
+        # legacy cargo check line; a narrowed workspace clippy pass also names
+        # -p reify-gui, so only --features gui tells the two passes apart.
+        guard = "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh && "
+        lines = [
+            guard + "timeout --kill-after=60 45m nice -n 5 cargo clippy -p reify-gui --features gui"
+            " --all-targets -- -D warnings; fi",
+            guard + "timeout --kill-after=60 45m nice -n 5 cargo check -p reify-gui --features gui --tests; fi",
+            "timeout --kill-after=60 45m nice -n 5 cargo clippy -p reify-gui --all-targets -- -D warnings",
+        ]
+        self.assertEqual(
+            [(e["phase"], e["cargo"], e["nextest"]) for e in classify(lines)],
+            [
+                ("gui_feature_check", True, False),
+                ("gui_feature_check", True, False),
+                ("clippy", True, False),
+            ],
+        )
+
     def test_unrecognised_line_is_other(self):
         (entry,) = classify(["echo something-new"])
         self.assertEqual(entry, {"index": 0, "phase": "other", "cargo": False, "nextest": False})

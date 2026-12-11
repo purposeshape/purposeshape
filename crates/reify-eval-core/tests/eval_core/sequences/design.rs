@@ -21,12 +21,20 @@ pub enum ToyKind {
     Scope,
     Guard,
     Collection,
-    Shape,
+    Shape(Claim),
     Measure,
     Call,
     Solve,
     Solved(PartType),
     Probe,
+}
+
+/// What a shape claims of its result: the toy shape claims it
+/// deterministic, and its non-deterministic mode does not (contract 5.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Claim {
+    Deterministic,
+    NotDeterministic,
 }
 
 /// The type a solved node reads its part of a solution as.
@@ -182,7 +190,8 @@ impl ToyKind {
             ToyKind::Scope => toy::Scope::ID,
             ToyKind::Guard => toy::Guard::ID,
             ToyKind::Collection => toy::Collection::ID,
-            ToyKind::Shape => toy::Shape::ID,
+            ToyKind::Shape(Claim::Deterministic) => toy::Shape::ID,
+            ToyKind::Shape(Claim::NotDeterministic) => toy::NondetShape::ID,
             ToyKind::Measure => toy::Measure::ID,
             ToyKind::Call => toy::Call::ID,
             ToyKind::Solve => toy::Solve::ID,
@@ -355,7 +364,13 @@ pub fn collection(count: Bind, element: Bind) -> Decl {
 
 /// A box on the toy kernel whose side is what `side` names.
 pub fn shape(side: Bind) -> Decl {
-    decl(ToyKind::Shape, [("side", side)])
+    decl(ToyKind::Shape(Claim::Deterministic), [("side", side)])
+}
+
+/// `shape` in its non-deterministic mode: the same box, its result not
+/// claimed deterministic.
+pub fn nondet_shape(side: Bind) -> Decl {
+    decl(ToyKind::Shape(Claim::NotDeterministic), [("side", side)])
 }
 
 /// A measure of the box `shape` names.

@@ -15,8 +15,8 @@
 //!
 //! These tests assert classification only, never marker prose.
 //!
-//! A missing python3, git or audit script skips these pins, unless
-//! `REIFY_REQUIRE_ORPHAN_AUDIT` is set; see [`wide_orphan_audit`].
+//! The skip policy (and its failure under `REIFY_REQUIRE_ORPHAN_AUDIT`, which
+//! verify sets) is `reify_test_support::run_orphan_audit`'s.
 
 use reify_test_support::wide_orphan_audit;
 

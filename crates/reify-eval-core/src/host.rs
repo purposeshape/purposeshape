@@ -35,12 +35,13 @@ impl Core {
     /// host or its budget ends it or its demand is replaced
     /// (`replace_demand`). The first request on a snapshot made by
     /// `Snapshot::edit` takes what the new snapshot inherits (contract
-    /// 4.4): what is kept then on the snapshot it was edited from, if a
-    /// live request is on that one and none there still wants an answer,
-    /// that one's own inherited entries have all been confirmed, and the
-    /// two hold the same limit settings. What it inherits is confirmed
-    /// outward from what the edit changed, and is answered again only
-    /// where a read differs.
+    /// 4.4): what is kept then on the snapshot it was edited from, if that
+    /// one still has its index and a live request is on it, whether or not
+    /// that request has been answered in full or that one's own inherited
+    /// entries confirmed, and whatever limit settings the two hold; an
+    /// entry whose check may come out otherwise under the new settings is
+    /// removed. What it inherits is confirmed outward from what the edit
+    /// changed, and is answered again only where a read differs.
     ///
     /// # Panics
     ///
@@ -141,7 +142,16 @@ impl Core {
 
     /// A new store holding each result `keep` accepts, with what leads to
     /// it, sharing those results with this core, which is left as it was.
-    /// `keep` sees every stored result once.
+    /// `keep` sees every stored result once, with its kind and whether it
+    /// was claimed deterministic (PRD 5.2): a host can hand a new core the
+    /// results that were not, so that the new core evaluates as this one
+    /// did given those results. A view-opener whose trials took a result
+    /// that is not deterministic is not deterministic, whatever its body
+    /// claims, so it is among them. A result that holds a thing inside a
+    /// resource stays good only where a resource can reach that thing, as
+    /// with `into_store`: a host that hands such a result to another core
+    /// gives that core such a resource, or leaves the result out. The core
+    /// does not check this (Leo's ruling of esc-10571-3, contract Part C).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }

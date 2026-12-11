@@ -227,6 +227,7 @@ fn validate_rejects_db_dependent_kinds() {
         "g-allow-unknown-id",
         "task-cites-deleted-path",
         "task-cites-renamed-path",
+        "task-cites-deprecated-dir",
     ] {
         let line = format!("crates/x/y.rs :: {kind} :: #1234 status=done: x\n");
         match validate_baseline_content(&line) {

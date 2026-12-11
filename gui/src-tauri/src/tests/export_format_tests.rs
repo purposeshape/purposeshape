@@ -6,21 +6,6 @@ use reify_ir::ExportFormat;
 
 use crate::commands::{export_impl, parse_export_format};
 
-/// Expands ONE `Variant => "spelling"` list into the `(format, spelling)`
-/// pairs a test iterates AND a match over that same list with no wildcard
-/// arm: a new `ExportFormat` variant does not compile until it is listed,
-/// and a listed variant is always iterated.
-macro_rules! every_format_spelled {
-    ($($variant:ident => $spelling:literal),+ $(,)?) => {{
-        fn _lists_every_variant(format: ExportFormat) {
-            match format {
-                $(ExportFormat::$variant)|+ => {}
-            }
-        }
-        [$((ExportFormat::$variant, $spelling)),+]
-    }};
-}
-
 fn assert_written(path: &Path) {
     let written = std::fs::metadata(path)
         .unwrap_or_else(|e| panic!("the export target {} must exist: {e}", path.display()));
@@ -28,20 +13,14 @@ fn assert_written(path: &Path) {
 }
 
 #[test]
-fn parse_export_format_names_every_export_format() {
-    for (format, spelling) in every_format_spelled!(
-        Step => "step",
-        Stl => "stl",
-        Obj => "obj",
-        ThreeMF => "3mf",
-    ) {
+fn parse_export_format_accepts_every_shared_spelling() {
+    for spelling in ExportFormat::all_spellings() {
         assert_eq!(
             parse_export_format(spelling),
-            Ok(format),
-            "the spelling {spelling:?} must name {format:?}"
+            Ok(ExportFormat::from_spelling(spelling).unwrap()),
+            "the spelling {spelling:?} must name the format the shared vocabulary gives it"
         );
     }
-    assert_eq!(parse_export_format("stp"), Ok(ExportFormat::Step));
 }
 
 #[test]
@@ -81,7 +60,6 @@ fn mcp_tool_context_export_writes_a_3mf_export() {
     assert_written(&path);
 }
 
-#[cfg(feature = "gui")]
 #[tokio::test]
 async fn reify_export_tool_writes_a_3mf_export() {
     const DESIGN_SOURCE: &str = r#"structure def Part {
@@ -106,7 +84,7 @@ async fn reify_export_tool_writes_a_3mf_export() {
     let last_state = std::sync::Mutex::new(Some(s0));
     let target = canonical.with_extension("3mf");
 
-    crate::debug_server::reify_export_on_engine_and_refresh_baseline(
+    crate::debug_protocol::reify_export_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
         "3mf",

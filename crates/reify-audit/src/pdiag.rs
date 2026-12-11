@@ -1499,7 +1499,6 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 pub mod test_support {
     use super::{BASELINE_PATH, census_summary, check, live_counts};
     use crate::{AuditContext, Finding, MockGitOps, MockJCodemunchOps, Severity, TrackedFiles};
-    use rusqlite::Connection;
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -1596,14 +1595,13 @@ pub mod test_support {
         /// structural, reads the listing it is handed, and never reads git,
         /// the DB or the jcodemunch seam.
         fn with_ctx<R>(&self, f: impl FnOnce(&AuditContext, &TrackedFiles) -> R) -> R {
-            let conn = Connection::open_in_memory().expect("in-memory db");
             let jc = MockJCodemunchOps::new();
             let git = MockGitOps::new();
             let tracked = TrackedFiles::new(self.tracked.clone()).expect(
                 "a listing is never empty: track a non-swept file (e.g. README.md) to model \
                  a census that reaches no swept file",
             );
-            let ctx = AuditContext::new(self.root.to_path_buf(), &conn, &git, &jc);
+            let ctx = AuditContext::new(self.root.to_path_buf(), &git, &jc);
             f(&ctx, &tracked)
         }
     }
@@ -3228,11 +3226,10 @@ mod tests {
         let mut fx = Fixture::new(tmp.path());
         fx.write(GEOM, &codeless_src(1)).baseline("");
 
-        let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
         let jc = crate::MockJCodemunchOps::new();
         let mut git = crate::MockGitOps::new();
         git.fail(crate::GitMethod::LsFiles);
-        let ctx = AuditContext::new(fx.root().to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(fx.root().to_path_buf(), &git, &jc);
         let tracked =
             crate::TrackedFiles::new(vec![GEOM.to_string()]).expect("a non-empty listing");
 

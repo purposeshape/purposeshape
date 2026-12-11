@@ -212,7 +212,7 @@ impl Kind for Own {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(cx.read::<i64>(&Ref::binding("0")).await)
+        Produced::Deterministic(cx.read::<i64>(&Ref::binding("0")).await)
     }
 
     fn content(out: &i64) -> Option<Hash128> {

@@ -9,9 +9,11 @@ mod tradeoff;
 mod uniqueness;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use self::core::{SolveMeta, SolveRegime, solve_core};
 use crate::domain::DomainTable;
+use crate::progress::{ProgressMeter, SolveProgressSink};
 use cost::multistart_points;
 pub(crate) use derive::{ProblemParts, derive_domains};
 use derive::extract_initial_point;
@@ -39,6 +41,7 @@ impl DimensionalSolver {
         &self,
         problem: &ResolutionProblem,
         dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+        progress: Option<&ProgressMeter>,
     ) -> (SolveResult, SolveMeta) {
         // Trivial case: no auto parameters to solve for
         if problem.auto_params.is_empty() {
@@ -52,7 +55,7 @@ impl DimensionalSolver {
         }
 
         match derive_domains(problem, dispatch) {
-            Ok(table) => self.solve_with_table(problem, &table, dispatch),
+            Ok(table) => self.solve_with_table(problem, &table, dispatch, progress),
             Err(refuted) => (refuted.into_solve_result(), SolveMeta::default()),
         }
     }
@@ -64,6 +67,7 @@ impl DimensionalSolver {
         problem: &ResolutionProblem,
         table: &DomainTable,
         dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+        progress: Option<&ProgressMeter>,
     ) -> (SolveResult, SolveMeta) {
         let initial = extract_initial_point(problem, table);
 
@@ -80,31 +84,58 @@ impl DimensionalSolver {
             .as_ref()
             .and_then(|obj| obj.cost_robustness_lambda)
         {
-            Some(lambda) => {
-                solve_cost_robustness_tradeoff(problem, table, &initial, lambda, dispatch)
-            }
+            Some(lambda) => solve_cost_robustness_tradeoff(
+                problem, table, &initial, lambda, dispatch, progress,
+            ),
             None => solve_core(
                 problem,
                 table,
                 &initial,
                 SolveRegime::RobustnessFloor,
                 dispatch,
+                progress,
             ),
         };
 
         let final_result = match result {
             SolveResult::Solved { values, .. } => {
-                finalise_uniqueness(problem, table, values, dispatch)
+                finalise_uniqueness(problem, table, values, dispatch, progress)
             }
             other => other, // Infeasible, NoProgress pass through unchanged
         };
         (final_result, meta)
     }
+
+    /// [`ConstraintSolver::solve_with_dispatch`], reporting the solve's
+    /// Nelder-Mead progress to `progress` as it runs.
+    // G-allow: production caller is the new engine's solve kind (#10610), which hands the solver its progress callback; GUI hop to the solver-progress channel is #10551; exercised by tests/nelder_mead_progress.rs
+    pub fn solve_with_progress(
+        &self,
+        problem: &ResolutionProblem,
+        dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+        progress: Arc<dyn SolveProgressSink>,
+    ) -> SolveResult {
+        let meter = ProgressMeter::new(progress);
+        self.solve_with_meta(problem, dispatch, Some(&meter)).0
+    }
+
+    /// [`ConstraintSolver::solve_ranked_with_dispatch`], reporting the solve's
+    /// Nelder-Mead progress to `progress` as it runs.
+    // G-allow: production caller is the new engine's solve kind (#10610), which hands the solver its progress callback; GUI hop to the solver-progress channel is #10551; exercised by tests/nelder_mead_progress.rs (multistart)
+    pub fn solve_ranked_with_progress(
+        &self,
+        problem: &ResolutionProblem,
+        dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+        progress: Arc<dyn SolveProgressSink>,
+    ) -> reify_ir::RankedSolveResult {
+        let meter = ProgressMeter::new(progress);
+        self.solve_ranked_impl(problem, dispatch, Some(&meter))
+    }
 }
 
 impl ConstraintSolver for DimensionalSolver {
     fn solve(&self, problem: &ResolutionProblem) -> SolveResult {
-        self.solve_with_meta(problem, None).0
+        self.solve_with_meta(problem, None, None).0
     }
 
     /// Task #4880: `solve` is the `dispatch = None` specialisation of this method.
@@ -116,11 +147,11 @@ impl ConstraintSolver for DimensionalSolver {
         problem: &ResolutionProblem,
         dispatch: Option<&dyn reify_ir::ComputeDispatch>,
     ) -> SolveResult {
-        self.solve_with_meta(problem, dispatch).0
+        self.solve_with_meta(problem, dispatch, None).0
     }
 
     fn solve_ranked(&self, problem: &ResolutionProblem) -> reify_ir::RankedSolveResult {
-        self.solve_ranked_impl(problem, None)
+        self.solve_ranked_impl(problem, None, None)
     }
 
     /// Task #4880: `solve_ranked` is the `dispatch = None` specialisation of this
@@ -130,7 +161,7 @@ impl ConstraintSolver for DimensionalSolver {
         problem: &ResolutionProblem,
         dispatch: Option<&dyn reify_ir::ComputeDispatch>,
     ) -> reify_ir::RankedSolveResult {
-        self.solve_ranked_impl(problem, dispatch)
+        self.solve_ranked_impl(problem, dispatch, None)
     }
 }
 
@@ -143,6 +174,7 @@ impl DimensionalSolver {
         &self,
         problem: &ResolutionProblem,
         dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+        progress: Option<&ProgressMeter>,
     ) -> reify_ir::RankedSolveResult {
         use reify_ir::{OptimalityStatus, RankedCandidate, RankedSolveResult};
 
@@ -169,7 +201,7 @@ impl DimensionalSolver {
         };
 
         if !multistart_eligible {
-            let (result, meta) = self.solve_with_meta(problem, dispatch);
+            let (result, meta) = self.solve_with_meta(problem, dispatch, progress);
             return rank_single(problem, result, meta, dispatch);
         }
 
@@ -204,6 +236,7 @@ impl DimensionalSolver {
                 start,
                 SolveRegime::RobustnessFloor,
                 dispatch,
+                progress,
             );
             if let SolveResult::Solved { values, .. } = result {
                 let objective_score = score_solution(problem, &values, dispatch);
@@ -224,7 +257,7 @@ impl DimensionalSolver {
         // the shared pass-through, exactly like every other Infeasible/
         // NoProgress arm in this module.
         if scored.is_empty() {
-            let (result, meta) = self.solve_with_table(problem, &table, dispatch);
+            let (result, meta) = self.solve_with_table(problem, &table, dispatch, progress);
             return rank_single(problem, result, meta, dispatch);
         }
 
@@ -280,7 +313,7 @@ impl DimensionalSolver {
         // consumer that iterates `candidates[1..]` expecting genuinely
         // different solutions must dedupe by resolved-value fingerprint
         // (e.g. within `UNIQUENESS_REL_TOL`) itself first.
-        match finalise_uniqueness(problem, &table, winner_values, dispatch) {
+        match finalise_uniqueness(problem, &table, winner_values, dispatch, progress) {
             SolveResult::Solved { values, unique } => {
                 let mut candidates = Vec::with_capacity(scored.len() + 1);
                 candidates.push(RankedCandidate {

@@ -92,11 +92,8 @@ use reify_ir::{ElementOrderTag, GeometryError, Mesh, VolumeMesh};
 use crate::background_size_field::BackgroundSizeField;
 use crate::options::MeshingOptions;
 
-#[cfg(has_gmsh)]
 use crate::meshable_region::{ClassifyAngles, build_meshable_region, read_back_tet_mesh};
-#[cfg(has_gmsh)]
 use crate::log_capture::LogCapture;
-#[cfg(has_gmsh)]
 use crate::mesh_size_scope::{GMSH_MESH_SIZE_MIN_DEFAULT, MeshSizeScope};
 
 /// Refine's `classify_surfaces` thresholds: π/12 (15°) for both angles.
@@ -117,7 +114,6 @@ use crate::mesh_size_scope::{GMSH_MESH_SIZE_MIN_DEFAULT, MeshSizeScope};
 /// The curve angle is the same π/12 so that vertices at intersections of
 /// curves separated by < 15° are still classified as hard corners; this keeps
 /// the corner count stable across test geometries.
-#[cfg(has_gmsh)]
 const REFINE_CLASSIFY_ANGLES: ClassifyAngles = ClassifyAngles {
     feature: std::f64::consts::PI / 12.0,
     curve: std::f64::consts::PI / 12.0,
@@ -158,7 +154,6 @@ const REFINE_CLASSIFY_ANGLES: ClassifyAngles = ClassifyAngles {
 ///    thing deciding element size.
 /// 3. Pre-build the view's lookup octree before meshing (see
 ///    `BackgroundFieldGuard::install`).
-#[cfg(has_gmsh)]
 pub fn refine_volume_with_size_field(
     surface: &Mesh,
     size_field: &BackgroundSizeField,
@@ -378,7 +373,6 @@ pub fn refine_volume_with_size_field(
 /// [`MeshSizeScope`]: the FFI calls in `drop` mutate process-global gmsh
 /// state, so the type is unconstructible without a live lock guard in hand and
 /// dropck forces the removal to land before that lock is released.
-#[cfg(has_gmsh)]
 struct BackgroundFieldGuard<'g> {
     view_tag: i32,
     /// `None` until `FieldAdd` succeeds, so a failure between the view and the
@@ -390,10 +384,8 @@ struct BackgroundFieldGuard<'g> {
 
 /// Where `BackgroundFieldGuard::install` probes its view. Any point works: a
 /// hit and a miss both build the view's lookup octree.
-#[cfg(has_gmsh)]
 const OCTREE_BUILD_PROBE_POINT: [f64; 3] = [0.0; 3];
 
-#[cfg(has_gmsh)]
 impl<'g> BackgroundFieldGuard<'g> {
     /// Install `size_field` as the model's background mesh size field, ready
     /// to be evaluated concurrently by the multi-threaded mesher.
@@ -440,7 +432,6 @@ impl<'g> BackgroundFieldGuard<'g> {
     }
 }
 
-#[cfg(has_gmsh)]
 impl Drop for BackgroundFieldGuard<'_> {
     fn drop(&mut self) {
         // Best-effort, like `MeshSizeScope`'s restore and the trailing

@@ -513,8 +513,8 @@ impl Kind for PanicsTheFirstTime {
             .await;
         assert!(!first, "the first section served makes its body panic");
         match cx.read::<i64>(&Ref::binding("x")).await {
-            Outcome::Value(x) => Produced::Outcome(Outcome::of(*x)),
-            other => Produced::Outcome(other),
+            Outcome::Value(x) => Produced::Deterministic(Outcome::of(*x)),
+            other => Produced::Deterministic(other),
         }
     }
 
@@ -632,7 +632,7 @@ impl Kind for BoxThenRead {
     async fn run(cx: &Cx) -> Produced<i64> {
         let side = match cx.read::<i64>(&Ref::binding("side")).await {
             Outcome::Value(side) => *side,
-            other => return Produced::Outcome(other),
+            other => return Produced::Deterministic(other),
         };
         let made = cx
             .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
@@ -640,10 +640,10 @@ impl Kind for BoxThenRead {
         drop(made);
         match cx.read::<BoxShape>(&Ref::binding("then")).await {
             Outcome::Value(then) => {
-                Produced::Outcome(Outcome::of(side * side * side + then.volume))
+                Produced::Deterministic(Outcome::of(side * side * side + then.volume))
             }
-            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => Produced::Deterministic(Outcome::Absent),
         }
     }
 

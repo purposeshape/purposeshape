@@ -1,5 +1,7 @@
 //! What a core is built with.
 
+use std::num::NonZeroU64;
+
 use crate::executor::Executor;
 use crate::host::Core;
 use crate::kind::Kind;
@@ -12,6 +14,7 @@ pub struct Builder {
     store: Store,
     rested_on_alternatives: Option<usize>,
     debug_mode: bool,
+    rerun_claims: Option<NonZeroU64>,
 }
 
 impl Builder {
@@ -26,7 +29,10 @@ impl Builder {
 
     /// The store the core starts with, holding results another core
     /// filed; empty unless given. Nothing is seeded into a core after it is
-    /// built.
+    /// built. A result that holds a thing inside a resource is good only
+    /// where a resource can reach that thing: a host that hands such a
+    /// store to this core gives it such a resource. The core does not
+    /// check this (Leo's ruling of esc-10571-3, contract Part C).
     pub fn on_store(mut self, store: Store) -> Self {
         self.store = store;
         self
@@ -52,12 +58,35 @@ impl Builder {
         self
     }
 
+    /// Builds the core in the debug mode, set also to check claims of
+    /// determinism (contract 5.6, 4.4): of the bodies it starts, the first
+    /// and then one in every `one_in` records what it asks and is replied,
+    /// and if it ends claiming its result deterministic it is run again,
+    /// given those replies in order. A re-run that asks otherwise, ends
+    /// sooner, makes another claim, returns another content or ends with a
+    /// failure outside the inputs is told as `Event::ClaimFailed`. Of a
+    /// value its kind does not hash by value, only the requests are
+    /// compared: the core sees no bits of it, and counts such a re-run in
+    /// `Counters::reruns_not_compared_by_bits`. A section the re-run asks for
+    /// as its first run did is run again on the resource's thread, as any
+    /// section is: `Core::turn` counts it as running, `run` and `drain` wait
+    /// for it, one that panics kills its resource, and its progress is told
+    /// to nobody. A re-run tells nothing and files nothing, and moves no
+    /// counter but `Counters::determinism_reruns` and
+    /// `Counters::reruns_not_compared_by_bits`. Unset, nothing is re-run.
+    pub fn rerun_claims(mut self, one_in: NonZeroU64) -> Self {
+        self.debug_mode = true;
+        self.rerun_claims = Some(one_in);
+        self
+    }
+
     pub fn build(self) -> Core {
         let executor = Executor::new(
             self.kinds,
             self.store,
             self.rested_on_alternatives,
             self.debug_mode,
+            self.rerun_claims,
         );
         Core::new(executor)
     }

@@ -3,6 +3,7 @@ use reify_core::diagnostics::SourceSpan;
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 use reify_core::ty::Type;
+use crate::reflective_query::ReflectiveQueryKind;
 use crate::value::Value;
 use std::ops::ControlFlow;
 
@@ -136,8 +137,8 @@ pub enum CompiledExprKind {
     PurposeReflectiveAggregation {
         /// The purpose-parameter name this query was on (e.g. `"subject"`).
         param_name: String,
-        /// The schema-query kind (e.g. `"params"`, `"geometric_params"`).
-        query_kind: String,
+        /// The schema query this placeholder names.
+        query_kind: ReflectiveQueryKind,
     },
     /// Activation-time post-expansion shape produced exclusively by
     /// `expand_purpose_reflective_placeholders`. Distinguished from `ListLiteral`
@@ -1895,17 +1896,17 @@ impl CompiledExpr {
     /// populated list of `ValueRef`s against the bound entity's value cells.
     ///
     /// Hash tag byte: `TAG_PURPOSE_REFLECTIVE_AGGREGATION` (= `[25]`).
-    /// Combines the tag, then the param_name and query_kind strings, so two
-    /// structurally-equal placeholders share a hash and any field difference
-    /// produces a distinct hash.
+    /// Combines the tag, then the param_name and the query kind's source
+    /// spelling, so two structurally-equal placeholders share a hash and any
+    /// field difference produces a distinct hash.
     pub fn purpose_reflective_aggregation(
         param_name: String,
-        query_kind: String,
+        query_kind: ReflectiveQueryKind,
         result_type: Type,
     ) -> Self {
         let content_hash = ContentHash::of(&[TAG_PURPOSE_REFLECTIVE_AGGREGATION])
             .combine(ContentHash::of_str(&param_name))
-            .combine(ContentHash::of_str(&query_kind));
+            .combine(ContentHash::of_str(query_kind.as_str()));
         CompiledExpr {
             kind: CompiledExprKind::PurposeReflectiveAggregation {
                 param_name,
@@ -2520,7 +2521,7 @@ mod tests {
     fn purpose_reflective_aggregation_constructs_expected_kind() {
         let expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -2530,7 +2531,7 @@ mod tests {
                 query_kind,
             } => {
                 assert_eq!(param_name, "subject");
-                assert_eq!(query_kind, "params");
+                assert_eq!(*query_kind, ReflectiveQueryKind::Params);
             }
             other => panic!("expected PurposeReflectiveAggregation, got {other:?}"),
         }
@@ -2543,7 +2544,7 @@ mod tests {
     fn purpose_reflective_aggregation_walk_has_no_children() {
         let expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let mut count = 0;
@@ -2557,7 +2558,7 @@ mod tests {
     fn purpose_reflective_aggregation_has_no_value_refs() {
         let expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         assert!(expr.collect_value_refs().is_empty());
@@ -2887,22 +2888,22 @@ mod tests {
     fn purpose_reflective_aggregation_content_hash_is_structural() {
         let a = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let b = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let different_kind = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "geometric_params".to_string(),
+            ReflectiveQueryKind::GeometricParams,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let different_param = CompiledExpr::purpose_reflective_aggregation(
             "other".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 

@@ -23,6 +23,7 @@ pub mod command_line;
 pub mod commands;
 pub mod path_key;
 pub mod debug;
+pub mod debug_protocol;
 #[cfg(feature = "gui")]
 pub mod debug_server;
 #[cfg(feature = "gui")]

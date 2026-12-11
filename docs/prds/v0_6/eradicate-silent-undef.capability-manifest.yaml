@@ -16,13 +16,14 @@ tasks:
       kind: manual
       reason: pre-landed substrate fact; α re-wires it into the production post-eval pass
   - name: census-helper-added
-    binding: 'capability→producer (this leaf) — gap verified: Value::is_undef only (value.rs:1591); a List of undef elements evades the notes census (probe: printed P.holes produced no note)'
+    binding: 'capability→producer (this leaf) — gap verified: Value::is_undef only (value.rs:1591); a List of undef elements evades the notes census (probe: printed P.holes produced no note) CORRECTED 2026-12-10 by #11702: kernel-interface α₄ (#8933) moves value.rs into the crates/reify-ir/src/value/ directory module; delivered_check.paths names both shapes and a grep row matches when any path matches. Pattern and expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: 'fn contains_undef'
       paths:
       - crates/reify-ir/src/value.rs
+      - crates/reify-ir/src/value
       expect: present
   - name: backstop-code-registered
     binding: 'capability→producer (this leaf) — new coded W_UNDEF_UNEXPLAINED variant in the DiagnosticCode registry (INV-SF-6 by construction)'
@@ -69,13 +70,14 @@ tasks:
   title: "UndefCause::MemberResolutionFailed recorded at the instance member-projection seam (#5360's diagnostic half)"
   capabilities:
   - name: variant-added
-    binding: 'capability→producer (this leaf) — UndefCause enum value.rs:3855 is additive-variant-friendly (OpContractFailed precedent)'
+    binding: 'capability→producer (this leaf) — UndefCause enum value.rs:3855 is additive-variant-friendly (OpContractFailed precedent) CORRECTED 2026-12-10 by #11702: kernel-interface α₄ (#8933) moves value.rs into the crates/reify-ir/src/value/ directory module; delivered_check.paths names both shapes and a grep row matches when any path matches. Pattern and expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: 'MemberResolutionFailed'
       paths:
       - crates/reify-ir/src/value.rs
+      - crates/reify-ir/src/value
       expect: present
   - name: silent-seam-real
     binding: "signal premise — #5360 probe-anchored repro (2026-07-23, main 0408733da2): Parent.echo = undef AND Parent.m.relay = undef, zero diagnostics; functional fix owned by #5360"
@@ -88,13 +90,14 @@ tasks:
   title: "UndefCause::CollectionEvalFailed recorded at the lambda/collection-eval seam (#5385's diagnostic half)"
   capabilities:
   - name: variant-added
-    binding: 'capability→producer (this leaf) — same additive-enum evidence as γ'
+    binding: 'capability→producer (this leaf) — same additive-enum evidence as γ CORRECTED 2026-12-10 by #11702: kernel-interface α₄ (#8933) moves value.rs into the crates/reify-ir/src/value/ directory module; delivered_check.paths names both shapes and a grep row matches when any path matches. Pattern and expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: 'CollectionEvalFailed'
       paths:
       - crates/reify-ir/src/value.rs
+      - crates/reify-ir/src/value
       expect: present
   - name: sink-substrate
     binding: 'capability→producer (substrate) — reify-expr undef-cause sink exists: push_op_contract_failure lib.rs:620/2898, consumed via with_undef_cause_sink in engine_eval.rs record_op_contract_failures'

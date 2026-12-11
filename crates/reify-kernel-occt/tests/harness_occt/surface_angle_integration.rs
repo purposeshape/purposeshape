@@ -12,8 +12,6 @@
 //! - Unknown handle → `QueryError::InvalidHandle`.
 //! - Non-face solid handle → `QueryError::Kernel(KernelFailure)` with "not a face".
 
-#![cfg(has_occt)]
-
 use std::collections::HashSet;
 use std::f64::consts::PI;
 

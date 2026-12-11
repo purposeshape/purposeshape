@@ -31,6 +31,7 @@ use reify_core::{ContentHash, DiagnosticCode, DimensionVector, Severity, Type};
 use reify_eval::graph::ConstraintNodeData;
 use reify_eval::tolerance_combine::extract_output_tolerance_bound;
 use reify_ir::{CompiledExpr, IndeterminateReason, PersistentMap, Satisfaction, TransientReason};
+use reify_test_support::kernel_doubles::AllErrorKernel;
 use reify_test_support::{make_simple_engine, parse_and_compile};
 use std::collections::BTreeMap;
 
@@ -194,8 +195,9 @@ fn non_measuring_surface_does_not_reach_language_checker() {
 /// is the complementary
 /// [`non_measuring_surface_without_a_kernel_names_the_kernel_not_check`].
 ///
-/// The stub kernel is never invoked: [`NON_MEASURING_SURFACE_SOURCE`] declares
-/// no realization, so no geometry op is ever dispatched.
+/// The registered `AllErrorKernel` is never invoked:
+/// [`NON_MEASURING_SURFACE_SOURCE`] declares no realization, so no geometry op
+/// is ever dispatched.
 ///
 /// RED after the guard reorder: nothing yet pushes a diagnostic onto the peel's
 /// Indeterminate result.
@@ -208,7 +210,7 @@ fn non_measuring_surface_yields_attributable_indeterminate() {
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(reify_constraints::SimpleConstraintChecker),
-        Some(Box::new(NoRealizationStubKernel)),
+        Some(Box::new(AllErrorKernel)),
     );
 
     let result = engine.check(&compiled);
@@ -712,47 +714,6 @@ fn registered_kernel_shape_names_a_remedy_this_binary_can_honour() {
 }
 
 
-/// Minimal stub `GeometryKernel` whose only job is to make
-/// `default_kernel_name` be `Some(..)` — i.e. "a geometry kernel IS
-/// registered" — without requiring OCCT.
-///
-/// None of these bodies is ever reached: the sources used with it declare no
-/// realization, so no geometry op is ever dispatched.  Mirrors the equivalent
-/// stub in `crates/reify-eval/tests/morph_producer_seam.rs`.
-///
-/// Using a stub rather than a real OCCT handle is deliberate: it makes
-/// [`kernel_present_but_nothing_tessellated_does_not_blame_the_kernel`]
-/// OCCT-INDEPENDENT, so it gates in stub-mode CI too — where the original
-/// OCCT-binary reproduction of this defect cannot run at all.
-struct NoRealizationStubKernel;
-
-impl reify_ir::GeometryKernel for NoRealizationStubKernel {
-    fn execute(
-        &mut self,
-        _op: &reify_ir::GeometryOp,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        Err(reify_ir::GeometryError::OperationFailed("stub".into()))
-    }
-    fn query(&self, _q: &reify_ir::GeometryQuery) -> Result<reify_ir::Value, reify_ir::QueryError> {
-        Err(reify_ir::QueryError::QueryFailed("stub".into()))
-    }
-    fn export(
-        &self,
-        _h: reify_ir::GeometryHandleId,
-        _f: reify_ir::ExportFormat,
-        _w: &mut dyn std::io::Write,
-    ) -> Result<(), reify_ir::ExportError> {
-        Err(reify_ir::ExportError::FormatError("stub".into()))
-    }
-    fn tessellate(
-        &self,
-        _h: reify_ir::GeometryHandleId,
-        _t: f64,
-    ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-        Err(reify_ir::TessError::TessellationFailed("stub".into()))
-    }
-}
-
 /// INV-SF-4: a run that asked for the measurement while a geometry kernel IS
 /// present must not claim a kernel is missing.
 ///
@@ -774,6 +735,10 @@ impl reify_ir::GeometryKernel for NoRealizationStubKernel {
 /// discriminator: same capture flag, same empty map, opposite kernel presence,
 /// opposite remedy.
 ///
+/// An `AllErrorKernel` stands in for the registered kernel, not a real OCCT
+/// handle, so the test is OCCT-independent and gates in stub-mode CI too,
+/// where the original OCCT-binary reproduction of this defect cannot run.
+///
 /// RED before the three-way remedy split: the remedy branches on
 /// `capture_repr_tol` alone, so this emits the kernel wording.
 #[test]
@@ -785,7 +750,7 @@ fn kernel_present_but_nothing_tessellated_does_not_blame_the_kernel() {
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(reify_constraints::SimpleConstraintChecker),
-        Some(Box::new(NoRealizationStubKernel)),
+        Some(Box::new(AllErrorKernel)),
     );
 
     // Exactly what `cmd_check` does for a module carrying a

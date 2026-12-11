@@ -8,7 +8,6 @@
 
 /// A 10mm × 10mm × 1mm closed, outward-wound thin slab, as the vertex and
 /// triangle slices `realize_voxel_from_mesh` takes.
-#[cfg(has_openvdb)]
 fn thin_slab_mesh() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
     use reify_kernel_openvdb::test_fixtures::{axis_aligned_box, vertex_and_triangle_arrays};
     vertex_and_triangle_arrays(&axis_aligned_box([0.0; 3], [10.0, 10.0, 1.0]))
@@ -19,7 +18,6 @@ fn thin_slab_mesh() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
 /// The octahedron is a crude approximation but sufficient for testing that
 /// the interior is negative and the exterior is positive after SDF realization.
 /// Vertices are at (±1, 0, 0), (0, ±1, 0), (0, 0, ±1).
-#[cfg(has_openvdb)]
 fn unit_sphere_octahedron() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
     let verts: Vec<[f32; 3]> = vec![
         [1.0, 0.0, 0.0],  // 0 +X
@@ -57,7 +55,6 @@ fn unit_sphere_octahedron() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
 ///
 /// RED: fails to compile because `realize_voxel_from_mesh` and
 /// `active_voxel_count` don't exist on `OpenVdbKernel` yet.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_from_thin_slab_mesh_returns_handle_with_expected_active_count() {
     use reify_kernel_openvdb::OpenVdbKernel;
@@ -117,7 +114,6 @@ fn realize_voxel_from_thin_slab_mesh_returns_handle_with_expected_active_count()
 /// - On-surface (1,0,0): near zero (within ±voxel_size).
 ///
 /// RED: fails to compile because `sample_sdf_at` doesn't exist yet.
-#[cfg(has_openvdb)]
 #[test]
 fn sample_sdf_at_returns_signed_distance_for_realized_grid() {
     use reify_kernel_openvdb::OpenVdbKernel;
@@ -171,7 +167,6 @@ fn sample_sdf_at_returns_signed_distance_for_realized_grid() {
 // ---------------------------------------------------------------------------
 
 /// Build a flat Mesh from the thin-slab triplets for use in the options-wrapper test.
-#[cfg(has_openvdb)]
 fn thin_slab_flat_mesh() -> reify_ir::Mesh {
     let (verts, tris) = thin_slab_mesh();
     reify_ir::Mesh {
@@ -184,7 +179,6 @@ fn thin_slab_flat_mesh() -> reify_ir::Mesh {
 /// Verify that `realize_voxel_from_mesh_with_options` produces active voxels
 /// and returns a count consistent with a direct `realize_voxel_from_mesh` call
 /// on the same geometry (same FFI path, deterministic).
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_from_mesh_with_options_produces_active_voxels() {
     use reify_kernel_openvdb::{MeshToVoxelOptions, OpenVdbKernel};
@@ -236,11 +230,9 @@ fn realize_voxel_from_mesh_with_options_produces_active_voxels() {
 //
 // The validation in `realize_voxel_from_mesh_with_options` (malformed buffers,
 // non-positive/non-finite opts) runs before any FFI call. The method lives on
-// the real kernel (`kernel_real.rs`, `cfg(has_openvdb)`), so these tests carry
-// the same gate.
+// the real kernel (`kernel_real.rs`).
 
 /// `vertices.len()` not divisible by 3 must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_malformed_vertex_buffer() {
     use reify_ir::{GeometryError, Mesh};
@@ -261,7 +253,6 @@ fn realize_voxel_with_options_rejects_malformed_vertex_buffer() {
 }
 
 /// `indices.len()` not divisible by 3 must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_malformed_index_buffer() {
     use reify_ir::{GeometryError, Mesh};
@@ -282,7 +273,6 @@ fn realize_voxel_with_options_rejects_malformed_index_buffer() {
 }
 
 /// `opts.voxel_size == 0.0` (not positive) must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_zero_voxel_size() {
     use reify_ir::{GeometryError, Mesh};
@@ -303,7 +293,6 @@ fn realize_voxel_with_options_rejects_zero_voxel_size() {
 }
 
 /// `opts.voxel_size < 0.0` (negative) must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_negative_voxel_size() {
     use reify_ir::{GeometryError, Mesh};
@@ -324,7 +313,6 @@ fn realize_voxel_with_options_rejects_negative_voxel_size() {
 }
 
 /// `opts.narrow_band == f64::NAN` must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_nan_narrow_band() {
     use reify_ir::{GeometryError, Mesh};

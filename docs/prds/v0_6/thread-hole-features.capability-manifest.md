@@ -10,9 +10,11 @@ stamped by commit_planning).
 ## α — thread_solid builtin (boundary rows 1–3)
 
 - `helix-geometry-op-exists` — **PASS** (wired) — `GeometryOp::Helix` +
-  `make_helix_wire` in production paths: `crates/reify-ir/src/geometry.rs:365-366,
-  917-918`; `crates/reify-kernel-occt/src/ffi.rs:760`; eval ctor
-  `crates/reify-eval/src/geometry_ops.rs:3147-3172`.
+  `make_helix_wire` in production paths: `reify_ir::geometry::GeometryOp::Helix`;
+  `crates/reify-kernel-occt/src/ffi.rs:760`;
+  eval ctor `crates/reify-eval/src/geometry_ops.rs:3147-3172`. Check: none. #11674
+  (esc-11674-1) dropped the `Helix` grep as a vacuous live gate, because the
+  substrate was already on main and the check could only pass.
 - `helix-wire-sweepable` — **PASS** (producer:task-5342, upstream dep) — #5342 fixes
   `BRepLib::BuildCurves3d` absence in `make_helix_wire`; its acceptance is verbatim
   "sweep(posed circle profile, helix(24,7,63)) → non-Undef Solid, volume ≈ closed

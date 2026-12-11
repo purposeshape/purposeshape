@@ -105,7 +105,7 @@ PREBUILD_TIMEOUT = Knob(
 )
 CLIPPY_TIMEOUT = Knob(
     "REIFY_VERIFY_CLIPPY_TIMEOUT", Parser.DURATION, "45m",
-    "outer wall of cargo clippy and of the gui-feature cargo check pass",
+    "outer wall of both cargo clippy passes, the workspace pass and the gui-feature pass",
 )
 GUI_FEATURE_TEST_TIMEOUT = Knob(
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT", Parser.DURATION, "45m",

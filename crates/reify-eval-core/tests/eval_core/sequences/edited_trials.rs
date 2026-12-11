@@ -179,7 +179,7 @@ fn sights_at(inputs: Vec<(InputKey, Input)>, reads: &[Read]) -> Vec<Sight> {
 ///
 /// On a pending answer: no toy kind fails outside the inputs on an
 /// ungated kernel.
-fn sight(answer: Answer<Erased>) -> Sight {
+pub(crate) fn sight(answer: Answer<Erased>) -> Sight {
     let value = match answer {
         Answer::Final(Outcome::Value(value)) => value,
         Answer::Final(Outcome::Absent) => return Sight::Absent,

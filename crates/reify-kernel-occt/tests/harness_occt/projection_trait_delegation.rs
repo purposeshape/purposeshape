@@ -17,8 +17,6 @@
 //! the trait-object calls hit the honest-absence `Err(QueryError::QueryFailed)`
 //! default and the `.expect(...)` unwraps panic.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, Value};
 use reify_kernel_occt::OcctKernelHandle;
 

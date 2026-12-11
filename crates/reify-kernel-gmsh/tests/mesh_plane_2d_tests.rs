@@ -9,18 +9,14 @@
 // The serialising mutex and the defaults-relying probe are shared verbatim
 // with this crate's other process-global mesh-size guards. Declared by
 // `#[path]`; see `common/clamp_probe.rs` for why, and why one copy matters.
-#[cfg(has_gmsh)]
 #[path = "common/clamp_probe.rs"]
 mod clamp_probe;
 
-#[cfg(has_gmsh)]
 use clamp_probe::{
     CLAMP_TEST_ORDER, assert_all_size_options_at_gmsh_defaults, poison_all_size_options,
     poison_for, set_all_size_options_to_defaults, write_size_options,
 };
-#[cfg(has_gmsh)]
 use reify_kernel_gmsh::mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS;
-#[cfg(has_gmsh)]
 use reify_kernel_gmsh::{ffi, init};
 use reify_kernel_gmsh::mesh_profile_2d::mesh_plane_2d;
 
@@ -30,10 +26,9 @@ use reify_kernel_gmsh::mesh_profile_2d::mesh_plane_2d;
 ///
 /// `mesh_plane_2d` acquires `init::GMSH_LOCK` internally — tests must NOT
 /// hold the lock externally or the inner acquisition would deadlock.
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_triangle_path_unit_square_round_trip() {
-    // Taken by every has_gmsh test in this binary, not only by the guard that
+    // Taken by every gmsh-driving test in this binary, not only by the guard that
     // needs it: a mutex one participant skips provides no exclusion, and this
     // test writes the process-global Mesh.MeshSizeMin/Max that
     // `mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults` measures.
@@ -86,10 +81,9 @@ fn mesh_plane_2d_triangle_path_unit_square_round_trip() {
 /// dominating), and every quad's max corner skew ≤ π/4 (the threshold
 /// `reify_solver_elastic::mesher::recombine_quality_ok` enforces; logic
 /// inlined here to avoid a dev-deps cycle).
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_quad_path_unit_square_recombines_cleanly() {
-    // Taken by every has_gmsh test in this binary, not only by the guard that
+    // Taken by every gmsh-driving test in this binary, not only by the guard that
     // needs it: a mutex one participant skips provides no exclusion, and this
     // test writes the process-global Mesh.MeshSizeMin/Max that
     // `mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults` measures.
@@ -191,10 +185,9 @@ fn mesh_plane_2d_quad_path_unit_square_recombines_cleanly() {
 /// Hole handling: a 10x10 outer square with a small 2x2 hole in the
 /// middle produces a mesh that avoids the hole interior — no element
 /// centroid and no vertex falls strictly inside the hole rect.
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_with_hole_avoids_hole_interior() {
-    // Taken by every has_gmsh test in this binary, not only by the guard that
+    // Taken by every gmsh-driving test in this binary, not only by the guard that
     // needs it: a mutex one participant skips provides no exclusion, and this
     // test writes the process-global Mesh.MeshSizeMin/Max that
     // `mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults` measures.
@@ -264,7 +257,6 @@ fn mesh_plane_2d_with_hole_avoids_hole_interior() {
 /// either can arrive only through the capture. gmsh's decisive diagnosis here
 /// is a `Warning:` ("No elements in surface ..."); its exact phrasing and the
 /// line count are version-sensitive and deliberately not pinned.
-#[cfg(has_gmsh)]
 #[test]
 fn a_degenerate_outline_reports_gmshs_captured_log_not_just_the_empty_readback() {
     let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -302,7 +294,6 @@ fn a_degenerate_outline_reports_gmshs_captured_log_not_just_the_empty_readback()
 /// 15 lines buffered for the next caller in this process to report as its own,
 /// and this read found them. Mirrors
 /// `mesh_to_volume_tests::mesh_to_volume_leaves_the_gmsh_logger_stopped`.
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_leaves_the_gmsh_logger_stopped() {
     let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -317,7 +308,6 @@ fn mesh_plane_2d_leaves_the_gmsh_logger_stopped() {
 /// Require gmsh's capture to be stopped and drained once `mesh_plane_2d` has
 /// returned. Takes `GMSH_LOCK` itself: the call released it on return, so this
 /// read cannot race a mesher mid-flight.
-#[cfg(has_gmsh)]
 #[track_caller]
 fn assert_capture_left_stopped_and_drained(after: &str) {
     let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -389,7 +379,6 @@ fn assert_capture_left_stopped_and_drained(after: &str) {
 /// The 48 is the same number this crate's hermeticity binary has already
 /// reported from an unlucky thread interleaving — a leak observed in the wild
 /// before it was explained.
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults() {
     let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());

@@ -39,8 +39,6 @@
 //!
 //! Run with `--nocapture` to print the full vertex layout.
 
-#![cfg(has_gmsh)]
-
 use reify_kernel_gmsh::MeshingOptions;
 use reify_kernel_gmsh::mesh_volume::mesh_surface_to_volume_with_diagnostics;
 use reify_ir::ElementOrderTag;

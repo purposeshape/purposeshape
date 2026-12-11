@@ -8,10 +8,6 @@
 //! — VolumeMesh structural invariants; α has no VolumeMesh validator). See
 //! `docs/prds/kernel-seam-contracts.md` §5 for the producer×consumer matrix
 //! this crate implements.
-//!
-//! File-level gate: both `has_occt` (producer) and `has_gmsh` (consumer).
-
-#![cfg(all(has_occt, has_gmsh))]
 
 mod common;
 

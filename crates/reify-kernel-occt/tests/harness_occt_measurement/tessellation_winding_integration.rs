@@ -13,8 +13,6 @@
 //! These tests exercise a REAL OCCT-tessellated box (not a synthetic mesh) to
 //! catch exactly the gap that masked this bug before task-4336.
 
-#![cfg(has_occt)]
-
 use crate::common;
 use reify_ir::{GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;

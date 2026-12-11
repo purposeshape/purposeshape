@@ -21,15 +21,8 @@
 //! (parse-is-value-faithful) checkable rather than inferred from
 //! compile-cleanliness — the insufficiency recorded as decompose-addendum D2.
 //!
-//! ## Why this module lives under `harness_engine/`
-//!
-//! reify-eval is one of the crates in `harness_layout_consolidatable_crates`
-//! (tests/infra/harness-layout-lib.sh), so a NEW top-level
-//! `crates/reify-eval/tests/*.rs` binary would be an anti-re-accretion violation
-//! (scripts/check-harness-baseline-registration.sh, task #5300) unless
-//! grandfathered into the shrinking baseline ratchet — and growing that ratchet
-//! works against the C1 consolidation direction. Tasks #5056, #5196, #5045 and
-//! #5360 made exactly this choice for exactly this reason.
+//! Placement: `harness_engine`'s row of the WHICH HARNESS table in
+//! `docs/contributor/harness-layout-contract.md`.
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{StructureInstanceData, Value};

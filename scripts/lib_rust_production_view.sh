@@ -39,7 +39,7 @@
 # self-terminating `mod tests;` (no local body) disarms the pending gate, so
 # the next `mod X {` is read as production. A line wholly inside a
 # block comment or a carried-over string is skipped before any bookkeeping, so
-# a lexer desync would fail silently toward green; the END block therefore
+# a lexer desync would fail silently toward green; the EOF check therefore
 # WARNs on any file whose lexer state is unbalanced at EOF.
 #
 # BEST-EFFORT, deliberately not exhaustive: no macro expansion, no `cfg`
@@ -61,9 +61,11 @@
 #                               _lexer_reset()       forget all carried state
 #   RUST_PRODUCTION_VIEW_AWK  RUST_LEXER_AWK, then a per-line rule that `next`s
 #                             test-module lines and wholly-carried lines, then
-#                             the END lexer-balance WARN on stderr. Pass
+#                             the EOF lexer-balance WARN on stderr. Pass
 #                             `-v quiet_eof=1` to silence that WARN when the
-#                             consumer `exit`s mid-file by design.
+#                             consumer `exit`s mid-file by design. Several file
+#                             operands are lexed independently, and the EOF
+#                             WARN fires per file, naming it.
 # An appended rule may read `code` (the lexed line), `comment_tail` (the dropped
 # `//…` text, for escape-token checks), `carried_in`, `depth`, `n_open` and
 # `n_close`. It must not write the lexer's own state; use the accessors.
@@ -75,6 +77,9 @@
 #   scripts/audit-orphan-producers.sh                RUST_LEXER_AWK
 #   scripts/assert-module-scc.py                     RUST_LEXER_AWK (via bash -c from
 #                                                    Python; module-SCC ratchet, INV-ARCH-1)
+#   tests/infra/rust_construct_ratchet.py            RUST_PRODUCTION_VIEW_AWK and
+#                                                    RUST_LEXER_AWK (via Python;
+#                                                    construct ratchets)
 #
 # LOCALE CONTRACT. The lexer must run under a multibyte-aware awk (gawk) in a
 # UTF-8 locale, so a consumer never pins it to LC_ALL=C. In byte mode awk
@@ -249,6 +254,38 @@ function _has_mod_head(s) {
     return s ~ /(^|[^A-Za-z0-9_])mod[ \t]+[A-Za-z_]/
 }
 
+# Self-consistency check: a lexer state left unbalanced at EOF (an unterminated
+# string / raw string / block comment, or a brace depth that never returns to 0)
+# means every line after the desync point lexed wrong — and, per the
+# `carried_in && code == ""` skip below, likely went entirely unscanned. That
+# fails SILENTLY toward GREEN (an unscanned line cannot be flagged), so it is
+# surfaced here rather than left to discover itself. Verdict-neutral: a
+# warning, never a non-zero exit; each consumer records its own measurement of
+# why that is safe.
+#
+# `quiet_eof` is for a consumer that stops mid-file on purpose (an `exit` on
+# its first match), which leaves the lexer legitimately unbalanced; without it
+# every successful early exit would warn.
+function _view_warn_if_unbalanced(file) {
+    if (!quiet_eof && (in_str || in_raw || in_block > 0 || depth != 0))
+        printf "WARN: %s: lexer state unbalanced at EOF (str=%d raw=%d block=%d depth=%d)\n", file, in_str, in_raw, in_block, depth > "/dev/stderr"
+}
+
+# Each file operand is lexed as if it ran alone: the previous file's EOF check
+# runs here, then every piece of carried state starts over.
+FNR == 1 {
+    if (NR > 1) {
+        _view_warn_if_unbalanced(_view_file)
+        _lexer_reset()
+        depth = 0
+        in_test = 0
+        test_base = 0
+        pending_test = 0
+        pending_mod = 0
+    }
+    _view_file = FILENAME
+}
+
 {
     code = _strip_line($0)
 
@@ -314,21 +351,6 @@ function _has_mod_head(s) {
     depth += n_open - n_close
 }
 
-# Self-consistency check: a lexer state left unbalanced at EOF (an unterminated
-# string / raw string / block comment, or a brace depth that never returns to 0)
-# means every line after the desync point lexed wrong — and, per the
-# `carried_in && code == ""` skip above, likely went entirely unscanned. That
-# fails SILENTLY toward GREEN (an unscanned line cannot be flagged), so it is
-# surfaced here rather than left to discover itself. Verdict-neutral: a
-# warning, never a non-zero exit; each consumer records its own measurement of
-# why that is safe.
-#
-# `quiet_eof` is for a consumer that stops mid-file on purpose (an `exit` on
-# its first match), which leaves the lexer legitimately unbalanced; without it
-# every successful early exit would warn.
-END {
-    if (!quiet_eof && (in_str || in_raw || in_block > 0 || depth != 0))
-        printf "WARN: %s: lexer state unbalanced at EOF (str=%d raw=%d block=%d depth=%d)\n", FILENAME, in_str, in_raw, in_block, depth > "/dev/stderr"
-}
+END { _view_warn_if_unbalanced(_view_file) }
 AWK_VIEW
 )"

@@ -1,8 +1,6 @@
 //! `OcctKernel::execute` rejects non-finite, zero, negative or degenerate primitive and
 //! transform parameters with a descriptive `GeometryError`.
 
-#![cfg(has_occt)]
-
 use crate::support::assert_operation_fails_with;
 use reify_ir::{
     BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, GeometryError, GeometryHandle, GeometryHandleId,

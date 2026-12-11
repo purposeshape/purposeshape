@@ -2,8 +2,6 @@
 //! `OcctKernelHandle::measure_mesh_deviation` — the sampled max
 //! facet-chord deviation metric (SI metres, task 4198 Determinacy β).
 //!
-//! All tests require a real OCCT build (`cfg(has_occt)`).
-//!
 //! # Invariants under test
 //!
 //! - **B1** (planar box ≈ 0): planar-face triangulation places every interior
@@ -26,8 +24,6 @@
 //! PRD §8.3 / task CRITICAL). The measured value may legitimately exceed
 //! the requested deflection when OCCT clamps (MinSize / angular-deflection
 //! domination / mesh failure).
-
-#![cfg(has_occt)]
 
 use reify_ir::{GeometryKernel, GeometryOp, Value};
 use reify_kernel_occt::{OcctKernel, OcctKernelHandle};

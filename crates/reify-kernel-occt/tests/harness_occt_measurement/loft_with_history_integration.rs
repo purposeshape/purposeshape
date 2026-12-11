@@ -15,14 +15,9 @@
 //! - The 2-profile validation error path (loft requires ≥2 profiles).
 //! - Cap-index lists populated from `FirstShape()` / `LastShape()` under
 //!   `is_solid=true` (the GeometryOp::Loft contract).
-//!
-//! Gated on `OCCT_AVAILABLE` and `#![cfg(has_occt)]` so non-OCCT builds
-//! skip without linker errors.
-
-#![cfg(has_occt)]
 
 use crate::common::{self, BBox};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 
 /// Build a closed circular wire profile of the given radius at the given
@@ -62,10 +57,6 @@ fn make_circle_profile(kernel: &mut OcctKernelHandle, radius: f64, z: f64) -> Ge
 /// until the FFI primitive + Rust handle method ship.
 #[test]
 fn loft_with_history_reports_caps_and_lofted_face_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     // Two coplanar (XY-plane, at different z) circular profiles.
     let p1 = make_circle_profile(&mut kernel, 0.02, 0.0);
@@ -159,10 +150,6 @@ fn loft_with_history_reports_caps_and_lofted_face_records() {
 /// FFI call.
 #[test]
 fn loft_with_history_rejects_single_profile() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let p1 = make_circle_profile(&mut kernel, 0.02, 0.0);
 
@@ -258,10 +245,6 @@ fn assert_frustum_volume(actual: f64, r1: f64, r2: f64, h: f64) {
 /// Plain `execute(Loft)` (the `loft_profiles` path) over two circle FACES.
 #[test]
 fn loft_of_face_profiles_realizes_a_frustum() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let p1 = circle_face_at(&mut kernel, 0.02, 0.0);
     let p2 = circle_face_at(&mut kernel, 0.01, 0.1);
@@ -291,10 +274,6 @@ fn loft_of_face_profiles_realizes_a_frustum() {
 /// generate exactly one lateral face.
 #[test]
 fn loft_with_history_accepts_face_profiles() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let profiles = [
         circle_face_at(&mut kernel, 0.02, 0.0),
@@ -371,10 +350,6 @@ fn loft_with_history_accepts_face_profiles() {
 /// read back rather than assumed.
 #[test]
 fn loft_of_face_profile_to_vertex_apex_realizes_a_cone() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let base = circle_face_at(&mut kernel, 0.02, 0.0);
     let lifted_box = box_solid_at(&mut kernel, 0.1);
@@ -407,10 +382,6 @@ fn loft_of_face_profile_to_vertex_apex_realizes_a_cone() {
 /// A SOLID section is refused with a diagnostic naming its shape type.
 #[test]
 fn loft_rejects_a_solid_profile_naming_its_shape_type() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let p1 = circle_face_at(&mut kernel, 0.02, 0.0);
     let solid = box_solid_at(&mut kernel, 0.1);

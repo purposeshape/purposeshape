@@ -10,8 +10,6 @@
 //! Regenerate after an intended record change with:
 //! `REIFY_UPDATE_GOLDEN=1 cargo test -p reify-kernel-occt --test harness_occt_kernel history_transport_golden`
 
-#![cfg(has_occt)]
-
 use std::f64::consts::PI;
 
 use reify_ir::{
@@ -19,7 +17,7 @@ use reify_ir::{
     GeometryOp, HistoryRecord, LocalFeatureOpHistoryRecords, LoftOpHistoryRecords,
     SweepOpHistoryRecords, Value,
 };
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
+use reify_kernel_occt::OcctKernel;
 use serde_json::{Map, Value as Json, json};
 
 const REGENERATE: &str = "REIFY_UPDATE_GOLDEN=1 cargo test -p reify-kernel-occt \
@@ -51,9 +49,6 @@ type BooleanWithHistory = fn(
 
 #[test]
 fn history_transport_records_match_the_golden() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let corpus = corpus();
     let rendered = format!("{}\n", serde_json::to_string_pretty(&corpus).unwrap());
     let path = reify_test_support::test_package::manifest_dir()

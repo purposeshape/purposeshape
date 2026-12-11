@@ -511,8 +511,8 @@ assert "ACTIVATION: verify_env block parse is non-empty" \
 
 # Parser sanity: a known-wired sibling must be visible to this parser, so an
 # ACTIVATION miss below is a real absence, not a parser-shape regression.
-assert "ACTIVATION: verify_env parse sees REIFY_RUN_ALL_SKIP_STATE (sibling wiring sanity)" \
-    bash -c 'grep -qE "^REIFY_RUN_ALL_SKIP_STATE=" <<< "$1"' _ "$ACT_VERIFY_ENV_KV"
+assert "ACTIVATION: verify_env parse sees REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT (sibling wiring sanity)" \
+    bash -c 'grep -qE "^REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=" <<< "$1"' _ "$ACT_VERIFY_ENV_KV"
 
 # (1) KEY presence — task ζ wires REIFY_RELEASE_DELTA_SKIP into verify_env.
 #     RED now (the yaml line lands in step-2).

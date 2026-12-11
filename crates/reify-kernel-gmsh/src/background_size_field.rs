@@ -6,8 +6,7 @@
 //! corner scalars, and eight corners interpolate monotonically along each axis,
 //! so an interior minimum is structurally unrepresentable there.
 //!
-//! The type is plain data with no FFI of its own, so it is deliberately NOT
-//! `cfg(has_gmsh)`-gated.
+//! The type is plain data with no FFI of its own.
 
 use reify_ir::{GeometryError, VolumeMesh};
 

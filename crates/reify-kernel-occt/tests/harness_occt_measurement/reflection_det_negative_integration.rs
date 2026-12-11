@@ -86,11 +86,9 @@
 //! for any non-SOLID/COMPSOLID/SHELL shape regardless of actual validity
 //! (see [`convex_fixtures`] for the full fixture-contract doc).
 
-#![cfg(has_occt)]
-
 use crate::common;
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
+use reify_kernel_occt::OcctKernel;
 
 // ---------------------------------------------------------------------------
 // Test 1 — det<0 reflection yields a valid, positive-volume solid
@@ -117,7 +115,7 @@ use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
 /// (≈2.3× the measured worst case) is used — tightening this to, say, 1e-9
 /// would be a doomed assertion.
 ///
-/// (f) The reflected AABB (`GeometryQuery::BoundingBox` via
+/// (f) The reflected AABB (`GeometryQuery::ConservativeBoundingBox` via
 /// [`common::bbox_of`]) is the x-mirror of the source's:
 /// `min.x == -source.max.x`, `max.x == -source.min.x`, y/z extents
 /// unchanged. This is the positional obligation (a)-(e) miss: every one of
@@ -126,8 +124,8 @@ use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
 /// would satisfy all of (a)-(e) unchanged. Tolerance is `Mirror` 1e-12
 /// relative for every fixture (measured bit-exact, same as the volume
 /// check); `AffineApply` is [`affine_bbox_tolerance`]-per-fixture, NOT a
-/// single shared bound — `BoundingBox` computes via `BRepBndLib`'s default
-/// non-precise mode, which bounds a B-spline surface by its control polygon
+/// single shared bound — `ConservativeBoundingBox` computes via `BRepBndLib`'s
+/// default non-precise mode, which bounds a B-spline surface by its control polygon
 /// rather than the surface itself, and a NURBS approximation of a curved
 /// surface has a control polygon that measurably bulges outside the true
 /// envelope (measured worst case 2.105e-1 relative, on the cone) — but a
@@ -137,13 +135,14 @@ use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
 /// scaled by each fixture's own characteristic size (the largest-magnitude
 /// source AABB component) rather than applied per-coordinate — a coordinate
 /// close to the x=0 mirror plane would make a coordinate-relative tolerance
-/// meaningless.
+/// meaningless. (f) reads the conservative box, not the tight `BoundingBox`:
+/// the conservative box pads the analytic source and its B-spline image by the
+/// same tolerance, so a correct mirror matches to the last digit, while the
+/// tight box is exact on the analytic source but keeps a ≈1e-7 m residual on
+/// the B-spline faces `AffineApply` produces (measured on `box_10x20x30`:
+/// xmin delta 1.0e-7) — an asymmetry of the query, not of the reflection.
 #[test]
 fn both_reflection_paths_yield_valid_positive_volume_solids() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     for (name, source) in convex_fixtures(&mut kernel) {
@@ -152,7 +151,8 @@ fn both_reflection_paths_yield_valid_positive_volume_solids() {
             source_volume > 0.0,
             "{name}: source fixture should itself have positive volume, got {source_volume:e}"
         );
-        let source_bbox = common::bbox_of(kernel.query(&GeometryQuery::BoundingBox(source)));
+        let source_bbox =
+            common::bbox_of(kernel.query(&GeometryQuery::ConservativeBoundingBox(source)));
         // Characteristic size used to scale the (f) AABB tolerance below: the
         // largest-magnitude component of the source AABB. Avoids a
         // per-coordinate relative tolerance, which would be meaningless for
@@ -220,14 +220,15 @@ fn both_reflection_paths_yield_valid_positive_volume_solids() {
             // too (measured delta 0 on all 6 fields × all 4 fixtures), so it
             // keeps the same 1e-12 relative bound. `AffineApply`'s bbox error
             // is a SEPARATE, much coarser phenomenon than its ~8.6e-3 volume
-            // error: `GeometryQuery::BoundingBox` computes via `BRepBndLib`'s
+            // error: `GeometryQuery::ConservativeBoundingBox` computes via `BRepBndLib`'s
             // default (non-precise) mode, which bounds a B-spline surface by
             // its CONTROL POLYGON rather than the surface itself — and a
             // NURBS approximation of a circular/conical surface has a
             // control polygon that measurably bulges outside the true
             // envelope. See [`affine_bbox_tolerance`] for why that bound is
             // fixture-specific rather than one constant reused everywhere.
-            let target_bbox = common::bbox_of(kernel.query(&GeometryQuery::BoundingBox(target)));
+            let target_bbox =
+                common::bbox_of(kernel.query(&GeometryQuery::ConservativeBoundingBox(target)));
             let bbox_abs_tol = bbox_tol * bbox_scale;
             for (field, actual, expected) in [
                 ("xmin", target_bbox.xmin, -source_bbox.xmax),
@@ -532,10 +533,6 @@ fn flag_of(kernel: &OcctKernel, query: GeometryQuery) -> bool {
 /// meaningless rather than stricter.
 #[test]
 fn both_reflection_paths_tessellate_to_outward_wound_closed_manifold() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     for (name, source) in convex_fixtures(&mut kernel) {
@@ -608,10 +605,6 @@ fn assert_outward_wound_closed_manifold(mesh: &reify_ir::Mesh, what: &str) {
 /// sufficient.
 #[test]
 fn reflected_brep_step_export_bakes_geometry_and_emits_no_det_negative_placement() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     for (name, source) in convex_fixtures(&mut kernel) {
@@ -854,10 +847,6 @@ fn positive_x_3d_point_count(step_text: &str) -> usize {
 /// regression.**
 #[test]
 fn gtransform_path_is_lossy_unlike_setmirror() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
     let cylinder = build_cylinder(&mut kernel);
 

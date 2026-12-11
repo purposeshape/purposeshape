@@ -5,35 +5,42 @@
 use std::collections::{BTreeMap, HashSet};
 
 use reify_ast::{
-    ConstraintInstDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl,
-    PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
+    Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl, PurposeApplicationDecl,
+    SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
 };
 use reify_compiler::{
     CompilationScope, CompiledSourceUnit, CompiledTrait, ElementBinder, SourceUnitNames,
     TopologyTemplate,
 };
 use reify_core::{
-    DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, PathKey, PathName, SourceSpan,
-    Type,
+    DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, InstancePath, PathKey, PathName,
+    SourceSpan, Type,
 };
 
+use crate::applied_constraint::{self, AppliedConstraint};
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
 use crate::constructor_auto::ConstructorAuto;
 use crate::count_constraint;
-use crate::definition_scope::DefinitionNames;
+use crate::definition_scope::{DefinitionNames, template_cell_type};
 use crate::forall_range::{self, ForallOver, Ranged};
 use crate::group::{self, held_branches};
 use crate::guard::{self, BracesGuards, Guard};
 use crate::inherited_members::{inherited_members, trait_cell_type};
 use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
-use crate::module_context::{ModuleContext, ModuleSet, identifier};
+use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
 use crate::objective::Sense;
+use crate::purpose_application::{self, Application, AppliedPurpose};
+use crate::purpose_body;
 use crate::recursion::SubEdge;
+use crate::specialisation::Substitution;
+use crate::subject_path::InstanceOf;
+use crate::subject_reads::SubjectCheck;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
 use crate::table_reads::{TableReads, UnlistedUnknown};
+use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument};
 use crate::unit::{
     self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink, WrittenInstance,
 };
@@ -73,8 +80,13 @@ pub struct Member {
     pub constructor_autos: Vec<ConstructorAuto>,
     /// The sense of an objective; `None` for every other form.
     pub objective: Option<Sense>,
-    /// The arguments a sub or an applied constraint definition writes.
+    /// The arguments a sub, an applied constraint definition or an applied
+    /// purpose writes; a purpose's subjects are none of them.
     pub arguments: Vec<Argument>,
+    /// What a `purpose Name(args)` line applies, and where it binds each
+    /// subject; `None` for every other form, and for an application that is
+    /// reported.
+    pub applied: Option<AppliedPurpose>,
     /// What a collection, a count constraint or a forall block says of
     /// collections; `None` for every other kind, and for a member the braces
     /// it is written in reject.
@@ -88,10 +100,11 @@ pub struct Member {
     /// which are its arguments, lowered as a definition's members are; `None`
     /// for a sub with no braces and for every other form.
     pub braces: Option<MemberTable>,
-    /// Whether the sub's braces the member is written in cannot hold it, or
-    /// a member that holds it (PRD 5.7): it is listed with its branches
-    /// alone, with no units, arguments, collection or braces. Always `false`
-    /// for a definition's own or inherited member.
+    /// Whether the body the member is written in cannot hold it, or a member
+    /// that holds it (PRD 5.7): a sub's braces, or a purpose's body. It is
+    /// listed with its branches alone, with no units, arguments, collection
+    /// or braces. Always `false` for a structure or occurrence definition's
+    /// own or inherited member.
     pub rejected: bool,
 }
 
@@ -156,13 +169,20 @@ pub enum Visibility {
 pub enum DeclaredType {
     /// The form declares no type.
     None,
-    /// A cell's type.
+    /// A cell's type. In a specialisation, a type parameter is substituted by
+    /// its argument's spelling for the scope (`structure_names::spelling`):
+    /// its written name where that scope binds it to the argument, else its
+    /// registered name. The reference walk and the uses resolve either to
+    /// the argument.
     Value(Type),
     /// The definition a sub instantiates, or a collection's element.
     Definition(DefinitionName),
     /// A port's type, or an applied constraint definition's or applied
     /// purpose's name, as written; the leaf that lowers the member resolves it.
     Written(PathName),
+    /// A sub whose target is generic and one of whose type arguments gives
+    /// no definition: it instantiates nothing.
+    UnresolvedTypeArgument(UnresolvedTypeArgument),
 }
 
 /// Where a member is declared.
@@ -317,16 +337,24 @@ pub(crate) struct LoweredTable {
     pub(crate) type_arguments: Vec<DefinitionName>,
     /// Its single subs whose definition resolves, in table order.
     pub(crate) sub_edges: Vec<SubEdge>,
+    /// The specialisations its subs name, in table order.
+    pub(crate) specialisations: Vec<DefinitionName>,
+    /// The subjects typed `Structure` or a trait of the purposes it
+    /// applies, which are checked once every unit is typed.
+    pub(crate) subject_checks: Vec<SubjectCheck>,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
-/// template is `template`: the members it inherits from the traits it
-/// conforms to, except one whose name its own body declares, which its own
-/// member stands for; then its own. Each unit is compiled as its member is
-/// lowered, so the units are in table order.
+/// template is `template`, with its type parameters as `substitution` gives
+/// them: the members it inherits from the traits it conforms to, except one
+/// whose name its own body declares, which its own member stands for; then
+/// its own. Each unit is compiled as its member is lowered, so the units are
+/// in table order. Every sub it writes resolves first, so its scope reads
+/// each through the definition the sub instantiates.
 pub(crate) fn lower_definition<'p, 'm>(
     definition: &DefinitionBody<'_>,
     template: &TopologyTemplate,
+    substitution: &Substitution,
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -338,24 +366,39 @@ pub(crate) fn lower_definition<'p, 'm>(
         modules,
         diagnostics,
     );
-    let names = DefinitionNames::own(template, module);
+    let subs = ResolvedSubs::of_body(
+        &inherited,
+        definition.members,
+        module,
+        template,
+        substitution,
+        module,
+        modules,
+    );
+    let names = DefinitionNames::own(template, module, &subs);
     let scope = names.scope();
     let mut collections = TableCollections::default();
     collections.gather(definition.members);
     for member in &inherited {
         collections.gather([member.decl]);
     }
+    let no_subjects = BTreeMap::new();
     let mut lowering = Lowering {
         definition: definition.name,
-        template,
+        substitution,
+        subs: Some(&subs),
         names: &names,
         scope: &scope,
+        own_names: SourceUnitNames::Own,
+        subjects: &no_subjects,
         modules,
         collections,
         units: UnitSink::default(),
         next_guard: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
+        specialisations: Vec::new(),
+        subject_checks: Vec::new(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -375,36 +418,99 @@ pub(crate) fn lower_definition<'p, 'm>(
             lowering.member(member.decl, &written)
         })
         .collect();
-    let own = WrittenIn {
-        origin: MemberOrigin::Own,
-        names: module,
-        trait_declaration: None,
-        under_guard: false,
-        in_alternative: false,
-        braces: None,
-        held_by_rejected: false,
-    };
-    members.extend(lowering.table(definition.members, &own).members);
+    members.extend(
+        lowering
+            .table(definition.members, &WrittenIn::own(module))
+            .members,
+    );
     let written = definition
         .members
         .iter()
         .chain(inherited.iter().map(|member| member.decl));
-    let members = MemberTable {
-        members,
-        reads: TableReads::default(),
-        unlisted_in_syntax: unlisted_unknowns::in_syntax(written),
+    lowering.finish(members, written)
+}
+
+/// A purpose's body as its table is lowered from it: its qualified name,
+/// its members, its value parameters with their types, and its subjects.
+pub(crate) struct PurposeBody<'a> {
+    pub(crate) name: &'a DefinitionName,
+    pub(crate) members: &'a [MemberDecl],
+    pub(crate) values: &'a [(PathName, Type)],
+    /// Each subject's name, to its declared kind as written.
+    pub(crate) subjects: &'a BTreeMap<String, String>,
+    /// Each subject's definition, for a subject a definition types.
+    pub(crate) subject_definitions: &'a BTreeMap<String, DefinitionName>,
+}
+
+/// The table of the purpose `purpose`, declared in `module`, whose units
+/// compile on `names`: a `param` for each value parameter, with no unit,
+/// since an application gives it its argument (design decision 2); then its
+/// body, lowered as a definition's own members are, with a subject's name
+/// read as the place an application binds it to.
+pub(crate) fn lower_purpose<'p, 'm>(
+    purpose: &PurposeBody<'_>,
+    names: &DefinitionNames<'_, '_>,
+    module: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> LoweredTable {
+    let scope = names.scope();
+    let mut collections = TableCollections::default();
+    collections.gather(purpose.members);
+    let substitution = Substitution::none();
+    let mut lowering = Lowering {
+        definition: purpose.name,
+        substitution: &substitution,
+        subs: None,
+        names,
+        scope: &scope,
+        own_names: SourceUnitNames::Purpose {
+            subjects: purpose.subjects,
+        },
+        subjects: purpose.subject_definitions,
+        modules,
+        collections,
+        units: UnitSink::default(),
+        next_guard: 0,
+        type_arguments: Vec::new(),
+        sub_edges: Vec::new(),
+        specialisations: Vec::new(),
+        subject_checks: Vec::new(),
+        diagnostics,
     };
-    collection_counts::check(
-        &members.count_rules(),
-        &lowering.collections,
-        &lowering.units,
-        lowering.diagnostics,
+    let mut members: Vec<Member> = purpose
+        .values
+        .iter()
+        .map(|(name, ty)| value_parameter(name, ty))
+        .collect();
+    members.extend(
+        lowering
+            .table(purpose.members, &WrittenIn::own(module))
+            .members,
     );
-    LoweredTable {
-        members,
-        pending: lowering.units.into_pending(),
-        type_arguments: lowering.type_arguments,
-        sub_edges: lowering.sub_edges,
+    lowering.finish(members, purpose.members)
+}
+
+/// The `param` member a purpose's value parameter `name` of type `ty` is.
+fn value_parameter(name: &PathName, ty: &Type) -> Member {
+    Member {
+        name: Some(name.clone()),
+        kind: MemberKind::Cell,
+        declared_type: DeclaredType::Value(ty.clone()),
+        origin: MemberOrigin::Own,
+        guard: None,
+        visibility: Visibility::Public,
+        parameter: true,
+        unit: None,
+        unknown: false,
+        constructor_autos: Vec::new(),
+        objective: None,
+        arguments: Vec::new(),
+        applied: None,
+        collection: None,
+        branches: Vec::new(),
+        braces: None,
+        rejected: false,
     }
 }
 
@@ -432,6 +538,20 @@ struct WrittenIn<'l, 'm> {
 }
 
 impl<'l, 'm> WrittenIn<'l, 'm> {
+    /// Where a definition's or a purpose's own members, declared in
+    /// `module`, are written.
+    fn own(module: &'l ModuleContext<'m>) -> Self {
+        Self {
+            origin: MemberOrigin::Own,
+            names: module,
+            trait_declaration: None,
+            under_guard: false,
+            in_alternative: false,
+            braces: None,
+            held_by_rejected: false,
+        }
+    }
+
     /// Where the members of a group's branch written here are written: an
     /// `alternative` is an else branch or a match arm.
     fn in_branch(&self, alternative: bool) -> Self {
@@ -542,11 +662,22 @@ impl WrittenMember {
 /// What lowering one definition's members reads and reports into.
 struct Lowering<'l> {
     definition: &'l DefinitionName,
-    template: &'l TopologyTemplate,
+    /// The definition's type parameters, with the arguments its name gives.
+    substitution: &'l Substitution,
+    /// What each sub the definition writes resolves to; `None` for a
+    /// purpose's body, whose subs bind as its module binds their written
+    /// targets.
+    subs: Option<&'l ResolvedSubs<'l>>,
     /// What `scope` is built on.
     names: &'l DefinitionNames<'l, 'l>,
     /// The scope the definition's expressions compile in.
     scope: &'l CompilationScope<'l>,
+    /// How the names of a unit written in the definition's own text resolve:
+    /// a definition's own, or a purpose's, whose subjects are places.
+    own_names: SourceUnitNames<'l>,
+    /// The definition of each subject a definition types, of the purpose
+    /// being lowered; empty for a definition.
+    subjects: &'l BTreeMap<String, DefinitionName>,
     /// Where the definitions a sub's braces are about are declared.
     modules: &'l ModuleSet<'l, 'l>,
     /// What a count constraint is recognised against.
@@ -556,10 +687,50 @@ struct Lowering<'l> {
     next_guard: u64,
     type_arguments: Vec<DefinitionName>,
     sub_edges: Vec<SubEdge>,
+    specialisations: Vec<DefinitionName>,
+    subject_checks: Vec<SubjectCheck>,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
-impl Lowering<'_> {
+impl<'l> Lowering<'l> {
+    /// The name of the purpose whose body is being lowered; `None` for a
+    /// definition's.
+    fn purpose(&self) -> Option<&str> {
+        match self.own_names {
+            SourceUnitNames::Purpose { .. } => Some(self.definition.name().as_str()),
+            SourceUnitNames::Own | SourceUnitNames::Braces { .. } => None,
+        }
+    }
+
+    /// The table of `members`, with the unknowns `written` lists in its
+    /// syntax, once every member is lowered; a count rule its collections
+    /// break is reported.
+    fn finish<'d>(
+        self,
+        members: Vec<Member>,
+        written: impl IntoIterator<Item = &'d MemberDecl>,
+    ) -> LoweredTable {
+        let members = MemberTable {
+            members,
+            reads: TableReads::default(),
+            unlisted_in_syntax: unlisted_unknowns::in_syntax(written),
+        };
+        collection_counts::check(
+            &members.count_rules(),
+            &self.collections,
+            &self.units,
+            self.diagnostics,
+        );
+        LoweredTable {
+            members,
+            pending: self.units.into_pending(),
+            type_arguments: self.type_arguments,
+            sub_edges: self.sub_edges,
+            specialisations: self.specialisations,
+            subject_checks: self.subject_checks,
+        }
+    }
+
     fn table(&mut self, members: &[MemberDecl], written: &WrittenIn<'_, '_>) -> MemberTable {
         MemberTable {
             members: members
@@ -577,19 +748,23 @@ impl Lowering<'_> {
     /// `let` types, never the definition's; one the braces cannot hold is
     /// reported and listed with its branches alone, with no units, arguments,
     /// collection or braces, and what it holds is rejected with it,
-    /// unreported.
+    /// unreported. So is a member a purpose's body cannot hold.
     fn member(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> Member {
         let name = member_name(decl);
-        let rejected = written.held_by_rejected
-            || written.braces.is_some_and(|braces| {
-                let rejection =
-                    braces::rejection(decl, braces.sub, self.definition.name().as_str());
-                let rejected = rejection.is_some();
-                self.diagnostics.extend(rejection);
-                rejected
-            });
+        let applied_constraint =
+            applied_constraint::applied(decl, written.names, self.purpose().is_some());
+        let rejection = match (written.braces, self.purpose()) {
+            _ if written.held_by_rejected => None,
+            (Some(braces), _) => {
+                braces::rejection(decl, braces.sub, self.definition.name().as_str())
+            }
+            (None, Some(purpose)) => purpose_body::rejection(decl, purpose),
+            (None, None) => None,
+        };
+        let rejected = written.held_by_rejected || rejection.is_some();
+        self.diagnostics.extend(rejection);
         let definition_scope = UnitScope {
-            local: own_scope(self.scope, written),
+            local: own_scope(self.scope, self.own_names, written),
             definitions: self.names,
             frame: self.own_frame(written),
         };
@@ -602,7 +777,7 @@ impl Lowering<'_> {
         let form = if rejected {
             self.rejected_member(decl, written)
         } else {
-            self.written_member(decl, written)
+            self.written_member(decl, applied_constraint.as_ref(), written)
         };
         let table_type = match &form.declared_type {
             DeclaredType::Value(ty) => Some(ty),
@@ -610,11 +785,12 @@ impl Lowering<'_> {
         };
         let existing_type = name
             .filter(|_| written.braces.is_none())
-            .and_then(|name| template_cell_type(self.template, name));
+            .and_then(|name| self.names.cell_type(name));
         let counted = self.counted(decl, written);
-        let kind = match counted {
-            Some(_) => MemberKind::CountConstraint,
-            None => member_kind::kind(decl, table_type.into_iter().chain(existing_type)),
+        let kind = match (counted, &applied_constraint) {
+            (Some(_), _) => MemberKind::CountConstraint,
+            (None, Some(_)) => MemberKind::AppliedConstraintDefinition,
+            (None, None) => member_kind::kind(decl, table_type.into_iter().chain(existing_type)),
         };
         let expected_type = match decl {
             MemberDecl::Let(binding) if binding.type_expr.is_none() => None,
@@ -625,6 +801,12 @@ impl Lowering<'_> {
             (_, Some((collection, count))) => self.count(collection, count, own),
             (MemberDecl::ForallConstraint(block), None) => self.forall(block, own),
             (MemberDecl::Sub(sub), None) => (self.collection(sub, written, own), None),
+            _ if let Some(applied) = &applied_constraint => {
+                let unit = own.and_then(|own| {
+                    applied_constraint::unit(applied, own, self.diagnostics, &mut self.units)
+                });
+                (None, unit)
+            }
             _ => {
                 let unit = own.and_then(|own| {
                     let compiled = match form.unit {
@@ -645,18 +827,24 @@ impl Lowering<'_> {
                 (None, unit)
             }
         };
-        let (arguments, braces) = match decl {
-            _ if rejected => (Vec::new(), None),
+        let (arguments, braces, applied) = match decl {
+            _ if rejected => (Vec::new(), None, None),
             MemberDecl::Sub(sub) if !sub.is_collection && sub.keyed_members.is_empty() => {
-                self.written_instance(&WrittenInstance::of_sub(sub), written, own)
+                let (arguments, braces) =
+                    self.written_instance(&WrittenInstance::of_sub(sub), written, own);
+                (arguments, braces, None)
             }
-            _ => (self.arguments(decl, own), None),
+            MemberDecl::PurposeApplication(application) => {
+                let lowered = self.application(application, written, own);
+                (lowered.arguments, None, lowered.applied)
+            }
+            _ => (self.arguments(applied_constraint.as_ref(), own), None, None),
         };
         if let MemberDecl::Sub(sub) = decl
             && written.braces.is_none()
             && !sub.is_collection
             && sub.keyed_members.is_empty()
-            && let DeclaredType::Definition(target) = &form.declared_type
+            && let Some(target) = recursion_target(&form.declared_type)
         {
             self.sub_edges.push(SubEdge {
                 declarer: self.definition.clone(),
@@ -677,8 +865,9 @@ impl Lowering<'_> {
             unit,
             unknown: !rejected && is_unknown(decl),
             constructor_autos: Vec::new(),
-            objective: objective(decl),
+            objective: objective(decl).filter(|_| self.purpose().is_none()),
             arguments,
+            applied,
             collection,
             branches: form.branches,
             braces,
@@ -856,21 +1045,56 @@ impl Lowering<'_> {
         })
     }
 
-    /// The arguments `decl`, any form but a single sub, writes: an applied
-    /// constraint definition's. Their units compile only when the member's
+    /// The arguments a member, any form but a single sub or an application
+    /// of a purpose, writes: those `applied`, the constraint definition it
+    /// applies, writes by name. Their units compile only when the member's
     /// do, which `own` gives the scope of.
-    fn arguments(&mut self, decl: &MemberDecl, own: Option<&UnitScope<'_, '_>>) -> Vec<Argument> {
-        match decl {
-            MemberDecl::ConstraintInst(applied) => unit::call_arguments(
-                &applied.args,
-                &applied.name,
+    fn arguments(
+        &mut self,
+        applied: Option<&AppliedConstraint<'_>>,
+        own: Option<&UnitScope<'_, '_>>,
+    ) -> Vec<Argument> {
+        match applied {
+            Some(applied) => unit::call_arguments(
+                &applied.arguments,
+                applied.name,
                 own,
                 |_| None,
                 self.diagnostics,
                 &mut self.units,
             ),
-            _ => Vec::new(),
+            None => Vec::new(),
         }
+    }
+
+    /// The application `application`, written here in the definition's own
+    /// text, whose value arguments' units compile only when the member's do,
+    /// which `own` gives the scope of.
+    fn application(
+        &mut self,
+        application: &PurposeApplicationDecl,
+        written: &WrittenIn<'_, '_>,
+        own: Option<&UnitScope<'_, '_>>,
+    ) -> Application {
+        let template = self.names.template().expect(
+            "only a structure or occurrence definition's own text lowers a purpose \
+             application: a sub's braces, a purpose's body and a trait reject the line first",
+        );
+        let applier = InstanceOf {
+            definition: self.definition.clone(),
+            template,
+            module: written.names,
+        };
+        let mut lowered = purpose_application::lower(
+            application,
+            applier,
+            self.modules,
+            own,
+            self.diagnostics,
+            &mut self.units,
+        );
+        self.subject_checks.append(&mut lowered.subject_checks);
+        lowered
     }
 
     /// The arguments `instance`, a single sub or a keyed entry, writes, then
@@ -882,25 +1106,48 @@ impl Lowering<'_> {
     /// the definitions it names bind as [`DefinitionNames::braces`] binds
     /// them. Their units compile only when the member's do, which `own` gives
     /// the scope of; none do for braces whose names no one scope can bind
-    /// (follow-up ticket tkt_0RXKX0G9N84TZGTR6B82TDJZJS).
+    /// (follow-up ticket tkt_0RXKX0G9N84TZGTR6B82TDJZJS). The instance's
+    /// definition is the one it instantiates, a specialisation's included;
+    /// one whose type argument gives no definition has none to read them
+    /// against. An instance written with no braces and no assignments has
+    /// nothing to read against its definition's names, so its definition's
+    /// subs are not resolved for it.
     fn written_instance(
         &mut self,
         instance: &WrittenInstance<'_>,
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
     ) -> (Vec<Argument>, Option<MemberTable>) {
-        let target = written.names.sub_target(instance.definition);
+        let target = resolved_sub(
+            self.subs,
+            instance.span,
+            instance.of,
+            instance.definition,
+            written.names,
+        )
+        .and_then(Result::ok);
         let parameters = target.as_ref().map(|target| target.template);
         let parameter_type = |parameter: &str| {
             parameters
                 .and_then(|template| template_cell_type(template, parameter))
                 .filter(|ty| **ty != Type::Error)
         };
-        let braces_names = target.as_ref().and_then(|target| {
-            let declaring = self.modules.module(target.name.module())?;
-            let names = DefinitionNames::braces(target, declaring, self.template, written.names)?;
-            Some((target, names))
-        });
+        let writes_braces = instance.members.is_some() || !instance.assignments.is_empty();
+        let target_subs = target
+            .as_ref()
+            .filter(|_| writes_braces)
+            .and_then(|target| ResolvedSubs::of_target(target, written.names, self.modules));
+        let declaring = target
+            .as_ref()
+            .and_then(|target| self.modules.module(target.name.module()));
+        let writer = self.names.template().zip(self.subs);
+        let braces_names = match (&target, declaring, writer, &target_subs) {
+            (Some(target), Some(declaring), Some(writer), Some(target_subs)) => {
+                DefinitionNames::braces(target, declaring, writer, written.names, target_subs)
+                    .map(|names| (target, names))
+            }
+            _ => None,
+        };
         let written_lets = braces::written_lets(instance.members.unwrap_or_default());
         if let Some(target) = &target {
             self.diagnostics
@@ -930,6 +1177,7 @@ impl Lowering<'_> {
                         text: written.names.name().cloned(),
                         braces_lets: lets.by_name().clone(),
                         element: None,
+                        subjects: BTreeMap::new(),
                     },
                 });
         let units = own.and(braces_scope.as_ref());
@@ -960,10 +1208,11 @@ impl Lowering<'_> {
     /// How each of `lets`, the `let`s the braces of `sub`, written here,
     /// write, is typed; `sub` names a sub, or a keyed entry's collection. A
     /// typed `let`'s is its written type, resolved in the writer's text with
-    /// the writer's type parameters; an untyped one's is its value's,
-    /// compiled once in `target_scope`, in dependency order over the untyped
-    /// `let`s its value names, and it has none when no scope binds the
-    /// braces' names.
+    /// the writer's type parameters, then substituted with the arguments the
+    /// writer's name gives them; an untyped one's is its value's, compiled
+    /// once in `target_scope`, in dependency order over the untyped `let`s
+    /// its value names, and it has none when no scope binds the braces'
+    /// names.
     fn braces_lets<'d>(
         &mut self,
         sub: &str,
@@ -972,15 +1221,18 @@ impl Lowering<'_> {
         target_scope: Option<&CompilationScope<'_>>,
     ) -> BracesLetTypes<'d> {
         let type_params: HashSet<String> = self
-            .template
-            .type_params
-            .iter()
+            .names
+            .template()
+            .into_iter()
+            .flat_map(|template| &template.type_params)
             .map(|param| param.name.clone())
+            .chain(self.substitution.parameters().map(str::to_string))
             .collect();
         let braces = braces_let_types::WrittenBraces {
             sub,
             text: written.names,
             type_params: &type_params,
+            substitution: self.substitution,
             scopes: target_scope.map(|target| (target, self.scope)),
         };
         braces_let_types::of(lets, &braces, self.diagnostics)
@@ -995,6 +1247,7 @@ impl Lowering<'_> {
             text: written.names.name().cloned(),
             braces_lets: BTreeMap::new(),
             element: None,
+            subjects: self.subjects.clone(),
         }
     }
 
@@ -1028,9 +1281,15 @@ impl Lowering<'_> {
         }
     }
 
-    /// What the form `decl` writes, lowered. A `let` written in a sub's
-    /// braces is typed as the braces type it.
-    fn written_member(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> WrittenMember {
+    /// What the form `decl` writes, lowered; `applied` is the constraint
+    /// definition it applies. A `let` written in a sub's braces is typed as
+    /// the braces type it.
+    fn written_member(
+        &mut self,
+        decl: &MemberDecl,
+        applied: Option<&AppliedConstraint<'_>>,
+        written: &WrittenIn<'_, '_>,
+    ) -> WrittenMember {
         match decl {
             MemberDecl::Param(param) => {
                 WrittenMember::new(self.cell_type(&param.name, param.span, written))
@@ -1046,8 +1305,13 @@ impl Lowering<'_> {
                 }
                 (None, None) => self.untyped_let(binding, written),
             },
-            MemberDecl::ConstraintInst(ConstraintInstDecl { name, .. })
-            | MemberDecl::PurposeApplication(PurposeApplicationDecl { name, .. }) => {
+            MemberDecl::ConstraintInst(_) | MemberDecl::Constraint(_) => {
+                WrittenMember::new(match applied {
+                    Some(applied) => DeclaredType::Written(identifier(applied.name)),
+                    None => DeclaredType::None,
+                })
+            }
+            MemberDecl::PurposeApplication(PurposeApplicationDecl { name, .. }) => {
                 WrittenMember::new(DeclaredType::Written(identifier(name)))
             }
             MemberDecl::Sub(sub) => {
@@ -1061,8 +1325,7 @@ impl Lowering<'_> {
             MemberDecl::Port(port) => {
                 WrittenMember::new(DeclaredType::Written(identifier(&port.type_name)))
             }
-            MemberDecl::Constraint(_)
-            | MemberDecl::Minimize(_)
+            MemberDecl::Minimize(_)
             | MemberDecl::Maximize(_)
             | MemberDecl::AssociatedType(_)
             | MemberDecl::Fn(_)
@@ -1086,7 +1349,7 @@ impl Lowering<'_> {
         span: SourceSpan,
         written: &WrittenIn<'_, '_>,
     ) -> DeclaredType {
-        let resolved = match template_cell_type(self.template, name) {
+        let resolved = match self.names.cell_type(name) {
             Some(ty) => Some(ty),
             None => written
                 .trait_declaration
@@ -1134,18 +1397,30 @@ impl Lowering<'_> {
     /// result type as the let's declared type. The compile is the let's
     /// unit, if it has one.
     fn untyped_let(&mut self, binding: &LetDecl, written: &WrittenIn<'_, '_>) -> WrittenMember {
-        let compiled =
-            own_scope(self.scope, written).compile(&binding.value, None, self.diagnostics);
+        let compiled = own_scope(self.scope, self.own_names, written).compile(
+            &binding.value,
+            None,
+            self.diagnostics,
+        );
         let declared_type = DeclaredType::Value(compiled.expr.result_type.clone());
         WrittenMember::new(declared_type).with_unit(OwnUnit::Compiled(Box::new(compiled)))
     }
 
-    /// The definition `sub`, written in a body of the module `names`,
-    /// instantiates: a keyed sub's element, else its written target.
+    /// The definition `sub` instantiates: a keyed sub's element, else its
+    /// written target; for a generic one, the specialisation its type
+    /// arguments give. An argument that gives no definition is the sub's
+    /// outcome, not a diagnostic. In a purpose's body it is the definition
+    /// its written target binds to in the module `names`.
     fn sub_definition(&mut self, sub: &SubDecl, names: &ModuleContext<'_>) -> DeclaredType {
         let element = element_written(sub);
-        match names.sub_target(element) {
-            Some(target) => DeclaredType::Definition(target.name),
+        match resolved_sub(self.subs, sub.span, &sub.name, element, names) {
+            Some(Ok(target)) => {
+                if !target.name.type_arguments().is_empty() {
+                    self.specialisations.push(target.name.clone());
+                }
+                DeclaredType::Definition(target.name)
+            }
+            Some(Err(unresolved)) => DeclaredType::UnresolvedTypeArgument(unresolved.clone()),
             None => {
                 self.report(
                     DiagnosticCode::UnknownSubStructure,
@@ -1161,12 +1436,39 @@ impl Lowering<'_> {
     }
 
     fn report(&mut self, code: DiagnosticCode, message: String, span: SourceSpan) {
-        let definition = self.definition.name().as_str();
+        let definition = InstancePath::new(self.definition.clone());
         self.diagnostics.push(
             Diagnostic::error(format!("in `{definition}`: {message}"))
                 .with_code(code)
                 .with_label(DiagnosticLabel::new(span, "this member")),
         );
+    }
+}
+
+/// What the sub `name` written at `span`, whose written target is `element`,
+/// resolves to: as `subs` resolves it, or in a purpose's body, whose subs are
+/// not resolved ahead, the definition `element` binds to in `names`.
+fn resolved_sub<'s, 'm: 's>(
+    subs: Option<&'s ResolvedSubs<'s>>,
+    span: SourceSpan,
+    name: &str,
+    element: &str,
+    names: &ModuleContext<'m>,
+) -> Option<Result<SubTarget<'s>, &'s UnresolvedTypeArgument>> {
+    match subs {
+        Some(subs) => subs.target(span, name),
+        None => names.sub_target(element).map(Ok),
+    }
+}
+
+/// The definition a single sub's recursion edge points at: its target, or
+/// for a sub whose type argument gives no definition, the unspecialised
+/// generic it names, as before specialisation.
+fn recursion_target(declared_type: &DeclaredType) -> Option<&DefinitionName> {
+    match declared_type {
+        DeclaredType::Definition(target) => Some(target),
+        DeclaredType::UnresolvedTypeArgument(unresolved) => Some(&unresolved.definition),
+        DeclaredType::None | DeclaredType::Value(_) | DeclaredType::Written(_) => None,
     }
 }
 
@@ -1193,11 +1495,12 @@ fn objective(decl: &MemberDecl) -> Option<Sense> {
 /// of the definition `scope` describes.
 fn own_scope<'s, 'm>(
     scope: &'s CompilationScope<'s>,
+    names: SourceUnitNames<'s>,
     written: &'s WrittenIn<'_, 'm>,
 ) -> LocalScope<'s, 'm> {
     LocalScope {
         scope,
-        names: SourceUnitNames::Own,
+        names,
         element: None,
         text: written.names,
     }
@@ -1284,29 +1587,6 @@ fn member_name(decl: &MemberDecl) -> Option<&str> {
         | MemberDecl::Relate(_)
         | MemberDecl::PurposeApplication(_) => None,
     }
-}
-
-/// The type the existing compile gave the cell `name` of `template`, from its
-/// value cells, its guarded groups' members or its match-arm groups.
-fn template_cell_type<'t>(template: &'t TopologyTemplate, name: &str) -> Option<&'t Type> {
-    let cells = template.value_cells.iter().chain(
-        template
-            .guarded_groups
-            .iter()
-            .flat_map(|g| g.member_decls()),
-    );
-    cells
-        .filter(|cell| cell.id.member == name)
-        .map(|cell| &cell.cell_type)
-        .next()
-        .or_else(|| {
-            template
-                .match_arm_groups
-                .iter()
-                .find(|group| group.name == name)
-                .and_then(|group| group.arms.first())
-                .map(|arm| &arm.arm_type)
-        })
 }
 
 /// Each definition the type `written`, written in a body of the module

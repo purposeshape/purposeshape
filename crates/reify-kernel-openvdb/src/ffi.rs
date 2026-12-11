@@ -1,8 +1,8 @@
 //! CXX bridge to the OpenVDB C++ wrapper.
 //!
-//! Gated on `cfg(has_openvdb)`, which `build.rs` always sets: it locates
-//! `/opt/reify-deps` (or an override via `OPENVDB_INCLUDE_DIR` /
-//! `OPENVDB_LIB_DIR`) and fails the build when libopenvdb is missing.
+//! `build.rs` locates `/opt/reify-deps` (or an override via
+//! `OPENVDB_INCLUDE_DIR` / `OPENVDB_LIB_DIR`) and fails the build when
+//! libopenvdb is missing.
 //!
 //! # Namespace
 //!

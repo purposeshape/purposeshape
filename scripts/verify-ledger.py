@@ -132,8 +132,14 @@ PHASE_RULES = (
     (Phase.GUI_FEATURE_CARGO_TEST, _all_of(_CARGO_TEST, _GUI_FEATURE)),
     (Phase.RELEASE_CARGO_TEST, _all_of(_CARGO_TEST, _RELEASE_FLAG)),
     (Phase.DEBUG_CARGO_TEST, _CARGO_TEST),
+    (
+        Phase.GUI_FEATURE_CHECK,
+        _any_of(
+            _contains("cargo clippy -p reify-gui --features gui"),
+            _contains("cargo check -p reify-gui --features gui"),
+        ),
+    ),
     (Phase.CLIPPY, _contains("cargo clippy")),
-    (Phase.GUI_FEATURE_CHECK, _contains("cargo check -p reify-gui --features gui")),
     (Phase.CARGO_CHECK, _matches(r"\bcargo check(\s|$)")),
     (Phase.RELEASE_PREBUILD, _matches(r"\bcargo build --release(\s|$)")),
     (Phase.CARGO_OTHER, _matches(r"(^|[\s;&|(])cargo\s+[a-z]")),

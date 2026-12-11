@@ -1,7 +1,5 @@
 //! Real `GmshKernel` — backed by hand-rolled extern "C" FFI to libgmsh 4.15.2.
 //!
-//! Only compiled when `cfg(has_gmsh)` is set by `build.rs`.
-//!
 //! # Public surface
 //!
 //! `GmshKernel::mesh_to_volume(&Mesh, &MeshingOptions, ElementOrderTag) ->
@@ -568,9 +566,8 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     ///
     /// # Feature gate (honest degradation)
     ///
-    /// Gated additionally on `feature = "mesh-morph"` (the producer it wraps is
-    /// `#[cfg(all(has_gmsh, feature = "mesh-morph"))]`; `kernel_real.rs` is
-    /// already `#[cfg(has_gmsh)]`). Without the feature the `cfg(not)` arm
+    /// Gated on `feature = "mesh-morph"`, as is the producer it wraps.
+    /// Without the feature the `cfg(not(feature = "mesh-morph"))` arm
     /// below answers [`reify_ir::unsupported_attributed_volume_meshing`], the
     /// same error a kernel without `VolumeMeshing` gives, so the
     /// realization edge degrades to the plain

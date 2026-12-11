@@ -2,6 +2,7 @@
 //! are built under: docs/prds/instances-on-the-core.md section 5.1.
 
 mod adapter;
+mod applied_purpose;
 mod argument_unknowns;
 mod arguments_verdict;
 mod as_value;
@@ -39,6 +40,7 @@ mod problem;
 mod problem_node;
 mod step_map;
 mod structure_value;
+mod subject_bindings;
 mod summary;
 mod summary_result;
 mod table_site;
