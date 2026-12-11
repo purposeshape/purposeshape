@@ -428,5 +428,25 @@ class PlanClauseSensitivity(unittest.TestCase):
                                  {(Clause.C4, PLAN_SOURCE)})
 
 
+class LiveTree(unittest.TestCase):
+    """The real checkout honours every clause; a failure lists each violation verbatim."""
+
+    def assert_none(self, violations: tuple[Violation, ...]) -> None:
+        if violations:
+            self.fail("\n".join(map(str, violations)))
+
+    def test_c1_placement(self):
+        self.assert_none(c1_placement(REPO_ROOT))
+
+    def test_c2_residue(self):
+        self.assert_none(c2_residue(REPO_ROOT))
+
+    def test_c3_purity(self):
+        self.assert_none(c3_purity(REPO_ROOT))
+
+    def test_c4_no_filter(self):
+        self.assert_none(c4_no_filter(emitted_merge_test_plan(REPO_ROOT), MERGE_PLAN_SOURCE))
+
+
 if __name__ == "__main__":
     unittest.main()
