@@ -20,6 +20,9 @@ pub enum Move {
     Wait,
     /// `core.run`: to rest.
     Run,
+    /// `core.drain`: to rest, every section delivered and every release
+    /// taken in.
+    Drain,
     /// `core.end`.
     End { request: RequestNo },
     /// `core.replace_demand`.
@@ -109,6 +112,7 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
         Step::Move(Move::Turn) => String::from("take a turn"),
         Step::Move(Move::Wait) => String::from("wait for a section, then take a turn"),
         Step::Move(Move::Run) => String::from("run to rest"),
+        Step::Move(Move::Drain) => String::from("drain the core"),
         Step::Move(Move::End { request }) => format!("end {request}"),
         Step::Move(Move::Replace { request, demand }) => {
             let asked = family.asked(Asks::Demand(demand));
@@ -137,6 +141,7 @@ pub struct Alphabet {
     pub turn: bool,
     pub wait: bool,
     pub run: bool,
+    pub drain: bool,
     pub ends: Ends,
     /// Whether the host may end a request the core's budget ended.
     pub ends_what_a_budget_ended: bool,
@@ -181,6 +186,7 @@ impl Alphabet {
             turn: sections,
             wait: sections,
             run: true,
+            drain: false,
             ends: Ends::Oldest,
             ends_what_a_budget_ended: false,
             replace: false,

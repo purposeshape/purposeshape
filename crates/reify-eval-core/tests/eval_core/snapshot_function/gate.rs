@@ -552,6 +552,34 @@ fn the_measure_chain_inherits_an_entry_its_source_was_answering_again() {
     assert!(walk_of.enumerates(&answering_again));
 }
 
+/// Requests on the latest snapshot and its first edit, as the requests
+/// walk makes them, but the host drains the core where that walk runs it:
+/// `core.drain` takes a turn, delivers every section, takes every release
+/// in and leaves the core at rest, so after it every live request holds
+/// its answers (P3). Turns, waits, ends and `Replace` as there.
+pub(crate) fn a_measure_over_a_shape_drained() -> GateWalk {
+    let family = a_measure_over_a_shape();
+    let alphabet = Alphabet {
+        name: "requests, drained",
+        run: false,
+        drain: true,
+        ..Alphabet::requests(&family)
+    };
+    let walk = Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 3,
+    };
+    let required = [Count::EndThatMattered, Count::QuietTurn];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_measure_over_a_shape_walked_drained() {
+    a_measure_over_a_shape_drained().walked();
+}
+
 /// Requests for [m] and for nothing, on the latest snapshot and on each
 /// edit of it; any request ended, any demand replaced, with turns and
 /// waits. No budget, no `Forget`.

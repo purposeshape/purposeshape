@@ -51,7 +51,7 @@ impl Played {
     /// Whether the step leaves the core idle: a run to rest, a drain, or a
     /// `Turn` or `Wait` that returned idle.
     pub fn leaves_idle(&self) -> bool {
-        let runs = matches!(self.step, Step::Move(Move::Run) | Step::Drain);
+        let runs = matches!(self.step, Step::Move(Move::Run | Move::Drain) | Step::Drain);
         runs || self.turned == Some(Turn::Idle)
     }
 
@@ -222,7 +222,7 @@ impl Pace {
             Step::Move(Move::Open { .. } | Move::Replace { .. }) | Step::Probe(_) => {
                 self.known_idle = false;
             }
-            Step::Move(Move::Run) | Step::Drain => {
+            Step::Move(Move::Run | Move::Drain) | Step::Drain => {
                 self.known_idle = true;
                 self.sections_running = false;
             }
@@ -427,7 +427,10 @@ impl<'f> Driver<'f> {
     /// probe starts.
     fn note_held(&mut self, step: Step, live: &[Live]) {
         self.probing |= matches!(step, Step::Probe(_));
-        let turns = matches!(step, Step::Move(Move::Turn | Move::Wait | Move::Run));
+        let turns = matches!(
+            step,
+            Step::Move(Move::Turn | Move::Wait | Move::Run | Move::Drain)
+        );
         if self.probing || !turns {
             return;
         }
@@ -456,7 +459,7 @@ impl<'f> Driver<'f> {
             Step::Move(Move::Turn) => turned = Some(self.turning(Core::turn)),
             Step::Move(Move::Wait) => turned = Some(self.turning(Core::wait)),
             Step::Move(Move::Run) => self.turning(Core::run),
-            Step::Drain => self.turning(Core::drain),
+            Step::Move(Move::Drain) | Step::Drain => self.turning(Core::drain),
             Step::Move(Move::End { request }) => self.end(request),
             Step::Move(Move::Replace { request, demand }) => self.replace(request, demand),
             Step::Move(Move::Forget { snapshot }) => {
@@ -739,8 +742,8 @@ impl<'f> Driver<'f> {
         edits
     }
 
-    /// `Turn`, `Wait` and `Run` where offered: none while the core is
-    /// known idle; no `Turn` straight after a `Turn` or `Wait`; a `Wait`
+    /// `Turn`, `Wait`, `Run` and `Drain` where offered: none while the core
+    /// is known idle; no `Turn` straight after a `Turn` or `Wait`; a `Wait`
     /// only while sections may be running.
     fn paced(&self, alphabet: &Alphabet) -> Vec<Move> {
         let Pace {
@@ -752,6 +755,7 @@ impl<'f> Driver<'f> {
             (Move::Turn, alphabet.turn && !known_idle && !just_turned),
             (Move::Wait, alphabet.wait && sections_running),
             (Move::Run, alphabet.run && !known_idle),
+            (Move::Drain, alphabet.drain && !known_idle),
         ];
         offered
             .into_iter()
