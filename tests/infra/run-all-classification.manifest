@@ -209,6 +209,7 @@ test_occt_flock_gate.sh pool
 test_occt_gated_scope.sh pool
 test_orchestrator_config_canonical_path.sh pool
 test_orchestrator_redeploy_restart.sh pool
+test_orchestrator_runtime_dirs_gitignored.sh pool
 test_plan_capture_lib.sh pool
 test_portable_mtime.sh pool
 test_portable_sha256.sh pool
