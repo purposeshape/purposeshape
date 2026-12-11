@@ -26,7 +26,10 @@ reference's. A dep-info's package-relative entry is joined to the member's
 root, and an absolute one is looked up as recorded. That needs the build
 root's mtimes to be real: a root carrying seed-warm-lane.sh's 2020-01-01 bulk
 stamp is refused, since every unchanged input there reads older than every
-reference. A reference that is already absent needs no eviction.
+reference. A member's dep-info in cargo's encoding that does not decode
+(truncated, a bad tag, trailing bytes) is stale by itself: cargo rebuilds a
+unit whose dep-info it cannot parse. A reference that is already absent needs
+no eviction.
 
 NOT JUDGED, because each lane's cargo already judges them correctly:
 - inputs outside the build root, symlinks resolved: the seed never re-stamps
@@ -40,14 +43,21 @@ NOT JUDGED, because each lane's cargo already judges them correctly:
 - records with neither reference.
 cargo metadata is asked for member roots only when a record needs judging.
 
+LIMITATION: a target stamped .reify-build-root was built at a canonical build
+path, and an absolute input it records under the stamped root exists only
+inside canon_run.py's mount namespace. Here that input reads as outside the
+build root and is not judged, although inside a lane it names the lane's own
+seed-stamped file, so such a unit can be promoted stale.
+
 FAILS CLOSED, exit 1, on:
 - a record outside the shape below: KNOWN_LOCAL_KINDS; a
   <package>-<16 lowercase hex> fingerprint dir; at most one freshness
   reference, either a RerunIfChanged with a str `output` inside the target and
   list[str] `paths`, or a CheckDepInfo with a str `dep_info` inside the target
   and `checksum` false (a checksum-judged unit is not modelled);
-- a member's dep-info that does not decode: cargo's encoding changed, and
-  scripts/cargo_depinfo.py must learn it;
+- a member's dep-info whose header or version is not the one
+  scripts/cargo_depinfo.py decodes: cargo's encoding changed, and that module
+  must learn it, since evicting every member unit would turn the base cold;
 - a cargo metadata failure or timeout, a seed-stamped build root, or a
   failed read or unlink.
 Every record is judged before the first unlink.
@@ -59,6 +69,8 @@ stderr.
 """
 
 import argparse
+import enum
+import functools
 import glob
 import json
 import os
@@ -95,6 +107,10 @@ class Refusal(Exception):
         self.reason = reason
 
 
+class StaleReference(Exception):
+    """The freshness reference is stale by itself, whatever its inputs say."""
+
+
 @dataclass(frozen=True)
 class Rerun:
     """A build-script run's RerunIfChanged entry: its freshness reference, the
@@ -121,9 +137,11 @@ class DepInfoCheck:
                 info = cargo_depinfo.decode(handle.read())
         except OSError as error:
             raise Refusal(dep_info, f"cannot read ({error})") from None
-        except cargo_depinfo.Undecodable as undecodable:
-            raise Refusal(dep_info, f"{undecodable}: cargo's dep-info encoding changed; "
+        except cargo_depinfo.UnknownEncoding as unknown:
+            raise Refusal(dep_info, f"{unknown}: cargo's dep-info encoding changed; "
                                     f"scripts/cargo_depinfo.py must learn it") from None
+        except cargo_depinfo.Undecodable as undecodable:
+            raise StaleReference(f"is undecodable ({undecodable})") from None
         return [path for path in (judged_path(entry, pkg_root) for entry in info.entries)
                 if path is not None]
 
@@ -301,16 +319,32 @@ def is_inside(path, root):
     return os.path.commonpath([root, path]) == root
 
 
+class Unjudged(enum.Enum):
+    OUTSIDE = "outside the build root"
+    MISSING = "missing"
+
+
+@functools.cache
+def input_mtime_ns(path, build_root):
+    """An input's newest mtime as cargo reads it, or why it has none. Cached
+    for the run: a package's variants list the same inputs."""
+    if not is_inside(os.path.realpath(path), build_root):
+        return Unjudged.OUTSIDE
+    try:
+        return newest_mtime_ns(path)
+    except OSError:
+        return Unjudged.MISSING
+
+
 def eviction_for(reference_rel, inputs, build_root, reference_ns):
     """The Eviction of `reference_rel`, naming the first of `inputs` inside
     `build_root` that cargo would call stale against `reference_ns`; None when
     every such input is fresh."""
     for path in inputs:
-        if not is_inside(os.path.realpath(path), build_root):
+        mtime = input_mtime_ns(path, build_root)
+        if mtime is Unjudged.OUTSIDE:
             continue
-        try:
-            mtime = newest_mtime_ns(path)
-        except OSError:
+        if mtime is Unjudged.MISSING:
             return Eviction(reference_rel, path, "is missing")
         if mtime > reference_ns:
             return Eviction(reference_rel, path, "is newer than it")
@@ -326,8 +360,11 @@ def judge(reference, pkg_root, build_root, target):
         return None
     except OSError as error:
         raise Refusal(path, f"cannot stat ({error})") from None
-    return eviction_for(reference.reference_rel, reference.inputs(pkg_root, target),
-                        build_root, reference_ns)
+    try:
+        inputs = reference.inputs(pkg_root, target)
+    except StaleReference as stale:
+        return Eviction(reference.reference_rel, path, str(stale))
+    return eviction_for(reference.reference_rel, inputs, build_root, reference_ns)
 
 
 def judge_target(target, build_root):

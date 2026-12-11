@@ -8,7 +8,9 @@ ENCODING (cargo 1.96, all integers little-endian), the only one accepted:
     (1: u64 file length + u32 len + string);
   u32 nenv; per entry: u32 len + key, u8 tag (0, or 1 + u32 len + value);
   then end of file.
-Anything else raises Undecodable.
+Anything else raises Undecodable. A header or version other than this
+one raises its subclass UnknownEncoding: the mark of a cargo whose
+encoding changed, not of a damaged file.
 """
 
 import enum
@@ -30,6 +32,10 @@ class PathType(enum.IntEnum):
 
 class Undecodable(Exception):
     """The bytes are not a dep-info record in the encoding above."""
+
+
+class UnknownEncoding(Undecodable):
+    """The bytes open with another header or version than the encoding above."""
 
 
 @dataclass(frozen=True)
@@ -98,10 +104,10 @@ def skip_env(cursor):
 def decode(data):
     cursor = Cursor(data)
     if cursor.take(len(MAGIC)) != MAGIC:
-        raise Undecodable("not a dep-info header")
+        raise UnknownEncoding("not a dep-info header")
     version = cursor.u8()
     if version != VERSION:
-        raise Undecodable(f"version {version}")
+        raise UnknownEncoding(f"version {version}")
     entries = tuple(decode_entry(cursor) for _ in range(cursor.u32()))
     env_start = cursor.pos
     skip_env(cursor)

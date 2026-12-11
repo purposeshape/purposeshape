@@ -477,6 +477,32 @@ class DepInfoRule(EvictHarness):
         self.assertEvicted(result, unselected, self.alpha / "src" / "lib.rs")
         self.assertTrue(rebuilt.is_file(), "the variant rebuilt after the change was evicted")
 
+    def test_a_damaged_dep_info_is_evicted_and_its_record_kept(self):
+        valid = encode_depinfo([(0, "src/lib.rs", None)], env=[("K", "v")])
+        path_start = 15  # header 6, nfiles 4, path type 1, path length 4
+        env_tag = 35  # has_checksum at 25, then nenv 4, key length 4, key 1
+        damaged = {
+            "empty": b"",
+            "truncated mid-path": valid[:path_start + 3],
+            "path type 2": valid[:10] + b"\x02" + valid[11:],
+            "env value tag 2": valid[:env_tag] + b"\x02" + valid[env_tag + 1:],
+            "trailing bytes": valid + b"\x00",
+        }
+        records = unit_files(self.target, "release", "alpha", "dddddddddddddddd")
+        for case, data in damaged.items():
+            with self.subTest(case):
+                dep_info = write_unit_record(self.target, "release", "alpha",
+                                             "dddddddddddddddd", [(0, "src/lib.rs")])
+                dep_info.write_bytes(data)
+                set_mtime_ns(dep_info, REF_NS)
+                before = snapshot(records)
+
+                result = self.run_evict()
+
+                self.assertEvicted(result, dep_info, dep_info)
+                self.assertIn("is undecodable (", result.stderr)
+                self.assertEqual(snapshot(records), before)
+
     def test_a_stale_unit_whose_dep_info_is_already_absent_changes_nothing(self):
         dep_info = write_unit_record(self.target, "release", "alpha", "cccccccccccccccc",
                                      [(0, "src/generated.rs")])
@@ -575,19 +601,15 @@ class FailsClosed(EvictHarness):
                 self.assertFailsClosed(self.run_evict(), record, re.escape(name))
                 shutil.rmtree(record.parent)
 
-    def test_a_member_dep_info_that_does_not_decode(self):
+    def test_a_member_dep_info_in_another_encoding(self):
         valid = encode_depinfo([(0, "src/lib.rs", None)])
-        path_start = 15  # header 6, nfiles 4, path type 1, path length 4
-        undecodable = {
+        other_encodings = {
             "wrong header": b"\x02" + valid[1:],
             "version byte 2": valid[:5] + b"\x02" + valid[6:],
-            "truncated mid-path": valid[:path_start + 3],
-            "path type 2": valid[:10] + b"\x02" + valid[11:],
-            "trailing bytes": valid + b"\x00",
         }
         dep_info = write_unit_record(self.target, "release", "alpha", "f000000000000005",
                                      [(0, "src/lib.rs")])
-        for case, data in undecodable.items():
+        for case, data in other_encodings.items():
             with self.subTest(case):
                 dep_info.write_bytes(data)
                 set_mtime_ns(dep_info, REF_NS)
@@ -596,6 +618,18 @@ class FailsClosed(EvictHarness):
 
                 self.assertFailsClosed(result, dep_info, "cargo's dep-info encoding changed")
                 self.assertTrue(dep_info.is_file(), "the undecodable dep-info was deleted")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 file")
+    def test_a_member_dep_info_that_cannot_be_read(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "f000000000000009",
+                                     [(0, "src/lib.rs")])
+        dep_info.chmod(0)
+        self.addCleanup(dep_info.chmod, 0o644)
+
+        result = self.run_evict()
+
+        self.assertFailsClosed(result, dep_info, "cannot read")
+        self.assertTrue(dep_info.exists(), "the unreadable dep-info was deleted")
 
     def test_a_check_dep_info_whose_checksum_is_not_false(self):
         unit = "alpha-f000000000000006"
@@ -881,7 +915,7 @@ pub const SHARED: &str = include_str!("../../shared/other.txt");
 mod tests {
     #[test]
     fn unit() {
-        println!("UNIT:{}", super::VALUE.trim());
+        println!("UNIT:{}/{}", super::VALUE.trim(), super::SHARED.trim());
     }
 }
 """
@@ -893,18 +927,20 @@ EDIT_AFTER_BUILD_NS = SECOND_NS // 1000
 def make_include_workspace(ws):
     """`inc` include_str!s inc/data/value.txt (package-relative) and
     shared/other.txt (outside its package, inside the root); the `consumer`
-    bin prints inc::VALUE."""
+    bin prints both, as `<value>/<other>`."""
     write_file(ws / "Cargo.toml", '[workspace]\nmembers = ["inc", "consumer"]\nresolver = "2"\n')
     write_file(ws / "inc" / "Cargo.toml",
                '[package]\nname = "inc"\nversion = "0.1.0"\nedition = "2021"\n')
     write_file(ws / "inc" / "src" / "lib.rs", INC_LIB_RS)
     write_file(ws / "inc" / "data" / "value.txt", "v1\n")
-    write_file(ws / "shared" / "other.txt", "shared\n")
+    write_file(ws / "shared" / "other.txt", "s1\n")
     write_file(ws / "consumer" / "Cargo.toml",
                '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2021"\n\n'
                '[dependencies]\ninc = { path = "../inc" }\n')
     write_file(ws / "consumer" / "src" / "main.rs",
-               "fn main() {\n    println!(\"{}\", inc::VALUE.trim());\n}\n")
+               "fn main() {\n"
+               "    println!(\"{}/{}\", inc::VALUE.trim(), inc::SHARED.trim());\n"
+               "}\n")
 
 
 def inc_dep_infos(target):
@@ -924,27 +960,37 @@ def debug_lib_inc_dep_infos(target):
 
 class CargoHonoursDepInfoEviction(PinnedCargoCase):
     """The include_str! incident in miniature: the advancing build rebuilds
-    only inc's debug lib after value.txt changes, so its release units and its
-    unit-test variant keep dep-infos older than the edit. Once the seed has
+    only inc's debug lib after an include changes, so its release units and
+    its unit-test variant keep dep-infos older than the edit. Once the seed has
     back-dated the sources, an unevicted copy serves them stale; an evicted
-    one rebuilds them and keeps the variant that was rebuilt."""
+    one rebuilds them and keeps the variant that was rebuilt. The edited
+    include is either package-relative or outside the package, where cargo
+    records it as an absolute path."""
 
     def setUp(self):
         super().setUp()
         make_include_workspace(self.ws)
 
-    def test_evicted_units_rebuild_while_an_unevicted_copy_stays_stale(self):
+    def test_a_package_relative_include_edit(self):
+        self.assert_evicted_units_rebuild("inc/data/value.txt", "v2",
+                                          stale="v1/s1", fresh="v2/s1")
+
+    def test_an_include_edit_outside_the_package(self):
+        self.assert_evicted_units_rebuild("shared/other.txt", "s2",
+                                          stale="v1/s1", fresh="v1/s2")
+
+    def assert_evicted_units_rebuild(self, include_rel, new_text, stale, fresh):
         built = self.tmp / "built"
         self.cargo(built, "build")
         self.cargo(built, "test", "--no-run")
         self.cargo(built, "build", "--release")
-        value = self.ws / "inc" / "data" / "value.txt"
-        value.write_text("v2\n")
+        include = self.ws / include_rel
+        include.write_text(f"{new_text}\n")
         newest = max(path.stat().st_mtime_ns for path in inc_dep_infos(built))
-        set_mtime_ns(value, newest + EDIT_AFTER_BUILD_NS)
+        set_mtime_ns(include, newest + EDIT_AFTER_BUILD_NS)
         self.cargo(built, "build")
         rebuilt = [rel for rel in debug_lib_inc_dep_infos(built)
-                   if (built / rel).stat().st_mtime_ns > value.stat().st_mtime_ns]
+                   if (built / rel).stat().st_mtime_ns > include.stat().st_mtime_ns]
         self.assertEqual(len(rebuilt), 1, "the advancing debug build rebuilt no lib-inc unit")
         staged, control = self.copies(built)
 
@@ -953,16 +999,17 @@ class CargoHonoursDepInfoEviction(PinnedCargoCase):
 
         self.assertEqual(evict.returncode, 0, evict.stderr)
         self.assertEqual(evict.stdout, "")
+        self.assertIn(f"{include.name} is newer than it", evict.stderr)
         self.assertTrue((staged / rebuilt[0]).is_file(),
                         "the variant the advancing build rebuilt lost its dep-info")
         self.assertEqual(self.cargo(control, "run", "--release", "-q", "-p", "consumer").stdout,
-                         "v1\n", "the unevicted control did not reproduce the stale include, "
-                         "so this fixture cannot tell an eviction from a no-op")
+                         f"{stale}\n", "the unevicted control did not reproduce the stale "
+                         "include, so this fixture cannot tell an eviction from a no-op")
         self.assertEqual(self.cargo(staged, "run", "--release", "-q", "-p", "consumer").stdout,
-                         "v2\n")
+                         f"{fresh}\n")
         unit_test = ("test", "-q", "-p", "inc", "--lib", "--", "--nocapture")
-        self.assertIn("UNIT:v1", self.cargo(control, *unit_test).stdout)
-        self.assertIn("UNIT:v2", self.cargo(staged, *unit_test).stdout)
+        self.assertIn(f"UNIT:{stale}\n", self.cargo(control, *unit_test).stdout)
+        self.assertIn(f"UNIT:{fresh}\n", self.cargo(staged, *unit_test).stdout)
         settled = self.cargo(staged, "build", "-v")
         self.assertNotRegex(settled.stderr, re.compile(r"^\s*(Compiling|Dirty) inc ", re.M))
 
