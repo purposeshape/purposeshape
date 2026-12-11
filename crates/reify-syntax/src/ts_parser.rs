@@ -4170,76 +4170,190 @@ impl<'a> Lowering<'a> {
         let value = self.lower_binding_value(value_node)?;
         Some((name, value))
     }
+}
 
-    // ── Expression lowering ─────────────────────────────────
+// ── Expression lowering ─────────────────────────────────
 
+/// One `lower_expr` dispatch row: an expression CST kind and its lowering.
+struct ExprLowerer {
+    kind: &'static str,
+    lower: for<'a, 't> fn(&Lowering<'a>, tree_sitter::Node<'t>) -> Option<Expr>,
+}
+
+/// `lower_expr`'s dispatch. `grammar_contract::expression_kinds` exposes the
+/// kinds, which the grammar contract test checks against `_expression`.
+static EXPR_LOWERERS: &[ExprLowerer] = &[
+    ExprLowerer {
+        kind: "binary_expression",
+        lower: |s, n| s.lower_binary_expr(n),
+    },
+    ExprLowerer {
+        kind: "unary_expression",
+        lower: |s, n| s.lower_unary_expr(n),
+    },
+    ExprLowerer {
+        kind: "range_expression",
+        lower: |s, n| s.lower_range_expr(n),
+    },
+    ExprLowerer {
+        kind: "conditional_expression",
+        lower: |s, n| s.lower_conditional(n),
+    },
+    ExprLowerer {
+        kind: "match_expression",
+        lower: |s, n| s.lower_match_expr(n),
+    },
+    ExprLowerer {
+        kind: "lambda_expression",
+        lower: |s, n| s.lower_lambda_expression(n),
+    },
+    ExprLowerer {
+        kind: "quantifier_expression",
+        lower: |s, n| s.lower_quantifier_expression(n),
+    },
+    ExprLowerer {
+        kind: "auto_seed",
+        lower: |s, n| s.lower_auto_seed(n),
+    },
+    ExprLowerer {
+        kind: "quantity_literal",
+        lower: |s, n| s.lower_quantity_literal(n),
+    },
+    ExprLowerer {
+        kind: "imaginary_literal",
+        lower: |s, n| s.lower_imaginary_literal(n),
+    },
+    ExprLowerer {
+        kind: "number_literal",
+        lower: |s, n| s.lower_number_literal(n),
+    },
+    ExprLowerer {
+        kind: "string_literal",
+        lower: |s, n| s.lower_string_literal(n),
+    },
+    ExprLowerer {
+        kind: "interpolated_string",
+        lower: |s, n| s.lower_interpolated_string(n),
+    },
+    ExprLowerer {
+        kind: "bool_literal",
+        lower: |s, n| s.lower_bool_literal(n),
+    },
+    ExprLowerer {
+        kind: "undef_literal",
+        lower: |s, n| s.lower_undef_literal(n),
+    },
+    ExprLowerer {
+        kind: "identifier",
+        lower: |s, n| s.lower_identifier(n),
+    },
+    ExprLowerer {
+        kind: "function_call",
+        lower: |s, n| s.lower_function_call(n),
+    },
+    ExprLowerer {
+        kind: "namespaced_call",
+        lower: |s, n| s.lower_namespaced_call(n),
+    },
+    ExprLowerer {
+        kind: "list_literal",
+        lower: |s, n| s.lower_list_literal(n),
+    },
+    ExprLowerer {
+        kind: "set_literal",
+        lower: |s, n| s.lower_set_literal(n),
+    },
+    ExprLowerer {
+        kind: "map_literal",
+        lower: |s, n| s.lower_map_literal(n),
+    },
+    ExprLowerer {
+        kind: "ad_hoc_selector",
+        lower: |s, n| s.lower_ad_hoc_selector(n),
+    },
+    ExprLowerer {
+        kind: "index_access",
+        lower: |s, n| s.lower_index_access(n),
+    },
+    ExprLowerer {
+        kind: "member_access",
+        lower: |s, n| s.lower_member_access(n),
+    },
+    ExprLowerer {
+        kind: "qualified_access",
+        lower: |s, n| s.lower_qualified_access(n),
+    },
+    ExprLowerer {
+        kind: "instance_qualified_access",
+        lower: |s, n| s.lower_instance_qualified_access(n),
+    },
+    ExprLowerer {
+        kind: "trait_method_call",
+        lower: |s, n| s.lower_trait_method_call(n),
+    },
+    ExprLowerer {
+        kind: "variant_construction",
+        lower: |s, n| s.lower_variant_construction(n),
+    },
+    ExprLowerer {
+        kind: "parenthesized_expression",
+        lower: |s, n| s.lower_parenthesized_expression(n),
+    },
+];
+
+pub(crate) fn expression_kinds() -> Vec<&'static str> {
+    EXPR_LOWERERS.iter().map(|row| row.kind).collect()
+}
+
+impl<'a> Lowering<'a> {
     fn lower_expr(&self, node: tree_sitter::Node) -> Option<Expr> {
-        match node.kind() {
-            "binary_expression" => self.lower_binary_expr(node),
-            "unary_expression" => self.lower_unary_expr(node),
-            "range_expression" => self.lower_range_expr(node),
-            "conditional_expression" => self.lower_conditional(node),
-            "match_expression" => self.lower_match_expr(node),
-            "lambda_expression" => self.lower_lambda_expression(node),
-            "quantifier_expression" => self.lower_quantifier_expression(node),
-            // Positional `auto(<expr>)` in call-argument position
-            // (constrained-2d-sketch α, task 5506; PRD
-            // `docs/prds/v0_6/constrained-2d-sketch.md` §5 D6). It IS the named
-            // form `auto(seed = <expr>)`, so it lowers to the existing
-            // `ExprKind::Auto` shape rather than a new variant, and every Auto
-            // consumer keeps working unchanged. Outside sketch scope that shape
-            // is rejected loudly by reify-compiler `expr.rs`'s
-            // `reject_auto_in_arg_list` (E_AUTO_NOT_AT_BINDING_SITE), pinned by
-            // cases (l)-(n) of `harness_auto_binding/auto_not_at_binding_site_tests.rs`.
-            // `free` is always false: the grammar's `auto_seed` rule admits only
-            // the parenthesized-expression form (rationale: that rule in
-            // grammar.js).
-            "auto_seed" => node
-                .child_by_field_name("seed")
-                .and_then(|seed_node| self.lower_expr(seed_node))
-                .map(|seed| Expr {
-                    kind: ExprKind::Auto {
-                        free: false,
-                        params: vec![("seed".to_string(), seed)],
-                    },
-                    span: self.span(node),
-                }),
-            "quantity_literal" => self.lower_quantity_literal(node),
-            "imaginary_literal" => self.lower_imaginary_literal(node),
-            "number_literal" => self.lower_number_literal(node),
-            "string_literal" => self.lower_string_literal(node),
-            "interpolated_string" => self.lower_interpolated_string(node),
-            "bool_literal" => self.lower_bool_literal(node),
-            "undef_literal" => Some(Expr {
-                kind: ExprKind::Undef,
-                span: self.span(node),
-            }),
-            "identifier" => self.lower_identifier(node),
-            "function_call" => self.lower_function_call(node),
-            "namespaced_call" => self.lower_namespaced_call(node),
-            "list_literal" => self.lower_list_literal(node),
-            "set_literal" => self.lower_set_literal(node),
-            "map_literal" => self.lower_map_literal(node),
-            "ad_hoc_selector" => self.lower_ad_hoc_selector(node),
-            "index_access" => self.lower_index_access(node),
-            "member_access" => self.lower_member_access(node),
-            "qualified_access" => self.lower_qualified_access(node),
-            "instance_qualified_access" => self.lower_instance_qualified_access(node),
-            "trait_method_call" => self.lower_trait_method_call(node),
-            "variant_construction" => self.lower_variant_construction(node),
-            "parenthesized_expression" => {
-                // Unwrap parenthesized expression — find the inner expression
-                let mut cursor = node.walk();
-                for child in node.children(&mut cursor) {
-                    if child.is_named() && child.kind() != "(" && child.kind() != ")" {
-                        return self.lower_expr(child);
-                    }
-                }
-                None
-            }
+        match EXPR_LOWERERS.iter().find(|row| row.kind == node.kind()) {
+            Some(row) => (row.lower)(self, node),
             // Unknown node kind — skip
-            _ => None,
+            None => None,
         }
+    }
+
+    // Positional `auto(<expr>)` in call-argument position
+    // (constrained-2d-sketch α, task 5506; PRD
+    // `docs/prds/v0_6/constrained-2d-sketch.md` §5 D6). It IS the named
+    // form `auto(seed = <expr>)`, so it lowers to the existing
+    // `ExprKind::Auto` shape rather than a new variant, and every Auto
+    // consumer keeps working unchanged. Outside sketch scope that shape
+    // is rejected loudly by reify-compiler `expr.rs`'s
+    // `reject_auto_in_arg_list` (E_AUTO_NOT_AT_BINDING_SITE), pinned by
+    // cases (l)-(n) of `harness_auto_binding/auto_not_at_binding_site_tests.rs`.
+    // `free` is always false: the grammar's `auto_seed` rule admits only
+    // the parenthesized-expression form (rationale: that rule in
+    // grammar.js).
+    fn lower_auto_seed(&self, node: tree_sitter::Node) -> Option<Expr> {
+        node.child_by_field_name("seed")
+            .and_then(|seed_node| self.lower_expr(seed_node))
+            .map(|seed| Expr {
+                kind: ExprKind::Auto {
+                    free: false,
+                    params: vec![("seed".to_string(), seed)],
+                },
+                span: self.span(node),
+            })
+    }
+
+    fn lower_undef_literal(&self, node: tree_sitter::Node) -> Option<Expr> {
+        Some(Expr {
+            kind: ExprKind::Undef,
+            span: self.span(node),
+        })
+    }
+
+    fn lower_parenthesized_expression(&self, node: tree_sitter::Node) -> Option<Expr> {
+        // Unwrap parenthesized expression — find the inner expression
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.is_named() && child.kind() != "(" && child.kind() != ")" {
+                return self.lower_expr(child);
+            }
+        }
+        None
     }
 
     fn lower_binary_expr(&self, node: tree_sitter::Node) -> Option<Expr> {
