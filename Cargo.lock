@@ -4434,6 +4434,7 @@ dependencies = [
  "argmin-math",
  "ndarray 0.16.1",
  "pkg-config",
+ "reify-builtins",
  "reify-compiler",
  "reify-core",
  "reify-expr",
