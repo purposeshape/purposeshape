@@ -26,12 +26,13 @@ Deliberate divergence
 Attribution matches bash exactly; the detector differs from bash in two places.
 
 (A) Unattributed paths. Bash splits a path no rule attributes into skip
-    (``_routed_record``'s NONE route: the ``inert`` fact's docs/**, *.md,
-    *.yaml, *.yml, plus gui/src/** and tests/infra/**) versus C5 ALL for anything
-    else. The detector collapses both into a ``path:<p>`` member, making its
-    footprint a superset of the ``DefaultPathOverlapDetector`` footprint.
+    (``_routed_record``'s NONE route: an ``inert`` path, the class
+    ``reify_path_attribution._INERT_GLOBS`` defines, plus gui/src/** and
+    tests/infra/**) versus C5 ALL for anything else. The detector collapses
+    both into a ``path:<p>`` member, making its footprint a superset of the
+    ``DefaultPathOverlapDetector`` footprint.
 
-    Task 7427's widening of the inert class to *.md/*.yaml/*.yml is NOT
+    The inert class, which task 7427 widened beyond docs/**, is NOT
     ported. It answers verify narrowing's question ("which crates' tests can
     this diff break"), not overlap's ("do these two changesets interact"):
     porting it would drop ``path:README.md``, so two changesets editing the

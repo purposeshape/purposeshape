@@ -39,7 +39,8 @@
 #      "WHAT PROVES WHAT" note on that block)
 #  16. (task 6292) argv coverage: affected_crates_closure invokes cargo metadata
 #      with --offline alongside task 6277's --locked
-#  17. (task 7427) INERT-SPOT: the inert class (docs/**, *.md, *.yaml, *.yml)
+#  17. (task 7427) INERT-SPOT: the inert class
+#      (scripts/reify_path_attribution.py::_INERT_GLOBS)
 #      is ONE list shared with verify.sh's decide_scope, so a mixed
 #      crate + top-level *.md diff narrows to the crate-alone closure
 #      instead of C5-widening to ALL — while an unmappable NON-inert path
@@ -292,7 +293,7 @@ assert "ROUTING renamed or deleted crate directory: stderr names the unresolvabl
 # ALL. Contract and cost: §3 of docs/prds/verify-scope-contract.md.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- INERT-SPOT: the inert class matches decide_scope's (docs/**, *.md, *.yaml, *.yml) ---"
+echo "--- INERT-SPOT: the inert class matches decide_scope's (scripts/reify_path_attribution.py::_INERT_GLOBS) ---"
 
 _check_mixed_md_not_ALL() {
     local out

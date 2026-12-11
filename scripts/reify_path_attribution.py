@@ -2,10 +2,11 @@
 
 ``attribute(path)`` returns a ``PathFacts``: whether the path is a C4
 workspace global, the crates it seeds, the crates it unions into a closure's
-result (a manifest's crate-DAG gate), whether it is inert (documentation or
-configuration), and which tree it lies in. The facts are independent;
-precedence between them belongs to each consumer. ``compile_closure`` is the
-cargo-accurate compile closure over ``cargo metadata``. Rules and rationale:
+result (a manifest's crate-DAG gate), whether it is inert (documentation,
+configuration, or a JSON record under plans/; the list is ``_INERT_GLOBS``),
+and which tree it lies in. The facts are independent; precedence between them belongs to each
+consumer. ``compile_closure`` is the cargo-accurate compile closure over
+``cargo metadata``. Rules and rationale:
 docs/prds/verify-scope-contract.md §3.
 
 Consumers:
@@ -79,7 +80,7 @@ _CRATE_DIR_GLOB = "crates/*/*"
 _GUI_CRATE_GLOB = "gui/src-tauri/*"
 _GUI_CRATE = "reify-gui"
 _RI_CORPUS_GLOB = "examples/*.ri"
-_INERT_GLOBS = ("docs/*", "*.md", "*.yaml", "*.yml")
+_INERT_GLOBS = ("docs/*", "*.md", "*.yaml", "*.yml", "plans/*.json")
 # First match wins.
 _TREE_GLOBS: tuple[tuple[str, Tree], ...] = (
     ("crates/*", Tree.CRATES),
