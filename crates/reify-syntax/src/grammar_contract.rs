@@ -24,3 +24,102 @@ pub fn declaration_kinds() -> Vec<&'static str> {
 /// The pending attachments (annotation, pragma) the source-file loop and every member-list
 /// loop handle by policy rather than by a dispatch row.
 pub const SHARED_CHILD_KINDS: &[&str] = &crate::ts_parser::SHARED_CHILD_KINDS;
+
+/// One handled container: its CST kind, the kind each body item is wrapped in (if any),
+/// and every child kind its loop dispatches, `SHARED_CHILD_KINDS` aside.
+pub struct HandledChildKinds {
+    pub container: &'static str,
+    pub wrapper: Option<&'static str>,
+    pub kinds: Vec<&'static str>,
+}
+
+/// Every container a member-list spec lowers, and `source_file`.
+pub fn handled_child_kinds() -> Vec<HandledChildKinds> {
+    crate::ts_parser::member_list_contracts()
+        .into_iter()
+        .map(|(container, wrapper, kinds)| HandledChildKinds {
+            container,
+            wrapper,
+            kinds,
+        })
+        .collect()
+}
+
+/// Child kinds a handled container's member loop does not dispatch, as
+/// (container, kind, what lowers it instead).
+pub const EXCLUDED_CHILD_KINDS: &[(&str, &str, &str)] = &[
+    (
+        "structure_definition",
+        "type_parameters",
+        "header: lower_type_parameters",
+    ),
+    (
+        "occurrence_definition",
+        "type_parameters",
+        "header: lower_type_parameters",
+    ),
+    (
+        "trait_declaration",
+        "type_parameters",
+        "header: lower_type_parameters",
+    ),
+    (
+        "structure_definition",
+        "trait_bound_list",
+        "header: find_trait_bound_refs",
+    ),
+    (
+        "occurrence_definition",
+        "trait_bound_list",
+        "header: find_trait_bound_refs",
+    ),
+    (
+        "trait_declaration",
+        "trait_bound_list",
+        "header: the trait refinement list, find_trait_refinement_list",
+    ),
+    (
+        "purpose_declaration",
+        "purpose_param",
+        "header: each param a leaf lowered by lower_purpose_params",
+    ),
+    (
+        "purpose_declaration",
+        "type_parameters",
+        "header: lower_type_parameters",
+    ),
+    (
+        "constraint_definition",
+        "type_parameters",
+        "header: lower_type_parameters",
+    ),
+];
+
+/// Grammar rules with an item repeat that no member-list spec lowers, each with the reason
+/// it runs its own loop (docs/prds/v0_6/syntax-lowering-contract.md §6.3).
+pub const EXCLUDED_CONTAINERS: &[(&str, &str)] = &[
+    ("connect_body", "comma-separated mappings, no member kinds"),
+    ("relate_block", "relation_member expression lists"),
+    ("sub_relate_block", "relation_member expression lists"),
+    ("joint_body", "relation_member expression lists"),
+    (
+        "keyed_member_block",
+        "entries; each override body is a specialization_body, lowered through \
+         SPECIALIZATION_BODY",
+    ),
+    (
+        "field_source_sampled",
+        "`key = value` config entries, each a leaf lowered by lower_field_config (η #9350)",
+    ),
+    (
+        "field_source_imported",
+        "`key = value` config entries, each a leaf lowered by lower_field_config (η #9350)",
+    ),
+    ("meta_block", "its own item kind, meta_entry"),
+    (
+        "match_arm_decl_block",
+        "its own item kind, match_arm_decl_arm",
+    ),
+    ("fn_body", "its own item kind, fn_let_binding"),
+    ("interpolated_string", "string content, not members"),
+];

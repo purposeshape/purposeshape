@@ -20,8 +20,9 @@ use fault_diagnosis::{
 pub(crate) use member_list::SHARED_CHILD_KINDS;
 use member_list::{
     ANNOTATION, AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport,
-    GUARDED_BLOCK, MemberList, MemberListSpec, OCCURRENCE_BODY, PORT_BODY, PRAGMA, PURPOSE_BODY,
-    PragmaPolicy, SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY, TRAIT_BODY,
+    GUARDED_BLOCK, MEMBER_LIST_SPECS, MemberList, MemberListSpec, OCCURRENCE_BODY, PORT_BODY,
+    PRAGMA, PURPOSE_BODY, PragmaPolicy, SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY,
+    TRAIT_BODY,
 };
 
 use crate::member_continuation::{MemberBody, is_body_member, member_bodies};
@@ -675,6 +676,34 @@ pub(crate) fn declaration_kinds() -> Vec<&'static str> {
     DECLARATION_LOWERERS.iter().map(|row| row.kind).collect()
 }
 
+/// The top-of-file `module a.b.c` kind, which `lower_source_file` handles before the table.
+const MODULE_DECLARATION: &str = "module_declaration";
+
+/// Per handled container: its kind, its item wrapper kind, and every child kind its loop
+/// dispatches (members and caller-owned kinds; `source_file`'s declarations and module
+/// declaration). Annotation and pragma are [`SHARED_CHILD_KINDS`], not rows.
+pub(crate) fn member_list_contracts() -> Vec<(&'static str, Option<&'static str>, Vec<&'static str>)>
+{
+    let source_file = ("source_file", None, {
+        let mut kinds = declaration_kinds();
+        kinds.push(MODULE_DECLARATION);
+        kinds
+    });
+    MEMBER_LIST_SPECS
+        .iter()
+        .map(|spec| {
+            let kinds = spec
+                .members
+                .iter()
+                .chain(spec.caller_owned)
+                .copied()
+                .collect();
+            (spec.container, spec.wrapper, kinds)
+        })
+        .chain(std::iter::once(source_file))
+        .collect()
+}
+
 /// The annotations, and the `#cfg` pragmas among the pragmas, seen since the last
 /// top-level declaration.
 #[derive(Default)]
@@ -753,7 +782,7 @@ impl<'a> Lowering<'a> {
                         self.module_pragmas.push(pragma);
                     }
                 }
-                "module_declaration" => {
+                MODULE_DECLARATION => {
                     // Top-of-file `module a.b.c` declaration.
                     pending.cfg.clear();
                     if let Some(dotted) = self.lower_guarded(child, "module declaration", |s| {
@@ -2709,6 +2738,11 @@ impl<'a> Lowering<'a> {
         container: tree_sitter::Node<'t>,
         spec: &MemberListSpec,
     ) -> MemberList<'t> {
+        debug_assert_eq!(
+            container.kind(),
+            spec.container,
+            "a MemberListSpec lowers only its own container kind"
+        );
         let mut all = MemberList::default();
         for body in member_bodies(container) {
             let MemberList {
@@ -2740,7 +2774,7 @@ impl<'a> Lowering<'a> {
         let mut pending_annotations: Vec<Annotation> = Vec::new();
         for child in body.members().iter().filter_map(|&item| spec.member_of(item)) {
             match child.kind() {
-                "annotation" => {
+                ANNOTATION => {
                     let annotation =
                         self.lower_guarded(child, "annotation", |s| s.lower_annotation(child));
                     match (annotation, spec.annotations) {
@@ -2752,7 +2786,7 @@ impl<'a> Lowering<'a> {
                         (Some(annotation), _) => pending_annotations.push(annotation),
                     }
                 }
-                "pragma" => {
+                PRAGMA => {
                     let pragma = self.lower_guarded(child, "pragma", |s| s.lower_pragma(child));
                     match (pragma, spec.pragmas) {
                         (None, _) => {}
@@ -2920,6 +2954,11 @@ impl<'a> Lowering<'a> {
 
         // The `where` body is the first member body; an `else` body is the second. Pragmas
         // are rejected (GUARDED_BLOCK), so only the members are kept.
+        debug_assert_eq!(
+            node.kind(),
+            GUARDED_BLOCK.container,
+            "a MemberListSpec lowers only its own container kind"
+        );
         let mut bodies = member_bodies(node).into_iter();
         let main_members = bodies
             .next()

@@ -1556,9 +1556,10 @@ fn parse_ad_hoc_selector_multiple_args() {
 
 // ── lower_connect_body direct tests ─────────────────────────────
 //
-// The catch-all test feeds lower_connect_body a node kind parse() never routes to it,
-// so it needs a direct call. A body fault that parse() does reach is pinned at the
-// public seam instead, in harness_syntax::check_and_lower_fault_location_tests.
+// A direct call observes the body loop outside the connect leaf's `lower_guarded`. A body
+// fault that parse() does reach is pinned at the public seam instead, in
+// harness_syntax::check_and_lower_fault_location_tests. Grammar drift, the only route to a
+// body loop's catch-all arm, is caught by harness_syntax_grammar::grammar_contract_tests.
 
 /// Helper: parse source with tree-sitter and find the first node of a given kind.
 fn find_node_by_kind<'a>(
@@ -1652,47 +1653,7 @@ fn lower_connect_body_anonymous_tokens_not_flagged() {
     );
 }
 
-/// Deliberately passes a `constraint_definition` node to `lower_connect_body`
-/// to exercise the catch-all branch. The constraint_definition has 3 named
-/// children (identifier, param_declaration, constraint_def_predicate), none of
-/// which match any connect_body arm — so the catch-all should fire for each.
-#[test]
-fn lower_connect_body_catch_all_emits_for_unexpected_named_children() {
-    let source = "constraint def Eq { param x: Length  x > 0 }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    assert!(
-        !root.has_error(),
-        "source should parse without errors — grammar regression?"
-    );
-
-    let Some(constraint_node) = find_node_by_kind(root, "constraint_definition") else {
-        panic!("no constraint_definition node found in parse tree — grammar regression?");
-    };
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_connect_body(constraint_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        errors.len() >= 3,
-        "expected at least 3 diagnostics (one per named child: identifier, \
-         param_declaration, constraint_def_predicate), got {}: {:?}",
-        errors.len(),
-        errors
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
-}
-
-// ── Port body defensive catch-all tests ────────────────────
+// ── Port body direct tests ─────────────────────────────────
 
 /// Helper: parse source, find the port_body node, call lower_port_body
 /// directly (outside the port leaf's `lower_guarded`), and return the errors.
@@ -1700,46 +1661,6 @@ fn lower_port_body_directly(source: &str) -> Vec<ParseError> {
     lower_node_directly(source, "port_body", |l, n| {
         l.lower_port_body(n);
     })
-}
-
-#[test]
-fn lower_port_body_catch_all_emits_for_unexpected_named_children() {
-    // Pass a constraint_definition node to lower_port_body. Its body's
-    // constraint_def_predicate members match no port_body kind and should hit
-    // the catch-all, one diagnostic each; its param_declaration is a port-body
-    // member and is lowered.
-    let source = "constraint def Eq { param x: Length  x > 0  x < 9 }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    assert!(
-        !root.has_error(),
-        "source should parse without errors — grammar regression?"
-    );
-
-    let Some(constraint_node) = find_node_by_kind(root, "constraint_definition") else {
-        panic!("no constraint_definition node found in parse tree — grammar regression?");
-    };
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_port_body(constraint_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        errors.len() >= 2,
-        "expected at least 2 diagnostics (both constraint_def_predicates are \
-         unexpected in port body; param_declaration is handled), got {}: {:?}",
-        errors.len(),
-        errors
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
 }
 
 #[test]
@@ -1757,7 +1678,7 @@ fn lower_port_body_extras_not_flagged() {
     );
 }
 
-// ── Constraint def defensive catch-all tests ───────────────
+// ── Constraint def direct tests ────────────────────────────
 
 /// Helper: parse source, find the constraint_definition node, call
 /// lower_constraint_def directly, and return the errors.
@@ -1765,47 +1686,6 @@ fn lower_constraint_def_directly(source: &str) -> Vec<ParseError> {
     lower_node_directly(source, "constraint_definition", |l, n| {
         l.lower_constraint_def(n);
     })
-}
-
-#[test]
-fn lower_constraint_def_catch_all_emits_for_unexpected_named_children() {
-    // Pass a structure_definition node to lower_constraint_def. Its named
-    // children (sub_declaration, port_declaration, connect_declaration)
-    // don't match constraint_def arms and should hit the catch-all.
-    // We use structure_definition because it has a "name" field (required
-    // by lower_constraint_def) and body children outside constraint scope.
-    let source = "structure S { port a : in T { param x: Length = 1 }  sub b = T() }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    assert!(
-        !root.has_error(),
-        "source should parse without errors — grammar regression?"
-    );
-
-    let Some(struct_node) = find_node_by_kind(root, "structure_definition") else {
-        panic!("no structure_definition node found in parse tree — grammar regression?");
-    };
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_constraint_def(struct_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        errors.len() >= 2,
-        "expected at least 2 diagnostics (port_declaration, sub_declaration \
-         at minimum), got {}: {:?}",
-        errors.len(),
-        errors
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
 }
 
 #[test]
@@ -1823,37 +1703,7 @@ fn lower_constraint_def_extras_not_flagged() {
     );
 }
 
-// ── Source file defensive catch-all tests ──────────────────
-
-#[test]
-fn lower_source_file_catch_all_emits_for_unexpected_named_children() {
-    // Pass a structure_definition node to lower_source_file. Its named
-    // children (identifier, param_declaration, port_declaration, etc.)
-    // don't match any top-level declaration kind and should hit the catch-all.
-    let source = "structure S { param x: Length = 1  port a : in T { param y: Length = 2 } }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    let struct_node = find_node_by_kind(root, "structure_definition")
-        .expect("no structure_definition node found in parse tree");
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_source_file(struct_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        !errors.is_empty(),
-        "expected diagnostics for unexpected named children in source file catch-all, got none"
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
-}
+// ── Source file extras test ────────────────────────────────
 
 #[test]
 fn lower_source_file_extras_not_flagged() {
