@@ -30,7 +30,10 @@ it *silently* from a load-bearing guard: `test_slot_timeout_marker.sh`'s leak
 analyzer derived which suites were deadline-capable, and whether each such
 site leaked stderr, by reading the **text of sibling files**. #8694 deleted
 that analyzer once dark-factory classifies slot timeouts from the verify event
-channel, so no guard reads a port's text any more.
+channel, so no guard imposes an invocation or stderr-diversion dialect on a
+port's text any more. `tests/infra/skip_closures_guard.py` still reads a rowed
+member's tracked same-stem `.py` sibling for its DIRECT tokens, which is one
+more reason the sibling keeps the wrapper's stem.
 
 `test_verify_env_ambient_isolation` is the landed proof, and it lives in the
 tree now rather than in a branch-local commit —
@@ -38,7 +41,7 @@ tree now rather than in a branch-local commit —
 not a stub) behind the thin `tests/infra/test_verify_env_ambient_isolation.sh`
 wrapper.
 
-### The Python dialect a port must emit
+### The one shape a port must keep
 
 One rule, and it is `run_all.sh` discovery's, not a guard's: **the `.sh`
 wrapper must really invoke its same-stem `.py`**, as the README snippet does.
@@ -153,7 +156,7 @@ in bash without the Arm 2 port. The member is 4,174 lines (1,613 code lines,
 - **Node id and class.** `test_cpu_load_governance.sh` stays the node: a thin
   wrapper running the same-stem `.py`, manifest row `host-exclusive`. Its
   CLASSIFY cycle takes its name from `$BASH_SOURCE`; key it on the wrapper.
-- **The dialect** in "The Python dialect a port must emit" above.
+- **The shape** in "The one shape a port must keep" above.
 - **Stdout other suites grep.** `test_cpu_load_governance_deflake.sh` drives
   it under `REIFY_CPU_GOV_TEST_GATES_ONLY` (armed by
   `REIFY_GOVTEST_TEST_MODE`) under a 120 s output-silence stall guard
