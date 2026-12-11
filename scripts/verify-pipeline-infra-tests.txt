@@ -855,8 +855,15 @@ scripts/tree-sitter-freshness.sh     tests/infra/test_tree_sitter_freshness.sh
 scripts/tree-sitter-freshness.sh     tests/infra/test_tree_sitter_build_rs.sh
 # The tree-sitter members' shared runner: an edit to it selects every member
 # that sources it, and its .py contract test (the .py-row precedent of
-# test_flake_density_report.py above).
-tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_*.sh
+# test_flake_density_report.py above). One row per member, not a
+# test_tree_sitter_*.sh glob: the glob also matches the tree-sitter members that
+# do not source the lib (abi_pin, generate_without_cli, parse_isolation,
+# stale_run_eviction), which an edit to it cannot affect.
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_freshness.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_generate_stamp.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_build_rs.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_pipeline.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_test_lib.sh
 tests/infra/test_tree_sitter_test_lib.py    tests/infra/test_tree_sitter_test_lib.sh
 
 # Task 9727 (issue #1): both generators must pass `--abi 14`, held by one

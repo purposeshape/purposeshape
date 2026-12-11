@@ -411,7 +411,9 @@ test_each_tree_sitter_artifact_routes_to_its_members() {
     local map="$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt"
     assert "routing: scripts/verify-pipeline-infra-tests.txt exists" test -f "$map"
 
-    # <artifact> <member>: every member with a case that exercises the artifact.
+    # <artifact> <member>: every member with a case that exercises the artifact,
+    # and for tree_sitter_test_lib.sh every member that sources it, by name: a
+    # glob over test_tree_sitter_*.sh would also select the members that do not.
     # build_support.rs holds the generation and attestation predicates that
     # build.rs include!s, so an edit to it alone must route too.
     local routes
@@ -423,6 +425,11 @@ scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_generate_stamp.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_pipeline.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_freshness.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_build_rs.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_freshness.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_generate_stamp.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_build_rs.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_pipeline.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_test_lib.sh
 ROUTES
 )
     # <artifact> <member> pairs that must NOT route: no case of the member
