@@ -3236,8 +3236,8 @@ fn compile_expr_guarded_with_expected_inner(
                         });
                         if !is_settable_member {
                             diagnostics.push(
-                                crate::conformance::diag_at(
-                                    crate::conformance::CTOR_FIELD_CONFORMANCE_SEVERITY,
+                                crate::conformance::walk_ctx::diag_at(
+                                    crate::conformance::walk_ctx::CTOR_FIELD_CONFORMANCE_SEVERITY,
                                     format!(
                                         "E_CTOR_UNKNOWN_FIELD: unknown named argument '{}' \
                                          in call to '{}'; '{}' has no parameter with that name",
@@ -3311,8 +3311,8 @@ fn compile_expr_guarded_with_expected_inner(
                         "arguments"
                     };
                     diagnostics.push(
-                        crate::conformance::diag_at(
-                            crate::conformance::CTOR_FIELD_CONFORMANCE_SEVERITY,
+                        crate::conformance::walk_ctx::diag_at(
+                            crate::conformance::walk_ctx::CTOR_FIELD_CONFORMANCE_SEVERITY,
                             format!(
                                 "E_CTOR_ARITY: {}() expects at most {} {}, got {}",
                                 name,

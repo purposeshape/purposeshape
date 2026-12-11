@@ -40,9 +40,10 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::defs_phase::build_constraint_def_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
+use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::conformance::{
-    ConformanceRegistries, check_expr_mechanism_joint_bound, check_fn_arg_conformance,
-    check_param_default_conformance, check_trait_arg_conformance,
+    check_expr_mechanism_joint_bound, check_fn_arg_conformance, check_param_default_conformance,
+    check_trait_arg_conformance,
 };
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{

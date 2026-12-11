@@ -10,7 +10,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
-use crate::conformance::diag_at;
+use crate::conformance::walk_ctx::diag_at;
 use crate::type_compat::type_compatible;
 
 /// Severity of every fn-return reconciliation diagnostic: `Warning`, the
