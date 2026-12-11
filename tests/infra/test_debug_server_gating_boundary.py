@@ -7,6 +7,9 @@ import re
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +17,7 @@ INFRA_DIR = Path(__file__).resolve().parent
 
 sys.path.insert(0, str(INFRA_DIR))
 
-import source_count_ratchet as scr  # noqa: E402,F401
+import source_count_ratchet as scr  # noqa: E402
 
 GUI_SRC = "gui/src-tauri/src"
 LIB = f"{GUI_SRC}/lib.rs"
@@ -23,6 +26,176 @@ PROTOCOL = f"{GUI_SRC}/debug_protocol.rs"
 PROTOCOL_TESTS = f"{GUI_SRC}/tests/debug_protocol_tests.rs"
 SERVER = f"{GUI_SRC}/debug_server.rs"
 ANCHORS = ("tool_defs", "mcp_content_blocks", "parse_debug_port")
+
+GUI_FEATURE = r'feature\s*=\s*"gui"'
+GUI_GATE = r'\bcfg\s*\(\s*feature\s*=\s*"gui"\s*\)'
+
+
+class Clause(Enum):
+    C1 = "C1 placement: debug_protocol is the ungated home of the non-Tauri half"
+    C2 = "C2 residue: debug_server stays gui-gated and test-free"
+    C3 = "C3 purity: debug_protocol and its tests have no gui contact"
+    C4 = "C4 no filter: the gui-feature test pass carries no filterset"
+
+
+@dataclass(frozen=True)
+class Violation:
+    clause: Clause
+    site: scr.Site
+    what: str
+
+    def __str__(self) -> str:
+        return f"{self.clause.value}: {self.site}: {self.what}"
+
+
+@dataclass(frozen=True)
+class Declaration:
+    """`mod MODULE;` in FILE, whose attribute stack must (gated) or must not carry the gui cfg."""
+
+    clause: Clause
+    file: str
+    module: str
+    gated: bool
+    remedy: str
+
+
+@dataclass(frozen=True)
+class Forbidden:
+    pattern: str
+    remedy: str
+
+
+PROTOCOL_DECL = Declaration(
+    Clause.C1, LIB, "debug_protocol", gated=False,
+    remedy="declare `pub mod debug_protocol;` with no gui cfg: every build compiles the "
+           "non-Tauri half")
+PROTOCOL_TESTS_DECL = Declaration(
+    Clause.C1, TESTS_MOD, "debug_protocol_tests", gated=False,
+    remedy="declare `mod debug_protocol_tests;` with no gui cfg, or the moved tests leave the "
+           "default pass")
+SERVER_DECL = Declaration(
+    Clause.C2, LIB, "debug_server", gated=True,
+    remedy='keep `#[cfg(feature = "gui")]` on `pub mod debug_server;`: it is the axum + '
+           "DebugBridge half")
+
+SERVER_FORBIDDEN = (
+    Forbidden(r"#\[\s*(?:\w+\s*::\s*)*test\b",
+              "a test that needs DebugServerState goes in the gated "
+              "src/tests/debug_server_tests.rs, never back inline; any other test goes in "
+              "src/tests/debug_protocol_tests.rs"),
+    Forbidden(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\](?:\s*#\[[^\]]*\])*\s*"
+              r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+",
+              "debug_server holds no test module; move its tests to the gated "
+              "src/tests/debug_server_tests.rs"),
+)
+PROTOCOL_FORBIDDEN = (
+    Forbidden(GUI_FEATURE, "debug_protocol and its tests compile in every build; drop the "
+                           "gui cfg, or move the item to debug_server"),
+    Forbidden(r"\btauri", "tauri contact belongs in the gui-gated debug_server"),
+    Forbidden(r"\bDebugBridge\b", "DebugBridge belongs in the gui-gated debug_server"),
+    Forbidden(r"\bDebugServerState\b", "DebugServerState belongs in the gui-gated "
+                                       "debug_server and its tests in "
+                                       "src/tests/debug_server_tests.rs"),
+    Forbidden(r"\baxum\s*::\s*(?:\{[^;]*?)?\brouting\b",
+              "the axum router belongs in the gui-gated debug_server"),
+)
+
+
+def module_files(root: Path, rel: str) -> tuple[Path, ...]:
+    path = root / rel
+    nested = scr.moddir(path)
+    return ((path,) if path.is_file() else ()) + (
+        tuple(sorted(nested.rglob("*.rs"))) if nested.is_dir() else ())
+
+
+def matches(text: str, pattern: str) -> Iterator[tuple[int, str]]:
+    for match in re.finditer(pattern, text, re.MULTILINE):
+        yield text.count("\n", 0, match.start()) + 1, " ".join(match.group(0).split())
+
+
+def forbidden_hits(root: Path, clause: Clause, rel: str,
+                   rules: tuple[Forbidden, ...]) -> tuple[Violation, ...]:
+    hits = []
+    for path in module_files(root, rel):
+        text = scr.code_text(path)
+        for rule in rules:
+            hits += [Violation(clause, scr.Site(scr.relative(root, path), line),
+                               f"`{token}`: {rule.remedy}")
+                     for line, token in matches(text, rule.pattern)]
+    return tuple(hits)
+
+
+def absent(root: Path, clause: Clause, *rels: str) -> tuple[Violation, ...]:
+    return tuple(Violation(clause, scr.Site(rel, 0),
+                           "file is missing; the gating contract names this path, so a move "
+                           "or rename updates this guard in the same diff")
+                 for rel in rels if not (root / rel).is_file())
+
+
+def declaration_stack(text: str, module: str) -> tuple[int, list[str]] | None:
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        declared = scr.MOD_DECL.match(line)
+        if declared and declared["name"] == module:
+            inline = scr.attributes_in(declared["attributes"] or "")
+            return index + 1, [*scr.attributes_above(lines, index), *inline]
+    return None
+
+
+def declaration_violations(root: Path, decl: Declaration) -> tuple[Violation, ...]:
+    if not (root / decl.file).is_file():
+        return absent(root, decl.clause, decl.file)
+    found = declaration_stack(scr.code_text(root / decl.file), decl.module)
+    if found is None:
+        return (Violation(decl.clause, scr.Site(decl.file, 0),
+                          f"declares no `mod {decl.module};`: {decl.remedy}"),)
+    line, stack = found
+    attributes = " ".join(stack)
+    conforms = (bool(re.search(GUI_GATE, attributes)) if decl.gated
+                else not re.search(GUI_FEATURE, attributes))
+    return () if conforms else (Violation(decl.clause, scr.Site(decl.file, line), decl.remedy),)
+
+
+def definitions(root: Path, rel: str, name: str) -> tuple[scr.Site, ...]:
+    return tuple(scr.Site(scr.relative(root, path), line)
+                 for path in module_files(root, rel)
+                 for line, _ in matches(scr.code_text(path), rf"\bfn\s+{name}\b"))
+
+
+def anchor_violations(root: Path) -> tuple[Violation, ...]:
+    found = []
+    for name in ANCHORS:
+        if not definitions(root, PROTOCOL, name):
+            found.append(Violation(Clause.C1, scr.Site(PROTOCOL, 0),
+                                   f"defines no `fn {name}`; the anti-regrowth anchors live in "
+                                   "debug_protocol"))
+        found += [Violation(Clause.C1, site,
+                            f"`fn {name}` is defined in debug_protocol; import it, never "
+                            "redefine it in debug_server")
+                  for site in definitions(root, SERVER, name)]
+    return tuple(found)
+
+
+def c1_placement(root: Path) -> tuple[Violation, ...]:
+    return (*absent(root, Clause.C1, PROTOCOL, PROTOCOL_TESTS),
+            *declaration_violations(root, PROTOCOL_DECL),
+            *declaration_violations(root, PROTOCOL_TESTS_DECL),
+            *anchor_violations(root))
+
+
+def c2_residue(root: Path) -> tuple[Violation, ...]:
+    return (*absent(root, Clause.C2, SERVER),
+            *declaration_violations(root, SERVER_DECL),
+            *forbidden_hits(root, Clause.C2, SERVER, SERVER_FORBIDDEN))
+
+
+def c3_purity(root: Path) -> tuple[Violation, ...]:
+    return (*forbidden_hits(root, Clause.C3, PROTOCOL, PROTOCOL_FORBIDDEN),
+            *forbidden_hits(root, Clause.C3, PROTOCOL_TESTS, PROTOCOL_FORBIDDEN))
+
+
+def tree_violations(root: Path) -> tuple[Violation, ...]:
+    return (*c1_placement(root), *c2_residue(root), *c3_purity(root))
 
 
 TOOL_DEFS_FN = """\
