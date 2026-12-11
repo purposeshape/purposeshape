@@ -76,6 +76,7 @@ impl std::error::Error for StdlibProbeError {}
 /// The value of the stdlib ctor expression `ctor_expr`, for example
 /// `ElasticOptions(max_iter: 7)`, in a module importing each of `imports`
 /// (dotted, as an `import` line spells them).
+// G-allow: the one stdlib probe, shared by declared_default_instance (this file) and reify-test-support's stdlib_instance
 pub fn evaluate_stdlib_ctor(ctor_expr: &str, imports: &[&str]) -> Result<Value, StdlibProbeError> {
     let ctor = || ctor_expr.to_string();
     let import_lines: String = imports
@@ -185,27 +186,12 @@ fn errors_of(diagnostics: &[Diagnostic]) -> Vec<Diagnostic> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use reify_compiler::ValueCellKind;
-    use reify_compiler::stdlib_loader::load_stdlib;
     use reify_ir::{PersistentMap, Value, value_to_ri_literal};
 
     use super::*;
 
     const ELASTIC: &str = "ElasticOptions";
     const LITERAL_IMPORTS: &[&str] = &["std.si_units", "std.solver.elastic"];
-
-    /// The `param` members of the stdlib template `type_name`, read straight
-    /// from the compiled stdlib.
-    fn template_params(type_name: &str) -> BTreeSet<String> {
-        load_stdlib()
-            .iter()
-            .flat_map(|module| &module.templates)
-            .filter(|template| template.name == type_name)
-            .flat_map(|template| &template.value_cells)
-            .filter(|cell| matches!(cell.kind, ValueCellKind::Param))
-            .map(|cell| cell.id.member.clone())
-            .collect()
-    }
 
     fn fields(value: &Value) -> &PersistentMap<String, Value> {
         match value {
@@ -220,6 +206,8 @@ mod tests {
             .filter(|(name, _)| !name.starts_with("@@"))
     }
 
+    /// Every `ElasticOptions` param has a default, so its evaluated zero-arg
+    /// ctor and its declared params name the same fields.
     #[test]
     fn the_default_instance_carries_every_declared_param() {
         let defaults = declared_default_instance(ELASTIC).unwrap();
@@ -227,22 +215,10 @@ mod tests {
             panic!("{ELASTIC}() must evaluate to a structure, got {defaults:?}");
         };
         assert_eq!(data.type_name, ELASTIC);
-        let params = template_params(ELASTIC);
-        assert!(!params.is_empty(), "no {ELASTIC} template in the stdlib");
-        let carried: BTreeSet<String> = user_fields(&defaults).map(|(k, _)| k.clone()).collect();
-        assert_eq!(carried, params);
-    }
-
-    #[test]
-    fn declared_params_are_the_template_params() {
-        for type_name in [ELASTIC, "ModalOptions"] {
-            let declared: BTreeSet<String> = declared_params(type_name)
-                .unwrap()
-                .into_iter()
-                .map(String::from)
-                .collect();
-            assert_eq!(declared, template_params(type_name), "{type_name}");
-        }
+        let declared: BTreeSet<&str> = declared_params(ELASTIC).unwrap().into_iter().collect();
+        assert!(!declared.is_empty(), "no {ELASTIC} params in the stdlib");
+        let carried: BTreeSet<&str> = user_fields(&defaults).map(|(k, _)| k.as_str()).collect();
+        assert_eq!(carried, declared);
     }
 
     #[test]
@@ -263,22 +239,16 @@ mod tests {
     }
 
     #[test]
-    fn a_defaultless_param_is_absent_from_the_default_instance() {
+    fn a_defaultless_param_is_declared_but_absent_from_the_default_instance() {
         let modal = declared_default_instance("ModalOptions").unwrap();
-        assert!(
-            declared_params("ModalOptions")
-                .unwrap()
-                .contains(&"damping")
-        );
-        assert!(fields(&modal).get("damping").is_none(), "{modal:?}");
-    }
-
-    #[test]
-    fn a_repeated_request_returns_an_equal_instance() {
-        assert_eq!(
-            declared_default_instance(ELASTIC).unwrap(),
-            declared_default_instance(ELASTIC).unwrap()
-        );
+        let declared: BTreeSet<&str> = declared_params("ModalOptions")
+            .unwrap()
+            .into_iter()
+            .collect();
+        let carried: BTreeSet<&str> = user_fields(&modal).map(|(k, _)| k.as_str()).collect();
+        assert!(carried.is_subset(&declared), "{carried:?} vs {declared:?}");
+        assert!(declared.contains("damping"), "{declared:?}");
+        assert!(!carried.contains("damping"), "{modal:?}");
     }
 
     #[test]

@@ -40,7 +40,8 @@ thread_local! {
 /// per thread.
 ///
 /// # Panics
-/// Panics, naming the probe source, on any compile or eval error.
+/// Panics, naming the ctor expression and the probe error, on any compile or
+/// eval error.
 #[track_caller]
 pub fn stdlib_instance(ctor_expr: &str) -> Value {
     if let Some(cached) = EVALUATED.with(|cache| cache.borrow().get(ctor_expr).cloned()) {

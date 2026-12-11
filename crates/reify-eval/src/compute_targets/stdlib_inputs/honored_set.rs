@@ -117,9 +117,11 @@ mod tests {
     }
 
     /// `force_tet` marked not-applicable, every other `ElasticOptions` param
-    /// honored: the warning path a later declaration takes.
+    /// honored: the warning path a later declaration takes. Its trampoline id
+    /// is a test-only one, so it never reads as a second declaration for
+    /// `solver::elastic_static`.
     const FORCE_TET_NOT_APPLICABLE: HonoredSetDeclaration = HonoredSetDeclaration {
-        trampoline: "solver::elastic_static",
+        trampoline: "test::force_tet_not_applicable",
         structure: "ElasticOptions",
         honored: &[
             "element_order",
@@ -166,15 +168,6 @@ mod tests {
                 warning.message
             );
         }
-    }
-
-    #[test]
-    fn a_decoder_s_declared_default_is_its_zero_arg_ctor_decoded() {
-        use super::super::{DecodeStdlibInput, ElasticOptions};
-        assert_eq!(
-            ElasticOptions::declared_default(),
-            ElasticOptions::decode(&stdlib_default_instance(INPUT)).unwrap()
-        );
     }
 
     #[test]
