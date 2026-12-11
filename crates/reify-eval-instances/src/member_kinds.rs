@@ -35,28 +35,37 @@ pub struct MemberKinds {
     solves: Option<KindId>,
 }
 
+/// The rows this crate builds.
+const BUILT: [(MemberKind, KindId); 10] = [
+    (MemberKind::Sub, kind_ids::INSTANCE),
+    (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
+    (MemberKind::Cell, kind_ids::CELL),
+    (MemberKind::Constraint, kind_ids::CONSTRAINT),
+    (
+        MemberKind::AppliedConstraintDefinition,
+        kind_ids::CONSTRAINT,
+    ),
+    (MemberKind::Connect, kind_ids::CONSTRAINT),
+    (MemberKind::Collection, kind_ids::COLLECTION),
+    (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
+    (MemberKind::CountConstraint, kind_ids::CELL),
+    (MemberKind::Port, kind_ids::PORT),
+];
+
 impl MemberKinds {
     /// The rows this crate builds.
     // G-allow: the table Host::load is given; the session layer (#10551) loads it in production, and the corpus runner does until then
     pub fn built() -> Self {
         Self {
-            rows: vec![
-                (MemberKind::Sub, kind_ids::INSTANCE),
-                (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
-                (MemberKind::Cell, kind_ids::CELL),
-                (MemberKind::Constraint, kind_ids::CONSTRAINT),
-                (
-                    MemberKind::AppliedConstraintDefinition,
-                    kind_ids::CONSTRAINT,
-                ),
-                (MemberKind::Connect, kind_ids::CONSTRAINT),
-                (MemberKind::Collection, kind_ids::COLLECTION),
-                (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
-                (MemberKind::CountConstraint, kind_ids::CELL),
-                (MemberKind::Port, kind_ids::PORT),
-            ],
+            rows: BUILT.to_vec(),
             solves: None,
         }
+    }
+
+    /// Whether `kind` is one a row of [`MemberKinds::built`] names, a kind
+    /// of this crate's; any other a row names is supplied from outside it.
+    pub(crate) fn builds(kind: KindId) -> bool {
+        BUILT.iter().any(|(_, built)| *built == kind)
     }
 
     /// No row filled: no member is evaluated.

@@ -22,7 +22,10 @@
 //! where one was written, keyed by the writer's definition; else with the
 //! argument it was made with, for an instance made by an expression
 //! ([`crate::made_arguments`]); else with its own unit, keyed by the
-//! instance's definition; else with none. A guarded
+//! instance's definition; else with none. A member whose row names a kind
+//! supplied from outside this crate, a geometry member's, is declared with
+//! exactly a cell's bindings for its own unit where it has one
+//! ([`declarations::supplied`]). A guarded
 //! braces argument is read under its guard, with the parameter's own unit
 //! as its default; several arguments for one parameter, any guarded,
 //! answer no-kind-supplied under a guard (θ₂, #10648); and one with no unit
@@ -255,6 +258,9 @@ enum Evaluation {
     Collection(Collection),
     /// By the port kind, over what its body writes.
     Port(WrittenPort),
+    /// By `kind`, supplied from outside this crate, bound as a cell from
+    /// `source` is.
+    Supplied { kind: KindId, source: CellSource },
     /// By the cell kind, from `source`.
     Cell(CellSource),
     /// By the unknown kind.
@@ -527,6 +533,7 @@ impl Evaluation {
             Evaluation::Kind { kind, sub: Some(_) } => *kind == kind_ids::INSTANCE,
             Evaluation::Collection(_) | Evaluation::Port(_) => true,
             Evaluation::Kind { sub: None, .. }
+            | Evaluation::Supplied { .. }
             | Evaluation::Cell(_)
             | Evaluation::Unknown
             | Evaluation::Failure(_) => false,
@@ -543,6 +550,7 @@ impl Evaluation {
                 declarations::collection(collection, place.at_root)
             }
             Evaluation::Port(port) => declarations::port(port, place),
+            Evaluation::Supplied { kind, source } => declarations::supplied(*kind, source, place),
             Evaluation::Cell(source) => declarations::cell(source, place),
             Evaluation::Unknown => declarations::unknown(place, None),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
@@ -1089,7 +1097,9 @@ fn evaluation(
 /// definition has none either, and answers the failure that names that
 /// argument. A sub's arguments and braces, those of a keyed collection's
 /// entries, and a port's body are written by the definition whose units
-/// they are.
+/// they are. A member whose row names a kind supplied from outside this
+/// crate is bound, where it has a unit, as a cell of that unit is; its own
+/// unit anchors its constructor `auto`s, as a cell's does.
 fn by_row(
     name: &PathName,
     deciding: &Member,
@@ -1101,6 +1111,14 @@ fn by_row(
     };
     if kind == kind_ids::CELL {
         return cell_evaluation(name, deciding, scope);
+    }
+    if !MemberKinds::builds(kind)
+        && let Some(unit) = deciding.unit
+    {
+        return Evaluation::Supplied {
+            kind,
+            source: scope.site.cell(unit, AutosAt::of_own_unit(deciding)),
+        };
     }
     let writer = scope.site.owner();
     if kind == kind_ids::PORT {

@@ -92,6 +92,11 @@
 //! own unit is, but its instance passed on from the port, so the unit's
 //! names are read at the declarer, where it was compiled
 //! ([`CellSource::InPort`]).
+//!
+//! A member of a kind supplied from outside this crate, a geometry
+//! member's, that has a unit is bound exactly what a cell of that unit is
+//! bound, its own unit, instance and writer, as the place it is written in
+//! says ([`supplied`]).
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
@@ -464,7 +469,23 @@ pub(crate) fn made_list(made: &MadeList) -> Declaration {
 
 /// A cell, declared at `place` by its instance, as `source` says.
 pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
-    let declaration = Declaration::new(kind_ids::CELL);
+    bound_like_a_cell(Declaration::new(kind_ids::CELL), source, place)
+}
+
+/// A member of `kind`, a kind supplied from outside this crate, declared at
+/// `place` by its instance with exactly the bindings a cell from `source`
+/// has, so it reads what a cell reads.
+pub(crate) fn supplied(kind: KindId, source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
+    bound_like_a_cell(Declaration::new(kind), source, place)
+}
+
+/// `declaration`, of a node declared at `place` by its instance, bound what
+/// a cell from `source` is bound.
+fn bound_like_a_cell(
+    declaration: Declaration,
+    source: &CellSource,
+    place: &UnitPlace<'_>,
+) -> Declaration {
     let runs = |declaration| running_a_unit(declaration, place);
     let own_instance = Binding::Declarer(Vec::new());
     let writer = Binding::Passed(Ref::binding(WRITER));
