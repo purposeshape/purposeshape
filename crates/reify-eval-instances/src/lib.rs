@@ -37,6 +37,7 @@ mod member_lists;
 mod member_table;
 mod member_values;
 mod placement;
+mod port;
 mod presence;
 mod problem;
 mod problem_node;
@@ -56,6 +57,7 @@ mod unsupplied;
 mod verdict;
 mod written_arguments;
 mod written_braces;
+mod written_port;
 
 pub use cause::Class;
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};

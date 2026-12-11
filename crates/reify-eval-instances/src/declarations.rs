@@ -84,6 +84,14 @@
 //! unknown kind that reads its decision below its instance's solve, at its
 //! own step, and binds what an instance opened from its value is passed, as
 //! a cell holding a value does ([`unknown`]).
+//!
+//! A port holds what its body writes as a constant, binds its declarer as
+//! its instance, and is passed the definition table, the table of member
+//! kinds and each subject, as a node that runs a unit is ([`port`]). Each
+//! cell it declares runs a unit of the declarer's, bound as a cell of its
+//! own unit is, but its instance passed on from the port, so the unit's
+//! names are read at the declarer, where it was compiled
+//! ([`CellSource::InPort`]).
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
@@ -99,6 +107,7 @@ use crate::step_map;
 use crate::subject_bindings::{self, SubjectNames};
 use crate::written_arguments::WrittenArguments;
 use crate::written_braces::WrittenBraces;
+use crate::written_port::WrittenPort;
 
 /// A definition's member table.
 pub(crate) const TABLE: &str = "table";
@@ -190,6 +199,8 @@ pub(crate) const WRITERS_UNKNOWN: &str = "writers_unknown";
 pub(crate) const AUTOS_AT: &str = "autos_at";
 /// The member of its instance a `constrained` node answers for.
 pub(crate) const SUBJECT: &str = "subject";
+/// What a port's body writes ([`WrittenPort`]).
+pub(crate) const PORT: &str = "port";
 
 pub(crate) fn member_kinds_key() -> InputKey {
     InputKey::named("instances.member-kinds")
@@ -315,6 +326,9 @@ pub(crate) enum CellSource {
     /// unknown at `site`, read and passed on as `WritersUnknown` reads its
     /// writer's.
     OwnUnknown { site: AutoSite },
+    /// A cell of a port's body: the unit at `unit`, its names read at the
+    /// instance the port is passed, its declarer, where it was compiled.
+    InPort { unit: InputKey },
     /// A parameter of an instance made by an expression: the argument it
     /// was made with.
     Made(MadeArgument),
@@ -468,6 +482,9 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
             .bind(UNIT, Binding::Input(unit.clone()))
             .bind(INSTANCE, own_instance)
             .bind(WRITER, writer),
+        CellSource::InPort { unit } => runs(declaration)
+            .bind(UNIT, Binding::Input(unit.clone()))
+            .bind(INSTANCE, Binding::Passed(Ref::binding(INSTANCE))),
         CellSource::GuardedBraces {
             argument,
             guard,
@@ -592,8 +609,8 @@ pub(crate) fn arguments_verdict(given: &[Given]) -> Declaration {
 }
 
 /// What a summary is told to read, each a step of its declarer: each
-/// constraint, whose verdict it reads; each member that is an instance or a
-/// collection, whose summary it reads; every other member; each cell that
+/// constraint, whose verdict it reads; each member that is an instance, a
+/// collection or a port, whose summary it reads; every other member; each cell that
 /// is no member, a guard cell or a count cell, whose failure only it
 /// counts; each forall block, whose summary it reads into its
 /// constraints; and each purpose instance, whose summary it reads into its
@@ -636,6 +653,20 @@ pub(crate) fn as_value(reads: &AsValueReads) -> Declaration {
             PARAMETERS,
             Binding::Constant(Input::of(reads.clone(), content_of(reads))),
         )
+}
+
+/// A port, declared at `place` by its instance, holding what its body
+/// writes, `port`: bound that instance, the definition table and the table
+/// of member kinds as a member is, and each subject passed on, which the
+/// cells it declares pass on in turn.
+pub(crate) fn port(port: &WrittenPort, place: &UnitPlace<'_>) -> Declaration {
+    let declaration = holding_a_value(Declaration::new(kind_ids::PORT), place)
+        .bind(INSTANCE, Binding::Declarer(Vec::new()))
+        .bind(
+            PORT,
+            Binding::Constant(Input::of(port.clone(), port.content())),
+        );
+    subject_bindings::pass_on(declaration, place.subjects)
 }
 
 /// What its declarer tells a solve: passed the declarer's table,

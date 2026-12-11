@@ -14,6 +14,7 @@ use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::port::PortGroup;
 use crate::problem::{
     ChildInstances, GuardAt, OutsideReads, Problem, ProblemChild, ProblemUnknown, UnknownAt,
 };
@@ -24,7 +25,7 @@ use crate::verdict::{Verdict, VerdictState};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostAnswer {
     Absent,
-    /// An instance, a collection of instances, or a forall block.
+    /// An instance, a collection of instances, a forall block, or a port.
     Present,
     /// A cell's value.
     Value(reify_ir::Value),
@@ -199,6 +200,7 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         || any.is::<Elements>()
         || any.is::<BlockElements>()
         || any.is::<BlockValues>()
+        || any.is::<PortGroup>()
     {
         HostAnswer::Present
     } else if let Some(cell) = any.downcast_ref::<CellResult>() {

@@ -157,6 +157,7 @@ use crate::table_site::TableSite;
 use crate::unit_key;
 use crate::written_arguments::{WrittenArgument, WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
+use crate::written_port::WrittenPort;
 
 pub(crate) struct InstanceKind;
 
@@ -252,6 +253,8 @@ enum Evaluation {
     },
     /// By the collection kind.
     Collection(Collection),
+    /// By the port kind, over what its body writes.
+    Port(WrittenPort),
     /// By the cell kind, from `source`.
     Cell(CellSource),
     /// By the unknown kind.
@@ -284,7 +287,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 21;
+    const VERSION: u32 = 22;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -423,7 +426,7 @@ impl PresentInstance {
             .partition(|(_, constraint)| constraint.evaluated_by.is_a_forall_block());
         let (instances, others): (Vec<_>, Vec<_>) = self
             .member_steps()
-            .partition(|(_, member)| member.evaluated_by.makes_an_instance());
+            .partition(|(_, member)| member.evaluated_by.declares_a_summary());
         SummaryReads {
             constraints: steps_of(constraints),
             instances: steps_of(instances)
@@ -516,13 +519,13 @@ fn steps_of<T>(declared: Vec<(Step, T)>) -> Vec<Step> {
 }
 
 impl Evaluation {
-    /// Whether a member evaluated so is an instance, made by the instance
-    /// kind of a definition, or a collection of instances: either declares
-    /// a `summary`.
-    fn makes_an_instance(&self) -> bool {
+    /// Whether a member evaluated so declares a `summary`: an instance,
+    /// made by the instance kind of a definition, a collection of
+    /// instances, or a port.
+    fn declares_a_summary(&self) -> bool {
         match self {
             Evaluation::Kind { kind, sub: Some(_) } => *kind == kind_ids::INSTANCE,
-            Evaluation::Collection(_) => true,
+            Evaluation::Collection(_) | Evaluation::Port(_) => true,
             Evaluation::Kind { sub: None, .. }
             | Evaluation::Cell(_)
             | Evaluation::Unknown
@@ -539,6 +542,7 @@ impl Evaluation {
             Evaluation::Collection(collection) => {
                 declarations::collection(collection, place.at_root)
             }
+            Evaluation::Port(port) => declarations::port(port, place),
             Evaluation::Cell(source) => declarations::cell(source, place),
             Evaluation::Unknown => declarations::unknown(place, None),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
@@ -1083,9 +1087,9 @@ fn evaluation(
 /// whose definition did not resolve has no table to make an instance of,
 /// so no kind evaluates it. A sub one of whose type arguments gives no
 /// definition has none either, and answers the failure that names that
-/// argument. A sub's arguments and braces, and those of a keyed
-/// collection's entries, are written by the definition whose units they
-/// are.
+/// argument. A sub's arguments and braces, those of a keyed collection's
+/// entries, and a port's body are written by the definition whose units
+/// they are.
 fn by_row(
     name: &PathName,
     deciding: &Member,
@@ -1099,6 +1103,12 @@ fn by_row(
         return cell_evaluation(name, deciding, scope);
     }
     let writer = scope.site.owner();
+    if kind == kind_ids::PORT {
+        return match &deciding.port {
+            Some(port) => Evaluation::Port(WrittenPort::of(writer, port)),
+            None => Evaluation::Failure(no_kind_supplied(deciding, false)),
+        };
+    }
     let sub = match &deciding.declared_type {
         DeclaredType::Definition(definition) => Some(Instantiation {
             definition: definition.clone(),

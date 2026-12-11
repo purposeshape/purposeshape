@@ -8,7 +8,8 @@
 //! A problem it cannot list whole is refused, never listed in part: an
 //! unknown the member table marks unlisted (an `auto` written as an
 //! unanchored constructor call's, an applied constraint's or a purpose
-//! application's argument) answers `Unbuilt::Unknown`, and an unknown,
+//! application's argument, or as a port's cell, the port's own unknown)
+//! answers `Unbuilt::Unknown`, and an unknown,
 //! constraint, objective or child at or below an alternative, which θ₂
 //! (#10648) builds, answers `no-kind-supplied` under a guard. A sub's
 //! `at auto` and a connector's `auto` arguments are listed, as the

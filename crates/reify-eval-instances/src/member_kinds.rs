@@ -11,8 +11,9 @@
 //! literal of its ends' direction compatibility, to the constraint kind;
 //! `collection`, to the collection kind; a forall block, to the
 //! forall-block kind (the instance declares a block over a range or a list
-//! of values with the forall-values kind instead); and a count constraint,
-//! to the cell kind, since it gives its collection's count cell.
+//! of values with the forall-values kind instead); a count constraint,
+//! to the cell kind, since it gives its collection's count cell; and a
+//! `port`, to the port kind, a group of the cells its body writes.
 //! Every other row is empty, the geometry rows, `chain` and a forall-connect
 //! included, and a member whose row is empty answers `no-kind-supplied`.
 //!
@@ -52,6 +53,7 @@ impl MemberKinds {
                 (MemberKind::Collection, kind_ids::COLLECTION),
                 (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
                 (MemberKind::CountConstraint, kind_ids::CELL),
+                (MemberKind::Port, kind_ids::PORT),
             ],
             solves: None,
         }
