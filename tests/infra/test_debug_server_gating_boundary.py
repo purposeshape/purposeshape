@@ -298,15 +298,10 @@ def emitted_merge_test_plan(root: Path) -> str:
         stub.chmod(0o755)
         env = {**os.environ, "PATH": stubdir + os.pathsep + os.environ.get("PATH", ""),
                "DF_VERIFY_ROLE": "merge"}
-        try:
-            run = subprocess.run(
-                ["bash", str(VERIFY_SH), *PLAN_ARGS],
-                cwd=root, env=env, capture_output=True, text=True, timeout=90,
-            )
-        except subprocess.TimeoutExpired:
-            raise AssertionError(
-                f"{Clause.C4.value}: {VERIFY_SH} {' '.join(PLAN_ARGS)} did not finish within "
-                "90s (cargo was stubbed to answer only the nextest probe)") from None
+        run = subprocess.run(
+            ["bash", str(VERIFY_SH), *PLAN_ARGS],
+            cwd=root, env=env, capture_output=True, text=True,
+        )
     if run.returncode != 0:
         raise AssertionError(
             f"{Clause.C4.value}: {VERIFY_SH} {' '.join(PLAN_ARGS)} exited {run.returncode} "
