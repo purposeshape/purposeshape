@@ -184,8 +184,17 @@ tests/infra/seed_warm_lane_harness.py  tests/infra/test_seed_depinfo_relocation.
 # selects the suite too.
 tests/infra/refresh_warm_base_harness.py  tests/infra/test_seed_depinfo_relocation.sh
 # Task 9712: cargo's dep-info codec, imported by the relocator and the evictor.
+# Its own suite, test_cargo_depinfo.py, runs under the evictor's wrapper. The
+# codec runs in place wherever either importer does, so its rows are the union
+# of their rows, plus the suite that stages it by name beside a copy of the seed.
+tests/infra/test_cargo_depinfo.py  tests/infra/test_evict_dirty_target_units.sh
 scripts/cargo_depinfo.py  tests/infra/test_seed_depinfo_relocation.sh
 scripts/cargo_depinfo.py  tests/infra/test_evict_dirty_target_units.sh
+scripts/cargo_depinfo.py  tests/infra/test_refresh_warm_base.sh
+scripts/cargo_depinfo.py  tests/infra/test_warm_base_coherence.sh
+scripts/cargo_depinfo.py  tests/infra/test_warm_lane_pool.sh
+scripts/cargo_depinfo.py  tests/infra/test_seed_warm_lane_canon_stamp.sh
+scripts/cargo_depinfo.py  tests/infra/test_drop_canon_invocation_files.sh
 # Their suites write synthetic dep-info records through one shared fixture writer.
 tests/infra/cargo_depinfo_fixture.py  tests/infra/test_seed_depinfo_relocation.sh
 tests/infra/cargo_depinfo_fixture.py  tests/infra/test_evict_dirty_target_units.sh

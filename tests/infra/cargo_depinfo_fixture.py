@@ -1,7 +1,8 @@
 """
 cargo_depinfo_fixture.py — writes cargo 1.96's encoded dep-info bytes for the
-suites that feed synthetic records to a script reading them
-(test_seed_depinfo_relocation.py, test_evict_dirty_target_units.py).
+suites that feed synthetic records to the codec or a script reading them
+(test_cargo_depinfo.py, test_seed_depinfo_relocation.py,
+test_evict_dirty_target_units.py).
 
 Deliberately independent of scripts/cargo_depinfo.py, the codec under test,
 so a codec bug cannot cancel itself out in a fixture.
