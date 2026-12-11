@@ -211,6 +211,7 @@ fn lower_param(vc: &ValueCellDecl, source: &str) -> ParamDoc {
         name,
         doc: None,
         type_repr,
+        dimension: None,
         default_repr,
         annotations: vec![],
     }
@@ -230,6 +231,7 @@ fn lower_port(p: &reify_compiler::CompiledPort) -> PortDoc {
     let members: Vec<String> = p.members.iter().map(|m| cell_local_name(&m.id.to_string())).collect();
     PortDoc {
         name: p.name.clone(),
+        kind: None,
         direction: direction.to_string(),
         type_name: p.type_name.clone(),
         members,

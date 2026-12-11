@@ -687,6 +687,7 @@ fn parameters_table_renders() {
                 name: "length".into(),
                 doc: Some("Bolt length.".into()),
                 type_repr: "Length".into(),
+                dimension: None,
                 default_repr: Some(ExprText::Source("100 mm".into())),
                 annotations: vec![],
             },
@@ -694,6 +695,7 @@ fn parameters_table_renders() {
                 name: "diameter".into(),
                 doc: None,
                 type_repr: "Length".into(),
+                dimension: None,
                 default_repr: None,
                 annotations: vec![AnnotationDoc {
                     name: "solver_hint".into(),
@@ -764,6 +766,7 @@ fn solver_hint_annotation_pathological_concat_arg_renders_unchanged() {
             name: "strategy".into(),
             doc: Some("Solver strategy.".into()),
             type_repr: "String".into(),
+            dimension: None,
             default_repr: None,
             annotations: vec![AnnotationDoc {
                 name: "solver_hint".into(),
@@ -806,12 +809,14 @@ fn ports_table_renders() {
         vec![
             PortDoc {
                 name: "pwr_in".into(),
+                kind: None,
                 direction: "in".into(),
                 type_name: "Power".into(),
                 members: vec!["voltage".into(), "current".into()],
             },
             PortDoc {
                 name: "ant".into(),
+                kind: None,
                 direction: "out".into(),
                 type_name: "RF".into(),
                 members: vec![],
@@ -2140,6 +2145,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                                 name: "length".into(),
                                 doc: Some("Bolt length.".into()),
                                 type_repr: "Length".into(),
+                                dimension: None,
                                 default_repr: Some(ExprText::Source("100 mm".into())),
                                 annotations: vec![AnnotationDoc {
                                     name: "solver_hint".into(),
@@ -2150,6 +2156,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                                 name: "diameter".into(),
                                 doc: None,
                                 type_repr: "Length".into(),
+                                dimension: None,
                                 default_repr: Some(ExprText::Source("M8".into())),
                                 annotations: vec![],
                             },
@@ -2178,6 +2185,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                         params: vec![],
                         ports: vec![PortDoc {
                             name: "pwr_in".into(),
+                            kind: None,
                             direction: "in".into(),
                             type_name: "Power".into(),
                             members: vec!["voltage".into(), "current".into()],

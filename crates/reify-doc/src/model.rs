@@ -66,7 +66,8 @@ pub struct PragmaDoc {
 /// Documentation for a parameter declaration on a structure or occurrence.
 ///
 /// `type_repr` holds a textual rendering of the parameter's type (e.g.
-/// `"Length"`), and `default_repr` the default expression's text if present.
+/// `"Length"`), `dimension` its physical dimension in base dimensions, and
+/// `default_repr` the default expression's text if present.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ParamDoc {
@@ -76,6 +77,10 @@ pub struct ParamDoc {
     pub doc: Option<String>,
     /// Rendered type of the parameter (e.g. `"Length"`, `"Voltage"`).
     pub type_repr: String,
+    /// The parameter's physical dimension as base dimensions in words (e.g.
+    /// `"length"`, `"length · mass / time^2"`, `"dimensionless"`); `None` when
+    /// its type carries no quantity.
+    pub dimension: Option<String>,
     /// The default value expression, if the parameter declares one.
     pub default_repr: Option<ExprText>,
     /// Annotations attached to this parameter declaration.
@@ -88,6 +93,9 @@ pub struct ParamDoc {
 pub struct PortDoc {
     /// Port name.
     pub name: String,
+    /// The port's domain (e.g. `"mechanical"`): the std.ports domain trait(s)
+    /// its type refines; `None` when it refines none.
+    pub kind: Option<String>,
     /// Direction of the port (e.g. `"in"`, `"out"`, `"inout"`).
     pub direction: String,
     /// Rendered type name for the port interface (e.g. `"Power"`, `"Signal"`).

@@ -934,6 +934,7 @@ mod tests {
                 name: "strategy".into(),
                 doc: Some("Solver strategy.".into()),
                 type_repr: "String".into(),
+                dimension: None,
                 default_repr: None,
                 annotations: vec![AnnotationDoc {
                     name: "solver_hint".into(),
