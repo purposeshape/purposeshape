@@ -24,8 +24,9 @@
 #                                  filter a `systemctl --user list-units`
 #                                  listing down to one PARENT unit name per
 #                                  dead predecessor run
-#   govtest_reap_stale [<self_pid>] enumerate + stop every dead predecessor's
-#                                  slice; no-op when systemctl is absent
+#   govtest_reap_stale [<self_pid>] enumerate, then stop and revert every
+#                                  dead predecessor's slices; no-op when
+#                                  systemctl is absent
 #   govtest_legacy_stale <listing> <legacy_unit>...
 #                                  filter a listing down to the PIDLESS
 #                                  dash-nesting parents that are safe to stop
@@ -36,8 +37,8 @@
 #                                  against a FRESH enumeration immediately
 #                                  before its own stop; no-op when systemctl
 #                                  is absent
-#   govtest_slice_teardown <pid>   unconditionally stop this run's own slices,
-#                                  children before parent
+#   govtest_slice_teardown <pid>   unconditionally stop and revert this run's
+#                                  own slices, children before parent
 #
 # Knobs:
 #   REIFY_GOVTEST_TEST_MODE             set to 1 to ARM the test seams below.
@@ -606,10 +607,43 @@ _govtest_enumerate() {
 }
 
 # ---------------------------------------------------------------------------
+# _govtest_revert_run <pid>
+#   Internal. Revert every unit govtest_slice_units names for <pid> in ONE
+#   `systemctl --user --no-reload revert`, removing the set-property drop-ins
+#   a stop leaves behind (task 8826). No-op for an empty pid; always returns
+#   0. The caller guards on systemctl being present.
+#
+#   Callers revert AFTER the stops: a revert while the unit is active would
+#   leave its applied properties in force. Measured on systemd 255, a runtime
+#   set-property drop-in survives `stop`, and a unit that was never created
+#   reverts with rc 0.
+#
+#   `--no-reload` is mandatory: a plain revert daemon-reloads the user manager
+#   every lane shares, about 1.4s per call (measured), on every teardown. This
+#   library never reloads the manager.
+# ---------------------------------------------------------------------------
+_govtest_revert_run() {
+    local pid="${1:-}" unit
+    local -a units=()
+
+    [ -n "$pid" ] || return 0
+
+    while IFS= read -r unit; do
+        [ -n "$unit" ] || continue
+        units+=("$unit")
+    done <<EOF
+$(govtest_slice_units "$pid")
+EOF
+
+    systemctl --user --no-reload revert "${units[@]}" </dev/null >/dev/null 2>&1 || true
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # govtest_reap_stale [<self_pid>]
 #   CRASH RECOVERY. Enumerate this profile's slices, and stop the parent of
-#   every run whose pid is dead. Defaults <self_pid> to `$$`.
-#   Always returns 0.
+#   every run whose pid is dead, then revert that run's units (see
+#   _govtest_revert_run). Defaults <self_pid> to `$$`. Always returns 0.
 #
 #   WHY A STARTUP SWEEP IS NEEDED AT ALL. A consuming suite tears its own
 #   slices down from an EXIT trap, and that trap is more robust than
@@ -662,6 +696,7 @@ govtest_reap_stale() {
     while IFS= read -r unit; do
         [ -n "$unit" ] || continue
         systemctl --user stop "$unit" </dev/null 2>/dev/null || true
+        _govtest_revert_run "$(govtest_slice_pid "$unit")"
         echo "  reaped stale govtest slice: $unit"
     done <<EOF
 $(govtest_stale_units "$self_pid" "$listing")
@@ -768,7 +803,8 @@ EOF
 # ---------------------------------------------------------------------------
 # govtest_slice_teardown <pid>
 #   Stop this run's own slices — children first, parent last —
-#   UNCONDITIONALLY. Always returns 0. Safe to call from an EXIT trap.
+#   UNCONDITIONALLY, then revert them in one call (see _govtest_revert_run).
+#   Always returns 0. Safe to call from an EXIT trap.
 #
 #   WHY UNCONDITIONAL RATHER THAN FLAG-GUARDED. The mechanism this replaces
 #   recorded what it had created in `_ROW4_SLICE_TASK_CREATED` /
@@ -815,5 +851,6 @@ govtest_slice_teardown() {
 $(govtest_slice_units "$pid")
 EOF
 
+    _govtest_revert_run "$pid"
     return 0
 }
