@@ -5,6 +5,12 @@ use reify_ast::{Annotation, MemberDecl, Pragma};
 
 use crate::member_continuation::is_body_member;
 
+/// The pending attachments the source-file loop and every member-list loop handle by policy,
+/// not by a dispatch row.
+pub(super) const ANNOTATION: &str = "annotation";
+pub(super) const PRAGMA: &str = "pragma";
+pub(crate) const SHARED_CHILD_KINDS: [&str; 2] = [ANNOTATION, PRAGMA];
+
 /// Which lowered members a body's annotations attach to.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum AnnotationTarget {

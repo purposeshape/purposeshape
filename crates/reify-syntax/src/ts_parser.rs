@@ -18,10 +18,11 @@ use fault_diagnosis::{
     frame_fault_reports, is_faulty, last_let_anchor_before, node_ids,
 };
 use member_list::{
-    AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport, GUARDED_BLOCK,
+    ANNOTATION, AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport, GUARDED_BLOCK,
     MemberList, MemberListSpec, OCCURRENCE_BODY, PORT_BODY, PURPOSE_BODY, PragmaPolicy,
-    SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY, TRAIT_BODY,
+    PRAGMA, SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY, TRAIT_BODY,
 };
+pub(crate) use member_list::SHARED_CHILD_KINDS;
 
 use crate::member_continuation::{MemberBody, is_body_member, member_bodies};
 
@@ -557,8 +558,148 @@ impl<'a> Lowering<'a> {
         }
         false
     }
+}
 
-    // ── Top-level lowering ──────────────────────────────────
+// ── Top-level lowering ──────────────────────────────────
+
+/// How a top-level declaration whose CST carries a fault is refused (PRD §6.4, D3).
+enum Guard {
+    /// Refused whole by `lower_guarded`, which reports it under this label.
+    Leaf(&'static str),
+    /// Lowered member by member, never refused whole.
+    Container,
+}
+
+/// What a top-level declaration does with the annotations and `#cfg` pragmas before it.
+enum PendingAnnotations {
+    Attach,
+    /// Defaults are not annotatable in v1: each pending attachment is reported.
+    Reject,
+}
+
+/// One `lower_source_file` dispatch row.
+struct DeclarationLowerer {
+    kind: &'static str,
+    guard: Guard,
+    annotations: PendingAnnotations,
+    lower: for<'a, 't> fn(&mut Lowering<'a>, tree_sitter::Node<'t>) -> Option<Declaration>,
+}
+
+/// `lower_source_file`'s declaration dispatch. `grammar_contract::declaration_kinds` exposes
+/// the kinds, which the grammar contract test checks against `_declaration`.
+static DECLARATION_LOWERERS: &[DeclarationLowerer] = &[
+    DeclarationLowerer {
+        kind: "structure_definition",
+        guard: Guard::Container,
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_structure(n).map(Declaration::Structure),
+    },
+    DeclarationLowerer {
+        kind: "occurrence_definition",
+        guard: Guard::Container,
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_occurrence(n).map(Declaration::Occurrence),
+    },
+    DeclarationLowerer {
+        kind: "import_declaration",
+        guard: Guard::Leaf("import"),
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_import(n).map(Declaration::Import),
+    },
+    DeclarationLowerer {
+        kind: "enum_declaration",
+        guard: Guard::Leaf("enum declaration"),
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_enum(n).map(Declaration::Enum),
+    },
+    DeclarationLowerer {
+        kind: "function_definition",
+        guard: Guard::Leaf("function definition"),
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_function(n).map(Declaration::Function),
+    },
+    DeclarationLowerer {
+        kind: "trait_declaration",
+        guard: Guard::Container,
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_trait(n).map(Declaration::Trait),
+    },
+    DeclarationLowerer {
+        kind: "field_definition",
+        guard: Guard::Leaf("field definition"),
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_field(n).map(Declaration::Field),
+    },
+    DeclarationLowerer {
+        kind: "purpose_declaration",
+        guard: Guard::Container,
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_purpose(n).map(Declaration::Purpose),
+    },
+    DeclarationLowerer {
+        kind: "constraint_definition",
+        guard: Guard::Container,
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_constraint_def(n).map(Declaration::Constraint),
+    },
+    DeclarationLowerer {
+        kind: "unit_declaration",
+        guard: Guard::Leaf("unit declaration"),
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_unit(n).map(Declaration::Unit),
+    },
+    DeclarationLowerer {
+        kind: "type_alias_declaration",
+        guard: Guard::Leaf("type alias"),
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_type_alias(n).map(Declaration::TypeAlias),
+    },
+    DeclarationLowerer {
+        kind: "joint_definition",
+        guard: Guard::Leaf("joint definition"),
+        annotations: PendingAnnotations::Attach,
+        lower: |s, n| s.lower_joint(n).map(Declaration::Joint),
+    },
+    DeclarationLowerer {
+        kind: "default_declaration",
+        guard: Guard::Leaf("default declaration"),
+        annotations: PendingAnnotations::Reject,
+        lower: |s, n| s.lower_default_decl(n).map(Declaration::Default),
+    },
+];
+
+pub(crate) fn declaration_kinds() -> Vec<&'static str> {
+    DECLARATION_LOWERERS.iter().map(|row| row.kind).collect()
+}
+
+/// The annotations, and the `#cfg` pragmas among the pragmas, seen since the last
+/// top-level declaration.
+#[derive(Default)]
+struct Pending {
+    annotations: Vec<Annotation>,
+    cfg: Vec<Pragma>,
+}
+
+/// The annotation slot of a top-level declaration, or `None` when it carries none.
+fn annotation_slot(decl: &mut Declaration) -> Option<&mut Vec<Annotation>> {
+    match decl {
+        Declaration::Structure(d) => Some(&mut d.annotations),
+        Declaration::Occurrence(d) => Some(&mut d.annotations),
+        Declaration::Import(d) => Some(&mut d.annotations),
+        Declaration::Enum(d) => Some(&mut d.annotations),
+        Declaration::Function(d) => Some(&mut d.annotations),
+        Declaration::Trait(d) => Some(&mut d.annotations),
+        Declaration::Field(d) => Some(&mut d.annotations),
+        Declaration::Purpose(d) => Some(&mut d.annotations),
+        Declaration::Constraint(d) => Some(&mut d.annotations),
+        Declaration::Unit(d) => Some(&mut d.annotations),
+        Declaration::TypeAlias(d) => Some(&mut d.annotations),
+        Declaration::Joint(d) => Some(&mut d.annotations),
+        Declaration::Default(_) | Declaration::Module(_) => None,
+    }
+}
+
+impl<'a> Lowering<'a> {
 
     /// Lower every top-level declaration of `node`, returning its recovery debris: the
     /// non-extra children of an `ERROR` root that were not dispatched (empty for any other
@@ -584,185 +725,35 @@ impl<'a> Lowering<'a> {
 
         // Second pass: lower all declarations.
         // Annotations immediately before a declaration are accumulated in
-        // `pending_annotations` and drained into the declaration's `annotations` field.
+        // `pending.annotations` and drained into the declaration's `annotations` field.
         // `#cfg(...)` pragmas immediately before an import are accumulated in
-        // `pending_cfg` and drained into the import's `cfg_predicates` field.
-        let mut pending_annotations: Vec<Annotation> = Vec::new();
-        let mut pending_cfg: Vec<Pragma> = Vec::new();
+        // `pending.cfg` and drained into the import's `cfg_predicates` field.
+        let mut pending = Pending::default();
         let root_is_error = node.is_error();
         let mut debris: Vec<tree_sitter::Node> = Vec::new();
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
-                "structure_definition" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_structure(child) {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Structure(decl));
-                    }
-                }
-                "occurrence_definition" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_occurrence(child) {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Occurrence(decl));
-                    }
-                }
-                "import_declaration" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let cfg_predicates = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) =
-                        self.lower_guarded(child, "import", |s| s.lower_import(child))
-                    {
-                        decl.annotations = annotations;
-                        decl.cfg_predicates = cfg_predicates;
-                        self.declarations.push(Declaration::Import(decl));
-                    }
-                }
-                "enum_declaration" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) =
-                        self.lower_guarded(child, "enum declaration", |s| s.lower_enum(child))
-                    {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Enum(decl));
-                    }
-                }
-                // INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md),
-                // task #5392: guarded like every sibling leaf, so a faulty subtree is refused
-                // AND diagnosed. Without that guard a `function_definition` carrying a nested
-                // MISSING node (e.g. `fn f(x: Int) -> Int { let y = ; x }`) lowered cleanly
-                // with the malformed binding silently dropped — zero diagnostics for a module
-                // whose values no longer match its source.
-                "function_definition" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self
-                        .lower_guarded(child, "function definition", |s| s.lower_function(child))
-                    {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Function(decl));
-                    }
-                }
-                "trait_declaration" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_trait(child) {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Trait(decl));
-                    }
-                }
-                "field_definition" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) =
-                        self.lower_guarded(child, "field definition", |s| s.lower_field(child))
-                    {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Field(decl));
-                    }
-                }
-                "purpose_declaration" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_purpose(child) {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Purpose(decl));
-                    }
-                }
-                "constraint_definition" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_constraint_def(child) {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Constraint(decl));
-                    }
-                }
-                "unit_declaration" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) =
-                        self.lower_guarded(child, "unit declaration", |s| s.lower_unit(child))
-                    {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Unit(decl));
-                    }
-                }
-                "type_alias_declaration" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) =
-                        self.lower_guarded(child, "type alias", |s| s.lower_type_alias(child))
-                    {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::TypeAlias(decl));
-                    }
-                }
-                "joint_definition" => {
-                    let annotations = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) =
-                        self.lower_guarded(child, "joint definition", |s| s.lower_joint(child))
-                    {
-                        decl.annotations = annotations;
-                        self.declarations.push(Declaration::Joint(decl));
-                    }
-                }
-                "default_declaration" => {
-                    // Defaults are not annotatable in v1. Emit a diagnostic for each
-                    // annotation/cfg that preceded this declaration so it is not
-                    // silently dropped — the author can see the annotation was ignored.
-                    let dropped_annotations = std::mem::take(&mut pending_annotations);
-                    let dropped_cfg = std::mem::take(&mut pending_cfg);
-                    for ann in &dropped_annotations {
-                        self.push_error(
-                            format!(
-                                "annotation '@{}' on a default declaration is not supported; \
-                                 defaults are not annotatable in v1",
-                                ann.name
-                            ),
-                            ann.span,
-                        );
-                    }
-                    for cfg in &dropped_cfg {
-                        self.push_error(
-                            format!(
-                                "'#[{}]' attribute on a default declaration is not supported; \
-                                 defaults are not annotatable in v1",
-                                cfg.name
-                            ),
-                            cfg.span,
-                        );
-                    }
-                    if let Some(decl) = self.lower_guarded(child, "default declaration", |s| {
-                        s.lower_default_decl(child)
-                    }) {
-                        self.declarations.push(Declaration::Default(decl));
-                    }
-                }
-                "annotation" => {
+                ANNOTATION => {
                     if let Some(annotation) =
                         self.lower_guarded(child, "annotation", |s| s.lower_annotation(child))
                     {
-                        pending_annotations.push(annotation);
+                        pending.annotations.push(annotation);
                     }
                 }
-                "pragma" => {
+                PRAGMA => {
                     if let Some(pragma) =
                         self.lower_guarded(child, "pragma", |s| s.lower_pragma(child))
                     {
                         if pragma.name == "cfg" {
-                            pending_cfg.push(pragma.clone());
+                            pending.cfg.push(pragma.clone());
                         }
                         self.module_pragmas.push(pragma);
                     }
                 }
                 "module_declaration" => {
                     // Top-of-file `module a.b.c` declaration.
-                    let _ = std::mem::take(&mut pending_cfg);
+                    pending.cfg.clear();
                     if let Some(dotted) = self.lower_guarded(child, "module declaration", |s| {
                         s.module_declaration_path(child)
                     }) {
@@ -800,26 +791,79 @@ impl<'a> Lowering<'a> {
                 "ERROR" => {
                     // Consume any pending annotations and pending cfg so they don't
                     // leak past a syntax error to the next successfully-parsed declaration.
-                    let _ = std::mem::take(&mut pending_annotations);
-                    let _ = std::mem::take(&mut pending_cfg);
+                    pending.annotations.clear();
+                    pending.cfg.clear();
                     if root_is_error {
                         debris.push(child);
                     } else {
                         self.diagnose_error_node(child, &[], "source file");
                     }
                 }
-                _ if root_is_error => {
-                    if !child.is_extra() {
-                        debris.push(child);
+                kind => match DECLARATION_LOWERERS.iter().find(|row| row.kind == kind) {
+                    Some(row) => self.lower_declaration(child, row, &mut pending),
+                    None if root_is_error => {
+                        if !child.is_extra() {
+                            debris.push(child);
+                        }
                     }
-                }
-                _ => self.warn_unexpected_child(child, "source file"),
+                    None => self.warn_unexpected_child(child, "source file"),
+                },
             }
         }
         if root_is_error {
             self.diagnose_error_root(node, &debris);
         }
         debris
+    }
+
+    /// Lower one top-level declaration through its [`DECLARATION_LOWERERS`] row, draining
+    /// `pending` into it.
+    fn lower_declaration(
+        &mut self,
+        child: tree_sitter::Node,
+        row: &DeclarationLowerer,
+        pending: &mut Pending,
+    ) {
+        let annotations = std::mem::take(&mut pending.annotations);
+        let cfg = std::mem::take(&mut pending.cfg);
+        if let PendingAnnotations::Reject = row.annotations {
+            for ann in &annotations {
+                self.push_error(
+                    format!(
+                        "annotation '@{}' on a default declaration is not supported; \
+                         defaults are not annotatable in v1",
+                        ann.name
+                    ),
+                    ann.span,
+                );
+            }
+            for cfg in &cfg {
+                self.push_error(
+                    format!(
+                        "'#[{}]' attribute on a default declaration is not supported; \
+                         defaults are not annotatable in v1",
+                        cfg.name
+                    ),
+                    cfg.span,
+                );
+            }
+        }
+        let lowered = match row.guard {
+            Guard::Leaf(label) => self.lower_guarded(child, label, |s| (row.lower)(s, child)),
+            Guard::Container => (row.lower)(self, child),
+        };
+        let Some(mut decl) = lowered else {
+            return;
+        };
+        if let PendingAnnotations::Attach = row.annotations
+            && let Some(slot) = annotation_slot(&mut decl)
+        {
+            *slot = annotations;
+        }
+        if let Declaration::Import(import) = &mut decl {
+            import.cfg_predicates = cfg;
+        }
+        self.declarations.push(decl);
     }
 
     /// The dotted path of a `module_declaration`: the `identifier` children of its `path`
