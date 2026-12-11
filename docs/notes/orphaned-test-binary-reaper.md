@@ -190,9 +190,12 @@ that point is the reaper's intended purpose, not a false-kill.
 Host overload does not weaken this: the host-wide `ps` scan is bounded by
 `REIFY_REAPER_PS_TIMEOUT` (default 15s) and **skips the sweep cycle on
 timeout** (esc-4889-94) instead of proceeding on partial data, so under load
-the reaper becomes more conservative, not less. Layer A acts only on the step
-sessions of a verify run that is itself being torn down, so only the Layer-B
-sweep can observe a live run_all's processes, gated as above.
+the reaper becomes more conservative, not less. Layer A tears down only the step
+sessions of the verify run that is itself being torn down, including a run_all
+that run started (`scripts/reify_verify/stepproc.py::spawn`,
+`teardown.py::tear_down`); that is intended teardown, not a false kill. The
+only mechanism that could false-kill a live run_all is therefore the Layer-B
+sweep, gated as above.
 
 **Rejected fix — session/pgid-trace exclusion.** The escalation proposed
 sparing any process whose session/pgid traces back to a live run_all
