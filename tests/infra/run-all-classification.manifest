@@ -300,6 +300,11 @@ test_thin_warm_lane.sh pool
 test_tooling_front_end_ratchet.sh pool
 test_trampoline_decode_ratchet.sh pool
 test_tree_sitter_abi_pin.sh pool
+# test_tree_sitter_freshness.sh (task #8725): every case works on mktemp fixtures
+# through REIFY_TS_FRESHNESS_TARGET_DIR/TS_DIR and only READS the lane's tracked
+# inputs; the lane mutators are the intra-run-serial generate cases, which run in
+# run_all's serial phase after the pool phase ends.
+test_tree_sitter_freshness.sh pool
 test_tree_sitter_generate_without_cli.sh pool
 test_tree_sitter_parse_isolation.sh pool
 test_tree_sitter_stale_run_eviction.sh pool
