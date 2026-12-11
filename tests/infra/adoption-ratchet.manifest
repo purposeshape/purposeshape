@@ -185,3 +185,14 @@ pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syn
 # {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
 compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
+# member initialises a private counter of its own. The two hits the ceiling
+# admits: test_helpers.sh's own `PASS=0` (the real counter init, the one
+# legitimate hit) and the E4_RAW_EMITTER heredoc fixture in
+# test_slot_timeout_marker.sh, a reproduction of the pre-6353 assert(). η #8694
+# lowers the ceiling to 1.
+private-harness | ^(PASS|PASS_COUNT)=0 | tests/infra/test_*.sh | 2 | ο #8725
+# private-assert-label: infra members report through test_helpers.sh's assert,
+# so no member prints a private failure label. private-harness cannot see a
+# harness whose counters are a runner's locals rather than PASS_COUNT.
+private-assert-label | ASSERTION FAILED | tests/infra/test_*.sh | 0 | ο #8725

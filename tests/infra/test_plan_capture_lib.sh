@@ -331,6 +331,46 @@ assert "capture_print_plan (e): accepted on the first attempt (counter == 1)" \
 assert "capture_print_plan (e): OUT holds the complete dump" \
     plan_capture_complete "$_OUT_E"
 
+# (f) Task 5260 (moved from test_tree_sitter_pipeline.sh by #8725): a
+#     truncated/SIGPIPE-class capture holding only the '# verify.sh plan'
+#     header, without the '# --- commands' marker, is retried to completion.
+#     Its fake emitter keeps its own counter file and passes it as an explicit
+#     argument, with no reliance on dynamic scope.
+test_print_plan_capture_retries_on_truncation() {
+    local counter out="" rc=0
+    counter=$(mktemp) || return 1
+    printf '0' > "$counter"
+    _fake_plan_emit() {
+        local _cf="$1" _n
+        _n=$(cat "$_cf")
+        _n=$((_n + 1))
+        printf '%s' "$_n" > "$_cf"
+        echo "# verify.sh plan"
+        if [ "$_n" -ge 2 ]; then
+            # Marker BEFORE the command line, as verify.sh emits it:
+            # plan_capture_complete requires a line after it, so do not reorder.
+            echo "# --- commands"
+            echo "./scripts/tree-sitter-generate.sh"
+        fi
+    }
+    capture_print_plan out 3 _fake_plan_emit "$counter" || rc=$?
+    rm -f "$counter"
+    if [ "$rc" -ne 0 ]; then
+        echo "capture_print_plan returned $rc (expected 0: retry to a complete capture)"
+        return 1
+    fi
+    if ! plan_capture_complete "$out"; then
+        echo "capture is not complete after retries: <<<$out>>>"
+        return 1
+    fi
+    if [[ "$out" != *"# verify.sh plan"* ]] || [[ "$out" != *"# --- commands"* ]]; then
+        echo "capture missing a structural marker: <<<$out>>>"
+        return 1
+    fi
+}
+assert "capture_print_plan (f): a header-only truncated first dump is retried to a complete capture (task 5260)" \
+    test_print_plan_capture_retries_on_truncation
+
 # ---------------------------------------------------------------------------
 # Section 5: plan_count_noncomment_lines — fork-free non-comment line counter
 # ---------------------------------------------------------------------------
