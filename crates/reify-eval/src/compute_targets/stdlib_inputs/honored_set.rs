@@ -66,10 +66,8 @@ mod tests {
     #[test]
     fn the_declared_defaults_are_silent() {
         let defaults = stdlib_default_instance(INPUT);
-        assert_eq!(
-            check_honored_set(&defaults, &ELASTIC_STATIC_HONORED_SET),
-            Ok(vec![])
-        );
+        let warnings = check_honored_set(&defaults, &ELASTIC_STATIC_HONORED_SET).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
@@ -105,10 +103,8 @@ mod tests {
     #[test]
     fn an_ignored_param_spelled_at_its_default_is_silent() {
         let options = defaults_with(&[("force_tet", Value::Bool(false))]);
-        assert_eq!(
-            check_honored_set(&options, &ELASTIC_STATIC_HONORED_SET),
-            Ok(vec![])
-        );
+        let warnings = check_honored_set(&options, &ELASTIC_STATIC_HONORED_SET).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
