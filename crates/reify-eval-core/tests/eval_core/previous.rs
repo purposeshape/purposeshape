@@ -11,7 +11,7 @@ use std::thread::ThreadId;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Held,
-    Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot,
+    Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot, Wanted,
 };
 
 use crate::toy::{self, BoxHandle, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work};
@@ -21,12 +21,58 @@ use crate::warm::{self, WarmSolve};
 const SHIFT: i64 = 10_000;
 
 /// Reads the i64 at "target", x, below `SHIFT`: absent is its answer, and
-/// a failure makes it blocked by the ref. Then asks `previous` and keeps
-/// x. Its result shows what it was given: x, the state kept beside its last
-/// result, and the target that result was made for, each a field of one
-/// i64 (`Sight::of`), none counting 0. It claims its result deterministic
-/// only where `previous` gave nothing.
+/// a failure makes it blocked by the ref. Then asks `previous`, asks
+/// whether its read of "target" changed, and keeps x. Its result shows what
+/// it was given: x, the state kept beside its last result, the target that
+/// result was made for, and what `changed` reported, packed into one i64
+/// (`Sight::of`), none counting 0. It claims its result deterministic only
+/// where `previous` gave nothing.
 struct Seen;
+
+/// What a `Seen` run read and was given, or its answer where its read of
+/// "target" ended it.
+struct Asked {
+    target: i64,
+    given: Option<Previous<i64, i64>>,
+    changed: Option<bool>,
+}
+
+impl Asked {
+    /// Reads "target", asks `previous` and `changed`, and keeps the target.
+    async fn of(cx: &Cx) -> Result<Asked, Outcome<i64>> {
+        let target = match toy::read_int(cx, "target").await {
+            Ok(Some(target)) => target,
+            Ok(None) => return Err(Outcome::Absent),
+            Err(failure) => return Err(Outcome::Failure(failure)),
+        };
+        let given = cx.previous::<i64, i64>();
+        let changed = cx.changed(&Wanted::from(Ref::binding("target")));
+        cx.keep(target);
+        Ok(Asked {
+            target,
+            given,
+            changed,
+        })
+    }
+
+    /// The `Seen` result of what it read and was given.
+    fn seen(self) -> Produced<i64> {
+        let Some(Previous { outcome, state }) = self.given else {
+            return Produced::Deterministic(Outcome::of(Sight::cold(self.target).packed()));
+        };
+        let last = match outcome {
+            Outcome::Value(last) => Sight::of(*last).target,
+            Outcome::Failure(_) | Outcome::Absent => 0,
+        };
+        let sight = Sight {
+            target: self.target,
+            kept: state.map_or(0, |kept| *kept),
+            last,
+            changed: self.changed,
+        };
+        Produced::NotDeterministic(Outcome::of(sight.packed()))
+    }
+}
 
 impl Kind for Seen {
     type Out = i64;
@@ -34,23 +80,10 @@ impl Kind for Seen {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        let target = match toy::read_int(cx, "target").await {
-            Ok(Some(target)) => target,
-            Ok(None) => return Produced::Deterministic(Outcome::Absent),
-            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
-        };
-        let given = cx.previous::<i64, i64>();
-        cx.keep(target);
-        let Some(Previous { outcome, state }) = given else {
-            return Produced::Deterministic(Outcome::of(Sight::cold(target).packed()));
-        };
-        let last = match outcome {
-            Outcome::Value(last) => Sight::of(*last).target,
-            Outcome::Failure(_) | Outcome::Absent => 0,
-        };
-        let kept = state.map_or(0, |kept| *kept);
-        let sight = Sight { target, kept, last };
-        Produced::NotDeterministic(Outcome::of(sight.packed()))
+        match Asked::of(cx).await {
+            Ok(asked) => asked.seen(),
+            Err(outcome) => Produced::Deterministic(outcome),
+        }
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -59,13 +92,14 @@ impl Kind for Seen {
 }
 
 /// What a `Seen` run was given: its target, the state kept beside the last
-/// result at its path, and the target that result was made for; 0 where it
-/// was given none.
+/// result at its path, the target that result was made for, 0 where it was
+/// given none, and what `changed` reported of its read of "target".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Sight {
     target: i64,
     kept: i64,
     last: i64,
+    changed: Option<bool>,
 }
 
 impl Sight {
@@ -75,20 +109,28 @@ impl Sight {
             target,
             kept: 0,
             last: 0,
+            changed: None,
         }
     }
 
     /// The sight a `Seen` result packs.
     fn of(packed: i64) -> Self {
+        let fields = packed / 10;
         Sight {
-            target: packed / (SHIFT * SHIFT),
-            kept: packed / SHIFT % SHIFT,
-            last: packed % SHIFT,
+            target: fields / (SHIFT * SHIFT),
+            kept: fields / SHIFT % SHIFT,
+            last: fields % SHIFT,
+            changed: [None, Some(false), Some(true)][usize::try_from(packed % 10).unwrap_or(0)],
         }
     }
 
     fn packed(self) -> i64 {
-        (self.target * SHIFT + self.kept) * SHIFT + self.last
+        let changed = match self.changed {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        ((self.target * SHIFT + self.kept) * SHIFT + self.last) * 10 + changed
     }
 }
 
@@ -285,6 +327,7 @@ fn builder() -> Builder {
         .and_then(|builder| builder.kind::<BoxOpener>())
         .and_then(|builder| builder.kind::<Claiming>())
         .and_then(|builder| builder.kind::<OpaqueClaiming>())
+        .and_then(|builder| builder.kind::<Dragger>())
         .expect("toy kind ids are distinct")
 }
 
@@ -358,6 +401,7 @@ fn kept_state_reaches_next_run_at_same_path_after_input_change() {
             target: 1010,
             kept: 1000,
             last: 1000,
+            changed: None,
         },
         "previous gives N's 1000 result and the state kept beside it"
     );
@@ -379,6 +423,7 @@ fn kept_state_reaches_next_run_at_same_path_after_input_change() {
             target: 1020,
             kept: 1010,
             last: 1010,
+            changed: None,
         },
         "the state kept beside the S2 result is S2's"
     );
@@ -414,6 +459,7 @@ fn equal_roots_share_results_but_not_place() {
             target: 12,
             kept: 10,
             last: 10,
+            changed: Some(true),
         }
     );
     let before = Work::of(&core, &kinds);
@@ -431,6 +477,7 @@ fn equal_roots_share_results_but_not_place() {
             target: 11,
             kept: 10,
             last: 10,
+            changed: Some(true),
         },
         "previous at right/w is right's own last answer, not left's"
     );
@@ -773,6 +820,255 @@ fn a_body_that_used_previous_files_a_result_not_claimed_deterministic() {
         1,
         "the result that used previous carried a nonce, so r, stored under its content, is \
          not found under the content of v made again"
+    );
+}
+
+#[test]
+fn previous_found_at_body_declared_child_after_argument_change() {
+    let mut core = builder().build();
+    let site = CallSite {
+        argument: String::from("argument"),
+        ..toy::site(&[0], false, 0, seen(toy::input("L")))
+    };
+    let s1 = core.snapshot([
+        toy::root("result", toy::call([toy::input("L")], toy::input("calls"))),
+        toy::named("calls", Calls(vec![site])),
+        toy::named("L", 100_i64),
+    ]);
+    let n = toy::at("result").child(toy::call_step(&[0], None));
+    let cold = sight(&mut core, &s1, &n);
+    assert_eq!(cold, Sight::cold(100));
+
+    let s2 = toy::edited(&s1, [toy::named("L", 101_i64)]);
+    let before = core.counters().body_runs(Seen::ID);
+    assert_eq!(
+        sight(&mut core, &s2, &n),
+        Sight {
+            target: 101,
+            kept: 100,
+            last: 100,
+            changed: Some(true),
+        },
+        "N, declared with the argument 101, runs at its own path, given the result for \
+         L = 100 with its kept state, and its read of L changed"
+    );
+    assert_eq!(core.counters().body_runs(Seen::ID) - before, 1);
+    assert_eq!(not_deterministic(&core, Seen::ID), 1);
+
+    let s3 = toy::edited(&s2, [toy::named("L", 100_i64)]);
+    let before = core.counters().body_runs(Seen::ID);
+    assert_eq!(sight(&mut core, &s3, &n), cold);
+    assert_eq!(
+        core.counters().body_runs(Seen::ID) - before,
+        0,
+        "reverting to L = 100 is a store hit"
+    );
+}
+
+/// What a `Dragger` run was given and saw: the t it read, the t of last
+/// time's result, what `changed` reported for each read it could make, and
+/// what its trial read of c gave.
+#[derive(Debug, Clone, PartialEq)]
+struct Dragged {
+    t: i64,
+    last: Option<i64>,
+    changed_t: Option<bool>,
+    changed_a: Option<bool>,
+    changed_b: Option<bool>,
+    trial: Option<Sight>,
+}
+
+/// Reads the i64 at "t" and the bool at "g", then the i64 at "va" where g
+/// holds and at "vb" where it does not: it never makes the other read.
+/// Then opens a view supposing "u0" to be t and reads "c0" through it. Its
+/// result shows what `previous` gave and what `changed` reported for each
+/// of t, va and vb after those reads, and what the trial read gave. A read
+/// that fails or reads absent before the trial is its answer.
+struct Dragger;
+
+impl Kind for Dragger {
+    type Out = Dragged;
+    const ID: KindId = KindId("test.previous.dragger");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Dragged> {
+        match dragged(cx).await {
+            Ok(dragged) => Produced::NotDeterministic(Outcome::of(dragged)),
+            Err(outcome) => Produced::NotDeterministic(outcome),
+        }
+    }
+}
+
+async fn dragged(cx: &Cx) -> Result<Dragged, Outcome<Dragged>> {
+    let given = cx.previous::<Dragged, ()>();
+    let t = read_present(cx, "t").await?;
+    let g = match cx.read::<bool>(&Ref::binding("g")).await {
+        Outcome::Value(g) => *g,
+        Outcome::Absent => return Err(Outcome::Absent),
+        Outcome::Failure(failure) => return Err(Outcome::Failure(failure)),
+    };
+    read_present(cx, if g { "va" } else { "vb" }).await?;
+    let changed = |name: &str| cx.changed(&Wanted::from(Ref::binding(name)));
+    let (changed_t, changed_a, changed_b) = (changed("t"), changed("va"), changed("vb"));
+    let view = cx.suppose(toy::supposing(&[Part::Int(t)]));
+    let trial = match view.read::<i64>(&Ref::binding("c0")).await.outcome {
+        Outcome::Value(packed) => Some(Sight::of(*packed)),
+        Outcome::Failure(_) | Outcome::Absent => None,
+    };
+    let last = match given.map(|given| given.outcome) {
+        Some(Outcome::Value(last)) => Some(last.t),
+        _ => None,
+    };
+    Ok(Dragged {
+        t,
+        last,
+        changed_t,
+        changed_a,
+        changed_b,
+        trial,
+    })
+}
+
+/// The i64 at `name`; absent or a failure there is the reader's answer.
+async fn read_present<T>(cx: &Cx, name: &str) -> Result<i64, Outcome<T>> {
+    match toy::read_int(cx, name).await {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => Err(Outcome::Absent),
+        Err(failure) => Err(Outcome::Failure(failure)),
+    }
+}
+
+/// The drag of contract 5.7's model: shapes A and B with a measure each, a
+/// guard on g whose cell reads A's measure and one on not g whose cell
+/// reads B's; p, a dragger reading t and the cell of the guard that holds,
+/// whose trial supposes x := t and reads c, a `Seen` of x.
+fn dragging(t: i64, g: bool, side_a: i64, xv: i64) -> Vec<(InputKey, Input)> {
+    let guarded = toy::members([(
+        "v",
+        toy::cell_over([Binding::Passed(Ref::binding("m"))]),
+    )]);
+    let p = Declaration::new(Dragger::ID)
+        .bind("t", toy::input("t"))
+        .bind("g", toy::input("g"))
+        .bind("va", toy::sibling(&["ga", "v"]))
+        .bind("vb", toy::sibling(&["gb", "v"]))
+        .bind("u0", toy::sibling(&["x"]))
+        .bind("c0", toy::sibling(&["c"]));
+    vec![
+        toy::root("root", toy::scope("members")),
+        toy::named(
+            "members",
+            toy::members([
+                ("a", toy::shape("side a")),
+                ("b", toy::shape("side b")),
+                ("ma", toy::measure(toy::sibling(&["a"]))),
+                ("mb", toy::measure(toy::sibling(&["b"]))),
+                (
+                    "ga",
+                    toy::guard(toy::input("g"), "guarded").bind("m", toy::sibling(&["ma"])),
+                ),
+                (
+                    "gb",
+                    toy::guard(toy::input("not g"), "guarded").bind("m", toy::sibling(&["mb"])),
+                ),
+                ("x", toy::cell(&["xv"])),
+                ("c", seen(toy::sibling(&["x"]))),
+                ("p", p),
+            ]),
+        ),
+        toy::named("guarded", guarded),
+        toy::named("t", t),
+        toy::named("g", g),
+        toy::named("not g", !g),
+        toy::named("side a", side_a),
+        toy::named("side b", 3_i64),
+        toy::named("xv", xv),
+    ]
+}
+
+/// The answer at `at` to a fresh request on `snapshot`, run until no
+/// section is, the request then ended.
+fn ran(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
+    let request = core.evaluate(snapshot, toy::demand([at]), Budget::unlimited());
+    core.run();
+    let answer = toy::the_answer(&core.take_events(), &request, at);
+    core.end(request);
+    answer
+}
+
+#[test]
+fn previous_is_last_final_answer_outside_views_and_changed_covers_only_reads_made() {
+    let watch = Watch::default();
+    let mut core = toy::ungated(builder(), &watch);
+    let (p, c) = (toy::member("p"), toy::member("c"));
+    let drag = |core: &mut Core, snapshot: &Snapshot| {
+        toy::value_of::<Dragged>(ran(core, snapshot, &p))
+    };
+    let seen_at = |core: &mut Core, snapshot: &Snapshot| match toy::got(ran(core, snapshot, &c)) {
+        Got::Int(packed) => Sight::of(packed),
+        other => panic!("a seen result, not {other:?}"),
+    };
+    let s0 = core.snapshot(dragging(10, true, 2, 7));
+    assert_eq!(seen_at(&mut core, &s0), Sight::cold(7));
+    let first = drag(&mut core, &s0);
+    assert_eq!(
+        (first.last, first.trial),
+        (
+            None,
+            Some(Sight {
+                target: 10,
+                kept: 7,
+                last: 7,
+                changed: Some(true),
+            })
+        ),
+        "a node answered under p's view is given its path's last snapshot answer"
+    );
+
+    let mut snapshot = s0;
+    for tick in [11, 12] {
+        snapshot = toy::edited(&snapshot, [toy::named("t", tick)]);
+        let dragged = drag(&mut core, &snapshot);
+        assert_eq!(
+            (dragged.last, dragged.changed_t, dragged.changed_a, dragged.changed_b),
+            (Some(tick - 1), Some(true), Some(false), None),
+            "tick {tick}'s previous is tick {}'s final result",
+            tick - 1
+        );
+    }
+    assert_eq!(watch.sides_in_order(), [2], "only A was made while g held");
+
+    let flipped = toy::edited(
+        &snapshot,
+        [
+            toy::named("g", false),
+            toy::named("not g", true),
+            toy::named("side a", 4_i64),
+        ],
+    );
+    let dragged = drag(&mut core, &flipped);
+    assert_eq!(
+        (dragged.last, dragged.changed_t, dragged.changed_a, dragged.changed_b),
+        (Some(12), Some(false), None, Some(true)),
+        "after the flip, changed reports only the reads the new run makes"
+    );
+    assert_eq!(
+        watch.sides_in_order(),
+        [2, 3],
+        "B is made for the new run's read, and A's body does not run though its side changed"
+    );
+
+    let edited = toy::edited(&flipped, [toy::named("xv", 8_i64)]);
+    assert_eq!(
+        seen_at(&mut core, &edited),
+        Sight {
+            target: 8,
+            kept: 7,
+            last: 7,
+            changed: Some(true),
+        },
+        "answers under a view never become last: c's previous is its last snapshot answer, \
+         never a trial's"
     );
 }
 
