@@ -5,11 +5,18 @@
 //! partition #10968 recommends for `relate_solve.rs`. The datums are hand-built
 //! through `super::test_fixtures`, so no geometry kernel is involved.
 
+use std::collections::HashSet;
+
+use reify_builtins::RelationKind;
+use reify_constraints::relate_solve::{Operand, RelationInstance};
 use reify_core::{DiagnosticCode, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
+use strum::IntoEnumIterator;
 
-use super::test_fixtures::{axis_v, plane_v, realized, relate_scope};
-use super::{RealizedDatums, RelateScope, solve_relate_scope};
+use super::test_fixtures::{axis_v, frame_v, plane_v, realized, relate_scope};
+use super::{
+    RealizedDatums, RelateScope, describe_demand, solve_relate_scope, verify_static_scope,
+};
 
 const SOURCE: &str = r#"
 structure Peg {
@@ -33,6 +40,15 @@ structure MateScope {
     relate {
         flush(peg.seat_plane, block.top_plane)
         concentric(peg.rod_axis, block.rail_axis)
+    }
+}
+
+structure FastenedScope {
+    sub bush : Peg
+    sub plate : Block
+
+    relate {
+        fasten(bush.frame, plate.frame)
     }
 }
 "#;
@@ -117,4 +133,124 @@ fn a_relation_typed_call_with_no_relation_row_is_skipped_and_diagnosed() {
             solution.redundant
         );
     }
+}
+
+/// A `kind` instance over two datum operands, which `describe_demand` never
+/// reads, followed by `metrics` as its metric operands in declaration order.
+fn instance(kind: RelationKind, metrics: &[Value]) -> RelationInstance {
+    let datum = |sub: &str| Operand {
+        sub: Some(sub.to_string()),
+        datum: Value::Undef,
+    };
+    let mut operands = vec![datum("a"), datum("b")];
+    operands.extend(metrics.iter().map(|metric| Operand {
+        sub: None,
+        datum: metric.clone(),
+    }));
+    RelationInstance {
+        kind,
+        operands,
+        nominal_delta_dof: None,
+    }
+}
+
+/// C2 / T17: every relation kind renders an explicit demand phrase, `fasten`'s
+/// included. The table is closed over `RelationKind::iter()`, so a new kind is
+/// noticed here as well as at `describe_demand`'s exhaustive match.
+#[test]
+fn describe_demand_names_every_relation_kind() {
+    let mm = |v: f64| Value::length(v / 1000.0);
+    let table: Vec<(RelationKind, Vec<Value>, &str)> = vec![
+        (RelationKind::Concentric, vec![], "coincident (0 mm apart)"),
+        (RelationKind::Coincident, vec![], "coincident (0 mm apart)"),
+        (RelationKind::Flush, vec![], "coplanar (flush, 0 mm offset)"),
+        (RelationKind::Parallel, vec![], "parallel"),
+        (RelationKind::Antiparallel, vec![], "anti-parallel"),
+        (RelationKind::Perpendicular, vec![], "perpendicular"),
+        (RelationKind::On, vec![], "incident"),
+        (
+            RelationKind::Tangent,
+            vec![mm(5.0)],
+            "tangent (5 mm radius)",
+        ),
+        (
+            RelationKind::Tangent,
+            vec![mm(5.0), mm(7.0)],
+            "tangent (5 mm and 7 mm radii — 12 mm between axes)",
+        ),
+        (RelationKind::Tangent, vec![], "tangent"),
+        (RelationKind::Distance, vec![mm(5.0)], "5 mm apart"),
+        (RelationKind::Distance, vec![], "a fixed distance apart"),
+        (RelationKind::Offset, vec![mm(2.0)], "offset by 2 mm"),
+        (RelationKind::Offset, vec![], "offset"),
+        (
+            RelationKind::Angle,
+            vec![Value::angle(30f64.to_radians())],
+            "at 30.0°",
+        ),
+        (RelationKind::Angle, vec![], "at a fixed angle"),
+        (
+            RelationKind::Fasten,
+            vec![],
+            "fastened (frames coincident: 0 mm apart, 0° relative rotation)",
+        ),
+    ];
+
+    let mismatches: Vec<String> = table
+        .iter()
+        .filter_map(|(kind, metrics, expected)| {
+            let rendered = describe_demand(&instance(*kind, metrics));
+            (rendered != *expected).then(|| {
+                format!("{kind:?} over {metrics:?}: expected {expected:?}, rendered {rendered:?}")
+            })
+        })
+        .collect();
+    assert!(
+        mismatches.is_empty(),
+        "demand phrases moved:\n{}",
+        mismatches.join("\n")
+    );
+
+    let covered: HashSet<RelationKind> = table.iter().map(|(kind, _, _)| *kind).collect();
+    let uncovered: Vec<RelationKind> = RelationKind::iter()
+        .filter(|k| !covered.contains(k))
+        .collect();
+    assert!(
+        uncovered.is_empty(),
+        "every relation kind needs a pinned demand phrase; missing {uncovered:?}"
+    );
+}
+
+/// C2 / T17 "fasten explicit", through the public seam: a violated `fasten` in a
+/// zero-auto scope states what it demands, in geometry, rather than repeating
+/// its own name.
+#[test]
+fn a_violated_fasten_names_its_demand() {
+    let scope = relate_scope(SOURCE, "FastenedScope");
+    // A shared origin, and bases 5° apart about +z.
+    let origin = (0.0, 0.0, 0.0);
+    let datums = realized(&[
+        ("bush", "frame", frame_v(origin, 0.0)),
+        ("plate", "frame", frame_v(origin, 5.0)),
+    ]);
+
+    let solution = verify_static_scope(&scope, &datums);
+
+    let violated = solution
+        .diagnostics
+        .iter()
+        .find(|d| d.code == Some(DiagnosticCode::RelateStaticViolated))
+        .unwrap_or_else(|| {
+            panic!(
+                "frames 5° apart violate `fasten`; got {:?}",
+                solution.diagnostics
+            )
+        });
+    let expected = "`fasten` requires bush.frame and plate.frame fastened (frames coincident: \
+                    0 mm apart, 0° relative rotation) — off by 5°";
+    assert!(
+        violated.message.contains(expected),
+        "expected {expected:?} in {:?}",
+        violated.message
+    );
 }

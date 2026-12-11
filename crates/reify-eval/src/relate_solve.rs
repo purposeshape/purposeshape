@@ -2179,6 +2179,22 @@ mod test_fixtures {
         }
     }
 
+    /// A `Frame` at `o` whose basis is a rotation of `deg` about `+z`. The basis is
+    /// a unit quaternion, which is the only shape `frame_coincidence_residual`
+    /// reads; `deg = 0` is the identity orientation.
+    pub(super) fn frame_v(o: (f64, f64, f64), deg: f64) -> Value {
+        let half = deg.to_radians() / 2.0;
+        Value::Frame {
+            origin: Box::new(point3v(o.0, o.1, o.2)),
+            basis: Box::new(Value::Orientation {
+                w: half.cos(),
+                x: 0.0,
+                y: 0.0,
+                z: half.sin(),
+            }),
+        }
+    }
+
     /// Hand-build a [`RealizedDatums`] — its map is crate-private, which is the
     /// reason the tests using it live in-file rather than in `tests/`.
     pub(super) fn realized(entries: &[(&str, &str, Value)]) -> RealizedDatums {
@@ -2245,7 +2261,7 @@ mod tests_static_verification {
     use reify_core::{DiagnosticCode, Severity};
     use reify_ir::Value;
 
-    use super::test_fixtures::{axis_v, plane_v, point3v, realized, relate_scope};
+    use super::test_fixtures::{axis_v, frame_v, plane_v, realized, relate_scope};
     use super::{RealizedDatums, RelateScope, StaticRelateFacts, verify_static_scope};
 
     /// Three scopes covering the whole `posed` classification:
@@ -2441,22 +2457,6 @@ structure PerpendicularScope {
     // geometry that lands on each one. The datum magnitudes are the measured
     // `dic_relate_static_violated` split (30, 20, 5 mm), so the kernel-free unit
     // and the OCCT e2e are pinning the same numbers.
-
-    /// A `Frame` at `o` whose basis is a rotation of `deg` about `+z`. The basis is
-    /// a unit quaternion, which is the only shape `frame_coincidence_residual`
-    /// reads; `deg = 0` is the identity orientation.
-    fn frame_v(o: (f64, f64, f64), deg: f64) -> Value {
-        let half = deg.to_radians() / 2.0;
-        Value::Frame {
-            origin: Box::new(point3v(o.0, o.1, o.2)),
-            basis: Box::new(Value::Orientation {
-                w: half.cos(),
-                x: 0.0,
-                y: 0.0,
-                z: half.sin(),
-            }),
-        }
-    }
 
     /// The `dic_relate_static_violated` split, in metres.
     const SPLIT: (f64, f64, f64) = (0.030, 0.020, 0.005);
