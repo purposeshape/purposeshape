@@ -293,8 +293,8 @@ def quote_child_output(text):
     test_occt_flock_gate.sh reaches a real REIFY_OCCT_LOCK_WAIT deadline and
     emits a column-0 sentinel of exactly that shape; echoed raw, a wedge
     sentinel from the CHILD would be attributed to THIS run. Same prefix, and
-    the same reason, as test_helpers.sh's _assert_emit_desc (task 6353);
-    behavioural pin: test_test_helpers.sh 6353-a/6353-b.
+    the same reason, as test_helpers.sh's _assert_emit_desc (task 6353), whose
+    prefix test_test_helpers.sh 6353-a/6353-b pin.
     """
     return "\n".join(f"  | {line}" for line in text.splitlines())
 

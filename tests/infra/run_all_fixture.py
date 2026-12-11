@@ -11,9 +11,6 @@ members or budgets the fixture run takes. run_all_env drops every one of them,
 so a knob added to run_all.sh later needs no edit here. It then points the
 fixture run at state of its own: its classification manifest, a private pool
 lock and flaky ledger, and the PSI gate off.
-
-run_all.sh's own path is deliberately not here: each suite binds it, and
-names it in the argv it executes, in its own text.
 """
 
 import stat
