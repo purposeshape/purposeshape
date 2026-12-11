@@ -591,91 +591,53 @@ struct DeclarationLowerer {
 
 /// `lower_source_file`'s declaration dispatch. `grammar_contract::declaration_kinds` exposes
 /// the kinds, which the grammar contract test checks against `_declaration`.
+#[rustfmt::skip]
 static DECLARATION_LOWERERS: &[DeclarationLowerer] = &[
-    DeclarationLowerer {
-        kind: "structure_definition",
-        guard: Guard::Container,
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_structure(n).map(Declaration::Structure),
-    },
-    DeclarationLowerer {
-        kind: "occurrence_definition",
-        guard: Guard::Container,
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_occurrence(n).map(Declaration::Occurrence),
-    },
-    DeclarationLowerer {
-        kind: "import_declaration",
-        guard: Guard::Leaf("import"),
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_import(n).map(Declaration::Import),
-    },
-    DeclarationLowerer {
-        kind: "enum_declaration",
-        guard: Guard::Leaf("enum declaration"),
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_enum(n).map(Declaration::Enum),
-    },
+    DeclarationLowerer { kind: "structure_definition", guard: Guard::Container,
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_structure(n).map(Declaration::Structure) },
+    DeclarationLowerer { kind: "occurrence_definition", guard: Guard::Container,
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_occurrence(n).map(Declaration::Occurrence) },
+    DeclarationLowerer { kind: "import_declaration", guard: Guard::Leaf("import"),
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_import(n).map(Declaration::Import) },
+    DeclarationLowerer { kind: "enum_declaration", guard: Guard::Leaf("enum declaration"),
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_enum(n).map(Declaration::Enum) },
     // INV-SF-7 `parse-is-value-faithful`, task #5392: a function body carrying a nested
     // MISSING node (`fn f(x: Int) -> Int { let y = ; x }`) must be refused and diagnosed,
     // never lowered with the malformed binding silently dropped.
-    DeclarationLowerer {
-        kind: "function_definition",
-        guard: Guard::Leaf("function definition"),
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_function(n).map(Declaration::Function),
-    },
-    DeclarationLowerer {
-        kind: "trait_declaration",
-        guard: Guard::Container,
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_trait(n).map(Declaration::Trait),
-    },
-    DeclarationLowerer {
-        kind: "field_definition",
-        guard: Guard::Leaf("field definition"),
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_field(n).map(Declaration::Field),
-    },
-    DeclarationLowerer {
-        kind: "purpose_declaration",
-        guard: Guard::Container,
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_purpose(n).map(Declaration::Purpose),
-    },
-    DeclarationLowerer {
-        kind: "constraint_definition",
-        guard: Guard::Container,
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_constraint_def(n).map(Declaration::Constraint),
-    },
-    DeclarationLowerer {
-        kind: "unit_declaration",
-        guard: Guard::Leaf("unit declaration"),
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_unit(n).map(Declaration::Unit),
-    },
-    DeclarationLowerer {
-        kind: "type_alias_declaration",
-        guard: Guard::Leaf("type alias"),
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_type_alias(n).map(Declaration::TypeAlias),
-    },
-    DeclarationLowerer {
-        kind: "joint_definition",
-        guard: Guard::Leaf("joint definition"),
-        annotations: PendingAnnotations::Attach,
-        lower: |s, n| s.lower_joint(n).map(Declaration::Joint),
-    },
-    DeclarationLowerer {
-        kind: "default_declaration",
-        guard: Guard::Leaf("default declaration"),
-        annotations: PendingAnnotations::Reject {
-            target: "a default declaration",
-            reason: "defaults are not annotatable in v1",
-        },
-        lower: |s, n| s.lower_default_decl(n).map(Declaration::Default),
-    },
+    DeclarationLowerer { kind: "function_definition", guard: Guard::Leaf("function definition"),
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_function(n).map(Declaration::Function) },
+    DeclarationLowerer { kind: "trait_declaration", guard: Guard::Container,
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_trait(n).map(Declaration::Trait) },
+    DeclarationLowerer { kind: "field_definition", guard: Guard::Leaf("field definition"),
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_field(n).map(Declaration::Field) },
+    DeclarationLowerer { kind: "purpose_declaration", guard: Guard::Container,
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_purpose(n).map(Declaration::Purpose) },
+    DeclarationLowerer { kind: "constraint_definition", guard: Guard::Container,
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_constraint_def(n).map(Declaration::Constraint) },
+    DeclarationLowerer { kind: "unit_declaration", guard: Guard::Leaf("unit declaration"),
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_unit(n).map(Declaration::Unit) },
+    DeclarationLowerer { kind: "type_alias_declaration", guard: Guard::Leaf("type alias"),
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_type_alias(n).map(Declaration::TypeAlias) },
+    DeclarationLowerer { kind: "joint_definition", guard: Guard::Leaf("joint definition"),
+                         annotations: PendingAnnotations::Attach,
+                         lower: |s, n| s.lower_joint(n).map(Declaration::Joint) },
+    DeclarationLowerer { kind: "default_declaration", guard: Guard::Leaf("default declaration"),
+                         annotations: PendingAnnotations::Reject {
+                             target: "a default declaration",
+                             reason: "defaults are not annotatable in v1",
+                         },
+                         lower: |s, n| s.lower_default_decl(n).map(Declaration::Default) },
 ];
 
 pub(crate) fn declaration_kinds() -> Vec<&'static str> {
@@ -688,8 +650,8 @@ const MODULE_DECLARATION: &str = "module_declaration";
 /// Per handled container: its kind, its item wrapper kind, and every child kind its loop
 /// dispatches (members and caller-owned kinds; `source_file`'s declarations and module
 /// declaration). Annotation and pragma are [`SHARED_CHILD_KINDS`], not rows.
-pub(crate) fn member_list_contracts() -> Vec<(&'static str, Option<&'static str>, Vec<&'static str>)>
-{
+pub(crate) fn handled_container_rows()
+-> Vec<(&'static str, Option<&'static str>, Vec<&'static str>)> {
     let source_file = ("source_file", None, {
         let mut kinds = declaration_kinds();
         kinds.push(MODULE_DECLARATION);
@@ -4275,123 +4237,37 @@ struct ExprLowerer {
 
 /// `lower_expr`'s dispatch. `grammar_contract::expression_kinds` exposes the
 /// kinds, which the grammar contract test checks against `_expression`.
+#[rustfmt::skip]
 static EXPR_LOWERERS: &[ExprLowerer] = &[
-    ExprLowerer {
-        kind: "binary_expression",
-        lower: |s, n| s.lower_binary_expr(n),
-    },
-    ExprLowerer {
-        kind: "unary_expression",
-        lower: |s, n| s.lower_unary_expr(n),
-    },
-    ExprLowerer {
-        kind: "range_expression",
-        lower: |s, n| s.lower_range_expr(n),
-    },
-    ExprLowerer {
-        kind: "conditional_expression",
-        lower: |s, n| s.lower_conditional(n),
-    },
-    ExprLowerer {
-        kind: "match_expression",
-        lower: |s, n| s.lower_match_expr(n),
-    },
-    ExprLowerer {
-        kind: "lambda_expression",
-        lower: |s, n| s.lower_lambda_expression(n),
-    },
-    ExprLowerer {
-        kind: "quantifier_expression",
-        lower: |s, n| s.lower_quantifier_expression(n),
-    },
-    ExprLowerer {
-        kind: "auto_seed",
-        lower: |s, n| s.lower_auto_seed(n),
-    },
-    ExprLowerer {
-        kind: "quantity_literal",
-        lower: |s, n| s.lower_quantity_literal(n),
-    },
-    ExprLowerer {
-        kind: "imaginary_literal",
-        lower: |s, n| s.lower_imaginary_literal(n),
-    },
-    ExprLowerer {
-        kind: "number_literal",
-        lower: |s, n| s.lower_number_literal(n),
-    },
-    ExprLowerer {
-        kind: "string_literal",
-        lower: |s, n| s.lower_string_literal(n),
-    },
-    ExprLowerer {
-        kind: "interpolated_string",
-        lower: |s, n| s.lower_interpolated_string(n),
-    },
-    ExprLowerer {
-        kind: "bool_literal",
-        lower: |s, n| s.lower_bool_literal(n),
-    },
-    ExprLowerer {
-        kind: "undef_literal",
-        lower: |s, n| s.lower_undef_literal(n),
-    },
-    ExprLowerer {
-        kind: "identifier",
-        lower: |s, n| s.lower_identifier(n),
-    },
-    ExprLowerer {
-        kind: "function_call",
-        lower: |s, n| s.lower_function_call(n),
-    },
-    ExprLowerer {
-        kind: "namespaced_call",
-        lower: |s, n| s.lower_namespaced_call(n),
-    },
-    ExprLowerer {
-        kind: "list_literal",
-        lower: |s, n| s.lower_list_literal(n),
-    },
-    ExprLowerer {
-        kind: "set_literal",
-        lower: |s, n| s.lower_set_literal(n),
-    },
-    ExprLowerer {
-        kind: "map_literal",
-        lower: |s, n| s.lower_map_literal(n),
-    },
-    ExprLowerer {
-        kind: "ad_hoc_selector",
-        lower: |s, n| s.lower_ad_hoc_selector(n),
-    },
-    ExprLowerer {
-        kind: "index_access",
-        lower: |s, n| s.lower_index_access(n),
-    },
-    ExprLowerer {
-        kind: "member_access",
-        lower: |s, n| s.lower_member_access(n),
-    },
-    ExprLowerer {
-        kind: "qualified_access",
-        lower: |s, n| s.lower_qualified_access(n),
-    },
-    ExprLowerer {
-        kind: "instance_qualified_access",
-        lower: |s, n| s.lower_instance_qualified_access(n),
-    },
-    ExprLowerer {
-        kind: "trait_method_call",
-        lower: |s, n| s.lower_trait_method_call(n),
-    },
-    ExprLowerer {
-        kind: "variant_construction",
-        lower: |s, n| s.lower_variant_construction(n),
-    },
-    ExprLowerer {
-        kind: "parenthesized_expression",
-        lower: |s, n| s.lower_parenthesized_expression(n),
-    },
+    ExprLowerer { kind: "binary_expression",         lower: |s, n| s.lower_binary_expr(n) },
+    ExprLowerer { kind: "unary_expression",          lower: |s, n| s.lower_unary_expr(n) },
+    ExprLowerer { kind: "range_expression",          lower: |s, n| s.lower_range_expr(n) },
+    ExprLowerer { kind: "conditional_expression",    lower: |s, n| s.lower_conditional(n) },
+    ExprLowerer { kind: "match_expression",          lower: |s, n| s.lower_match_expr(n) },
+    ExprLowerer { kind: "lambda_expression",         lower: |s, n| s.lower_lambda_expression(n) },
+    ExprLowerer { kind: "quantifier_expression",     lower: |s, n| s.lower_quantifier_expression(n) },
+    ExprLowerer { kind: "auto_seed",                 lower: |s, n| s.lower_auto_seed(n) },
+    ExprLowerer { kind: "quantity_literal",          lower: |s, n| s.lower_quantity_literal(n) },
+    ExprLowerer { kind: "imaginary_literal",         lower: |s, n| s.lower_imaginary_literal(n) },
+    ExprLowerer { kind: "number_literal",            lower: |s, n| s.lower_number_literal(n) },
+    ExprLowerer { kind: "string_literal",            lower: |s, n| s.lower_string_literal(n) },
+    ExprLowerer { kind: "interpolated_string",       lower: |s, n| s.lower_interpolated_string(n) },
+    ExprLowerer { kind: "bool_literal",              lower: |s, n| s.lower_bool_literal(n) },
+    ExprLowerer { kind: "undef_literal",             lower: |s, n| s.lower_undef_literal(n) },
+    ExprLowerer { kind: "identifier",                lower: |s, n| s.lower_identifier(n) },
+    ExprLowerer { kind: "function_call",             lower: |s, n| s.lower_function_call(n) },
+    ExprLowerer { kind: "namespaced_call",           lower: |s, n| s.lower_namespaced_call(n) },
+    ExprLowerer { kind: "list_literal",              lower: |s, n| s.lower_list_literal(n) },
+    ExprLowerer { kind: "set_literal",               lower: |s, n| s.lower_set_literal(n) },
+    ExprLowerer { kind: "map_literal",               lower: |s, n| s.lower_map_literal(n) },
+    ExprLowerer { kind: "ad_hoc_selector",           lower: |s, n| s.lower_ad_hoc_selector(n) },
+    ExprLowerer { kind: "index_access",              lower: |s, n| s.lower_index_access(n) },
+    ExprLowerer { kind: "member_access",             lower: |s, n| s.lower_member_access(n) },
+    ExprLowerer { kind: "qualified_access",          lower: |s, n| s.lower_qualified_access(n) },
+    ExprLowerer { kind: "instance_qualified_access", lower: |s, n| s.lower_instance_qualified_access(n) },
+    ExprLowerer { kind: "trait_method_call",         lower: |s, n| s.lower_trait_method_call(n) },
+    ExprLowerer { kind: "variant_construction",      lower: |s, n| s.lower_variant_construction(n) },
+    ExprLowerer { kind: "parenthesized_expression",  lower: |s, n| s.lower_parenthesized_expression(n) },
 ];
 
 pub(crate) fn expression_kinds() -> Vec<&'static str> {

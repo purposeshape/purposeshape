@@ -38,7 +38,7 @@ pub struct HandledChildKinds {
 /// Every container a member-list spec lowers, and `source_file`.
 // G-allow: contract surface (PRD syntax-lowering-contract D8, §6.4); its consumer is harness_syntax_grammar::grammar_contract_tests, and S9 γ #8732's B2 matrix is its planned second reader
 pub fn handled_child_kinds() -> Vec<HandledChildKinds> {
-    crate::ts_parser::member_list_contracts()
+    crate::ts_parser::handled_container_rows()
         .into_iter()
         .map(|(container, wrapper, kinds)| HandledChildKinds {
             container,
