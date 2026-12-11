@@ -113,7 +113,8 @@ scripts/provision-warm-lane-fs.sh    tests/infra/test_warm_lane_pool.sh
 scripts/seed-warm-lane.sh            tests/infra/test_warm_lane_pool.sh
 # Task #4948: guards the per-lane target/ independence premise that H1's
 # intra-run-serial classification of test_reify_audit_ptodo.sh /
-# test_tree_sitter_pipeline.sh silently rests on.
+# test_tree_sitter_generate_stamp.sh / test_tree_sitter_build_rs.sh silently
+# rests on.
 scripts/seed-warm-lane.sh            tests/infra/test_target_per_lane_independence.sh
 # Task 6889: the SUT's OWN suite. Measured gap — tests/infra/test_seed_warm_lane.sh
 # had no row anywhere in this map, so editing scripts/seed-warm-lane.sh selected

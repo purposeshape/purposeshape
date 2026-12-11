@@ -51,7 +51,6 @@ test_reify_audit_ptodo.sh intra-run-serial
 # test_reify_audit_pdoccover.sh (task #6931): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_pdoccover.sh intra-run-serial
-test_tree_sitter_pipeline.sh intra-run-serial
 # test_tree_sitter_build_rs.sh (task #8725) holds every cold cargo build of a
 # fixture crate under a 300 s per-build bound; the serial phase keeps pool
 # contention from turning those into INFRA verdicts. Its top fetch also writes
@@ -60,7 +59,7 @@ test_tree_sitter_build_rs.sh intra-run-serial
 # test_tree_sitter_generate_stamp.sh (task #8725) moves the lane's tracked
 # grammar.js aside (test_generate_script_fails_without_grammar) and regenerates
 # the lane's src/ (test_generate_script_succeeds_normally): the lane mutation the
-# parent test_tree_sitter_pipeline.sh row carried this bucket for.
+# parent test_tree_sitter_pipeline.sh row had carried this bucket for.
 test_tree_sitter_generate_stamp.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
@@ -317,6 +316,9 @@ test_tree_sitter_abi_pin.sh pool
 test_tree_sitter_freshness.sh pool
 test_tree_sitter_generate_without_cli.sh pool
 test_tree_sitter_parse_isolation.sh pool
+# test_tree_sitter_pipeline.sh (task #8725): every remaining case reads verify.sh
+# plans or fixture copies; its lane mutators left with the generate cases.
+test_tree_sitter_pipeline.sh pool
 test_tree_sitter_stale_run_eviction.sh pool
 test_tree_sitter_test_lib.sh pool
 test_typecheck_compiles_tests.sh pool

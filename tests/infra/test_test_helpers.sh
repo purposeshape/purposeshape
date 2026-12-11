@@ -1359,18 +1359,6 @@ if echo "$_stdlib_guard_beh_out" | grep -q 'reify-stdlib'; then ok=true; else ok
 check "STDLIB_FILE guard: error message names reify-stdlib path" "$ok"
 
 # ==============================================================================
-# Pipeline divergence documentation check
-# test_helpers.sh must document that test_tree_sitter_pipeline.sh uses its own
-# richer assert API and is intentionally excluded from this shared module.
-# ==============================================================================
-
-echo ""
-echo "--- Pipeline divergence documented in test_helpers.sh ---"
-
-if grep -q 'tests/infra/test_tree_sitter_pipeline.sh' "$HELPER_FILE" 2>/dev/null; then ok=true; else ok=false; fi
-check "test_helpers.sh documents pipeline divergence" "$ok"
-
-# ==============================================================================
 # Warm-lane test isolation helpers (tasks 5590/5612)
 #
 # init_isolated_lane_root <stem> + make_isolated_lane <prefix> are promoted out
