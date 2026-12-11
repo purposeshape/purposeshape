@@ -15,7 +15,7 @@ pub(super) mod sub_component_validation;
 
 pub(crate) mod walk_ctx;
 mod call_promotion;
-pub(crate) mod trait_leaf;
+mod trait_leaf;
 mod walker;
 pub(crate) mod arg_conformance;
 pub(crate) mod joint_bound;
