@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Drift guard for reify-gui's debug_server / debug_protocol gating boundary."""
+"""Drift guard for reify-gui's debug_server / debug_protocol gating boundary.
+
+Asserts clauses C1-C4 of docs/prds/debug-server-gating-boundary.md §5, as §8 β
+lays out. The full shape of the gui-feature test pass is guarded by
+tests/infra/test_verify_gui_feature_test_pass.sh, (b8) included; this member
+checks only that the emitted pass carries no filterset. The discovered gate
+member is the sibling test_debug_server_gating_boundary.sh.
+"""
 
 from __future__ import annotations
 
@@ -196,6 +203,29 @@ def c3_purity(root: Path) -> tuple[Violation, ...]:
 
 def tree_violations(root: Path) -> tuple[Violation, ...]:
     return (*c1_placement(root), *c2_residue(root), *c3_purity(root))
+
+
+TEST_VERB = r"cargo (test|nextest run)"
+FILTER_FLAG = r"(?:^|\s)(?:-E|--filterset|--filter-expr)(?:\s|=|$)"
+
+
+def gui_feature_pass_lines(plan_text: str) -> tuple[tuple[int, str], ...]:
+    return tuple((number, line) for number, line in enumerate(plan_text.split("\n"), start=1)
+                 if not re.match(r"\s*#", line) and re.search(TEST_VERB, line)
+                 and "-p reify-gui" in line and "--features gui" in line)
+
+
+def c4_no_filter(plan_text: str, source: str) -> tuple[Violation, ...]:
+    passes = gui_feature_pass_lines(plan_text)
+    if not passes:
+        return (Violation(Clause.C4, scr.Site(source, 0),
+                          "no gui-feature test pass (`cargo test`/`cargo nextest run` with "
+                          "-p reify-gui and --features gui) was emitted, so C4 cannot hold; "
+                          "see tests/infra/test_verify_gui_feature_test_pass.sh (b1)"),)
+    return tuple(Violation(Clause.C4, scr.Site(source, number),
+                           f"`{line.strip()}`: drop the filter; the boundary narrows the gated "
+                           "set, never the pass")
+                 for number, line in passes if re.search(FILTER_FLAG, line))
 
 
 TOOL_DEFS_FN = """\
