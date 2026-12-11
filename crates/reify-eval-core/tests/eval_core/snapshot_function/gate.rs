@@ -12,7 +12,8 @@ use super::families::{
     a_measure_over_a_shape, a_member_reading_through_its_scope_s_binding,
     a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
     a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
-    a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe, two_cells_apart,
+    a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe,
+    a_solve_whose_trials_read_a_member_past_a_depth_setting, two_cells_apart,
     two_cells_one_reading_the_other,
 };
 use super::family::{Rule, SnapshotNo};
@@ -787,6 +788,35 @@ pub(crate) fn a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_ch
 #[test]
 fn a_grandchild_under_a_call_declaring_its_child_only_when_on_walked_as_a_chain() {
     a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain().walked();
+}
+
+/// Edits in a row from the latest snapshot, each request for [s] or [t]:
+/// the depth setting set to 1, which cuts g/d in every trial, and to 2,
+/// and k. No section, no budget, no `Forget`.
+pub(crate) fn a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain() -> GateWalk {
+    let family = a_solve_whose_trials_read_a_member_past_a_depth_setting();
+    let walk = Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 3,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::EndThatMattered,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_solve_whose_trials_read_a_member_past_a_depth_setting_walked_as_a_chain() {
+    a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain().walked();
 }
 
 /// Edits in a row from the latest snapshot, each request for [r] or [q's

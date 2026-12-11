@@ -906,6 +906,55 @@ pub fn twins_asked_reader_first() -> Family {
     }
 }
 
+/// `top { s = solve(t; c), t = solved_int(s), g { d = cell[g's tt] },
+/// c = cell[g/d, k] }`, g binding tt to t, k = -1: in each trial g/d
+/// reads the supposed t two steps below the root, and c holds at 0 or
+/// more, so with no depth setting s tries t at 0 to 3 and t is 1. Under a
+/// depth setting of 1, g/d is too deep in every trial, c is blocked and s
+/// finds nothing; under 2 it is within it again. A node answered in a
+/// view is checked against the settings its view reads as inputs, so an
+/// edit of the setting must re-check s though no read of its own changed
+/// (contract 6, 7.6). Not plain.
+pub fn a_solve_whose_trials_read_a_member_past_a_depth_setting() -> Family {
+    let mut g = scope("g.members");
+    g.bindings.insert(String::from("tt"), sibling("t"));
+    let mut design = top(members([
+        (
+            step("s"),
+            solve(input("problem"), [sibling("t")], [sibling("c")]),
+        ),
+        (step("t"), solved_int(sibling("s"), 0)),
+        (step("g"), g),
+        (
+            step("c"),
+            cell([declarer([step("g"), step("d")]), input("k")]),
+        ),
+    ]));
+    design.extend([
+        (
+            named("g.members"),
+            members([(step("d"), cell([passed("tt", [])]))]),
+        ),
+        (named("problem"), ints(&[0, 1, 2, 3], 1)),
+        (named("k"), int(-1)),
+    ]);
+    Family {
+        name: "a solve whose trials read a member past a depth setting",
+        inputs: design,
+        edits: vec![
+            set_depth("depth := 1", 1),
+            set_depth("depth := 2", 2),
+            set("k := -2", "k", -2),
+        ],
+        demands: vec![demand("[s]", &["s"]), demand("[t]", &["t"])],
+        compared: compared(&["s", "t", "c"]),
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
 /// `top { s = solve(t; c), t = solved_int(s), g = cell[a] / ten,
 /// c = cell[t, g, k] }`, a = 1, ten = 10 and k = -1: g is 0, s tries t at
 /// 0 to 3 against c, which holds at 0 or more, so t is 1. a := 2 works g
