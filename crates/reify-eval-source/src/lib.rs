@@ -74,10 +74,10 @@ pub use forall_range::{CollectionRoot, ForallOver};
 pub use guard::Guard;
 pub use member_kind::MemberKind;
 pub use member_table::{
-    CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
+    CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
+    Visibility,
 };
 pub use objective::Sense;
-pub use port_body::PortBody;
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};

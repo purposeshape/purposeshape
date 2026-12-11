@@ -14,7 +14,7 @@ use reify_compiler::{
 };
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, InstancePath, PathKey, PathName,
-    SourceSpan, Type,
+    PortDirection, SourceSpan, Type,
 };
 
 use crate::applied_constraint::{self, AppliedConstraint};
@@ -33,7 +33,7 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
 use crate::objective::Sense;
-use crate::port_body::{self, PortBody};
+use crate::port_body;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
@@ -100,7 +100,7 @@ pub struct Member {
     /// ([`crate::sub_placement`]); `None` for every other member, and for a
     /// sub the braces it is written in reject.
     pub at: Option<At>,
-    /// What a port's body writes ([`crate::port_body`]); `None` for every
+    /// What a port's body writes ([`PortBody`]); `None` for every
     /// other form, and for a port the braces it is written in reject.
     pub port: Option<PortBody>,
     /// The members a guarded group holds (its then-members, then its
@@ -247,6 +247,18 @@ pub struct KeyedEntry {
     /// with braces, so this is `Some`, of an empty table when they hold
     /// assignments alone.
     pub braces: Option<MemberTable>,
+}
+
+/// What a port's body writes (PRD 5.2): its direction, and its members,
+/// lowered as a table of their own with the port's own guard and connect
+/// numbering ([`crate::port_body`] says which have units).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortBody {
+    /// Its direction; `None` for a port written with none.
+    pub direction: Option<PortDirection>,
+    /// The members its body writes, each lowered as a definition's member
+    /// is, with units only for an unguarded cell.
+    pub cells: MemberTable,
 }
 
 /// A definition's members, in order, and what its constraints can read.
@@ -889,13 +901,16 @@ impl<'l> Lowering<'l> {
             _ => None,
         };
         let port = match decl {
-            MemberDecl::Port(port) if !rejected => Some(port_body::lower(port, |members| {
+            MemberDecl::Port(port) if !rejected => {
                 let numbered = (self.next_guard, self.next_connect);
                 (self.next_guard, self.next_connect) = (0, 0);
-                let cells = self.table(members, &written.in_port(&port.name));
+                let cells = self.table(&port.members, &written.in_port(&port.name));
                 (self.next_guard, self.next_connect) = numbered;
-                cells
-            })),
+                Some(PortBody {
+                    direction: port.direction,
+                    cells,
+                })
+            }
             _ => None,
         };
         let (arguments, braces, applied) = match decl {
