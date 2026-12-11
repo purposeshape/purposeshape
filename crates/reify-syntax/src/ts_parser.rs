@@ -14,8 +14,8 @@ mod member_list;
 mod unit_exponent;
 
 use fault_diagnosis::{
-    MAX_DIAGNOSTICS, collect_let_anchors, fault_backstop, faults_strictly_inside,
-    first_error_or_missing_descendant, is_faulty, last_let_anchor_before, node_ids,
+    MAX_DIAGNOSTICS, collect_let_anchors, fault_anchor, fault_backstop, faults_strictly_inside,
+    frame_fault_reports, is_faulty, last_let_anchor_before, node_ids,
 };
 use member_list::{
     AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport, GUARDED_BLOCK,
@@ -219,7 +219,7 @@ impl<'a> Lowering<'a> {
     /// When the anchor is a detached unit suffix, [`Self::with_detached_unit_hint`] appends a
     /// remedy.
     fn push_fault_error(&self, node: tree_sitter::Node, message: impl Into<String>) {
-        let anchor = first_error_or_missing_descendant(node).unwrap_or(node);
+        let anchor = fault_anchor(node);
         let message = self.with_detached_unit_hint(message.into(), anchor);
         self.push_error(message, self.span(anchor));
     }
@@ -274,6 +274,17 @@ impl<'a> Lowering<'a> {
             self.push_fault_error_with_excerpt(node, &format!("invalid {label}"));
         }
         None
+    }
+
+    /// Report each fault in a container's frame (header, braces, guard condition) that no
+    /// error yet touches, by [`frame_fault_reports`], through [`Self::push_fault_error`].
+    /// Called after the header is lowered, so a precise header report wins, and before the
+    /// member bodies, so no body error can hide a missing brace.
+    fn report_frame_faults(&self, container: tree_sitter::Node) {
+        let reports = frame_fault_reports(container, &self.errors.borrow());
+        for report in reports {
+            self.push_fault_error(report.part, report.message);
+        }
     }
 
     /// Diagnose an `ERROR` node, anchoring the report to the `let` binding whose missing `;`
@@ -1576,16 +1587,10 @@ impl<'a> Lowering<'a> {
                 //
                 // Task 3725: narrow the diagnostic span to the first ERROR/MISSING
                 // descendant so the span does not cover well-formed sibling arguments.
-                // first_error_or_missing_descendant prunes clean subtrees in O(1) via
-                // has_error(); the fallback to self.span(child) is purely defensive —
-                // has_error() guarantees at least one ERROR/MISSING exists.
                 if child.has_error() {
-                    let fault_span = first_error_or_missing_descendant(child)
-                        .map(|n| self.span(n))
-                        .unwrap_or_else(|| self.span(child));
                     self.push_error(
                         "syntax error in type argument list".to_string(),
-                        fault_span,
+                        self.span(fault_anchor(child)),
                     );
                 }
                 let mut inner_cursor = child.walk();
@@ -1884,6 +1889,7 @@ impl<'a> Lowering<'a> {
         // Extract refinements from optional trait_bound_list child;
         // each entry carries its precise byte-offset span for diagnostics.
         let refinements = self.find_trait_refinement_list(node);
+        self.report_frame_faults(node);
 
         let MemberList {
             members, pragmas, ..
@@ -1934,76 +1940,41 @@ impl<'a> Lowering<'a> {
         let inner = node.named_child(0)?;
         match inner.kind() {
             "field_source_analytical" => {
-                let expr_node = inner.child_by_field_name("expr")?;
-                let expr = self.lower_expr(expr_node)?;
-                Some(FieldSource::Analytical { expr })
-            }
-            "field_source_sampled" => {
-                let mut config = Vec::new();
-                let mut cursor = inner.walk();
-                for child in inner.named_children(&mut cursor) {
-                    if child.kind() == "field_config_entry"
-                        && let Some(key_node) = child.child_by_field_name("key")
-                    {
-                        let key = self.node_text(key_node).to_string();
-                        if let Some(val_node) = child.child_by_field_name("value")
-                            && let Some(val_expr) = self.lower_expr(val_node)
-                        {
-                            config.push((key, val_expr));
-                        }
-                    }
-                }
-                Some(FieldSource::Sampled { config })
+                self.lower_field_source_expr(inner, "analytical field source", |expr| {
+                    FieldSource::Analytical { expr }
+                })
             }
             "field_source_composed" => {
-                let expr_node = inner.child_by_field_name("expr")?;
-                let expr = self.lower_expr(expr_node)?;
-                Some(FieldSource::Composed { expr })
+                self.lower_field_source_expr(inner, "composed field source", |expr| {
+                    FieldSource::Composed { expr }
+                })
+            }
+            "field_source_sampled" => {
+                let config = self.lower_field_config(inner, "sampled field source");
+                Some(FieldSource::Sampled { config })
             }
             "field_source_imported" => {
                 let mut path: Option<String> = None;
                 let mut format: Option<String> = None;
                 let mut grid: Option<String> = None;
-                let mut cursor = inner.walk();
-                for child in inner.named_children(&mut cursor) {
-                    if child.kind() == "field_config_entry"
-                        && let Some(key_node) = child.child_by_field_name("key")
-                    {
-                        let key = self.node_text(key_node).to_string();
-                        if let Some(val_node) = child.child_by_field_name("value")
-                            && let Some(val_expr) = self.lower_expr(val_node)
-                        {
-                            match key.as_str() {
-                                "path" => {
-                                    if let ExprKind::StringLiteral(s) = val_expr.kind {
-                                        path = Some(s);
-                                    }
-                                }
-                                "format" => {
-                                    if let ExprKind::Ident(s) = val_expr.kind {
-                                        format = Some(s);
-                                    }
-                                }
-                                "grid" => {
-                                    if let ExprKind::StringLiteral(s) = val_expr.kind {
-                                        grid = Some(s);
-                                    }
-                                }
-                                _ => {
-                                    // Unknown keys are silently dropped here; the AST
-                                    // has no extras field, so they are unrecoverable at
-                                    // compile time. This is intentional: the open grammar
-                                    // provides forward-compatibility (v0.3 keys won't
-                                    // cause parse errors), while compile-phase diagnostics
-                                    // are limited to the three known fields.
-                                    //
-                                    // Note: the same applies to known keys whose value
-                                    // expression kind doesn't match expectations (e.g.
-                                    // `path = OpenVDB` instead of a string literal) — the
-                                    // field stays None and the compiler diagnoses
-                                    // "missing path" rather than "path has wrong type".
-                                }
-                            }
+                for (key, value) in self.lower_field_config(inner, "imported field source") {
+                    match (key.as_str(), value.kind) {
+                        ("path", ExprKind::StringLiteral(s)) => path = Some(s),
+                        ("format", ExprKind::Ident(s)) => format = Some(s),
+                        ("grid", ExprKind::StringLiteral(s)) => grid = Some(s),
+                        _ => {
+                            // Unknown keys are silently dropped here; the AST
+                            // has no extras field, so they are unrecoverable at
+                            // compile time. This is intentional: the open grammar
+                            // provides forward-compatibility (v0.3 keys won't
+                            // cause parse errors), while compile-phase diagnostics
+                            // are limited to the three known fields.
+                            //
+                            // Note: the same applies to known keys whose value
+                            // expression kind doesn't match expectations (e.g.
+                            // `path = OpenVDB` instead of a string literal) — the
+                            // field stays None and the compiler diagnoses
+                            // "missing path" rather than "path has wrong type".
                         }
                     }
                 }
@@ -2013,6 +1984,45 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// An analytical or composed field source: a leaf, refused as `invalid <label>` when its
+    /// expression faults.
+    fn lower_field_source_expr(
+        &mut self,
+        source: tree_sitter::Node,
+        label: &str,
+        variant: impl FnOnce(Expr) -> FieldSource,
+    ) -> Option<FieldSource> {
+        self.lower_guarded(source, label, |s| {
+            let expr = s.lower_expr(source.child_by_field_name("expr")?)?;
+            Some(variant(expr))
+        })
+    }
+
+    /// The `key = value` entries of a sampled or imported field source. Each entry is a leaf,
+    /// refused when faulty; an `ERROR` between entries is reported as a fault of the `label`
+    /// block.
+    fn lower_field_config(&mut self, block: tree_sitter::Node, label: &str) -> Vec<(String, Expr)> {
+        let mut config = Vec::new();
+        let mut cursor = block.walk();
+        for child in block.named_children(&mut cursor) {
+            match child.kind() {
+                "field_config_entry" => {
+                    let entry = self.lower_guarded(child, "field config entry", |s| {
+                        let key = s.node_text(child.child_by_field_name("key")?).to_string();
+                        let value = s.lower_expr(child.child_by_field_name("value")?)?;
+                        Some((key, value))
+                    });
+                    config.extend(entry);
+                }
+                "ERROR" => {
+                    self.push_fault_error_with_excerpt(child, &format!("syntax error in {label}"));
+                }
+                _ => {}
+            }
+        }
+        config
+    }
+
     fn lower_purpose(&mut self, node: tree_sitter::Node) -> Option<PurposeDef> {
         let name_node = node.child_by_field_name("name")?;
         let name = self.node_text(name_node).to_string();
@@ -2020,6 +2030,7 @@ impl<'a> Lowering<'a> {
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
         let params = self.lower_purpose_params(node);
+        self.report_frame_faults(node);
         let (members, pragmas, defaults, structures) = self.lower_purpose_members(node);
 
         Some(PurposeDef {
@@ -2045,6 +2056,7 @@ impl<'a> Lowering<'a> {
 
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
+        self.report_frame_faults(node);
 
         let MemberList {
             pragmas,
@@ -2336,17 +2348,15 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn lower_purpose_params(&self, node: tree_sitter::Node) -> Vec<PurposeParam> {
-        let mut params = Vec::new();
+    /// Each `purpose_param` is a leaf: a faulty one is refused and reported, never lowered.
+    fn lower_purpose_params(&mut self, node: tree_sitter::Node) -> Vec<PurposeParam> {
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.kind() == "purpose_param"
-                && let Some(param) = self.lower_purpose_param(child)
-            {
-                params.push(param);
-            }
-        }
-        params
+        node.children(&mut cursor)
+            .filter(|child| child.kind() == "purpose_param")
+            .filter_map(|child| {
+                self.lower_guarded(child, "purpose parameter", |s| s.lower_purpose_param(child))
+            })
+            .collect()
     }
 
     fn lower_purpose_param(&self, node: tree_sitter::Node) -> Option<PurposeParam> {
@@ -2800,6 +2810,7 @@ impl<'a> Lowering<'a> {
 
         // Extract optional trait bounds (as TraitBoundRef with type args)
         let trait_bounds = self.find_trait_bound_refs(node);
+        self.report_frame_faults(node);
 
         let MemberList {
             members, pragmas, ..
@@ -2829,6 +2840,7 @@ impl<'a> Lowering<'a> {
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
         let trait_bounds = self.find_trait_bound_refs(node);
+        self.report_frame_faults(node);
         let MemberList {
             members, pragmas, ..
         } = self.lower_container_members(node, &OCCURRENCE_BODY);
@@ -2851,8 +2863,10 @@ impl<'a> Lowering<'a> {
     // ── Guarded block lowering ─────────────────────────────────
 
     fn lower_guarded_block(&mut self, node: tree_sitter::Node) -> Option<MemberDecl> {
-        let condition_node = node.child_by_field_name("condition")?;
-        let condition = self.lower_expr(condition_node)?;
+        let condition = node
+            .child_by_field_name("condition")
+            .and_then(|condition| self.lower_expr(condition));
+        self.report_frame_faults(node);
 
         // The `where` body is the first member body; an `else` body is the second. Pragmas
         // are rejected (GUARDED_BLOCK), so only the members are kept.
@@ -2866,7 +2880,7 @@ impl<'a> Lowering<'a> {
             .collect();
 
         Some(MemberDecl::GuardedGroup(GuardedGroupDecl {
-            condition,
+            condition: condition?,
             members: main_members,
             else_members,
             span: self.span(node),

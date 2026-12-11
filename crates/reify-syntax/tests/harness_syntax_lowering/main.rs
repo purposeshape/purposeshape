@@ -4,6 +4,7 @@ mod annotation_after_member_lowering_tests;
 mod auto_binding_sites_lowering_tests;
 mod aux_at_lowering_tests;
 mod binder_body_precedence_lowering_tests;
+mod container_frame_fault_lowering_tests;
 mod enum_named_field_lowering_tests;
 mod enum_type_param_lowering_tests;
 mod fault_backstop_lowering_tests;

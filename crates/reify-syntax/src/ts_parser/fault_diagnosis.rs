@@ -19,17 +19,20 @@
 //! - [`last_let_anchor_before`] — the nearest preceding anchor for a given fault, by binary
 //!   search over that source-ordered table.
 //! - [`MAX_DIAGNOSTICS`] — the per-`ERROR`-node budget those reports are spent against.
-//! - [`first_error_or_missing_descendant`] — the first fault in a subtree, where every
-//!   narrowed single-fault report is located.
+//! - [`first_error_or_missing_descendant`] — the first fault in a subtree, and
+//!   [`fault_anchor`], the one rule locating every narrowed single-fault report there.
 //! - [`node_ids`] — the id set behind the walks' O(1) test for a `skipped` child.
 //!
-//! The exception is [`fault_backstop`], INV-SF-7's safety half at module level: one error for
-//! each faulty top-level unit that no emitted error touches, so a CST fault never parses
-//! silently. It is the one place here that words a diagnostic, and it words it by the unit's
-//! kind alone (`syntax error in <kind>`): no source excerpt, and no claim about the cause.
+//! Two functions word a diagnostic, each from CST kinds and grammar fields alone: no source
+//! excerpt, and no claim about the cause.
 //!
-//! Everything here takes a bare `tree_sitter::Node` (and, for the backstop, the errors
-//! already emitted) and reads no lowering state. The policy that consumes the `ERROR`-node
+//! - [`fault_backstop`], INV-SF-7's safety half at module level: one error for each faulty
+//!   top-level unit that no emitted error touches, so a CST fault never parses silently.
+//! - [`frame_fault_reports`]: one report for each faulty part of a container's frame (header,
+//!   braces, guard condition) that no emitted error touches, named by what it breaks.
+//!
+//! Everything here takes a bare `tree_sitter::Node` (and, for those two, the errors already
+//! emitted) and reads no lowering state. The policy that consumes the `ERROR`-node
 //! facts, meaning which fault earns which message and how the budget is spent, stays with
 //! `Lowering::diagnose_error_node`.
 
@@ -37,6 +40,8 @@ use std::collections::HashSet;
 
 use reify_ast::{ParseError, ParseErrorKind};
 use reify_core::SourceSpan;
+
+use crate::member_continuation::member_bodies;
 
 /// Upper bound on diagnostics from a single `ERROR` node, so a badly broken file cannot bury
 /// its first real error under recovery noise. Truncation is always announced — never silent.
@@ -385,7 +390,7 @@ pub(super) fn fault_backstop(
 ) -> Vec<ParseError> {
     faulty_units(root, debris)
         .into_iter()
-        .filter(|unit| !errors.iter().any(|e| touches(e.span, unit.region)))
+        .filter(|unit| untouched(errors, unit.region))
         .map(|unit| {
             ParseError::new(
                 ParseErrorKind::UnattributedFault,
@@ -399,6 +404,12 @@ pub(super) fn fault_backstop(
         .collect()
 }
 
+/// Where a report about the faulty `node` is located: its first fault, or `node` itself in
+/// the defensive case where none lies below it.
+pub(super) fn fault_anchor(node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
+    first_error_or_missing_descendant(node).unwrap_or(node)
+}
+
 /// One region of the tree that some error must touch, and the fault to report if none does.
 struct FaultUnit<'t> {
     region: tree_sitter::Node<'t>,
@@ -407,8 +418,10 @@ struct FaultUnit<'t> {
 
 impl<'t> FaultUnit<'t> {
     fn located_in(region: tree_sitter::Node<'t>, fault_in: tree_sitter::Node<'t>) -> Self {
-        let anchor = first_error_or_missing_descendant(fault_in).unwrap_or(fault_in);
-        FaultUnit { region, anchor }
+        FaultUnit {
+            region,
+            anchor: fault_anchor(fault_in),
+        }
     }
 }
 
@@ -437,6 +450,12 @@ fn faulty_units<'t>(
     units
 }
 
+/// Does no element of `errors` touch `node`? The one dedupe rule of both functions that
+/// word a diagnostic here.
+fn untouched(errors: &[ParseError], node: tree_sitter::Node<'_>) -> bool {
+    !errors.iter().any(|e| touches(e.span, node))
+}
+
 /// Does `span` overlap or abut `node`? Inclusive at both ends, so a zero-width span (a
 /// MISSING token) at the node's edge counts.
 fn touches(span: SourceSpan, node: tree_sitter::Node<'_>) -> bool {
@@ -449,6 +468,125 @@ fn fault_context(kind: &str) -> String {
     match kind {
         "ERROR" => "source file".to_string(),
         _ => kind.replace('_', " "),
+    }
+}
+
+/// A faulty part of a container's frame, and the message naming what it breaks.
+pub(super) struct FrameFaultReport<'t> {
+    /// The faulty frame child. The report is located at its [`fault_anchor`].
+    pub(super) part: tree_sitter::Node<'t>,
+    pub(super) message: String,
+}
+
+/// A report for each faulty part of `container`'s frame that no element of `emitted`
+/// touches, in source order (docs/prds/v0_6/syntax-lowering-contract.md η, §7 "Header faults
+/// named"; INV-SF-7).
+///
+/// The frame is `container`'s direct children outside its member bodies: header parts,
+/// braces, purpose params, a guard's condition. Each faulty one is worded by [`FramePart`];
+/// the lowering locates and emits it through its one fault-message rule, so a cause-specific
+/// remedy reaches frame faults too. A body fault is its member list's to report, so a header
+/// fault is reported beside it and neither is doubled.
+pub(super) fn frame_fault_reports<'t>(
+    container: tree_sitter::Node<'t>,
+    emitted: &[ParseError],
+) -> Vec<FrameFaultReport<'t>> {
+    let mut reports = Vec::new();
+    let mut cursor = container.walk();
+    if !is_faulty(container) || !cursor.goto_first_child() {
+        return reports;
+    }
+    let body_members: Vec<_> = member_bodies(container)
+        .iter()
+        .flat_map(|body| body.members().iter().copied())
+        .collect();
+    let body_ids = node_ids(&body_members);
+    let context = fault_context(container.kind());
+    // A cursor walk, never `child(i)` / `field_name_for_child(i)`: each is O(i) in
+    // tree-sitter 0.24, and a container's members are its direct children.
+    loop {
+        let part = cursor.node();
+        if !body_ids.contains(&part.id()) && is_faulty(part) && untouched(emitted, part) {
+            let field = cursor.field_name();
+            reports.push(FrameFaultReport {
+                part,
+                message: FramePart::of(container, part, field).message(&context),
+            });
+        }
+        if !cursor.goto_next_sibling() {
+            return reports;
+        }
+    }
+}
+
+/// The containers whose grammar has `optional(seq(':', $.trait_bound_list))`.
+const TRAIT_BOUND_CONTAINERS: &[&str] = &[
+    "structure_definition",
+    "occurrence_definition",
+    "trait_declaration",
+];
+
+/// What a faulty frame child of a container breaks, read from CST kinds and fields alone.
+enum FramePart<'t> {
+    /// An anonymous token recovery inserted, named by the token itself.
+    MissingToken {
+        token: &'t str,
+    },
+    /// A node recovery inserted into a grammar field, named by that field.
+    MissingField {
+        field: &'static str,
+    },
+    TypeParameterList,
+    TraitBoundList,
+    /// Any other frame fault: recovery debris among the header parts.
+    Header,
+}
+
+impl<'t> FramePart<'t> {
+    fn of(
+        container: tree_sitter::Node<'_>,
+        child: tree_sitter::Node<'t>,
+        field: Option<&'static str>,
+    ) -> Self {
+        if child.is_missing() {
+            return match (child.is_named(), field) {
+                (false, _) => FramePart::MissingToken {
+                    token: child.kind(),
+                },
+                (true, Some(field)) => FramePart::MissingField { field },
+                (true, None) => FramePart::Header,
+            };
+        }
+        match child.kind() {
+            "type_parameters" => FramePart::TypeParameterList,
+            "trait_bound_list" => FramePart::TraitBoundList,
+            "ERROR" if Self::is_trait_bound_debris(container, child) => FramePart::TraitBoundList,
+            _ => FramePart::Header,
+        }
+    }
+
+    /// An `ERROR` opening on `:` or `+` in a container that can carry a trait bound list: a
+    /// bound list left empty or dangling.
+    fn is_trait_bound_debris(
+        container: tree_sitter::Node<'_>,
+        error: tree_sitter::Node<'_>,
+    ) -> bool {
+        TRAIT_BOUND_CONTAINERS.contains(&container.kind())
+            && error
+                .child(0)
+                .is_some_and(|token| matches!(token.kind(), ":" | "+"))
+    }
+
+    fn message(&self, context: &str) -> String {
+        match self {
+            FramePart::MissingToken { token } => format!("missing '{token}' in {context}"),
+            FramePart::MissingField { field } => {
+                format!("missing {} in {context}", field.replace('_', " "))
+            }
+            FramePart::TypeParameterList => "syntax error in type parameter list".to_string(),
+            FramePart::TraitBoundList => "syntax error in trait bound list".to_string(),
+            FramePart::Header => format!("syntax error in {context} header"),
+        }
     }
 }
 
@@ -922,7 +1060,7 @@ mod tests {
                 fault_backstop(root, &debris, &[on_last]).is_empty(),
                 "one report anywhere in the root covers all of its debris",
             );
-            let first = first_error_or_missing_descendant(faulty[0]).unwrap_or(faulty[0]);
+            let first = fault_anchor(faulty[0]);
             assert_eq!(
                 rendered(&fault_backstop(root, &debris, &[])),
                 vec![(
@@ -959,6 +1097,78 @@ mod tests {
                 !is_faulty(structure),
                 "the clean `structure S {{}}` must not count as faulty",
             );
+        });
+    }
+
+    fn rendered_frame(reports: &[FrameFaultReport<'_>]) -> Vec<(String, u32, u32)> {
+        reports
+            .iter()
+            .map(|r| {
+                let (start, end) = byte_range(r.part);
+                (r.message.clone(), start, end)
+            })
+            .collect()
+    }
+
+    /// The container a fixture declares first.
+    fn first_container<'t>(root: tree_sitter::Node<'t>) -> tree_sitter::Node<'t> {
+        root.child(0).expect("premise: the root has a child")
+    }
+
+    /// A faulty frame part is reported once, unless an emitted error touches it: by the
+    /// same inclusive rule as the backstop, so a header report is never doubled.
+    #[test]
+    fn frame_fault_reports_skips_a_part_an_emitted_error_touches() {
+        let source = "structure S junk { param a : Real }";
+        let junk = source.find("junk").expect("fixture holds `junk`");
+        with_root(source, |root| {
+            let container = first_container(root);
+            let reports = frame_fault_reports(container, &[]);
+            assert_eq!(
+                reports.len(),
+                1,
+                "premise: one faulty frame part, got {:?}",
+                rendered_frame(&reports),
+            );
+            assert_eq!(
+                reports[0].message,
+                "syntax error in structure definition header"
+            );
+            let (start, end) = byte_range(reports[0].part);
+            assert!(
+                start as usize <= junk && junk < end as usize,
+                "the part must hold `junk`: {:?}",
+                rendered_frame(&reports),
+            );
+
+            let touching = parse_error(end as usize, end as usize);
+            assert!(
+                frame_fault_reports(container, &[touching]).is_empty(),
+                "an error touching the part must suppress its report",
+            );
+            let disjoint = parse_error(0, 1);
+            assert_eq!(
+                frame_fault_reports(container, &[disjoint]).len(),
+                1,
+                "a disjoint error must not suppress the report",
+            );
+        });
+    }
+
+    /// A body member's fault is its member list's to report, never the frame's.
+    #[test]
+    fn frame_fault_reports_leave_a_body_fault_to_the_member_list() {
+        with_root("structure S { param a : Real = ) }", |root| {
+            let container = first_container(root);
+            assert!(is_faulty(container), "premise: the container is faulty");
+            assert_eq!(rendered_frame(&frame_fault_reports(container, &[])), vec![]);
+        });
+    }
+
+    #[test]
+    fn frame_fault_reports_are_empty_for_a_clean_container() {
+        with_root("structure S : A { param a : Real }", |root| {
+            assert!(frame_fault_reports(first_container(root), &[]).is_empty());
         });
     }
 
