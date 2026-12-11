@@ -930,12 +930,14 @@ _row4_confine_apply_quota() {
 
 # ============================================================================
 # Cycle SLICE-HYGIENE (task 8826) — the suite's systemd writes leave no
-# persistent drop-in under ~/.config/systemd/user.control.  Always runs: a
-# logging systemctl stub in $WORK shadows the real one, so no unit is created
-# and no PSI or cgroup substrate is needed.  $WORK is removed by _cleanup_all.
+# persistent drop-in under ~/.config/systemd/user.control, and land only in
+# this run's private slices.  Always runs: a logging systemctl stub in $WORK
+# shadows the real one, and the slice check only resolves names, so no unit
+# is created and no PSI or cgroup substrate is needed.  $WORK is removed by
+# _cleanup_all.
 # ============================================================================
 echo ""
-echo "--- Cycle SLICE-HYGIENE: the confined-parent quota is a runtime property (always-on) ---"
+echo "--- Cycle SLICE-HYGIENE: runtime-only slice properties, private slices (always-on) ---"
 
 _slice_hygiene_bin="$WORK/slice-hygiene-bin"
 _slice_hygiene_log="$WORK/slice-hygiene.log"
@@ -960,6 +962,16 @@ _slice_hygiene_quota_is_runtime() {
 }
 assert "QUOTA-RUNTIME-1: _row4_confine_apply_quota sets the parent's CPUQuota with set-property --runtime, never persistently" \
     _slice_hygiene_quota_is_runtime
+
+# SLICE-ISOLATION-1: what an unprefixed cpu-governed-exec.sh spawn inherits
+# (FIXTURE-5, FIXTURE-6, ROW1-2 pass no REIFY_CPU_GOVERN_SLICE_*).  It must
+# resolve this run's private slices, never the production role slices, or the
+# suite re-weights and places scopes in df-reify-governed-agents.slice.
+_slice_isolation_want="reify-govtest$$-agents.slice reify-govtest$$-merge.slice"
+_slice_isolation_got="$(bash -c 'source "$1"; printf "%s %s\n" "$(cgroup_role_slice task)" "$(cgroup_role_slice merge)"' \
+    _ "$LIB_CGROUP" 2>&1 || true)"
+assert "SLICE-ISOLATION-1: an unprefixed wrapper spawn resolves the private slices '${_slice_isolation_want}' (got '${_slice_isolation_got}')" \
+    test "$_slice_isolation_got" = "$_slice_isolation_want"
 
 # Private test slice names — siblings under the unique per-run parent
 # reify-govtest$$.slice ($$ = this script's PID).  Shared across Cycle ROW1 /
