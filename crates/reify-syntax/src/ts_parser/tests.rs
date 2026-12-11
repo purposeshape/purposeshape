@@ -1558,8 +1558,15 @@ fn parse_ad_hoc_selector_multiple_args() {
 //
 // A direct call observes the body loop outside the connect leaf's `lower_guarded`. A body
 // fault that parse() does reach is pinned at the public seam instead, in
-// harness_syntax::check_and_lower_fault_location_tests. Grammar drift, the only route to a
-// body loop's catch-all arm, is caught by harness_syntax_grammar::grammar_contract_tests.
+// harness_syntax::check_and_lower_fault_location_tests.
+//
+// Grammar drift is the only route to a body loop's catch-all arm. The contract test
+// harness_syntax_grammar::grammar_contract_tests catches it only for the containers
+// `grammar_contract::handled_child_kinds` lists: the member-list specs and source_file.
+// connect_body is not among them: it runs its own loop and is an EXCLUDED_CONTAINERS row.
+// Neither the contract test nor any test here reaches its catch-all arm, so a kind the
+// grammar adds to connect_body surfaces only at runtime, as an
+// `unexpected '<kind>' in connect body` error.
 
 /// Helper: parse source with tree-sitter and find the first node of a given kind.
 fn find_node_by_kind<'a>(
