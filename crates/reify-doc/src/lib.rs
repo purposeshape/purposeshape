@@ -1,4 +1,5 @@
-//! Foundational data model for the `reify doc` tool — pure data, no formatters yet.
+//! The `reify doc` tool's data model and its HTML, Markdown and JSON formatters,
+//! which render the model through one shared format-neutral view.
 //!
 //! This crate provides serde-friendly model types that represent the documentation
 //! surface of a compiled Reify module. It is intentionally dependency-free beyond
