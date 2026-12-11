@@ -127,7 +127,7 @@ mod tests {
     use super::*;
     use crate::cross_refs::CrossRefs;
     use crate::expr_text::ExprText;
-    use crate::model::{AnnotationDoc, ItemDoc, ItemHeader, ItemKind};
+    use crate::model::{AnnotationDoc, ItemDoc, ItemHeader, ItemKind, ParamDoc, PortDoc};
 
     fn ann(name: &str, args: &[&str]) -> AnnotationDoc {
         AnnotationDoc {
@@ -351,5 +351,121 @@ mod tests {
             ]
         );
         assert!(toc_groups(&[]).is_empty());
+    }
+
+    fn param(name: &str, dimension: Option<&str>) -> ParamDoc {
+        ParamDoc {
+            name: name.into(),
+            doc: None,
+            type_repr: "Length".into(),
+            dimension: dimension.map(Into::into),
+            default_repr: None,
+            annotations: vec![],
+        }
+    }
+
+    fn port(name: &str, kind: Option<&str>, members: &[&str]) -> PortDoc {
+        PortDoc {
+            name: name.into(),
+            kind: kind.map(Into::into),
+            direction: "out".into(),
+            type_name: "MechanicalPort".into(),
+            members: strings(members),
+        }
+    }
+
+    #[test]
+    fn params_table_is_absent_without_params() {
+        assert_eq!(params_table(&[]), None);
+    }
+
+    #[test]
+    fn params_table_owns_the_title_columns_and_cells() {
+        let default = ExprText::Source("100 mm".into());
+        let params = [ParamDoc {
+            name: "length".into(),
+            doc: Some(" Bolt length. ".into()),
+            type_repr: "Length".into(),
+            dimension: Some("length".into()),
+            default_repr: Some(default.clone()),
+            annotations: vec![ann("solver_hint", &["\"discrete\""])],
+        }];
+        let table = params_table(&params).expect("one param gives a table");
+
+        assert_eq!(table.title, "Parameters");
+        assert_eq!(
+            table.columns,
+            ["Name", "Type", "Dimension", "Default", "Description"]
+        );
+        assert_eq!(
+            table.rows,
+            vec![[
+                Cell::Code("length"),
+                Cell::Code("Length"),
+                Cell::Text("length".into()),
+                Cell::Expr(&default),
+                Cell::Described {
+                    text: "Bolt length.",
+                    note: Some("hint: discrete".into()),
+                },
+            ]]
+        );
+    }
+
+    #[test]
+    fn params_table_marks_absent_values_missing() {
+        let params = [param("diameter", None)];
+        let table = params_table(&params).expect("one param gives a table");
+
+        assert_eq!(
+            table.rows,
+            vec![[
+                Cell::Code("diameter"),
+                Cell::Code("Length"),
+                Cell::Missing,
+                Cell::Missing,
+                Cell::Described {
+                    text: "",
+                    note: None,
+                },
+            ]]
+        );
+    }
+
+    #[test]
+    fn ports_table_is_absent_without_ports() {
+        assert_eq!(ports_table(&[]), None);
+    }
+
+    #[test]
+    fn ports_table_owns_the_title_columns_and_cells() {
+        let ports = [port("head", Some("mechanical"), &["d"])];
+        let table = ports_table(&ports).expect("one port gives a table");
+
+        assert_eq!(table.title, "Ports");
+        assert_eq!(table.columns, ["Name", "Kind", "Role", "Type", "Description"]);
+        assert_eq!(
+            table.rows,
+            vec![[
+                Cell::Code("head"),
+                Cell::Text("mechanical".into()),
+                Cell::Text("out".into()),
+                Cell::Code("MechanicalPort"),
+                Cell::Text("d".into()),
+            ]]
+        );
+    }
+
+    #[test]
+    fn ports_table_marks_absent_values_missing_and_joins_members() {
+        let ports = [
+            port("frame", None, &[]),
+            port("pwr", None, &["voltage", "current"]),
+        ];
+        let table = ports_table(&ports).expect("two ports give a table");
+
+        assert_eq!(table.rows[0][1], Cell::Missing);
+        assert_eq!(table.rows[0][4], Cell::Missing);
+        assert_eq!(table.rows[1][4], Cell::Text("voltage, current".into()));
     }
 }

@@ -372,7 +372,7 @@ fn parameters_table_renders() {
                     name: "length".into(),
                     doc: Some("Bolt length.".into()),
                     type_repr: "Length".into(),
-                    dimension: None,
+                    dimension: Some("length".into()),
                     default_repr: Some(ExprText::Source("100 mm".into())),
                     annotations: vec![],
                 },
@@ -403,15 +403,15 @@ fn parameters_table_renders() {
         "alignment row missing:\n{out}"
     );
     assert!(
-        out.contains("`length`") && out.contains("`Length`"),
-        "name+type cells missing:\n{out}"
+        out.lines()
+            .any(|l| l == "| `length` | `Length` | length | `100 mm` | Bolt length. |"),
+        "length row (with its Dimension cell) missing:\n{out}"
     );
-    assert!(out.contains("`100 mm`"), "default cell missing:\n{out}");
-    // diameter row has em-dash for missing default.
+    // diameter has no dimension and no default: em-dashes in both cells.
     assert!(
         out.lines()
-            .any(|l| l.contains("`diameter`") && l.contains("—")),
-        "em-dash for empty default missing:\n{out}"
+            .any(|l| l == "| `diameter` | `Length` | — | — |  |"),
+        "diameter row with em-dash Dimension and Default missing:\n{out}"
     );
 }
 
@@ -463,7 +463,7 @@ fn ports_table_renders() {
             ports: vec![
                 PortDoc {
                     name: "pwr_in".into(),
-                    kind: None,
+                    kind: Some("electrical".into()),
                     direction: "in".into(),
                     type_name: "Power".into(),
                     members: vec!["voltage".into(), "current".into()],
@@ -493,8 +493,15 @@ fn ports_table_renders() {
         "alignment row missing:\n{out}"
     );
     assert!(
-        out.contains("`pwr_in`") && out.contains("`Power`"),
-        "name+type cells missing:\n{out}"
+        out.lines()
+            .any(|l| l == "| `pwr_in` | electrical | in | `Power` | voltage, current |"),
+        "pwr_in row (with its Kind cell) missing:\n{out}"
+    );
+    // data_out has no kind and no members: em-dashes in both cells.
+    assert!(
+        out.lines()
+            .any(|l| l == "| `data_out` | — | out | `Signal` | — |"),
+        "data_out row with em-dash Kind and Description missing:\n{out}"
     );
     // direction maps to Role column.
     assert!(
@@ -2333,7 +2340,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                                 name: "length".into(),
                                 doc: Some("Bolt length.".into()),
                                 type_repr: "Length".into(),
-                                dimension: None,
+                                dimension: Some("length".into()),
                                 default_repr: Some(ExprText::Source("100 mm".into())),
                                 annotations: vec![AnnotationDoc {
                                     name: "solver_hint".into(),
@@ -2344,7 +2351,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                                 name: "diameter".into(),
                                 doc: None,
                                 type_repr: "Length".into(),
-                                dimension: None,
+                                dimension: Some("length".into()),
                                 default_repr: Some(ExprText::Source("M8".into())),
                                 annotations: vec![],
                             },
@@ -2373,7 +2380,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                         params: vec![],
                         ports: vec![PortDoc {
                             name: "pwr_in".into(),
-                            kind: None,
+                            kind: Some("electrical".into()),
                             direction: "in".into(),
                             type_name: "Power".into(),
                             members: vec!["voltage".into(), "current".into()],
