@@ -101,6 +101,7 @@ fn find_annotation<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a Anno
 mod tests {
     use super::*;
     use crate::cross_refs::CrossRefs;
+    use crate::expr_text::ExprText;
     use crate::model::{AnnotationDoc, ItemDoc, ItemHeader, ItemKind};
 
     fn ann(name: &str, args: &[&str]) -> AnnotationDoc {
@@ -110,7 +111,7 @@ mod tests {
         }
     }
 
-    fn function_item(name: &str, annotations: Vec<AnnotationDoc>) -> ItemDoc {
+    fn item(name: &str, annotations: Vec<AnnotationDoc>, kind: ItemKind) -> ItemDoc {
         ItemDoc {
             header: ItemHeader {
                 name: name.into(),
@@ -119,10 +120,71 @@ mod tests {
                 annotations,
                 pragmas: vec![],
             },
-            kind: ItemKind::Function {
+            kind,
+        }
+    }
+
+    fn function_item(name: &str, annotations: Vec<AnnotationDoc>) -> ItemDoc {
+        item(
+            name,
+            annotations,
+            ItemKind::Function {
                 signature: format!("fn {name}()"),
             },
+        )
+    }
+
+    fn structure_kind() -> ItemKind {
+        ItemKind::Structure {
+            params: vec![],
+            ports: vec![],
+            constraints: vec![],
+            sub_components: vec![],
+            realizations: vec![],
+            meta: vec![],
         }
+    }
+
+    /// One item of every `ItemKind`, plus two structures out of name order.
+    fn one_item_of_every_kind() -> Vec<ItemDoc> {
+        let expr = || ExprText::Source("1".into());
+        vec![
+            item("Zeta", vec![], structure_kind()),
+            item("Purp", vec![], ItemKind::Purpose {
+                expr_repr: expr(),
+                direction: "minimize".into(),
+            }),
+            function_item("compute", vec![]),
+            item("Alpha", vec![], structure_kind()),
+            item("mm", vec![], ItemKind::Unit {
+                base_unit: "Metre".into(),
+                scale: "0.001".into(),
+            }),
+            item("Color", vec![], ItemKind::Enum {
+                variants: vec!["Red".into()],
+            }),
+            item("Rigid", vec![], ItemKind::Trait {
+                type_params: vec![],
+                members: vec![],
+            }),
+            item("Alias", vec![], ItemKind::TypeAlias {
+                type_params: vec![],
+                type_repr: "Real".into(),
+            }),
+            item("Motion", vec![], ItemKind::Occurrence {
+                params: vec![],
+                ports: vec![],
+                constraints: vec![],
+                sub_components: vec![],
+                realizations: vec![],
+                meta: vec![],
+            }),
+            item("gap", vec![], ItemKind::Field {
+                type_repr: "Length".into(),
+                default_repr: None,
+            }),
+            item("Positive", vec![], ItemKind::ConstraintDef { expr_repr: expr() }),
+        ]
     }
 
     fn strings(names: &[&str]) -> Vec<String> {
@@ -221,5 +283,48 @@ mod tests {
         assert_eq!(deprecation(&anns), Some("first"));
         assert_eq!(optimized_target(&anns), Some("mass"));
         assert_eq!(solver_hint(&anns), Some("discrete"));
+    }
+
+    fn group_names<'a>(groups: &[(&'static str, Vec<&'a ItemDoc>)]) -> Vec<(&'static str, Vec<&'a str>)> {
+        groups
+            .iter()
+            .map(|(label, items)| (*label, items.iter().map(|i| i.name()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn toc_groups_follow_the_fixed_group_order_with_items_by_name() {
+        let items = one_item_of_every_kind();
+        let refs: Vec<&ItemDoc> = items.iter().collect();
+
+        assert_eq!(
+            group_names(&toc_groups(&refs)),
+            vec![
+                ("Traits", vec!["Rigid"]),
+                ("Structures", vec!["Alpha", "Zeta"]),
+                ("Occurrences", vec!["Motion"]),
+                ("Enums", vec!["Color"]),
+                ("Functions", vec!["compute"]),
+                ("Constants", vec!["Alias", "Positive", "Purp", "gap", "mm"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn toc_groups_omit_groups_without_items() {
+        let items = one_item_of_every_kind();
+        let refs: Vec<&ItemDoc> = items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::Structure { .. } | ItemKind::Function { .. }))
+            .collect();
+
+        assert_eq!(
+            group_names(&toc_groups(&refs)),
+            vec![
+                ("Structures", vec!["Alpha", "Zeta"]),
+                ("Functions", vec!["compute"]),
+            ]
+        );
+        assert!(toc_groups(&[]).is_empty());
     }
 }
