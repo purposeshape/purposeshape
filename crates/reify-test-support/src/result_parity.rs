@@ -1,12 +1,20 @@
 //! C4's runtime written-equals-declared key-set check for Rust result builders
 //! (`docs/prds/v0_6/trampoline-decode-and-result-build.md` §4 C4).
+//! It and [`disposition_partition`], C1′'s check that a producer's
+//! field-disposition declaration partitions the same fields
+//! (`docs/prds/v0_6/result-field-vacuity-closure.md` §4), are INV-PD-2's
+//! test-side checks of a result structure's declared field set.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use reify_core::Type;
-use reify_ir::field_disposition::UndeclaredWrite;
-use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureRegistry, Value};
+use reify_ir::field_disposition::{
+    FieldDispositionDeclaration, FieldDispositionPartitionError, UndeclaredWrite,
+};
+use reify_ir::{
+    MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureMeta, StructureRegistry, Value,
+};
 
 /// The engine's overlay keys: attached to an evaluated instance's fields map,
 /// never declared by its structure.
@@ -71,11 +79,7 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
     let meta = registry
         .meta_for(data)
         .unwrap_or_else(|| panic!("structure {:?} is not registered", data.type_name));
-    let declared_names: Vec<&str> = meta
-        .field_layout
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
+    let declared_names = declared_field_names(meta);
     let declared: BTreeSet<&str> = declared_names.iter().copied().collect();
     let written: BTreeSet<&str> = data
         .fields
@@ -118,6 +122,32 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
             stale_undeclared_writes,
         })
     }
+}
+
+/// C1′ invariant 1 for `decl`: its populated, degraded and allowlisted sets
+/// partition the fields its structure declares in `registry`.
+///
+/// # Panics
+///
+/// When `decl.structure` is not registered: a broken test precondition, not a
+/// partition failure.
+pub fn disposition_partition(
+    registry: &StructureRegistry,
+    decl: &FieldDispositionDeclaration,
+) -> Result<(), FieldDispositionPartitionError> {
+    let meta = registry
+        .id_for(decl.structure)
+        .and_then(|id| registry.meta(id))
+        .unwrap_or_else(|| panic!("structure {:?} is not registered", decl.structure));
+    decl.check_partition(&declared_field_names(meta))
+}
+
+/// The fields `meta`'s structure declares, in layout order.
+fn declared_field_names(meta: &StructureMeta) -> Vec<&str> {
+    meta.field_layout
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect()
 }
 
 /// A registry whose `structure` declares `source`'s field set edited by `edit`,
@@ -357,7 +387,10 @@ mod tests {
         let err = disposition_partition(&registry_declaring("Res", &["a", "b", "c", "d"]), &DECL)
             .expect_err("a registered field with no disposition must break the partition");
         assert_eq!(err.missing, ["d"]);
-        assert!(err.overlapping.is_empty() && err.stale.is_empty(), "{err:?}");
+        assert!(
+            err.overlapping.is_empty() && err.stale.is_empty(),
+            "{err:?}"
+        );
     }
 
     #[test]
