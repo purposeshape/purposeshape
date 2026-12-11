@@ -71,6 +71,7 @@ LOCK_CHARTER_GUARD = "scripts/lock-charter-guard.sh"
 LOCK_CHARTER_EXTS = re.compile(r'^_EXTS="', re.MULTILINE)
 OFF_ALLOWLIST_EXTENSION = "zzprobe"
 OFF_ALLOWLIST_PATH = f"docs/zz-probe.{OFF_ALLOWLIST_EXTENSION}"
+ALLOWLISTED_PATH = "docs/zz-probe.md"
 
 
 def tearDownModule():
@@ -292,7 +293,7 @@ SELECTION_SCENARIOS = {
     "staged added path outside the allowlist": SelectionScenario(
         "staged", staged(OFF_ALLOWLIST_PATH), (*STAGED_WHOLE_TREE, LOCK_CHARTER)
     ),
-    "staged added allowlisted path": SelectionScenario("staged", staged("docs/zz-probe.md"), STAGED_WHOLE_TREE),
+    "staged added allowlisted path": SelectionScenario("staged", staged(ALLOWLISTED_PATH), STAGED_WHOLE_TREE),
     "staged deletion": SelectionScenario(
         "staged",
         lambda c: c.git("rm", "-q", "--", "crates/reify-doc/src/util.rs"),
@@ -447,12 +448,12 @@ class TestLockCharterSelectionFollowsTheAllowlist(InClone):
     CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     def selected(self, scope, env=None):
-        """(the record's leaves, the direct outcome), after the record==text-plan and stderr checks."""
+        """(the record's leaves, the direct outcome, the record), after the record==text-plan and stderr checks."""
         record, py, shim = self.side_by_side(scope, env)
         leaves = python_leaves(record)
         self.assertEqual(leaves, plan_leaves(shim.stdout), f"{scope}: record vs text-plan leaves")
         self.assert_record_stderr_within_plan_stderr(py, shim, scope)
-        return leaves, py
+        return leaves, py, record
 
     def allow_extension(self, extension):
         """Commit the clone's guard with `extension` first on its _EXTS allowlist."""
@@ -468,7 +469,7 @@ class TestLockCharterSelectionFollowsTheAllowlist(InClone):
             with self.subTest(scope=scope):
                 self.clone.reset()
                 change(self.clone)
-                leaves, py = self.selected(scope)
+                leaves, py, _ = self.selected(scope)
                 self.assertIn(LOCK_CHARTER, leaves)
                 self.assertTrue(
                     warnings_naming(py, OFF_ALLOWLIST_PATH, LOCK_CHARTER_GUARD),
@@ -478,9 +479,35 @@ class TestLockCharterSelectionFollowsTheAllowlist(InClone):
                 self.clone.reset()
                 self.allow_extension(OFF_ALLOWLIST_EXTENSION)
                 change(self.clone)
-                leaves, py = self.selected(scope)
+                leaves, py, _ = self.selected(scope)
                 self.assertNotIn(LOCK_CHARTER, leaves)
                 self.assertNotIn(OFF_ALLOWLIST_PATH, py.stderr)
+
+    def test_a_failing_added_path_diff_selects_the_guard(self):
+        branch_commit(ALLOWLISTED_PATH)(self.clone)
+        diff = FailingGit("added-path diff", "--no-renames --diff-filter=A")
+        with tempfile.TemporaryDirectory() as scratch:
+            leaves, py, record = self.selected("branch", diff.env(Path(scratch)))
+        self.assertIsNone(record["scope"]["widened"], "premise: only the added-path diff failed")
+        self.assertIn(LOCK_CHARTER, leaves)
+        self.assertTrue(
+            warnings_naming(py, diff.reason, LOCK_CHARTER[0]),
+            f"a fail-wide warning carries git's reason and the leaf:\n{py.stderr}",
+        )
+
+    def test_a_guard_that_cannot_answer_selects_the_guard(self):
+        guard = self.clone.root / LOCK_CHARTER_GUARD
+        guard.write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")
+        guard.chmod(0o755)
+        self.clone.git("add", "--", LOCK_CHARTER_GUARD)
+        self.clone.commit("scope-record probe: a lock-charter guard that cannot answer")
+        branch_commit(ALLOWLISTED_PATH)(self.clone)
+        leaves, py, _ = self.selected("branch")
+        self.assertIn(LOCK_CHARTER, leaves)
+        self.assertTrue(
+            warnings_naming(py, LOCK_CHARTER_GUARD, "exited 2"),
+            f"a fail-wide warning names the guard and its exit status:\n{py.stderr}",
+        )
 
 
 class TestHarnessKlocSetIsTheLibs(InClone):
