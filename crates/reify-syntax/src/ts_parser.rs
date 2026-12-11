@@ -2349,17 +2349,15 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn lower_purpose_params(&self, node: tree_sitter::Node) -> Vec<PurposeParam> {
-        let mut params = Vec::new();
+    /// Each `purpose_param` is a leaf: a faulty one is refused and reported, never lowered.
+    fn lower_purpose_params(&mut self, node: tree_sitter::Node) -> Vec<PurposeParam> {
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.kind() == "purpose_param"
-                && let Some(param) = self.lower_purpose_param(child)
-            {
-                params.push(param);
-            }
-        }
-        params
+        node.children(&mut cursor)
+            .filter(|child| child.kind() == "purpose_param")
+            .filter_map(|child| {
+                self.lower_guarded(child, "purpose parameter", |s| s.lower_purpose_param(child))
+            })
+            .collect()
     }
 
     fn lower_purpose_param(&self, node: tree_sitter::Node) -> Option<PurposeParam> {

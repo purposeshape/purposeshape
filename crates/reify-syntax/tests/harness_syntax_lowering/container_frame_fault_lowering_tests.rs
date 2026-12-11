@@ -336,7 +336,7 @@ fn a_purpose_param_fault_is_reported_beside_a_body_fault() {
     error_at(
         &module,
         "invalid let: let y =",
-        offset_of(source, "let y = ", "let y = ".len()),
+        offset_of(source, "let y =", "let y =".len()),
     );
 }
 
