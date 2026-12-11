@@ -23,7 +23,7 @@ use member_list::{
     SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY, TRAIT_BODY,
 };
 
-use crate::member_continuation::{MemberBody, member_bodies};
+use crate::member_continuation::{MemberBody, is_body_member, member_bodies};
 
 /// Parse source text into a `ParsedModule` using tree-sitter.
 ///
@@ -471,21 +471,25 @@ impl<'a> Lowering<'a> {
     /// Emit a diagnostic for an unexpected named child in a lowering context.
     ///
     /// Skips anonymous tokens and extras (comments). For named, non-extra
-    /// children that don't match any expected arm, pushes an error with the
-    /// child's kind and a BOUNDED excerpt of its source text (see [`Self::snippet`] —
-    /// INV-SF-7, task #5392). The `unexpected '<kind>' in <context>` prefix is unchanged.
-    fn warn_unexpected_child(&mut self, child: tree_sitter::Node, context: &str) {
+    /// children that don't match any expected arm, pushes [`Self::push_unexpected`].
+    fn warn_unexpected_child(&self, child: tree_sitter::Node, context: &str) {
         if child.is_named() && !child.is_extra() {
-            self.push_error(
-                format!(
-                    "unexpected '{}' in {}: {}",
-                    child.kind(),
-                    context,
-                    self.snippet(child)
-                ),
-                self.span(child),
-            );
+            self.push_unexpected(child, context);
         }
+    }
+
+    /// The one `unexpected '<kind>' in <context>: <excerpt>` diagnostic, at `node`, with a
+    /// BOUNDED excerpt of its source text (see [`Self::snippet`] — INV-SF-7, task #5392).
+    fn push_unexpected(&self, node: tree_sitter::Node, context: &str) {
+        self.push_error(
+            format!(
+                "unexpected '{}' in {}: {}",
+                node.kind(),
+                context,
+                self.snippet(node)
+            ),
+            self.span(node),
+        );
     }
 
     /// Extract a doc comment from `///` line comments immediately preceding a node.
@@ -4306,11 +4310,18 @@ pub(crate) fn expression_kinds() -> Vec<&'static str> {
 }
 
 impl<'a> Lowering<'a> {
+    /// Lower an expression node through its [`EXPR_LOWERERS`] row. A node with no row is
+    /// reported when [`is_body_member`] admits it, so a comment the literal, chain and argument
+    /// loops pass in stays silent (docs/prds/v0_6/syntax-lowering-contract.md §6.4, INV-SF-7).
     fn lower_expr(&self, node: tree_sitter::Node) -> Option<Expr> {
         match EXPR_LOWERERS.iter().find(|row| row.kind == node.kind()) {
             Some(row) => (row.lower)(self, node),
-            // Unknown node kind — skip
-            None => None,
+            None => {
+                if is_body_member(node) {
+                    self.push_unexpected(node, "expression");
+                }
+                None
+            }
         }
     }
 
@@ -4345,15 +4356,14 @@ impl<'a> Lowering<'a> {
         })
     }
 
+    /// The inner expression: the first child [`is_body_member`] admits, so a comment beside
+    /// it is skipped and an `ERROR` in its place is reported by [`Self::lower_expr`].
     fn lower_parenthesized_expression(&self, node: tree_sitter::Node) -> Option<Expr> {
-        // Unwrap parenthesized expression — find the inner expression
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.is_named() && child.kind() != "(" && child.kind() != ")" {
-                return self.lower_expr(child);
-            }
-        }
-        None
+        let inner = node
+            .children(&mut cursor)
+            .find(|&child| is_body_member(child))?;
+        self.lower_expr(inner)
     }
 
     fn lower_binary_expr(&self, node: tree_sitter::Node) -> Option<Expr> {

@@ -94,8 +94,9 @@ fn slc_annotation_arg_fault_is_refused_at_the_missing_operand() {
 fn top_level_annotation_with_an_empty_argument_is_refused() {
     let source = "@foo(1,, 2)\nstructure S { param x: Real }";
     let module = parse(source);
-    let error = sole_error_starting_with(&module, "invalid annotation: ");
-    assert_eq!(error.message, "invalid annotation: @foo(1,, 2)");
+    // The ERROR sits in an argument, so expression lowering names it and the leaf stays silent.
+    let error = sole_error_starting_with(&module, "unexpected 'ERROR' in expression: ");
+    assert_eq!(error.message, "unexpected 'ERROR' in expression: ,");
     assert_starts_at(error, offset_of(source, ",,", 0));
     assert!(structure(&module, "S").annotations.is_empty());
 }
