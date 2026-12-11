@@ -571,7 +571,20 @@ pub(crate) fn a_measure_over_a_shape_drained() -> GateWalk {
         setup: Vec::new(),
         longest: 3,
     };
-    let required = [Count::EndThatMattered, Count::QuietTurn];
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::SourceWithSectionInFlight,
+        Count::EndThatMattered,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::CarelessBoxPossible,
+        Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::DroppedForACause,
+        Count::QuietTurn,
+    ];
     GateWalk::new(walk, &required)
 }
 
