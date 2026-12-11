@@ -449,6 +449,37 @@ def warnings_naming(outcome, *parts):
 ADDS_OFF_ALLOWLIST_PATH = {"staged": staged(OFF_ALLOWLIST_PATH), "branch": branch_commit(OFF_ALLOWLIST_PATH)}
 
 
+@dataclass(frozen=True)
+class AddedPathDiffFailure:
+    """An allowlisted add whose added-path diff `git` fails under `--scope scope`; `widened` is
+    what the scope stage makes of the same git."""
+
+    scope: str
+    change: Callable
+    git: FailingGit
+    widened: str | None = None
+
+
+ADDED_PATH_DIFF_FAILURES = (
+    AddedPathDiffFailure(
+        "branch",
+        branch_commit(ALLOWLISTED_PATH),
+        FailingGit("branch added-path diff", "--no-renames --diff-filter=A"),
+    ),
+    AddedPathDiffFailure(
+        "staged",
+        staged(ALLOWLISTED_PATH),
+        FailingGit("staged added-path diff", "diff --cached --name-only --no-renames --diff-filter=A"),
+    ),
+    AddedPathDiffFailure(
+        "staged",
+        staged(ALLOWLISTED_PATH),
+        FailingGit("every staged diff", "diff --cached"),
+        "changed_paths_unread",
+    ),
+)
+
+
 class TestLockCharterSelectionFollowsTheAllowlist(InClone):
     """A diff adding a path scripts/lock-charter-guard.sh rejects selects the guard's test, and
     names the path; once the guard's allowlist takes the extension, the same diff selects nothing."""
@@ -492,16 +523,18 @@ class TestLockCharterSelectionFollowsTheAllowlist(InClone):
                 self.assertNotIn(OFF_ALLOWLIST_PATH, py.stderr)
 
     def test_a_failing_added_path_diff_selects_the_guard(self):
-        branch_commit(ALLOWLISTED_PATH)(self.clone)
-        diff = FailingGit("added-path diff", "--no-renames --diff-filter=A")
-        with tempfile.TemporaryDirectory() as scratch:
-            leaves, py, record = self.selected("branch", diff.env(Path(scratch)))
-        self.assertIsNone(record["scope"]["widened"], "premise: only the added-path diff failed")
-        self.assertIn(LOCK_CHARTER, leaves)
-        self.assertTrue(
-            warnings_naming(py, diff.reason, LOCK_CHARTER[0]),
-            f"a fail-wide warning carries git's reason and the leaf:\n{py.stderr}",
-        )
+        for case in ADDED_PATH_DIFF_FAILURES:
+            with self.subTest(scope=case.scope, git=case.git.label):
+                self.clone.reset()
+                case.change(self.clone)
+                with tempfile.TemporaryDirectory() as scratch:
+                    leaves, py, record = self.selected(case.scope, case.git.env(Path(scratch)))
+                self.assertEqual(record["scope"]["widened"], case.widened, "premise: the scope stage's own outcome")
+                self.assertIn(LOCK_CHARTER, leaves)
+                self.assertTrue(
+                    warnings_naming(py, case.git.reason, LOCK_CHARTER[0]),
+                    f"a fail-wide warning carries git's reason and the leaf:\n{py.stderr}",
+                )
 
     def test_a_guard_that_cannot_answer_selects_the_guard(self):
         guard = self.clone.root / LOCK_CHARTER_GUARD
