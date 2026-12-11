@@ -71,8 +71,7 @@ _scrubbed_commit_all() {
 }
 
 # Host OCCT dirs — the two apply_env() may prepend (scripts/verify.sh).
-# Named once so the Section-A reconstruction below and the Section-B sqlite3
-# probe cannot drift apart.
+# Named once for the Section-B sqlite3 probe and Section F's label.
 SNAP_OCCT_LIB="/snap/freecad/current/usr/lib"
 DEPS_OCCT_LIB="/opt/reify-deps/lib"
 
@@ -148,20 +147,22 @@ assert "captured ambient is EXACTLY the pinned pre-OCCT loader path (capture mus
     test "$AMBIENT_VAL" = "$LD_AMBIENT_SENTINEL"
 
 # (d) The other half of the same invariant: the process-wide export IS that
-# captured value with only the OCCT dirs prepended. Reconstructed from
-# apply_env()'s OWN two host conditions so it stays correct on a host with
-# neither OCCT dir — where nothing is prepended and final == ambient is the
-# RIGHT answer. That case is exactly why a bare "ambient != final" assertion
-# cannot be used: it would go red on every OCCT-less host. Fork-free glob
-# rather than `ls` (esc-4574-42 house style); an unmatched glob leaves the
-# literal pattern, which `-e` rejects.
-_expect_final="$LD_AMBIENT_SENTINEL"
-[ -d "$SNAP_OCCT_LIB" ] && _expect_final="$SNAP_OCCT_LIB${_expect_final:+:$_expect_final}"
-_tk_glob=( "$DEPS_OCCT_LIB"/libTKernel.so* )
-if [ -d "$DEPS_OCCT_LIB" ] && [ -e "${_tk_glob[0]}" ]; then
-    _expect_final="$DEPS_OCCT_LIB${_expect_final:+:$_expect_final}"
-fi
-assert "post-prepend LD_LIBRARY_PATH == <OCCT dirs present on this host> ++ captured ambient (so the captured value is the pre-OCCT path verbatim and the scrub restores it faithfully; expected '$_expect_final', got '$FINAL_VAL')" \
+# captured value with only the cargo-target class's dirs prepended. The dirs
+# come from the helper itself (scripts/lib_native_ld_path.sh), not from a
+# re-derivation of its rule here: Section G pins which dirs the class picks,
+# and this assert's subject is only the capture-then-prepend ordering. A host
+# where the class yields no dir expects final == ambient, which is exactly
+# why a bare "ambient != final" assertion cannot be used. The helper call is
+# unpiped and its rc is asserted, so a broken helper fails here rather than
+# silently emptying the expectation.
+_class_rc=0
+_class_dirs=$(bash -c 'set -euo pipefail; source "$1"; native_ld_path_dirs cargo-target' \
+    _ "$REPO_ROOT/scripts/lib_native_ld_path.sh") || _class_rc=$?
+assert "native_ld_path_dirs cargo-target exits 0 (the expectation below is built from it; rc $_class_rc)" \
+    test "$_class_rc" -eq 0
+_class_joined="${_class_dirs//$'\n'/:}"
+_expect_final="${_class_joined:+$_class_joined:}$LD_AMBIENT_SENTINEL"
+assert "post-prepend LD_LIBRARY_PATH == the cargo-target class dirs (lib_native_ld_path.sh) ++ captured ambient (so the captured value is the pre-OCCT path verbatim and the scrub restores it faithfully; expected '$_expect_final', got '$FINAL_VAL')" \
     test "$FINAL_VAL" = "$_expect_final"
 
 # ---------------------------------------------------------------------------
