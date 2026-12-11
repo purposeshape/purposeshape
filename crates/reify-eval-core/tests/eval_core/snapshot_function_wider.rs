@@ -23,6 +23,7 @@ use crate::snapshot_function::gate::{
     a_call_past_a_children_setting_and_its_reader_as_a_chain,
     a_call_reading_another_call_s_child_as_a_chain, a_cell_an_edit_leaves_as_it_was_as_a_chain,
     a_cell_past_a_children_setting_as_a_chain, a_cell_past_a_depth_setting_as_a_chain,
+    a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain,
     a_measure_over_a_shape_as_a_chain, a_measure_over_a_shape_as_requests,
     a_measure_over_a_shape_drained, a_measure_over_a_shape_joined,
     a_member_reading_through_its_scope_s_binding_as_a_chain,
@@ -140,6 +141,14 @@ fn a_measure_over_a_shape_walked_as_requests() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_measure_over_a_shape_walked_joined() {
     a_measure_over_a_shape_joined().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_grandchild_under_a_call_declaring_its_child_only_when_on_walked_as_a_chain() {
+    a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain()
+        .one_longer()
+        .walked();
 }
 
 #[test]

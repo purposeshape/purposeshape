@@ -8,11 +8,12 @@
 use super::families::{
     a_call_declaring_its_child, a_call_past_a_children_setting_and_its_reader,
     a_call_reading_another_call_s_child, a_cell_an_edit_leaves_as_it_was,
-    a_cell_past_a_depth_setting, a_measure_over_a_shape,
-    a_member_reading_through_its_scope_s_binding, a_picker_beside_a_held_shape,
-    a_picker_leaving_a_costly_arm, a_picker_leaving_an_arm_over_a_shape,
-    a_reader_deferred_behind_an_earlier_read, a_ring_that_an_input_opens,
-    a_solve_its_solved_part_and_a_probe, two_cells_apart, two_cells_one_reading_the_other,
+    a_cell_past_a_depth_setting, a_grandchild_under_a_call_declaring_its_child_only_when_on,
+    a_measure_over_a_shape, a_member_reading_through_its_scope_s_binding,
+    a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
+    a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
+    a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe, two_cells_apart,
+    two_cells_one_reading_the_other,
 };
 use super::family::{Rule, SnapshotNo};
 use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, demands, open};
@@ -756,6 +757,36 @@ pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> Gate
 #[test]
 fn a_call_past_a_children_setting_and_its_reader_walked_as_a_chain() {
     a_call_past_a_children_setting_and_its_reader_as_a_chain().walked();
+}
+
+/// Edits in a row from the latest snapshot, each request for [r] or
+/// [call]: on set false and back, and u. No section, no budget, no
+/// `Forget`.
+pub(crate) fn a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain() -> GateWalk {
+    let family = a_grandchild_under_a_call_declaring_its_child_only_when_on();
+    let walk = Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 3,
+    };
+    let required = [
+        Count::ToldFromWhatWasInherited,
+        Count::EndThatMattered,
+        Count::EditOntoIndexedSnapshot,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_grandchild_under_a_call_declaring_its_child_only_when_on_walked_as_a_chain() {
+    a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain().walked();
 }
 
 /// Edits in a row from the latest snapshot, each request for [r] or [q's

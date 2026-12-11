@@ -559,6 +559,57 @@ pub fn a_call_past_a_children_setting_and_its_reader() -> Family {
     }
 }
 
+/// `top { call = call([x], calls) while on, r = cell[call, call's
+/// grandchild] }`, x = 2: while on, the call declares at site 1 a call
+/// given its sum less 2, which declares at its own site 1 a cell given its
+/// sum. r keeps the grandchild, and only the call keeps its child, so the
+/// call answered again while off drops the child from the index before the
+/// walk could make it dirty: r back-reads the grandchild's declaration
+/// through it, and must be made dirty when it leaves the index unconfirmed.
+/// After the store-validity family of the same name. Not plain.
+pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
+    let child = call_step(&[1], None);
+    let grandchild = path("top", [step("call"), child.clone(), child.clone()]);
+    let middle = call([], input("inner"));
+    let r = cell([
+        declarer([step("call")]),
+        declarer([step("call"), child.clone(), child]),
+    ]);
+    let mut design = top(members([
+        (
+            step("call"),
+            when(call([input("x")], input("calls")), input("on")),
+        ),
+        (step("r"), r),
+    ]));
+    design.extend([
+        (named("calls"), calls_value([site(&[1], false, -2, middle)])),
+        (
+            named("inner"),
+            calls_value([site(&[1], false, 0, cell([]))]),
+        ),
+        (named("x"), int(2)),
+        (named("on"), flag(true)),
+    ]);
+    let mut compared = compared(&["call", "r"]);
+    compared.extend([child_of("call"), grandchild]);
+    Family {
+        name: "a grandchild under a call declaring its child only when on",
+        inputs: design,
+        edits: vec![
+            set_flag("on := false", "on", false),
+            set_flag("on := true", "on", true),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![demand("[r]", &["r"]), demand("[call]", &["call"])],
+        compared,
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
 /// The members of top: g, a scope that also binds b to the input `b`,
 /// which its scope reads nothing of.
 fn a_scope_binding_b_to(b: &str) -> Val {
