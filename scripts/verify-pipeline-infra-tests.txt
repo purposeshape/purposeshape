@@ -1392,3 +1392,5 @@ scripts/test_prd_decompose_verify_synthesize.py    tests/infra/test_prd_capabili
 # Task 9116: the reaper lib left the planner's --print-gates when bash Layer A was retired, so an edit to it or its wrapper selects its own suite here instead of routing to the full gate.
 scripts/lib_proc_reaper.sh    tests/infra/test_proc_reaper.sh
 scripts/reap-orphaned-test-binaries.sh    tests/infra/test_proc_reaper.sh
+# Task 9061: the verify planner runs this guard's `check` at plan time (selection.py::_lock_charter), so an edit to it selects the lock-charter tests (the guard, its lifecycle pins, the decompose guard) and catches an _EXTS edit made without its CANONICAL_EXTS / lcl_canonical_extensions pins (the esc-6067-3 shape) at task verify.
+scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
