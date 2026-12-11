@@ -2,8 +2,8 @@
 //! program-level compile entry point (PRD docs/prds/v0_6/resolution-unification.md
 //! §3.1, task #5516).
 //!
-//! Fixtures live in `tempfile::tempdir()` directories; the resolver's
-//! `stdlib_root` is `<dir>/stdlib`, which is absent unless a test creates it.
+//! Fixtures live in `tempfile::tempdir()` directories, which the resolver
+//! takes as its project root; `std.*` comes from the embedded stdlib.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ fn write(dir: &Path, name: &str, source: &str) -> PathBuf {
 }
 
 fn resolver_for(dir: &Path) -> ModuleResolver {
-    ModuleResolver::new(dir, dir.join("stdlib"))
+    ModuleResolver::new(dir)
 }
 
 fn compile_entry(dir: &Path, stem: &str, source: &str, cfg: &CfgSet) -> CompiledProgram {
@@ -671,21 +671,23 @@ fn compile_program_import_unit_with_the_std_import_compiles_clean() {
 // ─── κ #5503: std.* is walked from the embedded stdlib (I4 inverted) ──────
 
 /// A `std.*` import is followed through the DAG and resolved from the
-/// EMBEDDED stdlib only, never from the resolver's stdlib_root (κ #5503,
-/// superseding RU I4). The stdlib_root holds a deliberately unparseable
-/// `units.ri`, so a filesystem read would fail with a diagnostic naming it or
-/// the stdlib_root. An import unit's unknown `std.*` path is a coded Error
+/// EMBEDDED stdlib only, never from the filesystem (κ #5503, superseding RU
+/// I4; η #5500). Both `<dir>/stdlib` and `<dir>/std` hold a deliberately
+/// unparseable `units.ri`, so a filesystem read would fail with a diagnostic
+/// naming one of them. An import unit's unknown `std.*` path is a coded Error
 /// naming the dotted path, with no filesystem path to report.
 #[test]
 fn compile_program_walks_std_imports_from_the_embedded_stdlib_only() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let stdlib_root = dir.path().join("stdlib");
-    fs::create_dir(&stdlib_root).expect("create stdlib_root");
-    write(
-        &stdlib_root,
-        "units.ri",
-        "pub structure def {{{ not reify\n",
-    );
+    let disk_std_dirs = [dir.path().join("stdlib"), dir.path().join("std")];
+    for disk_std_dir in &disk_std_dirs {
+        fs::create_dir(disk_std_dir).expect("create on-disk std dir");
+        write(
+            disk_std_dir,
+            "units.ri",
+            "pub structure def {{{ not reify\n",
+        );
+    }
     write(
         dir.path(),
         "parts.ri",
@@ -696,12 +698,14 @@ fn compile_program_walks_std_imports_from_the_embedded_stdlib_only() {
 
     let program = compile_entry(dir.path(), "main", main_src, &CfgSet::default());
 
-    let stdlib_root_text = stdlib_root.display().to_string();
     for d in &program.entry().diagnostics {
         assert!(
-            !d.message.contains("units.ri") && !d.message.contains(&stdlib_root_text),
-            "std.* resolves from the embedded stdlib only, but a diagnostic names the \
-             stdlib_root: {d:?}"
+            !d.message.contains("units.ri")
+                && !disk_std_dirs
+                    .iter()
+                    .any(|disk_std_dir| d.message.contains(&disk_std_dir.display().to_string())),
+            "std.* resolves from the embedded stdlib only, but a diagnostic names an \
+             on-disk std dir: {d:?}"
         );
     }
     let units = program

@@ -30,7 +30,7 @@ fn circular_import_detected() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
 
@@ -79,7 +79,7 @@ fn diamond_import_compiles_each_module_once() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -123,7 +123,7 @@ fn topological_order_leaves_first() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -161,7 +161,7 @@ fn topological_order_diamond() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -200,7 +200,7 @@ fn entity_import_resolves_structure_name() {
     .unwrap();
 
     // Compile through the DAG
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("b.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -239,7 +239,7 @@ fn local_definition_shadows_import_with_warning() {
     .unwrap();
 
     // Should compile without errors (local takes precedence)
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("b.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -279,7 +279,7 @@ fn pub_import_re_exports_entity() {
     .unwrap();
 
     // Compile through the DAG
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("c.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -322,7 +322,7 @@ fn backward_compatible_single_module_no_imports() {
     let dir = _tmp.path().to_path_buf();
     fs::write(dir.join("bracket.ri"), source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("bracket.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -359,7 +359,7 @@ fn dag_recovers_after_parse_error_in_dependency() {
     // Module b has invalid syntax (parse error)
     fs::write(dir.join("b.ri"), "this is not valid reify syntax !!!").unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
 
     // First attempt: should fail because b has parse errors
@@ -407,7 +407,7 @@ fn compiled_import_preserves_kind_and_is_pub() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("b.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -588,7 +588,7 @@ fn compile_module_prelude_propagates_pub_structure() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("b", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -650,7 +650,7 @@ fn compile_module_multi_import_prelude() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("z", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -733,7 +733,7 @@ fn circular_import_error_message_deterministic() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
 
     // First compilation — DFS visits cherry, apple, banana, then detects cherry again.
     // in_progress = [cherry, apple, banana] (insertion order); message: cherry -> apple -> banana -> cherry.
@@ -825,7 +825,7 @@ fn compile_project_multi_import_prelude() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("r.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -1036,7 +1036,7 @@ fn cycle_error_excludes_non_cycle_ancestors() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("d", &resolver);
     assert!(
@@ -1105,7 +1105,7 @@ fn cycle_error_preserves_dfs_traversal_order() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("zebra", &resolver);
     assert!(
@@ -1137,7 +1137,7 @@ fn std_module_import_resolves_from_the_embedded_stdlib() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
 
     let result = dag.compile_module("std.units", &resolver);
@@ -1218,7 +1218,7 @@ fn assert_no_duplicates(dag_topo: &[String]) {
 fn following_a_std_module_inserts_exactly_its_import_closure() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
 
     for target in ["std.units", "std.materials.mechanical"] {
         let mut dag = ModuleDag::new();
@@ -1245,7 +1245,7 @@ fn following_a_std_module_inserts_exactly_its_import_closure() {
 fn following_overlapping_std_modules_inserts_each_module_once_in_dependency_order() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
 
     let mut dag = ModuleDag::new();
     for target in ["std.materials.mechanical", "std.prelude"] {
@@ -1287,7 +1287,7 @@ fn compile_project_with_entry_source_dirty_entry_with_disk_import() {
     .unwrap();
 
     let entry_source = "import dep.Helper\nstructure Top {\n    sub h = Helper(d: 5mm)\n}";
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("entry.ri"),
         entry_source,
@@ -1342,7 +1342,7 @@ fn compile_project_with_entry_source_uses_in_memory_source_not_disk() {
     // In-memory variant: valid source that defines TopMem instead of Top.
     let in_memory = "import dep.Helper\nstructure TopMem { sub h = Helper(d: 10mm) }";
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("entry.ri"),
         in_memory,
@@ -1393,7 +1393,7 @@ fn compile_project_with_entry_source_parity_with_compile_project_when_source_mat
     fs::write(dir.join("dep.ri"), dep_source).unwrap();
     fs::write(dir.join("entry.ri"), entry_source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
 
     let disk_result = reify_compiler::module_dag::compile_project(&dir.join("entry.ri"), &resolver);
     let mem_result = reify_compiler::module_dag::compile_project_with_entry_source(
@@ -1496,7 +1496,7 @@ fn compile_project_with_entry_source_returns_parse_errors_for_invalid_entry_sour
 
     // entry.ri is deliberately NOT written to disk — the parse error must come
     // from the in-memory source string, not from any disk file.
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("entry.ri"),
         "structure {",
@@ -1527,7 +1527,7 @@ fn compile_project_with_entry_source_returns_parse_errors_for_invalid_entry_sour
 fn entry_source_diagnostics(entry_source: &str) -> Vec<reify_core::Diagnostic> {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("main.ri"),
         entry_source,
@@ -1614,7 +1614,7 @@ fn dag_dep_diagnostics(dep_source: &str) -> Vec<reify_core::Diagnostic> {
     .unwrap();
     fs::write(dir.join("dep.ri"), dep_source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     dag.compile_module("a", &resolver)
         .expect("compile_module should succeed for diagnostic check");
@@ -1700,7 +1700,7 @@ fn compile_project_ignores_an_on_disk_stdlib_directory() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let modules = reify_compiler::module_dag::compile_project(&dir.join("main.ri"), &resolver)
         .unwrap_or_else(|diags| {
             panic!("std.units comes from the embedded stdlib, never the disk: {diags:#?}")
@@ -1733,7 +1733,7 @@ fn an_unknown_std_path_is_the_coded_unknown_std_module_error_in_every_regime() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let diags = dag
         .compile_module("std.nonexistent", &resolver)

@@ -1,7 +1,8 @@
 //! Module DAG: dependency graph construction, cycle detection, and topological ordering.
 //!
-//! Provides `ModuleResolver` for mapping import paths to filesystem paths,
-//! and `ModuleDag` for building and traversing the module dependency graph.
+//! Provides `ModuleResolver` for mapping user import paths to filesystem paths,
+//! and `ModuleDag` for building and traversing the module dependency graph,
+//! which takes every `std.*` module from the embedded stdlib.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,53 +16,50 @@ use crate::cfg::{CfgSet, import_cfg_satisfied};
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::re_exports::ReExports;
 
-/// Resolves import dot-paths to filesystem paths.
+/// Resolves a user import's dot-path to its file under `project_root`.
 ///
-/// Conventions:
-/// - `std.*` imports resolve to `<stdlib_root>/...`
-/// - Other imports resolve relative to `<project_root>/...`
-/// - Dots become path separators
-/// - Tries `<path>.ri` first, then `<path>/mod.ri`
+/// Dots become path separators, and `<path>.ri` is tried before
+/// `<path>/mod.ri`. A std-rooted path (`std`, `std.*`) is refused: std
+/// modules come from the embedded stdlib, never the filesystem
+/// (stdlib-namespace NS-M1).
 pub struct ModuleResolver {
-    /// Root of the project (for non-std imports).
+    /// The directory user imports resolve under.
     pub project_root: PathBuf,
-    /// Root of the standard library (for `std.*` imports).
-    pub stdlib_root: PathBuf,
 }
 
-/// The stdlib directory of a reify source checkout rooted at `workspace_root`:
-/// the filesystem stdlib root a resolver takes when none is configured.
+/// The directory holding the stdlib's `.ri` sources in a reify checkout
+/// rooted at `workspace_root`: the sources the embedded stdlib is built from.
+/// A tool that shows stdlib source roots a [`ModuleResolver`] here; no compile
+/// reads it.
 pub fn dev_stdlib_root(workspace_root: &Path) -> PathBuf {
     workspace_root.join("crates/reify-compiler/stdlib")
 }
 
 impl ModuleResolver {
-    pub fn new(project_root: impl Into<PathBuf>, stdlib_root: impl Into<PathBuf>) -> Self {
+    pub fn new(project_root: impl Into<PathBuf>) -> Self {
         Self {
             project_root: project_root.into(),
-            stdlib_root: stdlib_root.into(),
         }
     }
 
-    /// Resolve a dot-separated import path to a filesystem path.
+    /// Resolve a dot-separated user import path to a filesystem path.
     ///
     /// Returns the resolved `PathBuf` or an error diagnostic.
     pub fn resolve_import_path(&self, import_path: &str) -> Result<PathBuf, Diagnostic> {
+        if is_std_import_path(import_path) {
+            return Err(Diagnostic::error(format!(
+                "'{import_path}' is a std module path: std.* modules come from the embedded \
+                 stdlib, never the filesystem"
+            )));
+        }
         let segments: Vec<&str> = import_path.split('.').collect();
         if segments.is_empty() {
             return Err(Diagnostic::error("empty import path".to_string()));
         }
 
-        // Determine base directory: std.* → stdlib_root, else → project_root
-        let (base, path_segments) = if segments[0] == "std" {
-            (&self.stdlib_root, &segments[1..])
-        } else {
-            (&self.project_root, &segments[..])
-        };
-
-        // Build filesystem path from remaining segments
-        let mut fs_path = base.to_path_buf();
-        for seg in path_segments {
+        // Build filesystem path from the segments
+        let mut fs_path = self.project_root.clone();
+        for seg in &segments {
             fs_path.push(seg);
         }
 
@@ -558,8 +556,8 @@ pub fn compile_project(
 /// This is designed for editor / IDE dirty-buffer compile flows where the
 /// user's unsaved edits should be compiled without writing to disk first.
 ///
-/// - **Imports resolve from disk** via `resolver.project_root` and
-///   `resolver.stdlib_root`, exactly as in `compile_project`.
+/// - **User imports resolve from disk** under `resolver.project_root`, and
+///   `std.*` from the embedded stdlib, exactly as in `compile_project`.
 /// - **Only the entry's source is supplied in-memory**; sibling modules are
 ///   read from the filesystem by the existing `ModuleResolver` machinery.
 /// - **`entry_path` need not exist on disk.** Its `file_stem()` is used only
@@ -680,7 +678,7 @@ pub(crate) fn entry_module_name(entry_path: &Path) -> &str {
 
 /// `true` iff `path` addresses the standard library (`std` or `std.*`), which
 /// resolves through the stdlib rather than the resolver's project root.
-pub(crate) fn is_std_import_path(path: &str) -> bool {
+pub fn is_std_import_path(path: &str) -> bool {
     path.split('.').next() == Some(crate::name_env::STDLIB_ROOT_SEGMENT)
 }
 

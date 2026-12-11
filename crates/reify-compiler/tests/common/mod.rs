@@ -40,7 +40,7 @@ pub fn compile_with_stdlib_helper(source: &str) -> reify_compiler::CompiledModul
 /// Panics if `compile_project` returns `Err` or yields no modules.
 #[allow(dead_code)] // used by some, but not all, test binaries that include this module
 pub fn compile_errors(dir: &Path, entry: &str) -> Vec<Diagnostic> {
-    let resolver = ModuleResolver::new(dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join(entry), &resolver);
     let modules = result.expect("compile_project should return Ok even with diagnostics");
     let last = modules.into_iter().last().expect("no modules returned");

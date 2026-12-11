@@ -50,7 +50,7 @@ fn compile_entry(source: &str) -> Result<(), Vec<Diagnostic>> {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
     let entry_path: &Path = &dir.join("main.ri");
-    let resolver = ModuleResolver::new(dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(dir);
     compile_project_with_entry_source_cfg(entry_path, source, &resolver, &CfgSet::default())
         .map(|_| ())
 }

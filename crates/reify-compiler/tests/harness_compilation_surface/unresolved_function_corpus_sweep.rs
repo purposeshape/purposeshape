@@ -51,13 +51,7 @@ use reify_core::{DiagnosticCode, ModulePath, Severity};
 use reify_ir::Satisfaction;
 use reify_test_support::examples_corpus::discover_ri_files;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::test_package;
 use reify_test_support::workspace_root::workspace_root;
-
-/// The stdlib root every corpus file is compiled against.
-fn stdlib_root() -> PathBuf {
-    test_package::manifest_dir().join("stdlib")
-}
 
 /// The corpus roots, as workspace-relative paths.
 ///
@@ -226,11 +220,8 @@ fn program_for(path: &Path) -> Option<CompiledProgram> {
     }
 
     // Sibling user imports resolve relative to the entry file's directory,
-    // mirroring the CLI. `stdlib_root` is inert on this path — every `std.*`
-    // import is skipped because `load_stdlib()` already seeded the whole
-    // stdlib — but is passed truthfully rather than as a sentinel so the
-    // resolver is constructed identically to the CLI's.
-    let resolver = ModuleResolver::new(path.parent()?, stdlib_root());
+    // mirroring the CLI.
+    let resolver = ModuleResolver::new(path.parent()?);
     Some(compile_program_with_parsed_entry(
         path,
         &source,
