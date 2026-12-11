@@ -6,11 +6,12 @@
 //! docs/prds/evaluation-core.counter-examples.md.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 use std::thread::ThreadId;
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Failure, Hash128, Held, Input,
-    InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Held,
+    Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot,
 };
 
 use crate::toy::{self, BoxHandle, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work};
@@ -233,6 +234,46 @@ impl Kind for BoxOpener {
     }
 }
 
+/// Reads the i64 at "target", x: absent is its answer, and a failure makes
+/// it blocked by the ref. Then asks `previous`, and answers x plus last
+/// time's value, if it was given one. It always claims its result
+/// deterministic, though what it answers depends on what it was given; its
+/// result is hashed by value only where `BY_VALUE`.
+struct ClaimingIn<const BY_VALUE: bool>;
+
+type Claiming = ClaimingIn<true>;
+type OpaqueClaiming = ClaimingIn<false>;
+
+impl<const BY_VALUE: bool> Kind for ClaimingIn<BY_VALUE> {
+    type Out = i64;
+    const ID: KindId = if BY_VALUE {
+        KindId("test.previous.claiming")
+    } else {
+        KindId("test.previous.claiming.opaque")
+    };
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let target = match toy::read_int(cx, "target").await {
+            Ok(Some(target)) => target,
+            Ok(None) => return Produced::Deterministic(Outcome::Absent),
+            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+        };
+        let last = match cx.previous::<i64, ()>() {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) => *last,
+            _ => 0,
+        };
+        Produced::Deterministic(Outcome::of(target + last))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        BY_VALUE.then(|| out.content())
+    }
+}
+
 /// Every toy kind `warm::with_warm` has, the toy call and pair, and the
 /// kinds of this module.
 fn builder() -> Builder {
@@ -242,6 +283,8 @@ fn builder() -> Builder {
         .and_then(|builder| builder.kind::<Seen>())
         .and_then(|builder| builder.kind::<Minimise>())
         .and_then(|builder| builder.kind::<BoxOpener>())
+        .and_then(|builder| builder.kind::<Claiming>())
+        .and_then(|builder| builder.kind::<OpaqueClaiming>())
         .expect("toy kind ids are distinct")
 }
 
@@ -642,6 +685,95 @@ fn warm_started_hashable_result_with_unchanged_value_keeps_content() {
         "u keeps its content, so its readers run no bodies"
     );
     assert_eq!(not_deterministic(&core, WarmSolve::ID), 1);
+}
+
+/// A root scope whose member v is of `kind`, its target the input x, and
+/// whose member r is a toy cell reading v.
+fn claimed_at(kind: KindId, x: i64) -> Vec<(InputKey, Input)> {
+    vec![
+        toy::root("root", toy::scope("members")),
+        toy::named(
+            "members",
+            toy::members([
+                ("v", Declaration::new(kind).bind("target", toy::input("x"))),
+                ("r", toy::cell_over([toy::sibling(&["v"])])),
+            ]),
+        ),
+        toy::named("x", x),
+    ]
+}
+
+/// How many results of `kind` `core`'s store holds that are claimed
+/// deterministic, and how many that are not.
+fn claims(core: &Core, kind: KindId) -> (usize, usize) {
+    let total = {
+        let mut total = 0;
+        let _ = core.selected_store(|result| {
+            total += usize::from(result.kind() == kind);
+            false
+        });
+        total
+    };
+    let not = not_deterministic(core, kind);
+    (total - not, not)
+}
+
+/// Contract 5.6: a result is treated as not deterministic "never when the
+/// body used `previous`", and 5.7: "A body that used `previous` returns a
+/// result that is not deterministic", whatever its body claims. A run that
+/// was given nothing ran cold, and keeps its own claim.
+#[test]
+fn a_body_that_used_previous_files_a_result_not_claimed_deterministic() {
+    let v = toy::member("v");
+    let mut core = builder().build();
+    let s1 = core.snapshot(claimed_at(Claiming::ID, 1));
+    assert_eq!(told(&mut core, &s1, &[&v]), [Got::Int(1)]);
+    assert_eq!(claims(&core, Claiming::ID), (1, 0), "a cold run keeps its claim");
+    let s2 = toy::edited(&s1, [toy::named("x", 2_i64)]);
+    assert_eq!(told(&mut core, &s2, &[&v]), [Got::Int(3)]);
+    assert_eq!(
+        claims(&core, Claiming::ID),
+        (1, 1),
+        "the run that used previous files a result not claimed deterministic"
+    );
+
+    let mut sampled = builder().rerun_claims(NonZeroU64::MIN).build();
+    let s1 = sampled.snapshot(claimed_at(Claiming::ID, 1));
+    let s2 = toy::edited(&s1, [toy::named("x", 2_i64)]);
+    let reruns = [&s1, &s2].map(|snapshot| {
+        let (request, events) = toy::evaluate_to_idle(&mut sampled, snapshot, &[&v]);
+        let failed = |event: &&Event| matches!(event, Event::ClaimFailed { .. });
+        assert_eq!(events.iter().filter(failed).count(), 0, "{events:?}");
+        sampled.end(request);
+        sampled.counters().determinism_reruns()
+    });
+    assert_eq!(
+        reruns,
+        [2, 2],
+        "S1 re-runs the root scope and v's cold run; S2's run of v used previous, so it stands \
+         by no claim of determinism and is not re-run: a re-run is given nothing from last time"
+    );
+
+    let r = toy::member("r");
+    let mut first = builder().build();
+    let s1 = first.snapshot(claimed_at(OpaqueClaiming::ID, 1));
+    assert_eq!(told(&mut first, &s1, &[&r]), [Got::Int(1)]);
+    let s2 = toy::edited(&s1, [toy::named("x", 2_i64)]);
+    assert_eq!(told(&mut first, &s2, &[&r]), [Got::Int(3)]);
+    let readers = first.selected_store(|result| result.kind() == toy::Cell::ID);
+    let mut second = builder().on_store(readers).build();
+    let on_second = second.snapshot(claimed_at(OpaqueClaiming::ID, 2));
+    assert_eq!(
+        told(&mut second, &on_second, &[&r]),
+        [Got::Int(2)],
+        "v made again cold, and r read it"
+    );
+    assert_eq!(
+        second.counters().body_runs(toy::Cell::ID),
+        1,
+        "the result that used previous carried a nonce, so r, stored under its content, is \
+         not found under the content of v made again"
+    );
 }
 
 /// PRD 12.2: one pointer per path that does not keep a result alive (13.2
