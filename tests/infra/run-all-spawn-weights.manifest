@@ -37,7 +37,8 @@ test_task_branch_contamination_sweep.sh 121
 test_trampoline_decode_ratchet.sh 120
 test_verify_policy.sh 120
 test_verify_selector_copies.sh 119
-test_slot_timeout_marker.sh 115
+# Re-measured after task 8694 deleted Sections D-G: one local run's wall at load ~190, until re-measured.
+test_slot_timeout_marker.sh 109
 test_cpu_admit.sh 98
 test_warm_lane_gc_sweep.sh 89
 test_gui_vitest_rpc_hardening.sh 86

@@ -543,10 +543,10 @@ else
 fi
 check "6353-a: multi-line FAIL desc keeps line 1 byte-identical and prefixes lines 2+ with '  | ' (col0=$_ad_f_col0 want 0; prefixed=$_ad_f_pfx want 2; line1=$_ad_f_l1 want 1)" "$ok"
 
-# Sub-check 2: MULTI-LINE PASS. The leak fires on a PASSING assertion too
-# (test_slot_timeout_marker.sh's Section E preamble records exactly this --
-# cited by section, not line number, so the cite survives edits there), so
-# fixing only the FAIL branch would leave the channel wide open.
+# Sub-check 2: MULTI-LINE PASS. The leak fires on a PASSING assertion too:
+# assert prints a passing description the same way, so lines 2+ of a
+# multi-line one land at column 0 just as on FAIL. Fixing only the FAIL branch
+# would leave the channel wide open.
 _ad_pass_out=$(bash -c "
     source '$HELPER_FILE'
     assert \"\$1\" true
@@ -564,10 +564,9 @@ check "6353-b: multi-line PASS desc keeps line 1 byte-identical and prefixes lin
 
 # Sub-check 3: SENTINEL-SHAPED NEEDLE -- the property that actually matters to
 # dark-factory. The token is assembled at runtime from a SPLIT literal so this
-# file never carries the contiguous sentinel: test_slot_timeout_marker.sh scans
-# sibling tests/infra suites for exactly that anchored shape, and this suite's
-# own stdout is re-emitted into the merge-gate verify log, so a literal here
-# would be self-inflicted pollution.
+# file never carries the contiguous sentinel: this suite's own stdout is
+# re-emitted into the merge-gate verify log, so a literal here would be
+# self-inflicted pollution.
 #
 # NOTE: the captured output is NEVER interpolated into a check description --
 # dumping it would BE the leak this sub-check guards. Counts only.

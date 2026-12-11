@@ -209,7 +209,6 @@ test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Carg
 # AUDITED-NO-ROW test_run_all_ambient_isolation.sh E2 runs the real verify.sh --print-plan (test_run_all_ambient_isolation.sh, "Derivation (1/4)"), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
 # AUDITED-NO-ROW test_run_all_member_lifetime.sh E2 scans every process's /proc/<pid>/cmdline (test_run_all_member_lifetime.py _strays)
 # AUDITED-NO-ROW test_run_gui_scripts.sh E1 runs `cargo fetch --locked` against the real CARGO_HOME (test_run_gui_scripts.sh _rgs_fetch_cargo_inputs, the "Cargo inputs" block)
-# AUDITED-NO-ROW test_slot_timeout_marker.sh E2 runs test_test_run_semaphore.sh (test_slot_timeout_marker.sh D_MEMBERS), whose HG-2 contends the REAL host-global test semaphore (test_slot_timeout_marker.sh D_ALWAYS_DEADLINES)
 # AUDITED-NO-ROW test_task_branch_contamination_sweep.sh E2 executes the host sqlite3 CLI (test_task_branch_contamination_sweep.sh _sq)
 # AUDITED-NO-ROW test_thin_warm_lane.sh E2 branches on a reflink-capability probe of REIFY_WARM_LANE_MOUNT (test_thin_warm_lane.sh _thin_detect_private_mount); thin's live_ref_present walks every process's /proc (scripts/thin-warm-lane.sh, its live_ref_present refusal)
 # AUDITED-NO-ROW test_trampoline_decode_ratchet.sh E4 sweeps crates/*/src/**/*.rs (test_trampoline_decode_ratchet.py RUST_SOURCES)
