@@ -339,6 +339,9 @@ SELECTION_SCENARIOS = {
     "branch renamed to a path outside the allowlist": SelectionScenario(
         "branch", branch_rename(DOCS_PATH, OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)
     ),
+    "branch edited lock-charter guard": SelectionScenario(
+        "branch", branch_commit(LOCK_CHARTER_GUARD), (), ("tests/infra/test_lock_charter_*.sh",)
+    ),
     "scope all": SelectionScenario("all", None),
 }
 
