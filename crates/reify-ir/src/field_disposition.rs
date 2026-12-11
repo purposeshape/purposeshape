@@ -220,4 +220,41 @@ mod tests {
         assert_eq!(DECL.check_partition(&["a", "b", "c"]), Ok(()));
         assert_eq!(OTHER.check_partition(&["a", "b", "c"]), Ok(()));
     }
+
+    // ── UndeclaredWrite::check_undeclared() ──────────────────────────────
+
+    const TOPOLOGY: UndeclaredWrite = UndeclaredWrite {
+        structure: "ModalResult",
+        field: "topology",
+        owner: 7097,
+    };
+
+    #[test]
+    fn an_undeclared_write_of_an_undeclared_field_is_admitted() {
+        assert_eq!(TOPOLOGY.check_undeclared(&["part", "modes"]), Ok(()));
+    }
+
+    #[test]
+    fn an_undeclared_write_whose_field_is_now_declared_is_stale() {
+        assert_eq!(
+            TOPOLOGY.check_undeclared(&["part", "modes", "topology"]),
+            Err(StaleUndeclaredWrite { entry: TOPOLOGY })
+        );
+    }
+
+    #[test]
+    fn a_stale_undeclared_write_names_its_structure_field_and_owner() {
+        let shown = TOPOLOGY
+            .check_undeclared(&["topology"])
+            .unwrap_err()
+            .to_string();
+        for needle in ["ModalResult", "topology", "#7097"] {
+            assert!(shown.contains(needle), "{needle:?} missing from {shown:?}");
+        }
+    }
+
+    #[test]
+    fn an_undeclared_write_renders_as_its_field_and_owner() {
+        assert_eq!(TOPOLOGY.to_string(), "topology (#7097)");
+    }
 }
