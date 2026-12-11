@@ -9,7 +9,7 @@
 # that read from a pipe; under heavy concurrent test load that grep can
 # transiently fail (broken pipe / EINTR) and return non-zero EVEN WHEN the
 # content matches — silently flipping assertions to spurious FAILs.
-# (Root cause documented as esc-4574-42 in tests/infra/test_test_helpers.sh.)
+# (Root cause documented as esc-4574-42 in tests/infra/test_sync_ref_helpers.sh.)
 # bash [[ ]] does no fork and no pipe, so predicates become pure functions
 # of the captured string, eliminating this failure surface entirely.
 #
