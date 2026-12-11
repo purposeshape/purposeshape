@@ -40,11 +40,17 @@ NOT JUDGED, because each lane's cargo already judges them correctly:
 - records with neither reference.
 cargo metadata is asked for member roots only when a record needs judging.
 
-FAILS CLOSED: a record outside the shape below (KNOWN_LOCAL_KINDS, one
-RerunIfChanged with a str `output` inside the target and list[str] `paths`,
-a <package>-<16 lowercase hex> fingerprint dir), a cargo metadata failure or
-timeout, a seed-stamped build root or a failed unlink exits 1. Every record is
-judged before the first unlink.
+FAILS CLOSED, exit 1, on:
+- a record outside the shape below: KNOWN_LOCAL_KINDS; a
+  <package>-<16 lowercase hex> fingerprint dir; at most one freshness
+  reference, either a RerunIfChanged with a str `output` inside the target and
+  list[str] `paths`, or a CheckDepInfo with a str `dep_info` inside the target
+  and `checksum` false (a checksum-judged unit is not modelled);
+- a member's dep-info that does not decode: cargo's encoding changed, and
+  scripts/cargo_depinfo.py must learn it;
+- a cargo metadata failure or timeout, a seed-stamped build root, or a
+  failed read or unlink.
+Every record is judged before the first unlink.
 
 Usage: evict-dirty-target-units.py --build-root DIR TARGET_DIR
 Exit: 0 judged; 1 refused (one `evict-dirty-target-units: <path>: <reason>`
@@ -115,6 +121,9 @@ class DepInfoCheck:
                 info = cargo_depinfo.decode(handle.read())
         except OSError as error:
             raise Refusal(dep_info, f"cannot read ({error})") from None
+        except cargo_depinfo.Undecodable as undecodable:
+            raise Refusal(dep_info, f"{undecodable}: cargo's dep-info encoding changed; "
+                                    f"scripts/cargo_depinfo.py must learn it") from None
         return [path for path in (judged_path(entry, pkg_root) for entry in info.entries)
                 if path is not None]
 
@@ -172,22 +181,17 @@ def read_local(json_path):
 
 
 def freshness_reference(json_path, local):
-    """The record's freshness reference: a Rerun, a DepInfoCheck, or None."""
-    rerun = rerun_if_changed(json_path, local)
-    return rerun if rerun is not None else check_dep_info(json_path, local)
-
-
-def check_dep_info(json_path, local):
-    entries = [entry for entry in local if local_kind(json_path, entry) == "CheckDepInfo"]
-    return DepInfoCheck(entries[0]["CheckDepInfo"]["dep_info"]) if entries else None
-
-
-def rerun_if_changed(json_path, local):
-    """The record's RerunIfChanged entry as a Rerun, or None."""
-    entries = [entry for entry in local if local_kind(json_path, entry) == "RerunIfChanged"]
-    if len(entries) > 1:
-        raise Refusal(json_path, "has more than one RerunIfChanged entry")
-    return validated_rerun(json_path, entries[0]["RerunIfChanged"]) if entries else None
+    """The record's one freshness reference, a Rerun or a DepInfoCheck, or None."""
+    kinds = [local_kind(json_path, entry) for entry in local]
+    references = [(kind, entry[kind]) for kind, entry in zip(kinds, local)
+                  if kind in REFERENCE_VALIDATORS]
+    if len(references) > 1:
+        raise Refusal(json_path, "has more than one freshness reference ("
+                                 + ", ".join(kind for kind, _ in references) + ")")
+    if not references:
+        return None
+    ((kind, body),) = references
+    return REFERENCE_VALIDATORS[kind](json_path, body)
 
 
 def local_kind(json_path, entry):
@@ -209,6 +213,21 @@ def validated_rerun(json_path, rerun):
     if not (isinstance(paths, list) and all(isinstance(path, str) for path in paths)):
         raise Refusal(json_path, "RerunIfChanged paths is not a list of strings")
     return Rerun(output, tuple(paths))
+
+
+def validated_check(json_path, check):
+    dep_info = check.get("dep_info") if isinstance(check, dict) else None
+    checksum = check.get("checksum") if isinstance(check, dict) else None
+    if not (isinstance(dep_info, str) and is_relative_inside(dep_info)):
+        raise Refusal(json_path, f"CheckDepInfo dep_info {dep_info!r} is not a "
+                                 f"relative path inside the target")
+    if checksum is not False:
+        raise Refusal(json_path, f"CheckDepInfo checksum {checksum!r} is not false: a "
+                                 f"checksum-judged unit is not modelled")
+    return DepInfoCheck(dep_info)
+
+
+REFERENCE_VALIDATORS = {"RerunIfChanged": validated_rerun, "CheckDepInfo": validated_check}
 
 
 def is_relative_inside(path):
