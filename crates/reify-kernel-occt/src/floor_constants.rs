@@ -68,8 +68,14 @@ pub(crate) const CPP_LINE_WIRE_MIN_LENGTH_SQ: f64 = 1e-10;
 // Rust guard and is refused by the C++ floor.
 const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
 
-/// Minimum squared magnitude of an axis/direction vector (prism direction,
-/// revolve axis) — primary Rust-layer floor.
+/// Minimum squared magnitude of an axis/direction vector — primary Rust-layer
+/// floor, applied to the revolve axis (`validate_revolve_params`), the
+/// extrude_infinite direction, and the rotate, rotate_around, mirror and arc
+/// axes.
+///
+/// Bounded extrude and extrude_symmetric do NOT apply it: their Rust check is
+/// `validate_extrude_distance` (finite, non-zero) alone, so a tiny non-zero
+/// distance reaches the C++ floor in `make_prism` / `make_prism_with_history`.
 ///
 /// Rejects sub-micrometer, physically meaningless axes: the minimum magnitude
 /// is its square root.
@@ -80,8 +86,10 @@ pub(crate) const RUST_AXIS_MAG_SQ_MIN: f64 = 1e-12;
 /// zeros and denormals.
 pub(crate) const CPP_AXIS_MAG_SQ_MIN: f64 = 1e-30;
 
-// Rust floor strictly tighter: every axis the C++ floor would reject is
-// rejected first by Rust, so the Rust message is the one a user sees.
+// Rust floor strictly tighter: on revolve and extrude_infinite, every axis the
+// C++ floor would reject is rejected first by Rust, so the Rust message is the
+// one a user sees. Bounded extrude has no Rust axis floor (see
+// RUST_AXIS_MAG_SQ_MIN), so there a sub-floor distance gets the C++ message.
 const _: () = assert!(CPP_AXIS_MAG_SQ_MIN < RUST_AXIS_MAG_SQ_MIN);
 
 /// Minimum absolute revolve angle (radians) — primary Rust-layer floor;

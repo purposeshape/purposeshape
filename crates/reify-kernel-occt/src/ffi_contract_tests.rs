@@ -465,16 +465,10 @@ fn revolve_result_is_solid_not_shell() {
     // Regression test: make_revolve must always return a volumetric Solid,
     // never a Shell. A Shell shape returns 0 or near-0 for volume queries,
     // which would silently produce wrong results.
-    let face = ffi::ffi::make_rect_face(4.0, 2.0, 0.0, 0.0, 0.0)
-        .expect("make_rect_face should succeed");
-    // Rotate to XZ plane and translate to offset 10 from Z axis
-    let rotated = ffi::ffi::rotate_shape(&face, 1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2)
-        .expect("rotate_shape should succeed");
-    let translated = ffi::ffi::translate_shape(&rotated, 10.0, 0.0, 0.0)
-        .expect("translate_shape should succeed");
+    let profile = revolve_profile();
     // Revolve around Z axis by full rotation
     let revolved = ffi::ffi::make_revolve(
-        &translated,
+        &profile,
         0.0,
         0.0,
         0.0, // axis origin
