@@ -72,6 +72,7 @@ LOCK_CHARTER_EXTS = re.compile(r'^_EXTS="', re.MULTILINE)
 OFF_ALLOWLIST_EXTENSION = "zzprobe"
 OFF_ALLOWLIST_PATH = f"docs/zz-probe.{OFF_ALLOWLIST_EXTENSION}"
 ALLOWLISTED_PATH = "docs/zz-probe.md"
+NON_ASCII_ALLOWLISTED_PATH = "docs/zz-prob\u00e9.md"
 
 
 def tearDownModule():
@@ -294,6 +295,9 @@ SELECTION_SCENARIOS = {
         "staged", staged(OFF_ALLOWLIST_PATH), (*STAGED_WHOLE_TREE, LOCK_CHARTER)
     ),
     "staged added allowlisted path": SelectionScenario("staged", staged(ALLOWLISTED_PATH), STAGED_WHOLE_TREE),
+    "staged added non-ASCII allowlisted path": SelectionScenario(
+        "staged", staged(NON_ASCII_ALLOWLISTED_PATH), STAGED_WHOLE_TREE
+    ),
     "staged deletion": SelectionScenario(
         "staged",
         lambda c: c.git("rm", "-q", "--", "crates/reify-doc/src/util.rs"),
@@ -339,6 +343,7 @@ SELECTION_SCENARIOS = {
     "branch renamed to a path outside the allowlist": SelectionScenario(
         "branch", branch_rename(DOCS_PATH, OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)
     ),
+    "branch added non-ASCII allowlisted path": SelectionScenario("branch", branch_commit(NON_ASCII_ALLOWLISTED_PATH)),
     "branch edited lock-charter guard": SelectionScenario(
         "branch", branch_commit(LOCK_CHARTER_GUARD), (), ("tests/infra/test_lock_charter_*.sh",)
     ),

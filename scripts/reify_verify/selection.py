@@ -50,7 +50,7 @@ CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
 STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
 LOCK_CHARTER_LEAF = "tests/infra/test_lock_charter_guard.sh"
-ADDED_PATH_DIFF_ARGS = ("--name-only", "--no-renames", "--diff-filter=A")
+ADDED_PATH_DIFF_ARGS = ("--name-only", "--no-renames", "--diff-filter=A", "-z")
 
 PTODO_SWEPT_EXTENSIONS = (".rs", ".ri", ".sh", ".py", ".ts", ".tsx", ".js")
 PDIAG_BASELINE = "crates/reify-audit/pdiag-baseline.txt"
@@ -271,7 +271,7 @@ def _lock_charter(
     added = gitcall.run(repo_root, env, *diff_args)
     if added.returncode != 0:
         return _lock_charter_fail_wide(added, " ".join(("git", *diff_args)))
-    paths = tuple(path for path in added.lines if not path.startswith(TASK_DIR))
+    paths = tuple(path for path in added.stdout.split("\0") if path and not path.startswith(TASK_DIR))
     if not paths:
         return (), ()
     verdict = bashcall.run_script(LOCK_CHARTER_GUARD, ("check", *paths), repo_root, env)
