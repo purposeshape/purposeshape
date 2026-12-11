@@ -1,31 +1,43 @@
 #!/usr/bin/env python3
 """
 evict-dirty-target-units.py — drop, from a cargo target dir about to be
-promoted, every build-script run that the build root's cargo would rerun
-(task 10152).
+promoted, every build-script run and compile unit that the build root's cargo
+would rerun or rebuild (tasks 10152, 9712).
 
-RULE: a promoted target must carry no build-script run that cargo would rerun
-in the build root at the landed commit. Such a run loses the freshness
-reference cargo compares its inputs against, <target>/<RerunIfChanged.output>,
-so every lane reruns it and rebuilds its consumers.
+RULE: a promoted target must carry no unit that cargo would rerun or rebuild
+in the build root at the landed commit, at any profile or triple. Such a unit
+loses its freshness reference, the file cargo compares its inputs against, so
+every lane reruns or rebuilds it and its dependents. There are two kinds:
+- a build-script run's RerunIfChanged `output`, its inputs the record's
+  `paths`;
+- a compile unit's CheckDepInfo `dep_info`, its inputs the ones that encoded
+  file lists (the encoding: scripts/cargo_depinfo.py).
 
 WHY NOT THE RECORD: measured with cargo 1.96, deleting only the
 run-build-script fingerprint reruns the script while the lib and its
 dependents stay Fresh with the old rustc-env. A missing `output` changes the
-run's local fingerprint, and that propagates to every consumer.
+run's local fingerprint, and that propagates to every consumer. Deleting only
+a unit's dep-info rebuilds that unit and relinks every dependent (bin,
+integration test, release bin) to the new bytes.
 
 JUDGED AS CARGO JUDGES: an input is stale when it is missing, or when its
 mtime (for a directory, the newest mtime under it) is strictly newer than the
-output's. That needs the build root's mtimes to be real: a root carrying
-seed-warm-lane.sh's 2020-01-01 bulk stamp is refused, since every unchanged
-input there reads older than every output.
+reference's. A dep-info's package-relative entry is joined to the member's
+root, and an absolute one is looked up as recorded. That needs the build
+root's mtimes to be real: a root carrying seed-warm-lane.sh's 2020-01-01 bulk
+stamp is refused, since every unchanged input there reads older than every
+reference. A reference that is already absent needs no eviction.
 
 NOT JUDGED, because each lane's cargo already judges them correctly:
 - inputs outside the build root, symlinks resolved: the seed never re-stamps
   them;
-- runs of packages that are not workspace members: registry and git sources
-  are immutable per unit hash;
-- records with no RerunIfChanged entry.
+- records of packages that are not workspace members, whose dep-info is never
+  decoded: registry and git sources are immutable per unit hash;
+- a dep-info's target-relative entries: OUT_DIR files, whose mtimes travel
+  with the copy and whose stale producing run is evicted above;
+- a dep-info's env section, which cargo compares with the lane's
+  environment, not the filesystem;
+- records with neither reference.
 cargo metadata is asked for member roots only when a record needs judging.
 
 FAILS CLOSED: a record outside the shape below (KNOWN_LOCAL_KINDS, one
