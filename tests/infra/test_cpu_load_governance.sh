@@ -915,16 +915,17 @@ _row4_confine_cpus() {
     _row4_expand_cpu_list "$mask" | tail -n "$want" | paste -sd, -
 }
 # _row4_confine_apply_quota <parent_slice> <quota>
-#   Best-effort: vivify the parent slice (systemctl --user start) then set
-#   its CPUQuota via systemctl --user set-property.  Mirrors the
-#   lib_cgroup.sh cgroup_set_slice_weight vivify-then-set idiom.  NEVER
-#   applied to the child scope/slice (that stays cpu.max=max, C-G1) — only
-#   ever to the shared parent, confining the whole subtree's footprint.
+#   Best-effort: vivify the parent slice, then set its CPUQuota as a runtime
+#   property, through lib_cgroup.sh's shared setter
+#   cgroup_set_slice_runtime_property.  NEVER applied to the child
+#   scope/slice (that stays cpu.max=max, C-G1) — only ever to the shared
+#   parent, confining the whole subtree's footprint.
 _row4_confine_apply_quota() {
-    local parent="$1"
-    local quota="$2"
-    systemctl --user start "$parent" 2>/dev/null || true
-    systemctl --user set-property "$parent" CPUQuota="$quota" 2>/dev/null || true
+    (
+        # shellcheck source=scripts/lib_cgroup.sh
+        source "$LIB_CGROUP" 2>/dev/null
+        cgroup_set_slice_runtime_property "$1" "CPUQuota=$2"
+    ) || true
 }
 
 # ============================================================================
