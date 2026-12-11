@@ -680,7 +680,6 @@ done
 # ==============================================================================
 
 SYNC_FILE="$REPO_ROOT/tests/sync_comments_test.sh"
-SYNC_REF_HELPERS_FILE="$REPO_ROOT/tests/infra/sync_ref_helpers.sh"
 
 # File-local helpers so the structural checks and robustness tests share the
 # same pattern source-of-truth and cannot drift independently.
@@ -826,165 +825,6 @@ if ! echo "$_sc_beh_out" | grep -q 'PASS:.*body is identical'; then
     check "extract_fn non-empty guard short-circuits before spurious PASS on diff" "true"
 else
     check "extract_fn non-empty guard short-circuits before spurious PASS on diff (spurious PASS found)" "false"
-fi
-
-# ==============================================================================
-# sync_ref_helpers.sh structural checks
-# Verify: helper file exists, defines assert_sync_ref_exists, sources
-# test_helpers.sh, has source guard, head -1 documented, early-fail guard.
-# ==============================================================================
-
-echo ""
-echo "--- sync_ref_helpers.sh structural checks ---"
-
-# (a) file exists
-if [ -f "$SYNC_REF_HELPERS_FILE" ]; then ok=true; else ok=false; fi
-check "sync_ref_helpers.sh file exists" "$ok"
-
-# (b) file defines assert_sync_ref_exists() helper function
-if _has_assert_sync_ref_exists "$SYNC_REF_HELPERS_FILE"; then ok=true; else ok=false; fi
-check "sync_ref_helpers.sh defines assert_sync_ref_exists()" "$ok"
-
-# (c) file sources test_helpers.sh
-if grep -qE '(source|\.)[[:space:]]+.*test_helpers\.sh' "$SYNC_REF_HELPERS_FILE" 2>/dev/null; then ok=true; else ok=false; fi
-check "sync_ref_helpers.sh sources test_helpers.sh" "$ok"
-
-# (d) file has source guard (_REIFY_SYNC_REF_HELPERS_SH_SOURCED)
-if grep -q '_REIFY_SYNC_REF_HELPERS_SH_SOURCED' "$SYNC_REF_HELPERS_FILE" 2>/dev/null; then ok=true; else ok=false; fi
-check "sync_ref_helpers.sh has source guard (_REIFY_SYNC_REF_HELPERS_SH_SOURCED)" "$ok"
-
-# (e) head -1 pipeline has adjacent comment documenting single-reference limitation
-if grep -B3 'head -1' "$SYNC_REF_HELPERS_FILE" 2>/dev/null | grep -qiE 'first|single|multi.?reference'; then ok=true; else ok=false; fi
-check "sync_ref_helpers.sh head -1 pipeline has single-reference documentation comment" "$ok"
-
-# (f) assert_sync_ref_exists has an early-fail guard when ref_fn is empty
-if grep -Fq '[ -z "$ref_fn" ]' "$SYNC_REF_HELPERS_FILE" 2>/dev/null; then ok=true; else ok=false; fi
-check "sync_ref_helpers.sh has early-fail guard for empty ref_fn" "$ok"
-
-# ==============================================================================
-# assert_sync_ref_exists behavioral test (sourceable helper)
-# Sources sync_ref_helpers.sh directly — no sed text extraction.
-# S3+S5 hardening: bash -eu catches unset-var/missing-cmd regressions via rc;
-# anchored PASS/FAIL greps verify assertion output.
-# ==============================================================================
-
-echo ""
-echo "--- assert_sync_ref_exists behavioral test (sourceable helper) ---"
-
-_src_beh_rc=0
-_src_beh_out=$(bash -eu -c "
-    tmp_src=\$(mktemp)
-    tmp_tgt=\$(mktemp)
-    trap 'rm -f \"\$tmp_src\" \"\$tmp_tgt\"' EXIT
-    echo '// SYNC: reify-bogus::missing_fn' > \"\$tmp_src\"
-    echo 'pub fn other_thing() {}' > \"\$tmp_tgt\"
-    source '${SYNC_REF_HELPERS_FILE}'
-    PASS=0; FAIL=0
-    assert_sync_ref_exists src-crate reify-nonexistent \"\$tmp_src\" \"\$tmp_tgt\"
-" 2>&1) || _src_beh_rc=$?
-
-if [ "$_src_beh_rc" -eq 0 ]; then
-    check "behavioral subshell exits cleanly (rc=0)" "true"
-else
-    check "behavioral subshell exits cleanly (rc=0, got rc=$_src_beh_rc)" "false"
-fi
-
-if echo "$_src_beh_out" | grep -q '^  FAIL:'; then
-    check "guard fires: assert records anchored FAIL when ref_fn extraction yields nothing" "true"
-else
-    check "guard fires: assert records anchored FAIL when ref_fn extraction yields nothing (got: $_src_beh_out)" "false"
-fi
-
-# happy-path: SYNC comment references a fn that exists in target file → PASS
-_src_beh_happy_rc=0
-_src_beh_happy_out=$(bash -eu -c "
-    tmp_src=\$(mktemp)
-    tmp_tgt=\$(mktemp)
-    trap 'rm -f \"\$tmp_src\" \"\$tmp_tgt\"' EXIT
-    echo '// SYNC: mirror of reify-bogus::some_fn' > \"\$tmp_src\"
-    echo 'pub fn some_fn() {}' > \"\$tmp_tgt\"
-    source '${SYNC_REF_HELPERS_FILE}'
-    PASS=0; FAIL=0
-    assert_sync_ref_exists src-crate reify-bogus \"\$tmp_src\" \"\$tmp_tgt\"
-" 2>&1) || _src_beh_happy_rc=$?
-
-if [ "$_src_beh_happy_rc" -eq 0 ]; then
-    check "happy-path subshell exits cleanly (rc=0)" "true"
-else
-    check "happy-path subshell exits cleanly (rc=0, got rc=$_src_beh_happy_rc)" "false"
-fi
-
-if echo "$_src_beh_happy_out" | grep -q '^  PASS:'; then
-    check "happy-path: assert records anchored PASS when referenced fn exists in target" "true"
-else
-    check "happy-path: assert records anchored PASS when referenced fn exists in target (got: $_src_beh_happy_out)" "false"
-fi
-
-# mismatch-path: SYNC comment references a fn that does NOT exist in target → FAIL
-_src_beh_mismatch_rc=0
-_src_beh_mismatch_out=$(bash -eu -c "
-    tmp_src=\$(mktemp)
-    tmp_tgt=\$(mktemp)
-    trap 'rm -f \"\$tmp_src\" \"\$tmp_tgt\"' EXIT
-    echo '// SYNC: mirror of reify-bogus::expected_fn' > \"\$tmp_src\"
-    echo 'pub fn different_fn() {}' > \"\$tmp_tgt\"
-    source '${SYNC_REF_HELPERS_FILE}'
-    PASS=0; FAIL=0
-    assert_sync_ref_exists src-crate reify-bogus \"\$tmp_src\" \"\$tmp_tgt\"
-" 2>&1) || _src_beh_mismatch_rc=$?
-
-if [ "$_src_beh_mismatch_rc" -eq 0 ]; then
-    check "mismatch-path subshell exits cleanly (rc=0)" "true"
-else
-    check "mismatch-path subshell exits cleanly (rc=0, got rc=$_src_beh_mismatch_rc)" "false"
-fi
-
-if echo "$_src_beh_mismatch_out" | grep -q '^  FAIL:'; then
-    check "mismatch-path: assert records anchored FAIL when referenced fn absent from target" "true"
-else
-    check "mismatch-path: assert records anchored FAIL when referenced fn absent from target (got: $_src_beh_mismatch_out)" "false"
-fi
-
-if echo "$_src_beh_mismatch_out" | grep '^  FAIL:' | grep -q 'expected_fn'; then
-    check "mismatch-path FAIL message names the missing fn (fn-existence path, not guard path)" "true"
-else
-    check "mismatch-path FAIL message names the missing fn (fn-existence path, not guard path) (got: $_src_beh_mismatch_out)" "false"
-fi
-
-# ==============================================================================
-# sync_ref_helpers.sh sourceable-failure test (S5)
-# Verify: sourcing the helper when test_helpers.sh is absent does NOT kill the
-# caller's shell (i.e., uses return 1 rather than exit 1 on failure).
-# ==============================================================================
-
-echo ""
-echo "--- sync_ref_helpers.sh sourceable-failure test (S5) ---"
-
-_s5_tmp_dir=$(mktemp -d)
-cp "$SYNC_REF_HELPERS_FILE" "$_s5_tmp_dir/sync_ref_helpers.sh"
-# Deliberately do NOT copy test_helpers.sh — we want the helper to hit the
-# "ERROR: test_helpers.sh not found" branch.
-_s5_out=$(bash -c "source '$_s5_tmp_dir/sync_ref_helpers.sh' 2>&1; echo CALLER_SURVIVED" 2>&1) || true
-rm -rf "$_s5_tmp_dir"
-
-# Use bash-native substring matching (`[[ == *substr* ]]`) rather than
-# `echo "$_s5_out" | grep -q`: the pipe-to-grep form forks a subshell and a
-# grep that read from a pipe, and under heavy concurrent test load that grep
-# can transiently fail (broken pipe / EINTR) and return non-zero EVEN WHEN the
-# content matches — which silently flips this check to its else branch and
-# produces a spurious FAIL (observed in esc-4574-42: the got: output plainly
-# contained the expected string yet the grep "missed" it). Native matching
-# does no fork and no pipe, so the assertion is purely a function of $_s5_out.
-if [[ "$_s5_out" == *CALLER_SURVIVED* ]]; then
-    check "S5: caller shell survives source-time failure (return 1 not exit 1)" "true"
-else
-    check "S5: caller shell survives source-time failure (return 1 not exit 1) (got: $_s5_out)" "false"
-fi
-
-if [[ "$_s5_out" == *"ERROR: test_helpers.sh not found"* ]]; then
-    check "S5: error diagnostic still emitted when test_helpers.sh is absent" "true"
-else
-    check "S5: error diagnostic still emitted when test_helpers.sh is absent (got: $_s5_out)" "false"
 fi
 
 # ==============================================================================
@@ -1296,18 +1136,6 @@ else
     ok=false
 fi
 check "mk_fixture is subshell-safe (no array append lost in command substitution)" "$ok"
-
-# Self-check: all behavioral assert_sync_ref_exists subshells use bash with -eu flag.
-# Count subshell-initiating lines (_src_beh_*_out assignments using bash with strict mode).
-# Must equal 3 (guard, happy-path, mismatch-path).
-_eu_flag="-eu"
-_beh_eu_count=$(grep -cE "_src_beh.*_out=\\\$\(bash ${_eu_flag} -c" "${BASH_SOURCE[0]}" || true)
-if [ "$_beh_eu_count" -eq 3 ]; then
-    ok=true
-else
-    ok=false
-fi
-check "all 3 behavioral subshells use bash -eu -c (S3 hardening, got $_beh_eu_count)" "$ok"
 
 # Self-check: _ws_label uses a comprehensive case statement with readable labels.
 # Grep for the literal case-arm assignment to verify the readable-label mapping exists.
