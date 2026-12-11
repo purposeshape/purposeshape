@@ -34,6 +34,7 @@ pub mod direction_decode;
 pub mod expr;
 pub mod geometry;
 mod geometry_id;
+pub mod honored_set;
 pub mod indeterminate;
 pub mod kernel_validation;
 pub mod node_traits;
@@ -112,6 +113,10 @@ pub use geometry::{
     BRepProbe, BatchQuery, KernelCapability, MeshIngest, MultiBody, OpHistory, OptionedExport,
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
+};
+pub use honored_set::{
+    HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
+    ParamNotApplicable, ParamNotHonored,
 };
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,

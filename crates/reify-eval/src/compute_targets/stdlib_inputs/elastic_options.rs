@@ -6,11 +6,8 @@
 //!   reads, so wiring and trampoline route the same way;
 //! - [`ShellExtractOptions`]: what `shell-extract::extract` reads.
 //!
-//! `max_iter`, `cg_tolerance`, `mesh_size`, `element_order`, `force_tet`,
-//! `require_hex_wedge` and `target_quantity_of_interest` are declared but read
-//! by no trampoline, so no decoder reads them: honoring them is PDROP's
-//! (#7080 for `max_iter` / `cg_tolerance`; #7074, #7075, #7457, #4746), and
-//! #7079 attaches its declaration of each read set here.
+//! [`ELASTIC_STATIC_HONORED_SET`] is the one statement of which params
+//! `solver::elastic_static` honors and which live task owns each of the rest.
 //!
 //! Every declared field is read as declared, and none falls back to a value
 //! restated from the `.ri`: an absent non-`Option` field is `Missing`.
@@ -19,6 +16,7 @@
 //! / row B6): every position, the options value included, is `Unresolved` on
 //! `Undef`, so a trampoline fails quietly through `into_failed`.
 
+use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
 use reify_ir::{StructureInstanceData, Value};
 
 use super::{
@@ -29,6 +27,40 @@ use crate::arg_acceptance::{dimensionless_spec, length_spec};
 use crate::compute_targets::shell_solve::ShellForce;
 
 const STRUCTURE: &str = "ElasticOptions";
+
+/// INV-PD-1's C1 declaration for `solver::elastic_static`. The shell-extract
+/// node the engine wires upstream of the shell route reads
+/// `shell_voxel_size` and `shell_branch_prune_ratio`; `solver::multi_case`
+/// solves each `LoadCase.options` through this trampoline. The body overload
+/// forces the tet route, so the `shell_*` params reach no kernel there: the
+/// known limit PRD §12.2 records.
+#[rustfmt::skip]
+pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::elastic_static",
+    structure: "ElasticOptions",
+    honored: &[
+        "threads",
+        "shell_threshold",
+        "shell_voxel_size",
+        "shell_branch_prune_ratio",
+        "shell_force",
+        "deterministic",
+        "adaptive",
+        "target_accuracy",
+        "max_refinement_iterations",
+        "max_dofs",
+    ],
+    ignored: &[
+        IgnoredParam { param: "max_iter", owner: 7080 },
+        IgnoredParam { param: "cg_tolerance", owner: 7080 },
+        IgnoredParam { param: "mesh_size", owner: 7074 },
+        IgnoredParam { param: "element_order", owner: 7075 },
+        IgnoredParam { param: "target_quantity_of_interest", owner: 7457 },
+        IgnoredParam { param: "force_tet", owner: 4746 },
+        IgnoredParam { param: "require_hex_wedge", owner: 4746 },
+    ],
+    not_applicable: &[],
+};
 
 /// The `.ri` spelling of each [`ShellForce`]: the one statement of that fact.
 const SHELL_FORCES: [(&str, ShellForce); 3] = [
@@ -199,9 +231,11 @@ mod tests {
         stdlib_default_instance, with_fields, without_field,
     };
 
-    use super::super::test_support::assert_one_coded_error;
+    use super::super::test_support::{assert_one_coded_error, assert_partitions_its_structure};
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
-    use super::{ElasticOptions, ShellExtractOptions, ShellRouteParams};
+    use super::{
+        ELASTIC_STATIC_HONORED_SET, ElasticOptions, ShellExtractOptions, ShellRouteParams,
+    };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
     use crate::compute_targets::shell_solve::ShellForce;
@@ -476,5 +510,10 @@ mod tests {
         let options = defaults_with("deterministic", Value::Real(1.0));
         assert_wrong_shape_at(ElasticOptions::decode(&options), "deterministic");
         ShellRouteParams::decode(&options).expect("the route pair ignores deterministic");
+    }
+
+    #[test]
+    fn the_elastic_static_declaration_partitions_elastic_options() {
+        assert_partitions_its_structure(&ELASTIC_STATIC_HONORED_SET);
     }
 }

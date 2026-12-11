@@ -223,11 +223,12 @@ use super::shell_solve::{
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
 use super::point_support::{self, PointTarget};
 use super::stdlib_inputs::{
-    AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed, ElasticOptions,
-    ExecutionParams, FaceSupportSpec, GravitySpec, InputDecodeError, LoadPath, LoadSpec,
-    PartitionedSupports, PointLoadSpec, PressureDirection, PressureLoadSpec, ShellRouteParams,
-    Target, decode_loads, decode_supports, material_density, partition_supports, read_component,
-    read_positional, required_field, structure_fields, support_structure_name,
+    AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed,
+    ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, FaceSupportSpec, GravitySpec,
+    InputDecodeError, LoadPath, LoadSpec, PartitionedSupports, PointLoadSpec, PressureDirection,
+    PressureLoadSpec, ShellRouteParams, Target, check_honored_set, decode_loads, decode_supports,
+    material_density, partition_supports, read_component, read_positional, required_field,
+    structure_fields, support_structure_name,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
@@ -573,7 +574,8 @@ pub fn solve_elastic_static_trampoline(
     // support the cantilever does not realize, reported by the
     // UnderConstrained advisory below, esc-8683-2), then `options` ([6], the
     // §(3b) `ElasticOptions::decode`: a missing or malformed field is a coded
-    // Failed, an Undef one a quiet Failed, never a stdlib default, S15 β).
+    // Failed, an Undef one a quiet Failed, never a stdlib default, S15 β;
+    // then checked against INV-PD-1's `ELASTIC_STATIC_HONORED_SET`).
     //
     // Each error names the input it was decoded from, so the arm takes no arg
     // label.
@@ -693,9 +695,13 @@ pub fn solve_elastic_static_trampoline(
     // `ElasticOptions` knob applies, so no shell classification, the solver's
     // no-request execution state and no adaptive loop (#8307 gives that
     // overload an options param).
-    let options = match value_inputs.get(6) {
-        Some(options) => Some(gate_or_fail!(ElasticOptions::decode(options))),
-        None => None,
+    let (options, honored_set_warnings) = match value_inputs.get(6) {
+        Some(options) => {
+            let decoded = gate_or_fail!(ElasticOptions::decode(options));
+            let warnings = gate_or_fail!(check_honored_set(options, &ELASTIC_STATIC_HONORED_SET));
+            (Some(decoded), warnings)
+        }
+        None => (None, Vec::new()),
     };
     let shell_params = options.map(|options| options.shell_route);
     // Body overload (task 4870): force the tet/solid route. Shells on arbitrary
@@ -719,6 +725,7 @@ pub fn solve_elastic_static_trampoline(
     // (the user demanded a shell solve — no silent fallback), `Auto`/`Off` fall
     // back to tet with a VISIBLE warning carried to the final ComputeOutcome.
     let mut route_diagnostics: Vec<Diagnostic> = load_diagnostics;
+    route_diagnostics.extend(honored_set_warnings);
     // R3b-1/#4802: parallel structured-detail accumulator threaded into both
     // ComputeOutcome::Completed returns (shell and tet paths).
     let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
@@ -5027,20 +5034,15 @@ pub(crate) fn extract_shell_route_params(
     Ok((route.shell_force, route.shell_threshold))
 }
 
-// The declared defaults of the three adaptive budget knobs, restated as the
-// comparands of the silent-no-op advisory only, never as a fallback: #7079 C3
-// replaces them with the ctor-evaluated declared defaults.
-const DEFAULT_TARGET_ACCURACY: f64 = 0.05;
-const DEFAULT_MAX_REFINEMENT_ITERATIONS: usize = 5;
-const DEFAULT_MAX_DOFS: usize = 5_000_000;
-
-/// Whether any adaptive budget knob differs from its declared default: the
-/// one signal that the author set it, since an omitted field and a spelled
-/// default are identical once materialised (task 4902).
+/// Whether any adaptive budget knob differs from its declared default (the
+/// stdlib's zero-arg `ElasticOptions()`, INV-PD-1 C3): the one signal that the
+/// author set it, since an omitted field and a spelled default are identical
+/// once materialised (task 4902).
 fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
-    params.target_accuracy != DEFAULT_TARGET_ACCURACY
-        || params.max_refinement_iterations != DEFAULT_MAX_REFINEMENT_ITERATIONS
-        || params.max_dofs != DEFAULT_MAX_DOFS
+    let declared = AdaptiveParams::declared_default();
+    params.target_accuracy != declared.target_accuracy
+        || params.max_refinement_iterations != declared.max_refinement_iterations
+        || params.max_dofs != declared.max_dofs
 }
 
 // ── unit tests ────────────────────────────────────────────────────────────────
@@ -8542,6 +8544,61 @@ mod tests {
             "bare ElasticOptions() (all defaults) must NOT emit the silent-no-op warning, got: \
              {diagnostics_default:?}"
         );
+    }
+
+    /// INV-PD-1 C2 on `solver::elastic_static` (task #7079): `force_tet`,
+    /// declared but not yet honored (#4746), set off its declared default
+    /// fails the solve naming its owner; spelled at the default it solves.
+    #[test]
+    fn a_declared_ignored_option_off_its_default_fails_the_solve_naming_its_owner() {
+        use super::super::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode;
+        use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
+
+        let solve = |force_tet: bool| {
+            let options = with_fields(
+                stdlib_default_instance("ElasticOptions"),
+                &[("force_tet", Value::Bool(force_tet))],
+            );
+            let value_inputs = [
+                shell9_make_isotropic_material(205e9, 0.29),
+                shell9_make_len(1.0),
+                shell9_make_len(0.1),
+                shell9_make_len(0.1),
+                shell9_make_point_loads(1000.0),
+                shell9_make_supports(),
+                options,
+            ];
+            solve_elastic_static_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
+        };
+
+        let refused = solve(true);
+        let diagnostic = assert_one_coded_error(
+            &refused,
+            DiagnosticCode::ParamNotHonored,
+            "ElasticOptions.force_tet",
+        );
+        assert!(
+            diagnostic.message.contains("#4746"),
+            "{:?}",
+            diagnostic.message
+        );
+
+        match solve(false) {
+            ComputeOutcome::Completed { diagnostics, .. } => assert!(
+                !diagnostics
+                    .iter()
+                    .any(|d| d.code == Some(DiagnosticCode::ParamNotHonored)),
+                "force_tet spelled at its default is silent, got: {diagnostics:?}"
+            ),
+            other => panic!("expected ComputeOutcome::Completed, got {other:?}"),
+        }
     }
 
     /// step-19 RED (task 4902): `adaptive: true` requested on an anisotropic

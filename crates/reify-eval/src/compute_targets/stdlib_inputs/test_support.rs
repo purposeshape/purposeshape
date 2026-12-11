@@ -4,6 +4,7 @@
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity};
 use reify_ir::Value;
+use reify_ir::honored_set::HonoredSetDeclaration;
 use reify_test_support::selector_fixtures::named_leaf_selector;
 
 use crate::ComputeOutcome;
@@ -228,4 +229,14 @@ pub(crate) fn assert_one_coded_error<'a>(
         diagnostic.message
     );
     diagnostic
+}
+
+/// `decl`'s three sets partition its structure's declared params (C1
+/// invariant 1), read from the compiled stdlib.
+pub(crate) fn assert_partitions_its_structure(decl: &HonoredSetDeclaration) {
+    let params = crate::stdlib_defaults::declared_params(decl.structure)
+        .unwrap_or_else(|err| panic!("{err}"));
+    if let Err(err) = decl.check_partition(&params) {
+        panic!("{err}");
+    }
 }

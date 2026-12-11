@@ -11,15 +11,13 @@
 //!
 //! The returned `reify_ir::Value` is the type the trampolines read, shared by
 //! the `reify-eval` under test and this crate's `reify-eval` dependency.
+//! The probe itself is production's: `reify_eval::stdlib_defaults`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use reify_eval::stdlib_defaults::{declared_default_instance, evaluate_stdlib_ctor};
 use reify_ir::Value;
-
-use crate::compile::parse_and_compile_with_stdlib;
-use crate::diagnostics::collect_errors;
-use crate::eval_helpers::{cell_value, make_engine};
 
 /// The stdlib modules a probe source imports: the options structures' homes
 /// and what their fields' values are built from (supports, damping, units).
@@ -32,9 +30,6 @@ const PROBE_IMPORTS: &[&str] = &[
     "std.solver.elastic",
 ];
 
-const PROBE_STRUCTURE: &str = "StdlibDefaultsProbe";
-const PROBE_MEMBER: &str = "value";
-
 thread_local! {
     static EVALUATED: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
 }
@@ -45,13 +40,15 @@ thread_local! {
 /// per thread.
 ///
 /// # Panics
-/// Panics, naming the probe source, on any compile or eval error.
+/// Panics, naming the ctor expression and the probe error, on any compile or
+/// eval error.
 #[track_caller]
 pub fn stdlib_instance(ctor_expr: &str) -> Value {
     if let Some(cached) = EVALUATED.with(|cache| cache.borrow().get(ctor_expr).cloned()) {
         return cached;
     }
-    let value = evaluate(ctor_expr);
+    let value = evaluate_stdlib_ctor(ctor_expr, PROBE_IMPORTS)
+        .unwrap_or_else(|err| panic!("evaluating `{ctor_expr}` failed: {err}"));
     EVALUATED.with(|cache| {
         cache
             .borrow_mut()
@@ -65,7 +62,8 @@ pub fn stdlib_instance(ctor_expr: &str) -> Value {
 /// absent.
 #[track_caller]
 pub fn stdlib_default_instance(type_name: &str) -> Value {
-    stdlib_instance(&format!("{type_name}()"))
+    declared_default_instance(type_name)
+        .unwrap_or_else(|err| panic!("evaluating `{type_name}()` failed: {err}"))
 }
 
 /// `instance` with each `(field, value)` of `overrides` replacing or adding
@@ -103,25 +101,6 @@ pub fn without_field(instance: Value, field: &str) -> Value {
     );
     data.fields.remove(&key);
     Value::StructureInstance(data)
-}
-
-#[track_caller]
-fn evaluate(ctor_expr: &str) -> Value {
-    let imports: String = PROBE_IMPORTS
-        .iter()
-        .map(|module| format!("import {module}\n"))
-        .collect();
-    let source = format!(
-        "{imports}\nstructure {PROBE_STRUCTURE} {{\n    let {PROBE_MEMBER} = {ctor_expr}\n}}\n"
-    );
-    let compiled = parse_and_compile_with_stdlib(&source);
-    let result = make_engine().eval(&compiled);
-    let errors = collect_errors(&result.diagnostics);
-    assert!(
-        errors.is_empty(),
-        "evaluating `{ctor_expr}` failed: {errors:?}\nsource:\n{source}"
-    );
-    cell_value(&result, PROBE_STRUCTURE, PROBE_MEMBER)
 }
 
 #[cfg(test)]
