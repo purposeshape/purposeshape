@@ -19,6 +19,7 @@ mod priv_import_boundary_tests;
 mod priv_member_visibility_tests;
 mod priv_redundant_tests;
 mod purpose_application_tests;
+mod shadowed_obligation_tests;
 mod sketch_member_unsupported_tests;
 mod spec_param_override_compile_tests;
 mod specialization_scope_e2e_tests;
