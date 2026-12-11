@@ -52,6 +52,11 @@ test_reify_audit_ptodo.sh intra-run-serial
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_pdoccover.sh intra-run-serial
 test_tree_sitter_pipeline.sh intra-run-serial
+# test_tree_sitter_build_rs.sh (task #8725) holds every cold cargo build of a
+# fixture crate under a 300 s per-build bound; the serial phase keeps pool
+# contention from turning those into INFRA verdicts. Its top fetch also writes
+# the host-shared CARGO_HOME.
+test_tree_sitter_build_rs.sh intra-run-serial
 # test_tree_sitter_generate_stamp.sh (task #8725) moves the lane's tracked
 # grammar.js aside (test_generate_script_fails_without_grammar) and regenerates
 # the lane's src/ (test_generate_script_succeeds_normally): the lane mutation the

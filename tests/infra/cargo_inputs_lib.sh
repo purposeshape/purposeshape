@@ -13,10 +13,9 @@
 #                                  line on stderr
 #   1                              any other refusal: a defect in the tree
 #
-# Sourced only. It does not source test_helpers.sh and defines no `test_*`
-# function, so test_tree_sitter_pipeline.sh's `declare -F` discovery can source
-# it too. Rationale: tests/infra/README.md, "Cargo registry inputs: a verdict
-# never depends on the cache".
+# Sourced only. It does not source test_helpers.sh. Rationale:
+# tests/infra/README.md, "Cargo registry inputs: a verdict never depends on the
+# cache".
 
 CARGO_INPUTS_UNAVAILABLE_RC=75
 

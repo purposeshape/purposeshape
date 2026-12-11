@@ -225,14 +225,14 @@ The six `LD_LIBRARY_PATH="" sqlite3` workarounds in `tests/infra/test_reify_audi
 
 ## Selective-infra leaf walls (task 10313)
 
-Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_pipeline.sh` gets **30m**. The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins both walls, for an exact-path row and a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
+Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh` gets **30m**. The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins both walls, for an exact-path row and a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
 
-**Derivation of the 30m.**
+**Derivation of the 30m.** Measured on `test_tree_sitter_pipeline.sh` before #8725 split it into members; `test_tree_sitter_build_rs.sh` inherited all 9 cold builds and the 300s per-build bound, so it inherits the wall.
 - Standalone in a task lane, the suite took 183s for 49/49 cases, with the loadavg falling from 167 to 97. Its 9 `mk_ts_build_fixture` cold builds were about 80s of that.
 - Under verify contention, full runs took 515s (loadavg 160-180) and 598s (174-207, 21% CPU, so latency-dominated). One run was cut at 600s at case 36/49 at loadavg 213. Scaled from the standalone run's 80%-done-at-case-35 point, that run projects to about 750s.
 - So the suite is roughly 3-4x load-sensitive. 30m is about 3x the worst completed run and 2.4x the projected cut run. It stays a backstop above the suite's own 300s per-cargo-build bound (`run_guarded_cargo_check`), which ends the suite with an INFRA verdict at the first build timeout.
 
-If it is ever cut at 30m, measure again and re-derive; do not multiply. When #8725 partitions the suite into several members, re-target the wall at whichever members inherit the slow cases.
+If it is ever cut at 30m, measure again and re-derive; do not multiply. The wall's move to the build_rs member was introduced by #8725's partition, which re-targeted it at the member that inherited the slow cases.
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 

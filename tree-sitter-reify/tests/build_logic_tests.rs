@@ -26,7 +26,7 @@
 //! comment-satisfiability half and leaves the spelling-variance half — the
 //! deeper of the two — exactly as open, while making the result look guarded.
 //! Contracts about what build.rs DOES belong in
-//! `tests/infra/test_tree_sitter_pipeline.sh`, whose subjects are runtime
+//! `tests/infra/test_tree_sitter_build_rs.sh`, whose subjects are runtime
 //! values: the directives cargo actually captured in
 //! `target/*/build/tree-sitter-reify-*/output`, and the stamp bytes on disk
 //! after a real `cargo build` (`#6992` review). Source scans of THIS file's own
