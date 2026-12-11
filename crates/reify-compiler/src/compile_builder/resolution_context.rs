@@ -55,8 +55,10 @@ pub(crate) fn resolution_context<'a>(
     // both set inputs are final, so the scope also covers `resolve_enum_variant_payloads`:
     // outside it a payload field typed by a shadowed name lowers to
     // `Type::StructureRef(N)` (#6394; PRD docs/prds/v0_6/enum-shadow-coherence.md §2 R4,
-    // §3 D1). Interim policy: stdlib-namespace α #5493 folds this install into its
-    // shared policy point (same PRD §3 D8, §5 C4).
+    // §3 D1). `name_env` (introduced by #5493) binds same-kind collisions only, so
+    // this cross-kind instance (a local enum over a prelude structure) stays here
+    // (same PRD §3 D8, §5 C4). Widening the set to imported user enums belongs to
+    // #5969; whether a local structure outranks a local enum belongs to #5920.
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
     // and make the scope a silent no-op), and returned in the context: it drops

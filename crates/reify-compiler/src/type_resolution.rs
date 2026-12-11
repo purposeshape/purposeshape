@@ -196,7 +196,7 @@ fn resolve_ambient_bare_enum(
 /// `lib.rs::compile_with_prelude_context_checked_with_config`, which wraps the
 /// whole phase sequence so every phase agrees on the name. Build the set with
 /// `compile_builder::enums_phase::build_local_enum_shadow_set` (the single source
-/// of truth for its two membership rules) rather than inlining the filter.
+/// of truth for its membership rules) rather than inlining the filter.
 ///
 /// Contract pinned by `tests::shadow_scope_restores_prior_set_on_drop`.
 pub(crate) struct LocalEnumShadowScope {
