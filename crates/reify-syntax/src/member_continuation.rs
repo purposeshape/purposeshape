@@ -173,11 +173,12 @@ use reify_core::SourceSpan;
 /// because the container is simply never visited. Both directions are caught
 /// by:
 ///   - `member_list_containers_cover_every_member_repeat_in_the_grammar`
-///     (`crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs`),
-///     which re-derives the sites from `grammar.js` and requires each to be
-///     covered here or excluded below with a reason.
-///   - a per-container test in the same file for EVERY entry below, which
-///     catches a removed one. Each is a must-error fixture, except the two
+///     (`crates/reify-syntax/tests/harness_syntax_grammar/grammar_contract_tests.rs`),
+///     which re-derives the sites from the generated grammar.json and requires
+///     each to be covered here or excluded below with a reason.
+///   - a per-container test in `member_continuation_ambiguity_tests.rs`, in the
+///     same directory, for EVERY entry below, which catches a removed one.
+///     Each is a must-error fixture, except the two
 ///     containers where no join can form: `keyed_member_block` (every entry
 ///     ends in `}`) and `match_arm_decl_block` (`,`-separated arms with no
 ///     expression tail) instead pin that fact as a negative — and
