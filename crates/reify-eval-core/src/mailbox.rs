@@ -6,7 +6,7 @@ use std::any::{Any, TypeId};
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
@@ -89,6 +89,8 @@ pub(crate) struct Mailbox {
     /// What the run was given from last time when it started (contract
     /// 5.7): asking it is no request.
     given: Option<Given>,
+    /// Whether the body asked for `given` and was given something: a note.
+    used_previous: AtomicBool,
     /// The state the body last kept beside its result: a note, which asks
     /// nothing of the core.
     kept: Mutex<Option<KeptState>>,
@@ -102,13 +104,24 @@ impl Mailbox {
             views: AtomicU32::new(0),
             dropped_views: Mutex::new(Vec::new()),
             given,
+            used_previous: AtomicBool::new(false),
             kept: Mutex::new(None),
         }
     }
 
-    /// What the run was given from last time.
+    /// What the run was given from last time, noting that the body used
+    /// it where it was given something.
     pub fn previous(&self) -> Option<&Given> {
+        if self.given.is_some() {
+            self.used_previous.store(true, Ordering::Relaxed);
+        }
         self.given.as_ref()
+    }
+
+    /// Whether the body asked what it was given from last time and was
+    /// given something.
+    pub fn used_previous(&self) -> bool {
+        self.used_previous.load(Ordering::Relaxed)
     }
 
     /// Notes `state` as what the body keeps beside its result, in place of

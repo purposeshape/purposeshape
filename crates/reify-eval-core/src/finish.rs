@@ -32,7 +32,8 @@ pub(crate) struct Place<'a> {
 }
 
 /// Files `outcome`, which the body `finished` left produced at `place`
-/// with `claim`, in `store` at the end of the chain its reads took it
+/// with `claim`, the claim its run stands by (`stood_by`), in `store` at
+/// the end of the chain its reads took it
 /// through, and returns
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
@@ -74,6 +75,7 @@ pub(crate) fn filed(
         reads,
         run_declarers,
         kept: kept_state,
+        used_previous: _,
     } = finished;
     let kind = kinds
         .get(declaration.kind())
@@ -130,6 +132,18 @@ pub(crate) fn filed(
     Filed {
         entry,
         claim_failure,
+    }
+}
+
+/// The claim a finished run stands by (contract 5.6, 5.7): its body's
+/// `claim`, except that a body that used `previous` returns a result that
+/// is not deterministic, whatever it claims. One that was given nothing
+/// ran cold, and keeps its body's claim.
+pub(crate) fn stood_by(claim: Claim, used_previous: bool) -> Claim {
+    if used_previous {
+        Claim::NotDeterministic
+    } else {
+        claim
     }
 }
 

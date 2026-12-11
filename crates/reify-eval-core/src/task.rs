@@ -44,6 +44,9 @@ pub(crate) struct Finished {
     pub run_declarers: RunDeclarers,
     /// The state its body last kept beside its result (contract 5.7).
     pub kept: Option<KeptState>,
+    /// Whether its body asked what it was given from last time and was
+    /// given something (contract 5.7).
+    pub used_previous: bool,
 }
 
 pub(crate) struct Task {
@@ -287,6 +290,7 @@ impl Task {
         } = self;
         let opened_view = mailbox.has_opened_view();
         let kept = mailbox.take_kept();
+        let used_previous = mailbox.used_previous();
         let _ = catch_unwind(AssertUnwindSafe(move || drop((body, mailbox))));
         Finished {
             declaration,
@@ -298,6 +302,7 @@ impl Task {
             reads,
             run_declarers,
             kept,
+            used_previous,
         }
     }
 
