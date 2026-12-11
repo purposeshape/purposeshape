@@ -22,9 +22,11 @@ All three roots can be overridden: `REIFY_NATIVE_LD_SNAP_DIR`,
 `REIFY_NATIVE_LD_DEPS_DIR`, and `REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS`, the
 colon-separated system OCCT lib dirs (default
 `/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib`, which is
-`native-deps.toml`'s occt `lib_candidates` minus the snap). The tests use them
-to drive the snap branch on hosts that have no `/snap/freecad`, and to fake
-the system dirs on hosts that have a system OCCT.
+`native-deps.toml`'s occt `lib_candidates` minus the snap). An empty value
+means the default, for all three. The tests use them to drive the snap branch
+on hosts that have no `/snap/freecad`, and to fake the system dirs on hosts
+that have a system OCCT: an OCCT-less host is faked by pointing
+`REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS` at an empty dir, never by emptying it.
 
 ## The snap is a fallback, never an override
 
@@ -124,9 +126,8 @@ covered in CLAUDE.md → "Native deps".
   `LD_LIBRARY_PATH` mutation of a GUI launch: the `workspace-bin` dirs first,
   then the tbb pin. It is used by `scripts/run-gui.sh`,
   `scripts/run-gui-dev.sh` and `gui/test/visual/lib_e2e_smoke.sh`.
-- `scripts/verify.sh` `apply_env` keeps its own copy of the `cargo-target`
-  dirs (its two `_PLAN_LD_LIBRARY_PATH` lines). S18's Python rewrite will
-  replace that copy with the class.
+- `scripts/reify_verify/environment.py` takes the plan's loader path from the
+  `cargo-target` class (`LOADER_DIRS`).
 - Section I of `tests/infra/test_verify_ld_library_path_scope.sh` is a
   ratchet that keeps any other hand-rolled prepend out.
 

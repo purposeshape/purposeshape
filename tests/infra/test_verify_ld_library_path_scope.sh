@@ -70,8 +70,8 @@ _scrubbed_commit_all() {
         -c commit.gpgsign=false commit -q -m "$2"
 }
 
-# Host OCCT dirs — the two apply_env() may prepend (scripts/verify.sh).
-# Named once for the Section-B sqlite3 probe and Section F's label.
+# Host OCCT dirs named for the Section-B sqlite3 probe and Section F's label
+# (the cargo-target class itself is pinned in Section G).
 SNAP_OCCT_LIB="/snap/freecad/current/usr/lib"
 DEPS_OCCT_LIB="/opt/reify-deps/lib"
 
@@ -588,8 +588,8 @@ assert "every subprocess verify.sh forks during scope decision and plan construc
 # on LD_LIBRARY_PATH. Its THREE roots are read at CALL time from
 # REIFY_NATIVE_LD_SNAP_DIR / REIFY_NATIVE_LD_DEPS_DIR /
 # REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS, so every case points them at fixture dirs
-# and asserts by EQUALITY, whatever this host installs (G12 alone reads the
-# real system dirs, on purpose).
+# and asserts by EQUALITY, whatever this host installs (G12 and G13 alone read
+# the real system dirs, on purpose).
 # Each case runs in a `set -euo pipefail` child because the launchers that
 # source the lib run under those options: an absent-dir path returning
 # non-zero would abort them.
@@ -823,6 +823,14 @@ _g12_agrees() {
     [ "$_G12_TABLE_RC" -eq 0 ] && [ "$_G12_VERDICT_RC" -eq 0 ] && _nlp_got "$_G12_EXPECT"
 }
 assert "G12: at its default system dirs the helper agrees with native-deps.toml's occt row on this host — $_G12_VERDICT (table rc $_G12_TABLE_RC, verdict rc $_G12_VERDICT_RC, helper rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _g12_agrees
+
+# G13: an EMPTY system-dir knob means the default dirs, as unset does — not "no
+# system dirs". A test faking an OCCT-less host points the knob at an empty dir
+# (NLP_SYSTEM_BARE); an empty value would test this host's real layout. The
+# case discriminates only on a host whose default dirs hold the sentinel.
+_nlp_run_sys "" "$NLP_SNAP" "$NLP_ABSENT" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs cargo-target
+assert "G13: REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS='' reads the default system dirs exactly as unset does (G12) — $_G12_VERDICT (table rc $_G12_TABLE_RC, verdict rc $_G12_VERDICT_RC, helper rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
     _g12_agrees
 
 # ---------------------------------------------------------------------------
