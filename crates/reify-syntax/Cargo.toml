@@ -17,3 +17,4 @@ reify-ast.workspace = true
 reify-core.workspace = true
 reify-git-env.workspace = true
 reify-test-support.workspace = true
+serde_json.workspace = true

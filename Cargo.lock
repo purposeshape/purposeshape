@@ -4965,6 +4965,7 @@ dependencies = [
  "reify-core",
  "reify-git-env",
  "reify-test-support",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-reify",
  "workspace-feature-union",
