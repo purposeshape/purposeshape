@@ -147,7 +147,23 @@ pub fn registry_with_layout(
 mod tests {
     use super::*;
     use reify_core::SourceSpan;
+    use reify_ir::field_disposition::{
+        AllowlistedField, DegradedField, FieldDispositionDeclaration,
+    };
     use reify_ir::{StructureInstanceData, StructureMeta, StructureRegistry, Value};
+
+    #[rustfmt::skip]
+    const DECL: FieldDispositionDeclaration = FieldDispositionDeclaration {
+        producer: "test::producer",
+        structure: "Res",
+        populated: &["a"],
+        degraded: &[
+            DegradedField { field: "b", reason: "no b on this path", upgrade: None },
+        ],
+        allowlisted: &[
+            AllowlistedField { field: "c", owner: 1234 },
+        ],
+    };
 
     /// A registry declaring one structure, `structure { declared.. }`.
     fn registry_declaring(structure: &str, declared: &[&str]) -> StructureRegistry {
@@ -326,5 +342,31 @@ mod tests {
         assert_eq!(mismatch.structure, "ModalResult");
         assert_eq!(mismatch.undeclared_written, ["warm_started"]);
         assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn a_declaration_dispositioning_every_registered_field_partitions_it() {
+        assert_eq!(
+            disposition_partition(&registry_declaring("Res", &["a", "b", "c"]), &DECL),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_registered_field_the_declaration_omits_is_missing() {
+        let err = disposition_partition(&registry_declaring("Res", &["a", "b", "c", "d"]), &DECL)
+            .expect_err("a registered field with no disposition must break the partition");
+        assert_eq!(err.missing, ["d"]);
+        assert!(err.overlapping.is_empty() && err.stale.is_empty(), "{err:?}");
+    }
+
+    #[test]
+    #[should_panic(expected = "Missing")]
+    fn a_declaration_for_an_unregistered_structure_panics_naming_it() {
+        const UNREGISTERED: FieldDispositionDeclaration = FieldDispositionDeclaration {
+            structure: "Missing",
+            ..DECL
+        };
+        let _ = disposition_partition(&registry_declaring("Res", &["a", "b", "c"]), &UNREGISTERED);
     }
 }
