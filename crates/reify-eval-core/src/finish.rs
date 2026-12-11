@@ -73,6 +73,7 @@ pub(crate) fn filed(
         recording,
         reads,
         run_declarers,
+        kept: kept_state,
     } = finished;
     let kind = kinds
         .get(declaration.kind())
@@ -90,6 +91,7 @@ pub(crate) fn filed(
         outcome: outcome.clone(),
         content,
         claim,
+        kept: kept_state.clone(),
     };
     let (views, kept) = if !opened_view {
         (Views::NoneOpened, Some(store.file(chain, result)))
@@ -111,9 +113,9 @@ pub(crate) fn filed(
         .as_ref()
         .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
         .map(|_| ClaimFailure::OtherContentThanHeld);
-    let (outcome, content, claim) = match kept {
-        Some(kept) => (kept.outcome, kept.content, kept.claim),
-        None => (outcome, content, claim),
+    let (outcome, content, claim, kept_state) = match kept {
+        Some(kept) => (kept.outcome, kept.content, kept.claim, kept.kept),
+        None => (outcome, content, claim, kept_state),
     };
     let entry = Entry {
         declaration: Some(declaration),
@@ -122,6 +124,7 @@ pub(crate) fn filed(
         views,
         run_declarers,
         claim: Some(claim),
+        kept: kept_state,
         ..Entry::settled(outcome, content, dependence)
     };
     Filed {

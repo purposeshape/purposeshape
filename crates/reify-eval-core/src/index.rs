@@ -21,6 +21,7 @@ use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
+use crate::previous::{Given, KeptState, Pointer};
 use crate::produced::Claim;
 use crate::rested_on::{Outside, Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
@@ -128,6 +129,10 @@ pub(crate) struct Entry {
     /// for one taken from the state its view was opened in, which the
     /// views read outside them.
     pub claim: Option<Claim>,
+    /// The state kept beside the result it answers with (contract 5.7):
+    /// what its run kept, or what the store holds beside the result. None
+    /// for an answer no body produced.
+    pub kept: Option<KeptState>,
 }
 
 impl Entry {
@@ -148,6 +153,7 @@ impl Entry {
             views: Views::NoneOpened,
             run_declarers: RunDeclarers::default(),
             claim: None,
+            kept: None,
         }
     }
 
@@ -808,6 +814,10 @@ pub(crate) struct Indexes {
     views: u64,
     /// How many answers have been filed.
     filed: u64,
+    /// The pointer to the last final answer at each path (contract 5.7):
+    /// the most recent the core gave there in any snapshot of the session,
+    /// outside any view. It keeps no result alive.
+    last: BTreeMap<PathId, Pointer>,
 }
 
 impl Indexes {
@@ -974,7 +984,18 @@ impl Indexes {
         );
         self.filed += 1;
         entry.seq = self.filed;
+        if state.view.is_none() {
+            self.last
+                .insert(path, Pointer::to(&entry.outcome, entry.kept.as_ref()));
+        }
         index.file(path, entry, paths)
+    }
+
+    /// What a run at `path` is given from last time (contract 5.7): the
+    /// last final answer at the path, outside any view, with the state kept
+    /// beside it; none where there is none or its result is gone.
+    pub fn previous(&self, path: PathId) -> Option<Given> {
+        self.last.get(&path)?.given()
     }
 
     /// Adds a keeper to the path at `key`, a node a live request on its
@@ -1013,6 +1034,8 @@ impl Indexes {
         match &mut index.settled {
             Some(settled) if index.entries.contains_key(&key.path) => {
                 settled.insert(key.path);
+                let pointer = Pointer::to(&entry.outcome, entry.kept.as_ref());
+                self.last.insert(key.path, pointer);
                 0
             }
             _ => self.file(key.state, key.path, entry, paths),
@@ -1116,6 +1139,7 @@ impl Indexes {
 
     pub fn clear(&mut self) {
         self.by_state.clear();
+        self.last.clear();
     }
 }
 

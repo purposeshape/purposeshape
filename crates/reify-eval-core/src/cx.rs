@@ -1,13 +1,14 @@
 //! What a running body holds: its own mailbox and cancel flag, and nothing
 //! of the core's.
 
-use std::any::{TypeId, type_name};
+use std::any::{Any, TypeId, type_name};
 use std::sync::Arc;
 
 use crate::cancel::Cancel;
 use crate::declaration::Declaration;
 use crate::mailbox::{Ask, Mailbox, Reply, SectionAsk, SectionJob};
 use crate::outcome::{Outcome, Value};
+use crate::previous::Previous;
 use crate::reference::Ref;
 use crate::section::Section;
 use crate::step::Step;
@@ -88,6 +89,25 @@ impl Cx {
                 unreachable!("the core replies to a section with its product")
             }
         }
+    }
+
+    /// The last final result at this node's path and the state kept
+    /// beside it (contract 2.3, 5.7): the most recent final answer the core
+    /// gave at the path in any snapshot of the session, outside any view.
+    /// None where there is none, or its result is gone. The outcome is
+    /// typed as `read` types one; a state of another type than `S` is none.
+    /// The core handed it to the run when the body started, so asking it is
+    /// no request: what the body asks of the core cannot depend on asking.
+    pub fn previous<T: Value, S: Any + Send + Sync>(&self) -> Option<Previous<T, S>> {
+        self.mailbox.previous().map(|given| given.typed())
+    }
+
+    /// Keeps `state` beside this run's result (contract 2.3, 5.7): it is
+    /// not part of the result's content, and comes back through `previous`.
+    /// A later `keep` in the same run replaces an earlier one. It asks
+    /// nothing of the core.
+    pub fn keep<S: Any + Send + Sync>(&self, state: S) {
+        self.mailbox.keep(Arc::new(state));
     }
 
     pub fn cancelled(&self) -> bool {

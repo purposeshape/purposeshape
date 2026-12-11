@@ -18,6 +18,7 @@ use crate::job::Product;
 use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
+use crate::previous::{Given, KeptState};
 use crate::produced::Produced;
 use crate::record::Answers;
 use crate::rerun::Transcript;
@@ -41,6 +42,8 @@ pub(crate) struct Finished {
     pub reads: Vec<(Place, Content)>,
     /// The ancestors whose runs declared the way down to its path.
     pub run_declarers: RunDeclarers,
+    /// The state its body last kept beside its result (contract 5.7).
+    pub kept: Option<KeptState>,
 }
 
 pub(crate) struct Task {
@@ -76,11 +79,13 @@ pub(crate) struct Task {
 }
 
 impl Task {
-    /// Starts the body of `kind` for a node `declared` so, recording what
-    /// it asks and is replied in `transcript`, if given one.
+    /// Starts the body of `kind` for a node `declared` so, given `previous`
+    /// from last time (contract 5.7), recording what it asks and is replied
+    /// in `transcript`, if given one.
     pub fn start(
         kind: &dyn ErasedKind,
         declared: Declared,
+        previous: Option<Given>,
         transcript: Option<Transcript>,
     ) -> Self {
         let Declared {
@@ -89,7 +94,7 @@ impl Task {
             read,
             run_declarers,
         } = declared;
-        let mailbox = Arc::new(Mailbox::new());
+        let mailbox = Arc::new(Mailbox::new(previous));
         let cancel = Cancel::default();
         let body = kind.start(Cx::new(Arc::clone(&mailbox), cancel.clone()));
         Self {
@@ -265,7 +270,8 @@ impl Task {
 
     /// Discards the finished body, keeping what it was started with, the
     /// chain its reads took it through, the children they declared, the level of the deepest substitution its answer depended
-    /// on, whether its run opened a view and what it read.
+    /// on, whether its run opened a view, what it read and the state it
+    /// kept.
     pub fn finish(self) -> Finished {
         let Self {
             declaration,
@@ -280,6 +286,7 @@ impl Task {
             ..
         } = self;
         let opened_view = mailbox.has_opened_view();
+        let kept = mailbox.take_kept();
         let _ = catch_unwind(AssertUnwindSafe(move || drop((body, mailbox))));
         Finished {
             declaration,
@@ -290,6 +297,7 @@ impl Task {
             recording,
             reads,
             run_declarers,
+            kept,
         }
     }
 

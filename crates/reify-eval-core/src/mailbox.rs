@@ -12,6 +12,7 @@ use std::task::{Context, Poll};
 
 use crate::job::Product;
 use crate::outcome::{Erased, Outcome};
+use crate::previous::{Given, KeptState};
 use crate::section::SectionParts;
 use crate::substitution::Substitution;
 use crate::wanted::Wanted;
@@ -85,15 +86,40 @@ pub(crate) struct Mailbox {
     /// The ordinals of the views whose handles the body has dropped since
     /// the core last took them: notes, like `views`.
     dropped_views: Mutex<Vec<u32>>,
+    /// What the run was given from last time when it started (contract
+    /// 5.7): asking it is no request.
+    given: Option<Given>,
+    /// The state the body last kept beside its result: a note, which asks
+    /// nothing of the core.
+    kept: Mutex<Option<KeptState>>,
 }
 
 impl Mailbox {
-    pub fn new() -> Self {
+    /// The mailbox of a run given `given` from last time.
+    pub fn new(given: Option<Given>) -> Self {
         Self {
             slot: Mutex::new(Slot::Empty),
             views: AtomicU32::new(0),
             dropped_views: Mutex::new(Vec::new()),
+            given,
+            kept: Mutex::new(None),
         }
+    }
+
+    /// What the run was given from last time.
+    pub fn previous(&self) -> Option<&Given> {
+        self.given.as_ref()
+    }
+
+    /// Notes `state` as what the body keeps beside its result, in place of
+    /// what it kept before.
+    pub fn keep(&self, state: KeptState) {
+        *lock(&self.kept) = Some(state);
+    }
+
+    /// The state the body last kept, if any.
+    pub fn take_kept(&self) -> Option<KeptState> {
+        lock(&self.kept).take()
     }
 
     /// Notes that the body dropped the handle of its view `ordinal`, so
