@@ -8544,6 +8544,61 @@ mod tests {
         );
     }
 
+    /// INV-PD-1 C2 on `solver::elastic_static` (task #7079): `force_tet`,
+    /// declared but not yet honored (#4746), set off its declared default
+    /// fails the solve naming its owner; spelled at the default it solves.
+    #[test]
+    fn a_declared_ignored_option_off_its_default_fails_the_solve_naming_its_owner() {
+        use super::super::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode;
+        use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
+
+        let solve = |force_tet: bool| {
+            let options = with_fields(
+                stdlib_default_instance("ElasticOptions"),
+                &[("force_tet", Value::Bool(force_tet))],
+            );
+            let value_inputs = [
+                shell9_make_isotropic_material(205e9, 0.29),
+                shell9_make_len(1.0),
+                shell9_make_len(0.1),
+                shell9_make_len(0.1),
+                shell9_make_point_loads(1000.0),
+                shell9_make_supports(),
+                options,
+            ];
+            solve_elastic_static_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
+        };
+
+        let refused = solve(true);
+        let diagnostic = assert_one_coded_error(
+            &refused,
+            DiagnosticCode::ParamNotHonored,
+            "ElasticOptions.force_tet",
+        );
+        assert!(
+            diagnostic.message.contains("#4746"),
+            "{:?}",
+            diagnostic.message
+        );
+
+        match solve(false) {
+            ComputeOutcome::Completed { diagnostics, .. } => assert!(
+                !diagnostics
+                    .iter()
+                    .any(|d| d.code == Some(DiagnosticCode::ParamNotHonored)),
+                "force_tet spelled at its default is silent, got: {diagnostics:?}"
+            ),
+            other => panic!("expected ComputeOutcome::Completed, got {other:?}"),
+        }
+    }
+
     /// step-19 RED (task 4902): `adaptive: true` requested on an anisotropic
     /// material must NOT silently drop the request (the a-posteriori loop
     /// simply never running would look like a bug, not a documented

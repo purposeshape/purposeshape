@@ -40,6 +40,7 @@ mod cli_eval_generic_enum;
 mod cli_eval_geometry;
 mod cli_eval_joint_direction_axis;
 mod cli_eval_joint_position_enum;
+mod cli_eval_param_not_honored;
 mod cli_eval_pattern_primitive_direction_forms;
 mod cli_eval_pressure_load_decode;
 mod cli_eval_registry_determinism;
