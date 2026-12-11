@@ -8088,6 +8088,33 @@ mod tests {
         assert_eq!(s, "\"ModalOptionUnsupported\"");
     }
 
+    // --- ParamNotHonored / ParamNotApplicable (task #7079, INV-PD-1) ---
+    // Pairs with `reify_ir::honored_set` (ParamNotHonored::to_error /
+    // ParamNotApplicable::to_warning). Severity and Debug are not asserted,
+    // for the reasons the shift-variants block below records.
+
+    #[test]
+    fn diagnostic_code_param_codes_with_code_round_trip() {
+        let e = Diagnostic::error("x").with_code(DiagnosticCode::ParamNotHonored);
+        assert_eq!(e.code, Some(DiagnosticCode::ParamNotHonored));
+        let w = Diagnostic::warning("x").with_code(DiagnosticCode::ParamNotApplicable);
+        assert_eq!(w.code, Some(DiagnosticCode::ParamNotApplicable));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn diagnostic_code_param_not_honored_serde_pascal_case() {
+        let s = serde_json::to_string(&DiagnosticCode::ParamNotHonored).unwrap();
+        assert_eq!(s, "\"ParamNotHonored\"");
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn diagnostic_code_param_not_applicable_serde_pascal_case() {
+        let s = serde_json::to_string(&DiagnosticCode::ParamNotApplicable).unwrap();
+        assert_eq!(s, "\"ParamNotApplicable\"");
+    }
+
     // --- §5.3/§5.4 shift-invert DiagnosticCode tests (task α, #7258) ---
     // Three new shift-contract codes, minted here unemitted: γ (#7260) and δ
     // (#7261) emit them, β (#7259) raises `ShiftAtEigenvalue`.  Mirrors the
