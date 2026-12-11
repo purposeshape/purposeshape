@@ -882,3 +882,39 @@ fn doc_stdlib_rejects_unknown_format() {
         "Error: --stdlib only supports --format html (the default)",
     );
 }
+
+/// The Parameters table's Dimension cell and the Ports table's Kind cell show
+/// the parameter's dimension and the port's std.ports domain, in Markdown and
+/// in the default HTML.
+#[test]
+fn doc_renders_dimension_and_port_kind_cells() {
+    let path = common::fixture_path("doc_dimension_kind.ri");
+
+    let (status, stdout, stderr) = run_doc(&["--format", "markdown", &path]);
+    assert!(
+        status.success(),
+        "reify doc --format markdown must exit 0.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.lines().any(|l| l.contains("| length |")),
+        "the length row must carry its Dimension cell, got: {stdout}"
+    );
+    assert!(
+        stdout.lines().any(|l| l.contains("| mechanical |")),
+        "the head row must carry its Kind cell, got: {stdout}"
+    );
+
+    let (status, stdout, stderr) = run_doc(&[&path]);
+    assert!(
+        status.success(),
+        "reify doc must exit 0.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("<td>length</td>"),
+        "the length row must carry its Dimension cell, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("<td>mechanical</td>"),
+        "the head row must carry its Kind cell, got: {stdout}"
+    );
+}
