@@ -1,7 +1,7 @@
 //! Tests for SolveSpaceSolver — geometric constraint solving via libslvs FFI.
 
 use reify_constraints::SolveSpaceSolver;
-use reify_core::{ContentHash, DiagnosticCode, DimensionVector, Type};
+use reify_core::{ContentHash, DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_ir::{
     AutoParam, CompiledExpr, CompiledExprKind, ConstraintSolver, ResolutionProblem, SolveResult,
     Value, ValueMap,
@@ -382,15 +382,13 @@ fn solve_angle_constraint() {
     }
 }
 
-/// Solve a parallel constraint between two lines.
+/// Two lines in the z = 0 plane, constrained by `verb(line1, line2)`.
 ///
 /// line1: fixed from (0,0,0) to (0.01, 0.01, 0) — 45 degree diagonal
-/// line2: from fixed (0.02, 0, 0) to auto (x2, y2, 0)
-/// Constraint: parallel(line1, line2)
-#[test]
-fn solve_parallel_constraint() {
-    let solver = SolveSpaceSolver;
-
+/// line2: from fixed (0.02, 0, 0) to auto (ex, ey, 0), seeded at (0.03, 0.005)
+///
+/// Returns the two auto cells (ex, ey) and the problem.
+fn line_pair_problem(verb: &str) -> (ValueCellId, ValueCellId, ResolutionProblem) {
     let x2_id = vcid("Line2", "ex");
     let y2_id = vcid("Line2", "ey");
 
@@ -444,8 +442,8 @@ fn solve_parallel_constraint() {
         Type::dimensionless_scalar(),
     );
 
-    // parallel(line1, line2) — boolean constraint (top-level function call)
-    let constraint_expr = hand_built_call("parallel", vec![line1, line2], Type::Bool);
+    // verb(line1, line2) — boolean constraint (top-level function call)
+    let constraint_expr = hand_built_call(verb, vec![line1, line2], Type::Bool);
 
     let mut current = ValueMap::new();
     current.insert(
@@ -477,11 +475,19 @@ fn solve_parallel_constraint() {
                 free: false,
             },
         ],
-        constraints: vec![(cnid("Parallel", 0), constraint_expr)],
+        constraints: vec![(cnid("LinePair", 0), constraint_expr)],
         current_values: current,
         objective: None,
         functions: vec![].into(),
     };
+    (x2_id, y2_id, problem)
+}
+
+/// Solve a parallel constraint between two lines ([`line_pair_problem`]).
+#[test]
+fn solve_parallel_constraint() {
+    let solver = SolveSpaceSolver;
+    let (x2_id, y2_id, problem) = line_pair_problem("parallel");
 
     let result = solver.solve(&problem);
     match result {
@@ -505,6 +511,21 @@ fn solve_parallel_constraint() {
         }
         other => panic!("expected Solved for parallel, got {:?}", other),
     }
+}
+
+/// `antiparallel` is not lowered as SolveSpace's parallel. SLVS_C_PARALLEL
+/// constrains only the cross product, so it is satisfied by both senses:
+/// lowering `antiparallel` to it would accept a same-sense solution. SolveSpace
+/// has no sense-preserving line-pair constraint, so the call is unrecognized.
+#[test]
+fn antiparallel_line_pair_is_not_lowered_as_parallel() {
+    let (_, _, problem) = line_pair_problem("antiparallel");
+
+    let result = SolveSpaceSolver.solve(&problem);
+    assert!(
+        matches!(result, SolveResult::NoProgress { .. }),
+        "antiparallel must not be solved as sense-blind parallel; got {result:?}"
+    );
 }
 
 /// Solve a coincident constraint between two points.
