@@ -97,6 +97,31 @@ fn find_annotation<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a Anno
     anns.iter().find(|a| a.name == name)
 }
 
+/// The table of contents' group labels, in the PRD's display order; each is an
+/// [`ItemDoc::group`] value.
+const TOC_GROUP_ORDER: [&str; 6] = [
+    "Traits",
+    "Structures",
+    "Occurrences",
+    "Enums",
+    "Functions",
+    "Constants",
+];
+
+/// `items` grouped for the table of contents: groups in [`TOC_GROUP_ORDER`],
+/// empty groups omitted, each group's items sorted by name.
+pub(crate) fn toc_groups<'a>(items: &[&'a ItemDoc]) -> Vec<(&'static str, Vec<&'a ItemDoc>)> {
+    TOC_GROUP_ORDER
+        .into_iter()
+        .filter_map(|group| {
+            let mut in_group: Vec<&'a ItemDoc> =
+                items.iter().copied().filter(|i| i.group() == group).collect();
+            in_group.sort_by(|a, b| a.name().cmp(b.name()));
+            (!in_group.is_empty()).then_some((group, in_group))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

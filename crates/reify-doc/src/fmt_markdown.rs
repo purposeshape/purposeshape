@@ -160,9 +160,9 @@ fn render_single(model: &DocModel, xrefs: Option<&CrossRefIndex<'_>>) -> String 
 
 /// Render only the `### {Kind}` groups with their bullet link lists.
 ///
-/// Emits one H3 per non-empty group with alphabetically-sorted items inside.
-/// Empty groups are omitted.  Each bullet calls `resolve_link(item)` to
-/// obtain the link target string, so callers control whether that is a
+/// Emits one H3 per group of [`view::toc_groups`].  Each bullet calls
+/// `resolve_link(item)` to obtain the link target string, so callers control
+/// whether that is a
 /// fragment (`#Name`), a sibling filename (`kind-Name.md`), or a
 /// module-qualified path (`module/kind-Name.md`).
 ///
@@ -179,21 +179,7 @@ fn render_toc_groups(
     items: &[&ItemDoc],
     resolve_link: &dyn Fn(&ItemDoc) -> String,
 ) {
-    // Fixed group order matching the PRD spec.
-    const GROUPS: &[&str] = &[
-        "Traits",
-        "Structures",
-        "Occurrences",
-        "Enums",
-        "Functions",
-        "Constants",
-    ];
-    for &group in GROUPS {
-        let mut in_group: Vec<&&ItemDoc> = items.iter().filter(|i| i.group() == group).collect();
-        if in_group.is_empty() {
-            continue;
-        }
-        in_group.sort_by(|a, b| a.name().cmp(b.name()));
+    for (group, in_group) in view::toc_groups(items) {
         out.push_str("### ");
         out.push_str(group);
         out.push_str("\n\n");

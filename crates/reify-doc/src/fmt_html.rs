@@ -298,29 +298,15 @@ fn html_item_filename(item: &ItemDoc, module_prefix: Option<&str>) -> String {
 ///
 /// - `module_prefix`: when `Some(p)`, links are `{p}/{kind}-{name}.html`;
 ///   when `None`, links are `{kind}-{name}.html` (flat).
-/// - Items are grouped by kind (Traits → Structures → …) and sorted
-///   alphabetically within each group, matching `render_toc`'s contract.
+/// - Items are grouped by [`view::toc_groups`], as in `render_toc`.
 /// - No-op when `items` is empty.
 fn render_toc_for_pages(out: &mut String, items: &[&ItemDoc], module_prefix: Option<&str>) {
     if items.is_empty() {
         return;
     }
-    const GROUPS: &[&str] = &[
-        "Traits",
-        "Structures",
-        "Occurrences",
-        "Enums",
-        "Functions",
-        "Constants",
-    ];
     out.push_str("<nav>\n");
     out.push_str("<h2>Contents</h2>\n");
-    for &group in GROUPS {
-        let mut in_group: Vec<&&ItemDoc> = items.iter().filter(|i| i.group() == group).collect();
-        if in_group.is_empty() {
-            continue;
-        }
-        in_group.sort_by(|a, b| a.name().cmp(b.name()));
+    for (group, in_group) in view::toc_groups(items) {
         out.push_str("<h3>");
         out.push_str(group);
         out.push_str("</h3>\n");
@@ -392,30 +378,16 @@ fn html_escape(s: &str) -> String {
 }
 
 /// Render the table of contents inside `<nav>` with a `<h2>Contents</h2>`
-/// heading and one `<h3>{Group}</h3>` plus alphabetically-sorted
-/// `<li><a href="#name">name</a></li>` per non-empty group.  No-op when
-/// `items` is empty.
+/// heading and, per group of [`view::toc_groups`], one `<h3>{Group}</h3>`
+/// plus `<li><a href="#name">name</a></li>` per item.  No-op when `items` is
+/// empty.
 fn render_toc(out: &mut String, items: &[&ItemDoc]) {
     if items.is_empty() {
         return;
     }
-    // Fixed group order matching the PRD spec.
-    const GROUPS: &[&str] = &[
-        "Traits",
-        "Structures",
-        "Occurrences",
-        "Enums",
-        "Functions",
-        "Constants",
-    ];
     out.push_str("<nav>\n");
     out.push_str("<h2>Contents</h2>\n");
-    for &group in GROUPS {
-        let mut in_group: Vec<&&ItemDoc> = items.iter().filter(|i| i.group() == group).collect();
-        if in_group.is_empty() {
-            continue;
-        }
-        in_group.sort_by(|a, b| a.name().cmp(b.name()));
+    for (group, in_group) in view::toc_groups(items) {
         out.push_str("<h3>");
         out.push_str(group);
         out.push_str("</h3>\n");
