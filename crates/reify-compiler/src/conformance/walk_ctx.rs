@@ -38,7 +38,7 @@ use crate::types::{CompiledTrait, TopologyTemplate};
 /// the `WalkCtx.severity` doc's carve-out note). Both carve-outs remain live: a
 /// future re-scoping of this const must not silently absorb them.
 ///
-/// **ε (task 5303) additionally reads this knob from outside this module.** The
+/// **ε (task 5303) additionally reads this knob from outside `conformance/`.** The
 /// two structural emit sites in the `StructureInstanceCtor` by-name binder
 /// (`crates/reify-compiler/src/expr.rs`) — unknown named argument
 /// (`DiagnosticCode::CtorUnknownField`) and over-arity positional argument
@@ -48,7 +48,7 @@ use crate::types::{CompiledTrait, TopologyTemplate};
 /// is what made δ a literal one-const flip; a duplicated `Severity::Warning`
 /// literal in expr.rs would have silently survived it (the C2(iv)
 /// severity-invariance failure mode). The same reasoning applies to any emit site
-/// added here later: read the const, never a literal.
+/// added in `conformance/` later: read the const, never a literal.
 ///
 /// # Language contract and deferred variants
 ///
@@ -91,7 +91,7 @@ pub(crate) fn diag_at(severity: Severity, message: impl Into<String>) -> Diagnos
 /// bundled into one borrow-struct.
 ///
 /// `templates`, `traits` and `enum_defs` were threaded as three separate
-/// trailing arguments through six functions in this module plus two phase
+/// trailing arguments through six functions in `conformance/` plus two phase
 /// functions in `entities_phase.rs`, which is what forced the
 /// `#[allow(clippy::too_many_arguments)]` suppressions on
 /// `check_trait_arg_conformance`, `check_fn_arg_conformance` and
