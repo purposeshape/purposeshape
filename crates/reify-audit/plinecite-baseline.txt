@@ -218,6 +218,7 @@ crates/reify-core/src/field_calculus.rs :: calculus.rs:1591
 crates/reify-core/src/field_calculus.rs :: calculus.rs:2102
 crates/reify-core/src/ty.rs :: conformance.rs:521
 crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:337
+crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:610
 crates/reify-doc/src/fmt_markdown.rs :: tests/fmt_html_tests.rs:1101
 crates/reify-doc/src/fmt_markdown.rs :: tests/fmt_html_tests.rs:543
 crates/reify-eval/src/cache.rs :: cache.rs:1080
