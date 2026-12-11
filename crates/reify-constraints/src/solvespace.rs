@@ -15,12 +15,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
 
+use reify_builtins::RelationKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, SourceSpan, ValueCellId};
 use reify_ir::{
     AutoParam, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, ResolutionProblem,
     SolveResult, Value, ValueMap, dimension_of,
 };
 
+use crate::relation_verb::relation_verb;
 // The sketch's typed references (`sketch::PointRef`, `sketch::LineRef`, ...) are
 // deliberately not imported: this file's 3D pattern path has its own private
 // `PointRef` / `LineRef`, and the emitter never needs to name a reference — it
@@ -165,33 +167,50 @@ fn recognize_pattern(expr: &CompiledExpr, auto_params: &[AutoParam]) -> Option<G
             }
             None
         }
-        // Top-level function call (boolean constraints like parallel, perpendicular, coincident)
+        // A top-level relation call, dispatched on the verb it names.
         CompiledExprKind::FunctionCall { function, args } => {
-            let qn = &function.qualified_name;
-            if qn.contains("parallel") {
-                try_line_pair_constraint(args, auto_params).map(|(a, b)| {
-                    GeometricPattern::Parallel {
-                        line_a: a,
-                        line_b: b,
-                    }
-                })
-            } else if qn.contains("perpendicular") {
-                try_line_pair_constraint(args, auto_params).map(|(a, b)| {
-                    GeometricPattern::Perpendicular {
-                        line_a: a,
-                        line_b: b,
-                    }
-                })
-            } else if qn.contains("coincident") {
-                if args.len() == 2 {
-                    let pt_a = extract_point_ref(&args[0], auto_params)?;
-                    let pt_b = extract_point_ref(&args[1], auto_params)?;
-                    Some(GeometricPattern::Coincident { pt_a, pt_b })
-                } else {
-                    None
+            match relation_verb(&function.qualified_name)? {
+                RelationKind::Parallel => {
+                    try_line_pair_constraint(args, auto_params).map(|(a, b)| {
+                        GeometricPattern::Parallel {
+                            line_a: a,
+                            line_b: b,
+                        }
+                    })
                 }
-            } else {
-                None
+                RelationKind::Perpendicular => {
+                    try_line_pair_constraint(args, auto_params).map(|(a, b)| {
+                        GeometricPattern::Perpendicular {
+                            line_a: a,
+                            line_b: b,
+                        }
+                    })
+                }
+                RelationKind::Coincident => {
+                    if args.len() == 2 {
+                        let pt_a = extract_point_ref(&args[0], auto_params)?;
+                        let pt_b = extract_point_ref(&args[1], auto_params)?;
+                        Some(GeometricPattern::Coincident { pt_a, pt_b })
+                    } else {
+                        None
+                    }
+                }
+                // SLVS_C_PARALLEL constrains only the cross product, so it is
+                // satisfied by both senses. SolveSpace has no sense-preserving
+                // line-pair constraint, so `antiparallel` stays unrecognized
+                // rather than being solved as a same-sense parallel.
+                RelationKind::Antiparallel => None,
+                // No SolveSpace pattern. `angle` and `distance` reach SolveSpace
+                // only as the `== value` queries `try_angle_eq` / `try_distance_eq`
+                // handle.
+                RelationKind::On
+                | RelationKind::Concentric
+                | RelationKind::Flush
+                | RelationKind::Offset
+                | RelationKind::Tangent
+                | RelationKind::Fasten
+                | RelationKind::Angle
+                | RelationKind::Distance => None,
             }
         }
         _ => None,
@@ -205,8 +224,9 @@ fn try_distance_eq(
     auto_params: &[AutoParam],
 ) -> Option<GeometricPattern> {
     if let CompiledExprKind::FunctionCall { function, args } = &fn_expr.kind {
-        let qn = &function.qualified_name;
-        if (qn.contains("distance") || qn.contains("pt_pt_distance")) && args.len() == 2 {
+        if relation_verb(&function.qualified_name) == Some(RelationKind::Distance)
+            && args.len() == 2
+        {
             let pt_a = extract_point_ref(&args[0], auto_params)?;
             let pt_b = extract_point_ref(&args[1], auto_params)?;
             let distance_si = extract_scalar_si(val_expr)?;
@@ -232,8 +252,7 @@ fn try_angle_eq(
     auto_params: &[AutoParam],
 ) -> Option<GeometricPattern> {
     if let CompiledExprKind::FunctionCall { function, args } = &fn_expr.kind {
-        let qn = &function.qualified_name;
-        if qn.contains("angle") && args.len() == 2 {
+        if relation_verb(&function.qualified_name) == Some(RelationKind::Angle) && args.len() == 2 {
             let line_a = extract_line_ref(&args[0], auto_params)?;
             let line_b = extract_line_ref(&args[1], auto_params)?;
             // THE ANGULAR MARSHALLING BOUNDARY (INV-AD-4; #6184).
