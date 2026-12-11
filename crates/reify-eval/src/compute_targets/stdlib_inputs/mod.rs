@@ -28,9 +28,7 @@ mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use eigen_options::{
-    BucklingMode, BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions,
-};
+pub(crate) use eigen_options::{BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions};
 pub(crate) use elastic_material::{DensityNeed, material_density};
 pub(crate) use elastic_options::{
     AdaptiveParams, ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams,

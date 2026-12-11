@@ -378,9 +378,17 @@ Phase 3 — remaining honors. Phase 4 — docs-truth + close.
    Macro reads better at the site; a const table is trivially readable by the gate without expansion.
    **Suggested resolution:** const table if the gate would otherwise need macro expansion to see the
    sets — decide in α, from whichever the PDROP reader can consume most directly.
+   **Resolved in α (#7079):** a plain `const` `reify_ir::HonoredSetDeclaration` struct literal per
+   trampoline × options structure, one entry per line, no macro — `reify-audit` is a line scanner with
+   no `syn`, so the literal is the form PDROP reads directly.
 2. **Where the declaration lives for multi-crate consumers.** `input_shape` extraction sits in
    `reify-stdlib`, not `reify-eval`. **Suggested resolution:** declaration lives beside the extraction
    code, gate discovers by convention rather than by a central registry. Decide in α.
+   **Resolved in α (#7079):** the declaration sits beside the extraction code (the first is
+   `ELASTIC_STATIC_HONORED_SET`, in reify-eval's `stdlib_inputs/elastic_options.rs`), and η discovers
+   declarations by scanning `crates/*/src/**/*.rs` for `: HonoredSetDeclaration = HonoredSetDeclaration {`.
+   The type and its pure check live in `reify-ir`, so a `reify-stdlib` declaration adds no `reify-eval`
+   edge; a `reify-stdlib` consumer must source its defaults instance itself.
 3. **PDROP baseline seeding.** PTODO seeds a fingerprint baseline file. Whether PDROP needs one, or
    whether the allowlist *is* the baseline, is an implementation call. **Suggested resolution:** the
    allowlist is the baseline — a second ratchet file would be a second source of truth. Decide in η.

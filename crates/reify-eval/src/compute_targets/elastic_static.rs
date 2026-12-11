@@ -698,8 +698,7 @@ pub fn solve_elastic_static_trampoline(
     let (options, honored_set_warnings) = match value_inputs.get(6) {
         Some(options) => {
             let decoded = gate_or_fail!(ElasticOptions::decode(options));
-            let warnings =
-                gate_or_fail!(check_honored_set(options, &ELASTIC_STATIC_HONORED_SET));
+            let warnings = gate_or_fail!(check_honored_set(options, &ELASTIC_STATIC_HONORED_SET));
             (Some(decoded), warnings)
         }
         None => (None, Vec::new()),
@@ -5035,20 +5034,15 @@ pub(crate) fn extract_shell_route_params(
     Ok((route.shell_force, route.shell_threshold))
 }
 
-// The declared defaults of the three adaptive budget knobs, restated as the
-// comparands of the silent-no-op advisory only, never as a fallback: #7079 C3
-// replaces them with the ctor-evaluated declared defaults.
-const DEFAULT_TARGET_ACCURACY: f64 = 0.05;
-const DEFAULT_MAX_REFINEMENT_ITERATIONS: usize = 5;
-const DEFAULT_MAX_DOFS: usize = 5_000_000;
-
-/// Whether any adaptive budget knob differs from its declared default: the
-/// one signal that the author set it, since an omitted field and a spelled
-/// default are identical once materialised (task 4902).
+/// Whether any adaptive budget knob differs from its declared default (the
+/// stdlib's zero-arg `ElasticOptions()`, INV-PD-1 C3): the one signal that the
+/// author set it, since an omitted field and a spelled default are identical
+/// once materialised (task 4902).
 fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
-    params.target_accuracy != DEFAULT_TARGET_ACCURACY
-        || params.max_refinement_iterations != DEFAULT_MAX_REFINEMENT_ITERATIONS
-        || params.max_dofs != DEFAULT_MAX_DOFS
+    let declared = AdaptiveParams::declared_default();
+    params.target_accuracy != declared.target_accuracy
+        || params.max_refinement_iterations != declared.max_refinement_iterations
+        || params.max_dofs != declared.max_dofs
 }
 
 // ── unit tests ────────────────────────────────────────────────────────────────
