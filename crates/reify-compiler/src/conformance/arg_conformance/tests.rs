@@ -7,7 +7,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, Value};
 
-use crate::conformance::walk_ctx::{CTOR_FIELD_CONFORMANCE_SEVERITY, ConformanceRegistries};
+use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::types::{
     CompiledPort, CompiledTrait, EntityKind, TopologyTemplate, ValueCellDecl, ValueCellKind,
