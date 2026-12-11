@@ -782,7 +782,7 @@ fn check_profile_arg(
         args,
     ) && (slot.violates)(&traits)
     {
-        crate::conformance::emit_geometry_profile_required(
+        crate::conformance::trait_leaf::emit_geometry_profile_required(
             slot.role,
             slot.requirement,
             ast_arg.span,
@@ -806,7 +806,7 @@ fn check_profile_arg(
 /// sweep/sweep_guided → arg0 profile + arg1 Curve path; pipe → arg0 Curve path.
 ///
 /// The check is **non-fatal**: it pushes diagnostics but the op is still lowered
-/// (mirrors [`crate::conformance::emit_geometry_unbounded`]). Dispatch-by-name
+/// (mirrors [`crate::conformance::trait_leaf::emit_geometry_unbounded`]). Dispatch-by-name
 /// with a `_ => {}` arm makes it a negligible-overhead no-op for non-consumers.
 ///
 /// `revolve_full` is intentionally NOT wired — it is omitted from the task's
