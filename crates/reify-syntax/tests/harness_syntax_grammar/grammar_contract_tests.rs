@@ -236,3 +236,44 @@ fn expression_lowerers_match_the_expression_supertype() {
         offenders.join("\n  ")
     );
 }
+
+#[test]
+fn declaration_lowerers_match_the_declaration_supertype() {
+    let node_types = node_types();
+    let grammar = subtypes_expanded(&node_types, "_declaration");
+    let lowered = reify_syntax::grammar_contract::declaration_kinds();
+    let shared = reify_syntax::grammar_contract::SHARED_CHILD_KINDS;
+    let expected: BTreeSet<String> = lowered
+        .iter()
+        .chain(shared)
+        .map(|kind| kind.to_string())
+        .collect();
+
+    let mut offenders: Vec<String> = grammar
+        .difference(&expected)
+        .map(|k| format!("grammar `_declaration` kind '{k}' has no DECLARATION_LOWERERS row"))
+        .collect();
+    offenders.extend(expected.difference(&grammar).map(|k| {
+        format!("DECLARATION_LOWERERS row '{k}' is not a `_declaration` subtype (dead row)")
+    }));
+    if grammar.contains("module_declaration") {
+        offenders.push(
+            "`module_declaration` became a `_declaration` subtype: lower_source_file handles \
+             it before the table, so the top-of-file rule would change silently"
+                .to_string(),
+        );
+    }
+    offenders.extend(
+        lowered
+            .iter()
+            .filter(|kind| shared.contains(kind))
+            .map(|k| {
+                format!("'{k}' is both a DECLARATION_LOWERERS row and a SHARED_CHILD_KINDS kind")
+            }),
+    );
+    assert!(
+        offenders.is_empty(),
+        "declaration dispatch and the grammar disagree:\n  {}",
+        offenders.join("\n  ")
+    );
+}
