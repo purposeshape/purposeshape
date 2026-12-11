@@ -8,7 +8,7 @@
 //! INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md). Sources are
 //! inlined, a fixture is named by its stem only, and every offset is derived from the source.
 
-use reify_ast::{Declaration, MemberDecl, ParseError, ParsedModule};
+use reify_ast::{Declaration, FieldSource, MemberDecl, ParseError, ParsedModule};
 use reify_core::ModulePath;
 
 fn parse(source: &str) -> ParsedModule {
@@ -210,12 +210,92 @@ fn faulty_enum_is_refused_whole() {
     );
 }
 
+fn has_field(module: &ParsedModule) -> bool {
+    module
+        .declarations
+        .iter()
+        .any(|d| matches!(d, Declaration::Field(_)))
+}
+
 #[test]
 fn slc_field_analytical_fault_is_refused_at_the_missing_operand() {
     let source = "field def F : Length -> Real { source = analytical { 1 + } }\n";
     let module = parse(source);
-    let error = sole_error_starting_with(&module, "invalid field definition: ");
+    let error = sole_error_starting_with(&module, "invalid analytical field source: ");
+    assert_eq!(
+        error.message,
+        "invalid analytical field source: analytical { 1 + }"
+    );
     assert_starts_at(error, offset_of(source, "+ }", 1));
+    assert!(!has_field(&module), "{:?}", module.declarations);
+}
+
+#[test]
+fn composed_field_source_fault_is_refused_at_the_missing_operand() {
+    let source = "field def F : Length -> Real { source = composed { 1 + } }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid composed field source: ");
+    assert_eq!(
+        error.message,
+        "invalid composed field source: composed { 1 + }"
+    );
+    assert_starts_at(error, offset_of(source, "+ }", 1));
+    assert!(!has_field(&module), "{:?}", module.declarations);
+}
+
+/// A faulty config entry is refused where it breaks, so the compiler is never handed an
+/// imported source that seems to lack a key the author wrote (fk-653f242d7f93).
+#[test]
+fn slc_field_imported_fault_is_refused_at_the_faulty_entry() {
+    let source =
+        "field def F : Length -> Real { source = imported { path = \"a.vdb\" format = } }\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid field config entry: ");
+    assert_eq!(error.message, "invalid field config entry: format =");
+    assert_starts_at(error, offset_of(source, "format =", "format =".len()));
+    assert!(!has_field(&module), "{:?}", module.declarations);
+}
+
+#[test]
+fn sampled_field_config_fault_is_refused_at_the_faulty_entry() {
+    let source = "field def F : Length -> Real { source = sampled { a = 1 b = } }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid field config entry: ");
+    assert_eq!(error.message, "invalid field config entry: b =");
+    assert_starts_at(error, offset_of(source, "b =", "b =".len()));
+    assert!(!has_field(&module), "{:?}", module.declarations);
+}
+
+#[test]
+fn an_error_in_a_field_config_block_is_reported_by_the_block() {
+    let source = "field def F : Length -> Real { source = imported { path = \"a.vdb\" ) } }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "syntax error in imported field source");
+    assert_starts_at(error, offset_of(source, ")", 0));
+    assert!(!has_field(&module), "{:?}", module.declarations);
+}
+
+#[test]
+fn a_well_formed_imported_field_still_lowers() {
+    let source = "field def F : Length -> Real { source = imported { path = \"a.vdb\" format = OpenVDB grid = \"density\" } }";
+    let module = parse(source);
+    assert!(module.errors.is_empty(), "{:?}", module.errors);
+    let field_source = module
+        .declarations
+        .iter()
+        .find_map(|d| match d {
+            Declaration::Field(f) => Some(&f.source),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no field in {:?}", module.declarations));
+    match field_source {
+        FieldSource::Imported { path, format, grid } => {
+            assert_eq!(path.as_deref(), Some("a.vdb"));
+            assert_eq!(format.as_deref(), Some("OpenVDB"));
+            assert_eq!(grid.as_deref(), Some("density"));
+        }
+        other => panic!("expected an imported source, got {other:?}"),
+    }
 }
 
 /// A guarded block is a container: it is lowered rather than refused whole, so its own ERROR
