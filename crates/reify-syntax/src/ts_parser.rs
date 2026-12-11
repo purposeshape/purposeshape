@@ -14,9 +14,8 @@ mod member_list;
 mod unit_exponent;
 
 use fault_diagnosis::{
-    MAX_DIAGNOSTICS, collect_let_anchors, fault_backstop, faults_strictly_inside,
-    first_error_or_missing_descendant, frame_fault_reports, is_faulty, last_let_anchor_before,
-    node_ids,
+    MAX_DIAGNOSTICS, collect_let_anchors, fault_anchor, fault_backstop, faults_strictly_inside,
+    frame_fault_reports, is_faulty, last_let_anchor_before, node_ids,
 };
 use member_list::{
     AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport, GUARDED_BLOCK,
@@ -220,7 +219,7 @@ impl<'a> Lowering<'a> {
     /// When the anchor is a detached unit suffix, [`Self::with_detached_unit_hint`] appends a
     /// remedy.
     fn push_fault_error(&self, node: tree_sitter::Node, message: impl Into<String>) {
-        let anchor = first_error_or_missing_descendant(node).unwrap_or(node);
+        let anchor = fault_anchor(node);
         let message = self.with_detached_unit_hint(message.into(), anchor);
         self.push_error(message, self.span(anchor));
     }
@@ -278,12 +277,14 @@ impl<'a> Lowering<'a> {
     }
 
     /// Report each fault in a container's frame (header, braces, guard condition) that no
-    /// error yet touches, by [`frame_fault_reports`]. Called after the header is lowered, so a
-    /// precise header report wins, and before the member bodies, so no body error can hide a
-    /// missing brace.
+    /// error yet touches, by [`frame_fault_reports`], through [`Self::push_fault_error`].
+    /// Called after the header is lowered, so a precise header report wins, and before the
+    /// member bodies, so no body error can hide a missing brace.
     fn report_frame_faults(&self, container: tree_sitter::Node) {
         let reports = frame_fault_reports(container, &self.errors.borrow());
-        self.errors.borrow_mut().extend(reports);
+        for report in reports {
+            self.push_fault_error(report.part, report.message);
+        }
     }
 
     /// Diagnose an `ERROR` node, anchoring the report to the `let` binding whose missing `;`
@@ -1586,16 +1587,10 @@ impl<'a> Lowering<'a> {
                 //
                 // Task 3725: narrow the diagnostic span to the first ERROR/MISSING
                 // descendant so the span does not cover well-formed sibling arguments.
-                // first_error_or_missing_descendant prunes clean subtrees in O(1) via
-                // has_error(); the fallback to self.span(child) is purely defensive —
-                // has_error() guarantees at least one ERROR/MISSING exists.
                 if child.has_error() {
-                    let fault_span = first_error_or_missing_descendant(child)
-                        .map(|n| self.span(n))
-                        .unwrap_or_else(|| self.span(child));
                     self.push_error(
                         "syntax error in type argument list".to_string(),
-                        fault_span,
+                        self.span(fault_anchor(child)),
                     );
                 }
                 let mut inner_cursor = child.walk();

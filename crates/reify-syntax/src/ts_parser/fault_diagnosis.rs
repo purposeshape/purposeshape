@@ -19,8 +19,8 @@
 //! - [`last_let_anchor_before`] — the nearest preceding anchor for a given fault, by binary
 //!   search over that source-ordered table.
 //! - [`MAX_DIAGNOSTICS`] — the per-`ERROR`-node budget those reports are spent against.
-//! - [`first_error_or_missing_descendant`] — the first fault in a subtree, where every
-//!   narrowed single-fault report is located.
+//! - [`first_error_or_missing_descendant`] — the first fault in a subtree, and
+//!   [`fault_anchor`], the one rule locating every narrowed single-fault report there.
 //! - [`node_ids`] — the id set behind the walks' O(1) test for a `skipped` child.
 //!
 //! Two functions word a diagnostic, each from CST kinds and grammar fields alone: no source
@@ -28,7 +28,7 @@
 //!
 //! - [`fault_backstop`], INV-SF-7's safety half at module level: one error for each faulty
 //!   top-level unit that no emitted error touches, so a CST fault never parses silently.
-//! - [`frame_fault_reports`]: one error for each faulty part of a container's frame (header,
+//! - [`frame_fault_reports`]: one report for each faulty part of a container's frame (header,
 //!   braces, guard condition) that no emitted error touches, named by what it breaks.
 //!
 //! Everything here takes a bare `tree_sitter::Node` (and, for those two, the errors already
@@ -390,7 +390,7 @@ pub(super) fn fault_backstop(
 ) -> Vec<ParseError> {
     faulty_units(root, debris)
         .into_iter()
-        .filter(|unit| !errors.iter().any(|e| touches(e.span, unit.region)))
+        .filter(|unit| untouched(errors, unit.region))
         .map(|unit| {
             ParseError::new(
                 ParseErrorKind::UnattributedFault,
@@ -404,6 +404,12 @@ pub(super) fn fault_backstop(
         .collect()
 }
 
+/// Where a report about the faulty `node` is located: its first fault, or `node` itself in
+/// the defensive case where none lies below it.
+pub(super) fn fault_anchor(node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
+    first_error_or_missing_descendant(node).unwrap_or(node)
+}
+
 /// One region of the tree that some error must touch, and the fault to report if none does.
 struct FaultUnit<'t> {
     region: tree_sitter::Node<'t>,
@@ -412,8 +418,10 @@ struct FaultUnit<'t> {
 
 impl<'t> FaultUnit<'t> {
     fn located_in(region: tree_sitter::Node<'t>, fault_in: tree_sitter::Node<'t>) -> Self {
-        let anchor = first_error_or_missing_descendant(fault_in).unwrap_or(fault_in);
-        FaultUnit { region, anchor }
+        FaultUnit {
+            region,
+            anchor: fault_anchor(fault_in),
+        }
     }
 }
 
@@ -442,6 +450,12 @@ fn faulty_units<'t>(
     units
 }
 
+/// Does no element of `errors` touch `node`? The one dedupe rule of both functions that
+/// word a diagnostic here.
+fn untouched(errors: &[ParseError], node: tree_sitter::Node<'_>) -> bool {
+    !errors.iter().any(|e| touches(e.span, node))
+}
+
 /// Does `span` overlap or abut `node`? Inclusive at both ends, so a zero-width span (a
 /// MISSING token) at the node's edge counts.
 fn touches(span: SourceSpan, node: tree_sitter::Node<'_>) -> bool {
@@ -457,18 +471,26 @@ fn fault_context(kind: &str) -> String {
     }
 }
 
-/// The errors naming each faulty part of `container`'s frame that no element of `emitted`
+/// A faulty part of a container's frame, and the message naming what it breaks.
+pub(super) struct FrameFaultReport<'t> {
+    /// The faulty frame child. The report is located at its [`fault_anchor`].
+    pub(super) part: tree_sitter::Node<'t>,
+    pub(super) message: String,
+}
+
+/// A report for each faulty part of `container`'s frame that no element of `emitted`
 /// touches, in source order (docs/prds/v0_6/syntax-lowering-contract.md η, §7 "Header faults
 /// named"; INV-SF-7).
 ///
 /// The frame is `container`'s direct children outside its member bodies: header parts,
-/// braces, purpose params, a guard's condition. Each faulty one is reported at its first
-/// fault, worded by [`FramePart`]. A body fault is its member list's to report, so a header
+/// braces, purpose params, a guard's condition. Each faulty one is worded by [`FramePart`];
+/// the lowering locates and emits it through its one fault-message rule, so a cause-specific
+/// remedy reaches frame faults too. A body fault is its member list's to report, so a header
 /// fault is reported beside it and neither is doubled.
-pub(super) fn frame_fault_reports(
-    container: tree_sitter::Node<'_>,
+pub(super) fn frame_fault_reports<'t>(
+    container: tree_sitter::Node<'t>,
     emitted: &[ParseError],
-) -> Vec<ParseError> {
+) -> Vec<FrameFaultReport<'t>> {
     let body_members: Vec<_> = member_bodies(container)
         .iter()
         .flat_map(|body| body.members().iter().copied())
@@ -483,14 +505,10 @@ pub(super) fn frame_fault_reports(
             ))
         })
         .filter(|(child, _)| !body_ids.contains(&child.id()) && is_faulty(*child))
-        .filter(|(child, _)| !emitted.iter().any(|e| touches(e.span, *child)))
-        .map(|(child, field)| {
-            let anchor = first_error_or_missing_descendant(child).unwrap_or(child);
-            ParseError::new(
-                ParseErrorKind::Syntax,
-                FramePart::of(container, child, field).message(&context),
-                SourceSpan::new(anchor.start_byte() as u32, anchor.end_byte() as u32),
-            )
+        .filter(|(child, _)| untouched(emitted, *child))
+        .map(|(part, field)| FrameFaultReport {
+            part,
+            message: FramePart::of(container, part, field).message(&context),
         })
         .collect()
 }
@@ -1036,7 +1054,7 @@ mod tests {
                 fault_backstop(root, &debris, &[on_last]).is_empty(),
                 "one report anywhere in the root covers all of its debris",
             );
-            let first = first_error_or_missing_descendant(faulty[0]).unwrap_or(faulty[0]);
+            let first = fault_anchor(faulty[0]);
             assert_eq!(
                 rendered(&fault_backstop(root, &debris, &[])),
                 vec![(

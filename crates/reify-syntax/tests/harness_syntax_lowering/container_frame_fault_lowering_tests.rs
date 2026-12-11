@@ -69,6 +69,9 @@ const fn row(
 
 const TYPE_PARAMS: &str = "syntax error in type parameter list";
 const TRAIT_BOUNDS: &str = "syntax error in trait bound list";
+/// `0 junk` is the detached-unit shape, so the guard's header report carries that remedy.
+const GUARD_JUNK: &str = "syntax error in guarded block header — if `junk` is a unit, it must \
+                          follow its number with no whitespace: write `0junk` in place of `0 junk`";
 
 const FRAME_FAULTS: &[FrameFault] = &[
     row(
@@ -179,9 +182,17 @@ const FRAME_FAULTS: &[FrameFault] = &[
     row(
         "δ #9347 review: guarded block junk",
         "structure S { param x : Real = 1\n  where x > 0 junk { param a : Real } }",
-        "syntax error in guarded block header",
+        GUARD_JUNK,
         "junk",
         0,
+    ),
+    row(
+        "η review: a guard condition with a detached unit carries its remedy",
+        "structure S { param x : Length = 1mm\n  where x > 5 mm { param a : Real } }",
+        "syntax error in guarded block header — if `mm` is a unit, it must follow its number \
+         with no whitespace: write `5mm` in place of `5 mm`",
+        "5 mm",
+        2,
     ),
     row(
         "guard with no condition: the MISSING condition",
@@ -243,11 +254,7 @@ fn a_header_fault_is_reported_beside_a_body_fault() {
     let source = "structure S { param x : Real = 1\n  where x > 0 junk { param a : Real = ) } }";
     let module = parse(source);
     assert_error_count(&module, 2);
-    error_at(
-        &module,
-        "syntax error in guarded block header",
-        offset_of(source, "junk", 0),
-    );
+    error_at(&module, GUARD_JUNK, offset_of(source, "junk", 0));
     error_at(
         &module,
         "syntax error in guarded block",
