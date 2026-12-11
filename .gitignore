@@ -43,6 +43,12 @@ data/orchestrator/
 data/audit-runs/
 # verify instrumentation ledger + flaky ledger (machine-written; docs/notes/verify-instrumentation-ledger.md)
 data/verify-logs/
+# Orchestrator runtime state: harness digests, and the retired closure-staleness sweep's consumed/
+# archive (docs/notes/deterministic-gate-closure-staleness-sweep.md). Ignored only by the machine-local
+# .git/info/exclude, or not at all, they surfaced as untracked on other checkouts and broke the land.sh
+# clean-tree gate (same failure mode as .worktrees above). (task 6867)
+data/digests/
+data/redispatch-requests/
 gui/src-tauri/gen/
 orchestrator.log*
 # /review's pre-contract report files carry no as_of_sha and are not reports (dark-factory skills/review/SKILL.md §Report home);
