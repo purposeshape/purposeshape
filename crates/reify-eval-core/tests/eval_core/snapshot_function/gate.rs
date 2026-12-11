@@ -6,12 +6,12 @@
 //! walk (`snapshot_function_wider`) walks the same walks one move longer.
 
 use super::families::{
-    a_call_declaring_its_child, a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting,
-    a_measure_over_a_shape, a_member_reading_through_its_scope_s_binding,
-    a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
-    a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
-    a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe, two_cells_apart,
-    two_cells_one_reading_the_other,
+    a_call_declaring_its_child, a_call_reading_another_call_s_child,
+    a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting, a_measure_over_a_shape,
+    a_member_reading_through_its_scope_s_binding, a_picker_beside_a_held_shape,
+    a_picker_leaving_a_costly_arm, a_picker_leaving_an_arm_over_a_shape,
+    a_reader_deferred_behind_an_earlier_read, a_ring_that_an_input_opens,
+    a_solve_its_solved_part_and_a_probe, two_cells_apart, two_cells_one_reading_the_other,
 };
 use super::family::{Rule, SnapshotNo};
 use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, demands, open};
@@ -725,6 +725,32 @@ fn the_joined_measure_walk_ends_the_joined_run_s_request_and_replaces_the_joiner
     ];
     assert!(walk_of.enumerates(&after(&ended)));
     assert!(walk_of.enumerates(&after(&replaced)));
+}
+
+/// Edits in a row from the latest snapshot, each request for [r] or [q's
+/// child]: i set to 2 and back, and u. No section, no budget, no
+/// `Forget`.
+pub(crate) fn a_call_reading_another_call_s_child_as_a_chain() -> GateWalk {
+    let family = a_call_reading_another_call_s_child();
+    let walk = Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 3,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::EndThatMattered,
+        Count::EditOntoIndexedSnapshot,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_call_reading_another_call_s_child_walked_as_a_chain() {
+    a_call_reading_another_call_s_child_as_a_chain().walked();
 }
 
 /// Edits in a row from the latest snapshot, each request for [g/m] or

@@ -473,6 +473,60 @@ fn removed(label: &'static str, name: &str) -> Edit {
     }
 }
 
+/// `top { q = call([i], q.calls), r = call([q's child], r.calls) }`, i =
+/// 1, each declaring one child at site 1: q's a cell given q's sum, r's a
+/// cell given r's sum plus 100. So q's child is 1 and q is 2, r's child is
+/// 101 and r is 102; i := 2 makes them 2, 4, 102 and 104. Nothing reads u.
+/// An edit of i answers q again with another record of children, which
+/// makes q's child dirty, and the walk decides it for its kept readers: q,
+/// its declarer, and r, which declared a child at the same step and is not
+/// its declarer. Not plain.
+pub fn a_call_reading_another_call_s_child() -> Family {
+    let q_child = child_of("q");
+    let r = call(
+        [declarer([step("q"), call_step(&[1], None)])],
+        input("r.calls"),
+    );
+    let mut design = top(members([
+        (step("q"), call([input("i")], input("q.calls"))),
+        (step("r"), r),
+    ]));
+    design.extend([
+        (
+            named("q.calls"),
+            calls_value([site(&[1], false, 0, cell([]))]),
+        ),
+        (
+            named("r.calls"),
+            calls_value([site(&[1], false, 100, cell([]))]),
+        ),
+        (named("i"), int(1)),
+    ]);
+    let mut compared = compared(&["q", "r"]);
+    compared.extend([q_child.clone(), child_of("r")]);
+    Family {
+        name: "a call reading another call's child",
+        inputs: design,
+        edits: vec![
+            set("i := 2", "i", 2),
+            set("i := 1", "i", 1),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![
+            demand("[r]", &["r"]),
+            Demand {
+                label: "[q's child]",
+                paths: vec![q_child],
+            },
+        ],
+        compared,
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
 /// The members of top: g, a scope that also binds b to the input `b`,
 /// which its scope reads nothing of.
 fn a_scope_binding_b_to(b: &str) -> Val {
