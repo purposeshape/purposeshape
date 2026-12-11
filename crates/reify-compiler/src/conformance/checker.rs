@@ -6,6 +6,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledFunction};
 
+use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::entity::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::compile_assoc_function;
@@ -1222,6 +1223,7 @@ pub(super) fn check_phase_check_members_against_requirements(
     // name (built by `collect_structure_assoc_type_bindings`). Consulted by
     // the `RequirementKind::AssocType` arm to check satisfaction. (task 3972)
     structure_assoc_type_bindings: &HashMap<String, Type>,
+    provenance: &ObligationProvenance<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for req in &ctx.requirements {
@@ -1398,14 +1400,20 @@ pub(super) fn check_phase_check_members_against_requirements(
                 // Widening this arm to also check `available_defaults` would silently accept
                 // structures whose explicit members carry the wrong type, which is incorrect.
                 if !implicitly_converts_to(actual_type, expected_type) {
-                    diagnostics.push(
-                        Diagnostic::error(format!(
+                    diagnostics.push(match shadowed_structure_name(expected_type) {
+                        Some(shadowed) => provenance.obligation_error(
+                            structure,
+                            ctx.requirement_trait(&req.name).unwrap_or("<trait>"),
+                            &req.name,
+                            shadowed,
+                        ),
+                        None => Diagnostic::error(format!(
                             "type mismatch for trait member '{}': expected {}, got {}",
                             req.name, expected_type, actual_type
                         ))
                         .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                         .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
-                    );
+                    });
                 }
             }
             None => {
@@ -1508,7 +1516,7 @@ pub(super) fn check_phase_check_members_against_requirements(
     // This HashSet is therefore a no-op for Params and unoverridden Lets (at most one entry each)
     // but is the correct defensive guard for the overridden-Let edge case documented above.
     let mut checked_names: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for default in &ctx.defaults {
+    for (default_idx, default) in ctx.defaults.iter().enumerate() {
         let Some(name) = default.name.as_deref() else {
             continue;
         };
@@ -1537,14 +1545,22 @@ pub(super) fn check_phase_check_members_against_requirements(
             continue;
         };
         if !implicitly_converts_to(conformer_type, trait_declared_type) {
-            diagnostics.push(
-                Diagnostic::error(format!(
+            diagnostics.push(match shadowed_structure_name(trait_declared_type) {
+                Some(shadowed) => provenance.obligation_error(
+                    structure,
+                    ctx.default_trait_by_idx
+                        .get(&default_idx)
+                        .map_or("<trait>", String::as_str),
+                    name,
+                    shadowed,
+                ),
+                None => Diagnostic::error(format!(
                     "type mismatch for trait member '{}': expected {}, got {}",
                     name, trait_declared_type, conformer_type
                 ))
                 .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                 .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
-            );
+            });
         }
     }
 }

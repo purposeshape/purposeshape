@@ -23,8 +23,7 @@ use reify_test_support::{compile_source_named, compile_source_with_prelude};
 
 const REDECLARED: &str =
     include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_redeclared.ri");
-const REQUIRED: &str =
-    include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_required.ri");
+const REQUIRED: &str = include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_required.ri");
 
 /// `source` compiled as the entry file `<stem>.ri`, the way `reify check`
 /// compiles it.
@@ -42,7 +41,10 @@ fn errors(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
 }
 
 fn with_code(diagnostics: &[Diagnostic], code: DiagnosticCode) -> Vec<&Diagnostic> {
-    diagnostics.iter().filter(|d| d.code == Some(code)).collect()
+    diagnostics
+        .iter()
+        .filter(|d| d.code == Some(code))
+        .collect()
 }
 
 fn obligation_errors(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
@@ -99,7 +101,10 @@ fn assert_obligation_shape(module: &CompiledModule, source: &str, words: &[&str]
         marked.starts_with(enum_decl),
         "the secondary label must mark `{enum_decl}`; it marks {marked:?}"
     );
-    let mismatches = with_code(&module.diagnostics, DiagnosticCode::TypeMismatchForTraitMember);
+    let mismatches = with_code(
+        &module.diagnostics,
+        DiagnosticCode::TypeMismatchForTraitMember,
+    );
     assert!(
         mismatches.is_empty(),
         "the generic mismatch must not co-fire; got: {mismatches:?}"
@@ -160,7 +165,13 @@ fn required_obligation_emits_one_obligation_error() {
     assert_obligation_shape(
         &module,
         REQUIRED,
-        &["'Input'", "'provenance'", "'Provenance'", "'std.io'", "rename"],
+        &[
+            "'Input'",
+            "'provenance'",
+            "'Provenance'",
+            "'std.io'",
+            "rename",
+        ],
         "enum Provenance",
     );
 }
@@ -191,16 +202,18 @@ structure def W {
 }
 
 /// Row 6: renaming the local enum, the documented remedy, conforms cleanly.
+/// The new name must not be one std.materials.appearance declares itself
+/// (it has `enum Finish`), or the same-kind stdlib shadow lint fires instead.
 #[test]
 fn renamed_enum_conforms_cleanly() {
     const SOURCE: &str = r#"module renamed_enum
 
 import std.materials.appearance
 
-enum Finish { Matte, Glossy }
+enum Sheen { Matte, Glossy }
 
 structure def Widget : Visual {
-    param finish : Finish = Finish.Matte
+    param sheen : Sheen = Sheen.Matte
 }
 "#;
     let module = strict("renamed_enum", SOURCE);

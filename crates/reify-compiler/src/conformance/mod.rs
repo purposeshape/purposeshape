@@ -10,6 +10,9 @@ use checker::{
 mod realization_let_env;
 use realization_let_env::RealizationLetEnv;
 
+mod shadowed_obligation;
+pub(crate) use shadowed_obligation::ObligationProvenance;
+
 pub(super) mod sub_component_validation;
 pub(crate) use sub_component_validation::check_sub_structure_existence;
 
@@ -139,6 +142,9 @@ pub(crate) fn check_trait_conformance(
     // for top-level structures (file scope); `Some(name)` for structures
     // nested inside a purpose body.
     purpose: Option<&str>,
+    // Where a shadowed obligation name comes from, for the one Error
+    // `shadowed_obligation` reports in place of a generic mismatch.
+    provenance: &ObligationProvenance<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     // task 3939 δ: out-param receiving the resolved assoc-fn table, populated by
     // `check_phase_resolve_assoc_fns` (step-8). entity.rs stores it on the
@@ -266,6 +272,7 @@ pub(crate) fn check_trait_conformance(
         &available_defaults,
         &structure_fn_sigs,
         &structure_assoc_type_bindings,
+        provenance,
         diagnostics,
     );
 
@@ -1840,6 +1847,7 @@ mod tests {
             &AmbientDefaults::default(),
             // task 4639: file scope (no enclosing purpose) for unit tests.
             None,
+            &ObligationProvenance::new(&[], &[]),
             &mut diagnostics,
             &mut assoc_fns,
             &mut assoc_types,

@@ -218,6 +218,14 @@ impl Drop for LocalEnumShadowScope {
     }
 }
 
+/// Whether a module-local enum shadows `name` in the [`LocalEnumShadowScope`]
+/// installed now; `false` outside one. The one reader of
+/// [`RESOLUTION_SHADOWING_ENUM_NAMES`]: the resolver override and conformance's
+/// shadowed-obligation check ask through here, so both see the same set.
+pub(crate) fn is_shadowing_enum_name(name: &str) -> bool {
+    RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+}
+
 thread_local! {
     /// Alias registry entries currently being re-resolved by the DEFERRED
     /// use-site arm of [`resolve_type_expr_with_aliases_kinded`] (task 6259).
@@ -2333,7 +2341,7 @@ fn resolve_entity_name_with_shadowing(
     ) {
         if type_args.is_empty()
             && matches!(ty, Type::StructureRef(_))
-            && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+            && is_shadowing_enum_name(name)
         {
             return Some(
                 resolve_ambient_bare_enum(name, diagnostics, span)
