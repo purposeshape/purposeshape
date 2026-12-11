@@ -23,8 +23,8 @@
 //!   narrowed single-fault report is located.
 //! - [`node_ids`] — the id set behind the walks' O(1) test for a `skipped` child.
 //!
-//! Two functions word a diagnostic, each by CST kind alone: no source excerpt, and no claim
-//! about the cause.
+//! Two functions word a diagnostic, each from CST kinds and grammar fields alone: no source
+//! excerpt, and no claim about the cause.
 //!
 //! - [`fault_backstop`], INV-SF-7's safety half at module level: one error for each faulty
 //!   top-level unit that no emitted error touches, so a CST fault never parses silently.
@@ -475,16 +475,20 @@ pub(super) fn frame_fault_reports(
         .collect();
     let body_ids = node_ids(&body_members);
     let context = fault_context(container.kind());
-    let mut cursor = container.walk();
-    container
-        .children(&mut cursor)
-        .filter(|child| !body_ids.contains(&child.id()) && is_faulty(*child))
-        .filter(|child| !emitted.iter().any(|e| touches(e.span, *child)))
-        .map(|child| {
+    (0..container.child_count())
+        .filter_map(|i| {
+            Some((
+                container.child(i)?,
+                container.field_name_for_child(i as u32),
+            ))
+        })
+        .filter(|(child, _)| !body_ids.contains(&child.id()) && is_faulty(*child))
+        .filter(|(child, _)| !emitted.iter().any(|e| touches(e.span, *child)))
+        .map(|(child, field)| {
             let anchor = first_error_or_missing_descendant(child).unwrap_or(child);
             ParseError::new(
                 ParseErrorKind::Syntax,
-                FramePart::of(container, child).message(&context),
+                FramePart::of(container, child, field).message(&context),
                 SourceSpan::new(anchor.start_byte() as u32, anchor.end_byte() as u32),
             )
         })
@@ -498,12 +502,15 @@ const TRAIT_BOUND_CONTAINERS: &[&str] = &[
     "trait_declaration",
 ];
 
-/// What a faulty frame child of a container breaks, read from CST kinds alone.
+/// What a faulty frame child of a container breaks, read from CST kinds and fields alone.
 enum FramePart<'t> {
-    /// A token or node recovery inserted, named by its kind.
-    Missing {
-        kind: &'t str,
-        named: bool,
+    /// An anonymous token recovery inserted, named by the token itself.
+    MissingToken {
+        token: &'t str,
+    },
+    /// A node recovery inserted into a grammar field, named by that field.
+    MissingField {
+        field: &'static str,
     },
     TypeParameterList,
     TraitBoundList,
@@ -512,11 +519,18 @@ enum FramePart<'t> {
 }
 
 impl<'t> FramePart<'t> {
-    fn of(container: tree_sitter::Node<'_>, child: tree_sitter::Node<'t>) -> Self {
+    fn of(
+        container: tree_sitter::Node<'_>,
+        child: tree_sitter::Node<'t>,
+        field: Option<&'static str>,
+    ) -> Self {
         if child.is_missing() {
-            return FramePart::Missing {
-                kind: child.kind(),
-                named: child.is_named(),
+            return match (child.is_named(), field) {
+                (false, _) => FramePart::MissingToken {
+                    token: child.kind(),
+                },
+                (true, Some(field)) => FramePart::MissingField { field },
+                (true, None) => FramePart::Header,
             };
         }
         match child.kind() {
@@ -541,9 +555,9 @@ impl<'t> FramePart<'t> {
 
     fn message(&self, context: &str) -> String {
         match self {
-            FramePart::Missing { kind, named: false } => format!("missing '{kind}' in {context}"),
-            FramePart::Missing { kind, named: true } => {
-                format!("missing {} in {context}", kind.replace('_', " "))
+            FramePart::MissingToken { token } => format!("missing '{token}' in {context}"),
+            FramePart::MissingField { field } => {
+                format!("missing {} in {context}", field.replace('_', " "))
             }
             FramePart::TypeParameterList => "syntax error in type parameter list".to_string(),
             FramePart::TraitBoundList => "syntax error in trait bound list".to_string(),
