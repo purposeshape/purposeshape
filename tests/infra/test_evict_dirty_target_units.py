@@ -488,10 +488,11 @@ class DepInfoRule(EvictHarness):
 
 
 class FailsClosed(EvictHarness):
-    """Every case also holds genuinely stale member runs, which must keep their
-    outputs: nothing is deleted until every record has been judged. The bad
-    record sits under release/, between the stale runs under debug/ and the
-    triple dir, so an unlink before judging ends reds in either walk order."""
+    """Every case also holds genuinely stale member runs and compile units,
+    which must keep their freshness references: nothing is deleted until every
+    record has been judged. The bad record sits under release/, between the
+    stale ones under debug/ and the triple dir, so an unlink before judging
+    ends reds in either walk order."""
 
     STALE_PROFILES = ("debug", "x86_64-unknown-linux-gnu/release")
 
@@ -500,18 +501,34 @@ class FailsClosed(EvictHarness):
         self.stale = [write_run_record(self.target, profile, "alpha", "eeeeeeeeeeeeeeee",
                                        ["src/generated.rs"])
                       for profile in self.STALE_PROFILES]
+        self.stale += [write_unit_record(self.target, profile, "alpha", "e1e1e1e1e1e1e1e1",
+                                         [(0, "src/generated.rs")])
+                       for profile in self.STALE_PROFILES]
 
-    def write_raw_record(self, unit_dir_name, body):
-        record = self.target / "release" / ".fingerprint" / unit_dir_name / f"{RUN_RECORD}.json"
+    def write_raw_record(self, unit_dir_name, body, name=f"{RUN_RECORD}.json"):
+        record = self.target / "release" / ".fingerprint" / unit_dir_name / name
         write_file(record, body)
         return record
+
+    def write_raw_unit_record(self, unit_dir_name, local):
+        """A lib-alpha.json carrying `local`, beside a decodable, stale dep-lib-alpha."""
+        dep_info = self.target / "release" / ".fingerprint" / unit_dir_name / "dep-lib-alpha"
+        write_file(dep_info, "")
+        dep_info.write_bytes(encode_depinfo([(0, "src/generated.rs", None)]))
+        return self.write_raw_record(unit_dir_name, json.dumps(unit_record_json(local)),
+                                     name="lib-alpha.json")
+
+    def check_dep_info(self, unit_dir_name, **overrides):
+        return {"CheckDepInfo": {
+            "dep_info": f"release/.fingerprint/{unit_dir_name}/dep-lib-alpha",
+            "checksum": False, **overrides}}
 
     def assertFailsClosed(self, result, names, reason=""):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual([str(p) for p in self.stale if not p.exists()], [],
-                         "an output was deleted before judging ended")
+                         "a freshness reference was deleted before judging ended")
         self.assertRegex(result.stderr, re.compile(
             rf"^evict-dirty-target-units: {re.escape(str(names))}: .*{reason}", re.M))
 
@@ -554,6 +571,65 @@ class FailsClosed(EvictHarness):
                     name, json.dumps(run_record_json(ENV_ONLY_LOCAL)))
                 self.assertFailsClosed(self.run_evict(), record, re.escape(name))
                 shutil.rmtree(record.parent)
+
+    def test_a_member_dep_info_that_does_not_decode(self):
+        valid = encode_depinfo([(0, "src/lib.rs", None)])
+        path_start = 15  # header 6, nfiles 4, path type 1, path length 4
+        undecodable = {
+            "wrong header": b"\x02" + valid[1:],
+            "version byte 2": valid[:5] + b"\x02" + valid[6:],
+            "truncated mid-path": valid[:path_start + 3],
+            "path type 2": valid[:10] + b"\x02" + valid[11:],
+            "trailing bytes": valid + b"\x00",
+        }
+        dep_info = write_unit_record(self.target, "release", "alpha", "f000000000000005",
+                                     [(0, "src/lib.rs")])
+        for case, data in undecodable.items():
+            with self.subTest(case):
+                dep_info.write_bytes(data)
+                set_mtime_ns(dep_info, REF_NS)
+
+                result = self.run_evict()
+
+                self.assertFailsClosed(result, dep_info, "cargo's dep-info encoding changed")
+                self.assertTrue(dep_info.is_file(), "the undecodable dep-info was deleted")
+
+    def test_a_check_dep_info_whose_checksum_is_not_false(self):
+        unit = "alpha-f000000000000006"
+        for checksum in [True, 0, "false", None]:
+            with self.subTest(checksum=checksum):
+                record = self.write_raw_unit_record(
+                    unit, [self.check_dep_info(unit, checksum=checksum)])
+
+                self.assertFailsClosed(self.run_evict(), record, "CheckDepInfo")
+
+    def test_a_malformed_dep_info_path(self):
+        unit = "alpha-f000000000000007"
+        cases = {
+            "absolute": str(self.tmp / "dep-lib-alpha"),
+            "outside the target": "../x",
+            "not a string": 7,
+        }
+        for case, dep_info in cases.items():
+            with self.subTest(case):
+                record = self.write_raw_unit_record(
+                    unit, [self.check_dep_info(unit, dep_info=dep_info)])
+
+                self.assertFailsClosed(self.run_evict(), record, "CheckDepInfo")
+
+    def test_a_record_with_more_than_one_freshness_reference(self):
+        unit = "alpha-f000000000000008"
+        rerun = {"RerunIfChanged": {"output": f"release/build/{unit}/output",
+                                    "paths": ["build.rs"]}}
+        cases = {
+            "two CheckDepInfo": [self.check_dep_info(unit), self.check_dep_info(unit)],
+            "CheckDepInfo and RerunIfChanged": [self.check_dep_info(unit), rerun],
+        }
+        for case, local in cases.items():
+            with self.subTest(case):
+                record = self.write_raw_unit_record(unit, local)
+
+                self.assertFailsClosed(self.run_evict(), record, "more than one")
 
     def test_a_cargo_metadata_failure(self):
         (self.root / "Cargo.toml").unlink()
