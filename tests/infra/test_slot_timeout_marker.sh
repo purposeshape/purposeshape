@@ -262,9 +262,10 @@ A9_DIR="$TMPA/a9 dir"
 mkdir -p "$A9_DIR"
 A9_LOCK="$A9_DIR/a9 lock.lock"
 A9_ERR="$TMPA/a9.err"
+A9_EVENTS="$TMPA/a9.events.jsonl"
 _hold_slot "$A9_LOCK" 1
 A9_EXIT=0
-timeout 30 bash -c '
+REIFY_VERIFY_EVENT_LOG="$A9_EVENTS" timeout 30 bash -c '
     source "$1/lib_slot_acquire.sh"
     slot_acquire "$2" 1 1 "" "occt_slot_starvation"
 ' _ "$SCRIPTS_DIR" "$A9_LOCK" 2>"$A9_ERR" || A9_EXIT=$?
@@ -276,6 +277,27 @@ assert "A9b: every fixed field is intact and unshifted despite the spaces" \
     _has_line "$A9_ERR" "^${SP}TIMEOUT@@ reason=occt_slot_starvation slots=1 waited=[0-9]+ disposition=fatal lock=.+$"
 assert "A9c: the whole space-bearing path survives verbatim in the terminal lock= field" \
     _has_text "$A9_ERR" "lock=${A9_LOCK}"
+
+# A9d-A9f: the same deadline's RECORD twin on the verify event channel, the one
+# a dark-factory consumer with the channel classifies from (C3 rule 4). Read
+# through the stdlib reader, never parsed here; its output carries the lock
+# path, never the sentinel. emitter=unknown is the documented fallback for a
+# `bash -c` caller (tests/infra/README.md "Writers"), and matching lock= against
+# the whole space-bearing path proves the field is verbatim and unshifted.
+A9_RECORDS="$TMPA/a9.records.jsonl"
+A9_VERIFY_EVENTS="$SCRIPT_DIR/verify_events.py"
+A9_REC_N="$(python3 -I "$A9_VERIFY_EVENTS" query "$A9_EVENTS" --event slot_timeout --count || true)"
+A9_FIELDS_N="$(python3 -I "$A9_VERIFY_EVENTS" query "$A9_EVENTS" --event slot_timeout \
+    --where reason=occt_slot_starvation --where slots=1 --where disposition=fatal \
+    --where emitter=unknown --where "lock=$A9_LOCK" --count || true)"
+python3 -I "$A9_VERIFY_EVENTS" query "$A9_EVENTS" --event slot_timeout > "$A9_RECORDS" || true
+
+assert "A9d: the deadline wrote exactly ONE slot_timeout record (got ${A9_REC_N:-none})" \
+    test "${A9_REC_N:-0}" -eq 1
+assert "A9e: exactly one record carries reason, slots, disposition, emitter and the verbatim lock (got ${A9_FIELDS_N:-none})" \
+    test "${A9_FIELDS_N:-0}" -eq 1
+assert "A9f: the record's waited is a JSON integer" \
+    _has_line "$A9_RECORDS" '"waited": ?[0-9]+[,}]'
 
 echo ""
 echo "--- A4: uncontended fast-path acquire is silent (negative control) ---"
