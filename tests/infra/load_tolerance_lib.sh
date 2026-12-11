@@ -196,8 +196,9 @@ load_tolerant_attempts() {
 # ---------------------------------------------------------------------------
 # Keepalive core (task 4931 / esc-3002-145 FIX #2) — throttled
 # @@REIFY_CLOCK_HEARTBEAT@@ emission from inside load-scaled poll loops so a
-# long-but-alive poll (up to ~240s in test_proc_reaper.sh teardown polls, up
-# to ~600s in test_verify_semaphore_e2e.sh's _wait_for_marker) does not trip
+# long-but-alive poll (up to ~160s in test_proc_reaper.sh's orphan-reap polls,
+# load_tolerant_attempts 20 at the cap, up to ~600s in
+# test_verify_semaphore_e2e.sh's _wait_for_marker) does not trip
 # dark-factory's clock-stop heartbeat-idle backstop
 # (verify_clock_stop_heartbeat_idle_max=180s per
 # docs/prds/verify-admission-wait-clock-stop.md) into a FALSE 'wedged' kill.
