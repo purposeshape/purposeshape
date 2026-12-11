@@ -166,10 +166,6 @@ mod sweep_pose;
 mod projector_impl;
 #[cfg(feature = "mesh-morph")]
 pub use projector_impl::OcctProjector;
-use floor_constants::{CPP_LINE_WIRE_MIN_LENGTH_SQ, RUST_LINE_WIRE_MIN_LENGTH_SQ};
-/// Compile-time invariant: the Rust primary floor must stay strictly below the C++ floor.
-/// Changing either constant in `src/floor_constants.rs` re-evaluates this at `cargo check`.
-const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
 
 use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
 
@@ -1045,7 +1041,7 @@ impl OcctKernel {
     ///
     /// Mirrors the call convention of the `GeometryOp::Revolve` arm of
     /// [`OcctKernel::execute`]: same finite/non-zero/non-degenerate
-    /// validation thresholds (AXIS_MAG_SQ_MIN, ANGLE_ABS_MIN).
+    /// validation thresholds (RUST_AXIS_MAG_SQ_MIN, RUST_ANGLE_ABS_MIN).
     ///
     /// Cap behavior:
     /// - PARTIAL revolution (angle_rad mod 2π ∈ (0, 2π)) →
@@ -1905,9 +1901,9 @@ mod tests {
         // See `floor_constants::tests::below_floor_rejects` and
         //   `tests/curve_constructors_integration.rs::line_segment_coincident_points_returns_error`
         //   for the below-floor complements.
-        let above_dx = (1.1 * crate::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
+        let above_dx = (1.1 * crate::floor_constants::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
         debug_assert!(
-            above_dx * above_dx > crate::RUST_LINE_WIRE_MIN_LENGTH_SQ,
+            above_dx * above_dx > crate::floor_constants::RUST_LINE_WIRE_MIN_LENGTH_SQ,
             "above_dx² must be strictly > RUST_LINE_WIRE_MIN_LENGTH_SQ after fp round-trip"
         );
         let mut kernel = OcctKernel::new();

@@ -3999,6 +3999,13 @@ entries:
     manifested_phase: ops
     note: Foreground bounded-wait watcher-rearm.sh invocation (--timeout 3500) was killed with exit 137; the digest shows the same foreground re-arm dying at 137.
     evidence_quote: 'cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3500; date +%s", "description": "Wait for next L1 escalation (bounde...) -> [exit 137] Exit code 137'
+  - date: '2026-12-10'
+    project: reify
+    session: d6ede680-2d52-4770-b238-018da579a29b
+    origin_phase: ops
+    manifested_phase: ops
+    note: A bounded-wait watcher-rearm call exits 137, and the agent re-issues the same foreground bounded wait (Bash x6 with timeout 3600) rather than switching to a background watch.
+    evidence_quote: Wait for next actionable L1 escalation) -> [exit 137] Exit code 137
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -9479,6 +9486,27 @@ entries:
     manifested_phase: unknown
     note: The digest shows an iterations.jsonl lookup in a warm-lane worktree failing with no such file. The path is .task/iterations.jsonl rather than the .task-meta/<lane>/ path the entry names, so this is a partial match, and no phase is supported by the evidence.
     evidence_quote: 'wc: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-10'
+    project: reify
+    session: e7a256c7-21e4-4541-b97c-b9fa5f5633f1
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows a read of the per-lane task-meta iterations file at .task/iterations.jsonl failing with no such file, which is the missing-at-expected-path mechanism this entry names. The digest does not show the phase, so both phases are unknown.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-10'
+    project: reify
+    session: d00fe064-1f28-46b1-8dac-45522983d31b
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent read .task/iterations.jsonl and got 'No such file or directory', so the per-lane iterations file is missing at the path the agent expected.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-10'
+    project: reify
+    session: 08aa54eb-54ab-43be-86d4-fe57caa757b3
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent Reads the per-lane .task/iterations.jsonl in the warm-lane cwd and gets 'File does not exist', which is the missing-iterations-file-at-expected-path mechanism this entry names. Phase is not supported by the digest.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-26/.task/iterations.jsonl"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-26.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -9795,6 +9823,27 @@ entries:
     manifested_phase: unknown
     note: Agent chained sleep 45 with a log-reading loop to poll background test output, and the anti-chaining guard blocked the call. The digest shows the same mechanism the entry title names.
     evidence_quote: 'Blocked: sleep 45 followed by: cd /tmp/t1-wider cat end.txt start.txt for n in $(cat names.txt); do echo'
+  - date: '2026-12-10'
+    project: reify
+    session: 0978e337-ecfc-4291-820f-da6e708dfbc9
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A sleep 60 followed by tail was blocked by the anti-chaining guard while polling a background suite log. The digest does not establish the phase.
+    evidence_quote: '<tool_use_error>Blocked: sleep 60 followed by: tail -3 /tmp/rev9319-suite.log. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-10'
+    project: reify
+    session: 38a3bd99-fb8d-4a6d-b82f-2f715019ac1f/subagents/agent-a20a9a810e12ef4f2
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A chained sleep+grep/tail poll for gate progress was blocked by the anti-chaining guard, which told the agent to use Monitor or run_in_background instead.
+    evidence_quote: 'Blocked: sleep 100 followed by: grep -c ''^test '' /tmp/b5-logs/gate-step1.log tail -2 /tmp/b5-logs/gate-step1.log cut -c1-200. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-10'
+    project: reify
+    session: c98195dd-b3fc-4754-bb2a-a62841289492
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent chained sleep 60 with a tail and a ps check to wait on a background task's output, and the anti-chaining guard blocked it. The digest does not show the phase.
+    evidence_quote: '<tool_use_error>Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-23/c98195dd-b3fc-4754-bb2a-a62841289492/tasks/b8m8pssdm.output tail -20 ps aux grep -c ''[r]ustc''.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -10155,6 +10204,13 @@ entries:
     manifested_phase: unknown
     note: Session runs in a warm-lane worktree (cwd /home/leo/src/warm-lanes/worktrees/_lane-20), and the agent's read of .task/plan.json fails with no such file, which is the missing-plan.json-at-bootstrap mechanism the title names. Phases are not supported by the digest.
     evidence_quote: 'cat: .task/plan.json: No such file or directory'
+  - date: '2026-12-10'
+    project: reify
+    session: 1097cd14-717f-4151-b088-3617a24a31b1
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Agent reads .task/plan.json in a warm-lane worktree and gets 'File does not exist'. This is the missing warm-lane plan.json mechanism the entry names. The digest does not show the phase.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-18/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-18.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -14698,6 +14754,13 @@ entries:
     manifested_phase: architect
     note: Task 5970 was blocked because its declared test file is absent on main and the branch has no diff. The digest does not show that the file was folded elsewhere by a refactor, so only the missing-path mechanism is matched.
     evidence_quote: The declared test file tests/infra/test_reviewer_turn_budget.sh does not exist on main.
+  - date: '2026-12-10'
+    project: reify
+    session: 08aa54eb-54ab-43be-86d4-fe57caa757b3
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows a referenced path (gui/src-tauri/src/engine/) absent at the pinned commit after its contents were folded into engine.rs, the path-gone-after-refactor mechanism this entry names. The task-spec and blocked-branch context is not shown in the digest.
+    evidence_quote: gui/src-tauri/src/engine/ does not exist at a5039c5e7a. collect_display_routing, build_template_node and get_entity_tree are all in gui/src-tauri/src/engine.rs.
   filing: withheld
 - id: entry-cand-20261205-2
   title: Warm-lane .task/metadata.json assumed present but absent while plan.json exists at the same path
@@ -34916,6 +34979,32 @@ candidates:
     origin_phase: unknown
     manifested_phase: recon
     evidence_quote: '[does not exist] ... in reify-stdlib/loop_closure.rs names `reify_constraints::loop_closure`, which does not exist in this crate (stale comment). | git grep ''reify_constraints'' over crates/ and gui/ (non-test paths); Cargo.toml sections; table T3 | READ'
+- id: cand-20261210-1
+  title: Background clippy run's log path repeatedly polled after the file never existed, with no check that the launch actually created it
+  cause: The agent treats /tmp/task-5841-clippy-default.log as a live progress file and re-checks it across many turns, getting no-such-file each time, without verifying the background launch or the path. The missing log is never diagnosed, so the same dead poll repeats.
+  area: agent-tooling
+  first_seen: '2026-12-10'
+  disposition: pending
+  sightings:
+  - date: '2026-12-10'
+    project: reify
+    session: 8b41c219-4271-4c31-b201-91e9903d72d5
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: 'tail: cannot open ''/tmp/task-5841-clippy-default.log'' for reading: No such file or directory'
+- id: cand-20261210-2
+  title: Task spec assumes a measurement harness can serve as RED evidence, but the harness only prints zero eigenvalues and is left on the branch as a NOT-FOR-COMMIT file that would run heavy solves in the gate
+  cause: The task spec gave a premise about what an existing measurement harness can prove. The harness does not provide that evidence, and its uncommitted-by-design header was ignored, leaving a heavy harness on the branch that the gate would execute.
+  area: verification-harness
+  first_seen: '2026-12-10'
+  disposition: pending
+  sightings:
+  - date: '2026-12-10'
+    project: reify
+    session: dfe4b857-6941-4c7c-befa-db9aaf1f20fa
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: the task said the harness could serve as RED evidence, but it only prints σ=0 eigenvalues
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:

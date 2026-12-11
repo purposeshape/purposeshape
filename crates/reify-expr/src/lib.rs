@@ -64,7 +64,8 @@ use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, FIELD_ENTITY_PREFIX, Rational, SourceSpan, Type, ValueCellId};
 use reify_core::overload::{slot_matches_head_tier, slot_matches_wildcard_tier};
 use reify_core::scalar_tolerance::scalars_equal;
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind, SelectorCoercion};
+use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
+use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
 
 use ctor_member_order::{CtorMember, ctor_member_order};
@@ -1543,14 +1544,10 @@ fn probe_feature_datum(
     mark: PendingMark,
     ctx: &EvalContext,
 ) -> Option<Value> {
-    if ctx.pending_since(mark) {
+    if ReceiverKind::of_value(obj) != Some(ReceiverKind::Feature) || ctx.pending_since(mark) {
         return None;
     }
-    let member = DatumMember::from_method(method)?;
-    if !matches!(obj, Value::GeometryHandle { .. } | Value::Selector(_)) {
-        return None;
-    }
-    let kind = RealizedQueryKind::FeatureDatum(member);
+    let kind = RealizedQueryKind::FeatureDatum(FeatureDatumMember::from_name(method)?);
     Some(ask_realized_world(&kind, std::slice::from_ref(obj), ctx))
 }
 
@@ -2428,9 +2425,10 @@ fn interp_render(value: &Value) -> String {
 /// mass, ISO tolerancing, the orientation builtins (`orient_exp`'s
 /// rotation-vector dimension gate, #6080, and a non-Direction at
 /// `orient_axis_angle` / `orient_look_at` / `orient_basis`'s Direction
-/// positions), the `dir` direction constructor (`direction_diagnose`), and the
-/// joint LENGTH positions (`joints_diagnose`) — for a builtin call whose
-/// `result` is `Value::Undef`.
+/// positions), a non-Direction `dir` at `rotation_about` / `c2_about`
+/// (`axis_line_rotation_diagnose`), the `dir` direction constructor
+/// (`direction_diagnose`), and the joint LENGTH positions (`joints_diagnose`) —
+/// for a builtin call whose `result` is `Value::Undef`.
 ///
 /// Extracted from `eval_expr`'s `FunctionCall` arm — and marked
 /// `#[inline(never)]` — for the same stack-frame-shrinking reason as
@@ -2444,7 +2442,8 @@ fn interp_render(value: &Value) -> String {
 /// The classifiers' name families (stackup math builtins / `"linear_combine"` /
 /// the geometry-builtin family (`geometry_diagnose`) / dynamics /
 /// `"iso_it_tolerance"` / `"orient_exp"`, `"orient_axis_angle"`,
-/// `"orient_look_at"`, `"orient_basis"` / `"dir"` / `"transform_at"`,
+/// `"orient_look_at"`, `"orient_basis"` / `"rotation_about"`, `"c2_about"` /
+/// `"dir"` / `"transform_at"`,
 /// `"couple"`, `"screw"`, `"rack_and_pinion"`) are disjoint, so at most
 /// one classifier returns `Some` for any single `Undef`; each returns `None`
 /// for every other name or for valid input, making this a cheap no-op for
@@ -2486,6 +2485,9 @@ fn emit_undef_builtin_diagnostics(name: &str, args: &[Value], result: &Value, ct
         // orient_look_at / orient_basis's Direction positions at eval ->
         // ArgTypeMismatch.
         reify_stdlib::orientation_diagnose(name, args),
+        // A non-Direction `dir` that reaches rotation_about / c2_about at eval
+        // -> ArgTypeMismatch, worded as orient_axis_angle's.
+        reify_stdlib::axis_line_rotation_diagnose(name, args),
         // `dir`: dimensioned component -> DimensionedArgRejected; zero or
         // non-finite vector -> E_DegenerateDirection.
         reify_stdlib::direction_diagnose(name, args),
@@ -4025,10 +4027,10 @@ fn as_printed_zone_params(params: &Value) -> Option<reify_fdm::ZoneProcessParams
 /// syntax (GR-040), so the compiler never emits an argument-bearing `MethodCall`,
 /// and the `eval_expr` site refuses one before calling this.
 fn eval_method_call(obj: &Value, method: &str, result_type: &Type) -> Value {
-    // Datum-projection member access (task 4382 β): `axis.dir`, `plane.normal`,
-    // `frame.x/.y/.z`, `frame.origin`, `frame.xy_plane/.yz_plane/.zx_plane`,
-    // `direction.x/.y/.z`. (`self.<datum>` is answered before its receiver is
-    // evaluated, by `eval_self_datum_projection` in `eval_expr`.)
+    // Datum-projection member access (task 4382 β): the Value-bound rows of
+    // the table in `reify_ir::datum_projection`. (`self.<datum>` is answered
+    // before its receiver is evaluated, by `eval_self_datum_projection` in
+    // `eval_expr`.)
     // Dispatched ONLY for datum receivers, so the collection/tensor arms below
     // (including the `"x"|"y"|"z"` Tensor arm) are unaffected for everything
     // else: a non-datum receiver yields `None` here and falls through.

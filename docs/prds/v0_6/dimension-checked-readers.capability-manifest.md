@@ -102,7 +102,8 @@ Full evidence text and the `delivered_check` bodies are in the YAML twin; this i
 ### α — relocate `arg_acceptance` into `reify-ir` *(INTERMEDIATE)*
 - `reify-ir` is a reachable home for both crates — `Value` at `reify-ir/src/value.rs:993`,
   `StructureInstanceData` at `:1277`, `DiagnosticCode` already imported at `:6`;
-  `reify-stdlib` already deps `reify-ir`; `reify-eval/Cargo.toml:51` deps `reify-stdlib`. **PASS**
+  `reify-stdlib` already deps `reify-ir`; `reify-eval/Cargo.toml:51` deps `reify-stdlib`. **PASS** **[Amended 2026-12-10, #11702]**
+  delivered check `reify-ir-is-a-reachable-home-for-both-crates` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches.
 - **FALSIFIED:** the relocation is *not* verbatim — 13 `reify_ir::` self-paths, edition 2024,
   no `extern crate self`. Amendment A1. **PASS (resolved)**
 - **UNLISTED:** `accept_arg` has no `Value::Option` arm but every field β/η/ι gate is

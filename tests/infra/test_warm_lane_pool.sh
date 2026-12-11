@@ -603,6 +603,11 @@ _b6_clone_and_refresh() {
     # untracked/ignored files (preserving target/ which is excluded).
     (cd "$lane_ws" && git checkout -- . 2>/dev/null && git clean -xfd -e target -q 2>/dev/null) || true
 
+    # The advancing lane models `_merge-verify`, whose mtimes are real (PRD §9.5 inv.14).
+    find "$lane_ws" -mindepth 1 \
+        \( -path "$lane_ws/target" -o -path "$lane_ws/.git" \) -prune \
+        -o -exec touch -h -d "2020-01-02T00:00:00" {} +
+
     # ── Step 3: Advance the base (refresh base/target from lane/target) ───────
     # Provenance guard (inv.9): pass --landed-commit with the current HEAD sha.
     # The sibling's target was cloned BEFORE this → its CoW blocks are independent.

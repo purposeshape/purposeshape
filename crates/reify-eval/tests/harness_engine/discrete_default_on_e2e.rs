@@ -2,10 +2,8 @@
 //! solving. Evaluating the PRD's let-indirected hexagon balance must yield
 //! exact balancing Bools, with no misleading residual error.
 //!
-//! Registered from `harness_engine.rs` with an explicit `#[path]` — see the
-//! anti-re-accretion rationale there. The fixture is read FROM DISK, as in
-//! `let_tracing_transitive_e2e`, so the test tracks the PRD's literal artifact
-//! instead of pinning a paraphrase.
+//! The fixture is read FROM DISK, as in `let_tracing_transitive_e2e`, so the
+//! test tracks the PRD's literal artifact instead of pinning a paraphrase.
 
 use reify_core::ValueCellId;
 use reify_eval::EvalResult;

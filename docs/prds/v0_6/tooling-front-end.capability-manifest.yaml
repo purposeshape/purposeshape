@@ -203,11 +203,11 @@ tasks:
   title: 'tooling-front-end ι: hover and completion run through BlockingWorkPlacement'
   capabilities:
   - name: hover-placed
-    binding: 'producer-self — hover/completion build AnalysisContext inline at main; the run label is "hover". Brittle (amended 2026-10-20, retro-critic R3 MIN-2): if ι labels runs from LspMethod, ι re-anchors this check in three writes (yaml, md twin, task metadata) before landing, or keeps the literal label'
+    binding: 'producer-self — #7272 placed hover through on_document, the helper that calls BlockingWorkPlacement::run; ι labels runs with LspMethod, so the check binds the method named at the hover call site. Re-anchored 2026-12-10 in three writes (yaml, md twin, task metadata) from \.run\("hover", which stopped matching when #7272 introduced on_document'
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: '\.run\("hover"'
+      pattern: '\.on_document\(&uri, LspMethod::Hover'
       paths:
       - crates/reify-lsp/src/server.rs
       expect: present

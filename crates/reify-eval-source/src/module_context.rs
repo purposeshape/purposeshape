@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use reify_ast::{Declaration, ParsedModule, PurposeDef, TraitDecl};
+use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef, TraitDecl};
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
     CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, EntityKind,
@@ -85,6 +85,7 @@ impl<'m> ModuleContext<'m> {
         )
         .winning_candidates()
         .iter()
+        .filter(|candidate| is_source_definition(candidate.definition))
         .map(|candidate| {
             let target = candidate.definition;
             (target.name.as_str(), (target, candidate.origin))
@@ -95,6 +96,7 @@ impl<'m> ModuleContext<'m> {
         let templates = bound
             .winning_candidates()
             .iter()
+            .filter(|candidate| is_source_definition(candidate.definition))
             .filter(|candidate| {
                 candidate.origin == Origin::Local
                     || candidate.definition.entity_kind == EntityKind::Structure
@@ -179,6 +181,16 @@ impl<'m> ModuleContext<'m> {
         })
     }
 
+    /// The definition a constructor call of `written` names in the module,
+    /// as [`Self::constructors`] binds it.
+    pub(crate) fn constructor(&self, written: &str) -> Option<SubTarget<'m>> {
+        let (template, origin) = *self.templates.get(written)?;
+        Some(SubTarget {
+            name: self.qualified(origin, written),
+            template,
+        })
+    }
+
     pub(crate) fn enums(&self) -> &[EnumDef] {
         &self.enums
     }
@@ -241,6 +253,20 @@ impl<'m> ModuleContext<'m> {
     /// The existing compile's template of a definition this module declares.
     pub(crate) fn own_template(&self, name: &str) -> Option<&'m TopologyTemplate> {
         self.compiled.templates.iter().find(|t| t.name == name)
+    }
+
+    /// The trait bounds and the members of the structure or occurrence
+    /// definition `name` this module declares.
+    pub(crate) fn own_body(&self, name: &str) -> Option<(&'m [TraitBoundRef], &'m [MemberDecl])> {
+        self.parsed.declarations.iter().find_map(|decl| match decl {
+            Declaration::Structure(def) if def.name == name => {
+                Some((def.trait_bounds.as_slice(), def.members.as_slice()))
+            }
+            Declaration::Occurrence(def) if def.name == name => {
+                Some((def.trait_bounds.as_slice(), def.members.as_slice()))
+            }
+            _ => None,
+        })
     }
 
     /// The definition a sub's written target binds to, as the existing
@@ -425,6 +451,13 @@ fn unit_registry(compiled: &CompiledModule, prelude: &[&CompiledModule]) -> Unit
         ));
     }
     registry
+}
+
+/// Whether `template` is a definition the source writes. One whose name is
+/// no identifier is the existing compile's own monomorph of a generic, which
+/// the second output lowers as a specialisation instead.
+fn is_source_definition(template: &TopologyTemplate) -> bool {
+    PathName::new(template.name.as_str()).is_ok()
 }
 
 /// Whether a module opts out of every prelude, the test the existing compile

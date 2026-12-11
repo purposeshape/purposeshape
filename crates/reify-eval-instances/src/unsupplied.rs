@@ -1,5 +1,5 @@
-//! The node of a member that no kind evaluates (PRD 5.4): it answers its
-//! bound failure, no-kind-supplied, and whatever reads it is blocked. It
+//! The node of a member that no kind evaluates (PRD 5.4): it answers the
+//! failure its declaration binds, and whatever reads it is blocked. It
 //! never has a value. Under a guard it reads its guards first
 //! ([`guards::hold`]), so it is absent where they do not hold.
 

@@ -11,11 +11,12 @@ use reify_ir::{
 
 use crate::ffi;
 use crate::ffi_fault::FfiFault;
+use crate::floor_constants::RUST_AXIS_MAG_SQ_MIN;
 use crate::history;
 use crate::op_args::{
-    AXIS_MAG_SQ_MIN, extract_f64, extract_length_f64, validate_all_positive_finite,
-    validate_extrude_distance, validate_loft_profile_count, validate_pipe_start_tangent,
-    validate_positive_finite, validate_revolve_params,
+    extract_f64, extract_length_f64, validate_all_positive_finite, validate_extrude_distance,
+    validate_loft_profile_count, validate_pipe_start_tangent, validate_positive_finite,
+    validate_revolve_params,
 };
 use crate::shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 use crate::sweep_pose::validate_sweep_pose;
@@ -444,7 +445,7 @@ pub(crate) fn execute(
                 )));
             }
             let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(
                     "rotation axis must not be zero-length".into(),
                 ));
@@ -524,7 +525,7 @@ pub(crate) fn execute(
                     "mirror plane normal must be a finite non-zero vector".into(),
                 ));
             }
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(
                     "mirror plane normal must not be zero-length".into(),
                 ));
@@ -691,7 +692,7 @@ pub(crate) fn execute(
                 )));
             }
             let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(
                     "rotate_around axis must not be zero-length".into(),
                 ));
@@ -873,7 +874,7 @@ pub(crate) fn execute(
                 )));
             }
             let mag_sq = dx * dx + dy * dy + dz * dz;
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(format!(
                     "extrude_infinite axis has zero/degenerate magnitude \
                      (mag_sq={mag_sq}); axis must be non-zero"
@@ -949,7 +950,7 @@ pub(crate) fn execute(
         } => {
             validate_positive_finite(*radius, "arc radius")?;
             let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(
                     "arc axis must not be zero-length".into(),
                 ));

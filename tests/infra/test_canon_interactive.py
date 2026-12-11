@@ -438,6 +438,8 @@ class GuiTreeCase(unittest.TestCase):
         write_executable(Path(self.stub_bin, "curl"), CURL_STUB)
         snap = Path(self.tmp, "snap-lib")
         snap.mkdir()
+        system_occt = Path(self.tmp, "system-occt")
+        system_occt.mkdir()
         self.expected_loader_path = (f"{TBB_PIN_DIR}:" if os.path.isdir(TBB_PIN_DIR) else "") + str(snap)
         self.inherited_loader_path = None
         self.file_args = [self.design]
@@ -453,6 +455,7 @@ class GuiTreeCase(unittest.TestCase):
             "REIFY_GUI_SKIP_PREFLIGHT": "1",
             "REIFY_VITE_PORT": "14200",
             "REIFY_NATIVE_LD_SNAP_DIR": str(snap),
+            "REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS": str(system_occt),
             "REIFY_CANON_ROOT": self.canon,
             "REIFY_CANON_HOST_CONFIG": self.host_config,
             "TEST_GUI_DUMP": self.dump,

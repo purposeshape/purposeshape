@@ -46,9 +46,8 @@ fn extrude_symmetric_centroid_at_z_zero() {
     let (mut kernel, profile_id) = kernel_with_line_profile_at_z0();
 
     // Sanity check: the profile's z-extent is essentially [0, 0] (flat at
-    // z=0). OCCT BRepBndLib applies a tiny positive pad to every bounding
-    // box (typically ≤1e-6 for a 1m-scale shape), so we use a matching
-    // tolerance.
+    // z=0). The bounding-box query errs by at most ~1e-7 m (a residual on
+    // B-spline faces only), so 1e-6 is a safe tolerance.
     let bbox_tol = 1e-6_f64;
     let BBox {
         zmin: p_zmin,
@@ -87,7 +86,7 @@ fn extrude_symmetric_centroid_at_z_zero() {
         zmax
     );
     // And centroid (midpoint) aligns with profile's z-centroid (0).
-    // bbox padding is symmetric so cancels in the midpoint → assertion can
+    // a symmetric bbox residual cancels in the midpoint → assertion can
     // be tighter than bbox_tol.
     let center = (zmin + zmax) / 2.0;
     assert!(

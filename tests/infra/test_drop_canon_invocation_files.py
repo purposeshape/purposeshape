@@ -297,10 +297,10 @@ class SeedStep(unittest.TestCase):
         self.assertTrue((lane / "target" / self.keeper).is_file(), diag(result))
 
     def test_a_seed_without_the_dropper_aborts_naming_it(self):
-        """The copy carries the relocate helper this unstamped clone needs before the drop."""
+        """The copy carries the relocate helper, and the codec it imports, which this unstamped clone needs before the drop."""
         copy_dir = self.tmp / "seed-copy"
         copy_dir.mkdir()
-        for name in (seed_harness.SEED.name, "relocate-depinfo-paths.py"):
+        for name in (seed_harness.SEED.name, "relocate-depinfo-paths.py", "cargo_depinfo.py"):
             shutil.copy2(seed_harness.SEED.parent / name, copy_dir / name)
         lane = self.pool.add_lane("_lane-3")
         result = self.pool.seed(lane, seed_script=copy_dir / seed_harness.SEED.name)

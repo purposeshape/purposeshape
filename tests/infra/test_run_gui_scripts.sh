@@ -632,11 +632,13 @@ _rgs_env_dump_get() {
 }
 
 # _rgs_mk_native_ld_roots <dir> — fixture roots for scripts/lib_native_ld_path.sh:
-# <dir>/fixture-snap (a dir) and <dir>/fixture-deps (holding libTKernel.so.7.9,
-# so the cargo-target class WOULD take it). A test points
-# REIFY_NATIVE_LD_SNAP_DIR / REIFY_NATIVE_LD_DEPS_DIR at them.
+# <dir>/fixture-snap (a dir), <dir>/fixture-deps (holding libTKernel.so.7.9,
+# so the cargo-target class WOULD take it) and an empty <dir>/fixture-system
+# (no system OCCT, so the snap fallback is taken). A test points
+# REIFY_NATIVE_LD_SNAP_DIR / REIFY_NATIVE_LD_DEPS_DIR /
+# REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS at them.
 _rgs_mk_native_ld_roots() {
-    mkdir -p "$1/fixture-snap" "$1/fixture-deps"
+    mkdir -p "$1/fixture-snap" "$1/fixture-deps" "$1/fixture-system"
     : > "$1/fixture-deps/libTKernel.so.7.9"
 }
 
@@ -989,6 +991,7 @@ if [ -d /opt/reify-deps/tbb-pin ]; then
         LD_LIBRARY_PATH="$_t28_inherited" \
         REIFY_NATIVE_LD_SNAP_DIR="$_t28_snap" \
         REIFY_NATIVE_LD_DEPS_DIR="$_t28_deps" \
+        REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS="$_t28_roots/fixture-system" \
         REIFY_VITE_PORT="$_t28dev_port" \
         _RGS_CURL_COUNTER="$_t28dev_tmpdir/curl-count" \
         _RGS_ENV_DUMP="$_t28dev_tmpdir/env-dump" \
@@ -1028,6 +1031,7 @@ if [ -d /opt/reify-deps/tbb-pin ]; then
         LD_LIBRARY_PATH="$_t28_inherited" \
         REIFY_NATIVE_LD_SNAP_DIR="$_t28_snap" \
         REIFY_NATIVE_LD_DEPS_DIR="$_t28_deps" \
+        REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS="$_t28_roots/fixture-system" \
         _RGS_ENV_DUMP="$_t28rel_tmpdir/env-dump" \
         PATH="$_t28rel_tmpdir/bin:$PATH" \
         bash "$_t28rel_tmpdir/scripts/run-gui.sh" "$_t28rel_tmpdir/test.ri" 2>&1) || true
@@ -1534,6 +1538,7 @@ printf "%s\n%s" "$first" "$LD_LIBRARY_PATH"'
     _t35_out=$(env LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu \
         REIFY_NATIVE_LD_SNAP_DIR="$_t35_snap" \
         REIFY_NATIVE_LD_DEPS_DIR="$_t35_roots/fixture-deps" \
+        REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS="$_t35_roots/fixture-system" \
         bash -c "$_t35_child" _ "$LIB_GUI_LAUNCH" 2>&1) || _t35_rc=$?
     _t35_first="${_t35_out%%$'\n'*}"
     _t35_second="${_t35_out#*$'\n'}"
@@ -1548,6 +1553,7 @@ printf "%s\n%s" "$first" "$LD_LIBRARY_PATH"'
     _t35_out=$(env LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu \
         REIFY_NATIVE_LD_SNAP_DIR="$_t35_roots/absent" \
         REIFY_NATIVE_LD_DEPS_DIR="$_t35_roots/fixture-deps" \
+        REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS="$_t35_roots/fixture-system" \
         bash -c "$_t35_child" _ "$LIB_GUI_LAUNCH" 2>&1) || _t35_rc=$?
     _t35_first="${_t35_out%%$'\n'*}"
 
@@ -1561,6 +1567,7 @@ printf "%s\n%s" "$first" "$LD_LIBRARY_PATH"'
     _t35_out=$(env LD_LIBRARY_PATH=/opt/reify-deps/tbb-pin:/usr/lib/x86_64-linux-gnu \
         REIFY_NATIVE_LD_SNAP_DIR="$_t35_snap" \
         REIFY_NATIVE_LD_DEPS_DIR="$_t35_roots/fixture-deps" \
+        REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS="$_t35_roots/fixture-system" \
         bash -c "$_t35_child" _ "$LIB_GUI_LAUNCH" 2>&1) || _t35_rc=$?
     _t35_first="${_t35_out%%$'\n'*}"
     _t35_second="${_t35_out#*$'\n'}"

@@ -7,11 +7,13 @@
 //! leaving the prefix — and any excerpt already inside the bound — untouched.
 //!
 //! SCOPE is the leaf refusal alone. The sibling `syntax error in <context>: ` arms in
-//! `ts_parser.rs` no longer interpolate raw `node_text` (task #6156), and a faulty connect
-//! parameter or port mapping is now reported by the connect leaf's refusal, but
-//! `lower_connect_body`'s clean-CST fallbacks (`connect parameter missing name`, `incomplete
-//! port mapping`) still do (task #7756), so nothing here says the diagnostic-excerpt class is
-//! closed across the parser.
+//! `ts_parser.rs` excerpt through the same bound (task #6156), and a faulty connect parameter
+//! or port mapping is reported by the connect leaf's refusal. `lower_connect_body`'s
+//! field-absent fallbacks (`connect parameter missing name`, `incomplete port mapping`)
+//! excerpt through the bound too (task #7756), and tree-sitter never reaches them:
+//! `connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback` pins that.
+//! Nothing here says the diagnostic-excerpt class is closed across the parser: other
+//! lowering-mismatch fallbacks in `ts_parser.rs` may still interpolate raw `node_text`.
 //!
 //! Asserted through the public `reify_syntax::parse` API on the messages it actually emits,
 //! not against the private `snippet` helper: the contract is the user-visible diagnostic.
@@ -157,4 +159,42 @@ fn short_multibyte_diagnostic_is_unchanged() {
         "connect a -> b { \"kg·m^-3\"",
         &errors,
     );
+}
+
+// ── a connect entry missing a field is reported by the leaf refusal alone ──
+
+#[test]
+fn connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback() {
+    // A dropped trailing token survives as a MISSING node inside the field, which makes the
+    // entry faulty and silently skipped; a dropped leading token recovers as an ERROR with no
+    // entry node at all. Either way the only connect diagnostic is the leaf's bounded refusal,
+    // so `lower_connect_body`'s field-absent fallbacks, which need a NON-faulty entry lacking a
+    // mandatory field, are unreachable on any tree-sitter CST.
+    //
+    // The guard is an allowlist, not a denylist of the fallbacks' own message prefixes: a
+    // reworded fallback, or a new one (`connect parameter '<name>' missing value` is the one
+    // that a grammar change making `value` optional would reach), is then still caught.
+    let missing_field_bodies = [
+        "grade =",  // parameter value missing: `value: (MISSING number_literal)`
+        "shaft ->", // port mapping `to` missing: `to: (MISSING identifier)`
+        "= 8.8",    // parameter name missing: ERROR, no parameter node
+        "-> shaft", // port mapping `from` missing: ERROR, no mapping node
+    ];
+    for body in missing_field_bodies {
+        let source =
+            format!("structure S {{ port a : out T  port b : in T  connect a -> b {{ {body} }} }}");
+        let errors = parse_errors(&source);
+        assert!(
+            !errors.is_empty(),
+            "expected the malformed source {source:?} to produce diagnostics, got none"
+        );
+        only_error_starting_with(&errors, "invalid connect: ");
+        assert!(
+            errors.iter().all(|e| {
+                e.message.starts_with("invalid connect: ")
+                    || e.message.starts_with("syntax error in ")
+            }),
+            "expected only the leaf refusal or a syntax-error recovery for {source:?}, got: {errors:?}"
+        );
+    }
 }

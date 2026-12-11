@@ -18,7 +18,7 @@ use reify_eval_core::Hash128;
 use reify_eval_source::{
     Argument, ArgumentScope, At, CollectionMember, CollectionRoot, Connection, Connector,
     DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId,
-    Visibility,
+    UnresolvedTypeArgument, Visibility,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -277,6 +277,16 @@ fn hash_declared_type<H: Hasher>(declared_type: &DeclaredType, state: &mut H) {
         DeclaredType::Written(written) => {
             state.write_u8(3);
             written.hash(state);
+        }
+        DeclaredType::UnresolvedTypeArgument(UnresolvedTypeArgument {
+            definition,
+            position,
+            problem,
+        }) => {
+            state.write_u8(4);
+            definition.hash(state);
+            position.hash(state);
+            problem.hash(state);
         }
     }
 }

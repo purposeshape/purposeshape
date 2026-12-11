@@ -277,6 +277,23 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   narrow or split it (its extension in `snapshot_function_wider.rs`, or its alphabet). Do not raise
   the ceiling.
 
+  The wider trial-truth walks, `trial_truth_wider::*` (the heavy filterset's eleventh atom, task
+  11620), are heavy members **measured within the tier's 3x false-kill floor**. They are `#[ignore]`d,
+  so of the offline lane's two heavy passes only the release one runs them. Task 11620 ran all
+  seventeen in release under nextest in one invocation on the main host, at nice 10, twice on
+  2026-12-10. The first run, at loadavg1 266.9 before and 214.5 after, put six of them over 720s, the
+  slowest at 1033.2s. They were narrowed further before the second run, at 198.3 before and 173.0
+  after. There the slowest, `a_solve_s_trials_over_cells_over_the_unknowns_are_the_truth_about_the_decided_design`,
+  took 162.1s against 720s. A wider walk whose whole extent is over `WIDER_CASES_AT_MOST` cases (6,500)
+  is played narrowed (`crates/reify-eval-core/tests/eval_core/trial_truth/extents.rs`). A
+  gate-resident unit test of that file holds every wider walk to the budget, so a widened family is
+  narrowed rather than coming near the ceiling. The margin rests on host contention as much as on
+  cases: in the first run each test's wall time was 35 to 59 times its CPU time, and in a run at
+  loadavg1 about 145 about 5 times. As for the snapshot-function walks, these runs measured the walks,
+  not the lane under `nice -n 19 ionice -c3`. If a wider walk comes near the ceiling, lower the budget
+  or narrow the walk; do not raise the ceiling. Per-test times and cases: "Run it" in
+  `.claude/skills/eval-core-trial-truth/SKILL.md`.
+
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
   `harness_fea_solver_e2e` heavy atoms. Before task 11244 those atoms ran first, because nextest's
   default order puts package `reify-eval` before `reify-eval-core`. They are the latest-starting atoms
