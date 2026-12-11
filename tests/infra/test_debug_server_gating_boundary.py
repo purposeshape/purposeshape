@@ -70,8 +70,51 @@ class Declaration:
 
 @dataclass(frozen=True)
 class Forbidden:
+    """`strings`: the pattern also reads string-literal bodies, as a cfg's `"gui"` needs."""
+
     pattern: str
     remedy: str
+    strings: bool = False
+
+
+RUST_TOKEN = re.compile(
+    r"(?P<comment>//[^\n]*|/\*.*?\*/)"
+    r'|(?<!\w)b?r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)'
+    r'|"(?P<body>(?:\\.|[^"\\])*)"'
+    r"|'(?:\\(?:u\{[0-9A-Fa-f]*\}|.)|[^\\'\n])'",
+    re.DOTALL)
+
+
+def blank(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
+def scrub(raw: str, strings: bool) -> str:
+    """RAW with comments blanked and, unless STRINGS, string-literal bodies blanked too.
+    Length and line breaks are kept, so offsets and line numbers carry over."""
+    def replace(token: re.Match) -> str:
+        if token["comment"] is not None:
+            return blank(token[0])
+        body = next((group for group in ("raw", "body") if token[group] is not None), None)
+        if strings or body is None:
+            return token[0]
+        start, end = (offset - token.start() for offset in token.span(body))
+        return token[0][:start] + blank(token[body]) + token[0][end:]
+    return RUST_TOKEN.sub(replace, raw)
+
+
+@dataclass(frozen=True)
+class RustSource:
+    """`code` keeps string-literal bodies and `blanked` turns them to spaces; an offset in one
+    is the same offset in the other."""
+
+    code: str
+    blanked: str
+
+    @classmethod
+    def read(cls, path: Path) -> RustSource:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        return cls(scrub(raw, strings=True), scrub(raw, strings=False))
 
 
 PROTOCOL_DECL = Declaration(
@@ -99,7 +142,7 @@ SERVER_FORBIDDEN = (
 )
 PROTOCOL_FORBIDDEN = (
     Forbidden(GUI_FEATURE, "debug_protocol and its tests compile in every build; drop the "
-                           "gui cfg, or move the item to debug_server"),
+                           "gui cfg, or move the item to debug_server", strings=True),
     Forbidden(r"\btauri", "tauri contact belongs in the gui-gated debug_server"),
     Forbidden(r"\bDebugBridge\b", "DebugBridge belongs in the gui-gated debug_server"),
     Forbidden(r"\bDebugServerState\b", "DebugServerState belongs in the gui-gated "
@@ -126,8 +169,9 @@ def forbidden_hits(root: Path, clause: Clause, rel: str,
                    rules: tuple[Forbidden, ...]) -> tuple[Violation, ...]:
     hits = []
     for path in module_files(root, rel):
-        text = scr.code_text(path)
+        source = RustSource.read(path)
         for rule in rules:
+            text = source.code if rule.strings else source.blanked
             hits += [Violation(clause, scr.Site(scr.relative(root, path), line),
                                f"`{token}`: {rule.remedy}")
                      for line, token in matches(text, rule.pattern)]
@@ -168,7 +212,7 @@ def declaration_violations(root: Path, decl: Declaration) -> tuple[Violation, ..
 def definitions(root: Path, rel: str, name: str) -> tuple[scr.Site, ...]:
     return tuple(scr.Site(scr.relative(root, path), line)
                  for path in module_files(root, rel)
-                 for line, _ in matches(scr.code_text(path), rf"\bfn\s+{name}\b"))
+                 for line, _ in matches(RustSource.read(path).blanked, rf"\bfn\s+{name}\b"))
 
 
 def anchor_violations(root: Path) -> tuple[Violation, ...]:
@@ -338,6 +382,7 @@ def delete(root: Path, rel: str) -> None:
 
 
 GUI_CFG = '#[cfg(feature = "gui")]\n'
+LATER_STRING = 'pub const LATER: &str = "a quote a mis-read literal would close on";\n'
 
 SEEDED_TREE_VIOLATIONS = (
     ("C1", "debug_protocol.rs deleted", (PROTOCOL,),
@@ -386,6 +431,25 @@ SEEDED_TREE_VIOLATIONS = (
                         "fn seeded(_: &crate::debug_server::DebugServerState) {}\n")),
     ("C3", "DebugBridge in debug_protocol.rs", (PROTOCOL,),
      lambda root: append(root, PROTOCOL, "pub struct Seeded(pub DebugBridge);\n")),
+    ("C3", "tauri after a string literal holding //", (PROTOCOL,),
+     lambda root: append(root, PROTOCOL, 'pub const URL: &str = "http://127.0.0.1"; '
+                                         "pub type Seeded = tauri::AppHandle;\n" + LATER_STRING)),
+    ("C3", "tauri after a '\"' char literal", (PROTOCOL,),
+     lambda root: append(root, PROTOCOL, "pub const QUOTE: char = '\"'; "
+                                         "pub type Seeded = tauri::AppHandle;\n" + LATER_STRING)),
+    ("C3", "tauri after a raw string ending in a backslash", (PROTOCOL,),
+     lambda root: append(root, PROTOCOL, 'pub const RAW: &str = r"C:\\"; '
+                                         "pub type Seeded = tauri::AppHandle;\n" + LATER_STRING)),
+)
+
+CONFORMING_EDITS = (
+    ("gui words inside a debug_protocol.rs string literal",
+     lambda root: append(root, PROTOCOL, 'pub const SEEDED: &str = "reload the tauri window; '
+                                         'DebugServerState and DebugBridge stay behind '
+                                         'axum::routing";\n')),
+    ("gui words inside a debug_protocol_tests.rs raw string",
+     lambda root: append(root, PROTOCOL_TESTS, 'const SEEDED: &str = r#"use tauri::AppHandle; '
+                                               '"DebugServerState""#;\n')),
 )
 
 
@@ -403,6 +467,11 @@ class TreeClauseSensitivity(unittest.TestCase):
 
     def test_conforming_tree_clears(self):
         self.assertEqual(tree_violations(self.tree()), ())
+
+    def test_each_conforming_edit_clears(self):
+        for label, mutate in CONFORMING_EDITS:
+            with self.subTest(conforming=label):
+                self.assertEqual(tree_violations(self.tree(mutate)), ())
 
     def test_each_seeded_violation_is_flagged_at_its_file(self):
         for clause, label, paths, mutate in SEEDED_TREE_VIOLATIONS:
