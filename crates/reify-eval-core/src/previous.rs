@@ -78,3 +78,18 @@ impl Pointer {
         Some(Given { outcome, state })
     }
 }
+
+/// Whether `produced` is the value `given` gave a run, returned again
+/// (contract 5.6, 5.7): the same allocation, compared by its data address
+/// alone, never by its vtable. A run holds what it was given until it
+/// finishes, so a value it made itself cannot share that address. A
+/// failure or an absent outcome is never one: its content is its own
+/// either way.
+pub(crate) fn returned_again(produced: &Outcome<Erased>, given: &Outcome<Erased>) -> bool {
+    match (produced, given) {
+        (Outcome::Value(produced), Outcome::Value(given)) => {
+            std::ptr::addr_eq(Arc::as_ptr(produced), Arc::as_ptr(given))
+        }
+        _ => false,
+    }
+}

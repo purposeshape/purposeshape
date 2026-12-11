@@ -820,10 +820,11 @@ pub(crate) struct Indexes {
     last: BTreeMap<PathId, Last>,
 }
 
-/// The pointer to the last final answer at a path, and what that answer
-/// read, which owns no result.
+/// The pointer to the last final answer at a path, and that answer's
+/// content and what it read, which own no result.
 struct Last {
     pointer: Pointer,
+    content: Content,
     reads: Reads,
 }
 
@@ -831,16 +832,19 @@ impl Last {
     fn of(entry: &Entry) -> Self {
         Last {
             pointer: Pointer::to(&entry.outcome, entry.kept.as_ref()),
+            content: entry.content,
             reads: Arc::clone(&entry.reads),
         }
     }
 }
 
 /// What a run is given from the last final answer at its path (contract
-/// 5.7): its outcome and the state kept beside it, and what it read in its
-/// own state.
+/// 5.7): its outcome and the state kept beside it; and that answer's
+/// content, which a result returning it again keeps (contract 5.6), and
+/// what it read in its own state.
 pub(crate) struct LastAnswer {
     pub given: Given,
+    pub content: Content,
     pub reads: Reads,
 }
 
@@ -1016,12 +1020,13 @@ impl Indexes {
 
     /// What a run at `path` is given from last time (contract 5.7): the
     /// last final answer at the path, outside any view, with the state kept
-    /// beside it and what it read; none where there is none or its result
-    /// is gone.
+    /// beside it, its content and what it read; none where there is none or
+    /// its result is gone.
     pub fn previous(&self, path: PathId) -> Option<LastAnswer> {
         let last = self.last.get(&path)?;
         Some(LastAnswer {
             given: last.pointer.given()?,
+            content: last.content,
             reads: Arc::clone(&last.reads),
         })
     }

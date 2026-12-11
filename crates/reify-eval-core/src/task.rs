@@ -17,7 +17,7 @@ use crate::index::{Declared, Index, LastAnswer, NodeKey, Place, Reads, StateId};
 use crate::job::Product;
 use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
-use crate::outcome::Erased;
+use crate::outcome::{Erased, Outcome};
 use crate::previous::KeptState;
 use crate::produced::Produced;
 use crate::record::Answers;
@@ -47,6 +47,16 @@ pub(crate) struct Finished {
     /// Whether its body asked what it was given from last time and was
     /// given something (contract 5.7).
     pub used_previous: bool,
+    /// Last time's answer at its path, where its run was given it.
+    pub last: Option<LastResult>,
+}
+
+/// Last time's answer at a run's path, as the run was given it: its
+/// outcome, which the run may return again, and the content that answer
+/// had, which a result returning it keeps (contract 5.6, 5.7).
+pub(crate) struct LastResult {
+    pub outcome: Outcome<Erased>,
+    pub content: Content,
 }
 
 pub(crate) struct Task {
@@ -70,6 +80,10 @@ pub(crate) struct Task {
     /// What last time's answer at its path read in its own state, by place,
     /// where its run was given that answer (contract 5.7).
     last_reads: Option<BTreeMap<Read, Content>>,
+    /// Last time's answer at its path, where its run was given it: held
+    /// until the run finishes, so that no value it makes can share the
+    /// address of the one it was given.
+    last: Option<LastResult>,
     mailbox: Arc<Mailbox>,
     cancel: Cancel,
     /// The section the body waits on, if it waits on one.
@@ -101,6 +115,10 @@ impl Task {
             run_declarers,
         } = declared;
         let last_reads = previous.as_ref().map(|last| read_contents(&last.reads));
+        let last = previous.as_ref().map(|last| LastResult {
+            outcome: last.given.outcome.clone(),
+            content: last.content,
+        });
         let mailbox = Arc::new(Mailbox::new(previous.map(|last| last.given)));
         let cancel = Cancel::default();
         let body = kind.start(Cx::new(Arc::clone(&mailbox), cancel.clone()));
@@ -114,6 +132,7 @@ impl Task {
             reads: vec![(Place::OwnDeclaration, read)],
             run_declarers,
             last_reads,
+            last,
             mailbox,
             cancel,
             section: None,
@@ -295,8 +314,8 @@ impl Task {
 
     /// Discards the finished body, keeping what it was started with, the
     /// chain its reads took it through, the children they declared, the level of the deepest substitution its answer depended
-    /// on, whether its run opened a view, what it read and the state it
-    /// kept.
+    /// on, whether its run opened a view, what it read, the state it kept
+    /// and last time's answer at its path, where it was given it.
     pub fn finish(self) -> Finished {
         let Self {
             declaration,
@@ -306,6 +325,7 @@ impl Task {
             recording,
             reads,
             run_declarers,
+            last,
             mailbox,
             body,
             ..
@@ -325,6 +345,7 @@ impl Task {
             run_declarers,
             kept,
             used_previous,
+            last,
         }
     }
 
