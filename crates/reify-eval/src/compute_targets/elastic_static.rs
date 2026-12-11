@@ -223,11 +223,12 @@ use super::shell_solve::{
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
 use super::point_support::{self, PointTarget};
 use super::stdlib_inputs::{
-    AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed, ElasticOptions,
-    ExecutionParams, FaceSupportSpec, GravitySpec, InputDecodeError, LoadPath, LoadSpec,
-    PartitionedSupports, PointLoadSpec, PressureDirection, PressureLoadSpec, ShellRouteParams,
-    Target, decode_loads, decode_supports, material_density, partition_supports, read_component,
-    read_positional, required_field, structure_fields, support_structure_name,
+    AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed,
+    ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, FaceSupportSpec, GravitySpec,
+    InputDecodeError, LoadPath, LoadSpec, PartitionedSupports, PointLoadSpec, PressureDirection,
+    PressureLoadSpec, ShellRouteParams, Target, check_honored_set, decode_loads, decode_supports,
+    material_density, partition_supports, read_component, read_positional, required_field,
+    structure_fields, support_structure_name,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
@@ -573,7 +574,8 @@ pub fn solve_elastic_static_trampoline(
     // support the cantilever does not realize, reported by the
     // UnderConstrained advisory below, esc-8683-2), then `options` ([6], the
     // §(3b) `ElasticOptions::decode`: a missing or malformed field is a coded
-    // Failed, an Undef one a quiet Failed, never a stdlib default, S15 β).
+    // Failed, an Undef one a quiet Failed, never a stdlib default, S15 β;
+    // then checked against INV-PD-1's `ELASTIC_STATIC_HONORED_SET`).
     //
     // Each error names the input it was decoded from, so the arm takes no arg
     // label.
@@ -693,9 +695,14 @@ pub fn solve_elastic_static_trampoline(
     // `ElasticOptions` knob applies, so no shell classification, the solver's
     // no-request execution state and no adaptive loop (#8307 gives that
     // overload an options param).
-    let options = match value_inputs.get(6) {
-        Some(options) => Some(gate_or_fail!(ElasticOptions::decode(options))),
-        None => None,
+    let (options, honored_set_warnings) = match value_inputs.get(6) {
+        Some(options) => {
+            let decoded = gate_or_fail!(ElasticOptions::decode(options));
+            let warnings =
+                gate_or_fail!(check_honored_set(options, &ELASTIC_STATIC_HONORED_SET));
+            (Some(decoded), warnings)
+        }
+        None => (None, Vec::new()),
     };
     let shell_params = options.map(|options| options.shell_route);
     // Body overload (task 4870): force the tet/solid route. Shells on arbitrary
@@ -719,6 +726,7 @@ pub fn solve_elastic_static_trampoline(
     // (the user demanded a shell solve — no silent fallback), `Auto`/`Off` fall
     // back to tet with a VISIBLE warning carried to the final ComputeOutcome.
     let mut route_diagnostics: Vec<Diagnostic> = load_diagnostics;
+    route_diagnostics.extend(honored_set_warnings);
     // R3b-1/#4802: parallel structured-detail accumulator threaded into both
     // ComputeOutcome::Completed returns (shell and tet paths).
     let mut structured_detail: Vec<StructuredComputeDetail> = Vec::new();
