@@ -1,0 +1,708 @@
+//! What was there last time (contract 5.7, 5.6): `cx.previous` gives the
+//! last final answer at a node's path in any snapshot, outside any view,
+//! with the state kept beside it by `cx.keep`; the pointer that finds it
+//! keeps no result alive; and a warm start never changes whether a body
+//! succeeds. Each test is built from its entry under "Leaf π" in
+//! docs/prds/evaluation-core.counter-examples.md.
+
+use std::collections::BTreeSet;
+use std::thread::ThreadId;
+
+use reify_eval_core::{
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Failure, Hash128, Held, Input,
+    InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot,
+};
+
+use crate::toy::{self, BoxHandle, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work};
+use crate::warm::{self, WarmSolve};
+
+/// The base of the fields a `Seen` result packs into one i64.
+const SHIFT: i64 = 10_000;
+
+/// Reads the i64 at "target", x, below `SHIFT`: absent is its answer, and
+/// a failure makes it blocked by the ref. Then asks `previous` and keeps
+/// x. Its result shows what it was given: x, the state kept beside its last
+/// result, and the target that result was made for, each a field of one
+/// i64 (`Sight::of`), none counting 0. It claims its result deterministic
+/// only where `previous` gave nothing.
+struct Seen;
+
+impl Kind for Seen {
+    type Out = i64;
+    const ID: KindId = KindId("test.previous.seen");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let target = match toy::read_int(cx, "target").await {
+            Ok(Some(target)) => target,
+            Ok(None) => return Produced::Deterministic(Outcome::Absent),
+            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+        };
+        let given = cx.previous::<i64, i64>();
+        cx.keep(target);
+        let Some(Previous { outcome, state }) = given else {
+            return Produced::Deterministic(Outcome::of(Sight::cold(target).packed()));
+        };
+        let last = match outcome {
+            Outcome::Value(last) => Sight::of(*last).target,
+            Outcome::Failure(_) | Outcome::Absent => 0,
+        };
+        let kept = state.map_or(0, |kept| *kept);
+        let sight = Sight { target, kept, last };
+        Produced::NotDeterministic(Outcome::of(sight.packed()))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// What a `Seen` run was given: its target, the state kept beside the last
+/// result at its path, and the target that result was made for; 0 where it
+/// was given none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sight {
+    target: i64,
+    kept: i64,
+    last: i64,
+}
+
+impl Sight {
+    /// A run at `target` given nothing from last time.
+    fn cold(target: i64) -> Self {
+        Sight {
+            target,
+            kept: 0,
+            last: 0,
+        }
+    }
+
+    /// The sight a `Seen` result packs.
+    fn of(packed: i64) -> Self {
+        Sight {
+            target: packed / (SHIFT * SHIFT),
+            kept: packed / SHIFT % SHIFT,
+            last: packed % SHIFT,
+        }
+    }
+
+    fn packed(self) -> i64 {
+        (self.target * SHIFT + self.kept) * SHIFT + self.last
+    }
+}
+
+fn seen(target: Binding) -> Declaration {
+    Declaration::new(Seen::ID).bind("target", target)
+}
+
+/// The code of the minimiser's failure where its bounds do not decide one
+/// minimum.
+const NOT_UNIQUE: &str = "not uniquely determined";
+
+/// f(x) = (x - 20)^2 (x - 80)^2, which has two minima of equal value.
+fn f(x: i64) -> i64 {
+    (x - 20).pow(2) * (x - 80).pow(2)
+}
+
+/// Where a descent of `f` from `start` stops in [low, high]: at each point
+/// it steps to the lower of its neighbours, the left on a tie, while that
+/// is lower.
+fn descend(start: i64, low: i64, high: i64) -> i64 {
+    let mut at = start.clamp(low, high);
+    loop {
+        let neighbours = [at - 1, at + 1];
+        let next = neighbours
+            .into_iter()
+            .filter(|next| (low..=high).contains(next))
+            .min_by_key(|next| f(*next));
+        match next {
+            Some(next) if f(next) < f(at) => at = next,
+            _ => return at,
+        }
+    }
+}
+
+/// A minimiser of `f` over the integers in [the i64 at "low", the i64 at
+/// "high"], conforming to contract 5.6's class rule: it decides whether its
+/// minimum is unique only from starts derived from its bounds (the lower,
+/// the upper and the middle), answering its own failure `NOT_UNIQUE` where
+/// two of them reach different minima of equal value; otherwise it answers
+/// where a descent from its start stops, the start being last time's point
+/// where `previous` gives one, else the lower bound. Absent at a bound is
+/// its answer, and a failure there makes it blocked by the ref. It claims
+/// its result deterministic only where `previous` gave nothing.
+struct Minimise;
+
+impl Kind for Minimise {
+    type Out = i64;
+    const ID: KindId = KindId("test.previous.minimise");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let bounds = match (toy::read_int(cx, "low").await, toy::read_int(cx, "high").await) {
+            (Ok(Some(low)), Ok(Some(high))) => (low, high),
+            (Err(failure), _) | (_, Err(failure)) => {
+                return Produced::Deterministic(Outcome::Failure(failure));
+            }
+            _ => return Produced::Deterministic(Outcome::Absent),
+        };
+        let given = cx.previous::<i64, ()>();
+        let last = match &given {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) => Some(**last),
+            _ => None,
+        };
+        let outcome = minimised(bounds, last);
+        match given {
+            None => Produced::Deterministic(outcome),
+            Some(_) => Produced::NotDeterministic(outcome),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// The minimiser's answer over `bounds`, started from `last` where given.
+fn minimised((low, high): (i64, i64), last: Option<i64>) -> Outcome<i64> {
+    let reached: BTreeSet<i64> = [low, high, low + (high - low) / 2]
+        .into_iter()
+        .map(|start| descend(start, low, high))
+        .collect();
+    let least = reached.iter().map(|at| f(*at)).min();
+    let minima = reached.iter().filter(|at| Some(f(**at)) == least).count();
+    if minima > 1 {
+        return Outcome::Failure(not_unique());
+    }
+    Outcome::of(descend(last.unwrap_or(low), low, high))
+}
+
+fn not_unique() -> Failure {
+    Failure::OfKind {
+        kind: Minimise::ID,
+        code: NOT_UNIQUE,
+    }
+}
+
+fn minimise() -> Declaration {
+    Declaration::new(Minimise::ID)
+        .bind("low", toy::input("low"))
+        .bind("high", toy::input("high"))
+}
+
+/// A box a `BoxOpener` made, and whether `previous` gave its run anything.
+#[derive(Debug)]
+struct Opened {
+    _handle: Held<ToyKernel, BoxHandle>,
+    _built_on: ThreadId,
+    given: bool,
+}
+
+/// Reads the i64 at "side", asks `previous`, makes a box of that side on
+/// the toy kernel in a section, then opens a view supposing "u0" to be 1
+/// and reads "c0" through it. Its result holds the box, and shows whether
+/// `previous` gave it something. It is not hashed by value and makes no
+/// claim of determinism. Absent or a failure at "side" is its answer.
+struct BoxOpener;
+
+impl Kind for BoxOpener {
+    type Out = Opened;
+    const ID: KindId = KindId("test.previous.box_opener");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Opened> {
+        let side = match cx.read::<i64>(&Ref::binding("side")).await {
+            Outcome::Value(side) => *side,
+            Outcome::Failure(failure) => return Produced::NotDeterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::NotDeterministic(Outcome::Absent),
+        };
+        let given = cx.previous::<Opened, ()>().is_some();
+        let (handle, built_on) = cx
+            .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
+            .await;
+        let view = cx.suppose(toy::supposing(&[Part::Int(1)]));
+        let _ = view.read::<i64>(&Ref::binding("c0")).await;
+        Produced::NotDeterministic(Outcome::of(Opened {
+            _handle: handle,
+            _built_on: built_on,
+            given,
+        }))
+    }
+}
+
+/// Every toy kind `warm::with_warm` has, the toy call and pair, and the
+/// kinds of this module.
+fn builder() -> Builder {
+    warm::with_warm()
+        .kind::<toy::Call>()
+        .and_then(|builder| builder.kind::<toy::Pair>())
+        .and_then(|builder| builder.kind::<Seen>())
+        .and_then(|builder| builder.kind::<Minimise>())
+        .and_then(|builder| builder.kind::<BoxOpener>())
+        .expect("toy kind ids are distinct")
+}
+
+/// The answers at `paths` to a fresh request on `snapshot`, ended once at
+/// rest.
+fn told(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Vec<Got> {
+    let (request, events) = toy::evaluate_to_idle(core, snapshot, paths);
+    let told = paths
+        .iter()
+        .map(|path| toy::got(toy::answer_at(&events, &request, path)))
+        .collect();
+    core.end(request);
+    told
+}
+
+/// What the `Seen` run that answered `at` on `snapshot` was given, the
+/// request ended once at rest.
+fn sight(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Sight {
+    match told(core, snapshot, &[at]).remove(0) {
+        Got::Int(packed) => Sight::of(packed),
+        other => panic!("a seen result, not {other:?}"),
+    }
+}
+
+/// How many results of `kind` that are not claimed deterministic `core`'s
+/// store holds.
+fn not_deterministic(core: &Core, kind: KindId) -> usize {
+    let mut count = 0;
+    let _ = core.selected_store(|result| {
+        count += usize::from(result.kind() == kind && !result.deterministic());
+        false
+    });
+    count
+}
+
+/// The answers at `paths` of a fresh core built on the results `core`'s
+/// store holds that are not claimed deterministic, on a snapshot of
+/// `inputs`: a fresh evaluation handed the same non-deterministic results.
+fn handed_the_same(
+    core: &Core,
+    inputs: Vec<(InputKey, Input)>,
+    paths: &[&Path],
+) -> Vec<Got> {
+    let store = core.selected_store(|result| !result.deterministic());
+    let mut fresh = builder().on_store(store).build();
+    let snapshot = fresh.snapshot(inputs);
+    told(&mut fresh, &snapshot, paths)
+}
+
+#[test]
+fn kept_state_reaches_next_run_at_same_path_after_input_change() {
+    let mut core = builder().build();
+    let site = CallSite {
+        argument: String::from("target"),
+        ..toy::site(&[0], false, 0, Declaration::new(Seen::ID))
+    };
+    let s1 = core.snapshot([
+        toy::root("a", toy::call([toy::input("L")], toy::input("calls"))),
+        toy::named("calls", Calls(vec![site])),
+        toy::named("L", 1000_i64),
+    ]);
+    let n = toy::at("a").child(toy::call_step(&[0], None));
+    assert_eq!(sight(&mut core, &s1, &n), Sight::cold(1000));
+    assert_eq!(not_deterministic(&core, Seen::ID), 0);
+
+    let s2 = toy::edited(&s1, [toy::named("L", 1010_i64)]);
+    let before = core.counters().body_runs(Seen::ID);
+    assert_eq!(
+        sight(&mut core, &s2, &n),
+        Sight {
+            target: 1010,
+            kept: 1000,
+            last: 1000,
+        },
+        "previous gives N's 1000 result and the state kept beside it"
+    );
+    assert_eq!(
+        core.counters().body_runs(Seen::ID) - before,
+        1,
+        "N's lookup misses and its body runs"
+    );
+    assert_eq!(
+        not_deterministic(&core, Seen::ID),
+        1,
+        "the S2 result is not claimed deterministic"
+    );
+
+    let s3 = toy::edited(&s2, [toy::named("L", 1020_i64)]);
+    assert_eq!(
+        sight(&mut core, &s3, &n),
+        Sight {
+            target: 1020,
+            kept: 1010,
+            last: 1010,
+        },
+        "the state kept beside the S2 result is S2's"
+    );
+}
+
+#[test]
+fn equal_roots_share_results_but_not_place() {
+    let mut core = builder().build();
+    let kinds = [Seen::ID, toy::Scope::ID];
+    let (left, right) = (toy::below("left", &["w"]), toy::below("right", &["w"]));
+    let s1 = core.snapshot([
+        toy::root("left", toy::scope("members")),
+        toy::root("right", toy::scope("members")),
+        toy::named("members", toy::members([("w", seen(toy::input("v")))])),
+        toy::named("v", 10_i64),
+        toy::named("others", toy::members([("w", seen(toy::input("v2")))])),
+        toy::named("v2", 12_i64),
+    ]);
+    assert_eq!(sight(&mut core, &s1, &left), Sight::cold(10));
+    let before = Work::of(&core, &kinds);
+    let first = sight(&mut core, &s1, &right);
+    assert_eq!(first, Sight::cold(10));
+    assert_eq!(
+        Work::of(&core, &kinds).since(&before).runs(),
+        0,
+        "right, declared as left is, runs no bodies after left"
+    );
+
+    let s2 = toy::edited(&s1, [toy::root("left", toy::scope("others"))]);
+    assert_eq!(
+        sight(&mut core, &s2, &left),
+        Sight {
+            target: 12,
+            kept: 10,
+            last: 10,
+        }
+    );
+    let before = Work::of(&core, &kinds);
+    assert_eq!(sight(&mut core, &s2, &right), first);
+    assert_eq!(
+        Work::of(&core, &kinds).since(&before).runs(),
+        0,
+        "replacing left's declaration leaves right's answer and work as they were"
+    );
+
+    let s3 = toy::edited(&s2, [toy::named("v", 11_i64)]);
+    assert_eq!(
+        sight(&mut core, &s3, &right),
+        Sight {
+            target: 11,
+            kept: 10,
+            last: 10,
+        },
+        "previous at right/w is right's own last answer, not left's"
+    );
+}
+
+/// A root scope of two identical scopes, "a" and "b", each holding a warm
+/// solve of one unknown x over the constraint c = x + offset, whose
+/// problem tries 1, 3, 2 in that order.
+fn twin_solves(offset: i64) -> Vec<(InputKey, Input)> {
+    let inner = toy::members([
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["x"]), toy::input("offset")]),
+        ),
+        (
+            "solve",
+            warm::warm_solve(
+                toy::input("problem"),
+                [toy::sibling(&["x"])],
+                [toy::sibling(&["c"])],
+            ),
+        ),
+    ]);
+    vec![
+        toy::root("root", toy::scope("members")),
+        toy::named(
+            "members",
+            toy::members([("a", toy::scope("inner")), ("b", toy::scope("inner"))]),
+        ),
+        toy::named("inner", inner),
+        toy::named("problem", toy::ints([1, 3, 2], 1)),
+        toy::named("offset", offset),
+    ]
+}
+
+#[test]
+fn identical_lookups_in_flight_run_the_body_once() {
+    let mut core = builder().build();
+    let a = toy::below("root", &["a", "solve"]);
+    let b = toy::below("root", &["b", "solve"]);
+    let s1 = core.snapshot(twin_solves(-3));
+    let s2 = toy::edited(&s1, [toy::named("offset", -1_i64)]);
+    for (snapshot, offset) in [(&s1, -3), (&s2, -1)] {
+        let before = core.counters().body_runs(WarmSolve::ID);
+        let answers = told(&mut core, snapshot, &[&a, &b]);
+        assert_eq!(
+            core.counters().body_runs(WarmSolve::ID) - before,
+            1,
+            "the two identical solves run one body at offset {offset}"
+        );
+        assert_eq!(
+            answers,
+            [Got::solution(3), Got::solution(3)],
+            "at offset {offset} both answer the one result: cold, 3 is the first that \
+             holds; warm, last time's 3 is tried first"
+        );
+        assert_eq!(
+            handed_the_same(&core, twin_solves(offset), &[&a, &b]),
+            answers,
+            "a fresh evaluation handed the same non-deterministic result agrees"
+        );
+    }
+    assert_eq!(not_deterministic(&core, WarmSolve::ID), 1);
+}
+
+/// Contract 5.6's class rule is an obligation on the kind, which the core
+/// cannot check (PRD 13.2 point 17): it is tested per kind, by solving cold
+/// and warm. Four cores, each answering the minimiser over [0, 100]: cold;
+/// after [0, 40], so that last time's point is near 20; after [60, 100],
+/// near 80; and an identical instance at another path, cold. All four
+/// answer the same outcome variant, here the failure "not uniquely
+/// determined".
+#[test]
+fn warm_start_never_changes_whether_a_solve_succeeds() {
+    let bounds = |low: i64, high: i64| {
+        vec![
+            toy::root("a", minimise()),
+            toy::root("b", minimise()),
+            toy::named("low", low),
+            toy::named("high", high),
+        ]
+    };
+    let a = toy::at("a");
+    let answer = |warmed_by: Option<(i64, i64)>, at: &Path| {
+        let mut core = builder().build();
+        let snapshot = match warmed_by {
+            None => core.snapshot(bounds(0, 100)),
+            Some((low, high)) => {
+                let narrowed = core.snapshot(bounds(low, high));
+                let near = told(&mut core, &narrowed, &[at]).remove(0);
+                assert!(
+                    matches!(near, Got::Int(point) if point == 20 || point == 80),
+                    "[{low}, {high}] decides one minimum: {near:?}"
+                );
+                let widened = [toy::named("low", 0_i64), toy::named("high", 100_i64)];
+                toy::edited(&narrowed, widened)
+            }
+        };
+        let before = core.counters().body_runs(Minimise::ID);
+        let got = told(&mut core, &snapshot, &[at]).remove(0);
+        assert_eq!(
+            core.counters().body_runs(Minimise::ID) - before,
+            1,
+            "the store holds no result for [0, 100], so the minimiser runs"
+        );
+        got
+    };
+    let answers = [
+        answer(None, &a),
+        answer(Some((0, 40)), &a),
+        answer(Some((60, 100)), &a),
+        answer(None, &toy::at("b")),
+    ];
+    let failed = Got::Failed(not_unique());
+    assert!(
+        answers.iter().all(|answer| *answer == failed),
+        "every core answers {failed:?}: {answers:?}"
+    );
+}
+
+/// A root scope, "first", and an identical one, "second", each holding a
+/// warm solve of one unknown x tried at 1 then 2, over four constraints:
+/// c0 = x - 2, which fails at 1, so that trial reads c0 alone, while a
+/// trial at 2 reads them all; c1, c2 and c3, the inputs k1, k2 and k3.
+fn guarded(k3: i64) -> Vec<(InputKey, Input)> {
+    let constraint = |name: &str| toy::cell(&[name]);
+    let members = toy::members([
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        (
+            "c0",
+            toy::cell_over([toy::sibling(&["x"]), toy::constant(-2)]),
+        ),
+        ("c1", constraint("k1")),
+        ("c2", constraint("k2")),
+        ("c3", constraint("k3")),
+        (
+            "solve",
+            warm::warm_solve(
+                toy::input("problem"),
+                [toy::sibling(&["x"])],
+                ["c0", "c1", "c2", "c3"].map(|c| toy::sibling(&[c])),
+            ),
+        ),
+    ]);
+    vec![
+        toy::root("first", toy::scope("members")),
+        toy::root("second", toy::scope("members")),
+        toy::named("members", members),
+        toy::named("problem", toy::ints([1, 2], 4)),
+        toy::named("k1", 0_i64),
+        toy::named("k2", 0_i64),
+        toy::named("k3", k3),
+    ]
+}
+
+/// S1 solves cold, trying 1 then 2. S2 edits c3's source: the record of
+/// S1's trials misses, and the body runs warm, trying 2 first, and files
+/// its record beside S1's. S3 reverts the edit: S1's record applies again,
+/// so no body runs. An identical solve with no previous, demanded in S2,
+/// finds S2's record. Which record applies where two do is not determined
+/// by the text (contract 6 tries the oldest first), and this model gives no
+/// place where two do.
+#[test]
+fn warm_started_trials_file_an_alternative_rested_on_set_beside_the_cold_one() {
+    let mut core = builder().build();
+    let (first, second) = (
+        toy::below("first", &["solve"]),
+        toy::below("second", &["solve"]),
+    );
+    let runs = |core: &Core| core.counters().body_runs(WarmSolve::ID);
+    let s1 = core.snapshot(guarded(5));
+    assert_eq!(told(&mut core, &s1, &[&first]), [Got::solution(2)]);
+    assert_eq!(runs(&core), 1);
+    assert_eq!(
+        handed_the_same(&core, guarded(5), &[&first]),
+        [Got::solution(2)]
+    );
+
+    let s2 = toy::edited(&s1, [toy::named("k3", 6_i64)]);
+    assert_eq!(told(&mut core, &s2, &[&first]), [Got::solution(2)]);
+    assert_eq!(runs(&core), 2, "S2's solve runs once, warm");
+    assert_eq!(not_deterministic(&core, WarmSolve::ID), 1);
+    assert_eq!(told(&mut core, &s2, &[&second]), [Got::solution(2)]);
+    assert_eq!(
+        runs(&core),
+        2,
+        "an identical solve with no previous finds the warm run's record"
+    );
+    assert_eq!(
+        handed_the_same(&core, guarded(6), &[&first, &second]),
+        [Got::solution(2), Got::solution(2)]
+    );
+
+    let s3 = toy::edited(&s2, [toy::named("k3", 5_i64)]);
+    assert_eq!(told(&mut core, &s3, &[&first]), [Got::solution(2)]);
+    assert_eq!(
+        runs(&core),
+        2,
+        "the record of S1's trials was kept beside S2's, and applies again"
+    );
+    assert_eq!(
+        handed_the_same(&core, guarded(5), &[&first]),
+        [Got::solution(2)]
+    );
+}
+
+/// A root scope holding a warm solve of one unknown u, tried at 5 then 7,
+/// over the constraint c0 = u + k, and a reader of u, the toy pair of u and
+/// 1.
+fn warm_solved(k: i64) -> Vec<(InputKey, Input)> {
+    let reader = Declaration::new(toy::Pair::ID)
+        .bind("0", toy::sibling(&["u"]))
+        .bind("1", toy::constant(1));
+    let members = toy::members([
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("c0", toy::cell_over([toy::sibling(&["u"]), toy::input("k")])),
+        ("reader", reader),
+        (
+            "solve",
+            warm::warm_solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["c0"])],
+            ),
+        ),
+    ]);
+    vec![
+        toy::root("root", toy::scope("members")),
+        toy::named("members", members),
+        toy::named("problem", toy::ints([5, 7], 1)),
+        toy::named("k", k),
+    ]
+}
+
+#[test]
+fn warm_started_hashable_result_with_unchanged_value_keeps_content() {
+    let mut core = builder().build();
+    let (u, reader) = (toy::member("u"), toy::member("reader"));
+    let kinds = [WarmSolve::ID, toy::Solved::<i64>::ID, toy::Pair::ID];
+    let s0 = core.snapshot(warm_solved(0));
+    assert_eq!(told(&mut core, &s0, &[&u, &reader]), [Got::Int(5), Got::Int(6)]);
+
+    let s1 = toy::edited(&s0, [toy::named("k", -1_i64)]);
+    let before = Work::of(&core, &kinds);
+    assert_eq!(told(&mut core, &s1, &[&u, &reader]), [Got::Int(5), Got::Int(6)]);
+    let work = Work::of(&core, &kinds).since(&before);
+    assert_eq!(work.runs_of(WarmSolve::ID), 1, "the solve runs warm");
+    assert_eq!(
+        work.runs_of(toy::Solved::<i64>::ID) + work.runs_of(toy::Pair::ID),
+        0,
+        "u keeps its content, so its readers run no bodies"
+    );
+    assert_eq!(not_deterministic(&core, WarmSolve::ID), 1);
+}
+
+/// PRD 12.2: one pointer per path that does not keep a result alive (13.2
+/// point 23). A view-opener's run is filed nowhere where the store keeps no
+/// record of its trials, so once its snapshot, its request and the host's
+/// events are gone, only the pointer for `previous` could still hold its
+/// box.
+#[test]
+fn the_pointer_kept_for_previous_keeps_no_result_alive() {
+    let watch = Watch::default();
+    let mut core = toy::ungated(builder().rested_on_alternatives(0), &watch);
+    let opener = Declaration::new(BoxOpener::ID)
+        .bind("side", toy::input("side"))
+        .bind("u0", toy::sibling(&["x"]))
+        .bind("c0", toy::sibling(&["c"]));
+    let s1 = core.snapshot([
+        toy::root("root", toy::scope("members")),
+        toy::named(
+            "members",
+            toy::members([
+                ("x", toy::cell(&["xv"])),
+                ("c", toy::cell_over([toy::sibling(&["x"])])),
+                ("opener", opener),
+            ]),
+        ),
+        toy::named("xv", 4_i64),
+        toy::named("side", 2_i64),
+    ]);
+    let at = toy::member("opener");
+    let given = |answer: Answer<Erased>| match answer.downcast::<Opened>() {
+        Answer::Final(Outcome::Value(opened)) => opened.given,
+        other => panic!("a box, not {other:?}"),
+    };
+
+    let request = core.evaluate(&s1, toy::demand([&at]), Budget::unlimited());
+    core.run();
+    let events = core.take_events();
+    assert!(!given(toy::the_answer(&events, &request, &at)));
+    assert_eq!(watch.live_boxes(), 1);
+
+    let s2 = toy::edited(&s1, [toy::named("side", 3_i64)]);
+    drop(events);
+    core.end(request);
+    drop(s1);
+    core.drain();
+    assert_eq!(
+        watch.live_boxes(),
+        0,
+        "the path's last answer holds no box once nothing else holds it"
+    );
+
+    let request = core.evaluate(&s2, toy::demand([&at]), Budget::unlimited());
+    core.run();
+    let events = core.take_events();
+    assert!(
+        !given(toy::the_answer(&events, &request, &at)),
+        "previous gives nothing once the last result is gone"
+    );
+    assert_eq!(core.counters().body_runs(BoxOpener::ID), 2);
+    drop(events);
+    core.end(request);
+    drop(s2);
+    core.drain();
+}

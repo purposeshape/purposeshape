@@ -4,7 +4,8 @@
 //! kernel, host-side helpers); probe.rs holds the probe, the logging
 //! view-opener several tests share; fold.rs holds the fold several tests
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
-//! holds the constant kind the edited snapshots share; each other module
+//! holds the constant kind the edited snapshots share; warm.rs holds the
+//! toy kinds that start from what was there last time; each other module
 //! holds the tests of one subject, with any kind only one of its tests
 //! uses.
 
@@ -38,6 +39,7 @@ mod must_not_compile;
 mod nested_views;
 mod outside;
 mod outside_kinds;
+mod previous;
 mod probe;
 mod reading;
 mod rested_on;
@@ -61,3 +63,4 @@ mod trial_truth;
 mod trial_truth_wider;
 mod two_places;
 mod views;
+mod warm;
