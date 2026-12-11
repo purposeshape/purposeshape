@@ -7,6 +7,8 @@
 #   cgroup_role_weight <role>       echo cpu.weight for task|merge role
 #   cgroup_role_slice <role>        echo systemd slice name for task|merge role
 #   cgroup_governance_supported     return 0 if cgroup governance is available
+#   cgroup_set_slice_runtime_property <slice> <assignment>
+#                                   best-effort start slice + set-property --runtime
 #   cgroup_set_slice_weight <slice> <weight>  best-effort set slice cpu.weight
 #   cgroup_self_path                echo this process's cgroup-v2 path (0:: line)
 #   cgroup_owning_service <path>    echo the user service owning <path>, or nothing
@@ -216,23 +218,38 @@ cgroup_governance_supported() {
 }
 
 # ---------------------------------------------------------------------------
+# cgroup_set_slice_runtime_property <slice> <assignment>
+#   Best-effort: start the slice, then apply one property assignment (e.g.
+#   CPUWeight=300) via systemctl --user set-property --runtime.  Failures are
+#   silently swallowed; always returns 0.
+# ---------------------------------------------------------------------------
+cgroup_set_slice_runtime_property() {
+    local slice="$1"
+    local assignment="$2"
+    # Ensure the slice is live before set-property: on a cold start the slice
+    # has not been vivified yet, and `systemctl --user set-property` on a
+    # non-existent transient unit silently no-ops.  Starting the slice first
+    # guarantees the assignment takes effect at the first scope placement
+    # rather than waiting for a second run to self-heal (without this, a fresh
+    # df-reify-governed-merge.slice is auto-vivified at systemd's default
+    # weight 100 instead of the intended 300, giving no cross-role
+    # differential on cold start).
+    # --runtime keeps the drop-in under $XDG_RUNTIME_DIR/systemd/user.control,
+    # never ~/.config/systemd/user.control; nothing relies on persistence,
+    # because cpu-governed-exec.sh re-sets the weight on every governed exec.
+    systemctl --user start "$slice" 2>/dev/null || true
+    systemctl --user set-property --runtime "$slice" "$assignment" 2>/dev/null || true
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # cgroup_set_slice_weight <slice> <weight>
-#   Best-effort: start the slice (vivifying it if needed), then set its
-#   cpu.weight via systemctl --user set-property.  Both operations are
-#   best-effort (failures are silently swallowed); callers use || true.
+#   Validate <weight>, then set the slice's cpu.weight best-effort through
+#   cgroup_set_slice_runtime_property.  Returns 64 on an invalid weight.
 # ---------------------------------------------------------------------------
 cgroup_set_slice_weight() {
     local slice="$1"
     local weight="$2"
     _cgroup_validate_weight "$weight" || return $?
-    # Ensure the slice is live before set-property: on a cold start the slice
-    # has not been vivified yet, and `systemctl --user set-property` on a
-    # non-existent transient unit silently no-ops.  Starting the slice first
-    # guarantees the CPUWeight assignment takes effect at the first scope
-    # placement rather than waiting for a second run to self-heal (without this,
-    # a fresh df-reify-governed-merge.slice is auto-vivified at systemd's
-    # default weight 100 instead of the intended 300, giving no cross-role
-    # differential on cold start).
-    systemctl --user start "$slice" 2>/dev/null || true
-    systemctl --user set-property "$slice" CPUWeight="$weight" 2>/dev/null || true
+    cgroup_set_slice_runtime_property "$slice" "CPUWeight=$weight"
 }
