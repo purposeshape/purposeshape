@@ -263,6 +263,19 @@ STAGED_SCENARIOS = {
         lambda c: (c.stage(DOCS_PATH), c.stage("crates/reify-eval/src/lib.rs")),
         {"run_rust": 1},
     ),
+    "census commit: report, record json, codebook, state": (
+        lambda c: (
+            c.stage("plans/confusion-census-2026-12-11.md"),
+            c.stage("plans/confusion-census-2026-12-11.json"),
+            c.stage("docs/legibility/confusion-codebook.yaml"),
+            c.stage("docs/legibility/census-state.json"),
+        ),
+        {"run_rust": 0, "run_gui": 0, "run_occt_gate": 0},
+    ),
+    "json outside plans/ stays conservative": (
+        lambda c: c.stage("tests/prd-gate/corpus-probe-set.json"),
+        {"run_rust": 1},
+    ),
     "OCCT set read from its lib": (_declare_reify_doc_occt, {"run_occt_gate": 1}),
 }
 
