@@ -756,8 +756,8 @@ fn parameters_table_renders() {
 /// eaten); the escape-aware `crate::util::unquote` returns the arg unchanged so
 /// `escape_into` encodes all four `"` chars as `&quot;`.
 ///
-/// This test covers the third `unquote` call site in `render_params_table`
-/// (`fmt_html.rs:490`), complementing the `@deprecated` and `@optimized` tests.
+/// This test covers the Parameters table's hint note, complementing the
+/// `@deprecated` and `@optimized` tests.
 #[test]
 fn solver_hint_annotation_pathological_concat_arg_renders_unchanged() {
     let item = structure_with_params(

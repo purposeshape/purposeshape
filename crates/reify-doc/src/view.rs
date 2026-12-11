@@ -1,10 +1,12 @@
 //! Format-neutral view of the doc model: the decisions every formatter
 //! shares, so each formatter keeps only its markup emitters.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::cross_refs::CrossRefs;
-use crate::model::{AnnotationDoc, ItemDoc};
+use crate::expr_text::ExprText;
+use crate::model::{AnnotationDoc, ItemDoc, ParamDoc, PortDoc};
 
 /// A [`CrossRefs`] plus its inverse, conformer name to the traits it conforms
 /// to, built once per render so each item's "Conforms to" lookup is a map
@@ -114,12 +116,101 @@ pub(crate) fn toc_groups<'a>(items: &[&'a ItemDoc]) -> Vec<(&'static str, Vec<&'
     TOC_GROUP_ORDER
         .into_iter()
         .filter_map(|group| {
-            let mut in_group: Vec<&'a ItemDoc> =
-                items.iter().copied().filter(|i| i.group() == group).collect();
+            let mut in_group: Vec<&'a ItemDoc> = items
+                .iter()
+                .copied()
+                .filter(|i| i.group() == group)
+                .collect();
             in_group.sort_by(|a, b| a.name().cmp(b.name()));
             (!in_group.is_empty()).then_some((group, in_group))
         })
         .collect()
+}
+
+/// What a table cell shows when its value is absent.
+pub(crate) const MISSING: &str = "—";
+
+/// One table cell, typed by how it renders; each formatter maps every variant
+/// to its own markup.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Cell<'a> {
+    /// Text set as code.
+    Code(&'a str),
+    /// Plain text.
+    Text(Cow<'a, str>),
+    /// An expression: its source set as code, or its unavailable placeholder.
+    Expr(&'a ExprText),
+    /// Prose, followed by an emphasized note when there is one.
+    Described { text: &'a str, note: Option<String> },
+    /// An absent value, shown as [`MISSING`].
+    Missing,
+}
+
+/// A titled table whose every row has one cell per column.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Table<'a, const N: usize> {
+    pub(crate) title: &'static str,
+    pub(crate) columns: [&'static str; N],
+    pub(crate) rows: Vec<[Cell<'a>; N]>,
+}
+
+/// The Parameters table of a structure or occurrence; `None` without params.
+pub(crate) fn params_table(params: &[ParamDoc]) -> Option<Table<'_, 5>> {
+    if params.is_empty() {
+        return None;
+    }
+    let rows = params
+        .iter()
+        .map(|p| {
+            [
+                Cell::Code(&p.name),
+                Cell::Code(&p.type_repr),
+                text_or_missing(p.dimension.as_deref()),
+                p.default_repr.as_ref().map_or(Cell::Missing, Cell::Expr),
+                Cell::Described {
+                    text: p.doc.as_deref().unwrap_or("").trim(),
+                    note: solver_hint(&p.annotations).map(|hint| format!("hint: {hint}")),
+                },
+            ]
+        })
+        .collect();
+    Some(Table {
+        title: "Parameters",
+        columns: ["Name", "Type", "Dimension", "Default", "Description"],
+        rows,
+    })
+}
+
+/// The Ports table of a structure or occurrence; `None` without ports.
+pub(crate) fn ports_table(ports: &[PortDoc]) -> Option<Table<'_, 5>> {
+    if ports.is_empty() {
+        return None;
+    }
+    let rows = ports
+        .iter()
+        .map(|p| {
+            [
+                Cell::Code(&p.name),
+                text_or_missing(p.kind.as_deref()),
+                Cell::Text(Cow::Borrowed(&p.direction)),
+                Cell::Code(&p.type_name),
+                if p.members.is_empty() {
+                    Cell::Missing
+                } else {
+                    Cell::Text(Cow::Owned(p.members.join(", ")))
+                },
+            ]
+        })
+        .collect();
+    Some(Table {
+        title: "Ports",
+        columns: ["Name", "Kind", "Role", "Type", "Description"],
+        rows,
+    })
+}
+
+fn text_or_missing(value: Option<&str>) -> Cell<'_> {
+    value.map_or(Cell::Missing, |v| Cell::Text(Cow::Borrowed(v)))
 }
 
 #[cfg(test)]
@@ -175,40 +266,72 @@ mod tests {
         let expr = || ExprText::Source("1".into());
         vec![
             item("Zeta", vec![], structure_kind()),
-            item("Purp", vec![], ItemKind::Purpose {
-                expr_repr: expr(),
-                direction: "minimize".into(),
-            }),
+            item(
+                "Purp",
+                vec![],
+                ItemKind::Purpose {
+                    expr_repr: expr(),
+                    direction: "minimize".into(),
+                },
+            ),
             function_item("compute", vec![]),
             item("Alpha", vec![], structure_kind()),
-            item("mm", vec![], ItemKind::Unit {
-                base_unit: "Metre".into(),
-                scale: "0.001".into(),
-            }),
-            item("Color", vec![], ItemKind::Enum {
-                variants: vec!["Red".into()],
-            }),
-            item("Rigid", vec![], ItemKind::Trait {
-                type_params: vec![],
-                members: vec![],
-            }),
-            item("Alias", vec![], ItemKind::TypeAlias {
-                type_params: vec![],
-                type_repr: "Real".into(),
-            }),
-            item("Motion", vec![], ItemKind::Occurrence {
-                params: vec![],
-                ports: vec![],
-                constraints: vec![],
-                sub_components: vec![],
-                realizations: vec![],
-                meta: vec![],
-            }),
-            item("gap", vec![], ItemKind::Field {
-                type_repr: "Length".into(),
-                default_repr: None,
-            }),
-            item("Positive", vec![], ItemKind::ConstraintDef { expr_repr: expr() }),
+            item(
+                "mm",
+                vec![],
+                ItemKind::Unit {
+                    base_unit: "Metre".into(),
+                    scale: "0.001".into(),
+                },
+            ),
+            item(
+                "Color",
+                vec![],
+                ItemKind::Enum {
+                    variants: vec!["Red".into()],
+                },
+            ),
+            item(
+                "Rigid",
+                vec![],
+                ItemKind::Trait {
+                    type_params: vec![],
+                    members: vec![],
+                },
+            ),
+            item(
+                "Alias",
+                vec![],
+                ItemKind::TypeAlias {
+                    type_params: vec![],
+                    type_repr: "Real".into(),
+                },
+            ),
+            item(
+                "Motion",
+                vec![],
+                ItemKind::Occurrence {
+                    params: vec![],
+                    ports: vec![],
+                    constraints: vec![],
+                    sub_components: vec![],
+                    realizations: vec![],
+                    meta: vec![],
+                },
+            ),
+            item(
+                "gap",
+                vec![],
+                ItemKind::Field {
+                    type_repr: "Length".into(),
+                    default_repr: None,
+                },
+            ),
+            item(
+                "Positive",
+                vec![],
+                ItemKind::ConstraintDef { expr_repr: expr() },
+            ),
         ]
     }
 
@@ -310,7 +433,9 @@ mod tests {
         assert_eq!(solver_hint(&anns), Some("discrete"));
     }
 
-    fn group_names<'a>(groups: &[(&'static str, Vec<&'a ItemDoc>)]) -> Vec<(&'static str, Vec<&'a str>)> {
+    fn group_names<'a>(
+        groups: &[(&'static str, Vec<&'a ItemDoc>)],
+    ) -> Vec<(&'static str, Vec<&'a str>)> {
         groups
             .iter()
             .map(|(label, items)| (*label, items.iter().map(|i| i.name()).collect()))
@@ -340,7 +465,12 @@ mod tests {
         let items = one_item_of_every_kind();
         let refs: Vec<&ItemDoc> = items
             .iter()
-            .filter(|i| matches!(i.kind, ItemKind::Structure { .. } | ItemKind::Function { .. }))
+            .filter(|i| {
+                matches!(
+                    i.kind,
+                    ItemKind::Structure { .. } | ItemKind::Function { .. }
+                )
+            })
             .collect();
 
         assert_eq!(
@@ -443,7 +573,10 @@ mod tests {
         let table = ports_table(&ports).expect("one port gives a table");
 
         assert_eq!(table.title, "Ports");
-        assert_eq!(table.columns, ["Name", "Kind", "Role", "Type", "Description"]);
+        assert_eq!(
+            table.columns,
+            ["Name", "Kind", "Role", "Type", "Description"]
+        );
         assert_eq!(
             table.rows,
             vec![[

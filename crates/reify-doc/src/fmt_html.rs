@@ -13,8 +13,8 @@
 
 use crate::cross_refs::CrossRefs;
 use crate::expr_text::ExprText;
-use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
-use crate::view::{self, CrossRefIndex};
+use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind};
+use crate::view::{self, Cell, CrossRefIndex, Table};
 
 /// Hand-written CSS embedded inside the document's `<style>` block.
 ///
@@ -475,8 +475,12 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
             meta,
             ..
         } => {
-            render_params_table(out, params);
-            render_ports_table(out, ports);
+            if let Some(table) = view::params_table(params) {
+                emit_table(out, &table);
+            }
+            if let Some(table) = view::ports_table(ports) {
+                emit_table(out, &table);
+            }
             render_constraints(out, constraints);
             render_meta(out, meta);
         }
@@ -559,108 +563,56 @@ fn render_cross_refs(out: &mut String, name: &str, xrefs: Option<&CrossRefIndex<
     }
 }
 
-/// Render the `<h3>Parameters</h3>` table.  No-op when `params` is empty.
-///
-/// Columns: Name | Type | Dimension | Default | Description.  Name and Type
-/// cells wrap in `<code>` for visual distinction; Dimension is an em-dash
-/// placeholder (mirroring markdown — the model has no `dimension` field
-/// today); Default goes through [`render_expr_text`] when `Some`, em-dash when
-/// `None`; Description is the `doc` text plus an `<em>hint: {arg}</em>` suffix
-/// when a `solver_hint` annotation is present on the parameter.
-fn render_params_table(out: &mut String, params: &[ParamDoc]) {
-    if params.is_empty() {
-        return;
-    }
-    out.push_str("<h3>Parameters</h3>\n");
+/// Render a [`Table`] as an `<h3>{title}</h3>` heading and a `<table>`.
+fn emit_table<const N: usize>(out: &mut String, table: &Table<'_, N>) {
+    out.push_str("<h3>");
+    escape_into(out, table.title);
+    out.push_str("</h3>\n");
     out.push_str("<table>\n");
     out.push_str("<thead><tr>");
-    out.push_str(
-        "<th>Name</th><th>Type</th><th>Dimension</th><th>Default</th><th>Description</th>",
-    );
+    for column in table.columns {
+        out.push_str("<th>");
+        escape_into(out, column);
+        out.push_str("</th>");
+    }
     out.push_str("</tr></thead>\n");
     out.push_str("<tbody>\n");
-    for p in params {
+    for row in &table.rows {
         out.push_str("<tr>");
-        // Name
-        out.push_str("<td><code>");
-        escape_into(out, &p.name);
-        out.push_str("</code></td>");
-        // Type
-        out.push_str("<td><code>");
-        escape_into(out, &p.type_repr);
-        out.push_str("</code></td>");
-        // Dimension placeholder (em-dash).
-        out.push_str("<td>—</td>");
-        // Default
-        match &p.default_repr {
-            Some(d) => {
-                out.push_str("<td>");
-                render_expr_text(out, d);
-                out.push_str("</td>");
-            }
-            None => out.push_str("<td>—</td>"),
+        for cell in row {
+            emit_cell(out, cell);
         }
-        // Description = doc text + optional <em>hint: ...</em> suffix.
-        out.push_str("<td>");
-        let doc_text = p.doc.as_deref().unwrap_or("").trim();
-        if !doc_text.is_empty() {
-            escape_into(out, doc_text);
-        }
-        if let Some(hint_arg) = view::solver_hint(&p.annotations) {
-            if !doc_text.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("<em>hint: ");
-            escape_into(out, hint_arg);
-            out.push_str("</em>");
-        }
-        out.push_str("</td>");
         out.push_str("</tr>\n");
     }
     out.push_str("</tbody>\n");
     out.push_str("</table>\n");
 }
 
-/// Render the `<h3>Ports</h3>` table.  No-op when `ports` is empty.
-///
-/// Columns: Name | Kind | Role | Type | Description.  Name and Type wrap
-/// in `<code>`; Kind has no `PortDoc` field so it's an em-dash placeholder
-/// (mirrors markdown); Role is the direction; Description joins members
-/// with `, ` and uses an em-dash when empty.
-fn render_ports_table(out: &mut String, ports: &[PortDoc]) {
-    if ports.is_empty() {
-        return;
-    }
-    out.push_str("<h3>Ports</h3>\n");
-    out.push_str("<table>\n");
-    out.push_str("<thead><tr>");
-    out.push_str("<th>Name</th><th>Kind</th><th>Role</th><th>Type</th><th>Description</th>");
-    out.push_str("</tr></thead>\n");
-    out.push_str("<tbody>\n");
-    for p in ports {
-        out.push_str("<tr>");
-        out.push_str("<td><code>");
-        escape_into(out, &p.name);
-        out.push_str("</code></td>");
-        out.push_str("<td>—</td>");
-        out.push_str("<td>");
-        escape_into(out, &p.direction);
-        out.push_str("</td>");
-        out.push_str("<td><code>");
-        escape_into(out, &p.type_name);
-        out.push_str("</code></td>");
-        out.push_str("<td>");
-        if p.members.is_empty() {
-            out.push('—');
-        } else {
-            let joined = p.members.join(", ");
-            escape_into(out, &joined);
+/// Render one table cell as a `<td>`.
+fn emit_cell(out: &mut String, cell: &Cell<'_>) {
+    out.push_str("<td>");
+    match cell {
+        Cell::Code(s) => {
+            out.push_str("<code>");
+            escape_into(out, s);
+            out.push_str("</code>");
         }
-        out.push_str("</td>");
-        out.push_str("</tr>\n");
+        Cell::Text(s) => escape_into(out, s),
+        Cell::Expr(expr) => render_expr_text(out, expr),
+        Cell::Described { text, note } => {
+            escape_into(out, text);
+            if let Some(note) = note {
+                if !text.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str("<em>");
+                escape_into(out, note);
+                out.push_str("</em>");
+            }
+        }
+        Cell::Missing => out.push_str(view::MISSING),
     }
-    out.push_str("</tbody>\n");
-    out.push_str("</table>\n");
+    out.push_str("</td>");
 }
 
 /// Render the `<h3>Members</h3>` bullet list for a `Trait`.  No-op when empty.

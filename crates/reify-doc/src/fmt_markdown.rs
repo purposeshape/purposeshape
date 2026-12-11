@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use crate::cross_refs::CrossRefs;
 use crate::expr_text::ExprText;
-use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
-use crate::view::{self, CrossRefIndex};
+use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind};
+use crate::view::{self, Cell, CrossRefIndex, Table};
 
 /// A precomputed name-to-kind-and-module index used by cross-reference link
 /// resolvers in split-mode rendering.
@@ -303,8 +303,12 @@ fn render_item(
             meta,
             ..
         } => {
-            render_params_table(out, params);
-            render_ports_table(out, ports);
+            if let Some(table) = view::params_table(params) {
+                emit_table(out, &table);
+            }
+            if let Some(table) = view::ports_table(ports) {
+                emit_table(out, &table);
+            }
             render_constraints(out, constraints);
             render_meta(out, meta);
         }
@@ -552,43 +556,49 @@ fn md_inline_code_cell(s: &str) -> String {
     md_inline_code(&md_cell_escape(s))
 }
 
-/// Render the `### Parameters` GFM table.  No-op when `params` is empty.
-fn render_params_table(out: &mut String, params: &[ParamDoc]) {
-    if params.is_empty() {
-        return;
-    }
-    out.push_str("### Parameters\n\n");
-    out.push_str("| Name | Type | Dimension | Default | Description |\n");
-    out.push_str("| --- | --- | --- | --- | --- |\n");
-    for p in params {
-        let default_cell = match &p.default_repr {
-            Some(d) => md_expr_text_cell(d),
-            None => "—".to_string(),
-        };
-        // Description = doc text + optional `*hint: <solver_hint arg>*` suffix.
-        let mut description = p.doc.as_deref().unwrap_or("").trim().to_string();
-        if let Some(hint_arg) = view::solver_hint(&p.annotations) {
-            if !description.is_empty() {
-                description.push(' ');
-            }
-            description.push_str("*hint: ");
-            description.push_str(hint_arg);
-            description.push('*');
-        }
-        out.push_str("| ");
-        out.push_str(&md_inline_code_cell(&p.name));
-        out.push_str(" | ");
-        out.push_str(&md_inline_code_cell(&p.type_repr));
-        out.push_str(" | ");
-        // Dimension is not exposed on ParamDoc today; emit em-dash placeholder.
-        out.push('—');
-        out.push_str(" | ");
-        out.push_str(&default_cell);
-        out.push_str(" | ");
-        out.push_str(&md_cell_escape(&description));
-        out.push_str(" |\n");
+/// Render a [`Table`] as an `### {title}` heading and a GFM table.
+fn emit_table<const N: usize>(out: &mut String, table: &Table<'_, N>) {
+    out.push_str("### ");
+    out.push_str(table.title);
+    out.push_str("\n\n");
+    emit_table_row(out, table.columns.iter().map(|c| c.to_string()));
+    emit_table_row(out, table.columns.iter().map(|_| "---".to_string()));
+    for row in &table.rows {
+        emit_table_row(out, row.iter().map(md_cell));
     }
     out.push('\n');
+}
+
+fn emit_table_row(out: &mut String, cells: impl Iterator<Item = String>) {
+    out.push('|');
+    for cell in cells {
+        out.push(' ');
+        out.push_str(&cell);
+        out.push_str(" |");
+    }
+    out.push('\n');
+}
+
+/// One table cell's Markdown, escaped so it cannot break the row.
+fn md_cell(cell: &Cell<'_>) -> String {
+    match cell {
+        Cell::Code(s) => md_inline_code_cell(s),
+        Cell::Text(s) => md_cell_escape(s),
+        Cell::Expr(expr) => md_expr_text_cell(expr),
+        Cell::Described { text, note } => {
+            let mut out = md_cell_escape(text);
+            if let Some(note) = note {
+                if !text.is_empty() {
+                    out.push(' ');
+                }
+                out.push('*');
+                out.push_str(&md_cell_escape(note));
+                out.push('*');
+            }
+            out
+        }
+        Cell::Missing => view::MISSING.to_string(),
+    }
 }
 
 /// Render the `### Constraints` bullet list.  No-op when `cs` is empty.
@@ -634,37 +644,6 @@ fn render_meta(out: &mut String, meta: &[(String, String)]) {
         out.push_str("**: ");
         out.push_str(v);
         out.push('\n');
-    }
-    out.push('\n');
-}
-
-/// Render the `### Ports` GFM table.  No-op when `ports` is empty.
-fn render_ports_table(out: &mut String, ports: &[PortDoc]) {
-    if ports.is_empty() {
-        return;
-    }
-    out.push_str("### Ports\n\n");
-    out.push_str("| Name | Kind | Role | Type | Description |\n");
-    out.push_str("| --- | --- | --- | --- | --- |\n");
-    for p in ports {
-        // Kind column has no PortDoc field today; emit em-dash placeholder.
-        out.push_str("| ");
-        out.push_str(&md_inline_code_cell(&p.name));
-        out.push_str(" | ");
-        out.push('—');
-        out.push_str(" | ");
-        out.push_str(&md_cell_escape(&p.direction));
-        out.push_str(" | ");
-        out.push_str(&md_inline_code_cell(&p.type_name));
-        out.push_str(" | ");
-        // Description: derived from members list, if present.
-        if p.members.is_empty() {
-            out.push('—');
-        } else {
-            let joined = p.members.join(", ");
-            out.push_str(&md_cell_escape(&joined));
-        }
-        out.push_str(" |\n");
     }
     out.push('\n');
 }
@@ -922,9 +901,9 @@ mod tests {
     /// escape-aware `crate::util::unquote` returns the arg unchanged so the
     /// cell reads `*hint: "first" + "second"*`.
     ///
-    /// Guards the solver_hint call site at `fmt_markdown.rs:610` inside
-    /// `render_params_table` against a future revert to a naïve local unquote;
-    /// parallels the html test at `tests/fmt_html_tests.rs:543`.
+    /// Guards the Parameters table's hint note against a future revert to a
+    /// naïve local unquote; parallels the html test at
+    /// `tests/fmt_html_tests.rs:543`.
     #[test]
     fn solver_hint_annotation_pathological_concat_arg_renders_unchanged() {
         let item = make_structure(
