@@ -17,12 +17,12 @@ use fault_diagnosis::{
     MAX_DIAGNOSTICS, collect_let_anchors, fault_anchor, fault_backstop, faults_strictly_inside,
     frame_fault_reports, is_faulty, last_let_anchor_before, node_ids,
 };
-use member_list::{
-    ANNOTATION, AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport, GUARDED_BLOCK,
-    MemberList, MemberListSpec, OCCURRENCE_BODY, PORT_BODY, PURPOSE_BODY, PragmaPolicy,
-    PRAGMA, SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY, TRAIT_BODY,
-};
 pub(crate) use member_list::SHARED_CHILD_KINDS;
+use member_list::{
+    ANNOTATION, AnnotationTarget, CONSTRAINT_DEF_BODY, DERIVED_BODY, ErrorNodeReport,
+    GUARDED_BLOCK, MemberList, MemberListSpec, OCCURRENCE_BODY, PORT_BODY, PRAGMA, PURPOSE_BODY,
+    PragmaPolicy, SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY, TRAIT_BODY,
+};
 
 use crate::member_continuation::{MemberBody, is_body_member, member_bodies};
 
@@ -612,6 +612,9 @@ static DECLARATION_LOWERERS: &[DeclarationLowerer] = &[
         annotations: PendingAnnotations::Attach,
         lower: |s, n| s.lower_enum(n).map(Declaration::Enum),
     },
+    // INV-SF-7 `parse-is-value-faithful`, task #5392: a function body carrying a nested
+    // MISSING node (`fn f(x: Int) -> Int { let y = ; x }`) must be refused and diagnosed,
+    // never lowered with the malformed binding silently dropped.
     DeclarationLowerer {
         kind: "function_definition",
         guard: Guard::Leaf("function definition"),
@@ -700,7 +703,6 @@ fn annotation_slot(decl: &mut Declaration) -> Option<&mut Vec<Annotation>> {
 }
 
 impl<'a> Lowering<'a> {
-
     /// Lower every top-level declaration of `node`, returning its recovery debris: the
     /// non-extra children of an `ERROR` root that were not dispatched (empty for any other
     /// root), which `fault_backstop` covers as one unit.
