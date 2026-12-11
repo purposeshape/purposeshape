@@ -38,6 +38,8 @@ ANCHORS = ("tool_defs", "mcp_content_blocks", "parse_debug_port")
 
 GUI_FEATURE = r'feature\s*=\s*"gui"'
 GUI_GATE = r'\bcfg\s*\(\s*feature\s*=\s*"gui"\s*\)'
+INNER_ATTRIBUTE = re.compile(r"#!\[[^\]]*\]")
+ITEM_ENDS = ";{}"
 
 
 class Clause(Enum):
@@ -59,7 +61,8 @@ class Violation:
 
 @dataclass(frozen=True)
 class Declaration:
-    """`mod MODULE;` in FILE, whose attribute stack must (gated) or must not carry the gui cfg."""
+    """`mod MODULE;` in FILE, whose attribute stack must (gated) or must not carry the gui cfg;
+    an ungated one must not inherit it from FILE's inner attributes either."""
 
     clause: Clause
     file: str
@@ -121,10 +124,15 @@ PROTOCOL_DECL = Declaration(
     Clause.C1, LIB, "debug_protocol", gated=False,
     remedy="declare `pub mod debug_protocol;` with no gui cfg: every build compiles the "
            "non-Tauri half")
+TESTS_DECL = Declaration(
+    Clause.C1, LIB, "tests", gated=False,
+    remedy="declare `#[cfg(test)] mod tests;` with no gui cfg: it holds debug_protocol_tests, so "
+           "a gui cfg here moves every debug_protocol test out of the default pass")
 PROTOCOL_TESTS_DECL = Declaration(
     Clause.C1, TESTS_MOD, "debug_protocol_tests", gated=False,
     remedy="declare `mod debug_protocol_tests;` with no gui cfg, or the moved tests leave the "
            "default pass")
+UNGATED_CHAIN = (PROTOCOL_DECL, TESTS_DECL, PROTOCOL_TESTS_DECL)
 SERVER_DECL = Declaration(
     Clause.C2, LIB, "debug_server", gated=True,
     remedy='keep `#[cfg(feature = "gui")]` on `pub mod debug_server;`: it is the axum + '
@@ -185,28 +193,43 @@ def absent(root: Path, clause: Clause, *rels: str) -> tuple[Violation, ...]:
                  for rel in rels if not (root / rel).is_file())
 
 
-def declaration_stack(text: str, module: str) -> tuple[int, list[str]] | None:
-    lines = text.split("\n")
-    for index, line in enumerate(lines):
+def declaration_stack(source: RustSource, module: str) -> tuple[int, str] | None:
+    """The line of `mod MODULE;` and its outer attributes: all code since the previous item ended,
+    so a multi-line attribute counts in full."""
+    offset = 0
+    for number, line in enumerate(source.blanked.split("\n"), start=1):
         declared = scr.MOD_DECL.match(line)
         if declared and declared["name"] == module:
-            inline = scr.attributes_in(declared["attributes"] or "")
-            return index + 1, [*scr.attributes_above(lines, index), *inline]
+            start = max(source.blanked.rfind(end, 0, offset) for end in ITEM_ENDS) + 1
+            return number, INNER_ATTRIBUTE.sub("", source.code[start:offset + declared.end()])
+        offset += len(line) + 1
     return None
+
+
+def inner_gui_attributes(source: RustSource) -> Iterator[tuple[int, str]]:
+    for attribute in INNER_ATTRIBUTE.finditer(source.blanked):
+        text = source.code[attribute.start():attribute.end()]
+        if re.search(GUI_FEATURE, text):
+            yield source.code.count("\n", 0, attribute.start()) + 1, " ".join(text.split())
 
 
 def declaration_violations(root: Path, decl: Declaration) -> tuple[Violation, ...]:
     if not (root / decl.file).is_file():
         return absent(root, decl.clause, decl.file)
-    found = declaration_stack(scr.code_text(root / decl.file), decl.module)
+    source = RustSource.read(root / decl.file)
+    found = declaration_stack(source, decl.module)
     if found is None:
         return (Violation(decl.clause, scr.Site(decl.file, 0),
                           f"declares no `mod {decl.module};`: {decl.remedy}"),)
     line, stack = found
-    attributes = " ".join(stack)
-    conforms = (bool(re.search(GUI_GATE, attributes)) if decl.gated
-                else not re.search(GUI_FEATURE, attributes))
-    return () if conforms else (Violation(decl.clause, scr.Site(decl.file, line), decl.remedy),)
+    declared_at = Violation(decl.clause, scr.Site(decl.file, line), decl.remedy)
+    if decl.gated:
+        return () if re.search(GUI_GATE, stack) else (declared_at,)
+    inherited = tuple(Violation(decl.clause, scr.Site(decl.file, number),
+                                f"`{attribute}` gates every module {decl.file} declares, "
+                                f"`{decl.module}` included: {decl.remedy}")
+                      for number, attribute in inner_gui_attributes(source))
+    return ((declared_at,) if re.search(GUI_FEATURE, stack) else ()) + inherited
 
 
 def definitions(root: Path, rel: str, name: str) -> tuple[scr.Site, ...]:
@@ -231,8 +254,7 @@ def anchor_violations(root: Path) -> tuple[Violation, ...]:
 
 def c1_placement(root: Path) -> tuple[Violation, ...]:
     return (*absent(root, Clause.C1, PROTOCOL, PROTOCOL_TESTS),
-            *declaration_violations(root, PROTOCOL_DECL),
-            *declaration_violations(root, PROTOCOL_TESTS_DECL),
+            *(violation for decl in UNGATED_CHAIN for violation in declaration_violations(root, decl)),
             *anchor_violations(root))
 
 
@@ -319,6 +341,9 @@ pub mod debug;
 pub mod debug_protocol;
 #[cfg(feature = "gui")]
 pub mod debug_server;
+
+#[cfg(test)]
+mod tests;
 """,
     TESTS_MOD: """\
 mod debug_protocol_tests;
@@ -382,62 +407,71 @@ def delete(root: Path, rel: str) -> None:
 
 
 GUI_CFG = '#[cfg(feature = "gui")]\n'
+MULTI_LINE_GUI_CFG = '#[cfg(\n    feature = "gui"\n)]\n'
 LATER_STRING = 'pub const LATER: &str = "a quote a mis-read literal would close on";\n'
 
 SEEDED_TREE_VIOLATIONS = (
-    ("C1", "debug_protocol.rs deleted", (PROTOCOL,),
+    (Clause.C1, "debug_protocol.rs deleted", (PROTOCOL,),
      lambda root: delete(root, PROTOCOL)),
-    ("C1", "debug_protocol_tests.rs deleted", (PROTOCOL_TESTS,),
+    (Clause.C1, "debug_protocol_tests.rs deleted", (PROTOCOL_TESTS,),
      lambda root: delete(root, PROTOCOL_TESTS)),
-    ("C1", "debug_protocol gated in lib.rs", (LIB,),
+    (Clause.C1, "debug_protocol gated in lib.rs", (LIB,),
      lambda root: edit(root, LIB, "pub mod debug_protocol;\n",
                        GUI_CFG + "pub mod debug_protocol;\n")),
-    ("C1", "debug_protocol undeclared in lib.rs", (LIB,),
+    (Clause.C1, "debug_protocol undeclared in lib.rs", (LIB,),
      lambda root: edit(root, LIB, "pub mod debug_protocol;\n", "")),
-    ("C1", "debug_protocol_tests gated in tests/mod.rs", (TESTS_MOD,),
+    (Clause.C1, "debug_protocol_tests gated in tests/mod.rs", (TESTS_MOD,),
      lambda root: edit(root, TESTS_MOD, "mod debug_protocol_tests;\n",
                        GUI_CFG + "mod debug_protocol_tests;\n")),
-    ("C1", "tool_defs moved into debug_server.rs", (PROTOCOL, SERVER),
+    (Clause.C1, "multi-line gui cfg above debug_protocol in lib.rs", (LIB,),
+     lambda root: edit(root, LIB, "pub mod debug_protocol;\n",
+                       MULTI_LINE_GUI_CFG + "pub mod debug_protocol;\n")),
+    (Clause.C1, "the tests module gated in lib.rs", (LIB,),
+     lambda root: edit(root, LIB, "#[cfg(test)]\nmod tests;\n",
+                       '#[cfg(all(test, feature = "gui"))]\nmod tests;\n')),
+    (Clause.C1, "inner gui cfg in tests/mod.rs", (TESTS_MOD,),
+     lambda root: write(root, TESTS_MOD, '#![cfg(feature = "gui")]\n' + CONFORMING[TESTS_MOD])),
+    (Clause.C1, "tool_defs moved into debug_server.rs", (PROTOCOL, SERVER),
      lambda root: (edit(root, PROTOCOL, TOOL_DEFS_FN, ""),
                    append(root, SERVER, TOOL_DEFS_FN))),
-    ("C1", "parse_debug_port duplicated into debug_server.rs", (SERVER,),
+    (Clause.C1, "parse_debug_port duplicated into debug_server.rs", (SERVER,),
      lambda root: append(root, SERVER, "fn parse_debug_port(_: &str) -> Option<u16> { None }\n")),
-    ("C2", "#[test] in debug_server.rs", (SERVER,),
+    (Clause.C2, "#[test] in debug_server.rs", (SERVER,),
      lambda root: append(root, SERVER, "#[test] fn seeded() {}\n")),
-    ("C2", "#[tokio::test] in debug_server.rs", (SERVER,),
+    (Clause.C2, "#[tokio::test] in debug_server.rs", (SERVER,),
      lambda root: append(root, SERVER, "#[tokio::test] async fn seeded() {}\n")),
-    ("C2", "#[cfg(test)] mod tests in debug_server.rs", (SERVER,),
+    (Clause.C2, "#[cfg(test)] mod tests in debug_server.rs", (SERVER,),
      lambda root: append(root, SERVER, "#[cfg(test)]\nmod tests {}\n")),
-    ("C2", "#[test] in a debug_server submodule file", (f"{GUI_SRC}/debug_server/extra.rs",),
+    (Clause.C2, "#[test] in a debug_server submodule file", (f"{GUI_SRC}/debug_server/extra.rs",),
      lambda root: write(root, f"{GUI_SRC}/debug_server/extra.rs", "#[test] fn seeded() {}\n")),
-    ("C2", "debug_server ungated in lib.rs", (LIB,),
+    (Clause.C2, "debug_server ungated in lib.rs", (LIB,),
      lambda root: edit(root, LIB, GUI_CFG + "pub mod debug_server;\n", "pub mod debug_server;\n")),
-    ("C2", "debug_server.rs deleted", (SERVER,),
+    (Clause.C2, "debug_server.rs deleted", (SERVER,),
      lambda root: delete(root, SERVER)),
-    ("C3", "use tauri in debug_protocol.rs", (PROTOCOL,),
+    (Clause.C3, "use tauri in debug_protocol.rs", (PROTOCOL,),
      lambda root: append(root, PROTOCOL, "use tauri::AppHandle;\n")),
-    ("C3", "#![cfg(feature = \"gui\")] in debug_protocol_tests.rs", (PROTOCOL_TESTS,),
+    (Clause.C3, "#![cfg(feature = \"gui\")] in debug_protocol_tests.rs", (PROTOCOL_TESTS,),
      lambda root: write(root, PROTOCOL_TESTS,
                         '#![cfg(feature = "gui")]\n' + CONFORMING[PROTOCOL_TESTS])),
-    ("C3", "gui cfg_attr in debug_protocol.rs", (PROTOCOL,),
+    (Clause.C3, "gui cfg_attr in debug_protocol.rs", (PROTOCOL,),
      lambda root: edit(root, PROTOCOL, "pub fn parse_debug_port",
                        '#[cfg_attr(not(feature = "gui"), allow(dead_code))]\n'
                        "pub fn parse_debug_port")),
-    ("C3", "grouped axum routing import in debug_protocol.rs", (PROTOCOL,),
+    (Clause.C3, "grouped axum routing import in debug_protocol.rs", (PROTOCOL,),
      lambda root: append(root, PROTOCOL, "use axum::{Router, routing::get};\n")),
-    ("C3", "DebugServerState in a debug_protocol_tests submodule file",
+    (Clause.C3, "DebugServerState in a debug_protocol_tests submodule file",
      (f"{GUI_SRC}/tests/debug_protocol_tests/sub.rs",),
      lambda root: write(root, f"{GUI_SRC}/tests/debug_protocol_tests/sub.rs",
                         "fn seeded(_: &crate::debug_server::DebugServerState) {}\n")),
-    ("C3", "DebugBridge in debug_protocol.rs", (PROTOCOL,),
+    (Clause.C3, "DebugBridge in debug_protocol.rs", (PROTOCOL,),
      lambda root: append(root, PROTOCOL, "pub struct Seeded(pub DebugBridge);\n")),
-    ("C3", "tauri after a string literal holding //", (PROTOCOL,),
+    (Clause.C3, "tauri after a string literal holding //", (PROTOCOL,),
      lambda root: append(root, PROTOCOL, 'pub const URL: &str = "http://127.0.0.1"; '
                                          "pub type Seeded = tauri::AppHandle;\n" + LATER_STRING)),
-    ("C3", "tauri after a '\"' char literal", (PROTOCOL,),
+    (Clause.C3, "tauri after a '\"' char literal", (PROTOCOL,),
      lambda root: append(root, PROTOCOL, "pub const QUOTE: char = '\"'; "
                                          "pub type Seeded = tauri::AppHandle;\n" + LATER_STRING)),
-    ("C3", "tauri after a raw string ending in a backslash", (PROTOCOL,),
+    (Clause.C3, "tauri after a raw string ending in a backslash", (PROTOCOL,),
      lambda root: append(root, PROTOCOL, 'pub const RAW: &str = r"C:\\"; '
                                          "pub type Seeded = tauri::AppHandle;\n" + LATER_STRING)),
 )
@@ -450,6 +484,12 @@ CONFORMING_EDITS = (
     ("gui words inside a debug_protocol_tests.rs raw string",
      lambda root: append(root, PROTOCOL_TESTS, 'const SEEDED: &str = r#"use tauri::AppHandle; '
                                                '"DebugServerState""#;\n')),
+    ("a multi-line gui cfg on debug_server in lib.rs",
+     lambda root: edit(root, LIB, GUI_CFG + "pub mod debug_server;\n",
+                       MULTI_LINE_GUI_CFG + "pub mod debug_server;\n")),
+    ("a non-gui inner attribute in lib.rs and tests/mod.rs",
+     lambda root: (write(root, LIB, "#![allow(clippy::mutable_key_type)]\n" + CONFORMING[LIB]),
+                   write(root, TESTS_MOD, "#![allow(dead_code)]\n" + CONFORMING[TESTS_MOD]))),
 )
 
 
@@ -475,8 +515,8 @@ class TreeClauseSensitivity(unittest.TestCase):
 
     def test_each_seeded_violation_is_flagged_at_its_file(self):
         for clause, label, paths, mutate in SEEDED_TREE_VIOLATIONS:
-            with self.subTest(clause=clause, seeded=label):
-                found = {(v.clause.name, v.site.path) for v in tree_violations(self.tree(mutate))}
+            with self.subTest(clause=clause.name, seeded=label):
+                found = {(v.clause, v.site.path) for v in tree_violations(self.tree(mutate))}
                 for path in paths:
                     self.assertIn((clause, path), found)
 
