@@ -57,7 +57,8 @@ NEVER_UNITS = frozenset({
 })
 
 # Records each call's argv, answers list-units from $STUB_LISTING, and exits
-# $STUB_RC (default 0); a revert exits $STUB_REVERT_RC when that is set.
+# $STUB_RC (default 0); a revert exits $STUB_REVERT_RC and a daemon-reload
+# exits $STUB_RELOAD_RC when that is set.
 STUB = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_LOG"
 case " $* " in
@@ -65,6 +66,7 @@ case " $* " in
 esac
 case " $* " in
   *" revert "*) exit "${STUB_REVERT_RC:-${STUB_RC:-0}}" ;;
+  *" daemon-reload "*) exit "${STUB_RELOAD_RC:-${STUB_RC:-0}}" ;;
 esac
 exit "${STUB_RC:-0}"
 """
@@ -96,6 +98,7 @@ class ReclaimCliTest(unittest.TestCase):
         )
         self.env.pop("STUB_RC", None)
         self.env.pop("STUB_REVERT_RC", None)
+        self.env.pop("STUB_RELOAD_RC", None)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -247,8 +250,34 @@ class ReclaimCliTest(unittest.TestCase):
     def test_a_failing_revert_fails_the_apply(self):
         self.seed_standard()
         self.env["STUB_REVERT_RC"] = "1"
-        self.assert_failed(self.run_cli("--apply"))
-        self.assertTrue(self.revert_batches(), self.calls())
+        result = self.run_cli("--apply", "--batch-size", "3")
+        self.assert_failed(result)
+        batches = self.revert_batches()
+        self.assertTrue(batches, self.calls())
+        self.assertRegex(
+            result.stdout,
+            rf"(?m)^revert: {len(TEST_UNITS)} unit\(s\) in {len(batches)} batch\(es\), "
+            rf"{len(batches)} batch\(es\) failed$")
+
+    def test_a_failing_daemon_reload_fails_the_apply_after_every_revert(self):
+        self.seed_standard()
+        self.env["STUB_RELOAD_RC"] = "1"
+        result = self.run_cli("--apply", "--batch-size", "3")
+        self.assert_failed(result)
+        self.assertEqual(sorted(self.reverted()), sorted(TEST_UNITS))
+        self.assertEqual(self.calls()[-1], RELOAD_CALL, self.calls())
+
+    def test_unmatched_entries_are_listed_and_left_alone(self):
+        self.seed_standard()
+        self.add_dropin(self.runtime, "df-reify-governed-agents.slice")
+        (self.persistent / "not-a-dropin-dir.conf").write_text("")
+        result = self.run_cli()
+        self.assert_ok(result)
+        listed = set(re.findall(r"(?m)^unmatched, left alone: (.+)$", result.stdout))
+        expected = {str(self.persistent / f"{unit}.d") for unit in NEVER_UNITS}
+        expected.add(str(self.runtime / "df-reify-governed-agents.slice.d"))
+        self.assertEqual(listed, expected)
+        self.assertRegex(result.stdout, rf"(?m)^unmatched: {len(expected)}$")
 
     def test_default_control_dirs_follow_the_xdg_variables(self):
         self.add_dropin(self.persistent, "reify-govtest123.slice")
