@@ -128,8 +128,9 @@ fn resolve_joint_nominal_type(arg: &CompiledExpr) -> Option<String> {
 ///
 /// ## Diagnostic span
 ///
-/// Uses the `representative_span` threaded by [`phase_fn_arg_conformance`]
-/// from the enclosing field / constraint / realization.
+/// Uses the `representative_span` threaded by
+/// [`crate::compile_builder::entities_phase::phase_fn_arg_conformance`] from the
+/// enclosing field / constraint / realization.
 pub(crate) fn check_expr_mechanism_joint_bound(
     expr: &CompiledExpr,
     template_registry: &HashMap<String, &TopologyTemplate>,
@@ -193,8 +194,8 @@ pub(crate) fn check_expr_mechanism_joint_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_core::{ContentHash, Type};
-    use reify_ir::{CompiledExpr, CompiledExprKind, ResolvedFunction};
+    use reify_core::ContentHash;
+    use reify_ir::ResolvedFunction;
 
     // ── Drift-guard: L2 joint-constructor name → PascalCase type mapping ──────
 

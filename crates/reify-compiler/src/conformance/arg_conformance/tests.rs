@@ -1,18 +1,10 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
-use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DimensionVector, Severity, SourceSpan, Type,
-    ValueCellId,
-};
-use reify_ir::{CompiledExpr, Value};
+use reify_core::{ContentHash, DimensionVector, ValueCellId};
+use reify_ir::Value;
 
-use crate::conformance::walk_ctx::ConformanceRegistries;
-use crate::rejected_param_defaults::RejectedParamDefaults;
-use crate::types::{
-    CompiledPort, CompiledTrait, EntityKind, TopologyTemplate, ValueCellDecl, ValueCellKind,
-    Visibility,
-};
+use crate::types::{CompiledPort, CompiledTrait, EntityKind, Visibility};
 
 /// Build a `TopologyTemplate` holding only `cells`; every other field is
 /// empty.
