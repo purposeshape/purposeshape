@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # scripts/cpu-admit.sh — shared PSI-admission core for Reify.
 #
-# Designed to be sourced by verify.sh (psi_gate / compile_gate wrappers) AND
-# directly executable as `cpu-admit.sh <mode>` (agent cargo shim β and tests).
+# Sourced by verify's psi-gate and compile-gate through
+# scripts/reify_verify/admission.py::CPU_ADMIT (a bashcall that sources this
+# file and calls cpu_admit), AND directly executable as `cpu-admit.sh <mode>`
+# (agent cargo shim β and tests).
 # Structure mirrors scripts/lib_test_semaphore.sh: source-guard + function defs
 # + main-guard.
 #
@@ -95,7 +97,7 @@ _REIFY_CPU_ADMIT_SH_SOURCED=1
 
 # Source the shared clock-stop emitter (clock_emit_stop/heartbeat/start).
 # CWD-independent via BASH_SOURCE resolution — mirrors lib_slot_acquire.sh's idiom.
-# Guarded existence check mirrors verify.sh's lib_test_semaphore.sh sourcing: a
+# Guarded existence check mirrors lib_slot_acquire.sh's guarded sourcing of the same lib: a
 # missing/mislocated lib surfaces a directed error, not a cryptic `source: No such file`.
 _ca_clock_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib_clock_stop.sh"
 if [ ! -f "$_ca_clock_lib" ]; then
@@ -426,8 +428,8 @@ cpu_admit() {
 
 # ---------------------------------------------------------------------------
 # Main-guard: when executed directly, run the cpu-admit CLI.
-# sourceable by verify.sh (source guard skips re-execution) AND directly
-# executable as `cpu-admit.sh <mode>` (agent shim β and tests).
+# sourceable by verify's admission bashcall (source guard skips re-execution)
+# AND directly executable as `cpu-admit.sh <mode>` (agent shim β and tests).
 # ---------------------------------------------------------------------------
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     set -euo pipefail
@@ -439,14 +441,15 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
     # Resolve public REIFY_CPU_ADMIT_* knobs for the direct-exec path.
     # No _ca_window / _ca_dispatch: the CLI path is pure pressure-reactive
-    # (C-A1..C-A5; the optional time-spacing is a verify.sh-internal concern).
+    # (C-A1..C-A5; the optional time-spacing is verify's psi-gate's concern,
+    # scripts/reify_verify/admission.py).
     # Memory dimension (REIFY_CPU_ADMIT_MEM_*): memfull is default-ON at 10 on
-    # this CLI/agent axis (task 4911), matching the verify.sh psi_gate/compile_gate
-    # wrappers, which already default their OWN REIFY_PSI_GATE_MEM_FULL_THRESHOLD /
-    # REIFY_COMPILE_GATE_MEM_FULL_THRESHOLD to 10. Those wrapper locals are set
-    # independently of this default (verify.sh sources cpu-admit.sh, and the
-    # source-guard skips this main-guard block entirely), so the verify path is
-    # unaffected either way. memsome stays OFF by default (empty — opt-in
+    # this CLI/agent axis (task 4911), matching verify's psi-gate and
+    # compile-gate, which default their OWN REIFY_PSI_GATE_MEM_FULL_THRESHOLD /
+    # REIFY_COMPILE_GATE_MEM_FULL_THRESHOLD to 10 (scripts/reify_verify/knobs.py).
+    # Those are set independently of this default (verify's bashcall sources
+    # cpu-admit.sh, so this main-guard block never runs on the verify path),
+    # so the verify path is unaffected either way. memsome stays OFF by default (empty — opt-in
     # early-warning). Set REIFY_CPU_ADMIT_MEM_FULL_THRESHOLD="" to disable the
     # memory dimension entirely on this axis.
     _ca_threshold="${REIFY_CPU_ADMIT_THRESHOLD:-50}"
