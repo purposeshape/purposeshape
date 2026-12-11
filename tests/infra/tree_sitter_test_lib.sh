@@ -107,6 +107,22 @@ ts_text_lacks() {
     return 1
 }
 
+# ts_fails <cmd...> — <cmd> exits non-zero (its output lands in assert's dump).
+ts_fails() {
+    if "$@"; then
+        echo "exited 0, expected a failure: $*"
+        return 1
+    fi
+}
+
+# ts_no_file <path> — <path> does not exist; prints it (cat -A) if it does.
+ts_no_file() {
+    [ -e "$1" ] || return 0
+    echo "$1 exists:"
+    cat -A "$1"
+    return 1
+}
+
 # require_tree_sitter_cli || return 0
 #
 # SKIPs (not fails) when the tree-sitter CLI is not on PATH. The CLI is an

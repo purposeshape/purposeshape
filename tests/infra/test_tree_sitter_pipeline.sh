@@ -1957,6 +1957,7 @@ tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_pipeline.sh
 tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_pipeline.sh
 tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_freshness.sh
 scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_pipeline.sh
+scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_generate_stamp.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_pipeline.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_freshness.sh
 ROUTES

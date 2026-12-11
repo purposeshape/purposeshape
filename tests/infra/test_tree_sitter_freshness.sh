@@ -221,14 +221,6 @@ ts_no_empty_hash_line() {
     done <<< "$1"
 }
 
-# ts_no_file <path> — <path> does not exist; prints it (cat -A) if it does.
-ts_no_file() {
-    [ -e "$1" ] || return 0
-    echo "$1 exists:"
-    cat -A "$1"
-    return 1
-}
-
 # ts_path_under <path> <root> / ts_path_not_under <path> <root>
 ts_path_under() {
     [[ "$1" == "$2"* ]] && return 0
