@@ -34,6 +34,7 @@ pub mod direction_decode;
 pub mod expr;
 pub mod geometry;
 mod geometry_id;
+pub mod honored_set;
 pub mod indeterminate;
 pub mod kernel_validation;
 pub mod node_traits;
