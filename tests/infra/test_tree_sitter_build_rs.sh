@@ -496,11 +496,11 @@ test_build_rs_stamps_a_real_manifest_on_a_shasum_only_host() {
     # run. Without this the test degrades into exactly the vacuity it replaces:
     # a shim that quietly still resolves sha256sum would pass every assertion
     # below while proving nothing about the fallback.
-    ts_require "shasum-only host: sha256sum does not resolve under the masked PATH ($mask)" \
+    ts_require "shasum-only host: sha256sum does not resolve under the masked PATH" \
         ts_fails env PATH="$mask" bash -c 'command -v sha256sum' || return 1
     # shasum is on the host PATH, so its absence here is a broken fixture, not an
     # unsupported host.
-    ts_require "shasum-only host: shasum still resolves under the masked PATH ($mask)" \
+    ts_require "shasum-only host: shasum still resolves under the masked PATH" \
         env PATH="$mask" bash -c 'command -v shasum' || return 1
 
     # Masked-toolchain preflight — the second PROVEN environment defect that may
@@ -835,7 +835,7 @@ SH
     PATH="$shim:$PATH" ts_cargo_build_fixture "CLI watch: a build with another CLI version succeeds" "$fix" "$cargo_out" || return $?
     assert "CLI watch: a CLI reporting another version regenerates \$OUT_DIR/src/parser.c (the key names the CLI that generated it)" \
         ts_text_differs "$parser_mtime" "$(stat -c %y "$out/src/parser.c")"
-    assert "CLI watch: the build script watches the CLI it resolved ($shim/tree-sitter)" \
+    assert "CLI watch: the build script watches the CLI it resolved" \
         ts_watch_set_has "$(dirname "$out")/output" "$shim/tree-sitter"
 
     marker=$(ts_fixture_marker "$fix") || return 1
@@ -892,7 +892,7 @@ test_freshness_detects_and_repairs_a_stale_archive() {
 
     run_ts_freshness check "$fix/target" "$fix"
     assert "stale archive: check detects the stale archive (exit 1)" ts_freshness_rc_is 1
-    assert "stale archive: the STALE verdict names $dir_name" ts_freshness_says "$dir_name"
+    assert "stale archive: the STALE verdict names the stale archive's build dir" ts_freshness_says "$dir_name"
     assert "stale archive: the STALE verdict names 'first differing input: grammar.js'" \
         ts_freshness_says "first differing input: grammar.js"
 
