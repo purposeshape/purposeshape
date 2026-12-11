@@ -25,8 +25,8 @@ FAIL=0
 # output in its on-FAIL dump below. WHY: dark-factory's slot-timeout/semaphore
 # classifier is `^[ \t]*`-anchored, so a multi-line $desc puts a child's captured
 # @@REIFY_SLOT_TIMEOUT@@ sentinel at COLUMN 0 and misclassifies the whole merge
-# verify as semaphore starvation (task 6353; the structural fix
-# tests/infra/test_slot_timeout_marker.sh Section E names). `  | ` is a
+# verify as semaphore starvation (task 6353; pinned by
+# tests/infra/test_test_helpers.sh 6353-a/6353-b). `  | ` is a
 # NON-whitespace prefix, which is what actually defeats that anchor --
 # indentation alone does NOT.
 #
