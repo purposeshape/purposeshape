@@ -114,6 +114,10 @@ pub use geometry::{
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
+pub use honored_set::{
+    HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
+    ParamNotApplicable, ParamNotHonored,
+};
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,
     UnresolvableSelectors,
