@@ -527,6 +527,38 @@ pub fn a_call_reading_another_call_s_child() -> Family {
     }
 }
 
+/// `top { c = call([i], c.calls), r = cell[c] }`, i = 1, c declaring a
+/// child at each of sites 1, 2 and 3, a cell given c's sum; so each child
+/// is 1, c is 4 and r is 4, and i := 2 doubles them. Under a children
+/// setting of 2, c, whose run declares three children, fails and r is
+/// blocked by it, while top, declaring two members, does not fail; under
+/// 3 neither fails. An edit of the setting changes c's check and so its
+/// answer, and r, which reads c's content, must be made dirty by it. Not
+/// plain.
+pub fn a_call_past_a_children_setting_and_its_reader() -> Family {
+    let sites = [1, 2, 3].map(|at| site(&[at], false, 0, cell([])));
+    let mut design = top(members([
+        (step("c"), call([input("i")], input("c.calls"))),
+        (step("r"), cell([declarer([step("c")])])),
+    ]));
+    design.extend([(named("c.calls"), calls_value(sites)), (named("i"), int(1))]);
+    Family {
+        name: "a call past a children setting, and its reader",
+        inputs: design,
+        edits: vec![
+            set_children("children := 2", 2),
+            set_children("children := 3", 3),
+            set("i := 2", "i", 2),
+        ],
+        demands: vec![demand("[r]", &["r"]), demand("[c]", &["c"])],
+        compared: compared(&["c", "r"]),
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
 /// The members of top: g, a scope that also binds b to the input `b`,
 /// which its scope reads nothing of.
 fn a_scope_binding_b_to(b: &str) -> Val {

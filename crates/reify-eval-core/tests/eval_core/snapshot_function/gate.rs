@@ -6,8 +6,9 @@
 //! walk (`snapshot_function_wider`) walks the same walks one move longer.
 
 use super::families::{
-    a_call_declaring_its_child, a_call_reading_another_call_s_child,
-    a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting, a_measure_over_a_shape,
+    a_call_declaring_its_child, a_call_past_a_children_setting_and_its_reader,
+    a_call_reading_another_call_s_child, a_cell_an_edit_leaves_as_it_was,
+    a_cell_past_a_depth_setting, a_measure_over_a_shape,
     a_member_reading_through_its_scope_s_binding, a_picker_beside_a_held_shape,
     a_picker_leaving_a_costly_arm, a_picker_leaving_an_arm_over_a_shape,
     a_reader_deferred_behind_an_earlier_read, a_ring_that_an_input_opens,
@@ -725,6 +726,36 @@ fn the_joined_measure_walk_ends_the_joined_run_s_request_and_replaces_the_joiner
     ];
     assert!(walk_of.enumerates(&after(&ended)));
     assert!(walk_of.enumerates(&after(&replaced)));
+}
+
+/// Edits in a row from the latest snapshot, each request for [r] or [c]:
+/// the children setting set to 2, under which c fails, and to 3, and i.
+/// No section, no budget, no `Forget`.
+pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> GateWalk {
+    let family = a_call_past_a_children_setting_and_its_reader();
+    let walk = Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 3,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::EndThatMattered,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_call_past_a_children_setting_and_its_reader_walked_as_a_chain() {
+    a_call_past_a_children_setting_and_its_reader_as_a_chain().walked();
 }
 
 /// Edits in a row from the latest snapshot, each request for [r] or [q's
