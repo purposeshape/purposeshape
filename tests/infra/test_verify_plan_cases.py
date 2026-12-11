@@ -805,7 +805,7 @@ REGION_TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE",
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
 )
-TREE_SITTER_CHANGE = "scripts/tree-sitter-generate.sh"
+TREE_SITTER_CHANGE = "tree-sitter-reify/build_support.rs"
 
 
 def _leaf_prefix(member: str, wall: str) -> str:

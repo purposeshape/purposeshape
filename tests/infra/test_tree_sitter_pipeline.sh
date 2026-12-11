@@ -8,13 +8,13 @@
 #      writes, reads and watches, that damage to OUT_DIR or a grammar/CLI
 #      change regenerates, and that nothing in tree-sitter-reify/src reruns or
 #      feeds the build.
-#   2. scripts/tree-sitter-freshness.sh — the out-of-build attestation of
-#      grammar.js and src/scanner.c, its check/ensure verdicts and its verify.sh
-#      placement around the cargo wave.
-#   3. scripts/tree-sitter-generate.sh — positive and negative tests for the
-#      script that writes tree-sitter-reify/src for the `tree-sitter parse` CLI.
-#   4. Infrastructure checks — .gitignore, git tracking, orchestrator config,
-#      hooks, routing, and install guidance.
+#   2. scripts/tree-sitter-freshness.sh — its verify.sh placement around the
+#      cargo wave and the repair of a stale archive. Its check/ensure verdicts
+#      are test_tree_sitter_freshness.sh's.
+#   3. scripts/tree-sitter-generate.sh is test_tree_sitter_generate_stamp.sh's,
+#      .gitignore and git tracking of its outputs included.
+#   4. Infrastructure checks — orchestrator config, hooks, routing, and install
+#      guidance.
 #   5. The suite's own fixture helpers — each fills the empty dir its caller
 #      made and registered for cleanup, and allocates nothing of its own (#10044).
 #
@@ -376,37 +376,6 @@ ts_masked_path_dir() {
     done
     [ "$had_nullglob" -eq 1 ] || shopt -u nullglob
     return 0
-}
-
-# mk_ts_generate_fixture <dir>
-#
-# Fill the empty <dir>, which the caller created and registered for cleanup,
-# with a copy of scripts/ and a minimal tree-sitter-reify/, so the REAL
-# scripts/tree-sitter-generate.sh can be driven end to end without ever mutating
-# the lane's own tree. The script resolves its target as
-# "$SCRIPT_DIR/../tree-sitter-reify", so the two must be copied together.
-#
-# Only grammar.js and package.json are copied in: `tree-sitter generate` needs
-# nothing else, and everything under src/ is an OUTPUT this fixture exists to
-# observe.
-mk_ts_generate_fixture() {
-    local dir="$1"
-    cp -r "$REPO_ROOT/scripts" "$dir/scripts" || return 1
-    mkdir -p "$dir/tree-sitter-reify/src" || return 1
-    cp "$TS_DIR/grammar.js" "$dir/tree-sitter-reify/grammar.js" || return 1
-    if [ -f "$TS_DIR/package.json" ]; then
-        cp "$TS_DIR/package.json" "$dir/tree-sitter-reify/" || return 1
-    fi
-}
-
-# ts_generate_outputs_stamp <fixture-root> — path to the new sibling stamp.
-ts_generate_outputs_stamp() {
-    printf '%s' "$1/tree-sitter-reify/src/.generated_outputs.stamp"
-}
-
-# ts_generate_grammar_stamp <fixture-root> — path to the grammar-hash stamp.
-ts_generate_grammar_stamp() {
-    printf '%s' "$1/tree-sitter-reify/src/.grammar_hash.stamp"
 }
 
 # ts_assert_outputs_manifest_matches_disk <src-dir>
@@ -825,142 +794,6 @@ ts_run_stub_cases() {
 }
 
 # --- Test Cases ---
-
-test_generate_script_exists_and_executable() {
-    # Validates the generation script exists and has execute permission.
-    assert_file_exists "$REPO_ROOT/scripts/tree-sitter-generate.sh" || return 1
-    if [[ ! -x "$REPO_ROOT/scripts/tree-sitter-generate.sh" ]]; then
-        echo ""
-        echo "  ASSERTION FAILED: scripts/tree-sitter-generate.sh is not executable"
-        return 1
-    fi
-}
-
-test_generate_script_fails_without_grammar() {
-    # Negative test: tree-sitter-generate.sh must exit non-zero when
-    # grammar.js is missing, with a clear error message.
-    local grammar="$TS_DIR/grammar.js"
-
-    # The backup lives OUTSIDE the tracked source tree. grammar.js is TRACKED
-    # (unlike the gitignored src/parser.c), so with an in-tree backup, while
-    # this test ran `git status --short` reported BOTH ` D
-    # tree-sitter-reify/grammar.js` — a tracked-file deletion — and an untracked
-    # tree-sitter-reify/grammar.js.bak (`git check-ignore` exits 1 on it; the
-    # .gitignore covers src/parser.c and *.o, not *.bak). The lane cleanliness
-    # guards, the lane audit and scripts/land.sh all read that as a dirty worktree.
-    local bakdir backup
-    bakdir=$(mktemp -d) || return 1
-    backup="$bakdir/grammar.js.orig"
-    # Registered BEFORE the move, so an interrupt in the gap cannot leave the tree
-    # with grammar.js gone and no registered restore — the previous order (move
-    # first, register second) had exactly that window, and here the file at risk
-    # is tracked. Restore is registered AHEAD of the `rm -rf` since cleanup
-    # replays in insertion order. `mv -f` is atomic and self-consuming.
-    CLEANUP_ACTIONS+=("mv -f '$backup' '$grammar'")
-    CLEANUP_ACTIONS+=("rm -rf '$bakdir'")
-    # `|| return 1`: set -e is disabled inside test bodies (the runner invokes them
-    # as `if "$t"; then`), so an unchecked mv would fail silently and the assertion
-    # below would then be checking the script against a grammar.js that is still
-    # present — passing or failing for the wrong reason.
-    mv "$grammar" "$backup" || return 1
-
-    # The script should fail
-    assert_cmd_fails "generate script fails without grammar.js" \
-        "$REPO_ROOT/scripts/tree-sitter-generate.sh" || return 1
-}
-
-test_generate_script_succeeds_normally() {
-    # Positive baseline: tree-sitter-generate.sh should succeed when
-    # grammar.js is present, producing all expected output files.
-    # Skip gracefully when tree-sitter CLI is not installed in this environment.
-    require_tree_sitter_cli || return 0
-    assert_cmd_success "generate script succeeds with grammar.js present" \
-        "$REPO_ROOT/scripts/tree-sitter-generate.sh" || return 1
-
-    # Verify expected output files exist
-    assert_file_exists "$TS_DIR/src/parser.c" || return 1
-    assert_file_exists "$TS_DIR/src/grammar.json" || return 1
-    assert_file_exists "$TS_DIR/src/node-types.json" || return 1
-}
-
-test_gitignore_excludes_generated_files() {
-    # .gitignore must list all tree-sitter generated files.
-    local gitignore="$REPO_ROOT/.gitignore"
-    assert_file_exists "$gitignore" || return 1
-
-    for f in "tree-sitter-reify/src/parser.c" "tree-sitter-reify/src/grammar.json" "tree-sitter-reify/src/node-types.json"; do
-        if ! grep -qF "$f" "$gitignore"; then
-            echo ""
-            echo "  ASSERTION FAILED: .gitignore does not contain $f"
-            return 1
-        fi
-    done
-}
-
-test_generated_files_not_tracked() {
-    # Generated files must NOT be tracked by git.
-    for f in "tree-sitter-reify/src/parser.c" "tree-sitter-reify/src/grammar.json" "tree-sitter-reify/src/node-types.json"; do
-        if [ -n "$(cd "$REPO_ROOT" && git ls-files "$f")" ]; then
-            echo ""
-            echo "  ASSERTION FAILED: $f is tracked by git (should be gitignored)"
-            return 1
-        fi
-    done
-}
-
-test_generate_outputs_are_untracked_and_ignored() {
-    # Every file the real script and CLI write under src/ must be untracked AND
-    # ignored, or a generate dirties the checkout. The set is whatever a real
-    # generate wrote into an empty src/, so a header a future CLI adds is covered.
-    require_tree_sitter_cli || return 0
-
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-    assert_cmd_success "generate" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
-
-    local src="$fix/tree-sitter-reify/src"
-    local -a written=()
-    local f
-    while IFS= read -r f; do
-        written+=("${f#"$src"/}")
-    done < <(find "$src" -type f | LC_ALL=C sort)
-
-    local saw_parser=0 saw_header=0
-    for f in "${written[@]}"; do
-        case "$f" in
-            parser.c) saw_parser=1 ;;
-            tree_sitter/*.h) saw_header=1 ;;
-        esac
-    done
-    if [ "$saw_parser" -eq 0 ] || [ "$saw_header" -eq 0 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: generate wrote no parser.c or no tree_sitter/*.h, so this"
-        echo "  test would be vacuous. Written: ${written[*]}"
-        return 1
-    fi
-
-    local rel tracked=() unignored=()
-    for f in "${written[@]}"; do
-        rel="tree-sitter-reify/src/$f"
-        if git -C "$REPO_ROOT" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
-            tracked+=("$rel")
-        fi
-        if ! git -C "$REPO_ROOT" check-ignore -q -- "$rel"; then
-            unignored+=("$rel")
-        fi
-    done
-    if [ "${#tracked[@]}" -gt 0 ] || [ "${#unignored[@]}" -gt 0 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: tree-sitter generate writes files git owns, so it dirties"
-        echo "  the checkout whenever the CLI's bytes differ from the committed ones."
-        [ "${#tracked[@]}" -eq 0 ] || echo "  tracked:     ${tracked[*]}"
-        [ "${#unignored[@]}" -eq 0 ] || echo "  not ignored: ${unignored[*]}"
-        return 1
-    fi
-}
 
 test_orchestrator_includes_generation() {
     # Since task 3766 the orchestrator runs scripts/verify.sh, so each verify
@@ -1956,7 +1789,6 @@ tree-sitter-reify/build.rs tests/infra/test_tree_sitter_pipeline.sh
 tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_pipeline.sh
 tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_pipeline.sh
 tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_freshness.sh
-scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_pipeline.sh
 scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_generate_stamp.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_pipeline.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_freshness.sh
@@ -1998,362 +1830,6 @@ ROUTES
     return "$rc"
 }
 
-
-test_generate_writes_a_content_manifest_for_its_outputs() {
-    # (a) `#6992`. Until now the script wrote ONE stamp — sha256(grammar.js) —
-    # and then declared "up to date" on nothing more than the three outputs
-    # EXISTING. Nothing attested their bytes, so a parser.c belonging to a
-    # different grammar rode along on a stamp that was, in its own terms,
-    # perfectly correct.
-    require_tree_sitter_cli || return 0
-
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-    assert_cmd_success "generate script succeeds in a throwaway fixture" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
-
-    # Exactly the three EXPECTED_OUTPUTS, sorted, every hash matching the file
-    # actually on disk — checked by the SAME verifier that checks the manifest
-    # build.rs writes (see ts_assert_outputs_manifest_matches_disk).
-    ts_assert_outputs_manifest_matches_disk "$fix/tree-sitter-reify/src" || return 1
-}
-
-test_generate_keeps_the_grammar_stamp_format_intact() {
-    # (b) FORMAT GUARD. `.generated_outputs.stamp` is a SIBLING, not a widening
-    # of `.grammar_hash.stamp`, precisely because three live consumers assert
-    # that file is exactly 64 hex characters equal to sha256(grammar.js):
-    # scripts/test_tree_sitter_generate.sh, and tests/infra/test_verify_semaphore_e2e.sh
-    # in two places. Pinned here so the new stamp cannot quietly annex the old one.
-    require_tree_sitter_cli || return 0
-
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-    assert_cmd_success "generate script succeeds in a throwaway fixture" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
-
-    local stamp content expected
-    stamp=$(ts_generate_grammar_stamp "$fix")
-    assert_file_nonempty "$stamp" || return 1
-    content=$(cat "$stamp")
-    if ! [[ "$content" =~ ^[0-9a-f]{64}$ ]]; then
-        echo ""
-        echo "  ASSERTION FAILED: .grammar_hash.stamp must stay exactly 64 hex chars"
-        echo "  got: $content"
-        return 1
-    fi
-    expected=$(ts_sha256 "$fix/tree-sitter-reify/grammar.js") || {
-        echo ""; echo "  SKIP: no sha256sum/shasum on PATH"; return 0
-    }
-    if [ "$content" != "$expected" ]; then
-        echo ""
-        echo "  ASSERTION FAILED: .grammar_hash.stamp must equal sha256(grammar.js)"
-        echo "  stamp:    $content"
-        echo "  expected: $expected"
-        return 1
-    fi
-}
-
-test_generate_regenerates_when_parser_c_is_corrupt() {
-    # (c) THE MEASURED STATE, driven through the real script.
-    #
-    # Corrupt src/parser.c while leaving .grammar_hash.stamp perfectly correct,
-    # then re-run WITHOUT --force. Before #6992 the script printed "up to date
-    # (grammar.js unchanged)" and exited 0, because its staleness check asked
-    # only whether the outputs EXISTED. That is the false GREEN both measurements
-    # hit: a stamp that is true about grammar.js and silent about the parser.
-    require_tree_sitter_cli || return 0
-
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-    assert_cmd_success "baseline generate" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
-
-    local parser="$fix/tree-sitter-reify/src/parser.c"
-    local good
-    good=$(ts_sha256 "$parser") || { echo "  SKIP: no sha256sum/shasum on PATH"; return 0; }
-
-    printf '\n/* task 6992 probe — bytes from another grammar */\n' >> "$parser"
-
-    local out
-    out=$(bash "$fix/scripts/tree-sitter-generate.sh" 2>&1) || {
-        echo ""
-        echo "  ASSERTION FAILED: re-run exited non-zero"
-        echo "$out"
-        return 1
-    }
-    if grep -q "up to date" <<< "$out"; then
-        echo ""
-        echo "  ASSERTION FAILED: script claimed 'up to date' with a corrupt parser.c"
-        echo "  The grammar hash still matches, so only a CONTENT check can see this."
-        echo "$out"
-        return 1
-    fi
-    if ! grep -q "generated parser files" <<< "$out"; then
-        echo ""
-        echo "  ASSERTION FAILED: script did not regenerate"
-        echo "$out"
-        return 1
-    fi
-
-    local after
-    after=$(ts_sha256 "$parser")
-    if [ "$after" != "$good" ]; then
-        echo ""
-        echo "  ASSERTION FAILED: parser.c was not restored to its correct bytes"
-        echo "  before probe: $good"
-        echo "  after re-run: $after"
-        return 1
-    fi
-}
-
-test_generate_regenerates_when_a_header_is_missing() {
-    # The transition state #9741 creates: git deletes the formerly tracked
-    # src/tree_sitter/*.h on update while parser.c and both stamps survive and
-    # still attest. A run WITHOUT --force must regenerate, or scanner.c and
-    # parser.c fail to compile against the missing headers.
-    #
-    # The header set comes from what the real CLI wrote, not from the script's
-    # own list, so a CLI that adds a header the script does not know turns this red.
-    require_tree_sitter_cli || return 0
-
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-    assert_cmd_success "baseline generate" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
-
-    local hdr_dir="$fix/tree-sitter-reify/src/tree_sitter"
-    local -a headers=()
-    local h
-    for h in "$hdr_dir"/*.h; do
-        [ -f "$h" ] && headers+=("${h##*/}")
-    done
-    if [ "${#headers[@]}" -eq 0 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: the baseline generate wrote no src/tree_sitter/*.h"
-        return 1
-    fi
-
-    local victim out
-    for victim in "${headers[@]/#/$hdr_dir/}" "$hdr_dir"; do
-        rm -rf "$victim"
-        out=$(bash "$fix/scripts/tree-sitter-generate.sh" 2>&1) || {
-            echo ""
-            echo "  ASSERTION FAILED: re-run after removing ${victim#"$fix"/} exited non-zero"
-            echo "$out"
-            return 1
-        }
-        if grep -q "up to date" <<< "$out" || ! grep -q "generated parser files" <<< "$out"; then
-            echo ""
-            echo "  ASSERTION FAILED: script did not regenerate with ${victim#"$fix"/} missing"
-            echo "  Both stamps still attest grammar.js and the grammar outputs, so only an"
-            echo "  existence check on the generated headers can see this."
-            echo "$out"
-            return 1
-        fi
-        for h in "${headers[@]}"; do
-            if [ ! -f "$hdr_dir/$h" ]; then
-                echo ""
-                echo "  ASSERTION FAILED: src/tree_sitter/$h absent after the regeneration that"
-                echo "  followed removing ${victim#"$fix"/}"
-                return 1
-            fi
-        done
-    done
-}
-
-test_generate_refuses_to_stamp_when_the_cli_writes_no_header() {
-    # The post-generate check's header arm. A real CLI always writes the
-    # headers, so only a stub that exits 0 having written the three grammar
-    # outputs alone reaches it — the shape a CLI that stops writing a header
-    # would leave. Stamping that tree would report success and then regenerate
-    # on every later run, since the headers stay missing.
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-
-    local stubdir
-    stubdir=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$stubdir'")
-    cat > "$stubdir/tree-sitter" <<'STUB'
-#!/bin/sh
-touch src/parser.c src/grammar.json src/node-types.json
-exit 0
-STUB
-    chmod +x "$stubdir/tree-sitter"
-
-    local err rc=0
-    err=$( export PATH="$stubdir:$PATH"
-           bash "$fix/scripts/tree-sitter-generate.sh" --force 2>&1 >/dev/null ) || rc=$?
-    if [ "$rc" -eq 0 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: generate script exited 0 though the CLI wrote no header"
-        return 1
-    fi
-    if ! grep -q "did not produce src/tree_sitter/" <<< "$err"; then
-        echo ""
-        echo "  ASSERTION FAILED: the failure does not name the missing src/tree_sitter/ header"
-        echo "$err"
-        return 1
-    fi
-
-    local st
-    for st in "$(ts_generate_grammar_stamp "$fix")" "$(ts_generate_outputs_stamp "$fix")"; do
-        if [ -f "$st" ]; then
-            echo ""
-            echo "  ASSERTION FAILED: $st written over a tree missing its headers"
-            return 1
-        fi
-    done
-}
-
-test_generate_failure_leaves_no_stamp_vouching_for_deleted_outputs() {
-    # (d) A generate that fails must leave NEITHER stamp. _cleanup_partial_outputs
-    # already deletes the three outputs on both error branches; a stamp surviving
-    # that deletion would vouch for files that no longer exist, and the next run
-    # would have to be lucky rather than correct.
-    require_tree_sitter_cli || return 0
-
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-    assert_cmd_success "baseline generate" \
-        bash "$fix/scripts/tree-sitter-generate.sh" --force || return 1
-    assert_file_exists "$(ts_generate_grammar_stamp "$fix")" || return 1
-    assert_file_exists "$(ts_generate_outputs_stamp "$fix")" || return 1
-
-    # A stub tree-sitter that writes partial outputs and then fails — the same
-    # shape scripts/test_tree_sitter_generate.sh Test 17 uses.
-    local stubdir
-    stubdir=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$stubdir'")
-    cat > "$stubdir/tree-sitter" <<'STUB'
-#!/bin/sh
-touch src/parser.c src/grammar.json src/node-types.json
-exit 1
-STUB
-    chmod +x "$stubdir/tree-sitter"
-
-    # Force, so the (now content-aware) staleness check cannot short-circuit the
-    # run before the stub is ever reached.
-    ( export PATH="$stubdir:$PATH"; bash "$fix/scripts/tree-sitter-generate.sh" --force ) \
-        >/dev/null 2>&1 && {
-        echo ""
-        echo "  ASSERTION FAILED: generate script exited 0 despite a failing tree-sitter"
-        return 1
-    }
-
-    local st
-    for st in "$(ts_generate_grammar_stamp "$fix")" "$(ts_generate_outputs_stamp "$fix")"; do
-        if [ -f "$st" ]; then
-            echo ""
-            echo "  ASSERTION FAILED: $st survived a failed generate"
-            echo "  _cleanup_partial_outputs deleted the outputs; a stamp left behind now"
-            echo "  vouches for files that do not exist."
-            return 1
-        fi
-    done
-}
-
-test_generate_keeps_its_outputs_when_attestation_fails() {
-    # (`#6992` amendment pass) A hasher that fails on ONE file must not cost the
-    # run its outputs.
-    #
-    # _write_stamps used to be both FATAL and DESTRUCTIVE: one failed hash ran
-    # _cleanup_partial_outputs — deleting parser.c, grammar.json, node-types.json
-    # AND both stamps — then exited 1. So a multi-second `tree-sitter generate`
-    # that had already SUCCEEDED was thrown away, and every caller (build.rs,
-    # hooks/project-checks, verify) hard-failed, over a fault that is transient by
-    # nature: a fork/EMFILE spike spawning the hasher under the parallel-cargo
-    # load this host routinely builds at. _hash_one's retry ladder absorbs the
-    # ordinary spike; this pins what happens when even the retries lose.
-    #
-    # UNPROVEN is already the safe state. Outputs with no manifest beside them
-    # are read as STALE by tree-sitter-generate.sh's _stamp_is_current, so the
-    # next run regenerates unprompted. Deleting a good parser.c buys nothing
-    # that leaving it unstamped does not already buy. build_support.rs's
-    # write_generation_stamps makes the same never-fatal choice for build.rs's
-    # own copy in $OUT_DIR/src.
-    require_tree_sitter_cli || return 0
-
-    local fix
-    fix=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$fix'")
-    mk_ts_generate_fixture "$fix" || return 1
-
-    # A sha256sum that fails for parser.c ONLY, delegating every other file to
-    # the real binary. Scoping it to one file is load-bearing: a hasher that
-    # fails for EVERY file aborts at the script's `GRAMMAR_HASH=$(compute_sha256
-    # grammar.js | ...)` line under `set -euo pipefail`, long before anything is
-    # generated, and so never reaches the path under test. portable_sha256
-    # prefers sha256sum whenever it resolves, so shadowing that one name is
-    # enough — shasum is never consulted.
-    local real_sha shim
-    real_sha=$(command -v sha256sum) || {
-        echo "  SKIP: no sha256sum on PATH"; return 0
-    }
-    shim=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$shim'")
-    cat > "$shim/sha256sum" <<STUB
-#!/bin/sh
-for a in "\$@"; do
-    case "\$a" in *parser.c) exit 1 ;; esac
-done
-exec "$real_sha" "\$@"
-STUB
-    chmod +x "$shim/sha256sum"
-
-    local out rc=0
-    out=$( export PATH="$shim:$PATH"
-           bash "$fix/scripts/tree-sitter-generate.sh" --force 2>&1 ) || rc=$?
-    if [ "$rc" -ne 0 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: an unhashable output must not fail the run (exit $rc)"
-        echo "  --- script output ---"; printf '%s\n' "$out"; echo "  --- end ---"
-        return 1
-    fi
-
-    local f
-    for f in parser.c grammar.json node-types.json; do
-        if [ ! -s "$fix/tree-sitter-reify/src/$f" ]; then
-            echo ""
-            echo "  ASSERTION FAILED: src/$f was destroyed by a failed attestation"
-            echo "  The generate SUCCEEDED; only the stamp write did not."
-            echo "  --- script output ---"; printf '%s\n' "$out"; echo "  --- end ---"
-            return 1
-        fi
-    done
-
-    # Non-vacuity: the run must actually have taken the failure path, not
-    # silently hashed parser.c after all. Both stamps gone is that evidence —
-    # and it is also the contract, since a surviving stamp would vouch for bytes
-    # nothing verified.
-    local st
-    for st in "$(ts_generate_grammar_stamp "$fix")" "$(ts_generate_outputs_stamp "$fix")"; do
-        if [ -f "$st" ]; then
-            echo ""
-            echo "  ASSERTION FAILED: $st survived an attestation that could not hash"
-            echo "  the outputs — it vouches for bytes nothing verified."
-            return 1
-        fi
-    done
-
-    if ! printf '%s\n' "$out" | grep -q 'could not be attested'; then
-        echo ""
-        echo "  ASSERTION FAILED: the run must say the outputs went unattested"
-        echo "  --- script output ---"; printf '%s\n' "$out"; echo "  --- end ---"
-        return 1
-    fi
-}
 
 test_fixture_build_fails_on_a_cold_registry() {
     # A fixture crate whose cc cannot resolve is a FAIL, never a SKIP (#10001): the
@@ -2845,24 +2321,9 @@ test_freshness_detects_and_repairs_a_stale_archive() {
     fi
 }
 
-test_generate_fixture_helper_allocates_no_temp_of_its_own() {
-    # A fixture helper fills the empty dir its caller made and registered for
-    # cleanup, and allocates nothing else. The old shape mktemp'd inside the
-    # helper and appended its `rm -rf` to CLEANUP_ACTIONS there; every caller ran
-    # it as `fix=$(helper)`, so that append died with the command-substitution
-    # subshell and each run leaked a full copy of scripts/ into /tmp (#10044).
-    # What a helper allocates is observable: it is whatever lands under TMPDIR.
-    local target
-    target=$(mktemp -d) || return 1
-    CLEANUP_ACTIONS+=("rm -rf '$target'")
-
-    ts_assert_fills_only_given_dir "$target" mk_ts_generate_fixture "$target" || return 1
-    assert_file_exists "$target/scripts/tree-sitter-generate.sh" || return 1
-    assert_file_exists "$target/tree-sitter-reify/grammar.js" || return 1
-}
-
 test_verify_fixture_helper_allocates_no_temp_of_its_own() {
-    # The same contract as test_generate_fixture_helper_allocates_no_temp_of_its_own,
+    # The same contract as test_tree_sitter_generate_stamp.sh's
+    # test_generate_fixture_helper_allocates_no_temp_of_its_own,
     # for the verify fixture. Its dir must also come out a git repo with docs/:
     # the cases that stage files into it need both.
     local target
@@ -2881,7 +2342,8 @@ test_verify_fixture_helper_allocates_no_temp_of_its_own() {
 }
 
 test_masked_path_dir_helper_allocates_no_temp_of_its_own() {
-    # The same contract as test_generate_fixture_helper_allocates_no_temp_of_its_own,
+    # The same contract as test_tree_sitter_generate_stamp.sh's
+    # test_generate_fixture_helper_allocates_no_temp_of_its_own,
     # for the PATH shim. Its dir must also be a faithful mask: the named binary
     # gone, the rest of the toolchain still resolving.
     local target
