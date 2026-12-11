@@ -276,6 +276,10 @@ STAGED_SCENARIOS = {
         lambda c: c.stage("tests/prd-gate/corpus-probe-set.json"),
         {"run_rust": 1},
     ),
+    "non-json under plans/ stays conservative": (
+        lambda c: c.stage("plans/zz-scope-record.txt"),
+        {"run_rust": 1},
+    ),
     "OCCT set read from its lib": (_declare_reify_doc_occt, {"run_occt_gate": 1}),
 }
 

@@ -3,8 +3,8 @@
 ``attribute(path)`` returns a ``PathFacts``: whether the path is a C4
 workspace global, the crates it seeds, the crates it unions into a closure's
 result (a manifest's crate-DAG gate), whether it is inert (documentation,
-configuration, or a machine-written record under plans/), and which tree it
-lies in. The facts are independent; precedence between them belongs to each
+configuration, or a JSON record under plans/; the list is ``_INERT_GLOBS``),
+and which tree it lies in. The facts are independent; precedence between them belongs to each
 consumer. ``compile_closure`` is the cargo-accurate compile closure over
 ``cargo metadata``. Rules and rationale:
 docs/prds/verify-scope-contract.md §3.
