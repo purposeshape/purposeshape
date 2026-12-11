@@ -12,3 +12,4 @@ pub mod fmt_json;
 pub mod fmt_markdown;
 pub mod model;
 pub(crate) mod util;
+pub(crate) mod view;

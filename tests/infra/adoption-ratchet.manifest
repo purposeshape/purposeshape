@@ -195,3 +195,5 @@ private-harness | ^(PASS|PASS_COUNT)=0 | tests/infra/test_*.sh | 1 | ο #8725
 # so no member prints a private failure label. private-harness cannot see a
 # harness whose counters are a runner's locals rather than PASS_COUNT.
 private-assert-label | ASSERTION FAILED | tests/infra/test_*.sh | 0 | ο #8725
+# reify-doc-cross-ref-index: the formatters share one CrossRefIndex, crates/reify-doc/src/view.rs.
+reify-doc-cross-ref-index | struct CrossRefIndex | crates/reify-doc/src/*.rs | 1 | K9-D5 #9277
