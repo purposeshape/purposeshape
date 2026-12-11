@@ -7481,9 +7481,9 @@ mod tests {
             &HashSet::new(),
         );
         assert!(
-            !matches!(result, Some(Type::Enum(_))),
-            "an applied `Result<Length>` must NOT short-circuit to Type::Enum — the \
-             generic-enum Applied path depends on this staying unresolved here; got {result:?}"
+            result.is_none(),
+            "an applied `Result<Length>` must stay unresolved here — the generic-enum \
+             Applied path in entity.rs depends on it; got {result:?}"
         );
 
         // (b) structure-with-args shape: the existing Applied arm still wins.

@@ -37,6 +37,8 @@
 //!   implementation: a PRELUDE enum must not shadow a LOCAL structure, the stdlib
 //!   `Fit` structure must stay reachable from a module with no local `enum Fit`,
 //!   and a same-module `structure def N` must still beat a same-module `enum N`.
+//!   [`generic_local_enum_does_not_shadow_prelude_structure`] (RED before the shadow
+//!   set filtered out generic enums) adds that a GENERIC local enum stays out of it.
 //! * **Payload-axis no-overreach guards (green on main AND after, #6394)** —
 //!   [`prelude_enum_does_not_shadow_local_structure_in_payload`],
 //!   [`payload_field_of_prelude_structure_name_unaffected_without_local_enum`] and
@@ -427,6 +429,56 @@ structure def Consumer {
         Type::StructureRef("Fit".to_string()),
         "a same-module `structure def Fit` must still beat a same-module \
          `enum Fit`; got {f:?}"
+    );
+}
+
+/// A GENERIC local enum never enters the shadow set (PRD
+/// `docs/prds/v0_6/enum-shadow-coherence.md` boundary row 7). The override
+/// collapses a bare name to the arity-erased `Type::Enum(N)`, which is wrong
+/// for a generic enum: its bare `Fit` must fall to the prelude
+/// `std.tolerancing` structure, and its applied `Fit<Length>` must keep its
+/// args as `Type::Applied`.
+#[test]
+fn generic_local_enum_does_not_shadow_prelude_structure() {
+    const SOURCE: &str = r#"
+module test.generic_enum_vs_prelude_structure
+
+enum Fit<T> { A { v: T }, B }
+
+structure def Consumer {
+    param f: Fit
+    param g: Fit<Length>
+}
+"#;
+    let module = compile_source_with_stdlib(SOURCE);
+
+    let f = param_cell_type(&module, "Consumer", "f");
+    assert_eq!(
+        f,
+        Type::StructureRef("Fit".to_string()),
+        "the bare name of a GENERIC local `enum Fit<T>` must not be shadowed; \
+         `param f : Fit` must reach the prelude structure def; got {f:?}"
+    );
+
+    let arity: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("enum `Fit` expects"))
+        .collect();
+    assert!(
+        arity.is_empty(),
+        "a bare `Fit` must not be routed through the generic-enum arity check; \
+         got: {arity:?}"
+    );
+
+    let g = param_cell_type(&module, "Consumer", "g");
+    assert_eq!(
+        g,
+        Type::Applied {
+            name: "Fit".to_string(),
+            args: vec![Type::length()],
+        },
+        "the applied `Fit<Length>` must keep its args as Type::Applied; got {g:?}"
     );
 }
 
