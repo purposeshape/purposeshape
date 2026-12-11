@@ -471,4 +471,29 @@ mod tests {
             }
         }
     }
+
+    /// The shared revolve validator refuses, with its own message, inputs
+    /// just inside each C++ revolve floor, so a user never sees the C++ text.
+    #[test]
+    fn revolve_rust_layer_rejects_what_the_cpp_floors_reject() {
+        use crate::floor_constants::{CPP_ANGLE_ABS_MIN, CPP_AXIS_MAG_SQ_MIN};
+
+        let tiny_axis = [0.0, 0.0, (0.99 * CPP_AXIS_MAG_SQ_MIN).sqrt()];
+        match validate_revolve_params([0.0; 3], tiny_axis, 1.0) {
+            Err(GeometryError::OperationFailed(m)) => assert!(
+                m.contains("revolve axis_dir must not be zero-length"),
+                "axis inside the C++ floor: {m}"
+            ),
+            other => panic!("axis inside the C++ floor: expected OperationFailed, got {other:?}"),
+        }
+
+        let tiny_angle = 0.99 * CPP_ANGLE_ABS_MIN;
+        match validate_revolve_params([0.0; 3], [0.0, 0.0, 1.0], tiny_angle) {
+            Err(GeometryError::OperationFailed(m)) => assert!(
+                m.contains("revolve angle must not be zero"),
+                "angle inside the C++ floor: {m}"
+            ),
+            other => panic!("angle inside the C++ floor: expected OperationFailed, got {other:?}"),
+        }
+    }
 }
