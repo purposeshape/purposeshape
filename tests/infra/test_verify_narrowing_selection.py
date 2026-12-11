@@ -13,8 +13,9 @@ the closure, the narrowing, the vitest lane and the selective-infra leaves,
 degraded inputs included, must read the same in both. Both projections render
 one plan, so agreement alone pins no selector: each scenario also states the
 narrowing or the leaves it must produce. The kloc crate set is probed through
-the lib function the planner calls, harness_layout_consolidatable_crates. The reify-audit predicate copies
-are tests/infra/test_verify_selector_copies.py's.
+the lib function the planner calls, harness_layout_consolidatable_crates. The lock-charter leaf is
+probed through the allowlist of the guard the planner asks, scripts/lock-charter-guard.sh. The reify-audit
+predicate copies are tests/infra/test_verify_selector_copies.py's.
 
 The shared clone, the hermetic env and the side-by-side runner live in
 tests/infra/scope_record_harness.py. The clone replays `cargo metadata`
@@ -65,6 +66,11 @@ INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 MAPPED_ARTIFACT = "scripts/verify-pipeline-guard.sh"
 MAPPED_ARTIFACT_LEAF = "tests/infra/test_verify_pipeline_guard.sh"
 CLOSURE_WITH_GUI = "crates/reify-eval/src/lib.rs"
+WARNING_PREFIX = "verify.sh: WARNING — "
+LOCK_CHARTER_GUARD = "scripts/lock-charter-guard.sh"
+LOCK_CHARTER_EXTS = re.compile(r'^_EXTS="', re.MULTILINE)
+OFF_ALLOWLIST_EXTENSION = "zzprobe"
+OFF_ALLOWLIST_PATH = f"docs/zz-probe.{OFF_ALLOWLIST_EXTENSION}"
 
 
 def tearDownModule():
@@ -230,15 +236,30 @@ def branch_commit(*paths, removed=()):
     return change
 
 
+def branch_rename(source, destination):
+    """Start a branch at HEAD, then commit `git mv source destination`."""
+
+    def change(clone):
+        clone.start_branch()
+        clone.git("mv", "--", source, destination)
+        clone.commit("scope-record probe: branch rename")
+
+    return change
+
+
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
 KLOC = (KLOC_LEAF, {})
 PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
 PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
+LOCK_CHARTER = ("tests/infra/test_lock_charter_guard.sh", {})
 STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
 SELECTOR_LEAF_GLOBS = frozenset(
-    glob for glob, _ in (PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, KLOC, PDIAG, PDOCCOVER)
+    glob
+    for glob, _ in (
+        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, KLOC, PDIAG, PDOCCOVER, LOCK_CHARTER
+    )
 )
 
 
@@ -266,8 +287,12 @@ SELECTION_SCENARIOS = {
     ),
     "staged docs only": SelectionScenario("staged", staged(DOCS_PATH), STAGED_WHOLE_TREE),
     "staged upper-case extension": SelectionScenario(
-        "staged", staged("docs/Probe.TS"), (PTODO_STAGED, *STAGED_WHOLE_TREE)
+        "staged", staged("docs/Probe.TS"), (PTODO_STAGED, *STAGED_WHOLE_TREE, LOCK_CHARTER)
     ),
+    "staged added path outside the allowlist": SelectionScenario(
+        "staged", staged(OFF_ALLOWLIST_PATH), (*STAGED_WHOLE_TREE, LOCK_CHARTER)
+    ),
+    "staged added allowlisted path": SelectionScenario("staged", staged("docs/zz-probe.md"), STAGED_WHOLE_TREE),
     "staged deletion": SelectionScenario(
         "staged",
         lambda c: c.git("rm", "-q", "--", "crates/reify-doc/src/util.rs"),
@@ -303,6 +328,15 @@ SELECTION_SCENARIOS = {
     ),
     "branch-only rust change": SelectionScenario(
         "branch", branch_commit("crates/reify-doc/src/lib.rs"), (PDIAG,)
+    ),
+    "branch added path outside the allowlist": SelectionScenario(
+        "branch", branch_commit(OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)
+    ),
+    "branch added extensionless path outside the allowlist": SelectionScenario(
+        "branch", branch_commit("docs/zz-probe-extensionless"), (LOCK_CHARTER,)
+    ),
+    "branch renamed to a path outside the allowlist": SelectionScenario(
+        "branch", branch_rename(DOCS_PATH, OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)
     ),
     "scope all": SelectionScenario("all", None),
 }
@@ -392,6 +426,61 @@ class TestInfraSelectionMatchesPlanText(InClone):
         lines = py.stderr.splitlines()
         self.assertEqual(len(lines), 1, py.stderr)
         self.assertTrue(lines[0].startswith(f"verify.sh: WARNING — {INFRA_MAP} is unreadable ("), lines[0])
+
+
+def warnings_naming(outcome, *parts):
+    """The outcome's stderr warning lines that carry every one of `parts`."""
+    return [
+        line
+        for line in outcome.stderr.splitlines()
+        if line.startswith(WARNING_PREFIX) and all(part in line for part in parts)
+    ]
+
+
+ADDS_OFF_ALLOWLIST_PATH = {"staged": staged(OFF_ALLOWLIST_PATH), "branch": branch_commit(OFF_ALLOWLIST_PATH)}
+
+
+class TestLockCharterSelectionFollowsTheAllowlist(InClone):
+    """A diff adding a path scripts/lock-charter-guard.sh rejects selects the guard's test, and
+    names the path; once the guard's allowlist takes the extension, the same diff selects nothing."""
+
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
+
+    def selected(self, scope, env=None):
+        """(the record's leaves, the direct outcome), after the record==text-plan and stderr checks."""
+        record, py, shim = self.side_by_side(scope, env)
+        leaves = python_leaves(record)
+        self.assertEqual(leaves, plan_leaves(shim.stdout), f"{scope}: record vs text-plan leaves")
+        self.assert_record_stderr_within_plan_stderr(py, shim, scope)
+        return leaves, py
+
+    def allow_extension(self, extension):
+        """Commit the clone's guard with `extension` first on its _EXTS allowlist."""
+        guard = self.clone.root / LOCK_CHARTER_GUARD
+        text, count = LOCK_CHARTER_EXTS.subn(f'_EXTS="{extension} ', guard.read_text(encoding="utf-8"))
+        self.assertEqual(count, 1, "premise: the guard has one _EXTS assignment")
+        guard.write_text(text, encoding="utf-8")
+        self.clone.git("add", "--", LOCK_CHARTER_GUARD)
+        self.clone.commit(f"scope-record probe: the lock-charter allowlist takes {extension}")
+
+    def test_the_leaf_follows_the_allowlist(self):
+        for scope, change in ADDS_OFF_ALLOWLIST_PATH.items():
+            with self.subTest(scope=scope):
+                self.clone.reset()
+                change(self.clone)
+                leaves, py = self.selected(scope)
+                self.assertIn(LOCK_CHARTER, leaves)
+                self.assertTrue(
+                    warnings_naming(py, OFF_ALLOWLIST_PATH, LOCK_CHARTER_GUARD),
+                    f"a warning names the rejected path and the guard:\n{py.stderr}",
+                )
+
+                self.clone.reset()
+                self.allow_extension(OFF_ALLOWLIST_EXTENSION)
+                change(self.clone)
+                leaves, py = self.selected(scope)
+                self.assertNotIn(LOCK_CHARTER, leaves)
+                self.assertNotIn(OFF_ALLOWLIST_PATH, py.stderr)
 
 
 class TestHarnessKlocSetIsTheLibs(InClone):
