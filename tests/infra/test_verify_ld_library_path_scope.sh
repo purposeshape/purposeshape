@@ -70,9 +70,8 @@ _scrubbed_commit_all() {
         -c commit.gpgsign=false commit -q -m "$2"
 }
 
-# Host OCCT dirs — the two apply_env() may prepend (scripts/verify.sh).
-# Named once so the Section-A reconstruction below and the Section-B sqlite3
-# probe cannot drift apart.
+# Host OCCT dirs named for the Section-B sqlite3 probe and Section F's label
+# (the cargo-target class itself is pinned in Section G).
 SNAP_OCCT_LIB="/snap/freecad/current/usr/lib"
 DEPS_OCCT_LIB="/opt/reify-deps/lib"
 
@@ -148,20 +147,22 @@ assert "captured ambient is EXACTLY the pinned pre-OCCT loader path (capture mus
     test "$AMBIENT_VAL" = "$LD_AMBIENT_SENTINEL"
 
 # (d) The other half of the same invariant: the process-wide export IS that
-# captured value with only the OCCT dirs prepended. Reconstructed from
-# apply_env()'s OWN two host conditions so it stays correct on a host with
-# neither OCCT dir — where nothing is prepended and final == ambient is the
-# RIGHT answer. That case is exactly why a bare "ambient != final" assertion
-# cannot be used: it would go red on every OCCT-less host. Fork-free glob
-# rather than `ls` (esc-4574-42 house style); an unmatched glob leaves the
-# literal pattern, which `-e` rejects.
-_expect_final="$LD_AMBIENT_SENTINEL"
-[ -d "$SNAP_OCCT_LIB" ] && _expect_final="$SNAP_OCCT_LIB${_expect_final:+:$_expect_final}"
-_tk_glob=( "$DEPS_OCCT_LIB"/libTKernel.so* )
-if [ -d "$DEPS_OCCT_LIB" ] && [ -e "${_tk_glob[0]}" ]; then
-    _expect_final="$DEPS_OCCT_LIB${_expect_final:+:$_expect_final}"
-fi
-assert "post-prepend LD_LIBRARY_PATH == <OCCT dirs present on this host> ++ captured ambient (so the captured value is the pre-OCCT path verbatim and the scrub restores it faithfully; expected '$_expect_final', got '$FINAL_VAL')" \
+# captured value with only the cargo-target class's dirs prepended. The dirs
+# come from the helper itself (scripts/lib_native_ld_path.sh), not from a
+# re-derivation of its rule here: Section G pins which dirs the class picks,
+# and this assert's subject is only the capture-then-prepend ordering. A host
+# where the class yields no dir expects final == ambient, which is exactly
+# why a bare "ambient != final" assertion cannot be used. The helper call is
+# unpiped and its rc is asserted, so a broken helper fails here rather than
+# silently emptying the expectation.
+_class_rc=0
+_class_dirs=$(bash -c 'set -euo pipefail; source "$1"; native_ld_path_dirs cargo-target' \
+    _ "$REPO_ROOT/scripts/lib_native_ld_path.sh") || _class_rc=$?
+assert "native_ld_path_dirs cargo-target exits 0 (the expectation below is built from it; rc $_class_rc)" \
+    test "$_class_rc" -eq 0
+_class_joined="${_class_dirs//$'\n'/:}"
+_expect_final="${_class_joined:+$_class_joined:}$LD_AMBIENT_SENTINEL"
+assert "post-prepend LD_LIBRARY_PATH == the cargo-target class dirs (lib_native_ld_path.sh) ++ captured ambient (so the captured value is the pre-OCCT path verbatim and the scrub restores it faithfully; expected '$_expect_final', got '$FINAL_VAL')" \
     test "$FINAL_VAL" = "$_expect_final"
 
 # ---------------------------------------------------------------------------
@@ -584,9 +585,11 @@ assert "every subprocess verify.sh forks during scope decision and plan construc
 # (task 8654).
 #
 # The helper decides, per consumer class, which native-dep dirs a process puts
-# on LD_LIBRARY_PATH. Its two roots are read at CALL time from
-# REIFY_NATIVE_LD_SNAP_DIR / REIFY_NATIVE_LD_DEPS_DIR, so every case points
-# them at fixture dirs and asserts by EQUALITY, whatever this host installs.
+# on LD_LIBRARY_PATH. Its THREE roots are read at CALL time from
+# REIFY_NATIVE_LD_SNAP_DIR / REIFY_NATIVE_LD_DEPS_DIR /
+# REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS, so every case points them at fixture dirs
+# and asserts by EQUALITY, whatever this host installs (G12 and G13 alone read
+# the real system dirs, on purpose).
 # Each case runs in a `set -euo pipefail` child because the launchers that
 # source the lib run under those options: an absent-dir path returning
 # non-zero would abort them.
@@ -600,46 +603,78 @@ NLP_SNAP="$NLP_FIX/snap"
 NLP_DEPS_TK="$NLP_FIX/deps-tk"
 NLP_DEPS_EMPTY="$NLP_FIX/deps-empty"
 NLP_ABSENT="$NLP_FIX/absent"
-mkdir -p "$NLP_SNAP" "$NLP_DEPS_TK" "$NLP_DEPS_EMPTY"
+# Fake system OCCT lib dirs: none at all, one laid out as apt lays it out (the
+# dev link libTKernel.so beside the runtime soname), and the runtime soname
+# alone (no dev link).
+NLP_SYSTEM_BARE="$NLP_FIX/system-bare"
+NLP_SYSTEM_OCCT="$NLP_FIX/system-occt"
+NLP_SYSTEM_RUNTIME_ONLY="$NLP_FIX/system-runtime-only"
+mkdir -p "$NLP_SNAP" "$NLP_DEPS_TK" "$NLP_DEPS_EMPTY" \
+    "$NLP_SYSTEM_BARE" "$NLP_SYSTEM_OCCT" "$NLP_SYSTEM_RUNTIME_ONLY"
 : > "$NLP_DEPS_TK/libTKernel.so.7.9"
+: > "$NLP_SYSTEM_OCCT/libTKernel.so.7.8"
+ln -s libTKernel.so.7.8 "$NLP_SYSTEM_OCCT/libTKernel.so"
+: > "$NLP_SYSTEM_RUNTIME_ONLY/libTKernel.so.7.8"
 
-# The marker _nlp_exec takes for "run with LD_LIBRARY_PATH unset", and the
-# value a child prints when it is still unset (exported to every child).
+# The marker _nlp_exec_sys takes for "run with this variable unset", and the
+# value a child prints when LD_LIBRARY_PATH is still unset (exported to every
+# child).
 NLP_UNSET="<UNSET>"
 
 NLP_CHILD_CALL='set -euo pipefail; source "$1"; shift; "$@"'
 NLP_CHILD_PREPEND='set -euo pipefail; source "$1"; native_ld_path_prepend "$2"; printf "%s" "${LD_LIBRARY_PATH-$NLP_UNSET}"'
 NLP_PRINT_LD='printf "%s" "${LD_LIBRARY_PATH-$NLP_UNSET}"'
 
-# _nlp_exec <snap-root> <deps-root> <inherited LD_LIBRARY_PATH | $NLP_UNSET>
-#           <cmd...>
+# _nlp_exec_sys <system-dirs | $NLP_UNSET> <snap-root> <deps-root>
+#               <inherited LD_LIBRARY_PATH | $NLP_UNSET> <cmd...>
 # Runs cmd unpiped under exactly those roots and that inherited loader path,
 # leaving _NLP_OUT / _NLP_ERR / _NLP_RC in this shell (main-shell globals, as
-# count_plan_lines does).
+# count_plan_lines does). $NLP_UNSET as <system-dirs> leaves
+# REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS unset, so the helper reads its default.
 _NLP_OUT=""
 _NLP_ERR=""
 _NLP_RC=0
-_nlp_exec() {
-    local snap="$1" deps="$2" inherited="$3"
-    shift 3
-    local -a env_cmd=(env -u LD_LIBRARY_PATH)
-    if [ "$inherited" != "$NLP_UNSET" ]; then
-        env_cmd=(env LD_LIBRARY_PATH="$inherited")
+_nlp_exec_sys() {
+    local system="$1" snap="$2" deps="$3" inherited="$4"
+    shift 4
+    # env's -u options must precede its assignments: it stops at the first
+    # NAME=VALUE and treats a later -u as the command.
+    local -a unsets=()
+    local -a assigns=(NLP_UNSET="$NLP_UNSET"
+        REIFY_NATIVE_LD_SNAP_DIR="$snap" REIFY_NATIVE_LD_DEPS_DIR="$deps")
+    if [ "$inherited" = "$NLP_UNSET" ]; then
+        unsets+=(-u LD_LIBRARY_PATH)
+    else
+        assigns+=(LD_LIBRARY_PATH="$inherited")
+    fi
+    if [ "$system" = "$NLP_UNSET" ]; then
+        unsets+=(-u REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS)
+    else
+        assigns+=(REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS="$system")
     fi
     _NLP_RC=0
-    _NLP_OUT="$("${env_cmd[@]}" NLP_UNSET="$NLP_UNSET" \
-        REIFY_NATIVE_LD_SNAP_DIR="$snap" REIFY_NATIVE_LD_DEPS_DIR="$deps" \
+    _NLP_OUT="$(env ${unsets[@]+"${unsets[@]}"} "${assigns[@]}" \
         "$@" 2>"$NLP_FIX/stderr")" || _NLP_RC=$?
     _NLP_ERR="$(<"$NLP_FIX/stderr")"
 }
 
-# _nlp_run <snap-root> <deps-root> <inherited> <child-script> <args...>
-# _nlp_exec of a bash child that has sourced the helper.
-_nlp_run() {
-    local snap="$1" deps="$2" inherited="$3" script="$4"
-    shift 4
-    _nlp_exec "$snap" "$deps" "$inherited" bash -c "$script" _ "$LIB_NATIVE_LD_PATH" "$@"
+# _nlp_exec <snap-root> <deps-root> <inherited> <cmd...>
+# _nlp_exec_sys on a fake host with no system OCCT (an empty system dir).
+_nlp_exec() { _nlp_exec_sys "$NLP_SYSTEM_BARE" "$@"; }
+
+# _nlp_run_sys <system-dirs | $NLP_UNSET> <snap-root> <deps-root> <inherited>
+#              <child-script> <args...>
+# _nlp_exec_sys of a bash child that has sourced the helper.
+_nlp_run_sys() {
+    local system="$1" snap="$2" deps="$3" inherited="$4" script="$5"
+    shift 5
+    _nlp_exec_sys "$system" "$snap" "$deps" "$inherited" \
+        bash -c "$script" _ "$LIB_NATIVE_LD_PATH" "$@"
 }
+
+# _nlp_run <snap-root> <deps-root> <inherited> <child-script> <args...>
+# _nlp_run_sys on a fake host with no system OCCT (an empty system dir).
+_nlp_run() { _nlp_run_sys "$NLP_SYSTEM_BARE" "$@"; }
 
 # One-line rendering of a captured multi-line value for an assert label.
 _nlp_show() { printf '%s' "${1//$'\n'/\\n}"; }
@@ -714,6 +749,90 @@ assert "G8: cargo-target does not lead '<deps>:<snap>-old' — a sibling dir is 
 assert "G8: a class with no dirs leads every value, even an empty one" \
     _nlp_leads_is "$NLP_ABSENT" workspace-bin "" yes
 
+# G9-G12: the snap dir fills a gap, never overrides (task 11727, defect
+# followup:8638:laptop-snap-occt-ldpath). Build-time discovery links the first
+# occt lib candidate holding libTKernel.so, so on a host with a system OCCT the
+# snap was never the link target, and LD_LIBRARY_PATH outranks RUNPATH and
+# ld.so.cache: putting the snap there swaps in a foreign OCCT build.
+_nlp_run_sys "$NLP_SYSTEM_OCCT" "$NLP_SNAP" "$NLP_DEPS_TK" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs cargo-target
+assert "G9 (followup:8638:laptop-snap-occt-ldpath): with a system dir holding libTKernel.so, cargo-target lists the deps dir alone — the snap never overrides a system OCCT (rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _nlp_got "$NLP_DEPS_TK"
+_nlp_run_sys "$NLP_SYSTEM_OCCT" "$NLP_SNAP" "$NLP_DEPS_TK" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs workspace-bin
+assert "G9 (followup:8638:laptop-snap-occt-ldpath): with a system dir holding libTKernel.so, workspace-bin lists nothing and returns 0 under set -e (rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _nlp_got ""
+_nlp_run_sys "$NLP_SYSTEM_OCCT" "$NLP_SNAP" "$NLP_DEPS_TK" "$LD_AMBIENT_SENTINEL" "$NLP_CHILD_PREPEND" cargo-target
+assert "G9 (followup:8638:laptop-snap-occt-ldpath): with a system dir holding libTKernel.so, prepend cargo-target yields <deps>:<inherited> (rc $_NLP_RC, got '$_NLP_OUT')" \
+    _nlp_got "$NLP_DEPS_TK:$LD_AMBIENT_SENTINEL"
+
+# G10: every listed system dir counts, not only the first.
+_nlp_run_sys "$NLP_SYSTEM_BARE:$NLP_SYSTEM_OCCT" "$NLP_SNAP" "$NLP_DEPS_TK" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs cargo-target
+assert "G10: a system list '<no OCCT>:<OCCT>' withholds the snap — the SECOND entry holding libTKernel.so counts (rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _nlp_got "$NLP_DEPS_TK"
+
+# G11: only the exact build-time sentinel counts, mirroring reify_build_utils:
+# a host whose system dir has the runtime soname but no dev link links the
+# snap, so the snap must be on the path there.
+_nlp_run_sys "$NLP_SYSTEM_RUNTIME_ONLY" "$NLP_SNAP" "$NLP_DEPS_TK" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs cargo-target
+assert "G11: a system dir holding only libTKernel.so.7.8 (no libTKernel.so dev link) does not count — cargo-target still lists <deps> then <snap> (rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _nlp_got "$NLP_DEPS_TK"$'\n'"$NLP_SNAP"
+
+# G12: host-agreement drift guard. The helper's default system dirs and its
+# sentinel are a copy of native-deps.toml's occt row (the helper stays
+# table-free because the cargo runner sources it per test process). With the
+# knob at its default, the helper must take a fixture snap exactly when the
+# table's non-snap occt lib candidates hold no sentinel on THIS host. The table
+# is read once through the reader check-manifold-deps.sh uses; a failed read
+# fails the case, never skips it.
+NATIVE_DEPS_READER="$REPO_ROOT/scripts/native_deps_table.py"
+NATIVE_DEPS_TABLE="$REPO_ROOT/crates/reify-build-utils/native-deps.toml"
+_G12_TABLE_RC=0
+_G12_TABLE_DECLS="$(python3 -I "$NATIVE_DEPS_READER" "$NATIVE_DEPS_TABLE")" || _G12_TABLE_RC=$?
+
+# _g12_table_system_occt — prints the first occt lib candidate outside the
+# snap root that holds the occt lib sentinel on this host, or nothing. Exits 3
+# when the declarations lack the occt row. A subshell, so the table's
+# OCCT_* / GMSH_* / OPENVDB_* names never reach this shell.
+_g12_table_system_occt() (
+    eval "$_G12_TABLE_DECLS" || exit 3
+    declare -p OCCT_LIB_CANDIDATES >/dev/null 2>&1 || exit 3
+    [ -n "${OCCT_LIB_SENTINEL:-}" ] && [ -n "${OCCT_SNAP_ROOT:-}" ] || exit 3
+    for candidate in "${OCCT_LIB_CANDIDATES[@]}"; do
+        case "$candidate" in "$OCCT_SNAP_ROOT"/*) continue ;; esac
+        if [ -e "$candidate/$OCCT_LIB_SENTINEL" ]; then
+            printf '%s' "$candidate"
+            exit 0
+        fi
+    done
+    exit 0
+)
+
+_G12_VERDICT_RC=0
+_G12_SYSTEM_HIT=""
+if [ "$_G12_TABLE_RC" -eq 0 ]; then
+    _G12_SYSTEM_HIT="$(_g12_table_system_occt)" || _G12_VERDICT_RC=$?
+fi
+if [ -n "$_G12_SYSTEM_HIT" ]; then
+    _G12_EXPECT=""
+    _G12_VERDICT="the table finds a system OCCT at $_G12_SYSTEM_HIT, so no snap"
+else
+    _G12_EXPECT="$NLP_SNAP"
+    _G12_VERDICT="the table finds no system OCCT outside the snap root, so the snap"
+fi
+_nlp_run_sys "$NLP_UNSET" "$NLP_SNAP" "$NLP_ABSENT" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs cargo-target
+_g12_agrees() {
+    [ "$_G12_TABLE_RC" -eq 0 ] && [ "$_G12_VERDICT_RC" -eq 0 ] && _nlp_got "$_G12_EXPECT"
+}
+assert "G12: at its default system dirs the helper agrees with native-deps.toml's occt row on this host — $_G12_VERDICT (table rc $_G12_TABLE_RC, verdict rc $_G12_VERDICT_RC, helper rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _g12_agrees
+
+# G13: an EMPTY system-dir knob means the default dirs, as unset does — not "no
+# system dirs". A test faking an OCCT-less host points the knob at an empty dir
+# (NLP_SYSTEM_BARE); an empty value would test this host's real layout. The
+# case discriminates only on a host whose default dirs hold the sentinel.
+_nlp_run_sys "" "$NLP_SNAP" "$NLP_ABSENT" "$NLP_UNSET" "$NLP_CHILD_CALL" native_ld_path_dirs cargo-target
+assert "G13: REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS='' reads the default system dirs exactly as unset does (G12) — $_G12_VERDICT (table rc $_G12_TABLE_RC, verdict rc $_G12_VERDICT_RC, helper rc $_NLP_RC, got '$(_nlp_show "$_NLP_OUT")')" \
+    _g12_agrees
+
 # ---------------------------------------------------------------------------
 # Section H: the cargo target runner .cargo/run-with-occt.sh (task 8654).
 #
@@ -752,6 +871,11 @@ _nlp_runner_failed_closed() {
 _nlp_exec "$NLP_ABSENT" "$NLP_ABSENT" "$LD_AMBIENT_SENTINEL" "$NLP_FIX/repo/.cargo/run-with-occt.sh" bash -c 'echo RAN'
 assert "H4: a runner copy with no scripts/lib_native_ld_path.sh beside it fails closed, naming the helper, and never runs its command (rc $_NLP_RC, stdout '$_NLP_OUT', stderr '$(_nlp_show "$_NLP_ERR")')" \
     _nlp_runner_failed_closed
+
+# H5: the consumer path the laptop failure ran through (task 11727).
+_nlp_exec_sys "$NLP_SYSTEM_OCCT" "$NLP_SNAP" "$NLP_DEPS_TK" "$LD_AMBIENT_SENTINEL" "$OCCT_RUNNER" bash -c "$NLP_PRINT_LD"
+assert "H5 (followup:8638:laptop-snap-occt-ldpath): on a host with a system OCCT the runner hands its command <deps>:<inherited> — no snap dir ahead of the system OCCT the test binary linked (rc $_NLP_RC, got '$_NLP_OUT')" \
+    _nlp_got "$NLP_DEPS_TK:$LD_AMBIENT_SENTINEL"
 
 # ---------------------------------------------------------------------------
 # Section I: adoption ratchet — no hand-rolled LD_LIBRARY_PATH prepend outside

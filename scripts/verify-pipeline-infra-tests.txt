@@ -680,8 +680,13 @@ scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
 scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
 # Task 8654: the runtime loader-path helper. Its class outputs are pinned in the
 # ld-scope member; its launcher consumer (lib_gui_launch.sh) in run_gui_scripts.
+# Task 11727: canon_interactive copies the helper into its GUI tree and asserts
+# the launch loader path, and the ld-scope member's Section G holds the
+# helper's system-OCCT default to native-deps.toml's occt row.
 scripts/lib_native_ld_path.sh           tests/infra/test_verify_ld_library_path_scope.sh
 scripts/lib_native_ld_path.sh           tests/infra/test_run_gui_scripts.sh
+scripts/lib_native_ld_path.sh           tests/infra/test_canon_interactive.sh
+crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_path_scope.sh
 # The cargo runner's only behavioural guard is that member's Section H.
 .cargo/run-with-occt.sh                 tests/infra/test_verify_ld_library_path_scope.sh
 
