@@ -1608,6 +1608,9 @@ fn fmt_mm(meters: f64) -> String {
 /// degrees from `inst`'s metric operand ([`RelationInstance::metric`], the value
 /// the residual drives); mate relations render their fixed geometric demand (e.g.
 /// `concentric` → coincident at 0 mm). Never solver units.
+///
+/// Every relation kind has an explicit phrase: the match is exhaustive, so a new
+/// Relation row does not compile until it says what it demands.
 fn describe_demand(inst: &RelationInstance) -> String {
     let metric = inst.metric();
     match inst.kind {
@@ -1650,8 +1653,11 @@ fn describe_demand(inst: &RelationInstance) -> String {
             Some(theta) => format!("at {:.1}°", theta.to_degrees()),
             None => "at a fixed angle".to_string(),
         },
-        // The phrase the pre-RelationKind fall-through rendered: the bare name.
-        RelationKind::Fasten => "fasten".to_string(),
+        // `fasten` is `coincident` over Frame: it locks all six DOF, so both the
+        // origin delta and the orientation delta are demanded zero.
+        RelationKind::Fasten => {
+            "fastened (frames coincident: 0 mm apart, 0° relative rotation)".to_string()
+        }
     }
 }
 
