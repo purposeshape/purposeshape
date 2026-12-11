@@ -153,6 +153,7 @@ pub mod persistent_cache;
 mod shell_extract_compute;
 pub use shell_extract_compute::{register_shell_extract_compute_fns, shell_extract_compute_fn};
 pub mod significance_filter;
+pub mod stdlib_defaults;
 pub mod test_runner;
 pub mod tolerance_bucket;
 pub mod tolerance_budget;
