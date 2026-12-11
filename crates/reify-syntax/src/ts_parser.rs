@@ -25,7 +25,7 @@ use member_list::{
     TRAIT_BODY,
 };
 
-use crate::member_continuation::{MemberBody, is_body_member, member_bodies};
+use crate::member_continuation::{MemberBody, is_significant_child, member_bodies};
 
 /// Parse source text into a `ParsedModule` using tree-sitter.
 ///
@@ -4396,13 +4396,14 @@ pub(crate) fn expression_kinds() -> Vec<&'static str> {
 
 impl<'a> Lowering<'a> {
     /// Lower an expression node through its [`EXPR_LOWERERS`] row. A node with no row is
-    /// reported when [`is_body_member`] admits it, so a comment the literal, chain and argument
-    /// loops pass in stays silent (docs/prds/v0_6/syntax-lowering-contract.md §6.4, INV-SF-7).
+    /// reported when [`is_significant_child`] admits it, so a comment the literal, chain and
+    /// argument loops pass in stays silent (docs/prds/v0_6/syntax-lowering-contract.md §6.4,
+    /// INV-SF-7).
     fn lower_expr(&self, node: tree_sitter::Node) -> Option<Expr> {
         match EXPR_LOWERERS.iter().find(|row| row.kind == node.kind()) {
             Some(row) => (row.lower)(self, node),
             None => {
-                if is_body_member(node) {
+                if is_significant_child(node) {
                     self.push_unexpected(node, "expression");
                 }
                 None
@@ -4441,13 +4442,13 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    /// The inner expression: the first child [`is_body_member`] admits, so a comment beside
-    /// it is skipped and an `ERROR` in its place is reported by [`Self::lower_expr`].
+    /// The inner expression: the first child [`is_significant_child`] admits, so a comment
+    /// beside it is skipped and an `ERROR` in its place is reported by [`Self::lower_expr`].
     fn lower_parenthesized_expression(&self, node: tree_sitter::Node) -> Option<Expr> {
         let mut cursor = node.walk();
         let inner = node
             .children(&mut cursor)
-            .find(|&child| is_body_member(child))?;
+            .find(|&child| is_significant_child(child))?;
         self.lower_expr(inner)
     }
 

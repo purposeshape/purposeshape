@@ -3,7 +3,7 @@
 
 use reify_ast::{Annotation, MemberDecl, Pragma};
 
-use crate::member_continuation::is_body_member;
+use crate::member_continuation::is_significant_child;
 
 /// The pending attachments the source-file loop and every member-list loop handle by policy,
 /// not by a dispatch row.
@@ -72,7 +72,7 @@ pub(super) struct MemberListSpec {
 
 impl MemberListSpec {
     /// The member a body item stands for: the item itself, or, for a [`Self::wrapper`] node,
-    /// its first child that [`is_body_member`] admits, so an `ERROR` inside the wrapper is
+    /// its first child that [`is_significant_child`] admits, so an `ERROR` inside the wrapper is
     /// reported like one directly in the body.
     pub(super) fn member_of<'t>(
         &self,
@@ -83,7 +83,7 @@ impl MemberListSpec {
         }
         let mut cursor = item.walk();
         item.children(&mut cursor)
-            .find(|&child| is_body_member(child))
+            .find(|&child| is_significant_child(child))
     }
 }
 

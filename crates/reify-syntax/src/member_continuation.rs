@@ -372,7 +372,7 @@ pub(crate) fn member_bodies<'t>(container: tree_sitter::Node<'t>) -> Vec<MemberB
         match (child.kind(), open.as_mut()) {
             ("{", None) => open = Some(Vec::new()),
             ("}", Some(_)) => bodies.extend(open.take().map(|members| MemberBody { members })),
-            (_, Some(members)) if is_body_member(child) => members.push(child),
+            (_, Some(members)) if is_significant_child(child) => members.push(child),
             _ => {}
         }
     }
@@ -380,10 +380,14 @@ pub(crate) fn member_bodies<'t>(container: tree_sitter::Node<'t>) -> Vec<MemberB
     bodies
 }
 
-/// Whether `child` is a member of the body (or body item) it sits in: any named node except
-/// an extra (a comment). An `ERROR` counts although recovery may mark it extra, so its body
-/// reports it rather than skipping it.
-pub(crate) fn is_body_member(child: tree_sitter::Node<'_>) -> bool {
+/// Whether `child` is significant where it sits: any named node except an extra (a comment).
+/// An `ERROR` counts although recovery may mark it extra, so it is reported, not skipped.
+///
+/// The one predicate for two positions. In a member body it picks the members
+/// ([`member_bodies`], and the member a wrapped body item stands for). In expression position
+/// it decides whether `lower_expr` reports a kind it has no row for, and which child a
+/// parenthesized expression unwraps.
+pub(crate) fn is_significant_child(child: tree_sitter::Node<'_>) -> bool {
     child.is_named() && (child.is_error() || !child.is_extra())
 }
 
