@@ -27,6 +27,7 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 import refresh_warm_base_harness as refresh_harness  # noqa: E402
+from cargo_depinfo_fixture import encode_depinfo  # noqa: E402
 from refresh_warm_base_harness import env_without, write_executable  # noqa: E402
 
 REPO_ROOT = INFRA_DIR.parents[1]
@@ -111,6 +112,29 @@ def write_record(target, profile_rel, pkg, hash16, local):
     write_file(output, "cargo:rerun-if-changed=build.rs\ncargo:rustc-env=BAKED=v1\n")
     set_mtime_ns(output, REF_NS)
     return output
+
+
+def unit_record_json(local):
+    """The shape of cargo 1.96's compile-unit <kind>-<name>.json."""
+    return {"rustc": 16696009966390864400, "features": "[]", "declared_features": "[]",
+            "target": 978818769345638086, "profile": 5347358027863023418,
+            "path": 8840963267166819881, "deps": [], "local": local, "rustflags": [],
+            "config": 8247474407144887393, "compile_kind": 0}
+
+
+def write_unit_record(target, profile_rel, pkg, hash16, files):
+    """A lib compile unit's fingerprint record (hash file + lib-<pkg>.json whose
+    `local` is one CheckDepInfo) and the dep-info it names, listing `files` as
+    (path_type, path) pairs, stamped to REF_NS. Returns the dep-info path."""
+    unit_rel = f"{profile_rel}/.fingerprint/{pkg}-{hash16}"
+    dep_info_rel = f"{unit_rel}/dep-lib-{pkg}"
+    write_file(target / unit_rel / f"lib-{pkg}", "0adf54d4f76c4cb2")
+    write_file(target / unit_rel / f"lib-{pkg}.json", json.dumps(unit_record_json(
+        [{"CheckDepInfo": {"dep_info": dep_info_rel, "checksum": False}}])))
+    dep_info = target / dep_info_rel
+    dep_info.write_bytes(encode_depinfo([(path_type, path, None) for path_type, path in files]))
+    set_mtime_ns(dep_info, REF_NS)
+    return dep_info
 
 
 def record_files(target, profile_rel, pkg, hash16):
@@ -458,6 +482,10 @@ class RefreshStep(unittest.TestCase):
                                       ["build.rs"])
         self.fresh = write_run_record(self.advancing, "release", "alpha", "2020202020202020",
                                       ["src/lib.rs"])
+        self.stale_unit = write_unit_record(self.advancing, "release", "alpha",
+                                            "3030303030303030", [(0, "build.rs")])
+        self.fresh_unit = write_unit_record(self.advancing, "release", "alpha",
+                                            "4040404040404040", [(0, "src/lib.rs")])
         set_mtime_ns(self.lane / "crates" / "alpha" / "build.rs", NEWER_NS)
         self.base = self.tmp / "base"
 
@@ -476,13 +504,22 @@ class RefreshStep(unittest.TestCase):
         self.assertTrue(self.in_gen(self.fresh).is_file(), "a fresh run was evicted")
         self.assertIn(f"evicted {self.stale.relative_to(self.advancing)}: ", result.stderr)
 
+    def test_the_new_gen_loses_the_stale_unit_dep_info_and_keeps_the_fresh_one(self):
+        result = self.run_refresh()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.in_gen(self.stale_unit).exists(), "the stale unit was promoted")
+        self.assertTrue(self.in_gen(self.fresh_unit).is_file(), "a fresh unit was evicted")
+        self.assertIn(f"evicted {self.stale_unit.relative_to(self.advancing)}: ", result.stderr)
+
     def test_the_advancing_target_is_untouched(self):
-        before = snapshot([self.stale, self.fresh])
+        references = [self.stale, self.fresh, self.stale_unit, self.fresh_unit]
+        before = snapshot(references)
 
         result = self.run_refresh()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(snapshot([self.stale, self.fresh]), before)
+        self.assertEqual(snapshot(references), before)
 
     def test_a_missing_evictor_fails_the_refresh_closed(self):
         (self.scripts_dir / SCRIPT.name).unlink()
@@ -545,19 +582,16 @@ def pinned_toolchain():
         return tomllib.load(handle)["toolchain"]["channel"]
 
 
-class CargoHonoursEviction(unittest.TestCase):
-    """The incident in miniature: a lane whose sources the seed back-dated
-    keeps a stale baked value from a promoted run reference, and loses it once
-    the evictor has dropped that reference. The fixture lives outside the
-    repo, where rustup would pick the host default, so cargo and the evictor
-    both run under RUSTUP_TOOLCHAIN set to the repo's pin."""
+class PinnedCargoCase(unittest.TestCase):
+    """tmp/ws is a workspace built by real cargo. The fixture lives outside
+    the repo, where rustup would pick the host default, so cargo and the
+    evictor both run under RUSTUP_TOOLCHAIN set to the repo's pin."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="test-evict-cargo-")
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.ws = self.tmp / "ws"
-        make_baked_workspace(self.ws)
         self.env = env_without("GIT_", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR",
                                "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
         self.env["CARGO_INCREMENTAL"] = "0"
@@ -565,11 +599,33 @@ class CargoHonoursEviction(unittest.TestCase):
 
     def cargo(self, target, *args):
         env = {**self.env, "CARGO_TARGET_DIR": str(target)}
-        result = subprocess.run(["cargo", *args, "--offline"], cwd=self.ws, env=env,
+        result = subprocess.run(["cargo", "--offline", *args], cwd=self.ws, env=env,
                                 capture_output=True, text=True, check=False,
                                 timeout=CARGO_TIMEOUT_SECS)
         self.assertEqual(result.returncode, 0, f"cargo {args}:\n{result.stderr}")
         return result
+
+    def copies(self, built):
+        """(staged, control): two copies of `built`, the first to be evicted."""
+        staged = self.tmp / "staged"
+        control = self.tmp / "control"
+        shutil.copytree(built, staged, symlinks=True)
+        shutil.copytree(built, control, symlinks=True)
+        return staged, control
+
+    def evict(self, target):
+        return subprocess.run([str(SCRIPT), "--build-root", str(self.ws), str(target)],
+                              capture_output=True, text=True, check=False, env=self.env)
+
+
+class CargoHonoursEviction(PinnedCargoCase):
+    """The incident in miniature: a lane whose sources the seed back-dated
+    keeps a stale baked value from a promoted run reference, and loses it once
+    the evictor has dropped that reference."""
+
+    def setUp(self):
+        super().setUp()
+        make_baked_workspace(self.ws)
 
     def test_the_fixture_cargo_is_the_pinned_toolchain(self):
         version = subprocess.run(["cargo", "--version"], cwd=self.ws, env=self.env,
@@ -585,13 +641,9 @@ class CargoHonoursEviction(unittest.TestCase):
         value = self.ws / "inputs" / "value.txt"
         value.write_text("v2\n")
         set_mtime_ns(value, output.stat().st_mtime_ns + SECOND_NS)
-        staged = self.tmp / "staged"
-        control = self.tmp / "control"
-        shutil.copytree(built, staged, symlinks=True)
-        shutil.copytree(built, control, symlinks=True)
+        staged, control = self.copies(built)
 
-        evict = subprocess.run([str(SCRIPT), "--build-root", str(self.ws), str(staged)],
-                               capture_output=True, text=True, check=False, env=self.env)
+        evict = self.evict(staged)
         self.assertEqual(evict.returncode, 0, evict.stderr)
         stamp_tree(self.ws, SEED_STAMP_NS)
 
@@ -601,6 +653,100 @@ class CargoHonoursEviction(unittest.TestCase):
         self.assertEqual(self.cargo(staged, "run", "-q", "-p", "consumer").stdout, "v2\n")
         settled = self.cargo(staged, "build", "-v")
         self.assertNotRegex(settled.stderr, re.compile(r"^\s*(Compiling|Dirty) baked ", re.M))
+
+
+INC_LIB_RS = """\
+pub const VALUE: &str = include_str!("../data/value.txt");
+pub const SHARED: &str = include_str!("../../shared/other.txt");
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unit() {
+        println!("UNIT:{}", super::VALUE.trim());
+    }
+}
+"""
+# The edit lands just after inc's last build: strictly newer than every dep-info
+# that build wrote, and well before the next build can start.
+EDIT_AFTER_BUILD_NS = SECOND_NS // 1000
+
+
+def make_include_workspace(ws):
+    """`inc` include_str!s inc/data/value.txt (package-relative) and
+    shared/other.txt (outside its package, inside the root); the `consumer`
+    bin prints inc::VALUE."""
+    write_file(ws / "Cargo.toml", '[workspace]\nmembers = ["inc", "consumer"]\nresolver = "2"\n')
+    write_file(ws / "inc" / "Cargo.toml",
+               '[package]\nname = "inc"\nversion = "0.1.0"\nedition = "2021"\n')
+    write_file(ws / "inc" / "src" / "lib.rs", INC_LIB_RS)
+    write_file(ws / "inc" / "data" / "value.txt", "v1\n")
+    write_file(ws / "shared" / "other.txt", "shared\n")
+    write_file(ws / "consumer" / "Cargo.toml",
+               '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2021"\n\n'
+               '[dependencies]\ninc = { path = "../inc" }\n')
+    write_file(ws / "consumer" / "src" / "main.rs",
+               "fn main() {\n    println!(\"{}\", inc::VALUE.trim());\n}\n")
+
+
+def inc_dep_infos(target):
+    return sorted(target.glob("*/.fingerprint/inc-*/dep-*"))
+
+
+def debug_lib_inc_dep_infos(target):
+    """The dep-info each debug lib-inc unit's CheckDepInfo entry names,
+    relative to the target."""
+    found = []
+    for record in sorted(target.glob("debug/.fingerprint/inc-*/lib-inc.json")):
+        local = json.loads(record.read_text())["local"]
+        found += [entry["CheckDepInfo"]["dep_info"] for entry in local
+                  if "CheckDepInfo" in entry]
+    return found
+
+
+class CargoHonoursDepInfoEviction(PinnedCargoCase):
+    """The include_str! incident in miniature: the advancing build rebuilds
+    only inc's debug lib after value.txt changes, so its release units and its
+    unit-test variant keep dep-infos older than the edit. Once the seed has
+    back-dated the sources, an unevicted copy serves them stale; an evicted
+    one rebuilds them and keeps the variant that was rebuilt."""
+
+    def setUp(self):
+        super().setUp()
+        make_include_workspace(self.ws)
+
+    def test_evicted_units_rebuild_while_an_unevicted_copy_stays_stale(self):
+        built = self.tmp / "built"
+        self.cargo(built, "build")
+        self.cargo(built, "test", "--no-run")
+        self.cargo(built, "build", "--release")
+        value = self.ws / "inc" / "data" / "value.txt"
+        value.write_text("v2\n")
+        newest = max(path.stat().st_mtime_ns for path in inc_dep_infos(built))
+        set_mtime_ns(value, newest + EDIT_AFTER_BUILD_NS)
+        self.cargo(built, "build")
+        rebuilt = [rel for rel in debug_lib_inc_dep_infos(built)
+                   if (built / rel).stat().st_mtime_ns > value.stat().st_mtime_ns]
+        self.assertEqual(len(rebuilt), 1, "the advancing debug build rebuilt no lib-inc unit")
+        staged, control = self.copies(built)
+
+        evict = self.evict(staged)
+        stamp_tree(self.ws, SEED_STAMP_NS)
+
+        self.assertEqual(evict.returncode, 0, evict.stderr)
+        self.assertEqual(evict.stdout, "")
+        self.assertTrue((staged / rebuilt[0]).is_file(),
+                        "the variant the advancing build rebuilt lost its dep-info")
+        self.assertEqual(self.cargo(control, "run", "--release", "-q", "-p", "consumer").stdout,
+                         "v1\n", "the unevicted control did not reproduce the stale include, "
+                         "so this fixture cannot tell an eviction from a no-op")
+        self.assertEqual(self.cargo(staged, "run", "--release", "-q", "-p", "consumer").stdout,
+                         "v2\n")
+        unit_test = ("test", "-q", "-p", "inc", "--lib", "--", "--nocapture")
+        self.assertIn("UNIT:v1", self.cargo(control, *unit_test).stdout)
+        self.assertIn("UNIT:v2", self.cargo(staged, *unit_test).stdout)
+        settled = self.cargo(staged, "build", "-v")
+        self.assertNotRegex(settled.stderr, re.compile(r"^\s*(Compiling|Dirty) inc ", re.M))
 
 
 if __name__ == "__main__":
