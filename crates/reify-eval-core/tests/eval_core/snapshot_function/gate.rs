@@ -14,7 +14,7 @@ use super::families::{
     a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
     a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe,
     a_solve_whose_trials_read_a_member_past_a_depth_setting, two_cells_apart,
-    two_cells_one_reading_the_other,
+    two_cells_one_reading_the_other, two_solves_on_a_ring_while_g_is_present,
 };
 use super::family::{Rule, SnapshotNo};
 use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, demands, open};
@@ -433,6 +433,70 @@ fn the_branches_walk_pauses_a_confirmation_and_drops_an_index_made_again() {
     assert!(walk_of.enumerates(&after(&made_again)));
 }
 
+/// After a request for [x] run to rest and a := 2 made in a move of its
+/// own: up to three more moves, each request for [x] or [y] on the latest
+/// snapshot or an edit of a held one, edits alone too, values dropped and
+/// any request ended. No section, no budget.
+pub(crate) fn two_cells_one_reading_the_other_edited_alone() -> GateWalk {
+    let family = two_cells_one_reading_the_other();
+    let x = family.demand_labelled("[x]");
+    let a_is_2 = Move::Edit {
+        from: FIRST,
+        edit: family.edit_labelled("a := 2"),
+    };
+    let alphabet = Alphabet {
+        demands: demands(&family, &["[x]", "[y]"]),
+        ..Alphabet::edits_alone(&family)
+    };
+    let walk = Walk {
+        family,
+        alphabet,
+        setup: vec![open(On::Held(FIRST), x), Move::Run, a_is_2],
+        longest: 3,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::IndexMadeAgain,
+        Count::EditedFromNoIndex,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn two_cells_one_reading_the_other_walked_with_edits_alone() {
+    two_cells_one_reading_the_other_edited_alone().walked();
+}
+
+/// The second snapshot first asked on after request 1 is ended and the
+/// host's value of the first dropped, so that the first's index is
+/// dropped; and a third made from the second, which has no index yet, and
+/// asked on.
+#[test]
+fn the_edits_alone_walk_asks_first_on_an_edit_of_a_snapshot_with_no_index() {
+    let walk_of = two_cells_one_reading_the_other_edited_alone().walk;
+    let family = &walk_of.family;
+    let x = family.demand_labelled("[x]");
+    let after = |moves: &[Move]| [&walk_of.setup[..], moves].concat();
+    let source_dropped = [
+        Move::End {
+            request: FIRST_REQUEST,
+        },
+        Move::Forget { snapshot: FIRST },
+        open(On::Held(SECOND), x),
+    ];
+    let source_never_asked = [
+        Move::Edit {
+            from: SECOND,
+            edit: family.edit_labelled("u := 1"),
+        },
+        open(On::Held(SnapshotNo(2)), x),
+    ];
+    assert!(walk_of.enumerates(&after(&source_dropped)));
+    assert!(walk_of.enumerates(&after(&source_never_asked)));
+}
+
 /// Edits in a row from the latest snapshot, each request for [x] or [d].
 /// No section, no budget, no `Forget`; neither edit is ever undone, so none
 /// lands on an index.
@@ -817,6 +881,61 @@ pub(crate) fn a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain
 #[test]
 fn a_solve_whose_trials_read_a_member_past_a_depth_setting_walked_as_a_chain() {
     a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain().walked();
+}
+
+/// Edits in a row from the latest snapshot, each request for [u1], [u2]
+/// or both: g set, which closes the ring, and removed, which opens it, and
+/// k2, which s2's constraint reads. No section, no budget, no `Forget`.
+pub(crate) fn two_solves_on_a_ring_while_g_is_present_as_a_chain() -> GateWalk {
+    let family = two_solves_on_a_ring_while_g_is_present();
+    let walk = Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 3,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::EndThatMattered,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn two_solves_on_a_ring_while_g_is_present_walked_as_a_chain() {
+    two_solves_on_a_ring_while_g_is_present_as_a_chain().walked();
+}
+
+/// Both unknowns asked on the initial snapshot, where s1's trials read u2
+/// from s2; and u1 asked on the edit that closes the ring, and on the one
+/// that opens it again.
+#[test]
+fn the_solve_ring_walk_asks_off_the_ring_on_it_and_off_it_again() {
+    let walk_of = two_solves_on_a_ring_while_g_is_present_as_a_chain().walk;
+    let family = &walk_of.family;
+    let u1 = family.demand_labelled("[u1]");
+    let both = family.demand_labelled("[u1, u2]");
+    let closed = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("g := 0"),
+    };
+    let opened_again = On::Edited {
+        from: SECOND,
+        edit: family.edit_labelled("g removed"),
+    };
+    assert!(walk_of.enumerates(&[open(On::Held(FIRST), both), Move::Run]));
+    let around = [
+        open(On::Held(FIRST), u1),
+        open(closed, u1),
+        open(opened_again, u1),
+    ];
+    assert!(walk_of.enumerates(&around));
 }
 
 /// Edits in a row from the latest snapshot, each request for [r] or [q's

@@ -955,6 +955,61 @@ pub fn a_solve_whose_trials_read_a_member_past_a_depth_setting() -> Family {
     }
 }
 
+/// `top { s1 = solve(u1; c1), u1 = solved_int(s1), c1 = cell[u2, u1, k1],
+/// s2 = solve(u2; c2), u2 = solved_int(s2), c2 = cell[u2, k2, g, u1] }`,
+/// each solve over 0 to 3, k1 = -3 and k2 = -2, g absent. c2 stops at g,
+/// so s2 tries u2 alone and u2 is 2; s1's trials read u2 outside their
+/// view, from s2's answer in the snapshot, and u1 is 1. While g is present
+/// c2 reads u1 too, so each solve's trials read the other's unknown: the
+/// two solves are a ring of waits that holds the lookups of trials, which
+/// answers "cycle", and each unknown is blocked by its solve. Not plain.
+pub fn two_solves_on_a_ring_while_g_is_present() -> Family {
+    let mut design = top(members([
+        (
+            step("s1"),
+            solve(input("problem"), [sibling("u1")], [sibling("c1")]),
+        ),
+        (step("u1"), solved_int(sibling("s1"), 0)),
+        (
+            step("c1"),
+            cell([sibling("u2"), sibling("u1"), input("k1")]),
+        ),
+        (
+            step("s2"),
+            solve(input("problem"), [sibling("u2")], [sibling("c2")]),
+        ),
+        (step("u2"), solved_int(sibling("s2"), 0)),
+        (
+            step("c2"),
+            cell([sibling("u2"), input("k2"), input("g"), sibling("u1")]),
+        ),
+    ]));
+    design.extend([
+        (named("problem"), ints(&[0, 1, 2, 3], 1)),
+        (named("k1"), int(-3)),
+        (named("k2"), int(-2)),
+    ]);
+    Family {
+        name: "two solves on a ring while g is present",
+        inputs: design,
+        edits: vec![
+            set("g := 0", "g", 0),
+            removed("g removed", "g"),
+            set("k2 := -1", "k2", -1),
+        ],
+        demands: vec![
+            demand("[u1]", &["u1"]),
+            demand("[u2]", &["u2"]),
+            demand("[u1, u2]", &["u1", "u2"]),
+        ],
+        compared: compared(&["s1", "u1", "c1", "s2", "u2", "c2"]),
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
 /// `top { s = solve(t; c), t = solved_int(s), g = cell[a] / ten,
 /// c = cell[t, g, k] }`, a = 1, ten = 10 and k = -1: g is 0, s tries t at
 /// 0 to 3 against c, which holds at 0 or more, so t is 1. a := 2 works g

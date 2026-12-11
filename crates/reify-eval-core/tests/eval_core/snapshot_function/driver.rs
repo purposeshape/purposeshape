@@ -171,13 +171,15 @@ pub struct Live {
 }
 
 /// A request a step opened: its snapshot, what the host accounts that
-/// snapshot's index to have been then, and, if the request is the first
-/// on a new index that inherits, the snapshot it inherits from.
+/// snapshot's index to have been then, the snapshot the host's value of
+/// it was edited from, if an edit made that value, and, if the request is
+/// the first on a new index that inherits, the snapshot it inherits from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Opened {
     pub request: RequestNo,
     pub on: SnapshotNo,
     pub index: Index,
+    pub edited_from: Option<SnapshotNo>,
     pub inherited_from: Option<SnapshotNo>,
 }
 
@@ -243,6 +245,9 @@ pub struct Driver<'f> {
     made: Made,
     /// The host's value of each snapshot it holds.
     values: BTreeMap<SnapshotNo, Snapshot>,
+    /// What the host's value of each snapshot it holds was edited from,
+    /// where an edit made that value.
+    sources: BTreeMap<SnapshotNo, SnapshotNo>,
     /// Each snapshot's index that is not `Index::Never`.
     indexes: BTreeMap<SnapshotNo, Index>,
     /// What each snapshot's index inherited from, where it did.
@@ -291,6 +296,7 @@ impl<'f> Driver<'f> {
             watch,
             made,
             values: BTreeMap::from([(SnapshotNo(0), initial)]),
+            sources: BTreeMap::new(),
             indexes: BTreeMap::new(),
             inherited: BTreeMap::new(),
             requests: Vec::new(),
@@ -464,6 +470,10 @@ impl<'f> Driver<'f> {
             Step::Move(Move::Replace { request, demand }) => self.replace(request, demand),
             Step::Move(Move::Forget { snapshot }) => {
                 self.values.remove(&snapshot);
+                self.sources.remove(&snapshot);
+            }
+            Step::Move(Move::Edit { from, edit }) => {
+                self.edit(from, edit);
             }
         }
         (opened, turned)
@@ -475,15 +485,19 @@ impl<'f> Driver<'f> {
         call(&mut self.core)
     }
 
+    /// Opens a request on `on`. A new index inherits from the snapshot the
+    /// host's value was edited from, however long ago that edit was made,
+    /// where that snapshot offers it then (`Executor::inheriting`).
     fn open(&mut self, on: On, asks: Asks, budget: Option<u64>) -> Opened {
-        let (snapshot, from) = match on {
-            On::Held(snapshot) => (snapshot, None),
-            On::Edited { from, edit } => (self.edit(from, edit), Some(from)),
+        let snapshot = match on {
+            On::Held(snapshot) => snapshot,
+            On::Edited { from, edit } => self.edit(from, edit),
         };
         self.prune();
         let index = self.index(snapshot);
+        let edited_from = self.sources.get(&snapshot).copied();
         let inherited_from =
-            from.filter(|from| index != Index::Open && self.offers_inheritance(*from));
+            edited_from.filter(|from| index != Index::Open && self.offers_inheritance(*from));
         if index != Index::Open {
             match inherited_from {
                 Some(from) => self.inherited.insert(snapshot, from),
@@ -518,6 +532,7 @@ impl<'f> Driver<'f> {
             request,
             on: snapshot,
             index,
+            edited_from,
             inherited_from,
         }
     }
@@ -533,8 +548,8 @@ impl<'f> Driver<'f> {
         self.live().any(|live| live.on == snapshot)
     }
 
-    /// Makes `from` edited by `edit` and holds its value; the snapshot it
-    /// is.
+    /// Makes `from` edited by `edit` and holds its value, which records
+    /// that it was edited from `from`; the snapshot it is.
     fn edit(&mut self, from: SnapshotNo, edit: EditId) -> SnapshotNo {
         let source = self
             .values
@@ -545,6 +560,7 @@ impl<'f> Driver<'f> {
         let value = source.edit(changes);
         let made = self.made.edited(self.family, from, edit);
         self.values.insert(made, value);
+        self.sources.insert(made, from);
         self.latest = made;
         made
     }
@@ -674,10 +690,11 @@ impl<'f> Driver<'f> {
     }
 
     /// The moves a host is offered now: those that can do something, by
-    /// what it has seen, narrowed by `alphabet`, in the order opens, turns,
-    /// ends, replacements, drops.
+    /// what it has seen, narrowed by `alphabet`, in the order opens, edits
+    /// alone, turns, ends, replacements, drops.
     pub fn offered(&self, alphabet: &Alphabet) -> Vec<Move> {
         let mut offered = self.opens(alphabet);
+        offered.extend(self.edits_alone(alphabet));
         offered.extend(self.paced(alphabet));
         offered.extend(self.ends(alphabet));
         offered.extend(self.replacements(alphabet));
@@ -699,7 +716,9 @@ impl<'f> Driver<'f> {
             true => vec![On::Held(SnapshotNo(0))],
             false => {
                 let held = self.chosen(alphabet.opened_on).into_iter().map(On::Held);
-                held.chain(self.edits(alphabet)).collect()
+                let edits = self.edits(alphabet).into_iter();
+                held.chain(edits.map(|(from, edit)| On::Edited { from, edit }))
+                    .collect()
             }
         };
         let mut opens = Vec::new();
@@ -723,10 +742,28 @@ impl<'f> Driver<'f> {
         }
     }
 
+    /// Each `Edit` alone the alphabet offers, once a request is opened:
+    /// each edit `edits` gives that makes a snapshot with no index, since
+    /// a later request on one that has an index inherits nothing.
+    fn edits_alone(&self, alphabet: &Alphabet) -> Vec<Move> {
+        if !alphabet.edits_alone || self.requests.is_empty() {
+            return Vec::new();
+        }
+        let edits = self.edits(alphabet).into_iter();
+        let onto_no_index = edits.filter(|(from, edit)| {
+            let edited = self.family.edited(self.made.inputs(*from), *edit);
+            let made = self.made.find(&edited);
+            made.is_none_or(|made| self.index(made) != Index::Open)
+        });
+        onto_no_index
+            .map(|(from, edit)| Move::Edit { from, edit })
+            .collect()
+    }
+
     /// Each edit of the alphabet's, from a snapshot it lets an edit start
     /// from, that changes something there and makes no snapshot past the
     /// alphabet's most.
-    fn edits(&self, alphabet: &Alphabet) -> Vec<On> {
+    fn edits(&self, alphabet: &Alphabet) -> Vec<(SnapshotNo, EditId)> {
         let mut edits = Vec::new();
         for from in self.chosen(alphabet.edited_from) {
             let inputs = self.made.inputs(from);
@@ -735,7 +772,7 @@ impl<'f> Driver<'f> {
                 let fits = self.made.find(&edited).is_some()
                     || self.made.count() < alphabet.most_snapshots;
                 if edited != *inputs && fits {
-                    edits.push(On::Edited { from, edit });
+                    edits.push((from, edit));
                 }
             }
         }
@@ -1053,6 +1090,74 @@ mod tests {
         assert_eq!(opened.on, FIRST);
         assert_eq!((opened.index, opened.inherited_from), (Index::Open, None));
         assert_eq!(told_at_once(&edited_back), 1, "{edited_back:?}");
+    }
+
+    fn edit_alone(from: SnapshotNo, edit: EditId) -> Step {
+        Step::Move(Move::Edit { from, edit })
+    }
+
+    #[test]
+    fn an_edit_alone_inherits_at_its_first_request_from_a_source_with_a_live_request() {
+        let family = two_cells_one_reading_the_other();
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        driver.play(open(On::Held(FIRST)));
+        driver.play(Step::Move(Move::Run));
+        driver.play(edit_alone(FIRST, A_IS_2));
+        assert_eq!(driver.index(SnapshotNo(1)), Index::Never);
+        let opened = driver.play(open(On::Held(SnapshotNo(1)))).opened;
+        let opened = opened.expect("a request opened");
+        let account = (opened.index, opened.edited_from, opened.inherited_from);
+        assert_eq!(account, (Index::Never, Some(FIRST), Some(FIRST)));
+        assert_eq!(driver.inherited(SnapshotNo(1)), Some(FIRST));
+    }
+
+    #[test]
+    fn an_edit_alone_whose_source_s_index_is_dropped_before_its_first_request_inherits_nothing() {
+        let family = two_cells_one_reading_the_other();
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        driver.play(open(On::Held(FIRST)));
+        driver.play(Step::Move(Move::Run));
+        driver.play(edit_alone(FIRST, A_IS_2));
+        driver.play(Step::Move(Move::End {
+            request: RequestNo(0),
+        }));
+        driver.play(Step::Move(Move::Forget { snapshot: FIRST }));
+        let played = driver.play(open(On::Held(SnapshotNo(1))));
+        let opened = played.opened.expect("a request opened");
+        assert_eq!(driver.index(FIRST), Index::Dropped);
+        let account = (opened.index, opened.edited_from, opened.inherited_from);
+        assert_eq!(account, (Index::Never, Some(FIRST), None));
+        assert_eq!(driver.inherited(SnapshotNo(1)), None);
+        driver.play(Step::Move(Move::Run));
+        let x = driver.request(RequestNo(1));
+        assert!(driver.answered_in_full(x.request), "{played:?}");
+    }
+
+    #[test]
+    fn an_edit_alone_is_offered_only_where_it_makes_a_snapshot_with_no_index() {
+        let family = two_cells_one_reading_the_other();
+        let alphabet = Alphabet {
+            demands: vec![X],
+            ..Alphabet::edits_alone(&family)
+        };
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        let alone = Move::Edit {
+            from: FIRST,
+            edit: A_IS_2,
+        };
+        assert!(
+            !driver.offered(&alphabet).contains(&alone),
+            "no request yet"
+        );
+        driver.play(open(On::Held(FIRST)));
+        assert!(driver.offered(&alphabet).contains(&alone));
+        driver.play(open(a_is_2_from(FIRST)));
+        let offered = driver.offered(&alphabet);
+        assert!(!offered.contains(&alone), "snapshot 2 has an index");
+        assert!(offered.contains(&Move::Edit {
+            from: SnapshotNo(1),
+            edit: U_IS_1,
+        }));
     }
 
     #[test]

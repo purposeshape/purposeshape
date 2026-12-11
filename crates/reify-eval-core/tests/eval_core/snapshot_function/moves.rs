@@ -32,6 +32,9 @@ pub enum Move {
     },
     /// The host drops its value of a snapshot.
     Forget { snapshot: SnapshotNo },
+    /// `Snapshot::edit` alone: the host holds the snapshot an edit of a
+    /// held one makes, and opens no request on it in the same move.
+    Edit { from: SnapshotNo, edit: EditId },
 }
 
 /// The snapshot an `Open` is on: one the host holds, or the one an edit of
@@ -119,6 +122,10 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
             format!("replace the demand of {request} with {asked}")
         }
         Step::Move(Move::Forget { snapshot }) => format!("drop the host's value of {snapshot}"),
+        Step::Move(Move::Edit { from, edit }) => {
+            let to = made.edited(family, from, edit);
+            format!("make {to}, {from} edited by {}", family.edit(edit).label)
+        }
         Step::Probe(snapshot) => {
             format!("open {} for every compared path on {snapshot}", open())
         }
@@ -147,6 +154,9 @@ pub struct Alphabet {
     pub ends_what_a_budget_ended: bool,
     pub replace: bool,
     pub forget: bool,
+    /// Whether an edit is offered as a move of its own, as well as with
+    /// the request opened on what it makes.
+    pub edits_alone: bool,
     /// The most requests live at once.
     pub most_live: usize,
     /// The most snapshots a session makes, the initial one among them.
@@ -191,6 +201,7 @@ impl Alphabet {
             ends_what_a_budget_ended: false,
             replace: false,
             forget: false,
+            edits_alone: false,
             most_live: 3,
             most_snapshots: 4,
         }
@@ -206,6 +217,17 @@ impl Alphabet {
             ends: Ends::Any,
             forget: true,
             ..Self::chain(family)
+        }
+    }
+
+    /// `branches`, with each edit offered as a move of its own too: a
+    /// snapshot first asked on after the index of the one it was edited
+    /// from was dropped, or before that one had an index.
+    pub fn edits_alone(family: &Family) -> Self {
+        Self {
+            name: "edits alone",
+            edits_alone: true,
+            ..Self::branches(family)
         }
     }
 

@@ -34,7 +34,9 @@ use crate::snapshot_function::gate::{
     a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain,
     two_cells_apart_with_budgets, two_cells_one_reading_the_other_as_a_chain,
     two_cells_one_reading_the_other_as_requests, two_cells_one_reading_the_other_branching,
+    two_cells_one_reading_the_other_edited_alone,
     two_cells_one_reading_the_other_four_snapshots_deep,
+    two_solves_on_a_ring_while_g_is_present_as_a_chain,
 };
 use crate::snapshot_function::gate_runs::{
     a_sibling_no_demand_reaches_as_a_chain,
@@ -110,6 +112,22 @@ fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_as_branches() {
     two_cells_one_reading_the_other_branching()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_one_reading_the_other_walked_with_edits_alone() {
+    two_cells_one_reading_the_other_edited_alone()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_solves_on_a_ring_while_g_is_present_walked_as_a_chain() {
+    two_solves_on_a_ring_while_g_is_present_as_a_chain()
         .one_longer()
         .walked();
 }
