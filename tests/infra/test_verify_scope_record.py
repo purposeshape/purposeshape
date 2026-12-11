@@ -60,6 +60,7 @@ MERGE_BASE_WARNING = (
 )
 FORCED_SCOPE_MARK = "forcing --scope all"
 FAIL_WIDE_MARK = "failing WIDE"
+LOCK_CHARTER_LEAF = "tests/infra/test_lock_charter_guard.sh"
 FIXTURES_DIR = "tests/prd-gate/fixtures/"
 FIXTURE_REFERENCE = r"tests/prd-gate/fixtures/[A-Za-z0-9_.-]+\.ri"
 REVIEWED_MARKER = "pg-drift:allow"
@@ -370,13 +371,17 @@ class TestGatherFailsWide(InClone):
         self.clone.stage(DOCS_PATH)
         with tempfile.TemporaryDirectory() as scratch:
             py = self.clone.py(STAGED_SCOPE, env_with_only(Path(scratch)))
-        scope = scope_record(py)["scope"]
+        record = scope_record(py)
+        scope = record["scope"]
         self.assertEqual((scope["mode"], scope["widened"]), ("staged", "changed_paths_unread"))
         lines = py.stderr.splitlines()
-        self.assertEqual(len(lines), 2, py.stderr)
+        self.assertEqual(len(lines), 3, py.stderr)
         self.assertIn("git", lines[0])
         self.assertIn("No such file or directory", lines[0])
         self.assertEqual(lines[1], c5_warning("staged", "git diff"))
+        self.assertTrue(lines[2].startswith("verify.sh: WARNING — git diff --cached "), lines[2])
+        self.assertTrue(lines[2].endswith(f"selecting {LOCK_CHARTER_LEAF} (fail wide, contract C5)"), lines[2])
+        self.assertIn(LOCK_CHARTER_LEAF, [leaf["glob"] for leaf in record["infra_selection"]])
 
 
 def derived_rust_set(clone):
