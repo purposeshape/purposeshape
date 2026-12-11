@@ -5,20 +5,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use reify_core::Type;
+use reify_ir::field_disposition::UndeclaredWrite;
 use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureRegistry, Value};
 
 /// The engine's overlay keys: attached to an evaluated instance's fields map,
 /// never declared by its structure.
 const OVERLAY_KEYS: [&str; 2] = [SOURCE_SPAN_KEY, MATERIALIZED_ANNOTATIONS_KEY];
-
-/// A field a builder writes although its structure does not declare it, admitted
-/// by [`key_set_parity`] until the task `owner` resolves it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UndeclaredWrite {
-    pub structure: &'static str,
-    pub field: &'static str,
-    pub owner: u32,
-}
 
 /// The interim undeclared-write list of PRD §4 C3 inv 3, which PVAC #7100's
 /// registry replaces; the one home, so no caller passes its own list.
@@ -27,12 +19,6 @@ pub const UNDECLARED_WRITES: &[UndeclaredWrite] = &[UndeclaredWrite {
     field: "topology",
     owner: 7097,
 }];
-
-impl fmt::Display for UndeclaredWrite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (#{})", self.field, self.owner)
-    }
-}
 
 /// How the fields a minted instance writes differ from the fields its structure
 /// declares, plus the [`UNDECLARED_WRITES`] entries for that structure that no
@@ -85,11 +71,12 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
     let meta = registry
         .meta_for(data)
         .unwrap_or_else(|| panic!("structure {:?} is not registered", data.type_name));
-    let declared: BTreeSet<&str> = meta
+    let declared_names: Vec<&str> = meta
         .field_layout
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();
+    let declared: BTreeSet<&str> = declared_names.iter().copied().collect();
     let written: BTreeSet<&str> = data
         .fields
         .keys()
@@ -112,7 +99,9 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
         .collect();
     let mut stale_undeclared_writes: Vec<UndeclaredWrite> = entries
         .into_iter()
-        .filter(|entry| declared.contains(entry.field) || !written.contains(entry.field))
+        .filter(|entry| {
+            entry.check_undeclared(&declared_names).is_err() || !written.contains(entry.field)
+        })
         .copied()
         .collect();
     stale_undeclared_writes.sort_unstable_by_key(|entry| entry.field);

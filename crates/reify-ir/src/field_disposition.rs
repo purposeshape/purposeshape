@@ -111,6 +111,62 @@ impl fmt::Display for FieldDispositionPartitionError {
 
 impl std::error::Error for FieldDispositionPartitionError {}
 
+/// C1′-2's registry entry: a field a producer writes although its structure
+/// does not declare it, admitted until the task `owner` resolves it by
+/// declaring the field in the `.ri` or deleting the write. Separate from the
+/// field dispositions: it is keyed to a write, not to a declared field, so it
+/// never counts toward [`FieldDispositionDeclaration::check_partition`]'s
+/// equality. Keyed by structure, because its one result builder is the one
+/// writer for every producer of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndeclaredWrite {
+    pub structure: &'static str,
+    pub field: &'static str,
+    pub owner: u32,
+}
+
+/// C1′-2 broken: an [`UndeclaredWrite`] whose structure now declares its
+/// field, so it admits nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaleUndeclaredWrite {
+    pub entry: UndeclaredWrite,
+}
+
+impl UndeclaredWrite {
+    /// `Ok` while `declared_fields`, the structure's declared field set, does
+    /// not name this entry's field.
+    pub fn check_undeclared(&self, declared_fields: &[&str]) -> Result<(), StaleUndeclaredWrite> {
+        if declared_fields.contains(&self.field) {
+            Err(StaleUndeclaredWrite { entry: *self })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl fmt::Display for UndeclaredWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (#{})", self.field, self.owner)
+    }
+}
+
+impl fmt::Display for StaleUndeclaredWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let UndeclaredWrite {
+            structure,
+            field,
+            owner,
+        } = self.entry;
+        write!(
+            f,
+            "{structure} now declares {field}, so its undeclared-write entry (owner #{owner}) \
+             is stale"
+        )
+    }
+}
+
+impl std::error::Error for StaleUndeclaredWrite {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

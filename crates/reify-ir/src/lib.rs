@@ -119,6 +119,7 @@ pub use geometry::{
 };
 pub use field_disposition::{
     AllowlistedField, DegradedField, FieldDispositionDeclaration, FieldDispositionPartitionError,
+    StaleUndeclaredWrite, UndeclaredWrite,
 };
 pub use honored_set::{
     HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
