@@ -927,6 +927,39 @@ _row4_confine_apply_quota() {
     systemctl --user set-property "$parent" CPUQuota="$quota" 2>/dev/null || true
 }
 
+# ============================================================================
+# Cycle SLICE-HYGIENE (task 8826) — the suite's systemd writes leave no
+# persistent drop-in under ~/.config/systemd/user.control.  Always runs: a
+# logging systemctl stub in $WORK shadows the real one, so no unit is created
+# and no PSI or cgroup substrate is needed.  $WORK is removed by _cleanup_all.
+# ============================================================================
+echo ""
+echo "--- Cycle SLICE-HYGIENE: the confined-parent quota is a runtime property (always-on) ---"
+
+_slice_hygiene_bin="$WORK/slice-hygiene-bin"
+_slice_hygiene_log="$WORK/slice-hygiene.log"
+mkdir -p "$_slice_hygiene_bin"
+cat > "$_slice_hygiene_bin/systemctl" <<STUB
+#!/bin/bash
+printf '%s\n' "\$*" >> "$_slice_hygiene_log"
+STUB
+chmod +x "$_slice_hygiene_bin/systemctl"
+
+: > "$_slice_hygiene_log"
+( PATH="$_slice_hygiene_bin:$PATH"; _row4_confine_apply_quota "reify-govtest$$.slice" 200% )
+
+# _slice_hygiene_quota_is_runtime: prints the stub log, then holds when it has
+# the runtime CPUQuota line and no set-property without --runtime.
+_slice_hygiene_quota_is_runtime() {
+    echo "systemctl log:"
+    cat "$_slice_hygiene_log"
+    grep -qxF -- "--user set-property --runtime reify-govtest$$.slice CPUQuota=200%" "$_slice_hygiene_log" &&
+        awk '/set-property/ && !/--runtime/ { print "persistent set-property: " $0; bad = 1 } END { exit bad }' \
+            "$_slice_hygiene_log"
+}
+assert "QUOTA-RUNTIME-1: _row4_confine_apply_quota sets the parent's CPUQuota with set-property --runtime, never persistently" \
+    _slice_hygiene_quota_is_runtime
+
 # Private test slice names — siblings under the unique per-run parent
 # reify-govtest$$.slice ($$ = this script's PID).  Shared across Cycle ROW1 /
 # ROW2_3 / ROW4 so every confined+pinned burn in this run nests under the
