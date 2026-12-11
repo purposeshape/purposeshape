@@ -18,6 +18,10 @@ source with corpora derived from it: through the gate by
 test_verify_scope.sh's PT-DRIFT, PDIAG-DRIFT and PDOCCOVER-DRIFT, and
 directly by tests/infra/test_verify_selector_copies.py through
 tests/infra/reify_audit_inputs.py (PRD §2.3, §8).
+
+The lock-charter selector asks scripts/lock-charter-guard.sh itself, so its
+allowlist keeps its one home (docs/notes/verify-pipeline-design.md, "The
+lock-charter guard fires on a diff that adds a path its allowlist rejects").
 """
 
 import re
@@ -28,13 +32,15 @@ from pathlib import Path
 from types import MappingProxyType
 
 from reify_verify import bashcall, gitcall
-from reify_verify.bashcall import BashCall, DataFile, DataFileUnreadable
+from reify_verify.bashcall import BashCall, DataFile, DataFileUnreadable, ScriptCall
+from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import WARNING
 from reify_verify.invocation import Scope
-from reify_verify.scope import ScopeDecision
+from reify_verify.scope import TASK_DIR, ScopeDecision
 
 INFRA_MAP = DataFile("scripts/verify-pipeline-infra-tests.txt")
 KLOC_CRATES = BashCall("tests/infra/harness-layout-lib.sh", "harness_layout_consolidatable_crates")
+LOCK_CHARTER_GUARD = ScriptCall("scripts/lock-charter-guard.sh")
 
 KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
 PTODO_LEAF = "tests/infra/test_reify_audit_ptodo.sh"
@@ -43,6 +49,8 @@ PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
 CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
 STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
+LOCK_CHARTER_LEAF = "tests/infra/test_lock_charter_guard.sh"
+ADDED_PATH_DIFF_ARGS = ("--name-only", "--no-renames", "--diff-filter=A", "-z")
 
 PTODO_SWEPT_EXTENSIONS = (".rs", ".ri", ".sh", ".py", ".ts", ".tsx", ".js")
 PDIAG_BASELINE = "crates/reify-audit/pdiag-baseline.txt"
@@ -91,18 +99,20 @@ def select_infra(
 ) -> tuple[Selection, tuple[str, ...]]:
     globs, map_warnings = _mapped_globs(decision.changed_paths, repo_root)
     kloc, kloc_warnings = _harness_kloc(decision, repo_root, env)
+    lock_charter, lock_charter_warnings = _lock_charter(decision, repo_root, env)
     candidates = (
         *kloc,
         *_ptodo(decision),
         *_branch_ratchet(decision, repo_root, env, PDIAG_LEAF, _pdiag_input_path, "--diff-filter=AM"),
         *_branch_ratchet(decision, repo_root, env, PDOCCOVER_LEAF, _pdoccover_input_path),
         *_staged_whole_tree_gates(decision),
+        *lock_charter,
     )
     for glob in candidates:
         if glob not in globs:
             globs.append(glob)
     leaves = tuple(SelectedLeaf(glob, _leaf_env(glob, decision.mode), _leaf_wall(glob)) for glob in globs)
-    return Selection(leaves), (*map_warnings, *kloc_warnings)
+    return Selection(leaves), (*map_warnings, *kloc_warnings, *lock_charter_warnings)
 
 
 def _leaf_env(glob: str, mode: Scope) -> tuple[tuple[str, str], ...]:
@@ -214,9 +224,10 @@ def _merge_base_diff(
 ) -> tuple[str, ...]:
     """`git diff <args> <merge base>` lines under --scope branch; none outside branch, or when
     git fails, its stderr dropped (the selectors' `2>/dev/null || return 0`)."""
-    if decision.mode is not Scope.BRANCH or not decision.merge_base:
+    diff_args = _scope_diff_args(decision, *args) if decision.mode is Scope.BRANCH else None
+    if diff_args is None:
         return ()
-    found = gitcall.run(repo_root, env, "diff", *args, decision.merge_base)
+    found = gitcall.run(repo_root, env, *diff_args)
     return found.lines if found.returncode == 0 else ()
 
 
@@ -244,3 +255,53 @@ def _staged_whole_tree_gates(decision: ScopeDecision) -> tuple[str, ...]:
     if decision.mode is Scope.STAGED and decision.changed_paths:
         return STAGED_WHOLE_TREE_LEAVES
     return ()
+
+
+def _lock_charter(
+    decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """A staged or branch diff adds a path, outside .task/, that the lock-charter guard rejects.
+
+    A diff that cannot be read, or a guard that cannot answer, selects the
+    leaf (fail wide, contract C5).
+    """
+    diff_args = _scope_diff_args(decision, *ADDED_PATH_DIFF_ARGS)
+    if diff_args is None:
+        return (), ()
+    added = gitcall.run(repo_root, env, *diff_args)
+    if added.returncode != 0:
+        return _lock_charter_fail_wide(added, " ".join(("git", *diff_args)))
+    paths = tuple(path for path in added.stdout.split("\0") if path and not path.startswith(TASK_DIR))
+    if not paths:
+        return (), ()
+    verdict = bashcall.run_script(LOCK_CHARTER_GUARD, ("check", *paths), repo_root, env)
+    match verdict.returncode:
+        case 0:
+            return (), ()
+        case 1:
+            return (LOCK_CHARTER_LEAF,), tuple(map(_lock_charter_rejection, verdict.lines))
+        case _:
+            return _lock_charter_fail_wide(verdict, f"{LOCK_CHARTER_GUARD.path} check")
+
+
+def _lock_charter_rejection(line: str) -> str:
+    return (
+        f"{WARNING}{LOCK_CHARTER_GUARD.path} check: {line} — the diff adds a path outside the "
+        f"lock-charter allowlist (_EXTS / _EXTLESS); selecting {LOCK_CHARTER_LEAF}"
+    )
+
+
+def _lock_charter_fail_wide(failed: CallResult, command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return (LOCK_CHARTER_LEAF,), (
+        f"{WARNING}{failed.exit_summary(command)} — selecting {LOCK_CHARTER_LEAF} (fail wide, contract C5)",
+    )
+
+
+def _scope_diff_args(decision: ScopeDecision, *args: str) -> tuple[str, ...] | None:
+    """`diff --cached <args>` under --scope staged, `diff <args> <merge base>` under
+    --scope branch; None under any other scope."""
+    if decision.mode is Scope.STAGED:
+        return ("diff", "--cached", *args)
+    if decision.mode is Scope.BRANCH and decision.merge_base:
+        return ("diff", *args, decision.merge_base)
+    return None
