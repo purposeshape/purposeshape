@@ -491,26 +491,32 @@ pub(super) fn frame_fault_reports<'t>(
     container: tree_sitter::Node<'t>,
     emitted: &[ParseError],
 ) -> Vec<FrameFaultReport<'t>> {
+    let mut reports = Vec::new();
+    let mut cursor = container.walk();
+    if !is_faulty(container) || !cursor.goto_first_child() {
+        return reports;
+    }
     let body_members: Vec<_> = member_bodies(container)
         .iter()
         .flat_map(|body| body.members().iter().copied())
         .collect();
     let body_ids = node_ids(&body_members);
     let context = fault_context(container.kind());
-    (0..container.child_count())
-        .filter_map(|i| {
-            Some((
-                container.child(i)?,
-                container.field_name_for_child(i as u32),
-            ))
-        })
-        .filter(|(child, _)| !body_ids.contains(&child.id()) && is_faulty(*child))
-        .filter(|(child, _)| untouched(emitted, *child))
-        .map(|(part, field)| FrameFaultReport {
-            part,
-            message: FramePart::of(container, part, field).message(&context),
-        })
-        .collect()
+    // A cursor walk, never `child(i)` / `field_name_for_child(i)`: each is O(i) in
+    // tree-sitter 0.24, and a container's members are its direct children.
+    loop {
+        let part = cursor.node();
+        if !body_ids.contains(&part.id()) && is_faulty(part) && untouched(emitted, part) {
+            let field = cursor.field_name();
+            reports.push(FrameFaultReport {
+                part,
+                message: FramePart::of(container, part, field).message(&context),
+            });
+        }
+        if !cursor.goto_next_sibling() {
+            return reports;
+        }
+    }
 }
 
 /// The containers whose grammar has `optional(seq(':', $.trait_bound_list))`.
