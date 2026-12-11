@@ -4,11 +4,9 @@
 //! `discrete_mixed.ri`, B10 on its Money twin (the robustness floor composing
 //! inside each leaf), B11 run to run.
 //!
-//! Registered from `harness_engine.rs` with an explicit `#[path]` — see the
-//! anti-re-accretion rationale there. Both fixtures are read FROM DISK, as in
-//! `discrete_default_on_e2e`. The ranking order and `BestFound` verdict are
-//! asserted by reify-constraints' `mixed_solve` unit tests: `EvalResult`
-//! carries no optimality status.
+//! Both fixtures are read FROM DISK, as in `discrete_default_on_e2e`. The
+//! ranking order and `BestFound` verdict are asserted by reify-constraints'
+//! `mixed_solve` unit tests: `EvalResult` carries no optimality status.
 
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_eval::EvalResult;

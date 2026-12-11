@@ -1,8 +1,8 @@
 //! Numeric value-cell reader for the `reify-eval` integration-test binaries.
 //!
-//! Consumers include it from their test-crate root with
-//! `#[path = "common/numeric_cell.rs"] mod numeric_cell;`, following the
-//! `common/differential.rs` precedent.
+//! Consumers include it from their test-crate root by a `#[path]` relative to
+//! that root (`#[path = "../common/numeric_cell.rs"] mod numeric_cell;` from a
+//! `harness_*/main.rs` root), following the `common/differential.rs` precedent.
 
 use reify_ir::Value;
 

@@ -289,7 +289,7 @@ fn g3_transparency_capture_off_is_byte_identical() {
 ///
 /// Same shape as `layer1_module()` in `undef_cause_capture.rs` — duplicated
 /// rather than shared because each `harness_tolerance/*.rs` file is an
-/// independent `#[path]` module with no common helper module.
+/// independent module with no common helper module.
 fn layer1_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_causes_layer1.ri");
     let m = compile_source_with_stdlib(src);

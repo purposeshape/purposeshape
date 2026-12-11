@@ -3,9 +3,10 @@
 //! Shared flattening of FEA e2e diagnostics into one string, and the needle
 //! assertion over it.
 //!
-//! Consumers include it from their test-crate root with
-//! `#[path = "common/failed_diagnostics.rs"] mod failed_diagnostics;`, following the
-//! `common/numeric_cell.rs` precedent.
+//! Consumers include it from their test-crate root by a `#[path]` relative to
+//! that root (`#[path = "../common/failed_diagnostics.rs"] mod failed_diagnostics;`
+//! from a `harness_*/main.rs` root), following the `common/numeric_cell.rs`
+//! precedent.
 
 use reify_core::Diagnostic;
 use reify_eval::ComputeOutcome;

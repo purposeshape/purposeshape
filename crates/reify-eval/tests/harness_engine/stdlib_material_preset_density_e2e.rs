@@ -10,8 +10,8 @@
 //! field, and an FEA-free twin of the bracket's `minimize mass` loop reports an
 //! Undef density as an unresolved `thickness` without running the FEA solve.
 //!
-//! Lives under `harness_engine/` for the anti-re-accretion reason recorded in
-//! `dimensioned_ctor_migration_si_values.rs`.
+//! Placement: `harness_engine`'s row of the WHICH HARNESS table in
+//! `docs/contributor/harness-layout-contract.md`.
 
 use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::{DimensionVector, ValueCellId};

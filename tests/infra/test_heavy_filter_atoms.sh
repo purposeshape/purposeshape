@@ -220,9 +220,10 @@ fi
 # ---------------------------------------------------------------------------
 # Assertion F: test-scope clause -- announce-or-assert the submodule stem
 # ---------------------------------------------------------------------------
-# WHY THIS IS NOT JUST ANOTHER `test -f`. Assertion E resolves an atom only to
-# `crates/<pkg>/tests/<bin>.rs`, which for the 7th atom is the CONSOLIDATED
-# harness root (harness_fea_solver_e2e.rs, task #5281) -- a file that exists
+# WHY THIS IS NOT JUST ANOTHER `test -f`. Assertion E resolves an atom to its
+# binary root via `_binary_root` (flat `<bin>.rs` or `<bin>/main.rs`), which for
+# the 7th atom is the CONSOLIDATED harness root (harness_fea_solver_e2e/main.rs,
+# task #5281) -- a file that exists
 # and will keep existing no matter what happens to the one submodule the atom
 # actually targets. So E is structurally incapable of noticing that the
 # discriminating `& test(/^<stem>::/)` clause matches zero tests.
@@ -322,8 +323,9 @@ fi
 _submodule_resolvers_work() {
     local _pkg="$1" _bin="$2" _real
     # First real sibling submodule, by name, of the same consolidated harness.
+    # main.rs is the unit's root, never a member, so it is not a candidate.
     _real="$(ls -1 "$REPO_ROOT/crates/$_pkg/tests/$_bin/" 2>/dev/null \
-        | grep -E '^[a-z0-9_]+\.rs$' | LC_ALL=C sort | head -n1)" || return 1
+        | grep -E '^[a-z0-9_]+\.rs$' | grep -vx 'main.rs' | LC_ALL=C sort | head -n1)" || return 1
     [ -n "$_real" ] || return 1
     _real="${_real%.rs}"
     # (1) a REAL sibling must be seen as present AND as declared -- proves the
@@ -548,7 +550,7 @@ for _g_fn in "${_GATE_RESIDENT_TESTS[@]}"; do
 
     if [ "${#_g_hits[@]}" -eq 1 ]; then
         _g_home="$(basename "${_g_hits[0]}" .rs)"
-        assert "crates/reify-eval/tests/harness_fea_solver_e2e.rs declares 'mod $_g_home;', the submodule that houses $_g_fn (an undeclared member compiles into nothing and runs on no lane at all)" \
+        assert "crates/reify-eval/tests/harness_fea_solver_e2e/main.rs declares 'mod $_g_home;', the submodule that houses $_g_fn (an undeclared member compiles into nothing and runs on no lane at all)" \
             _submodule_mod_declared reify-eval harness_fea_solver_e2e "$_g_home"
     fi
 done
