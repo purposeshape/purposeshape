@@ -1770,6 +1770,25 @@ test_verify_plan_brackets_the_cargo_wave_with_freshness() {
     fi
 }
 
+# ts_routing_map_has_row <map> <artifact> <member>
+#
+# <map> holds a row routing <artifact> to <member>, parsed with
+# scripts/reify_verify/selection.py::select_infra's OWN shape — the same
+# comment/blank filter and the same two-field split — so a row the selector would
+# not parse (commented out, or with the fields transposed) does not count.
+ts_routing_map_has_row() {
+    local map="$1" artifact="$2" want="$3" _line _a _g
+    while IFS= read -r _line; do
+        read -r _a _g <<< "$_line"
+        [ -n "$_a" ] || continue
+        [ -n "$_g" ] || continue
+        if [ "$_a" = "$artifact" ] && [ "$_g" = "$want" ]; then
+            return 0
+        fi
+    done < <(grep -v '^\s*#' "$map" | grep -v '^\s*$')
+    return 1
+}
+
 test_each_tree_sitter_artifact_routes_to_its_members() {
     # A guard nothing selects is dead on arrival.
     # scripts/reify_verify/selection.py::select_infra matches the changed-file
@@ -1785,13 +1804,23 @@ test_each_tree_sitter_artifact_routes_to_its_members() {
     # build.rs include!s, so an edit to it alone must route too.
     local routes
     routes=$(cat <<'ROUTES'
-tree-sitter-reify/build.rs tests/infra/test_tree_sitter_pipeline.sh
-tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_pipeline.sh
-tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/build.rs tests/infra/test_tree_sitter_build_rs.sh
+tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_build_rs.sh
 tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_freshness.sh
 scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_generate_stamp.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_pipeline.sh
 scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_freshness.sh
+scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_build_rs.sh
+ROUTES
+)
+    # <artifact> <member> pairs that must NOT route: no case of the member
+    # exercises the artifact, so the row would buy a task-scope verify a member
+    # run that proves nothing about the edit.
+    local unrouted
+    unrouted=$(cat <<'ROUTES'
+tree-sitter-reify/build.rs tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_pipeline.sh
 ROUTES
 )
     local artifact want rc=0
@@ -1805,21 +1834,7 @@ ROUTES
             rc=1
             continue
         fi
-        # Parse with select_infra's OWN shape — the same comment/blank filter and
-        # the same two-field split — so this cannot pass on a row the selector
-        # would not actually parse (e.g. one commented out, or with the fields
-        # transposed).
-        local _line _a _g found=0
-        while IFS= read -r _line; do
-            read -r _a _g <<< "$_line"
-            [ -n "$_a" ] || continue
-            [ -n "$_g" ] || continue
-            if [ "$_a" = "$artifact" ] && [ "$_g" = "$want" ]; then
-                found=1
-                break
-            fi
-        done < <(grep -v '^\s*#' "$map" | grep -v '^\s*$')
-        if [ "$found" -ne 1 ]; then
+        if ! ts_routing_map_has_row "$map" "$artifact" "$want"; then
             echo ""
             echo "  ASSERTION FAILED: no parseable row '$artifact -> $want' in"
             echo "  scripts/verify-pipeline-infra-tests.txt — a scoped edit to"
@@ -1827,6 +1842,14 @@ ROUTES
             rc=1
         fi
     done <<< "$routes"
+    while read -r artifact want; do
+        if ts_routing_map_has_row "$map" "$artifact" "$want"; then
+            echo ""
+            echo "  ASSERTION FAILED: scripts/verify-pipeline-infra-tests.txt routes"
+            echo "  '$artifact -> $want', though no case of $want exercises $artifact."
+            rc=1
+        fi
+    done <<< "$unrouted"
     return "$rc"
 }
 
