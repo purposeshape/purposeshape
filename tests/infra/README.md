@@ -857,6 +857,7 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_run_all.sh` | Tests this `run_all.sh` discovery runner |
 | `test_setup_worktree_debug_port.sh` | Tests `allocate_free_port()` and `scripts/setup-worktree-debug-port.sh` |
 | `test_sync_comments_grep.sh` | Tests sync_comments grep pattern correctness |
+| `test_sync_ref_helpers.sh` | Tests `sync_ref_helpers.sh`: `assert_sync_ref_exists`'s verdicts on fixture SYNC comments, and that a failed source leaves the caller's shell alive |
 | `test_test_helpers.sh` | Tests the `test_helpers.sh` shared library |
 | `tree_sitter_test_lib.sh` | Shared library of the tree-sitter members: the `ts_case` / `ts_run_cases` runner (per-case cleanup, the #10144 build-input mtime guard, stop at the first INFRA case) and `run_guarded_cargo_check` |
 | `test_tree_sitter_test_lib.sh` | Tests `tree_sitter_test_lib.sh`'s runner, guard and cargo adapter |
