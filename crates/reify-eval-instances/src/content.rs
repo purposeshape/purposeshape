@@ -5,7 +5,7 @@
 //! A member table's content is hashed field by field: `Member`, `Argument`,
 //! `Guard`, `DeclaredType`, `MemberOrigin`, `Visibility`, `ArgumentScope`,
 //! `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot`, `KeyedEntry`,
-//! `Connection` and `Connector` are
+//! `Connection`, `Connector` and `PortBody` are
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
 //! silently stops covering it. A unit is hashed as its id: its tree and its
@@ -15,6 +15,7 @@
 use std::hash::{Hash, Hasher};
 
 use reify_eval_core::Hash128;
+use reify_eval_source::PortBody;
 use reify_eval_source::{
     Argument, ArgumentScope, At, CollectionMember, CollectionRoot, Connection, Connector,
     DeclaredType, ForallOver, Guard, KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId,
@@ -71,6 +72,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         collection,
         connection,
         at,
+        port,
         branches,
         braces,
         rejected,
@@ -91,6 +93,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     hash_collection(collection.as_ref(), state);
     hash_connection(connection.as_ref(), state);
     hash_at(*at, state);
+    hash_port(port.as_ref(), state);
     state.write_usize(branches.len());
     for branch in branches {
         hash_table(branch, state);
@@ -144,6 +147,18 @@ fn hash_at<H: Hasher>(at: Option<At>, state: &mut H) {
         }
         Some(At::Auto) => state.write_u8(2),
     }
+}
+
+/// A port's body, hashed as whether there is one, then its direction and
+/// its table.
+fn hash_port<H: Hasher>(port: Option<&PortBody>, state: &mut H) {
+    let Some(PortBody { direction, cells }) = port else {
+        state.write_u8(0);
+        return;
+    };
+    state.write_u8(1);
+    direction.hash(state);
+    hash_table(cells, state);
 }
 
 fn hash_objective<H: Hasher>(objective: Option<Sense>, state: &mut H) {
