@@ -53,6 +53,7 @@ NEVER_UNITS = frozenset({
     "reify-govtest.slice",
     "app-t3code.slice",
     "-.slice",
+    "df-reify-test9.slice",
 })
 
 # Records each call's argv, answers list-units from $STUB_LISTING, and exits
