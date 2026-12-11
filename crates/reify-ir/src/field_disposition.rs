@@ -1,3 +1,116 @@
+//! INV-PD-2's C1′ declaration: each Rust producer states, per result
+//! structure it constructs, which declared fields it populates, which it
+//! degrades to the honest `Undef` form (and why), and which are allowlisted
+//! to a live owner, so no declared result field is vacuous and unowned. PRD:
+//! `docs/prds/v0_6/result-field-vacuity-closure.md` §4 (C1′–C4′).
+
+use std::fmt;
+
+use crate::declared_partition::{Partition, write_offenders};
+
+/// What one producer does with every declared field of one result structure.
+///
+/// Written as a `#[rustfmt::skip]` `const` literal, one entry per line,
+/// beside the producer's result builder. Its sets hold for the producer as a
+/// whole: there is no path axis. A structure built by two producers carries
+/// one declaration per producer (C1′-4).
+#[derive(Debug, Clone, Copy)]
+pub struct FieldDispositionDeclaration {
+    /// The producing `@optimized` compute target id, e.g. `modal::free_vibration`.
+    pub producer: &'static str,
+    pub structure: &'static str,
+    /// Fields written with their real value whenever one exists on the path;
+    /// an input-conditional absence writes the honest `Undef` form.
+    pub populated: &'static [&'static str],
+    pub degraded: &'static [DegradedField],
+    pub allowlisted: &'static [AllowlistedField],
+}
+
+/// A declared field the producer always writes as the honest `Undef` form.
+#[derive(Debug, Clone, Copy)]
+pub struct DegradedField {
+    pub field: &'static str,
+    /// One line: why this producer cannot populate the field.
+    pub reason: &'static str,
+    /// The task owning a future upgrade to a populated value, if any.
+    pub upgrade: Option<u32>,
+}
+
+/// A declared field not yet real on this producer; `owner` is the task
+/// number that will make it so.
+#[derive(Debug, Clone, Copy)]
+pub struct AllowlistedField {
+    pub field: &'static str,
+    pub owner: u32,
+}
+
+/// C1′ invariant 1 broken: the declaration's three sets are not a partition
+/// of the structure's declared fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldDispositionPartitionError {
+    pub producer: &'static str,
+    pub structure: &'static str,
+    /// Fields listed in more than one of populated / degraded / allowlisted.
+    pub overlapping: Vec<String>,
+    /// Structure fields the declaration does not disposition.
+    pub missing: Vec<String>,
+    /// Dispositioned fields the structure does not declare.
+    pub stale: Vec<String>,
+}
+
+impl FieldDispositionDeclaration {
+    /// C1′ invariant 1: populated, degraded and allowlisted are disjoint and
+    /// their union equals `declared_fields`.
+    // G-allow: consumed by each declaration's partition test via reify-test-support's result_parity::disposition_partition, and by the PVAC gate's redundant check (#7102)
+    pub fn check_partition(
+        &self,
+        declared_fields: &[&str],
+    ) -> Result<(), FieldDispositionPartitionError> {
+        let listed = self
+            .populated
+            .iter()
+            .copied()
+            .chain(self.degraded.iter().map(|d| d.field))
+            .chain(self.allowlisted.iter().map(|a| a.field));
+        let partition = Partition::of(listed, declared_fields);
+        if partition.is_exact() {
+            return Ok(());
+        }
+        let Partition {
+            overlapping,
+            missing,
+            stale,
+        } = partition;
+        Err(FieldDispositionPartitionError {
+            producer: self.producer,
+            structure: self.structure,
+            overlapping,
+            missing,
+            stale,
+        })
+    }
+}
+
+impl fmt::Display for FieldDispositionPartitionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the {} field-disposition declaration for {} is not a partition of its fields:",
+            self.producer, self.structure
+        )?;
+        write_offenders(
+            f,
+            [
+                ("listed in more than one set", &self.overlapping),
+                ("not dispositioned", &self.missing),
+                ("not fields of the structure", &self.stale),
+            ],
+        )
+    }
+}
+
+impl std::error::Error for FieldDispositionPartitionError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
