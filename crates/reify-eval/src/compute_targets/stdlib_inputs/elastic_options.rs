@@ -199,9 +199,11 @@ mod tests {
         stdlib_default_instance, with_fields, without_field,
     };
 
-    use super::super::test_support::assert_one_coded_error;
+    use super::super::test_support::{assert_one_coded_error, assert_partitions_its_structure};
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
-    use super::{ElasticOptions, ShellExtractOptions, ShellRouteParams};
+    use super::{
+        ELASTIC_STATIC_HONORED_SET, ElasticOptions, ShellExtractOptions, ShellRouteParams,
+    };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
     use crate::compute_targets::shell_solve::ShellForce;
@@ -476,5 +478,10 @@ mod tests {
         let options = defaults_with("deterministic", Value::Real(1.0));
         assert_wrong_shape_at(ElasticOptions::decode(&options), "deterministic");
         ShellRouteParams::decode(&options).expect("the route pair ignores deterministic");
+    }
+
+    #[test]
+    fn the_elastic_static_declaration_partitions_elastic_options() {
+        assert_partitions_its_structure(&ELASTIC_STATIC_HONORED_SET);
     }
 }

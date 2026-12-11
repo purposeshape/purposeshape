@@ -21,6 +21,7 @@ mod eigen_options;
 mod elastic_material;
 mod elastic_options;
 mod fdm;
+mod honored_set;
 mod loads;
 mod supports;
 mod target;
