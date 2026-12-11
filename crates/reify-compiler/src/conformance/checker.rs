@@ -1189,6 +1189,14 @@ pub(super) fn check_phase_resolve_assoc_types(
 ///    type (`available_defaults` lookup), OR
 /// 3. Neither — emits "missing required member" diagnostic.
 ///
+/// ## Shadowed-name obligations
+///
+/// When a param/let obligation's type is a structure that a module-local enum shadows, no
+/// conformer can meet it, written out or omitted. Every arm that judges such an obligation
+/// (an explicit member's mismatch, an omitted requirement, an omitted or mismatched defaulted
+/// member) emits the one `ShadowedNameTraitObligation` Error from
+/// `conformance::shadowed_obligation` in place of its generic diagnostic.
+///
 /// ## Same-kind default satisfaction
 ///
 /// Only a same-kind default satisfies a requirement: a `let` default does NOT satisfy a
@@ -1390,6 +1398,15 @@ pub(super) fn check_phase_check_members_against_requirements(
             AvailableDefaultKind::Param => structure_param_members,
             AvailableDefaultKind::Let => structure_let_members,
         };
+        let shadowed = shadowed_structure_name(expected_type);
+        let obligation_error = |shadowed: &str| {
+            provenance.obligation_error(
+                structure,
+                ctx.requirement_trait(&req.name).unwrap_or("<trait>"),
+                &req.name,
+                shadowed,
+            )
+        };
         match kind_members.get(&req.name) {
             Some(actual_type) => {
                 // Intentionally NOT suppressed by `available_defaults`: when a structure
@@ -1400,13 +1417,8 @@ pub(super) fn check_phase_check_members_against_requirements(
                 // Widening this arm to also check `available_defaults` would silently accept
                 // structures whose explicit members carry the wrong type, which is incorrect.
                 if !implicitly_converts_to(actual_type, expected_type) {
-                    diagnostics.push(match shadowed_structure_name(expected_type) {
-                        Some(shadowed) => provenance.obligation_error(
-                            structure,
-                            ctx.requirement_trait(&req.name).unwrap_or("<trait>"),
-                            &req.name,
-                            shadowed,
-                        ),
+                    diagnostics.push(match shadowed {
+                        Some(shadowed) => obligation_error(shadowed),
                         None => Diagnostic::error(format!(
                             "type mismatch for trait member '{}': expected {}, got {}",
                             req.name, expected_type, actual_type
@@ -1417,6 +1429,12 @@ pub(super) fn check_phase_check_members_against_requirements(
                 }
             }
             None => {
+                // An omitted shadowed obligation cannot be met by any default either: report
+                // it once, ahead of the default lookup and the missing-member verdict.
+                if let Some(shadowed) = shadowed {
+                    diagnostics.push(obligation_error(shadowed));
+                    continue;
+                }
                 // Check if a matching default from another trait satisfies this requirement.
                 // Only a same-kind default can satisfy: a `let` default does NOT satisfy
                 // a `param` requirement (param slots must be externally settable).
@@ -1538,30 +1556,34 @@ pub(super) fn check_phase_check_members_against_requirements(
         let Some(trait_declared_type) = declared_value_type(&default.kind) else {
             continue;
         };
-        let Some(conformer_type) = structure_param_members
+        let conformer_type = structure_param_members
             .get(name)
-            .or_else(|| structure_let_members.get(name))
-        else {
-            continue;
+            .or_else(|| structure_let_members.get(name));
+        // An omitted member takes the trait default, which is fine unless the default's
+        // type is a shadowed structure: then the obligation is unwritable either way.
+        let diagnostic = match (conformer_type, shadowed_structure_name(trait_declared_type)) {
+            (Some(conformer_type), _)
+                if implicitly_converts_to(conformer_type, trait_declared_type) =>
+            {
+                continue;
+            }
+            (None, None) => continue,
+            (_, Some(shadowed)) => provenance.obligation_error(
+                structure,
+                ctx.default_trait_by_idx
+                    .get(&default_idx)
+                    .map_or("<trait>", String::as_str),
+                name,
+                shadowed,
+            ),
+            (Some(conformer_type), None) => Diagnostic::error(format!(
+                "type mismatch for trait member '{}': expected {}, got {}",
+                name, trait_declared_type, conformer_type
+            ))
+            .with_code(DiagnosticCode::TypeMismatchForTraitMember)
+            .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
         };
-        if !implicitly_converts_to(conformer_type, trait_declared_type) {
-            diagnostics.push(match shadowed_structure_name(trait_declared_type) {
-                Some(shadowed) => provenance.obligation_error(
-                    structure,
-                    ctx.default_trait_by_idx
-                        .get(&default_idx)
-                        .map_or("<trait>", String::as_str),
-                    name,
-                    shadowed,
-                ),
-                None => Diagnostic::error(format!(
-                    "type mismatch for trait member '{}': expected {}, got {}",
-                    name, trait_declared_type, conformer_type
-                ))
-                .with_code(DiagnosticCode::TypeMismatchForTraitMember)
-                .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
-            });
-        }
+        diagnostics.push(diagnostic);
     }
 }
 
