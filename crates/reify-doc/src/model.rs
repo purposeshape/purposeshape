@@ -501,6 +501,7 @@ mod tests {
             name: "width".to_string(),
             doc: Some("Width of the component.".to_string()),
             type_repr: "Length".to_string(),
+            dimension: Some("length".to_string()),
             default_repr: Some(ExprText::Source("100 mm".into())),
             annotations: vec![AnnotationDoc {
                 name: "units".to_string(),
@@ -508,23 +509,84 @@ mod tests {
             }],
         };
         let json = serde_json::to_string(&param).expect("serialize");
+        assert!(json.contains(r#""dimension":"length""#), "dimension in JSON: {json}");
         let back: ParamDoc = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(param, back);
         assert_eq!(back.annotations.len(), 1);
+    }
+
+    /// A quantity-free parameter still carries the key, as `null`: the crate
+    /// never skips a field, so the JSON shape stays uniform.
+    #[test]
+    fn param_doc_serde_round_trip_without_dimension() {
+        let param = ParamDoc {
+            name: "on".to_string(),
+            doc: None,
+            type_repr: "Bool".to_string(),
+            dimension: None,
+            default_repr: None,
+            annotations: vec![],
+        };
+        let json = serde_json::to_string(&param).expect("serialize");
+        assert!(json.contains(r#""dimension":null"#), "null dimension in JSON: {json}");
+        let back: ParamDoc = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(param, back);
+    }
+
+    /// Forward-compat guard: JSON written before `dimension` existed decodes
+    /// with `dimension == None`.
+    #[test]
+    fn param_doc_deserializes_without_dimension() {
+        let legacy_json = r#"{"name":"width","doc":null,"type_repr":"Length","default_repr":"100 mm","annotations":[]}"#;
+        let p: ParamDoc = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert_eq!(p.name, "width");
+        assert_eq!(p.type_repr, "Length");
+        assert_eq!(p.default_repr, Some(ExprText::Source("100 mm".into())));
+        assert_eq!(p.dimension, None);
     }
 
     #[test]
     fn port_doc_serde_round_trip() {
         let port = PortDoc {
             name: "power_in".to_string(),
+            kind: Some("mechanical".to_string()),
             direction: "in".to_string(),
             type_name: "Power".to_string(),
             members: vec!["voltage".to_string(), "current".to_string()],
         };
         let json = serde_json::to_string(&port).expect("serialize");
+        assert!(json.contains(r#""kind":"mechanical""#), "kind in JSON: {json}");
         let back: PortDoc = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(port, back);
         assert_eq!(back.members.len(), 2);
+    }
+
+    /// A port of no known domain still carries the key, as `null`.
+    #[test]
+    fn port_doc_serde_round_trip_without_kind() {
+        let port = PortDoc {
+            name: "frame".to_string(),
+            kind: None,
+            direction: "".to_string(),
+            type_name: "LocatedPort".to_string(),
+            members: vec![],
+        };
+        let json = serde_json::to_string(&port).expect("serialize");
+        assert!(json.contains(r#""kind":null"#), "null kind in JSON: {json}");
+        let back: PortDoc = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(port, back);
+    }
+
+    /// Forward-compat guard: JSON written before `kind` existed decodes with
+    /// `kind == None`.
+    #[test]
+    fn port_doc_deserializes_without_kind() {
+        let legacy_json = r#"{"name":"power_in","direction":"in","type_name":"Power","members":["voltage"]}"#;
+        let p: PortDoc = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert_eq!(p.name, "power_in");
+        assert_eq!(p.direction, "in");
+        assert_eq!(p.members, vec!["voltage".to_string()]);
+        assert_eq!(p.kind, None);
     }
 
     #[test]
@@ -624,11 +686,13 @@ mod tests {
                     name: "width".to_string(),
                     doc: None,
                     type_repr: "Length".to_string(),
+                    dimension: Some("length".to_string()),
                     default_repr: Some(ExprText::Source("100 mm".into())),
                     annotations: vec![],
                 }],
                 ports: vec![PortDoc {
                     name: "pwr".to_string(),
+                    kind: Some("electrical".to_string()),
                     direction: "in".to_string(),
                     type_name: "Power".to_string(),
                     members: vec![],
