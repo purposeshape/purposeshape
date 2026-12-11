@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reify_builtins::{BuiltinId, RelationKind, lookup};
 use reify_compiler::{CompiledModule, TopologyTemplate};
 use reify_constraints::relate_solve::{
     FrameSolution, FrameUnknown, Operand, Pose, RelationInstance, RelationPartition, ResidualRow,
@@ -711,14 +712,15 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 /// The un-consumable-relate-member [`Diagnostic`] (code
 /// [`DiagnosticCode::RelateExpectsRelation`]) for a `relate {}` member that
 /// type-checks to `Type::Relation` — so the compiler's own `check_relate_relations`
-/// accepted it — yet is not a direct geometric-relation call the solve can build a
-/// [`RelationInstance`] from (e.g. an alias to a `let`-bound Relation, an
-/// `if`/`match` yielding one, or a call to a user-defined `fn ... -> Relation`
-/// wrapper). The code is shared with the compiler's own relate-member
+/// accepted it — yet is not a call whose `(name, argc)` resolves to a Relation
+/// row, so the solve cannot build a [`RelationInstance`] from it (e.g. an alias
+/// to a `let`-bound Relation, an `if`/`match` yielding one, a call to a
+/// user-defined `fn ... -> Relation` wrapper, or a call to a name or at an arity
+/// no Relation row admits). The code is shared with the compiler's own relate-member
 /// type-mismatch diagnostic; a dedicated code is deferred to #7494. `source` is
 /// the member's 0-based index into `scope.relations`; the message names its
 /// 1-based DECLARATION position — the diagnostic's only localiser, since which
-/// sub(s) a non-`FunctionCall` member touches can't generally be read back out.
+/// sub(s) such a member touches can't generally be read back out.
 ///
 /// Only call this for a `Type::Relation` member (see [`build_relation_instances`]):
 /// a member the compiler already flagged as NOT `Type::Relation` gets an accurate
@@ -811,8 +813,8 @@ pub fn solve_relate_scope_within(
     let built = build_relation_instances(scope, realized);
     let instances = &built.instances;
 
-    // A relate-block member the solve could not consume (not a geometric relation
-    // call) is diagnosed here — never silently dropped (INV-SF-3, task 7050).
+    // A relate-block member the solve could not consume (not a call resolving to a
+    // Relation row) is diagnosed here — never silently dropped (INV-SF-3, task 7050).
     let skip_diagnostics: Vec<Diagnostic> = built
         .skipped
         .iter()
@@ -949,7 +951,7 @@ pub fn solve_relate_scope_within(
                     "relation `{}` on `{}` is not satisfied at the solved placement: it is \
                      redundant with the driving relations but inconsistent with the geometry \
                      they produce",
-                    rel.name, frame_unknown.sub,
+                    rel.name(), frame_unknown.sub,
                 )));
             } else {
                 let mut conflict = colocated;
@@ -1219,7 +1221,7 @@ fn static_verdict(
     if rows.is_empty() {
         return StaticVerdict::Unverifiable(format!(
             "there is no residual model for `{}` over these operand kinds",
-            inst.name
+            inst.name()
         ));
     }
 
@@ -1431,8 +1433,9 @@ pub fn solve_scopes(
 /// relations, paired with the `scope.relations` SOURCE index each was built from.
 ///
 /// A relate-block member that is `Type::Relation` (the compiler accepted it) but
-/// isn't a `CompiledExprKind::FunctionCall` — e.g. a call to a user-defined
-/// `fn ... -> Relation` wrapper — is one the solve cannot build an instance for;
+/// isn't a call whose `(name, argc)` resolves to a Relation row — e.g. a call to a
+/// user-defined `fn ... -> Relation` wrapper — is one the solve cannot build an
+/// instance for;
 /// `build_relation_instances` records its source index in [`skipped`](Self::skipped)
 /// instead, so `instances` can be SHORTER than `scope.relations`, addressed by a
 /// DIFFERENT index. [`ScopeInstances::relation`] is the ONLY sanctioned crossing
@@ -1453,7 +1456,8 @@ struct ScopeInstances<'a> {
     /// that and its length agreement with `instances`.
     sources: Vec<usize>,
     /// The `scope.relations` source indices of the `Type::Relation` members that
-    /// yielded NO instance (not a `FunctionCall`) — disjoint from `sources`. A
+    /// yielded NO instance (not a call whose `(name, argc)` resolves to a Relation
+    /// row) — disjoint from `sources`. A
     /// non-`Relation` member (already diagnosed by the compiler) is in neither list.
     skipped: Vec<usize>,
     /// The scope every index above is relative to — see the struct doc.
@@ -1513,7 +1517,13 @@ fn build_relation_instances<'a>(
 }
 
 /// Build ONE relation's [`RelationInstance`] from its compiled expr + the realized
-/// datums, or `None` when the expr is not a relation call.
+/// datums, or `None` when the expr is not a call whose `(name, argc)` resolves to
+/// a Relation row through the registry's [`lookup`].
+///
+/// The argc is the COMPILED one, `args.len()`, not the operand count: the
+/// `ground(sub)` desugar's `self.frame` argument is dropped from `operands`
+/// ([`decode_operand`] does not read a `self.*` anchor) but still counts toward
+/// `fasten`'s arity 2.
 ///
 /// Both [`build_relation_instances`] and the zero-auto static arm walk
 /// `scope.relations` with `enumerate()` through this, keeping each entry's SOURCE
@@ -1523,6 +1533,7 @@ fn relation_instance(rel: &CompiledExpr, realized: &RealizedDatums) -> Option<Re
     let CompiledExprKind::FunctionCall { function, args } = &rel.kind else {
         return None;
     };
+    let kind = lookup(&function.name, args.len()).and_then(BuiltinId::as_relation)?;
     let mut operands = Vec::new();
     for arg in args {
         if let Some(opref) = decode_operand(arg) {
@@ -1546,7 +1557,7 @@ fn relation_instance(rel: &CompiledExpr, realized: &RealizedDatums) -> Option<Re
         // (deferred to #7496).
     }
     Some(RelationInstance {
-        name: function.name.clone(),
+        kind,
         operands,
         nominal_delta_dof: None,
     })
@@ -1594,29 +1605,20 @@ fn fmt_mm(meters: f64) -> String {
 /// The geometric demand a relation places on its operands — the predicate phrase a
 /// conflict explanation reads as "`<name>` requires <subjects> <demand>". Metric
 /// DRIVE relations (`distance`/`offset`/`angle`) render their magnitude in mm /
-/// degrees from `inst`'s trailing scalar operand; mate relations render their fixed
-/// geometric demand (e.g. `concentric` → coincident at 0 mm). Never solver units.
+/// degrees from `inst`'s metric operand ([`RelationInstance::metric`], the value
+/// the residual drives); mate relations render their fixed geometric demand (e.g.
+/// `concentric` → coincident at 0 mm). Never solver units.
 fn describe_demand(inst: &RelationInstance) -> String {
-    // Every metric operand, in declaration order. `tangent`'s two-radius combos
-    // (`tangent(a, b, r1, r2)`) carry BOTH radii, so the whole list is collected
-    // rather than the first match. The single-metric relations below read
-    // `scalars.first()`, which for them is the value the previous `.find(..)`
-    // returned — they each carry exactly one metric operand, so first and only
-    // coincide and no existing phrasing moves.
-    let scalars: Vec<f64> = inst
-        .operands
-        .iter()
-        .filter(|o| o.sub.is_none())
-        .filter_map(|o| o.datum.as_f64())
-        .collect();
-    let scalar = scalars.first().copied();
-    match inst.name.as_str() {
-        "concentric" | "coincident" => "coincident (0 mm apart)".to_string(),
-        "flush" => "coplanar (flush, 0 mm offset)".to_string(),
-        "parallel" => "parallel".to_string(),
-        "antiparallel" => "anti-parallel".to_string(),
-        "perpendicular" => "perpendicular".to_string(),
-        "on" => "incident".to_string(),
+    let metric = inst.metric();
+    match inst.kind {
+        RelationKind::Concentric | RelationKind::Coincident => {
+            "coincident (0 mm apart)".to_string()
+        }
+        RelationKind::Flush => "coplanar (flush, 0 mm offset)".to_string(),
+        RelationKind::Parallel => "parallel".to_string(),
+        RelationKind::Antiparallel => "anti-parallel".to_string(),
+        RelationKind::Perpendicular => "perpendicular".to_string(),
+        RelationKind::On => "incident".to_string(),
         // `tangent` is metric like distance/offset — its radii travel as trailing
         // scalar operands (task 5540), so the phrase must name them. The bare word
         // "tangent" told an author whose tangency could not be satisfied nothing at
@@ -1624,8 +1626,9 @@ fn describe_demand(inst: &RelationInstance) -> String {
         // residual actually drives is `|r1 + r2|`, so it is spelled out too: that is
         // the number a conflicting placement is being measured against, and under the
         // signed-radius convention (a negative radius = internal tangency) it is not
-        // inferable from the two radii by eye.
-        "tangent" => match scalars.as_slice() {
+        // inferable from the two radii by eye. Its two-radius combos carry BOTH radii,
+        // so it reads the whole metric list.
+        RelationKind::Tangent => match inst.metrics().as_slice() {
             [r] => format!("tangent ({} radius)", fmt_mm(*r)),
             [r1, r2] => format!(
                 "tangent ({} and {} radii — {} between axes)",
@@ -1635,19 +1638,20 @@ fn describe_demand(inst: &RelationInstance) -> String {
             ),
             _ => "tangent".to_string(),
         },
-        "distance" => match scalar {
+        RelationKind::Distance => match metric {
             Some(d) => format!("{} apart", fmt_mm(d)),
             None => "a fixed distance apart".to_string(),
         },
-        "offset" => match scalar {
+        RelationKind::Offset => match metric {
             Some(d) => format!("offset by {}", fmt_mm(d)),
             None => "offset".to_string(),
         },
-        "angle" => match scalar {
+        RelationKind::Angle => match metric {
             Some(theta) => format!("at {:.1}°", theta.to_degrees()),
             None => "at a fixed angle".to_string(),
         },
-        other => other.to_string(),
+        // The phrase the pre-RelationKind fall-through rendered: the bare name.
+        RelationKind::Fasten => "fasten".to_string(),
     }
 }
 
@@ -1699,7 +1703,7 @@ fn conflict_message(conflict: &[usize], built: &ScopeInstances, auto_sub: &str) 
     let mut others: Vec<usize> = conflict.iter().copied().filter(|&i| i != primary).collect();
     others.sort_unstable();
 
-    let primary_name = &built.instances[primary].name;
+    let primary_name = built.instances[primary].name();
     let primary_subjects = describe_operands(built.relation(primary));
     let primary_demand = describe_demand(&built.instances[primary]);
 
@@ -1710,7 +1714,7 @@ fn conflict_message(conflict: &[usize], built: &ScopeInstances, auto_sub: &str) 
     for &o in &others {
         msg.push_str(&format!(
             ", but `{}` requires them {}",
-            built.instances[o].name,
+            built.instances[o].name(),
             describe_demand(&built.instances[o]),
         ));
     }
@@ -1794,7 +1798,7 @@ fn driving_relation_label(driving_position: usize, context: &FailureContext) -> 
     let instance = context.partition.driving[driving_position];
     format!(
         "`{}` ({})",
-        context.built.instances[instance].name,
+        context.built.instances[instance].name(),
         describe_operands(context.built.relation(instance))
     )
 }
