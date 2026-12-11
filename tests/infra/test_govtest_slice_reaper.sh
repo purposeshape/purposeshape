@@ -571,6 +571,74 @@ assert "D6: TWO dead predecessors => two stops, parents only, first-seen order" 
 assert "D7: listing of only live + own units => enumerated, but nothing stopped" \
     _expect_reap_stops "$_STUB_ROOT/bin-ok" "222" 1 "$(_listing_triple 222)" ""
 
+# D8/D9 — the reap also REVERTS each reaped run's drop-ins (task 8826). A
+# set-property drop-in survives `stop`, so a stop alone leaves the leak.
+
+# _reap_log_reload_free: no daemon-reload, and every revert is --no-reload.
+# A plain revert daemon-reloads the user manager every lane shares.
+_reap_log_reload_free() {
+    if grep -q 'daemon-reload' "$_REAP_LOG"; then
+        echo "stub log contains a daemon-reload:"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    if awk '/revert/ && !/--no-reload/ { bad = 1 } END { exit !bad }' "$_REAP_LOG"; then
+        echo "stub log contains a revert without --no-reload:"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    return 0
+}
+
+_D_REVERT_111="--user --no-reload revert reify-govtest111-agents.slice reify-govtest111-merge.slice reify-govtest111.slice"
+
+_expect_reap_reverts_after_stop() {
+    _REAP_ALIVE="$_ALIVE_NONE"
+    _REAP_ADD_SELF=0
+    _stub_reap "$_STUB_ROOT/bin-ok" "$_D_DEAD_ONLY" 999
+    if [ "$_REAP_RC" -ne 0 ]; then
+        echo "govtest_reap_stale rc=$_REAP_RC, want 0"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        return 1
+    fi
+    if ! awk -v stop="--user stop reify-govtest111.slice" -v rev="$_D_REVERT_111" '
+            $0 == stop && !s { s = NR }
+            $0 == rev && s && NR > s { ok = 1 }
+            END { exit !ok }' "$_REAP_LOG"; then
+        printf 'want the stop of reify-govtest111.slice followed by:\n%s\n--- full stub log ---\n' "$_D_REVERT_111"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    _reap_log_reload_free
+}
+assert "D8: a reaped dead run is stopped, then its three units reverted in one --no-reload call" \
+    _expect_reap_reverts_after_stop
+
+# D9 — the D2 listing again: a live pid, this child's own pid (injected) and a
+# legacy production slice. Only the dead run's units may be reverted.
+_expect_reap_reverts_only_dead() {
+    _REAP_ALIVE="222"
+    _REAP_ADD_SELF=1
+    _stub_reap "$_STUB_ROOT/bin-ok" "$_D2_LISTING"
+    if [ "$_REAP_RC" -ne 0 ]; then
+        echo "govtest_reap_stale rc=$_REAP_RC, want 0"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        return 1
+    fi
+    local got
+    got="$(sed -n '/revert/p' "$_REAP_LOG")"
+    if [ "$got" != "$_D_REVERT_111" ]; then
+        printf 'revert calls:\n%s\n--- want ---\n%s\n--- driver stderr ---\n' "$got" "$_D_REVERT_111"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        echo "--- full stub log ---"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    return 0
+}
+assert "D9: live pid, own pid and legacy production slice are never reverted; only the dead run is" \
+    _expect_reap_reverts_only_dead
+
 # ---------------------------------------------------------------------------
 # Block E — govtest_slice_teardown: the function that closes the CLEAN-EXIT
 # leak.
@@ -596,6 +664,10 @@ cat > "$_STUB_ROOT/teardown.sh" <<'DRIVEREOF'
 set -euo pipefail
 # shellcheck source=tests/infra/govtest_slice_reaper_lib.sh
 source "$GOVTEST_DRIVER_LIB"
+if [ -n "${GOVTEST_DRIVER_PROFILE:-}" ]; then
+    # shellcheck disable=SC2086 # split into <prefix> <child_suffix>... on purpose
+    govtest_profile_set $GOVTEST_DRIVER_PROFILE
+fi
 _rc=0
 govtest_slice_teardown "$1" || _rc=$?
 exit "$_rc"
@@ -603,12 +675,15 @@ DRIVEREOF
 chmod +x "$_STUB_ROOT/teardown.sh"
 
 # _stub_teardown <bindir> <pid>  — truncate log, run teardown, set _REAP_RC.
+#   A caller may set _TEARDOWN_PROFILE (e.g. `local`) to a govtest_profile_set
+#   argument list; unset, the library's default profile applies.
 _stub_teardown() {
     local bindir="$1" pid="$2"
     : > "$_REAP_LOG"
     _REAP_RC=0
     GOVTEST_STUB_LOG="$_REAP_LOG" \
     GOVTEST_DRIVER_LIB="$REAPER_LIB" \
+    GOVTEST_DRIVER_PROFILE="${_TEARDOWN_PROFILE:-}" \
     PATH="$bindir" \
     "$BASH" "$_STUB_ROOT/teardown.sh" "$pid" >/dev/null 2>"$_REAP_STDERR" || _REAP_RC=$?
     return 0
@@ -655,12 +730,12 @@ _expect_teardown_scoped_to_pid() {
     # implementation.
     lines="$(wc -l < "$_REAP_LOG" 2>/dev/null || echo 0)"
     lines="${lines//[[:space:]]/}"
-    if [ "${lines:-0}" -ne 3 ]; then
-        printf 'expected exactly 3 stub invocations (3 stops, no enumeration), got %s:\n' "$lines"
+    if [ "${lines:-0}" -ne 4 ]; then
+        printf 'expected exactly 4 stub invocations (3 stops, 1 revert, no enumeration), got %s:\n' "$lines"
         cat "$_REAP_LOG" 2>/dev/null || true
         return 1
     fi
-    if grep -qv '^--user stop reify-govtest4242' "$_REAP_LOG"; then
+    if grep -Evq '^--user stop reify-govtest4242|^--user --no-reload revert( reify-govtest4242(-agents|-merge)?\.slice)+$' "$_REAP_LOG"; then
         printf 'stub log contains an invocation outside pid 4242:\n'
         cat "$_REAP_LOG" 2>/dev/null || true
         return 1
@@ -688,6 +763,44 @@ assert "E4: systemctl absent from PATH => teardown exits 0" \
     _expect_teardown_rc0 "$_STUB_ROOT/bin-none"
 assert "E5: systemctl failing every call => teardown still exits 0 (EXIT-trap safe)" \
     _expect_teardown_rc0 "$_STUB_ROOT/bin-fail"
+
+# E6/E7 — after the stops, teardown REVERTS the run's units in ONE
+# --no-reload call (task 8826): a set-property drop-in survives `stop`.
+_expect_teardown_log() {
+    local want="$1" got
+    _stub_teardown "$_STUB_ROOT/bin-ok" 4242
+    if [ "$_REAP_RC" -ne 0 ]; then
+        echo "govtest_slice_teardown rc=$_REAP_RC, want 0"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        return 1
+    fi
+    got="$(<"$_REAP_LOG")"
+    if [ "$got" != "$want" ]; then
+        printf 'stub log:\n%s\n--- want ---\n%s\n' "$got" "$want"
+        return 1
+    fi
+    _reap_log_reload_free
+}
+
+_E6_WANT_LOG="--user stop reify-govtest4242-agents.slice
+--user stop reify-govtest4242-merge.slice
+--user stop reify-govtest4242.slice
+--user --no-reload revert reify-govtest4242-agents.slice reify-govtest4242-merge.slice reify-govtest4242.slice"
+assert "E6: teardown 4242 stops its three units, then reverts them in one --no-reload call" \
+    _expect_teardown_log "$_E6_WANT_LOG"
+
+_E7_WANT_LOG="--user stop reify-test4242-agents.slice
+--user stop reify-test4242-merge.slice
+--user stop reify-test4242-taskweight.slice
+--user stop reify-test4242-mergeweight.slice
+--user stop reify-test4242.slice
+--user --no-reload revert reify-test4242-agents.slice reify-test4242-merge.slice reify-test4242-taskweight.slice reify-test4242-mergeweight.slice reify-test4242.slice"
+_expect_teardown_log_hostexcl() {
+    local _TEARDOWN_PROFILE="reify-test agents merge taskweight mergeweight"
+    _expect_teardown_log "$_E7_WANT_LOG"
+}
+assert "E7: under the hostexcl profile, teardown 4242 reverts all five reify-test4242 units in one --no-reload call" \
+    _expect_teardown_log_hostexcl
 
 # ---------------------------------------------------------------------------
 # Block F — WIRING. Prove the library is actually used by
