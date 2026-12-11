@@ -182,6 +182,12 @@ tests/infra/seed_warm_lane_harness.py  tests/infra/test_seed_depinfo_relocation.
 # That helper imports refresh_warm_base_harness.py's cp stub, so an edit there
 # selects the suite too.
 tests/infra/refresh_warm_base_harness.py  tests/infra/test_seed_depinfo_relocation.sh
+# Task 9712: cargo's dep-info codec, imported by the relocator and the evictor.
+scripts/cargo_depinfo.py  tests/infra/test_seed_depinfo_relocation.sh
+scripts/cargo_depinfo.py  tests/infra/test_evict_dirty_target_units.sh
+# Their suites write synthetic dep-info records through one shared fixture writer.
+tests/infra/cargo_depinfo_fixture.py  tests/infra/test_seed_depinfo_relocation.sh
+tests/infra/cargo_depinfo_fixture.py  tests/infra/test_evict_dirty_target_units.sh
 # Task 10230: the seed honours the canonical-build-path stamp of a cloned base target.
 scripts/seed-warm-lane.sh    tests/infra/test_seed_warm_lane_canon_stamp.sh
 tests/infra/test_seed_warm_lane_canon_stamp.py    tests/infra/test_seed_warm_lane_canon_stamp.sh
