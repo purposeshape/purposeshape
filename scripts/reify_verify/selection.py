@@ -259,17 +259,28 @@ def _staged_whole_tree_gates(decision: ScopeDecision) -> tuple[str, ...]:
 def _lock_charter(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """A staged or branch diff adds a path, outside .task/, that the lock-charter guard rejects."""
-    added = _scope_diff(decision, repo_root, env, *ADDED_PATHS)
-    if added is None or added.returncode != 0:
+    """A staged or branch diff adds a path, outside .task/, that the lock-charter guard rejects.
+
+    A diff that cannot be read, or a guard that cannot answer, selects the
+    leaf (fail wide, contract C5).
+    """
+    diff_args = _scope_diff_args(decision, *ADDED_PATHS)
+    if diff_args is None:
         return (), ()
+    added = gitcall.run(repo_root, env, *diff_args)
+    if added.returncode != 0:
+        return _lock_charter_fail_wide(added, " ".join(("git", *diff_args)))
     paths = tuple(path for path in added.lines if not path.startswith(TASK_DIR))
     if not paths:
         return (), ()
     verdict = bashcall.run_script(LOCK_CHARTER_GUARD, ("check", *paths), repo_root, env)
-    if verdict.returncode != 1:
-        return (), ()
-    return (LOCK_CHARTER_LEAF,), tuple(map(_lock_charter_rejection, verdict.lines))
+    match verdict.returncode:
+        case 0:
+            return (), ()
+        case 1:
+            return (LOCK_CHARTER_LEAF,), tuple(map(_lock_charter_rejection, verdict.lines))
+        case _:
+            return _lock_charter_fail_wide(verdict, f"{LOCK_CHARTER_GUARD.path} check")
 
 
 def _lock_charter_rejection(line: str) -> str:
@@ -279,13 +290,17 @@ def _lock_charter_rejection(line: str) -> str:
     )
 
 
-def _scope_diff(
-    decision: ScopeDecision, repo_root: Path, env: Mapping[str, str], *args: str
-) -> CallResult | None:
-    """`git diff --cached <args>` under --scope staged, `git diff <args> <merge base>` under
+def _lock_charter_fail_wide(failed: CallResult, command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return (LOCK_CHARTER_LEAF,), (
+        f"{WARNING}{failed.exit_summary(command)} — selecting {LOCK_CHARTER_LEAF} (fail wide, contract C5)",
+    )
+
+
+def _scope_diff_args(decision: ScopeDecision, *args: str) -> tuple[str, ...] | None:
+    """`diff --cached <args>` under --scope staged, `diff <args> <merge base>` under
     --scope branch; None under any other scope."""
     if decision.mode is Scope.STAGED:
-        return gitcall.run(repo_root, env, "diff", "--cached", *args)
+        return ("diff", "--cached", *args)
     if decision.mode is Scope.BRANCH and decision.merge_base:
-        return gitcall.run(repo_root, env, "diff", *args, decision.merge_base)
+        return ("diff", *args, decision.merge_base)
     return None
