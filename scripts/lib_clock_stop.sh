@@ -4,7 +4,7 @@
 # Single-source owner of the clock-stop marker grammar — the H two-way boundary
 # contract between reify and dark_factory:1916 (the clock-stop-aware verify timeout).
 # Sourced by BOTH admission gates:
-#   scripts/lib_slot_acquire.sh (transitive: verify.sh → lib_test_semaphore.sh → lib_slot_acquire.sh)
+#   scripts/lib_slot_acquire.sh (transitive: holder → lib_test_semaphore.sh --hold → lib_slot_acquire.sh)
 #   scripts/cpu-admit.sh        (direct: PSI-gate clock-stop path)
 #
 # FUNCTIONS (defined when sourced):
@@ -65,11 +65,11 @@
 #   test_failure / flock_error) so they cannot be misclassified.
 #
 # DRIFT-GUARD NOTE:
-#   This lib is sourced TRANSITIVELY (verify.sh → lib_test_semaphore.sh →
-#   lib_slot_acquire.sh → lib_clock_stop.sh) and is therefore NOT auto-derived by
-#   verify-pipeline-guard.sh's live source inspection of verify.sh.  It is
-#   registered in scripts/verify-pipeline-paths.txt so an edit to this file alone
-#   cannot take the merge-worker config fast-path (the #4618/#4624→#4288 class).
+#   Verify reaches this lib TRANSITIVELY (holder → lib_test_semaphore.sh --hold
+#   → lib_slot_acquire.sh → lib_clock_stop.sh).  The planner declares it in
+#   --print-gates via scripts/reify_verify/build.py::LOAD_TIME_LIBS, and
+#   scripts/verify-pipeline-paths.txt lists it too, so an edit to this file
+#   alone cannot take the merge-worker config fast-path (the #4618/#4624→#4288 class).
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_LIB_CLOCK_STOP_SH_SOURCED:-}" = "1" ]; then

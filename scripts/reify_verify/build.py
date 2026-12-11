@@ -152,7 +152,6 @@ LOAD_TIME_LIBS = (
     LoadTimeLib("scripts/lib_clock_stop.sh", LIB_SLOT_ACQUIRE),
     LoadTimeLib("scripts/lib_event_log.sh", LIB_SLOT_ACQUIRE),
     LoadTimeLib("scripts/cpu-admit.sh"),
-    LoadTimeLib("scripts/lib_proc_reaper.sh"),
     LoadTimeLib("scripts/heavy-test-filter-lib.sh"),
     LoadTimeLib("scripts/lib_git_env_scrub.sh"),
 )

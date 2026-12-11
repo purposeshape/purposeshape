@@ -72,8 +72,9 @@ unset _reify_shh_dir
 # The barriers below are `export -f`d so a caller's `bash -c "! holder_... "`
 # negative control runs the REAL helper in the child shell rather than a
 # vacuous command-not-found.  An exported barrier is useless without its budget
-# helper, so those travel with it — the same reason tests/infra/test_proc_reaper.sh:35
-# exports the keepalive pair out of the same lib.
+# helper, so those travel with it — the same reason tests/infra/test_proc_reaper.sh
+# exports the keepalive pair (`export -f load_tolerant_keepalive
+# load_tolerant_sleep_tick`) out of the same lib.
 export -f load_tolerance_factor load_tolerant_attempts
 
 # holder_wait_until_held SLOT_FILE [BASE_ITERS=100]

@@ -2,7 +2,8 @@
 # scripts/lib_slot_acquire.sh — shared N-slot shuffle-acquire core (sourced-only).
 #
 # Extracted common mechanism shared by:
-#   scripts/lib_test_semaphore.sh    (test-run semaphore, sourced by verify.sh)
+#   scripts/lib_test_semaphore.sh    (test-run semaphore; the verify executor runs
+#                                     its --hold arm, scripts/reify_verify/holder.py::HOLDER)
 #   scripts/cargo-test-occt-gated.sh (OCCT concurrency gate, standalone runner)
 #
 # FUNCTIONS (defined when sourced):
@@ -62,12 +63,12 @@
 #   ts(prev RELEASE) < ts(next ACQUIRE) — the R-technique proof.
 #
 # DRIFT-GUARD NOTE:
-#   This lib is sourced TRANSITIVELY (verify.sh → lib_test_semaphore.sh →
-#   lib_slot_acquire.sh) and is therefore NOT auto-derived by
-#   verify-pipeline-guard.sh's live source inspection of verify.sh.  It is
-#   registered in scripts/verify-pipeline-paths.txt so the merge-worker
-#   config fast-path cannot ambush a Rust task on an edit to this file alone
-#   (the #4618/#4624 → #4288 class; see CLAUDE.md).
+#   Verify reaches this lib TRANSITIVELY (holder → lib_test_semaphore.sh --hold
+#   → lib_slot_acquire.sh).  The planner declares it in --print-gates via
+#   scripts/reify_verify/build.py::LOAD_TIME_LIBS, and
+#   scripts/verify-pipeline-paths.txt lists it too, so an edit to this file
+#   alone cannot take the merge-worker config fast-path (the #4618/#4624 →
+#   #4288 class; see CLAUDE.md).
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_LIB_SLOT_ACQUIRE_SH_SOURCED:-}" = "1" ]; then
@@ -78,7 +79,7 @@ _REIFY_LIB_SLOT_ACQUIRE_SH_SOURCED=1
 # Source the shared clock-stop emitter (clock_emit_stop/heartbeat/start).
 # CWD-independent via BASH_SOURCE resolution — mirrors the lib_test_semaphore.sh
 # sourcing idiom for lib_slot_acquire.sh itself.
-# Guarded existence check mirrors verify.sh's lib_test_semaphore.sh sourcing: a
+# Guarded existence check mirrors lib_test_semaphore.sh's guarded sourcing of this lib: a
 # missing/mislocated lib surfaces a directed error, not a cryptic `source: No such file`.
 _sa_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _sa_clock_lib="$_sa_dir/lib_clock_stop.sh"

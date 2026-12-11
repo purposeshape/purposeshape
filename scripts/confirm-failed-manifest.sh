@@ -33,7 +33,9 @@
 #     pair. (PRD §3 says otherwise; §3 is wrong for this version.) So "failed"
 #     is decided by the presence of a <failure>/<error> CHILD, nothing else.
 # python3 is already a hard dependency of this pipeline — scripts/occt-scope-lib.sh,
-# sourced by verify.sh, drives one of these same embedded programs.
+# which verify's planner sources to call occt_declared_set
+# (scripts/reify_verify/scope.py::OCCT_DECLARED_SET), drives one of these same
+# embedded programs.
 #
 # Usage:
 #   confirm-failed-manifest.sh extract <junit-report>
