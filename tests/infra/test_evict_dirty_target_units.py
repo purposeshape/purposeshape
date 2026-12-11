@@ -2,14 +2,17 @@
 """
 test_evict_dirty_target_units.py — stdlib unittest for
 scripts/evict-dirty-target-units.py, the promote-time eviction of build-script
-runs that the build root's cargo would rerun (task 10152).
+runs and compile units that the build root's cargo would rerun or rebuild
+(tasks 10152, 9712).
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_evict_dirty_target_units.sh.
 
 FIXTURE TIMES: every fixture file and directory is stamped to a fixed past
 time, and each case moves only the inputs it is about; no case reads the wall
-clock. CargoHonoursEviction alone runs real cargo, on a two-crate workspace.
+clock. Only CargoHonoursEviction (build-script runs) and
+CargoHonoursDepInfoEviction (compile units) run real cargo, each on a
+two-crate workspace.
 """
 
 import json

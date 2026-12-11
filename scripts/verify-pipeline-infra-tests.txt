@@ -156,8 +156,9 @@ scripts/reify_verify/testregion.py   tests/infra/test_refresh_warm_base_built_tr
 scripts/reify_verify/render.py       tests/infra/test_refresh_warm_base_built_tree.sh
 scripts/reify_verify/policy.py       tests/infra/test_refresh_warm_base_built_tree.sh
 scripts/verify.sh                    tests/infra/test_refresh_warm_base_built_tree.sh
-# Task 10152: the promote-time eviction of build-script runs the build root's
-# cargo would rerun, pinned by a .py suite whose RefreshStep class also pins
+# Tasks 10152 and 9712: the promote-time eviction of build-script runs and
+# compile units the build root's cargo would rerun or rebuild, pinned by a .py
+# suite whose RefreshStep class also pins
 # refresh-warm-base.sh's Step 3c to that sibling (fail-closed when missing).
 scripts/evict-dirty-target-units.py  tests/infra/test_evict_dirty_target_units.sh
 tests/infra/test_evict_dirty_target_units.py  tests/infra/test_evict_dirty_target_units.sh

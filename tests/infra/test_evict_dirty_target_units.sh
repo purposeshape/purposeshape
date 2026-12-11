@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Infrastructure test for task 10152 (scripts/evict-dirty-target-units.py, the
-# promote-time eviction of build-script runs the build root's cargo would
-# rerun, called by refresh-warm-base.sh Step 3c).
+# Infrastructure test for tasks 10152 and 9712 (scripts/evict-dirty-target-units.py,
+# the promote-time eviction of build-script runs and compile units the build
+# root's cargo would rerun or rebuild, called by refresh-warm-base.sh Step 3c).
 #
 # This wrapper is the member run_all.sh actually discovers: it globs
 # `test_*.sh` only. The real assertions live in the sibling .py; without this
