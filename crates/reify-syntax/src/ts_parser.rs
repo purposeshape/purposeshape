@@ -1945,76 +1945,41 @@ impl<'a> Lowering<'a> {
         let inner = node.named_child(0)?;
         match inner.kind() {
             "field_source_analytical" => {
-                let expr_node = inner.child_by_field_name("expr")?;
-                let expr = self.lower_expr(expr_node)?;
-                Some(FieldSource::Analytical { expr })
-            }
-            "field_source_sampled" => {
-                let mut config = Vec::new();
-                let mut cursor = inner.walk();
-                for child in inner.named_children(&mut cursor) {
-                    if child.kind() == "field_config_entry"
-                        && let Some(key_node) = child.child_by_field_name("key")
-                    {
-                        let key = self.node_text(key_node).to_string();
-                        if let Some(val_node) = child.child_by_field_name("value")
-                            && let Some(val_expr) = self.lower_expr(val_node)
-                        {
-                            config.push((key, val_expr));
-                        }
-                    }
-                }
-                Some(FieldSource::Sampled { config })
+                self.lower_field_source_expr(inner, "analytical field source", |expr| {
+                    FieldSource::Analytical { expr }
+                })
             }
             "field_source_composed" => {
-                let expr_node = inner.child_by_field_name("expr")?;
-                let expr = self.lower_expr(expr_node)?;
-                Some(FieldSource::Composed { expr })
+                self.lower_field_source_expr(inner, "composed field source", |expr| {
+                    FieldSource::Composed { expr }
+                })
+            }
+            "field_source_sampled" => {
+                let config = self.lower_field_config(inner, "sampled field source");
+                Some(FieldSource::Sampled { config })
             }
             "field_source_imported" => {
                 let mut path: Option<String> = None;
                 let mut format: Option<String> = None;
                 let mut grid: Option<String> = None;
-                let mut cursor = inner.walk();
-                for child in inner.named_children(&mut cursor) {
-                    if child.kind() == "field_config_entry"
-                        && let Some(key_node) = child.child_by_field_name("key")
-                    {
-                        let key = self.node_text(key_node).to_string();
-                        if let Some(val_node) = child.child_by_field_name("value")
-                            && let Some(val_expr) = self.lower_expr(val_node)
-                        {
-                            match key.as_str() {
-                                "path" => {
-                                    if let ExprKind::StringLiteral(s) = val_expr.kind {
-                                        path = Some(s);
-                                    }
-                                }
-                                "format" => {
-                                    if let ExprKind::Ident(s) = val_expr.kind {
-                                        format = Some(s);
-                                    }
-                                }
-                                "grid" => {
-                                    if let ExprKind::StringLiteral(s) = val_expr.kind {
-                                        grid = Some(s);
-                                    }
-                                }
-                                _ => {
-                                    // Unknown keys are silently dropped here; the AST
-                                    // has no extras field, so they are unrecoverable at
-                                    // compile time. This is intentional: the open grammar
-                                    // provides forward-compatibility (v0.3 keys won't
-                                    // cause parse errors), while compile-phase diagnostics
-                                    // are limited to the three known fields.
-                                    //
-                                    // Note: the same applies to known keys whose value
-                                    // expression kind doesn't match expectations (e.g.
-                                    // `path = OpenVDB` instead of a string literal) — the
-                                    // field stays None and the compiler diagnoses
-                                    // "missing path" rather than "path has wrong type".
-                                }
-                            }
+                for (key, value) in self.lower_field_config(inner, "imported field source") {
+                    match (key.as_str(), value.kind) {
+                        ("path", ExprKind::StringLiteral(s)) => path = Some(s),
+                        ("format", ExprKind::Ident(s)) => format = Some(s),
+                        ("grid", ExprKind::StringLiteral(s)) => grid = Some(s),
+                        _ => {
+                            // Unknown keys are silently dropped here; the AST
+                            // has no extras field, so they are unrecoverable at
+                            // compile time. This is intentional: the open grammar
+                            // provides forward-compatibility (v0.3 keys won't
+                            // cause parse errors), while compile-phase diagnostics
+                            // are limited to the three known fields.
+                            //
+                            // Note: the same applies to known keys whose value
+                            // expression kind doesn't match expectations (e.g.
+                            // `path = OpenVDB` instead of a string literal) — the
+                            // field stays None and the compiler diagnoses
+                            // "missing path" rather than "path has wrong type".
                         }
                     }
                 }
@@ -2022,6 +1987,45 @@ impl<'a> Lowering<'a> {
             }
             _ => None,
         }
+    }
+
+    /// An analytical or composed field source: a leaf, refused as `invalid <label>` when its
+    /// expression faults.
+    fn lower_field_source_expr(
+        &mut self,
+        source: tree_sitter::Node,
+        label: &str,
+        variant: impl FnOnce(Expr) -> FieldSource,
+    ) -> Option<FieldSource> {
+        self.lower_guarded(source, label, |s| {
+            let expr = s.lower_expr(source.child_by_field_name("expr")?)?;
+            Some(variant(expr))
+        })
+    }
+
+    /// The `key = value` entries of a sampled or imported field source. Each entry is a leaf,
+    /// refused when faulty; an `ERROR` between entries is reported as a fault of the `label`
+    /// block.
+    fn lower_field_config(&mut self, block: tree_sitter::Node, label: &str) -> Vec<(String, Expr)> {
+        let mut config = Vec::new();
+        let mut cursor = block.walk();
+        for child in block.named_children(&mut cursor) {
+            match child.kind() {
+                "field_config_entry" => {
+                    let entry = self.lower_guarded(child, "field config entry", |s| {
+                        let key = s.node_text(child.child_by_field_name("key")?).to_string();
+                        let value = s.lower_expr(child.child_by_field_name("value")?)?;
+                        Some((key, value))
+                    });
+                    config.extend(entry);
+                }
+                "ERROR" => {
+                    self.push_fault_error_with_excerpt(child, &format!("syntax error in {label}"));
+                }
+                _ => {}
+            }
+        }
+        config
     }
 
     fn lower_purpose(&mut self, node: tree_sitter::Node) -> Option<PurposeDef> {
