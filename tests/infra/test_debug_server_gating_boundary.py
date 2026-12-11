@@ -355,5 +355,48 @@ class TreeClauseSensitivity(unittest.TestCase):
         self.assertRegex(printed[0], re.escape(SERVER) + r":[1-9][0-9]*: ")
 
 
+GUI_PASS_LINE = (
+    "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh"
+    " && timeout --kill-after=60 45m nice -n 5 cargo nextest run -p reify-gui --features gui"
+    " --config-file /tmp/reify-nextest-occt.<print-plan-placeholder>; fi 9<&-")
+OTHER_PLAN_LINES = (
+    "# a comment line that names the -E flag is not a pass",
+    "cargo nextest run --workspace --config-file x -E 'not test(heavy)'",
+    "cargo clippy -p reify-gui --features gui --all-targets -- -D warnings",
+)
+PLAN_SOURCE = "fixture plan"
+
+
+def plan(*gui_lines: str) -> str:
+    return "\n".join((*OTHER_PLAN_LINES, *gui_lines)) + "\n"
+
+
+def filtered_gui_line(flag: str) -> str:
+    return GUI_PASS_LINE.replace("; fi", f" {flag}; fi")
+
+
+SEEDED_PLANS = (
+    ("-E filterset on the gui pass", plan(filtered_gui_line("-E 'test(foo)'"))),
+    ("--filterset on the gui pass", plan(filtered_gui_line("--filterset 'test(foo)'"))),
+    ("--filter-expr= on the gui pass", plan(filtered_gui_line("--filter-expr=test(foo)"))),
+    ("no gui-feature test pass emitted", plan()),
+)
+
+
+class PlanClauseSensitivity(unittest.TestCase):
+    """C4 flags a filtered or missing gui-feature test pass and clears the emitted shape."""
+
+    def test_conforming_plan_clears(self):
+        self.assertEqual(c4_no_filter(plan(GUI_PASS_LINE), PLAN_SOURCE), ())
+
+    def test_each_seeded_plan_is_flagged(self):
+        for label, text in SEEDED_PLANS:
+            with self.subTest(seeded=label):
+                violations = c4_no_filter(text, PLAN_SOURCE)
+                self.assertTrue(violations, f"{label}: no C4 violation")
+                self.assertEqual({(v.clause, v.site.path) for v in violations},
+                                 {(Clause.C4, PLAN_SOURCE)})
+
+
 if __name__ == "__main__":
     unittest.main()
