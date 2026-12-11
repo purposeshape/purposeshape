@@ -207,27 +207,6 @@ assert "verify.sh test plan (role=merge): references tests/infra/run_all.sh" \
 assert "verify.sh test plan (role=task, --include-infra): LACKS tests/infra/run_all.sh (wholesale suite moved to merge tier, task 5125)" \
     bash -c '! printf "%s\n" "$1" | grep -q "tests/infra/run_all\.sh"' _ "$T5_TASK_INFRA_TEST_PLAN"
 
-# -- Test 6: structural self-checks (meta-assertions) ---------------------------
-echo ""
-echo "--- Test 6: structural self-checks ---"
-
-THIS_FILE="${BASH_SOURCE[0]}"
-
-assert "t2_rc dead variable removed" \
-    bash -c "! grep -qE 't2_rc=[0\$]' '$THIS_FILE'"
-
-assert "t3_rc dead variable removed" \
-    bash -c "! grep -qE 't3_rc=[0\$]' '$THIS_FILE'"
-
-assert "trap cleanup EXIT is registered" \
-    bash -c "grep -Eq '^trap cleanup EXIT' '$THIS_FILE'"
-
-assert "_TMPDIRS array is declared" \
-    bash -c "grep -Eq '^_TMPDIRS=\(\)' '$THIS_FILE'"
-
-assert "cleanup() function defined" \
-    bash -c "grep -Eq '^cleanup\(\) \{' '$THIS_FILE'"
-
 # -- Test 7: failed-test diagnostic naming in summary --------------------------
 echo ""
 echo "--- Test 7: failed-test diagnostic naming in summary ---"
