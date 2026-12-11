@@ -619,6 +619,56 @@ fn the_measure_chain_inherits_an_entry_its_source_was_answering_again() {
     assert!(walk_of.enumerates(&answering_again));
 }
 
+/// After a request for [s] run to rest: up to three more moves, each
+/// request for [m] or [s] on the latest snapshot or an edit of it, with
+/// turns and waits. A first request for [m] on an edit of side asks for a
+/// node no request asked before, which reads s while the new snapshot's
+/// walk has s, inherited and dirty, to confirm.
+pub(crate) fn a_measure_over_a_shape_asked_after_its_shape() -> GateWalk {
+    let family = a_measure_over_a_shape();
+    let s = family.demand_labelled("[s]");
+    let alphabet = Alphabet {
+        demands: demands(&family, &["[m]", "[s]"]),
+        ..Alphabet::chain(&family)
+    };
+    let walk = Walk {
+        family,
+        alphabet,
+        setup: vec![open(On::Held(FIRST), s), Move::Run],
+        longest: 3,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::SourceWithSectionInFlight,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_measure_over_a_shape_walked_after_its_shape() {
+    a_measure_over_a_shape_asked_after_its_shape().walked();
+}
+
+/// [s] asked on the edit of side, then [m] there before any run: m reads
+/// s while the walk of the snapshot is still to confirm s.
+#[test]
+fn the_walk_after_a_shape_asks_its_measure_first_on_an_edit_of_side() {
+    let walk_of = a_measure_over_a_shape_asked_after_its_shape().walk;
+    let family = &walk_of.family;
+    let (s, m) = (family.demand_labelled("[s]"), family.demand_labelled("[m]"));
+    let on_side = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("side := 2"),
+    };
+    let measured = [open(on_side, s), open(On::Held(SECOND), m)];
+    let after = [&walk_of.setup[..], &measured[..]].concat();
+    assert!(walk_of.enumerates(&after));
+}
+
 /// Requests on the latest snapshot and its first edit, as the requests
 /// walk makes them, but the host drains the core where that walk runs it:
 /// `core.drain` takes a turn, delivers every section, takes every release
@@ -628,6 +678,7 @@ pub(crate) fn a_measure_over_a_shape_drained() -> GateWalk {
     let family = a_measure_over_a_shape();
     let alphabet = Alphabet {
         name: "requests, drained",
+        demands: demands(&family, &["[m]", "[]"]),
         run: false,
         drain: true,
         ..Alphabet::requests(&family)
@@ -666,6 +717,7 @@ fn a_measure_over_a_shape_walked_drained() {
 pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
     let family = a_measure_over_a_shape();
     let alphabet = Alphabet {
+        demands: demands(&family, &["[m]", "[]"]),
         edits: family.edit_ids().collect(),
         ..Alphabet::requests(&family)
     };

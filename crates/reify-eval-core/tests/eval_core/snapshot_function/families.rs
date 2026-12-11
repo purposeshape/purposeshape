@@ -196,7 +196,9 @@ pub fn a_reader_deferred_behind_an_earlier_read() -> Family {
 /// Each of s and m runs a section on the toy kernel, so a turn leaves the
 /// request for m on a running section: an entry the source was answering
 /// again when its child was made; a demand replaced and a request ended
-/// against a running section.
+/// against a running section. Where only [s] was asked before an edit of
+/// side, a request for [m] there asks for a node no request asked before,
+/// which reads s while the new snapshot's walk is still to confirm it.
 pub fn a_measure_over_a_shape() -> Family {
     let mut design = top(members([
         (step("s"), shape(input("side"))),
@@ -207,7 +209,11 @@ pub fn a_measure_over_a_shape() -> Family {
         name: "a measure over a shape",
         inputs: design,
         edits: vec![set("side := 2", "side", 2), set("u := 1", "u", 1)],
-        demands: vec![demand("[m]", &["m"]), demand("[]", &[])],
+        demands: vec![
+            demand("[m]", &["m"]),
+            demand("[]", &[]),
+            demand("[s]", &["s"]),
+        ],
         compared: compared(&["s", "m"]),
         design: Design::Plain,
         one_computation: Vec::new(),

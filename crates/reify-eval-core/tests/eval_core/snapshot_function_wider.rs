@@ -25,8 +25,8 @@ use crate::snapshot_function::gate::{
     a_cell_past_a_children_setting_as_a_chain, a_cell_past_a_depth_setting_as_a_chain,
     a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain,
     a_measure_over_a_shape_as_a_chain, a_measure_over_a_shape_as_requests,
-    a_measure_over_a_shape_drained, a_measure_over_a_shape_joined,
-    a_member_reading_through_its_scope_s_binding_as_a_chain,
+    a_measure_over_a_shape_asked_after_its_shape, a_measure_over_a_shape_drained,
+    a_measure_over_a_shape_joined, a_member_reading_through_its_scope_s_binding_as_a_chain,
     a_picker_beside_a_held_shape_after_a_held_edit, a_picker_leaving_a_costly_arm_as_a_chain,
     a_picker_leaving_an_arm_over_a_shape_as_a_chain,
     a_reader_deferred_behind_an_earlier_read_as_a_chain, a_ring_that_an_input_opens_as_a_chain,
@@ -120,6 +120,14 @@ fn two_cells_one_reading_the_other_walked_as_branches() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_with_edits_alone() {
     two_cells_one_reading_the_other_edited_alone()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_measure_over_a_shape_walked_after_its_shape() {
+    a_measure_over_a_shape_asked_after_its_shape()
         .one_longer()
         .walked();
 }
