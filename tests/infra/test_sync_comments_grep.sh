@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# Meta-test: verify the fn-existence grep pattern in sync_comments_test.sh is
-# POSIX-portable (no \b word-boundary, no grep -P) and correctly anchors the
-# function name with [[:space:](<] instead.
+# Meta-test of the two scripts behind the SYNC-comment check: the fn-existence
+# regex in tests/infra/sync_ref_helpers.sh (assert_sync_ref_exists), which must
+# be POSIX-portable (no \b word-boundary, no grep -P) and anchor the function
+# name with [[:space:](<] instead, and tests/sync_comments_test.sh itself.
 #
-# Section 1 — fixture assertions — exercise the expected regex literal against
-#   synthetic strings and pass on any version of sync_comments_test.sh.
-# Section 2 — source-file consistency assertions — grep sync_comments_test.sh
-#   for the new pattern and the absence of \b; these originally served as the
-#   TDD red→green driver for the task 1309 impl step and now act as regression
-#   guards.
+# Section 1 — fixture assertions — extract that regex from sync_ref_helpers.sh
+#   and exercise it against synthetic fn-declaration strings.
+# Section 2 — source-file consistency assertions — grep sync_ref_helpers.sh for
+#   the [[:space:](<] class, and both sync_ref_helpers.sh and
+#   sync_comments_test.sh for the absence of \b and grep -P in their grep calls;
+#   these originally served as the TDD red→green driver for the task 1309 impl
+#   step and now act as regression guards.
+# Section 3 — extract_fn assertions — source sync_comments_test.sh and check
+#   which fixture fn declarations its extract_fn extracts.
 # Section 4 — end-to-end runs — run a copy of sync_comments_test.sh as a script
 #   in fixture trees and assert on its guards' exit status and output.
 
@@ -36,7 +40,7 @@ echo "=== sync_comments grep pattern meta-test ==="
 echo ""
 echo "--- Section 1: fixture accept/reject assertions (regex correctness) ---"
 
-# Extract the fn-existence regex from sync_comments_test.sh at runtime so
+# Extract the fn-existence regex from sync_ref_helpers.sh at runtime so
 # the meta-test stays coupled to the real test.  Pipeline:
 #   1. find the grep -qE invocation line that contains [[:space:](<]
 #   2. strip the leading 'grep -qE '' prefix
@@ -56,7 +60,7 @@ if [ -z "$PATTERN" ]; then
     exit 1
 fi
 export PATTERN
-assert "pattern extraction from sync_comments_test.sh succeeded" \
+assert "pattern extraction from sync_ref_helpers.sh succeeded" \
     test -n "$PATTERN"
 
 assert "extracted pattern contains expected fn name" \
@@ -347,7 +351,7 @@ assert "rejects: fn sanitize_value_raw<T>( (suffixed name that is also generic)"
 unset PATTERN
 
 echo ""
-echo "--- Section 2: sync_comments_test.sh source-file consistency ---"
+echo "--- Section 2: sync_ref_helpers.sh and sync_comments_test.sh source-file consistency ---"
 
 assert 'PATTERN is unset at start of Section 2 (S4: scoping regression guard)' \
     bash -c '[ -z "${PATTERN+x}" ]'
