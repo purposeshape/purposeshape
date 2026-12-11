@@ -465,16 +465,10 @@ fn revolve_result_is_solid_not_shell() {
     // Regression test: make_revolve must always return a volumetric Solid,
     // never a Shell. A Shell shape returns 0 or near-0 for volume queries,
     // which would silently produce wrong results.
-    let face = ffi::ffi::make_rect_face(4.0, 2.0, 0.0, 0.0, 0.0)
-        .expect("make_rect_face should succeed");
-    // Rotate to XZ plane and translate to offset 10 from Z axis
-    let rotated = ffi::ffi::rotate_shape(&face, 1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2)
-        .expect("rotate_shape should succeed");
-    let translated = ffi::ffi::translate_shape(&rotated, 10.0, 0.0, 0.0)
-        .expect("translate_shape should succeed");
+    let profile = revolve_profile();
     // Revolve around Z axis by full rotation
     let revolved = ffi::ffi::make_revolve(
-        &translated,
+        &profile,
         0.0,
         0.0,
         0.0, // axis origin
@@ -871,6 +865,79 @@ fn cpp_line_wire_floor_matches_rust_const() {
     // Just above the C++ floor — must succeed.
     let result = ffi::ffi::make_line_wire(0.0, 0.0, 0.0, floor_len * 1.01, 0.0, 0.0);
     result.expect("make_line_wire just above CPP floor should succeed");
+}
+
+/// A 4×2 rectangle in the XZ plane, 10 from the Z axis: a profile any
+/// non-degenerate revolve about Z sweeps into a solid.
+fn revolve_profile() -> cxx::UniquePtr<ffi::ffi::OcctShape> {
+    let face =
+        ffi::ffi::make_rect_face(4.0, 2.0, 0.0, 0.0, 0.0).expect("make_rect_face should succeed");
+    let rotated = ffi::ffi::rotate_shape(&face, 1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2)
+        .expect("rotate_shape should succeed");
+    ffi::ffi::translate_shape(&rotated, 10.0, 0.0, 0.0).expect("translate_shape should succeed")
+}
+
+/// `make_revolve` honours the generated `CPP_AXIS_MAG_SQ_MIN`: an axis whose
+/// squared magnitude sits just below it is refused with the C++ floor's
+/// message, and one just above it revolves.
+#[test]
+fn cpp_axis_floor_matches_rust_const() {
+    let profile = revolve_profile();
+    let floor_mag = crate::floor_constants::CPP_AXIS_MAG_SQ_MIN.sqrt();
+    let tau = std::f64::consts::TAU;
+
+    let below = fault_of(ffi::ffi::make_revolve(
+        &profile,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        floor_mag * 0.99,
+        tau,
+    ));
+    assert!(
+        below
+            .detail
+            .contains("axis direction must not be zero-length"),
+        "below the C++ axis floor: {below:?}"
+    );
+
+    ffi::ffi::make_revolve(&profile, 0.0, 0.0, 0.0, 0.0, 0.0, floor_mag * 1.01, tau)
+        .expect("make_revolve just above the C++ axis floor should succeed");
+}
+
+/// `make_revolve` honours the generated `CPP_ANGLE_ABS_MIN`: an angle just
+/// below it is refused with the C++ floor's message, and one just above it
+/// is not. OCCT's own angular precision may still refuse the latter, so only
+/// the floor's message is ruled out there.
+#[test]
+fn cpp_angle_floor_matches_rust_const() {
+    let profile = revolve_profile();
+    let floor = crate::floor_constants::CPP_ANGLE_ABS_MIN;
+
+    let below = fault_of(ffi::ffi::make_revolve(
+        &profile,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        floor * 0.99,
+    ));
+    assert!(
+        below.detail.contains("angle must not be zero"),
+        "below the C++ angle floor: {below:?}"
+    );
+
+    if let Err(err) = ffi::ffi::make_revolve(&profile, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, floor * 1.01) {
+        let above = FfiFault::from(err);
+        assert!(
+            !above.detail.contains("angle must not be zero"),
+            "just above the C++ angle floor, the floor itself must not fire: {above:?}"
+        );
+    }
 }
 
 // --- OCCT Precision::Confusion() pin ---

@@ -1065,8 +1065,8 @@ impl OcctKernelHandle {
     /// (dimensionless direction); `angle_rad` is the revolve angle in
     /// radians. Validation thresholds match
     /// [`OcctKernel::revolve_with_history`] (axis must be finite +
-    /// magnitude > AXIS_MAG_SQ_MIN; angle must be finite + magnitude >
-    /// ANGLE_ABS_MIN).
+    /// magnitude > RUST_AXIS_MAG_SQ_MIN; angle must be finite + magnitude >
+    /// RUST_ANGLE_ABS_MIN).
     ///
     /// # Panics
     ///
