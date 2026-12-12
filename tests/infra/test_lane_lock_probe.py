@@ -36,6 +36,7 @@ Fixtures live under tempfile dirs; nothing is committed.
 
 import fcntl
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -63,6 +64,35 @@ class ProbeResult:
         state, _, detail = completed.stdout.partition("\n")
         self.state = state
         self.detail = detail
+
+
+# Shell helpers for the acquire/release/assert drivers, which must observe the
+# lock WHILE the driving shell still holds it, so they look from inside it:
+#   ofd_probe <lock> — a separate PROCESS takes LOCK_EX -n on its own,
+#       independent OFD, with the driver's FD 8 closed so the child holds no
+#       dup. `held` comes only from flock's conflict status (-E 124), so a
+#       broken probe reads as `errorN`, never as a held lock.
+#   fd_target — what the driver shell's LANE_LOCK_FD points at, or `closed`.
+#       `$$` is the driver shell's own pid even inside `$( )`.
+_SHELL_HELPERS = r"""
+ofd_probe() {
+    local r=0
+    bash -c 'exec 7<"$1" || exit 3; flock -n -x -E 124 7' _ "$1" 8>&- 2>/dev/null || r=$?
+    case "$r" in 0) echo free ;; 124) echo held ;; *) echo "error$r" ;; esac
+}
+fd_target() { readlink "/proc/$$/fd/$LANE_LOCK_FD" 2>/dev/null || echo closed; }
+"""
+
+
+def parse_kv(stdout):
+    """`key=value` lines printed by a driver script, as a dict."""
+    return dict(
+        line.split("=", 1) for line in stdout.splitlines() if "=" in line
+    )
+
+
+def contended_lines(stderr):
+    return [ln for ln in stderr.splitlines() if "LANE_LOCK_CONTENDED:" in ln]
 
 
 def run_lib(script, *args, bash="bash", env=None):
@@ -338,6 +368,141 @@ class LaneLockPathTestCase(LaneLockFixtures):
         result = run_lib('printf "%s" "$LANE_LOCK_FD"')
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("8", result.stdout)
+
+
+class LaneLockAcquireTestCase(LaneLockFixtures):
+    """lane_lock_acquire <lane_dir> <0|N|unlimited>: 0 held, 75 contended,
+    64 bad wait, 1 any other failure. Every case runs under errexit, so a
+    non-zero return that aborted the shell would show up as a missing `rc=`."""
+
+    def setUp(self):
+        super().setUp()
+        self.lane = self.tmpdir / "_lane-3"
+        self.lock = self.tmpdir / "_lane-3.lock"
+
+    def acquire(self, wait, *, env=None, bash="bash", observe=True):
+        """Run one acquire; returns (key=value dict, completed process).
+
+        observe=False uses builtins only, for PATHs that hold no flock.
+        """
+        if observe:
+            tail = ('echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$4")"')
+        else:
+            tail = ('if [ -e "/proc/$$/fd/8" ]; then echo fd=open; '
+                    'else echo fd=closed; fi')
+        script = (
+            f'{_SHELL_HELPERS} rc=0; lane_lock_acquire "$2" "$3" || rc=$?; '
+            f'echo "rc=$rc"; {tail}'
+        )
+        done = run_lib(script, self.lane, wait, self.lock, bash=bash, env=env)
+        self.assertEqual(0, done.returncode, f"driver aborted: {done.stderr!r}")
+        return parse_kv(done.stdout), done
+
+    def stub_path(self, exit_code):
+        """PATH with a `flock` that exits `exit_code` ahead of the real one."""
+        stub_dir = self.tmpdir / f"stub-flock-{exit_code}"
+        stub_dir.mkdir()
+        self.make_stub(f"{stub_dir.name}/flock", exit_code)
+        return {**os.environ, "PATH": f"{stub_dir}:{os.environ['PATH']}"}
+
+    def test_a1_free_lane_without_a_lock_file_is_acquired_on_fd_8(self):
+        self.assertFalse(self.lock.exists())
+        kv, _ = self.acquire("0")
+        self.assertEqual("0", kv["rc"])
+        self.assertTrue(self.lock.exists(), "acquire did not create the lock")
+        # Ties LANE_LOCK_FD to the literal FD the lib really opens.
+        self.assertEqual(str(self.lock), kv["fd"])
+        self.assertEqual("held", kv["probe"])
+
+    def test_a2_contention_without_wait_is_75_with_one_contended_line(self):
+        self.lock.write_text("")
+        self.hold(self.lock)
+        kv, done = self.acquire("0")
+        self.assertEqual("75", kv["rc"])
+        lines = contended_lines(done.stderr)
+        self.assertEqual(1, len(lines), done.stderr)
+        self.assertIn(str(self.lock), lines[0])
+        self.assertEqual("closed", kv["fd"], "a refused acquire left FD 8 open")
+        self.assertFalse(
+            self.exclusive_lock_is_takeable(self.lock),
+            "the holder lost its lock across the refused acquire",
+        )
+
+    def test_a3_contention_after_a_bounded_wait_is_75_naming_the_wait(self):
+        self.lock.write_text("")
+        self.hold(self.lock)
+        kv, done = self.acquire("1")
+        self.assertEqual("75", kv["rc"])
+        lines = contended_lines(done.stderr)
+        self.assertEqual(1, len(lines), done.stderr)
+        self.assertIn("waiting 1s", lines[0])
+        self.assertIn(str(self.lock), lines[0])
+        self.assertEqual("closed", kv["fd"])
+
+    def test_a4_unlimited_wait_on_a_free_lane_is_acquired(self):
+        kv, _ = self.acquire("unlimited")
+        self.assertEqual("0", kv["rc"])
+        self.assertEqual("held", kv["probe"])
+
+    def test_a5_a_bad_wait_is_64_and_touches_nothing(self):
+        for wait in ("-1", "abc", "1.5", "", "UNLIMITED"):
+            with self.subTest(wait=wait):
+                kv, done = self.acquire(wait)
+                self.assertEqual("64", kv["rc"])
+                self.assertNotEqual("", done.stderr.strip())
+                self.assertFalse(self.lock.exists(), "a bad wait created the lock")
+                self.assertEqual("closed", kv["fd"])
+
+    def test_a6_an_unopenable_lock_is_1_not_contention(self):
+        self.lock.mkdir()
+        kv, done = self.acquire("0")
+        self.assertEqual("1", kv["rc"])
+        self.assertEqual([], contended_lines(done.stderr))
+        self.assertEqual("closed", kv["fd"])
+
+    def test_a7_missing_flock_is_1_and_creates_nothing(self):
+        empty_bin = self.tmpdir / "empty-bin"
+        empty_bin.mkdir()
+        kv, done = self.acquire(
+            "0", bash=shutil.which("bash"), env={"PATH": str(empty_bin)},
+            observe=False,
+        )
+        self.assertEqual("1", kv["rc"])
+        self.assertEqual([], contended_lines(done.stderr))
+        self.assertFalse(self.lock.exists())
+        self.assertEqual("closed", kv["fd"])
+
+    def test_a8_only_the_conflict_status_reads_as_contention(self):
+        # Mirrors the probe's P10c: `flock -n` returns a bare 1 on contention
+        # AND on a tool fault, so only -E's distinct status may become 75.
+        kv, done = self.acquire("0", env=self.stub_path(1), observe=False)
+        self.assertEqual("1", kv["rc"])
+        self.assertEqual([], contended_lines(done.stderr))
+        self.assertEqual("closed", kv["fd"])
+
+        kv, done = self.acquire("0", env=self.stub_path(124), observe=False)
+        self.assertEqual("75", kv["rc"])
+        self.assertEqual(1, len(contended_lines(done.stderr)), done.stderr)
+        self.assertEqual("closed", kv["fd"])
+
+    def test_a9_a_second_acquire_in_the_same_shell_is_refused(self):
+        # One lock per shell: re-opening FD 8 would close, and so release,
+        # the first lane's lock.
+        other_lane = self.tmpdir / "_lane-4"
+        other_lock = self.tmpdir / "_lane-4.lock"
+        script = (
+            f'{_SHELL_HELPERS} lane_lock_acquire "$2" 0; '
+            'rc=0; lane_lock_acquire "$3" 0 || rc=$?; '
+            'echo "rc=$rc"; echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$4")"'
+        )
+        done = run_lib(script, self.lane, other_lane, self.lock)
+        self.assertEqual(0, done.returncode, done.stderr)
+        kv = parse_kv(done.stdout)
+        self.assertEqual("1", kv["rc"])
+        self.assertIn(str(self.lock), done.stderr)
+        self.assertEqual(str(self.lock), kv["fd"])
+        self.assertEqual("held", kv["probe"])
+        self.assertFalse(other_lock.exists())
 
 
 if __name__ == "__main__":
