@@ -1485,3 +1485,31 @@ fn make_thicken_asymmetric_ffi_negative_below_returns_err() {
         "make_thicken_asymmetric with below=-0.002 should return Err, got Ok"
     );
 }
+
+/// Precondition: a non-planar face is refused by name. The prism construction
+/// is exact only for a planar face; on a cylinder it would extrude the whole
+/// curved face along one normal and return a plausible but wrong solid.
+#[test]
+fn make_thicken_asymmetric_rejects_a_non_planar_face() {
+    let face = ffi::ffi::make_cylindrical_face(0.005, 0.010)
+        .expect("make_cylindrical_face(0.005, 0.010) should succeed");
+    let fault = fault_of(ffi::ffi::make_thicken_asymmetric(&face, 0.001, 0.002));
+    let msg = fault.to_string();
+    assert!(
+        msg.contains("planar"),
+        "a cylindrical face must be refused naming planarity, got: {msg}"
+    );
+}
+
+/// Precondition: a shape with more than one face is refused, rather than
+/// prismed whole along its first face's normal.
+#[test]
+fn make_thicken_asymmetric_rejects_a_multi_face_shape() {
+    let solid = ffi::ffi::make_box(0.010, 0.010, 0.010).expect("make_box should succeed");
+    let fault = fault_of(ffi::ffi::make_thicken_asymmetric(&solid, 0.001, 0.002));
+    let msg = fault.to_string();
+    assert!(
+        msg.contains("one face"),
+        "a six-face box must be refused naming the one-face precondition, got: {msg}"
+    );
+}
