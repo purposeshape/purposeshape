@@ -1126,9 +1126,39 @@ mod tests {
     }
 
     #[test]
-    fn enum_ignores_generic_arguments_and_rejects_other_enums() {
+    fn enum_compares_spelled_generic_arguments_and_rejects_other_enums() {
         let choice = || Type::Enum("Choice".to_string());
         assert_rows(&[
+            (
+                "applied param <- applied arg, same argument",
+                choice_of(length()),
+                choice_of(length()),
+                ArgVerdict::Accept,
+            ),
+            (
+                "applied param <- applied arg, argument disagrees",
+                choice_of(length()),
+                choice_of(mass()),
+                ArgVerdict::Reject(ParamFamily::Enum),
+            ),
+            (
+                "applied param <- applied arg, unbound placeholder argument",
+                choice_of(length()),
+                choice_of(Type::unbound_placeholder("T")),
+                ArgVerdict::Accept,
+            ),
+            (
+                "applied param <- applied arg, user type param argument",
+                choice_of(length()),
+                choice_of(Type::TypeParam("U".to_string())),
+                ArgVerdict::Accept,
+            ),
+            (
+                "applied param <- applied arg, Int widens to Real",
+                choice_of(real()),
+                choice_of(Type::Int),
+                ArgVerdict::Accept,
+            ),
             (
                 "applied param <- bare arg",
                 choice_of(length()),
