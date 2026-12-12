@@ -81,7 +81,9 @@ fn failure_met(code: FailureCode, answer: &HostAnswer) -> bool {
             failure,
             AnswerFailure::Instance(InstanceFailure::TypeArgumentUnresolved(_))
         ),
-        FailureCode::AmbiguousDeclaration => false,
+        FailureCode::AmbiguousDeclaration => {
+            matches!(failure, AnswerFailure::AmbiguousDeclaration { .. })
+        }
     }
 }
 

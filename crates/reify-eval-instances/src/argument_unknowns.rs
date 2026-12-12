@@ -20,6 +20,7 @@ use reify_eval_core::Step;
 use reify_eval_source::{Argument, CollectionMember, Member, MemberKind, MemberTable};
 
 use crate::auto_sites::AutosAt;
+use crate::guards::GuardTest;
 use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -31,7 +32,7 @@ pub(crate) struct ArgumentUnknown {
     pub(crate) site: AutoSite,
     /// The guard cells of the member it is written in or for, of the
     /// instance that wrote it, outermost first.
-    pub(crate) guards: Vec<Step>,
+    pub(crate) guards: Vec<GuardTest>,
     /// The steps, below the instance that wrote it, of the braces guard
     /// cell it is written under, a cell of the instance it is written for,
     /// where it has one.
@@ -130,6 +131,7 @@ mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
 
     use super::of_table;
+    use crate::guards::GuardTest;
     use crate::step_map;
     use crate::table_site::TableSite;
     use crate::test_support::{compiled, in_entry};
@@ -185,7 +187,7 @@ mod tests {
                 (site_of(&name("b"), None, &len), vec![], None),
                 (
                     site_of(&name("c"), None, &len),
-                    vec![step_map::guard(0)],
+                    vec![GuardTest::holding(step_map::guard(0))],
                     None
                 ),
                 (
@@ -241,10 +243,14 @@ mod tests {
                 (constructor_site("d", None), vec![], None),
                 (
                     constructor_site("w", Some("p")),
-                    vec![step_map::guard(0)],
+                    vec![GuardTest::holding(step_map::guard(0))],
                     None
                 ),
-                (constructor_site("x", None), vec![step_map::guard(1)], None),
+                (
+                    constructor_site("x", None),
+                    vec![GuardTest::holding(step_map::guard(1))],
+                    None
+                ),
             ],
             "`y`, in an else branch, writes none"
         );

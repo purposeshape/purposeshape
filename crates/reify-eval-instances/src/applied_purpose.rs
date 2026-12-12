@@ -21,6 +21,7 @@ use reify_eval_source::{Member, MemberKind, MemberTable};
 
 use crate::declarations::{self, PurposeInstantiation};
 use crate::failure::{InstanceFailure, Unbuilt};
+use crate::guards::GuardTest;
 use crate::kind_ids;
 use crate::member_kinds::MemberKinds;
 use crate::placement::{Placement, each_member};
@@ -33,7 +34,7 @@ use crate::written_arguments::{WrittenArguments, WrittenFor};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DeclaredPurpose {
     evaluated_by: PurposeEvaluation,
-    guards: Vec<Step>,
+    guards: Vec<GuardTest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -163,5 +164,8 @@ pub(crate) fn declaration(
         }
         PurposeEvaluation::Failure(failure) => declarations::unsupplied(failure),
     };
-    Some(declarations::under_guards(declaration, &purpose.guards))
+    Some(declarations::under_choice(
+        declaration,
+        std::slice::from_ref(&purpose.guards),
+    ))
 }

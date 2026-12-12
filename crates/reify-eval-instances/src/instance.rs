@@ -126,6 +126,7 @@ use crate::auto_sites::AutosAt;
 use crate::constraint_form::ConstraintForm;
 use crate::content::content_of;
 use crate::core_seam;
+use crate::declaration_choice;
 use crate::declarations::{
     self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, Collection, CollectionAt,
     CollectionBy, ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, GuardedArgument,
@@ -134,7 +135,7 @@ use crate::declarations::{
 };
 use crate::failure::{CountFailure, InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
-use crate::guards;
+use crate::guards::GuardTest;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::member_kinds::MemberKinds;
@@ -198,7 +199,7 @@ struct Declared {
 struct DeclaredMember {
     name: PathName,
     evaluated_by: Evaluation,
-    guards: Vec<Step>,
+    guards: Vec<GuardTest>,
     parameter: bool,
     contained: Option<Contained>,
 }
@@ -207,7 +208,7 @@ struct DeclaredMember {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct DeclaredConstraint {
     evaluated_by: ConstraintEvaluation,
-    guards: Vec<Step>,
+    guards: Vec<GuardTest>,
 }
 
 /// The count cell of the list collection `collection`, how it is
@@ -216,7 +217,7 @@ struct DeclaredConstraint {
 struct DeclaredCount {
     collection: PathName,
     evaluated_by: Evaluation,
-    guards: Vec<Step>,
+    guards: Vec<GuardTest>,
 }
 
 /// The guard cell `k`, how it is evaluated, and the guard cells enclosing
@@ -225,7 +226,7 @@ struct DeclaredCount {
 struct DeclaredGuard {
     k: u64,
     evaluated_by: Evaluation,
-    guards: Vec<Step>,
+    guards: Vec<GuardTest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -270,7 +271,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 19;
+    const VERSION: u32 = 20;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -539,7 +540,7 @@ impl ConstraintEvaluation {
 /// declaration binds the root marker, which only a root's does, and is
 /// given its declarer's solve where its declaration binds that marker.
 async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>> {
-    guards::hold(cx, InstanceKind::ID).await?;
+    declaration_choice::choose(cx, InstanceKind::ID).await?;
     let at_root = core_seam::optional::<AtRoot, _>(cx, &Ref::binding(AT_ROOT))
         .await?
         .is_some();
@@ -668,14 +669,20 @@ impl Declared {
     fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
         let auto = self.autos.iter().find(|auto| auto.site == *site)?;
         let declaration = declarations::unknown(place, auto.written_under.as_deref());
-        Some(declarations::under_guards(declaration, &auto.guards))
+        Some(declarations::under_choice(
+            declaration,
+            std::slice::from_ref(&auto.guards),
+        ))
     }
 
     /// The constraint at position `k`, at `place`, under its guards.
     fn constraint(&self, k: u64, place: &UnitPlace<'_>) -> Option<Declaration> {
         let constraint = self.constraints.get(usize::try_from(k).ok()?)?;
         let declaration = constraint.evaluated_by.declaration(place);
-        Some(declarations::under_guards(declaration, &constraint.guards))
+        Some(declarations::under_choice(
+            declaration,
+            std::slice::from_ref(&constraint.guards),
+        ))
     }
 
     /// The count cell of the list collection `collection`, at `place`,
@@ -686,14 +693,20 @@ impl Declared {
             .iter()
             .find(|count| count.collection == *collection)?;
         let declaration = count.evaluated_by.declaration(place);
-        Some(declarations::under_guards(declaration, &count.guards))
+        Some(declarations::under_choice(
+            declaration,
+            std::slice::from_ref(&count.guards),
+        ))
     }
 
     /// The guard cell `k`, at `place`, under the guards enclosing it.
     fn guard(&self, k: u64, place: &UnitPlace<'_>) -> Option<Declaration> {
         let guard = self.guards.iter().find(|guard| guard.k == k)?;
         let declaration = guard.evaluated_by.declaration(place);
-        Some(declarations::under_guards(declaration, &guard.guards))
+        Some(declarations::under_choice(
+            declaration,
+            std::slice::from_ref(&guard.guards),
+        ))
     }
 
     /// What `query` lists of these members: each sub and collection, in
@@ -711,7 +724,10 @@ impl Declared {
     fn member(&self, name: &PathName, place: &UnitPlace<'_>) -> Option<Declaration> {
         let member = self.members.iter().find(|member| member.name == *name)?;
         let declaration = member.evaluated_by.declaration(place);
-        Some(declarations::under_guards(declaration, &member.guards))
+        Some(declarations::under_choice(
+            declaration,
+            std::slice::from_ref(&member.guards),
+        ))
     }
 }
 
@@ -1005,7 +1021,7 @@ fn evaluation(
     declarations: &[(&Member, Placement)],
     member_kinds: &MemberKinds,
     scope: &Scope<'_>,
-) -> (Evaluation, Vec<Step>, Role) {
+) -> (Evaluation, Vec<GuardTest>, Role) {
     if let [(member, placement)] = declarations {
         if placement.in_alternative {
             let failure = Evaluation::Failure(no_kind_supplied(member, true));
@@ -1246,6 +1262,7 @@ mod tests {
     use crate::declarations::{self, AsValueReads, CellSource, UnitPlace};
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::given_arguments::GivenArguments;
+    use crate::guards::GuardTest;
     use crate::kind_ids;
     use crate::member_kinds::MemberKinds;
     use crate::member_lists::{Listed, MemberValues};
@@ -1791,14 +1808,17 @@ mod tests {
             .expect("the first application is declared");
         assert_eq!(
             InstanceKind::declares(&a, &step_map::purpose(1)),
-            Some(declarations::under_guards(
+            Some(declarations::under_choice(
                 unguarded.clone(),
-                &[step_map::guard(0)]
+                &[vec![GuardTest::holding(step_map::guard(0))]]
             ))
         );
         assert_eq!(
             InstanceKind::declares(&a, &step_map::purpose(2)),
-            Some(declarations::under_guards(unguarded, &[step_map::guard(1)]))
+            Some(declarations::under_choice(
+                unguarded,
+                &[vec![GuardTest::holding(step_map::guard(1))]]
+            ))
         );
     }
 

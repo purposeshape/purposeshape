@@ -23,9 +23,11 @@
 //! the instance's own result. An instance's value binds it and, handed as a
 //! constant, its definition and its parameters; a list of member values
 //! binds its declarer and, as a constant, what it lists. Every member an instance declares, a guard
-//! cell included, is declared under the guards it is written under
-//! ([`under_guards`]): it binds its declarer and their guard cells' steps,
-//! outermost first, and reads them before anything else.
+//! cell included, is declared under the guard tests of its name's
+//! declarations ([`under_choice`]): it binds its declarer and, for each
+//! declaration in table order, the tests it is under, outermost first,
+//! which it reads before anything else to choose its declaration (rule E;
+//! [`Position`]).
 //!
 //! A collection is declared as a sub is, its definition its elements', and
 //! binds where its count is, a count cell of its declarer, for a list, or
@@ -92,6 +94,7 @@ use crate::auto_sites::AutosAt;
 use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::failure::{InstanceFailure, Unbuilt};
+use crate::guards::GuardTest;
 use crate::kind_ids;
 use crate::made_arguments::{MadeArgument, MadeArguments};
 use crate::member_lists::MemberValues;
@@ -148,8 +151,9 @@ pub(crate) const PARAMETERS: &str = "parameters";
 pub(crate) const LISTED: &str = "listed";
 /// The instance that declares a guarded member, whose guard cells it reads.
 pub(crate) const DECLARER: &str = "declarer";
-/// The step of each guard cell a member is under, outermost first.
-pub(crate) const GUARDS: &str = "guards";
+/// The guard tests of each declaration of a member's name, in table order,
+/// each outermost first.
+pub(crate) const DECLARATIONS: &str = "declarations";
 /// A list collection's count cell, a cell of the collection's declarer.
 pub(crate) const COUNT: &str = "count";
 /// A keyed collection's entries: each key, with what its braces write.
@@ -843,19 +847,37 @@ fn block_constraint(step: &Step, subjects: &SubjectNames) -> Declaration {
     running_a_unit(declaration, &UnitPlace::below_a_node(step, subjects))
 }
 
-/// `declaration` under the guard cells at `guards`, steps of its declarer,
-/// outermost first, which its node reads before anything else
-/// ([`crate::guards::hold`]); unchanged under none. Every member an
-/// instance declares goes through here.
-pub(crate) fn under_guards(declaration: Declaration, guards: &[Step]) -> Declaration {
-    if guards.is_empty() {
+/// Which of a name's declarations its node is: its only one, or the one at
+/// a position among several, in table order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Position {
+    Only,
+    Of(usize),
+}
+
+/// `declaration` under `declarations`, the guard tests of each declaration
+/// of its name, in table order, each outermost first, of guard cells of its
+/// declarer, which its node reads before anything else to choose its
+/// declaration ([`crate::declaration_choice::choose`]); unchanged for one
+/// declaration under no guard. Every member an instance declares goes
+/// through here.
+pub(crate) fn under_choice(
+    declaration: Declaration,
+    declarations: &[Vec<GuardTest>],
+) -> Declaration {
+    if let [only] = declarations
+        && only.is_empty()
+    {
         return declaration;
     }
-    let guards = guards.to_vec();
-    let content = content_of(&guards);
+    let declarations = declarations.to_vec();
+    let content = content_of(&declarations);
     declaration
         .bind(DECLARER, Binding::Declarer(Vec::new()))
-        .bind(GUARDS, Binding::Constant(Input::of(guards, content)))
+        .bind(
+            DECLARATIONS,
+            Binding::Constant(Input::of(declarations, content)),
+        )
 }
 
 /// The definition table a root declares at `defs`.

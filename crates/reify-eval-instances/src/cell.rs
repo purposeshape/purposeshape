@@ -11,8 +11,9 @@
 //! other below one. A sub's instance binds no marker, which is why the
 //! two-places run leaves such a root out.
 //!
-//! A guarded cell, a guard cell under an enclosing guard included, reads
-//! its guards before anything else ([`guards::hold`]). A parameter given a
+//! A guarded cell, a guard cell under an enclosing guard included, chooses
+//! its declaration by its guards before anything else, by rule E
+//! ([`declaration_choice::choose`]). A parameter given a
 //! braces argument under a guard binds no unit: which unit it evaluates is
 //! the guard's to say. It binds the guard's `k`, and reads that guard's
 //! cell: true, it evaluates the argument; false, its own default, which for
@@ -62,6 +63,7 @@ use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
 use crate::decision::Decision;
+use crate::declaration_choice;
 use crate::declarations::{
     ARGUMENT_GUARD, AT_ROOT, AUTOS_AT, AtRoot, DECISION, DEFAULT, GUARDED_ARGUMENT, INSTANCE,
     MADE_ARGUMENT, UNIT, WRITER, WRITERS_UNKNOWN,
@@ -77,10 +79,10 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 13;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
-        if let Err(answered) = guards::hold(cx, Self::ID).await {
+        if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
             return answered;
         }
         match core_seam::optional::<Unit, _>(cx, &Ref::binding(UNIT)).await {

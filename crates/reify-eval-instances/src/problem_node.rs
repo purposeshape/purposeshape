@@ -177,7 +177,7 @@ impl Listing<'_> {
         let guards: Vec<GuardAt> = placement
             .under(site, member.guard)
             .into_iter()
-            .map(GuardAt::own)
+            .map(|test| GuardAt::own(test.guard))
             .collect();
         if member.kind.gives_verdict() {
             let at = if site.in_braces() {
@@ -318,8 +318,7 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
         guards: written
             .guards
             .iter()
-            .cloned()
-            .map(GuardAt::own)
+            .map(|test| GuardAt::own(test.guard.clone()))
             .chain(own_guard)
             .collect(),
         given_under: None,

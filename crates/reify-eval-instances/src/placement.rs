@@ -1,9 +1,9 @@
 //! Where a member of a table is written: the guard cells enclosing it,
 //! outermost first, and whether that is at or below an alternative.
 
-use reify_eval_core::Step;
 use reify_eval_source::{BranchCondition, Guard, Member, MemberTable};
 
+use crate::guards::GuardTest;
 use crate::table_site::TableSite;
 
 /// Where a member is written: the guard cells enclosing it, outermost
@@ -11,7 +11,7 @@ use crate::table_site::TableSite;
 /// which θ₂ (#10648) evaluates; no guard of an alternative is among them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Placement {
-    pub(crate) guards: Vec<Step>,
+    pub(crate) guards: Vec<GuardTest>,
     pub(crate) in_alternative: bool,
 }
 
@@ -19,12 +19,12 @@ impl Placement {
     /// The guard cells a member written here at `site` with `guard` is
     /// under: these, then its own, which an alternative's member does not
     /// add.
-    pub(crate) fn under(&self, site: TableSite<'_>, guard: Option<Guard>) -> Vec<Step> {
+    pub(crate) fn under(&self, site: TableSite<'_>, guard: Option<Guard>) -> Vec<GuardTest> {
         let own = guard.filter(|_| !self.in_alternative);
         self.guards
             .iter()
             .cloned()
-            .chain(own.map(|guard| site.guard_step(guard.index)))
+            .chain(own.map(|guard| GuardTest::holding(site.guard_step(guard.index))))
             .collect()
     }
 

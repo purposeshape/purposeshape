@@ -185,6 +185,11 @@ pub enum AnswerFailure {
     /// Whether the node is there is undetermined: a guard it is under is
     /// undefined, of this class.
     PresenceUndetermined(Class),
+    /// Two or more declarations of the node's name hold (rule E): their
+    /// positions among the name's declarations, in table order.
+    AmbiguousDeclaration {
+        positions: Vec<u64>,
+    },
     /// Any other failure of the core's, as text: a fault, not an outcome a
     /// corpus row expects.
     Fault(String),

@@ -4,7 +4,7 @@
 //! ([`crate::member_lists`]): `as-value`, each element's value, and
 //! `descendants`, each element's value then its descendants. A collection
 //! past the children limit answers that failure, so no list of it is read.
-//! A guarded collection reads its guards first ([`guards::hold`]), so under
+//! A guarded collection reads its guards first ([`declaration_choice::choose`]), so under
 //! a false guard it is absent, not empty.
 //!
 //! A keyed collection has one element per entry its declaration binds. A
@@ -22,10 +22,10 @@ use reify_eval_source::InstanceQuery;
 use crate::cause::Class;
 use crate::content::content_of;
 use crate::core_seam::{self, Answered};
+use crate::declaration_choice;
 use crate::declarations::{self, COUNT, DEFINITION, KEYS, SummaryReads, WrittenEntry};
 use crate::elements::{Elements, ElementsBy};
 use crate::failure::{CountFailure, InstanceFailure};
-use crate::guards;
 use crate::kind_ids;
 use crate::member_lists;
 use crate::presence::PresenceUndetermined;
@@ -36,7 +36,7 @@ pub(crate) struct CollectionKind;
 impl Kind for CollectionKind {
     type Out = Elements;
     const ID: KindId = kind_ids::COLLECTION;
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
 
     async fn run(cx: &Cx) -> Produced<Elements> {
         match elements(cx).await {
@@ -81,7 +81,7 @@ impl Kind for CollectionKind {
 /// The elements of the collection the body reads, or what it answers
 /// instead.
 async fn elements(cx: &Cx) -> Result<Elements, Produced<Elements>> {
-    guards::hold(cx, CollectionKind::ID).await?;
+    declaration_choice::choose(cx, CollectionKind::ID).await?;
     let definition = core_seam::need::<DefinitionName, _>(cx, &Ref::binding(DEFINITION)).await?;
     let keys = core_seam::optional::<Vec<WrittenEntry>, _>(cx, &Ref::binding(KEYS)).await?;
     let by = match keys {

@@ -50,7 +50,7 @@ use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
 use crate::declarations::{DECLARER, DEFINITION, SUBJECT, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
-use crate::guards::{self, Guarded};
+use crate::guards::{self, GuardCell, Guarded};
 use crate::kind_ids;
 use crate::placement::{Placement, each_member};
 use crate::step_map;
@@ -94,7 +94,7 @@ async fn constrained(cx: &Cx) -> Result<Produced<CellResult>, Produced<CellResul
 /// A constraint that can read the subject, or may.
 enum Constraint {
     /// Present while each of these guard cells, outermost first, holds.
-    Under(Vec<(Ref, u64)>),
+    Under(Vec<GuardCell>),
     /// At or below an alternative, θ₂'s (#10648), of this kind.
     InAlternative(MemberKind),
 }
