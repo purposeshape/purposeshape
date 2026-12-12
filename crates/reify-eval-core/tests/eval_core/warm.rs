@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use reify_eval_core::{
-    Binding, Builder, Cx, Declaration, Failure, Hash128, Kind, KindId, Outcome, Previous,
-    Produced, Ref,
+    Binding, Builder, Cx, Declaration, Failure, Hash128, Kind, KindId, Outcome, Previous, Produced,
+    Ref,
 };
 
 use crate::toy::{self, Contented, Problem, Solution};

@@ -185,7 +185,10 @@ impl Kind for Minimise {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        let bounds = match (toy::read_int(cx, "low").await, toy::read_int(cx, "high").await) {
+        let bounds = match (
+            toy::read_int(cx, "low").await,
+            toy::read_int(cx, "high").await,
+        ) {
             (Ok(Some(low)), Ok(Some(high))) => (low, high),
             (Err(failure), _) | (_, Err(failure)) => {
                 return Produced::Deterministic(Outcome::Failure(failure));
@@ -262,7 +265,9 @@ impl Kind for BoxOpener {
     async fn run(cx: &Cx) -> Produced<Opened> {
         let side = match cx.read::<i64>(&Ref::binding("side")).await {
             Outcome::Value(side) => *side,
-            Outcome::Failure(failure) => return Produced::NotDeterministic(Outcome::Failure(failure)),
+            Outcome::Failure(failure) => {
+                return Produced::NotDeterministic(Outcome::Failure(failure));
+            }
             Outcome::Absent => return Produced::NotDeterministic(Outcome::Absent),
         };
         let given = cx.previous::<Opened, ()>().is_some();
@@ -373,11 +378,7 @@ fn not_deterministic(core: &Core, kind: KindId) -> usize {
 /// The answers at `paths` of a fresh core built on the results `core`'s
 /// store holds that are not claimed deterministic, on a snapshot of
 /// `inputs`: a fresh evaluation handed the same non-deterministic results.
-fn handed_the_same(
-    core: &Core,
-    inputs: Vec<(InputKey, Input)>,
-    paths: &[&Path],
-) -> Vec<Got> {
+fn handed_the_same(core: &Core, inputs: Vec<(InputKey, Input)>, paths: &[&Path]) -> Vec<Got> {
     let store = core.selected_store(|result| !result.deterministic());
     let mut fresh = builder().on_store(store).build();
     let snapshot = fresh.snapshot(inputs);
@@ -701,7 +702,10 @@ fn warm_solved(k: i64) -> Vec<(InputKey, Input)> {
         .bind("1", toy::constant(1));
     let members = toy::members([
         ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
-        ("c0", toy::cell_over([toy::sibling(&["u"]), toy::input("k")])),
+        (
+            "c0",
+            toy::cell_over([toy::sibling(&["u"]), toy::input("k")]),
+        ),
         ("reader", reader),
         (
             "solve",
@@ -726,11 +730,17 @@ fn warm_started_hashable_result_with_unchanged_value_keeps_content() {
     let (u, reader) = (toy::member("u"), toy::member("reader"));
     let kinds = [WarmSolve::ID, toy::Solved::<i64>::ID, toy::Pair::ID];
     let s0 = core.snapshot(warm_solved(0));
-    assert_eq!(told(&mut core, &s0, &[&u, &reader]), [Got::Int(5), Got::Int(6)]);
+    assert_eq!(
+        told(&mut core, &s0, &[&u, &reader]),
+        [Got::Int(5), Got::Int(6)]
+    );
 
     let s1 = toy::edited(&s0, [toy::named("k", -1_i64)]);
     let before = Work::of(&core, &kinds);
-    assert_eq!(told(&mut core, &s1, &[&u, &reader]), [Got::Int(5), Got::Int(6)]);
+    assert_eq!(
+        told(&mut core, &s1, &[&u, &reader]),
+        [Got::Int(5), Got::Int(6)]
+    );
     let work = Work::of(&core, &kinds).since(&before);
     assert_eq!(work.runs_of(WarmSolve::ID), 1, "the solve runs warm");
     assert_eq!(
@@ -782,7 +792,11 @@ fn a_body_that_used_previous_files_a_result_not_claimed_deterministic() {
     let mut core = builder().build();
     let s1 = core.snapshot(claimed_at(Claiming::ID, 1));
     assert_eq!(told(&mut core, &s1, &[&v]), [Got::Int(1)]);
-    assert_eq!(claims(&core, Claiming::ID), (1, 0), "a cold run keeps its claim");
+    assert_eq!(
+        claims(&core, Claiming::ID),
+        (1, 0),
+        "a cold run keeps its claim"
+    );
     let s2 = toy::edited(&s1, [toy::named("x", 2_i64)]);
     assert_eq!(told(&mut core, &s2, &[&v]), [Got::Int(3)]);
     assert_eq!(
@@ -950,10 +964,7 @@ async fn read_present<T>(cx: &Cx, name: &str) -> Result<i64, Outcome<T>> {
 /// reads B's; p, a dragger reading t and the cell of the guard that holds,
 /// whose trial supposes x := t and reads c, a `Seen` of x.
 fn dragging(t: i64, g: bool, side_a: i64, xv: i64) -> Vec<(InputKey, Input)> {
-    let guarded = toy::members([(
-        "v",
-        toy::cell_over([Binding::Passed(Ref::binding("m"))]),
-    )]);
+    let guarded = toy::members([("v", toy::cell_over([Binding::Passed(Ref::binding("m"))]))]);
     let p = Declaration::new(Dragger::ID)
         .bind("t", toy::input("t"))
         .bind("g", toy::input("g"))
@@ -1008,9 +1019,8 @@ fn previous_is_last_final_answer_outside_views_and_changed_covers_only_reads_mad
     let watch = Watch::default();
     let mut core = toy::ungated(builder(), &watch);
     let (p, c) = (toy::member("p"), toy::member("c"));
-    let drag = |core: &mut Core, snapshot: &Snapshot| {
-        toy::value_of::<Dragged>(ran(core, snapshot, &p))
-    };
+    let drag =
+        |core: &mut Core, snapshot: &Snapshot| toy::value_of::<Dragged>(ran(core, snapshot, &p));
     let seen_at = |core: &mut Core, snapshot: &Snapshot| match toy::got(ran(core, snapshot, &c)) {
         Got::Int(packed) => Sight::of(packed),
         other => panic!("a seen result, not {other:?}"),
@@ -1037,7 +1047,12 @@ fn previous_is_last_final_answer_outside_views_and_changed_covers_only_reads_mad
         snapshot = toy::edited(&snapshot, [toy::named("t", tick)]);
         let dragged = drag(&mut core, &snapshot);
         assert_eq!(
-            (dragged.last, dragged.changed_t, dragged.changed_a, dragged.changed_b),
+            (
+                dragged.last,
+                dragged.changed_t,
+                dragged.changed_a,
+                dragged.changed_b
+            ),
             (Some(tick - 1), Some(true), Some(false), None),
             "tick {tick}'s previous is tick {}'s final result",
             tick - 1
@@ -1055,7 +1070,12 @@ fn previous_is_last_final_answer_outside_views_and_changed_covers_only_reads_mad
     );
     let dragged = drag(&mut core, &flipped);
     assert_eq!(
-        (dragged.last, dragged.changed_t, dragged.changed_a, dragged.changed_b),
+        (
+            dragged.last,
+            dragged.changed_t,
+            dragged.changed_a,
+            dragged.changed_b
+        ),
         (Some(12), Some(false), None, Some(true)),
         "after the flip, changed reports only the reads the new run makes"
     );
