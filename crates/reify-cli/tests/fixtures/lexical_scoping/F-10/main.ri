@@ -1,0 +1,6 @@
+module main
+import lib
+fn helper(x: Real) -> Real { x * 1000.0 }
+structure def Entry {
+    let a = Maker::make(3.0)
+}

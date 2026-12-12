@@ -1,0 +1,7 @@
+module nmod
+
+trait Tr {
+    param k : Real
+}
+
+pub fn api(x: Tr) -> Real { 2.0 }

@@ -1,0 +1,18 @@
+import nmod
+
+trait Tr {
+    param z : Real
+}
+
+structure def Pad : Tr {
+    param z : Real = 3.0
+}
+
+structure def Plain {
+    param q : Real = 3.0
+}
+
+structure def Entry {
+    sub p : Pad
+    let a = api(p)
+}

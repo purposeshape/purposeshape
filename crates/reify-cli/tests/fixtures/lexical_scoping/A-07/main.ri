@@ -1,0 +1,10 @@
+import libp
+
+structure def Plate { param u : Length = 700mm }
+
+fn first_u(x: Gs<Int>) -> Length { x[0].u }
+
+structure def S {
+    sub p : Plate
+    let v = first_u([p])
+}

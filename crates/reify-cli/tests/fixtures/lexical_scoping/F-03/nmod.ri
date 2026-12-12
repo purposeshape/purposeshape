@@ -1,0 +1,9 @@
+module nmod
+
+import pmod
+
+pub fn api(x: Real) -> Real { pf(x) }
+
+pub structure def S {
+    let v = pf(1.0)
+}
