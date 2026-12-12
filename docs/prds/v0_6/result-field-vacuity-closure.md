@@ -414,7 +414,11 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    (1) A plain `const` `reify_ir::FieldDispositionDeclaration` struct literal per (producer, structure),
    no macro, held to one entry per line by `#[rustfmt::skip]`, beside the result builder: α's four
    declarations sit in reify-eval's `compute_targets/modal_result.rs`. `producer` is the `@optimized` compute target
-   id, so C1′-4's two producers of one structure carry two consts. A `degraded` entry's `upgrade`
+   id, so C1′-4's two producers of one structure carry two consts. `producer` and `structure` are
+   written as string literals, never as const paths, even where the file defines a const for the
+   name, as PDROP's `ELASTIC_STATIC_HONORED_SET` writes `structure: "ElasticOptions"`: γ #7102's
+   textual reader reads each value as written, and needs the structure name to load that `.ri`
+   structure_def's field set for C4′(a)/(b). A `degraded` entry's `upgrade`
    (`Option<u32>`) and an `allowlisted` entry's `owner` (`u32`) are structured fields, and a `reason`
    holds no `{` or `}`, so the literal's delimiters stay unambiguous.
    (2) The C1′-2 arm is the separate `reify_ir::UndeclaredWrite { structure, field, owner }` registry
