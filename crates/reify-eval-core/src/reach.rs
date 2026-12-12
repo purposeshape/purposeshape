@@ -13,7 +13,7 @@ use crate::core_id::CoreId;
 /// may each use a thing another of them made; a resource added by
 /// `Core::add_resource` is in a reach of its own. The host decides which
 /// resources reach one another's things, and the core holds it to that.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceReach(u64);
 
 impl ResourceReach {
@@ -34,7 +34,7 @@ impl Default for ResourceReach {
 #[derive(Clone, Copy)]
 pub(crate) struct ResourceMark {
     core: CoreId,
-    reach: u64,
+    reach: ResourceReach,
 }
 
 thread_local! {
@@ -44,11 +44,8 @@ thread_local! {
 }
 
 impl ResourceMark {
-    pub fn new(core: CoreId, reach: &ResourceReach) -> Self {
-        Self {
-            core,
-            reach: reach.0,
-        }
+    pub fn new(core: CoreId, reach: ResourceReach) -> Self {
+        Self { core, reach }
     }
 
     /// Records that this thread serves resource `R`, which this marks.

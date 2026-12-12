@@ -1425,7 +1425,7 @@ impl ToyKernel {
 
 fn with_kernel(builder: Builder, watch: &Watch, world: &World, gate: Option<Gate>) -> Core {
     let mut core = builder.build();
-    let (reach, world, watch) = (world.reach.clone(), world.clone(), watch.clone());
+    let (reach, world, watch) = (world.reach, world.clone(), watch.clone());
     core.add_resource_in(&reach, move || ToyKernel { world, watch, gate });
     core
 }

@@ -86,7 +86,7 @@ impl Resources {
         };
         let (jobs, queued) = channel();
         let reports = self.reports_in.clone();
-        let mark = ResourceMark::new(self.core, reach);
+        let mark = ResourceMark::new(self.core, *reach);
         let thread = thread::spawn(move || serve(mark, make, queued, reports));
         slot.insert(ResourceThread { jobs, thread, mark });
     }
