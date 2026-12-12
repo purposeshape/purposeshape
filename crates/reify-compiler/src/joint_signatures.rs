@@ -44,18 +44,19 @@ use reify_ir::CompiledExpr;
 /// by the compiler. Single source of truth — imported into the `units.rs` test
 /// module to pin disjointness from all sibling families.
 ///
-/// **17 names** grouped by target nominal type:
+/// **18 names** grouped by target nominal type:
 /// - **Driving joint kinds** (5): `prismatic`, `revolute`, `cylindrical`,
 ///   `planar`, `spherical` → `Prismatic`/`Revolute`/`Cylindrical`/`Planar`/
 ///   `Spherical`.
 /// - **Coupling** (4): `couple`, `gear`, `screw`, `rack_and_pinion` → `Coupling`.
 /// - **Fixed** (1): `fixed` → `Fixed`.
 /// - **Mechanism/body** (2): `mechanism`, `body` → `Mechanism`.
+/// - **World sentinel** (1): `world` → `World`.
 /// - **Snapshot** (1): `snapshot` → `Snapshot`.
 /// - **BodyId** (1): `body_id_of` → `BodyId`.
 /// - **SweepDim** (1): `dim` → `SweepDim`.
 /// - **JointBinding** (1): `bind` → `JointBinding`.
-/// - **Twist** (1): `joint_jacobian` → `Twist`.
+/// - **JacobianColumn** (1): `joint_jacobian` → `JacobianColumn`.
 ///
 /// NOTE: `sweep` is deliberately EXCLUDED — it has a geometry (arity-2 CSG)
 /// overload that must keep its geometry result type; γ (task 4310) already
@@ -82,6 +83,8 @@ pub const JOINT_TYPED_FN_NAMES: &[&str] = &[
     // Mechanism/body constructors (2): mechanism/body → Mechanism
     "mechanism",
     "body",
+    // World sentinel (1): → World
+    "world",
     // Snapshot constructor (1): → Snapshot
     "snapshot",
     // Body-ID accessor (1): → BodyId
@@ -90,7 +93,7 @@ pub const JOINT_TYPED_FN_NAMES: &[&str] = &[
     "dim",
     // Joint binding (1): → JointBinding
     "bind",
-    // Joint Jacobian / Twist (1): → Twist
+    // Joint Jacobian column (1): → JacobianColumn
     "joint_jacobian",
 ];
 
@@ -117,7 +120,8 @@ pub(crate) fn is_joint_typed_fn(name: &str) -> bool {
 /// The nominal tags match the PascalCase structure definitions in
 /// `crates/reify-compiler/stdlib/kinematic.ri` (task 3845 + task 4310/γ):
 /// `Prismatic`/`Revolute`/`Cylindrical`/`Planar`/`Spherical`/`Coupling`/
-/// `Fixed`/`Mechanism`/`Snapshot`/`BodyId`/`SweepDim`/`JointBinding`/`Twist`.
+/// `Fixed`/`Mechanism`/`World`/`Snapshot`/`BodyId`/`SweepDim`/`JointBinding`/
+/// `JacobianColumn`.
 ///
 /// Note: runtime values stay `Value::Map`/`Int`/`List` (esc-3845-91); the
 /// cell TYPE is the enforced nominal tag.
@@ -168,6 +172,13 @@ pub(crate) fn joint_ctor_result_type(name: &str, args: &[CompiledExpr]) -> Type 
         // mechanism builder) produce a Mechanism value.
         "mechanism" | "body" => Type::StructureRef("Mechanism".to_string()),
 
+        // ── World sentinel (1) ───────────────────────────────────────────────
+        // The ground frame: the implicit root of every Mechanism DAG and
+        // `body`'s parent for a body mounted on ground. Evaluates to the
+        // `{kind: "world"}` Map at runtime (esc-3845-91); the cell TYPE is
+        // the nominal World tag, a Joint but not a DrivingJoint.
+        "world" => Type::StructureRef("World".to_string()),
+
         // ── Snapshot constructor (1) ──────────────────────────────────────────
         "snapshot" => Type::StructureRef("Snapshot".to_string()),
 
@@ -182,11 +193,15 @@ pub(crate) fn joint_ctor_result_type(name: &str, args: &[CompiledExpr]) -> Type 
         // ── Joint binding (1) ─────────────────────────────────────────────────
         "bind" => Type::StructureRef("JointBinding".to_string()),
 
-        // ── Joint Jacobian / Twist (1) ────────────────────────────────────────
+        // ── Joint Jacobian column (1) ─────────────────────────────────────────
         // joint_jacobian evaluates to Value::Map (prismatic/revolute/fixed) or
         // Value::List (planar/spherical/cylindrical) at runtime (esc-3845-91);
-        // the cell TYPE is the nominal Twist tag.
-        "joint_jacobian" => Type::StructureRef("Twist".to_string()),
+        // the cell TYPE is the nominal JacobianColumn tag.
+        //
+        // NOT Twist (task 6102): a Jacobian column is dpose/dq — a partial
+        // derivative with respect to a joint coordinate — while a twist is
+        // dpose/dt, a spatial velocity. They do not share a nominal type.
+        "joint_jacobian" => Type::StructureRef("JacobianColumn".to_string()),
 
         // Unreachable in practice — the caller gates on is_joint_typed_fn.
         _ => Type::dimensionless_scalar(),
@@ -197,11 +212,11 @@ pub(crate) fn joint_ctor_result_type(name: &str, args: &[CompiledExpr]) -> Type 
 mod tests {
     use super::*;
 
-    /// Independent fixture — list of all 17 expected names in the family.
+    /// Independent fixture — list of all 18 expected names in the family.
     /// Deliberately does NOT reference `JOINT_TYPED_FN_NAMES` so a drift in
     /// that slice is caught against this independent list (mirrors
     /// `math_signatures::tests::EXPECTED_NAMES`).
-    const EXPECTED_NAMES: [&str; 17] = [
+    const EXPECTED_NAMES: [&str; 18] = [
         // Driving joint kinds (5)
         "prismatic",
         "revolute",
@@ -218,7 +233,9 @@ mod tests {
         // Mechanism/body (2)
         "mechanism",
         "body",
-        // Other constructors (4)
+        // World sentinel (1)
+        "world",
+        // Other constructors (5)
         "snapshot",
         "body_id_of",
         "dim",
@@ -280,11 +297,11 @@ mod tests {
         assert!(!is_joint_typed_fn("Mechanism"), "PascalCase must not match");
     }
 
-    /// `JOINT_TYPED_FN_NAMES` is exactly the 17 expected names: correct count,
+    /// `JOINT_TYPED_FN_NAMES` is exactly the 18 expected names: correct count,
     /// every expected name present, and no extra entry. Mirrors
     /// `math_construction_names_are_exactly_the_eight`.
     #[test]
-    fn joint_typed_fn_names_are_exactly_the_17() {
+    fn joint_typed_fn_names_are_exactly_the_18() {
         assert_eq!(
             JOINT_TYPED_FN_NAMES.len(),
             EXPECTED_NAMES.len(),
@@ -369,6 +386,13 @@ mod tests {
             "body must map to StructureRef(Mechanism)"
         );
 
+        // world → World (the ground-frame sentinel's nominal type).
+        assert_eq!(
+            joint_ctor_result_type("world", &[]),
+            Type::StructureRef("World".to_string()),
+            "world must map to StructureRef(World)"
+        );
+
         // Snapshot → Snapshot.
         assert_eq!(
             joint_ctor_result_type("snapshot", &[]),
@@ -397,11 +421,26 @@ mod tests {
             "bind must map to StructureRef(JointBinding)"
         );
 
-        // joint_jacobian → Twist.
+        // joint_jacobian → JacobianColumn.
         assert_eq!(
             joint_ctor_result_type("joint_jacobian", &[]),
+            Type::StructureRef("JacobianColumn".to_string()),
+            "joint_jacobian must map to StructureRef(JacobianColumn)"
+        );
+
+        // Ratchet (task 6102): joint_jacobian must NEVER be typed as a Twist.
+        // A Jacobian column is dpose/dq — a partial derivative with respect to a
+        // joint coordinate — not dpose/dt, a spatial velocity. The two were
+        // shape-punned onto one nominal tag; the pun breaks outright under the
+        // Twist narrowings (task 6080 angular : Vector3<Angle>, task 6126
+        // linear : Vector3<Length>). This negative assertion is what stops the
+        // pun being reintroduced, here or by the builtin-signature registry
+        // that supersedes this module.
+        assert_ne!(
+            joint_ctor_result_type("joint_jacobian", &[]),
             Type::StructureRef("Twist".to_string()),
-            "joint_jacobian must map to StructureRef(Twist)"
+            "joint_jacobian must NOT map to StructureRef(Twist): a Jacobian column \
+             is dpose/dq, not a spatial velocity"
         );
     }
 

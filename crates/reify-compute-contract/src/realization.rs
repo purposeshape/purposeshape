@@ -118,3 +118,249 @@ impl RealizationReadHandle {
         self.volume_mesh().and_then(|vm| vm.boundary.as_ref())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use reify_core::{ContentHash, RealizationNodeId};
+    use reify_ir::{
+        BoundaryAssociation, ElementOrderTag, GeometryHandleId, InterpolationKind, Mesh,
+        NodeAttachment, SampledField, SampledGridKind, VolumeConnectivity, VolumeMesh,
+    };
+
+    use super::{RealizationReadHandle, RealizedContent};
+
+    #[test]
+    fn handle_new_stores_content_hash_and_content_accessor_returns_it() {
+        let h = RealizationReadHandle::new(
+            RealizationNodeId::new("n", 0),
+            ContentHash(7),
+            Some(RealizedContent::SurfaceMesh(Arc::new(Mesh {
+                vertices: vec![],
+                indices: vec![],
+                normals: None,
+            }))),
+        );
+        assert_eq!(
+            h.content_hash,
+            ContentHash(7),
+            "content_hash field must be stored"
+        );
+        assert!(
+            matches!(h.content(), Some(RealizedContent::SurfaceMesh(_))),
+            "content() must return the stored variant",
+        );
+    }
+
+    #[test]
+    fn typed_accessor_volume_mesh_returns_some_others_none() {
+        let h = RealizationReadHandle::new(
+            RealizationNodeId::new("v", 0),
+            ContentHash(1),
+            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
+                vertices: vec![],
+                connectivity: VolumeConnectivity::Tet {
+                    indices: vec![],
+                    order: ElementOrderTag::P1,
+                },
+                normals: None,
+                boundary: None,
+            }))),
+        );
+        assert!(
+            h.volume_mesh().is_some(),
+            "volume_mesh() must return Some for VolumeMesh content"
+        );
+        assert!(
+            h.sdf().is_none(),
+            "sdf() must return None for VolumeMesh content"
+        );
+        assert!(
+            h.surface_mesh().is_none(),
+            "surface_mesh() must return None for VolumeMesh content"
+        );
+    }
+
+    #[test]
+    fn typed_accessor_surface_mesh_returns_some_others_none() {
+        let h = RealizationReadHandle::new(
+            RealizationNodeId::new("s", 0),
+            ContentHash(2),
+            Some(RealizedContent::SurfaceMesh(Arc::new(Mesh {
+                vertices: vec![],
+                indices: vec![],
+                normals: None,
+            }))),
+        );
+        assert!(
+            h.surface_mesh().is_some(),
+            "surface_mesh() must return Some for SurfaceMesh content"
+        );
+        assert!(
+            h.sdf().is_none(),
+            "sdf() must return None for SurfaceMesh content"
+        );
+        assert!(
+            h.volume_mesh().is_none(),
+            "volume_mesh() must return None for SurfaceMesh content"
+        );
+    }
+
+    #[test]
+    fn typed_accessor_sdf_returns_some_others_none() {
+        let sf = SampledField {
+            name: "test".to_string(),
+            kind: SampledGridKind::Regular1D,
+            bounds_min: vec![0.0],
+            bounds_max: vec![1.0],
+            spacing: vec![1.0],
+            axis_grids: vec![vec![0.0, 1.0]],
+            interpolation: InterpolationKind::Linear,
+            data: vec![0.0, 1.0],
+            oob_emitted: AtomicBool::new(false),
+        };
+        let h = RealizationReadHandle::new(
+            RealizationNodeId::new("f", 0),
+            ContentHash(3),
+            Some(RealizedContent::Sdf(Arc::new(sf))),
+        );
+        assert!(h.sdf().is_some(), "sdf() must return Some for Sdf content");
+        assert!(
+            matches!(h.content(), Some(RealizedContent::Sdf(_))),
+            "content() must return Some(Sdf) for Sdf content",
+        );
+        assert!(
+            h.surface_mesh().is_none(),
+            "surface_mesh() must return None for Sdf content"
+        );
+        assert!(
+            h.volume_mesh().is_none(),
+            "volume_mesh() must return None for Sdf content"
+        );
+    }
+
+    #[test]
+    fn typed_accessors_all_none_when_content_is_none() {
+        let h = RealizationReadHandle::new(RealizationNodeId::new("x", 0), ContentHash(0), None);
+        assert!(
+            h.content().is_none(),
+            "content() must be None for None-content handle"
+        );
+        assert!(
+            h.sdf().is_none(),
+            "sdf() must be None for None-content handle"
+        );
+        assert!(
+            h.surface_mesh().is_none(),
+            "surface_mesh() must be None for None-content handle"
+        );
+        assert!(
+            h.volume_mesh().is_none(),
+            "volume_mesh() must be None for None-content handle"
+        );
+    }
+
+    #[test]
+    fn boundary_accessor_returns_threaded_association_else_none() {
+        // A non-trivial threaded association: two surface nodes on distinct faces.
+        let mut b = BoundaryAssociation::default();
+        b.associate(0, NodeAttachment::OnFace(GeometryHandleId(7)));
+        b.associate(3, NodeAttachment::OnFace(GeometryHandleId(9)));
+
+        let with = RealizationReadHandle::new(
+            RealizationNodeId::new("b", 0),
+            ContentHash(10),
+            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
+                vertices: vec![0.0; 12],
+                connectivity: VolumeConnectivity::Tet {
+                    indices: vec![0, 1, 2, 3],
+                    order: ElementOrderTag::P1,
+                },
+                normals: None,
+                boundary: Some(b.clone()),
+            }))),
+        );
+        // boundary() returns Some(&b) and equals the threaded association.
+        assert_eq!(
+            with.boundary(),
+            Some(&b),
+            "boundary() must return the threaded BoundaryAssociation by reference"
+        );
+        // The mesh accessor is unperturbed — boundary rides inside the Arc<VolumeMesh>.
+        assert!(
+            with.volume_mesh().is_some(),
+            "volume_mesh() must still return Some when boundary is threaded"
+        );
+
+        // VolumeMesh with boundary None → boundary() is None.
+        let no_boundary = RealizationReadHandle::new(
+            RealizationNodeId::new("b", 1),
+            ContentHash(11),
+            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
+                vertices: vec![],
+                connectivity: VolumeConnectivity::Tet {
+                    indices: vec![],
+                    order: ElementOrderTag::P1,
+                },
+                normals: None,
+                boundary: None,
+            }))),
+        );
+        assert!(
+            no_boundary.boundary().is_none(),
+            "boundary() must be None for a VolumeMesh whose boundary is None"
+        );
+
+        // Non-VolumeMesh content → boundary() is None.
+        let surface = RealizationReadHandle::new(
+            RealizationNodeId::new("b", 2),
+            ContentHash(12),
+            Some(RealizedContent::SurfaceMesh(Arc::new(Mesh {
+                vertices: vec![],
+                indices: vec![],
+                normals: None,
+            }))),
+        );
+        assert!(
+            surface.boundary().is_none(),
+            "boundary() must be None for non-VolumeMesh content"
+        );
+
+        // No content → boundary() is None.
+        let empty =
+            RealizationReadHandle::new(RealizationNodeId::new("b", 3), ContentHash(13), None);
+        assert!(
+            empty.boundary().is_none(),
+            "boundary() must be None for a None-content handle"
+        );
+    }
+
+    #[test]
+    fn clone_shares_arc_allocation_ptr_eq() {
+        let h = RealizationReadHandle::new(
+            RealizationNodeId::new("c", 0),
+            ContentHash(42),
+            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
+                vertices: vec![],
+                connectivity: VolumeConnectivity::Tet {
+                    indices: vec![],
+                    order: ElementOrderTag::P1,
+                },
+                normals: None,
+                boundary: None,
+            }))),
+        );
+        let c = h.clone();
+        // Clone must share the inner Arc allocation (ptr_eq invariant §8).
+        assert!(
+            std::ptr::eq(h.volume_mesh().unwrap(), c.volume_mesh().unwrap()),
+            "cloned handle must share the same Arc allocation (ptr_eq)",
+        );
+        assert_eq!(
+            h.content_hash, c.content_hash,
+            "content_hash must match after clone"
+        );
+    }
+}

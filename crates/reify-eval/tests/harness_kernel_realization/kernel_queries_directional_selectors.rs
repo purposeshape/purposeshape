@@ -7,12 +7,12 @@
 //! ```ri
 //! structure def DirectionalSelectors {
 //!     let b1  = box(10mm, 10mm, 10mm)
-//!     let dir = vec3(0.0, 0.0, 1.0)
+//!     let up = dir(0, 0, 1)
 //!     let tol = 1deg
-//!     let top = faces_by_normal(b1, dir, tol)
+//!     let top = faces_by_normal(b1, up, tol)
 //!
 //!     let b2   = box(10mm, 20mm, 30mm)
-//!     let vert = edges_parallel_to(b2, dir, tol)
+//!     let vert = edges_parallel_to(b2, up, tol)
 //! }
 //! ```
 //!
@@ -42,14 +42,13 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::identity::ValueCellId;
 use reify_core::ty::SelectorKind;
 use reify_eval::Engine;
-use reify_ir::value::{LeafQuery, SelectorNode};
-use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_ir::ExportFormat;
+use reify_ir::value::LeafQuery;
+use reify_test_support::{assert_selector_leaf, errors_only, parse_and_compile_with_stdlib};
 
-const FIXTURE_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/kernel_queries/directional_selectors.ri"
-);
+fn fixture_path() -> std::path::PathBuf {
+    reify_test_support::examples_corpus::examples_dir().join("kernel_queries/directional_selectors.ri")
+}
 
 /// End-to-end pin for KGQ-ι re-typed by task 4118 (γ): `faces_by_normal` and
 /// `edges_parallel_to` on a box both build a kernel-free `Value::Selector(kind)`
@@ -59,7 +58,7 @@ const FIXTURE_PATH: &str = concat!(
 fn directional_selectors_compile_and_return_geometry_handles() {
     // ── assertion 1: fixture exists and compiles cleanly (unconditional) ──────
 
-    let source = std::fs::read_to_string(FIXTURE_PATH)
+    let source = std::fs::read_to_string(fixture_path())
         .expect("examples/kernel_queries/directional_selectors.ri should exist (task 3618)");
     let compiled = parse_and_compile_with_stdlib(&source);
     assert!(
@@ -78,7 +77,7 @@ fn directional_selectors_compile_and_return_geometry_handles() {
     let checker = SimpleConstraintChecker;
     let kernel: Box<dyn reify_ir::GeometryKernel> =
         Box::new(reify_kernel_occt::OcctKernelHandle::spawn());
-    let mut engine = Engine::new(Box::new(checker), Some(kernel));
+    let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(kernel));
     let result = engine.build(&compiled, ExportFormat::Step);
 
     // ── faces_by_normal: kernel-free Value::Selector(Face), ByNormal{+z,1°} ───
@@ -131,27 +130,4 @@ fn directional_selectors_compile_and_return_geometry_handles() {
             other => panic!("vert must be a ByParallel leaf, got: {other:?}"),
         },
     );
-}
-
-/// Assert a cell holds a kernel-free `Value::Selector` whose node is a single
-/// `Leaf` of the expected `kind`, then run `check_query` against the leaf's
-/// `LeafQuery` (task 4118 γ). Mirrors the helper in
-/// `topology_selector_runtime.rs`.
-fn assert_selector_leaf(
-    cell_value: Option<&Value>,
-    label: &str,
-    kind: SelectorKind,
-    check_query: impl FnOnce(&LeafQuery),
-) {
-    let sv = match cell_value {
-        Some(Value::Selector(sv)) => sv,
-        other => panic!(
-            "{label} must be a kernel-free Value::Selector (task 4118 γ; BT7), got: {other:?}"
-        ),
-    };
-    assert_eq!(sv.kind, kind, "{label}: selector kind");
-    match &sv.node {
-        SelectorNode::Leaf { query, .. } => check_query(query),
-        other => panic!("{label} must be a Leaf selector node, got: {other:?}"),
-    }
 }

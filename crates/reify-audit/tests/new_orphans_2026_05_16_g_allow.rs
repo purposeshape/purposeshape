@@ -1,8 +1,9 @@
-//! Pin: the 14 remaining `pub fn` surfaced as new-since-baseline orphans by the
-//! 2026-05-16 G-tool audit must each carry a `// G-allow:` marker citing
-//! the tracked owner task.  The 14 functions span 5 crates:
-//! reify-compiler, reify-eval, reify-kernel-occt, reify-solver-elastic,
-//! reify-ir.
+//! Pin: each `pub fn` surfaced as a new-since-baseline orphan by the
+//! 2026-05-16 G-tool audit must carry a `// G-allow:` marker citing the
+//! tracked owner task.  Which functions and crates those are is the `PINS`
+//! table below and nothing else: rows leave one at a time as their owners
+//! wire consumers, so a count or crate list repeated up here would only
+//! drift against it.
 //!
 //! User-observable signal:
 //!   `cargo test -p reify-audit --test new_orphans_2026_05_16_g_allow`
@@ -28,9 +29,14 @@
 //! name — search for it in this file when
 //! `assert_eq!(matching_allowed.len(), 1)` fires unexpectedly.
 //!
-//! Graceful skip: if `python3`, `git`, or the audit script are absent
-//! from PATH/disk the test prints a note to stderr and returns without
-//! failing.  The shared helper is `reify_test_support::run_orphan_audit`.
+//! Exception on record, so a reader tracing that contract does not read one
+//! removal as a violation: `capability_kind` left with no consumer-wiring
+//! commit because its consumer had been wired all along, hidden from the
+//! audit by a spurious `cfg(test)` mask.  Reasoning: `git log --grep
+//! capability_kind`.
+//!
+//! The skip policy (and its failure under `REIFY_REQUIRE_ORPHAN_AUDIT`, which
+//! verify sets) is `reify_test_support::run_orphan_audit`'s.
 //!
 //! Review batch: review_id 20260516T112551.
 
@@ -42,10 +48,6 @@ use reify_test_support::run_orphan_audit;
 /// (repo-relative path from the workspace root).
 const PINS: &[(&str, &str)] = &[
     (
-        "crates/reify-compiler/src/lib.rs",
-        "__validate_annotations_for_parity_test",
-    ),
-    (
         "crates/reify-eval/src/engine_admin.rs",
         "drain_and_record_warm_pool_events",
     ),
@@ -54,11 +56,11 @@ const PINS: &[(&str, &str)] = &[
         "cap_kind_translation",
     ),
     (
-        "crates/reify-eval/src/persistent_cache.rs",
+        "crates/reify-eval/src/persistent_cache/sweep.rs",
         "sweep_stale_tempfiles",
     ),
     (
-        "crates/reify-eval/src/persistent_cache.rs",
+        "crates/reify-eval/src/persistent_cache/sweep.rs",
         "prune_orphan_engine_version_dirs",
     ),
     (
@@ -68,10 +70,6 @@ const PINS: &[(&str, &str)] = &[
     (
         "crates/reify-solver-elastic/src/assembly/global.rs",
         "detect_orphan_dofs",
-    ),
-    (
-        "crates/reify-ir/src/geometry.rs",
-        "capability_kind",
     ),
     (
         "crates/reify-ir/src/value.rs",

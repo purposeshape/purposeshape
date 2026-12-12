@@ -14,6 +14,11 @@
 // ElectricResistivity) by task #3115.
 // UNCHANGED (D5): max_elastic_strain, plastic_strain (genuine dimensionless, stay Real).
 
+module std.structural.physical
+
+import std.materials.mechanical
+import std.si_units
+
 // ── Physical body trait ─────────────────────────────────────────────────────
 
 // Physical is the spec-shape body trait (PRD `geometry-handle-runtime.md` §1
@@ -24,7 +29,7 @@
 //     slot (Material is a struct now; the prior `MaterialSpec` trait edge has
 //     been removed — see materials_mechanical.ri §Trait Resolution Policy
 //     and SIR-α / task 3540 for the migration to struct-slot composition).
-//   - `let mass = volume(geometry) * material.density` — computed via the
+//   - `pub let mass = volume(geometry) * material.density` — computed via the
 //     PRD §1 frozen geometry-query family (Phase 1 typecheck-only; eval-time
 //     dispatch arrives in Phase 6 / GHR-ζ, currently produces `Value::Undef`).
 //   - `let centroid = centroid(geometry)` — same status as `mass`.
@@ -34,7 +39,14 @@
 //     longer a flat param; a geometry-derived positivity will be revived
 //     in Phase 6). RHS is dimensioned (kg/m³) so `eval_cmp` dim-equality
 //     succeeds at runtime after task #3111 tightened Material.density from
-//     Real to Density; a bare `0` yields Indeterminate per esc-3115-112.
+//     Real to Density; `0kg/m^3` is retained by convention, not required — a
+//     bare `0` compiles too, MEMBER-ACCESS operand included.
+//     DIMENSIONED-ZERO CONVENTION — see
+//     docs/notes/dimensioned-zero-coercion.md. The `moi_principal[0]` note
+//     below is not in tension with this: a member access and a subscript
+//     lower to the SAME IndexAccess node, so the coercion reaches both.
+//     What differs is the choice — Rigid declines to lean on it — not the
+//     operand shape.
 //
 // Historical note: prior to task 1876 this refined a trait named `Material`,
 // later renamed to `MaterialSpec`. PRD Phase 1 retires the trait edge
@@ -43,7 +55,7 @@
 trait Physical {
     param geometry : Solid
     param material : Material
-    let mass = volume(geometry) * material.density
+    pub let mass = volume(geometry) * material.density
     let centroid = centroid(geometry)
     constraint material.density > 0kg/m^3
 }
@@ -66,10 +78,11 @@ trait Physical {
 //   - `moi_principal` — eigenvalues of moment_of_inertia, sorted ascending.
 //     Used only for the positive-definiteness constraint.
 //
-// The PD constraint `moi_principal[0] > 0.0 * 1kg * 1m * 1m` replaces the
+// The PD constraint `moi_principal[0] > 0kg*m^2/rad^2` replaces the
 // former scalar `moment_of_inertia > 0` (which would be type-invalid against
-// a tensor member).  The dimensioned RHS `0.0*1kg*1m*1m` (= Scalar<MomentOfInertia>(0))
-// avoids relying on the polymorphic-zero coercion for an IndexAccess operand.
+// a tensor member).  The RHS is a single dimensioned literal,
+// Scalar<MomentOfInertia>(0) (kg·m²/rad², rad⁻² per #5825), so the IndexAccess
+// comparison does not lean on the polymorphic-zero coercion.
 //
 // Conformers no longer declare `param moment_of_inertia`; the tensor is
 // INDETERMINATE without OCCT (same status as Physical.mass) — compile-only
@@ -78,7 +91,7 @@ trait Rigid : Physical {
     let body_density = material.density
     let moment_of_inertia = moment_of_inertia(geometry, body_density)
     let moi_principal = eigenvalues(moment_of_inertia)
-    constraint moi_principal[0] > 0.0 * 1kg * 1m * 1m
+    constraint moi_principal[0] > 0kg*m^2/rad^2
 }
 
 // ── Flexibility ─────────────────────────────────────────────────────────────
@@ -93,9 +106,10 @@ trait Rigid : Physical {
 trait Flexible {
     param stiffness : Stiffness
     param max_deflection : Length
-    // Bare `0` coerced to Scalar<Stiffness> / Scalar<Length> at compile time
-    // by task-4485/β polymorphic-zero rewrite (esc-3115-112 resolved — the old
-    // multiplication boilerplate `0.0 * 1N/1m` / `0.0 * 1m` is no longer needed).
+    // Bare `0`, not the old `0.0 * 1N/1m` / `0.0 * 1m` boilerplate: it is
+    // coerced to Scalar<Stiffness> / Scalar<Length> at compile time.
+    // DIMENSIONED-ZERO CONVENTION — see
+    // docs/notes/dimensioned-zero-coercion.md.
     constraint stiffness > 0
     constraint max_deflection > 0
 }
@@ -129,7 +143,7 @@ trait ElasticallyDeformable : Flexible {
 // Note: hardening_modulus > 0 is strictly positive — a zero modulus would mean
 // perfectly-plastic behaviour (no strain hardening), which is outside the scope
 // of this trait. Use a separate trait if perfectly-plastic models are required.
-// Bare `0` coerced to Scalar<Pressure> by task-4485/β (esc-3115-112 resolved).
+// DIMENSIONED-ZERO CONVENTION — docs/notes/dimensioned-zero-coercion.md.
 trait Plastic : Flexible {
     param plastic_strain : Real // dimensionless
     param hardening_modulus : Pressure
@@ -143,12 +157,13 @@ trait Plastic : Flexible {
 // physical body, inheriting volume, centroid, and mass.
 // thermal_conductivity (W/(m·K), ThermalConductivity alias — tightened by #3115),
 // max_service_temp (K, Temperature alias — tightened from Real by task α).
-// Bare `0` coerced by task-4485/β (esc-3115-112 resolved for Temperature /
-// ThermalConductivity); thermal_conductivity keeps its 0W/(m*K) quantity form.
+// thermal_conductivity's `> 0W/(m*K)` keeps its dimensioned RHS by choice —
+// the coercion below would accept a bare `0` here too.
 trait ThermallyConductive : Physical {
     param thermal_conductivity : ThermalConductivity
     param max_service_temp : Temperature
     constraint thermal_conductivity > 0W/(m*K)
+    // DIMENSIONED-ZERO CONVENTION — docs/notes/dimensioned-zero-coercion.md.
     constraint max_service_temp > 0
 }
 
@@ -161,8 +176,7 @@ trait ThermallyConductive : Physical {
 trait ElectricallyConductive : Physical {
     param electrical_conductivity : ElectricalConductivity
     param resistivity : ElectricResistivity
-    // Bare `0` coerced to Scalar<ElectricalConductivity> by task-4485/β
-    // (esc-3115-112 resolved).
+    // DIMENSIONED-ZERO CONVENTION — docs/notes/dimensioned-zero-coercion.md.
     constraint electrical_conductivity > 0
 }
 
@@ -170,7 +184,7 @@ trait ElectricallyConductive : Physical {
 
 // A sealed body that prevents fluid/gas passage.
 // seal_pressure_rating (Pa, Pressure alias — tightened from Real by task α).
-// Bare `0` coerced to Scalar<Pressure> by task-4485/β (esc-3115-112 resolved).
+// DIMENSIONED-ZERO CONVENTION — docs/notes/dimensioned-zero-coercion.md.
 trait Sealed {
     param seal_pressure_rating : Pressure
     constraint seal_pressure_rating > 0

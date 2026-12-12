@@ -23,7 +23,7 @@ use reify_core::{DimensionVector, Severity, Type};
 ///   new `Density` named dimension (kg·m⁻³).
 /// - `inertia : Tensor<2, 3, MomentOfInertia>` — the new `Tensor` parametric
 ///   arm consuming two `IntegerLiteral` type-args + a quantity type, plus
-///   the new `MomentOfInertia` named dimension (kg·m²).
+///   the new `MomentOfInertia` named dimension (kg·m²/rad²).
 /// - `transform : Matrix<3, 2, Length>` — the new `Matrix` parametric arm.
 const ACCEPTANCE_SOURCE: &str = r#"
 structure def Body {

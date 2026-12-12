@@ -4,12 +4,14 @@
 // registration is automatic via the cfg(has_occt)-gated inventory::submit! in
 // reify-kernel-occt::register. The kernel_status::current_kernel_status() call surfaces the
 // build-time OCCT_AVAILABLE constant for the startup banner. Wraps in AppState and starts the
-// Tauri application with all command handlers. After state-mutating commands, diffs old vs new
-// state and emits targeted events.
+// Tauri application with all command handlers. Engine-touching commands submit to the
+// evaluation queue, which publishes the evaluation status as `evaluation-status`, each
+// generation it starts running as `eval-generation`, and each evaluation's delta as targeted
+// events, through TauriEvalObserver.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tracing::warn;
@@ -18,17 +20,24 @@ use tauri::{Emitter, Manager};
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::SolverProgressSink;
+use reify_gui::command_line::Launch;
 use reify_gui::commands::AppState;
-use reify_gui::diff::{StateDelta, compute_delta, delta_to_events};
+use reify_gui::debug_server_slot::DebugServerSlot;
+use reify_gui::diff::{StateDelta, delta_to_events};
 use reify_gui::engine::{
     AutoResolveEmitter, EngineSession, FeaCaseEmitter, FeaConvergenceEmitter,
     FeaDiagnosticsEmitter, ModeShapeFrameEmitter, WarmPoolEventEmitter,
 };
+use reify_gui::eval_queue::{
+    EditOrder, EvalActivity, EvalObserver, EvalQueue, EvalRequest, PublishedState,
+};
 use reify_gui::event_bus::emit_typed;
+use reify_gui::launch_mode::{Mode, ModeState, SetModeError};
 use reify_gui::lsp_bridge::LspBridge;
-use reify_gui::types::EvaluationStatus;
-use reify_gui::watcher::{FileEvent, FileWatcher};
-use reify_lsp::server::NotificationSink;
+use reify_gui::recent_files::RecentEntry;
+use reify_gui::types::{EvalGeneration, EvaluationStatus};
+use reify_gui::watcher::FileEvent;
+use reify_lsp::server::{LogLine, NotificationSink};
 use tower_lsp::lsp_types::{Diagnostic, Url};
 
 // --- Event emission helpers ---
@@ -52,23 +61,36 @@ fn emit_status(app: &tauri::AppHandle, phase: &str) {
     .ok();
 }
 
-/// RAII guard that emits `evaluation-status: idle` when dropped.
-///
-/// Ensures the frontend never gets stuck in "evaluating" state, even if
-/// a called function panics (provided the panic is caught or unwinds).
-struct IdleGuard(tauri::AppHandle);
+/// Tells the frontend what the evaluation queue did: its activity as
+/// `evaluation-status`, each generation it starts running as `eval-generation`,
+/// and each published delta as targeted events.
+struct TauriEvalObserver {
+    app: tauri::AppHandle,
+}
 
-impl Drop for IdleGuard {
-    fn drop(&mut self) {
-        emit_status(&self.0, "idle");
+impl EvalObserver for TauriEvalObserver {
+    fn activity(&self, activity: EvalActivity) {
+        emit_status(&self.app, activity.phase());
+    }
+
+    fn started(&self, generation: u64) {
+        if let Err(e) = emit_typed(&self.app, "eval-generation", &EvalGeneration { generation }) {
+            warn!("eval-generation emit failed: {}", e);
+        }
+    }
+
+    fn delta(&self, delta: &StateDelta) {
+        emit_delta(&self.app, delta);
     }
 }
 
-/// Notification sink that emits diagnostics as Tauri events.
+/// Notification sink that emits server-initiated notifications as Tauri
+/// events.
 ///
 /// Created during Tauri `setup()` where the [`tauri::AppHandle`] is available,
 /// then passed into the [`LspBridge`] so the language server can push
-/// diagnostics directly to the frontend without manual polling.
+/// diagnostics and server log lines directly to the frontend without manual
+/// polling.
 struct TauriNotificationSink {
     app: tauri::AppHandle,
 }
@@ -85,6 +107,23 @@ impl NotificationSink for TauriNotificationSink {
                 serde_json::json!({
                     "uri": uri.as_str(),
                     "diagnostics": diags,
+                }),
+            )
+            .ok();
+    }
+
+    fn log_message(&self, line: LogLine) {
+        // Same shape as the `diagnostics` arm above: one event named for the
+        // channel, carrying the LSP payload's own field names (`type` /
+        // `message` — `window/logMessage`'s `LogMessageParams`) so the
+        // frontend reads the protocol's vocabulary, not a GUI-local
+        // re-spelling. `MessageType` serializes as its LSP integer.
+        self.app
+            .emit(
+                "lsp-log",
+                serde_json::json!({
+                    "type": line.typ,
+                    "message": line.message,
                 }),
             )
             .ok();
@@ -205,8 +244,7 @@ impl ModeShapeFrameEmitter for TauriModeShapeFrameEmitter {
 /// Tauri implementation of `SolverProgressSink` (task 4079).
 ///
 /// Maps `SolverProgressUpdate` → `types::SolverProgress` and emits it on the
-/// `"solver-progress"` IPC channel.  `eta_ms` is left `None` — ETA estimation
-/// is deferred to a follow-up task.
+/// `"solver-progress"` IPC channel.
 ///
 /// Installed during `setup()` alongside other emitters.  The production path:
 /// 1. `with_solve_slot` installs a fresh handle on the engine.
@@ -222,7 +260,6 @@ impl SolverProgressSink for TauriSolverProgressEmitter {
             solver_kind: update.solver_kind.to_string(),
             iter: update.iter,
             residual: update.residual,
-            eta_ms: None,
         };
         if let Err(e) = emit_typed(&self.app, "solver-progress", &payload) {
             warn!("solver-progress emit failed: {}", e);
@@ -230,52 +267,28 @@ impl SolverProgressSink for TauriSolverProgressEmitter {
     }
 }
 
-/// Create a FileWatcher for the given file, wired to update the engine and emit events.
-fn create_watcher(
-    app_handle: &tauri::AppHandle,
-    file_path: &std::path::Path,
-) -> Option<FileWatcher> {
-    let parent = file_path.parent()?;
-    let target = Some(PathBuf::from(file_path.file_name()?));
+/// The file watcher's event handler: a change queues a reload of the file and
+/// hands the editor the new content; a removal tells the editor.
+fn file_event_handler(app_handle: &tauri::AppHandle) -> impl Fn(FileEvent) + Send + 'static {
     let handle = app_handle.clone();
 
-    match FileWatcher::new(parent, target, move |file_event| {
+    move |file_event| {
         match file_event {
             FileEvent::Changed(changed_path) => {
                 if let Ok(content) = std::fs::read_to_string(&changed_path) {
                     let state: tauri::State<'_, AppState> = handle.state();
-                    let path_str = changed_path.to_string_lossy().to_string();
+                    let evals: tauri::State<'_, Arc<EvalQueue>> = handle.state();
+                    // Not awaited: the queue publishes the reload, and this
+                    // callback must never wait on an evaluation, because
+                    // `FileWatcher::drop` joins the thread it runs on.
+                    drop(evals.submit(reify_gui::commands::disk_reload_edit(
+                        Arc::clone(&state.engine),
+                        changed_path.clone(),
+                    )));
 
-                    emit_status(&handle, "evaluating");
-                    {
-                        let _idle = IdleGuard(handle.clone());
-                        // reload_for_watch_impl always returns Ok(GuiState): success
-                        // returns the fresh state; failure returns the last-good state
-                        // carrying the reload-error diagnostic in compile_diagnostics.
-                        // The failure path therefore surfaces a compile-diagnostics Tauri
-                        // event to the frontend instead of being silently dropped (the
-                        // former behaviour with update_source_impl's Err branch).
-                        // Defense-in-depth (task 5357): this is the
-                        // highest-frequency full-recompile path (edit the .ri on
-                        // disk → notify event → recompile), and it runs on the
-                        // FileWatcher's own worker thread (watcher.rs spawns it
-                        // with a bare `std::thread::spawn`, i.e. the default
-                        // ~2 MiB stack). Route it onto the large-stack thread
-                        // like the Tauri-command entry points. The scoped helper
-                        // borrows the locals/`State` deref directly — no clone.
-                        let reload_result = reify_gui::large_stack::run_on_large_stack(|| {
-                            reify_gui::commands::reload_for_watch_impl(
-                                &state.engine,
-                                &path_str,
-                                &content,
-                            )
-                        });
-                        if let Ok(gui_state) = reload_result {
-                            let delta = compute_delta(&state.last_state, &gui_state);
-                            emit_delta(&handle, &delta);
-                        }
-                    }
-
+                    // Sent even for this process's own write coming back, which
+                    // the reload skips: it is how the editor buffer learns what
+                    // a parameter write put on disk.
                     handle
                         .emit(
                             "file-changed",
@@ -298,128 +311,136 @@ fn create_watcher(
                     .ok();
             }
         }
-    }) {
-        Ok(watcher) => {
-            eprintln!("Watching {} for changes", file_path.display());
-            Some(watcher)
-        }
-        Err(e) => {
-            eprintln!("Warning: failed to start file watcher: {}", e);
-            None
-        }
+    }
+}
+
+/// Point the file watcher at `file`, replacing the previous one.
+fn watch_file(app: &tauri::AppHandle, state: &AppState, file: &Path) {
+    match reify_gui::watcher::repoint_watcher(&state.watcher, file, file_event_handler(app)) {
+        Ok(()) => eprintln!("Watching {} for changes", file.display()),
+        Err(e) => eprintln!("Warning: failed to start file watcher: {}", e),
     }
 }
 
 // --- Tauri command wrappers ---
-// These thin wrappers delegate to the _impl functions in commands.rs,
-// extracting the engine from Tauri's managed state.
-// State-mutating commands emit evaluation-status and targeted events.
+// Engine-touching commands are async: each submits a request to the evaluation
+// queue and awaits its reply, so no thread — the GTK main thread least of all —
+// blocks on engine work, and the queue publishes deltas and evaluation status.
+// The remaining commands never touch the engine, so they stay sync — unless they
+// run compiler work, as create_new_file's template check does; those await a
+// large-stack thread (`large_stack::run_on_large_stack`).
 
-#[tauri::command]
-fn get_initial_state(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<reify_gui::types::GuiState, String> {
-    // Task 5772: engine-bearing projection commands run on the PERSISTENT
-    // large-stack worker. Same 256 MiB headroom as the compile tier, but one
-    // mapping for the process lifetime instead of one per call — these fire far
-    // too often for a fresh 256 MiB mmap each. The worker takes `'static`
-    // closures, so the `Arc` is cloned and the owned args move in; `emit_status`,
-    // the `IdleGuard`, `compute_delta` and `emit_delta` all STAY on the command
-    // thread, mirroring how 5357 wrapped the compile paths.
+/// Run `call` against the engine as an ordered request that publishes nothing.
+async fn engine_call<T: Send + 'static>(
+    state: &AppState,
+    evals: &Arc<EvalQueue>,
+    call: impl FnOnce(&Mutex<EngineSession>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let engine = Arc::clone(&state.engine);
-    let result =
-        reify_gui::large_stack::run_on_worker(move || {
-            reify_gui::commands::get_initial_state_impl(&engine)
-        });
-    if let Ok(ref gui_state) = result {
-        // Store as last_state so subsequent commands produce correct diffs
-        let delta = compute_delta(&state.last_state, gui_state);
-        emit_delta(&app, &delta);
-        emit_status(&app, "idle");
-    }
-    result
+    evals
+        .submit(EvalRequest::engine_call(move || call(&engine)))
+        .await
 }
 
 #[tauri::command]
-fn set_parameter(
-    app: tauri::AppHandle,
+async fn get_initial_state(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
+) -> Result<PublishedState, String> {
+    let engine = Arc::clone(&state.engine);
+    evals
+        .submit(reify_gui::commands::initial_state_evaluation(engine))
+        .await
+}
+
+/// The DURABLE parameter write (INV-GUI-3, task 5099 η) — one per user gesture.
+#[tauri::command]
+async fn set_parameter(
+    state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     cell_id: String,
     value: String,
-) -> Result<reify_gui::types::GuiState, String> {
-    emit_status(&app, "evaluating");
-    let _idle = IdleGuard(app.clone());
+    order: EditOrder,
+) -> Result<(), String> {
     let engine = Arc::clone(&state.engine);
-    let result = reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::set_parameter_impl(&engine, &cell_id, &value)
-    });
-    if let Ok(ref gui_state) = result {
-        let delta = compute_delta(&state.last_state, gui_state);
-        emit_delta(&app, &delta);
-    }
-    result
+    evals
+        .submit(reify_gui::commands::commit_parameter_edit(
+            engine, cell_id, value, order,
+        ))
+        .await
+}
+
+/// The TRANSIENT parameter preview — one per slider-drag frame. Identical
+/// plumbing to `set_parameter` above; only the engine cadence differs.
+#[tauri::command]
+async fn preview_parameter(
+    state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
+    cell_id: String,
+    value: String,
+    order: EditOrder,
+) -> Result<(), String> {
+    let engine = Arc::clone(&state.engine);
+    evals
+        .submit(reify_gui::commands::preview_parameter_edit(
+            engine, cell_id, value, order,
+        ))
+        .await
 }
 
 /// Register the GUI's PASSIVE observed-demand sources (selective-demand
 /// precondition, task 4532). OBSERVATIONAL ONLY — never perturbs evaluation, so
-/// it emits no status/delta: the recorded would-prune measurement rides back on
-/// the next `set_parameter` response's `GuiState.demand_prune_measurement`.
+/// it publishes nothing.
 #[tauri::command]
-fn sync_observed_demand(
+async fn sync_observed_demand(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     visible_realizations: Vec<String>,
     displayed_cells: Vec<String>,
     panel_constraints: Vec<String>,
 ) -> Result<(), String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
+    engine_call(&state, &evals, move |engine| {
         reify_gui::commands::sync_observed_demand_impl(
-            &engine,
+            engine,
             &visible_realizations,
             &displayed_cells,
             &panel_constraints,
         )
     })
+    .await
 }
 
 /// Register the GUI's viewport-visible realizations as the PRODUCTION selective
 /// demand (ENFORCEMENT, task 4737 α). Drives the registry `compute_eval_set`
 /// reads, so a HIDDEN body's exclusive cells are pruned from the next warm
-/// `edit_param`; the effect rides back on the next `set_parameter` response, so
-/// this emits no status/delta.
+/// `edit_param`; the effect reaches the frontend with that edit's published
+/// state, so this publishes nothing.
 #[tauri::command]
-fn sync_demand(
+async fn sync_demand(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     visible_realizations: Vec<String>,
 ) -> Result<(), String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::sync_demand_impl(&engine, &visible_realizations)
+    engine_call(&state, &evals, move |engine| {
+        reify_gui::commands::sync_demand_impl(engine, &visible_realizations)
     })
+    .await
 }
 
 #[tauri::command]
-fn update_source(
-    app: tauri::AppHandle,
+async fn update_source(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     path: String,
     content: String,
-) -> Result<reify_gui::types::GuiState, String> {
-    emit_status(&app, "evaluating");
-    let _idle = IdleGuard(app.clone());
-    // Defense-in-depth (task 5357): run the full recompile on a dedicated
-    // large-stack thread so deeply-nested geometry cannot overflow the ~2 MiB
-    // tokio worker stack. The scoped helper borrows &state.engine/&path/&content
-    // directly (no Arc clone); surrounding logic stays on the command thread.
-    let result = reify_gui::large_stack::run_on_large_stack(|| {
-        reify_gui::commands::reload_for_watch_impl(&state.engine, &path, &content)
-    });
-    if let Ok(ref gui_state) = result {
-        let delta = compute_delta(&state.last_state, gui_state);
-        emit_delta(&app, &delta);
-    }
-    result
+    order: EditOrder,
+) -> Result<(), String> {
+    let engine = Arc::clone(&state.engine);
+    evals
+        .submit(reify_gui::commands::editor_source_edit(
+            engine, path, content, order,
+        ))
+        .await
 }
 
 #[tauri::command]
@@ -433,118 +454,162 @@ fn open_file(path: String) -> Result<reify_gui::types::FileData, String> {
 }
 
 #[tauri::command]
-fn open_file_engine(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<reify_gui::types::GuiState, String> {
-    emit_status(&app, "evaluating");
-    let _idle = IdleGuard(app.clone());
-    // Defense-in-depth (task 5357): run the compile on a dedicated large-stack
-    // thread so deeply-nested geometry cannot overflow the ~2 MiB tokio worker
-    // stack. The scoped helper borrows &state.engine/&path directly (no Arc
-    // clone); the watcher re-target and delta emission stay on the command thread.
-    let result = reify_gui::large_stack::run_on_large_stack(|| {
-        reify_gui::commands::open_file_engine_impl(&state.engine, &path)
-    });
-    if let Ok(ref gui_state) = result {
-        let delta = compute_delta(&state.last_state, gui_state);
-        emit_delta(&app, &delta);
+async fn create_new_file(path: String) -> Result<reify_gui::types::FileData, String> {
+    reify_gui::commands::create_new_file_on_large_stack(path).await
+}
 
-        // Re-target the file watcher to the newly opened file
-        let new_watcher = create_watcher(&app, std::path::Path::new(&path));
-        if let Ok(mut watcher_guard) = state.watcher.lock() {
-            *watcher_guard = new_watcher;
+/// The Recent list's store: `recent-files.json` in the app-data dir.
+fn recent_files_store(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("recent-files.json"))
+        .map_err(|e| format!("no app-data directory for the recent files list: {e}"))
+}
+
+#[tauri::command]
+fn list_recent(app: tauri::AppHandle) -> Vec<RecentEntry> {
+    match recent_files_store(&app) {
+        Ok(store) => reify_gui::recent_files::list_recent(&store),
+        Err(e) => {
+            warn!("{e}; listing no recent files");
+            Vec::new()
         }
     }
-    result
+}
+
+/// Put `path` at the front of the Recent list, opened now.
+fn record_recent_now(app: &tauri::AppHandle, path: &str) -> Result<Vec<RecentEntry>, String> {
+    let store = recent_files_store(app)?;
+    let opened_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        });
+    reify_gui::recent_files::record_recent(&store, path, opened_at)
 }
 
 #[tauri::command]
-fn export(state: tauri::State<'_, AppState>, format: String, path: String) -> Result<(), String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::export_impl(&engine, &format, &path)
-    })
+fn record_recent(app: tauri::AppHandle, path: String) -> Result<Vec<RecentEntry>, String> {
+    record_recent_now(&app, &path)
+}
+
+/// Why the argv launch file failed to load, handed out once.
+#[tauri::command]
+fn take_initial_file_load_failure(
+    slot: tauri::State<'_, Arc<reify_gui::commands::InitialFileLoadFailureSlot>>,
+) -> Option<reify_gui::commands::InitialFileLoadFailure> {
+    slot.take()
 }
 
 #[tauri::command]
-fn get_source_location(
+async fn open_file_engine(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
+    path: String,
+) -> Result<PublishedState, String> {
+    let engine = Arc::clone(&state.engine);
+    let (canonical, open) = reify_gui::commands::open_file_evaluation(engine, path);
+    let opened = evals.submit(open).await?;
+    watch_file(&app, &state, &canonical);
+    Ok(opened)
+}
+
+#[tauri::command]
+async fn export(
+    state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
+    format: String,
+    path: String,
+) -> Result<(), String> {
+    engine_call(&state, &evals, move |engine| {
+        reify_gui::commands::export_impl(engine, &format, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_source_location(
+    state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     entity_path: String,
 ) -> Result<reify_mcp::SourceLocationInfo, String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_source_location_impl(&engine, &entity_path)
+    engine_call(&state, &evals, move |engine| {
+        reify_gui::commands::get_source_location_impl(engine, &entity_path)
     })
+    .await
 }
 
 #[tauri::command]
-fn get_entity_tree(
+async fn get_entity_tree(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
 ) -> Result<Vec<reify_gui::types::EntityTreeNode>, String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_entity_tree_impl(&engine)
-    })
+    engine_call(&state, &evals, reify_gui::commands::get_entity_tree_impl).await
 }
 
 #[tauri::command]
-fn get_entity_identity_map(
+async fn get_entity_identity_map(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
 ) -> Result<std::collections::HashMap<String, reify_gui::types::EntityIdentity>, String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_entity_identity_map_impl(&engine)
-    })
+    engine_call(
+        &state,
+        &evals,
+        reify_gui::commands::get_entity_identity_map_impl,
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_mechanism_descriptors(
+async fn get_mechanism_descriptors(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
 ) -> Result<Vec<reify_gui::types::MechanismDescriptor>, String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_mechanism_descriptors_impl(&engine)
-    })
+    engine_call(
+        &state,
+        &evals,
+        reify_gui::commands::get_mechanism_descriptors_impl,
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_def_preview(
+async fn get_def_preview(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     def_name: String,
 ) -> Result<reify_gui::types::GuiState, String> {
-    // Evaluates a definition, so this is recursion-bearing in the same way the
-    // compile paths are — the strongest single reason to cover all 14, not just
-    // the four the task description named.
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_def_preview_impl(&engine, &def_name)
+    engine_call(&state, &evals, move |engine| {
+        reify_gui::commands::get_def_preview_impl(engine, &def_name)
     })
+    .await
 }
 
 #[tauri::command]
-fn get_containing_definition(
+async fn get_containing_definition(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     line: u32,
     col: u32,
 ) -> Result<Option<reify_gui::types::DefInfo>, String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_containing_definition_impl(&engine, line, col)
+    engine_call(&state, &evals, move |engine| {
+        reify_gui::commands::get_containing_definition_impl(engine, line, col)
     })
+    .await
 }
 
 #[tauri::command]
-fn get_entity_at_source_location(
+async fn get_entity_at_source_location(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     line: u32,
     col: u32,
 ) -> Result<Option<String>, String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_entity_at_source_location_impl(&engine, line, col)
+    engine_call(&state, &evals, move |engine| {
+        reify_gui::commands::get_entity_at_source_location_impl(engine, line, col)
     })
+    .await
 }
 
 #[tauri::command]
@@ -572,49 +637,32 @@ fn update_selection(
 }
 
 #[tauri::command]
-fn mcp_tool_call(
+async fn mcp_tool_call(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     name: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    // Clone app before moving into the event_emitter closure
-    let app_for_emitter = app.clone();
-    let ctx = reify_gui::mcp_context::TauriToolContext::builder(state.engine.clone())
+    let ctx = reify_gui::mcp_context::TauriToolContext::builder(Arc::clone(&state.engine))
         .with_event_emitter(move |event_name, payload| {
-            app_for_emitter.emit(event_name, payload).ok();
+            app.emit(event_name, payload).ok();
         })
-        .with_selection(state.selection.clone())
+        .with_selection(Arc::clone(&state.selection))
         .build();
-
-    // Bracket the MCP call with evaluation-status events
-    emit_status(&app, "evaluating");
-    let _idle = IdleGuard(app.clone());
-
-    let result = reify_gui::mcp_context::mcp_tool_call_impl(&name, params, &ctx);
-
-    // Sync state and emit delta events (conservative: runs even after read-only tools,
-    // since build_gui_state is cheap for unchanged state and compute_delta produces
-    // an empty delta when nothing changed)
-    if let Ok(mut session) = state.engine.lock()
-        && let Ok(gui_state) = session.build_gui_state()
-    {
-        let delta = compute_delta(&state.last_state, &gui_state);
-        emit_delta(&app, &delta);
-    }
-
-    result
+    reify_gui::mcp_context::submit_mcp_tool_call(evals.inner(), ctx, name, params).await
 }
 
-/// Task 5772: dispatched on the persistent large-stack LSP lane rather than on
-/// the awaiting tokio worker, whose ~2 MiB stack this compiler-adjacent work
-/// reaches at keystroke frequency.
+/// Task 5772: dispatched on a persistent large-stack LSP lane rather than on the
+/// awaiting tokio worker, whose ~2 MiB stack this compiler-adjacent work reaches
+/// at keystroke frequency.
+///
+/// Task 6517: routed by method across an ordered lane and a query pool (see
+/// `lsp_bridge::lane_for_method`). The frontend sees no difference.
 ///
 /// Stays `async`. Converting it to a sync command would make Tauri run it as
 /// `ExecutionContext::Blocking` on the IPC thread with NO ambient tokio runtime,
-/// so `Handle::current()` inside `lsp_request_on_worker` would panic — and that
-/// is also precisely the condition under which `handle_request`'s four
-/// `spawn_blocking` arms panic.
+/// so `Handle::current()` inside `lsp_request_on_worker` would panic.
 ///
 /// The `Arc` is the `'static` price of a persistent lane, and follows the shape
 /// `debug_response` already uses with `tauri::State<'_, Arc<DebugBridge>>`.
@@ -631,12 +679,23 @@ async fn lsp_request(
 
 // --- Debug commands ---
 
-/// Wrapper for REIFY_DEBUG=1 state, managed by Tauri.
-struct DebugEnabled(bool);
+/// Whether the reify-debug server is live in this process (REIFY_DEBUG=1 at
+/// launch, or Debug mode selected since).
+#[tauri::command]
+fn is_debug_enabled(debug_server: tauri::State<'_, DebugServerSlot>) -> bool {
+    debug_server.live_port().is_some()
+}
 
 #[tauri::command]
-fn is_debug_enabled(state: tauri::State<'_, DebugEnabled>) -> bool {
-    state.0
+fn set_mode(
+    debug_server: tauri::State<'_, DebugServerSlot>,
+    mode: Mode,
+) -> Result<ModeState, SetModeError> {
+    reify_gui::launch_mode::set_mode_impl(
+        mode,
+        &debug_server,
+        reify_gui::debug_protocol::resolve_debug_port(),
+    )
 }
 
 #[tauri::command]
@@ -649,12 +708,13 @@ fn debug_response(
 }
 
 /// Lazy-spawn the Claude sidecar (if not already running) and send a user message.
-/// Returns the generated message ID for correlating response events.
+/// The chat store's turn id is forwarded to the sidecar, which echoes it on every
+/// claude-* event of the turn.
 ///
-/// All outbound messages from the sidecar are emitted as Tauri events:
-/// - `claude-ready`, `claude-text-delta`, `claude-thinking-delta`
-/// - `claude-tool-call`, `claude-tool-result`
-/// - `claude-done`, `claude-error`
+/// Every outbound sidecar message reaches the frontend as a `claude-*` Tauri
+/// event; `reify_gui::claude_bridge::outbound_to_event` is the single mapping
+/// from message to event name. An unexpected sidecar exit emits
+/// `claude-sidecar-crashed` (`claude_bridge::on_sidecar_exit`).
 ///
 /// Tool calls (including any `reify_` prefixed names) are forwarded to the
 /// frontend as `claude-tool-call` events only; there is no in-process engine-
@@ -665,28 +725,28 @@ fn debug_response(
 async fn claude_send_message(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    debug_server: tauri::State<'_, DebugServerSlot>,
+    id: String,
     text: String,
     context: Option<reify_gui::claude_bridge::MessageContext>,
-) -> Result<String, String> {
-    // Resolve the sidecar binary path. Tauri's externalBin (declared in
-    // tauri.conf.json) copies the sidecar binary to `<resource_dir>/<basename>`
-    // in both dev (`target/<profile>/reify-sidecar`) and bundled builds —
-    // it does NOT place it in a `sidecar/` subdirectory of resource_dir,
-    // despite the source layout being `gui/src-tauri/sidecar/...`.
-    let sidecar_path = app
-        .path()
-        .resource_dir()
-        .map(|p| p.join("reify-sidecar"))
-        .unwrap_or_else(|_| std::path::PathBuf::from("reify-sidecar"));
+) -> Result<(), String> {
+    let gui_exe = tauri::utils::platform::current_exe().map_err(|e| {
+        format!(
+            "cannot resolve reify-gui's own executable to locate {}: {e}",
+            reify_gui::claude_bridge::SIDECAR_EXECUTABLE
+        )
+    })?;
+    let sidecar_path = reify_gui::claude_bridge::sidecar_executable_beside(&gui_exe)?;
 
     // Resolve the writable workspace directory for the landlock sandbox.
     let initial_file_opt: Option<std::path::PathBuf> =
         state.initial_file.lock().ok().and_then(|g| g.clone());
-    let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let caller_dir = reify_gui::appimage_launch_dir::caller_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let workspace = reify_gui::claude_bridge::resolve_workspace_dir(
         context.as_ref(),
         initial_file_opt.as_deref(),
-        &fallback_cwd,
+        &caller_dir,
     );
 
     // Resolve the landlock helper path from the bundle resource dir.
@@ -699,6 +759,8 @@ async fn claude_send_message(
         .filter(|p| p.exists());
 
     let app_for_events = app.clone();
+    // A sidecar spawned before the debug server went live keeps the environment it got.
+    let debug_mcp_url = debug_server.endpoint_url();
 
     // Lazily spawn the sidecar (if not running) and wait for it to become ready.
     reify_gui::claude_bridge::ensure_sidecar_ready(
@@ -708,14 +770,20 @@ async fn claude_send_message(
             let app_c = app_for_events;
             let ws = workspace;
             let le = landlock_exec_path;
+            let url = debug_mcp_url;
             async move {
-                reify_gui::claude_bridge::spawn_sidecar_impl(
-                    &path,
-                    move |name, payload| {
-                        app_c.emit(&name, payload).ok();
-                    },
-                    &ws,
-                    le.as_deref(),
+                let path_var = std::env::var_os("PATH");
+                reify_gui::sidecar_runtime::spawn_if_interpreter_found(
+                    path_var.as_deref(),
+                    reify_gui::claude_bridge::spawn_sidecar_impl(
+                        &path,
+                        move |name, payload| {
+                            app_c.emit(&name, payload).ok();
+                        },
+                        &ws,
+                        le.as_deref(),
+                        url.as_deref(),
+                    ),
                 )
                 .await
             }
@@ -724,7 +792,7 @@ async fn claude_send_message(
     )
     .await?;
 
-    reify_gui::claude_bridge::claude_send_message_impl(&state.sidecar, &text, context).await
+    reify_gui::claude_bridge::claude_send_message_impl(&state.sidecar, &id, &text, context).await
 }
 
 /// Send an abort signal to the sidecar (cancels the current in-flight message).
@@ -752,7 +820,6 @@ async fn claude_permission_decision(
     reify_gui::claude_bridge::claude_permission_decision_impl(&state.sidecar, decision).await
 }
 
-/// Return the current kernel availability status.
 #[tauri::command]
 fn read_view_sidecar(
     ri_path: String,
@@ -768,6 +835,8 @@ fn write_view_sidecar(
     reify_gui::commands::write_view_sidecar_impl(&ri_path, &state)
 }
 
+/// Return whether the geometry kernel (OCCT) is linked into this build, with
+/// the user-facing message when it is not.
 #[tauri::command]
 fn get_kernel_status() -> reify_gui::kernel_status::KernelStatus {
     reify_gui::kernel_status::current_kernel_status()
@@ -785,11 +854,10 @@ fn get_unit_ladders() -> Vec<reify_gui::display_units::DimensionLadder> {
 ///
 /// Reads `AppState::pending_solve_cancel`, calls `.cancel()` on the handle if
 /// present, and clears the slot.  Returns `Ok(())` in both the "cancelled" and
-/// "no-op" cases.  The engine-side wiring that publishes the handle is a
-/// follow-on task.
+/// "no-op" cases.
 #[tauri::command]
 fn cancel_solve(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    reify_gui::commands::cancel_solve_impl(&*state)
+    reify_gui::commands::cancel_solve_impl(&state)
 }
 
 /// Return the currently active FEA case name (task 3026 case-picker).
@@ -797,37 +865,74 @@ fn cancel_solve(state: tauri::State<'_, AppState>) -> Result<(), String> {
 /// `None` means the active case has never been set (engine defaults to
 /// lex-first). Returns `Some(name)` after a `set_active_fea_case` call.
 #[tauri::command]
-fn get_active_fea_case(state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
-    let engine = Arc::clone(&state.engine);
-    reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::get_active_fea_case_impl(&engine)
-    })
+async fn get_active_fea_case(
+    state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
+) -> Result<Option<String>, String> {
+    engine_call(
+        &state,
+        &evals,
+        reify_gui::commands::get_active_fea_case_impl,
+    )
+    .await
 }
 
-/// Switch to the named FEA case and return a rebuilt GuiState (task 3026 case-picker).
+/// Switch to the named FEA case (task 3026 case-picker).
 ///
-/// Stores the case name in the engine session, re-applies FEA scalar channels
-/// from the cached tessellation snapshot (no re-evaluation, no re-tessellation),
-/// and returns the updated GuiState so the frontend can apply the re-sourced
-/// contour.  Unknown case names fall back to the lex-first default.
+/// Stores the case name in the engine session and re-applies FEA scalar channels
+/// from the cached tessellation snapshot (no re-evaluation, no re-tessellation);
+/// the re-sourced contour reaches the frontend as a published delta. Unknown
+/// case names fall back to the lex-first default.
 #[tauri::command]
-fn set_active_fea_case(
-    app: tauri::AppHandle,
+async fn set_active_fea_case(
     state: tauri::State<'_, AppState>,
+    evals: tauri::State<'_, Arc<EvalQueue>>,
     case: String,
-) -> Result<reify_gui::types::GuiState, String> {
+) -> Result<(), String> {
     let engine = Arc::clone(&state.engine);
-    let result = reify_gui::large_stack::run_on_worker(move || {
-        reify_gui::commands::set_active_fea_case_impl(&engine, &case)
-    });
-    if let Ok(ref gui_state) = result {
-        let delta = compute_delta(&state.last_state, gui_state);
-        emit_delta(&app, &delta);
-    }
-    result
+    evals
+        .submit(reify_gui::commands::active_fea_case_evaluation(
+            engine, case,
+        ))
+        .await
 }
 
 fn main() {
+    // SAFETY: the first statement of main, before any thread exists.
+    unsafe { reify_gui::webkit_env::apply_process_defaults() }
+    let launch_file = match reify_gui::command_line::parse(std::env::args_os().skip(1)) {
+        Launch::PrintWebkitEnv => {
+            print!("{}", reify_gui::webkit_env::process_env_report());
+            return;
+        }
+        Launch::Version => {
+            println!("reify-gui {}", reify_version::VERSION);
+            return;
+        }
+        Launch::Help => {
+            print!("{}", reify_gui::command_line::USAGE);
+            return;
+        }
+        Launch::UnknownOption(option) => {
+            eprintln!("reify-gui: unknown option {option:?}; `reify-gui --help` lists the options");
+            std::process::exit(2);
+        }
+        Launch::Cli { args } => {
+            reify_gui::appimage_launch_dir::restore();
+            let Err(e) = reify_gui::bundled_cli::exec(args);
+            eprintln!("reify-gui: {e}");
+            std::process::exit(127);
+        }
+        Launch::Gui { file } => file.map(reify_gui::appimage_launch_dir::resolve),
+    };
+    let mut context = tauri::generate_context!();
+    if let Err(e) =
+        reify_gui::dev_url::retarget_to_vite_port_from_env(&mut context.config_mut().build)
+    {
+        eprintln!("reify-gui: {e}");
+        std::process::exit(2);
+    }
+
     // Sweep stale tempfiles and orphan directories from the persistent cache
     // before any engine work. Best-effort: resolver errors are logged at
     // tracing::debug! level and the sweep is skipped; IO errors inside the
@@ -840,48 +945,12 @@ fn main() {
     let checker = SimpleConstraintChecker;
     let kernel_status = reify_gui::kernel_status::current_kernel_status();
     let session = EngineSession::with_registered_kernel(Box::new(checker));
-
-    // Check for initial file from command-line args or environment.
-    // `resolve_initial_file_path` canonicalises the argv path to an absolute
-    // realpath before loading so the engine's `file_path` field (used by
-    // `update_source` for import resolution) is always an absolute canonical
-    // path, regardless of how the user spelled the CLI argument.
-    // `engine_arc` is built BEFORE the argv load so the load can go through the
-    // shared open funnel (`load_initial_file_impl`), which takes a
-    // `&Mutex<EngineSession>`. The previous inline `session.load_file(..)` here was
-    // a SECOND copy of the load body that could — and did — drift from the
-    // File-Open path; routing through the funnel leaves exactly one, and surfaces a
-    // load failure as a warning instead of silently ignoring it. The emitter/sink
-    // installation block still runs later in `setup()` against this same
-    // `engine_arc`.
-    //
-    // SCOPE — this does NOT, on its own, give an argv-launched frontend the
-    // canonical absolute `files[].path` entries of the #5193 identity contract.
-    // `UnresolvedGuiState::resolve` inside the funnel mutates only the RETURNED
-    // `GuiState`, and this call site uses that return value for its `Err` arm only:
-    // the frontend's startup path is `initApp` → `get_initial_state` →
-    // `build_gui_state`, which rebuilds `files[]` from the stem-only `source_map()`
-    // keys. Closing that end to end means applying the resolve where the frontend
-    // actually reads it; see `commands::load_initial_file_impl`'s docs, which carry
-    // the follow-up.
     let engine_arc = Arc::new(Mutex::new(session));
 
-    let mut initial_file: Option<std::path::PathBuf> = None;
-    if let Some(path_str) = std::env::args().nth(1) {
-        if let Some(canonical_path) = reify_gui::commands::resolve_initial_file_path(&path_str) {
-            if let Err(e) =
-                reify_gui::commands::load_initial_file_impl(&engine_arc, &canonical_path)
-            {
-                eprintln!(
-                    "Warning: failed to load initial file {}: {}",
-                    canonical_path.display(),
-                    e
-                );
-            } else {
-                initial_file = Some(canonical_path);
-            }
-        }
-    }
+    // Loaded in `setup()`, through the evaluation queue.
+    let launch_file = launch_file
+        .map(|file| file.to_string_lossy().into_owned())
+        .unwrap_or_default();
 
     let debug_enabled = std::env::var("REIFY_DEBUG").is_ok_and(|v| v == "1");
     let selection_arc = Arc::new(RwLock::new(reify_mcp::SelectionInfo::default()));
@@ -893,19 +962,18 @@ fn main() {
     let solve_cancel_slot: Arc<Mutex<Option<reify_eval::CancellationHandle>>> =
         Arc::new(Mutex::new(None));
 
-    // Shared delta baseline — the SAME `Arc` is handed to `DebugServerState`
-    // below so a debug-driven mutation and a normal Tauri command diff
-    // against the SAME baseline (INV-GUI-2, task 5035 L6).
+    // Shared delta baseline — the SAME `Arc` is handed to the evaluation queue
+    // and to `DebugServerState` below, so a debug-driven mutation and a queued
+    // evaluation diff against the SAME baseline (INV-GUI-2, task 5035 L6).
     let last_state_arc: Arc<Mutex<Option<reify_gui::types::GuiState>>> =
         Arc::new(Mutex::new(None));
 
     let app_state = AppState {
         engine: Arc::clone(&engine_arc),
-        last_state: Arc::clone(&last_state_arc),
         watcher: Mutex::new(None),
         sidecar: tokio::sync::Mutex::new(None),
         selection: Arc::clone(&selection_arc),
-        initial_file: Mutex::new(initial_file.clone()),
+        initial_file: Mutex::new(None),
         pending_solve_cancel: Arc::clone(&solve_cancel_slot),
     };
 
@@ -913,7 +981,6 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(app_state)
-        .manage(DebugEnabled(debug_enabled))
         .setup(move |app| {
             // Create LspBridge with TauriNotificationSink now that AppHandle is available
             let sink = Arc::new(TauriNotificationSink {
@@ -939,8 +1006,8 @@ fn main() {
             });
 
             // Install the fea-case-changed emitter so the frontend FeaCasePickerDropdown
-            // receives the active case set whenever a MultiCaseResult is observed at commit
-            // time. The emitter is a no-op until task 3026 lands solve_load_cases.
+            // receives the active case set whenever a MultiCaseResult (from
+            // `solve_load_cases`) is observed at commit time.
             let fea_case_emitter = Arc::new(TauriFeaCaseEmitter {
                 app: app.handle().clone(),
             });
@@ -1005,56 +1072,123 @@ fn main() {
                 );
             }
 
+            // Only now, after the engine lock above: were an evaluation already
+            // running, taking that lock would stall the main thread behind it.
+            let evals = EvalQueue::on_engine_lane(
+                Arc::clone(&last_state_arc),
+                Arc::new(TauriEvalObserver {
+                    app: app.handle().clone(),
+                }),
+            );
+            app.manage(Arc::clone(&evals));
+            // Managed with or without an argv, so its command always resolves.
+            let initial_file_load_failure_slot =
+                Arc::new(reify_gui::commands::InitialFileLoadFailureSlot::default());
+            app.manage(Arc::clone(&initial_file_load_failure_slot));
+
+            // The main loop dispatches no invoke until setup() returns, so the
+            // frontend's first get_initial_state queues behind this load, and
+            // the window paints while it runs.
+            if let Some((file, load)) = reify_gui::commands::begin_initial_file_load(
+                &evals,
+                Arc::clone(&engine_arc),
+                initial_file_load_failure_slot,
+                &launch_file,
+            ) {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    match load.await {
+                        Ok(_) => {
+                            let state: tauri::State<'_, AppState> = handle.state();
+                            watch_file(&handle, &state, &file);
+                            // A launch argument (a double-clicked .ri included)
+                            // is an open like any other, so it joins Recent.
+                            if let Err(e) = record_recent_now(&handle, &file.to_string_lossy()) {
+                                warn!("{e}; the launch file is not in the Recent list");
+                            }
+                            if let Ok(mut initial_file) = state.initial_file.lock() {
+                                *initial_file = Some(file);
+                            }
+                        }
+                        Err(e) => eprintln!(
+                            "Warning: failed to load initial file {}: {}",
+                            file.display(),
+                            e
+                        ),
+                    }
+                });
+            }
+
             // Always create DebugBridge (inert when debug disabled — no JS listener, no HTTP server)
             let debug_bridge = Arc::new(reify_gui::debug::DebugBridge::new(app.handle().clone()));
             app.manage(debug_bridge.clone());
 
-            // Spawn the debug HTTP/MCP server when REIFY_DEBUG=1
+            // A design the debug server opens is the one the file watcher follows.
+            let debug_watch_file: reify_gui::debug_server::WatchFile = {
+                let handle = app.handle().clone();
+                Arc::new(move |file: &Path| {
+                    let state: tauri::State<'_, AppState> = handle.state();
+                    watch_file(&handle, &state, file)
+                })
+            };
+
+            // The one debug server: started here under REIFY_DEBUG=1, or later by
+            // set_mode("debug"). Bound in setup() because its deps only exist here;
+            // no command dispatches before setup() returns, so nothing sees the gap.
+            let debug_server = {
+                let engine = Arc::clone(&engine_arc);
+                let selection = Arc::clone(&selection_arc);
+                let last_state = Arc::clone(&last_state_arc);
+                let evals = Arc::clone(&evals);
+                DebugServerSlot::new(move |listener| {
+                    let serve = reify_gui::debug_server::spawn_debug_server(
+                        listener,
+                        Arc::clone(&engine),
+                        Arc::clone(&selection),
+                        Arc::clone(&debug_bridge),
+                        Arc::clone(&last_state),
+                        Arc::clone(&evals),
+                        Arc::clone(&debug_watch_file),
+                    );
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = serve.await {
+                            eprintln!("Debug server failed: {e}");
+                        }
+                    });
+                })
+            };
             if debug_enabled {
-                let engine_for_debug = Arc::clone(&engine_arc);
-                let selection_for_debug = Arc::clone(&selection_arc);
-                let last_state_for_debug = Arc::clone(&last_state_arc);
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = reify_gui::debug_server::spawn_debug_server(
-                        engine_for_debug,
-                        selection_for_debug,
-                        debug_bridge,
-                        last_state_for_debug,
-                    )
-                    .await
-                    {
-                        eprintln!("Debug server failed: {e}");
-                    }
-                });
-                eprintln!(
-                    "REIFY_DEBUG=1: debug server starting on {}",
-                    reify_gui::debug_server::debug_endpoint_url(
-                        reify_gui::debug_server::resolve_debug_port()
-                    )
-                );
+                let port = reify_gui::debug_protocol::resolve_debug_port();
+                match debug_server.ensure_live(port) {
+                    Ok(port) => eprintln!(
+                        "REIFY_DEBUG=1: debug server starting on {}",
+                        reify_gui::debug_protocol::debug_endpoint_url(port)
+                    ),
+                    Err(e) => eprintln!(
+                        "REIFY_DEBUG=1 but the debug server is NOT live on port {port} ({e}); \
+                         the in-app assistant will get no reify-debug tools"
+                    ),
+                }
             }
+            app.manage(debug_server);
 
             // Notify the frontend of the kernel availability at startup.
             app.handle().emit("kernel-status", &kernel_status).ok();
-
-            // If an initial file was loaded, start watching its parent directory
-            if let Some(ref file_path) = initial_file {
-                let watcher = create_watcher(app.handle(), file_path);
-                let state: tauri::State<'_, AppState> = app.state();
-                if let Ok(mut watcher_guard) = state.watcher.lock() {
-                    *watcher_guard = watcher;
-                }
-            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_initial_state,
             set_parameter,
+            preview_parameter,
             sync_observed_demand,
             sync_demand,
             update_source,
             save_file,
             open_file,
+            create_new_file,
+            list_recent,
+            record_recent,
+            take_initial_file_load_failure,
             open_file_engine,
             export,
             get_source_location,
@@ -1073,6 +1207,7 @@ fn main() {
             claude_clear_session,
             claude_permission_decision,
             is_debug_enabled,
+            set_mode,
             debug_response,
             get_kernel_status,
             get_unit_ladders,
@@ -1094,6 +1229,6 @@ fn main() {
                 });
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error running tauri application");
 }

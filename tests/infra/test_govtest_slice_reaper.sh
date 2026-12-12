@@ -24,9 +24,10 @@
 # Process liveness is driven through the REIFY_GOVTEST_REAP_FAKE_ALIVE_PIDS
 # seam rather than real host PIDs, so the result does not depend on what else
 # is running on the box.  That seam — and the lifecycle-only seam Block F uses
-# — are both armed by REIFY_GOVTEST_TEST_MODE=1, which this file is the only
-# thing in the repo to set; C7/C8 and F5 pin that the arming key is genuinely
-# required, so a stray var on a production run cannot engage either one.
+# — are both armed by REIFY_GOVTEST_TEST_MODE=1, which only infra test drivers
+# set and no production path or verify_env passes; C7/C8 and F5 pin that the
+# arming key is genuinely required, so a stray var on a production run cannot
+# engage either one.
 #
 # Auto-discovered by tests/infra/run_all.sh (glob test_*.sh).
 
@@ -57,8 +58,9 @@ echo "=== govtest slice reaper tests (task 5930) ==="
 #
 # This is the single chokepoint that decides whether a unit name is eligible
 # to be stopped at all, so its NEGATIVES matter more than its positives: the
-# production slices (reify-governed-{agents,merge}.slice) live in the same
-# per-user systemd session and must never be selectable by any code path here.
+# production role slices (scripts/lib_cgroup.sh::cgroup_role_slice) and the
+# LEGACY pre-9998 reify-governed-* names live in the same per-user systemd
+# session, and neither may be selectable by any code path here.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Block A: govtest_slice_pid name grammar ---"
@@ -81,11 +83,14 @@ assert "A2: child reify-govtest1285669-agents.slice => 1285669" \
 assert "A3: child reify-govtest1285669-merge.slice => 1285669" \
     _expect_pid "reify-govtest1285669-merge.slice" "1285669"
 
-# The production slice is the most important negative: it is what a
-# too-loose prefix match would sweep away mid-run on a live host.
-assert "A4: production reify-governed-agents.slice => EMPTY (never selectable)" \
+# The legacy pre-9998 production names are the sharpest negatives: they share
+# the `reify-` stem with every profile, so a too-loose prefix match would
+# sweep them away on a long-lived host where their idle units persist. The
+# current cgroup_role_slice slices start `df-`, so they sit outside both the
+# enumeration glob and the anchored grammar.
+assert "A4: legacy production reify-governed-agents.slice => EMPTY (never selectable)" \
     _expect_pid "reify-governed-agents.slice" ""
-assert "A5: production reify-governed-merge.slice => EMPTY (never selectable)" \
+assert "A5: legacy production reify-governed-merge.slice => EMPTY (never selectable)" \
     _expect_pid "reify-governed-merge.slice" ""
 assert "A6: reify-govtest.slice (no digits) => EMPTY" \
     _expect_pid "reify-govtest.slice" ""
@@ -228,8 +233,8 @@ assert "C3: caller's own self_pid => NOTHING even when it reads dead via the sea
     _expect_stale 555 "444" "$(_listing_triple 555)" ""
 
 # C4 — everything at once, including the two names that must never be
-# selectable: the production slice carrying real agent placement, and
-# dark-factory's own unit namespace.
+# selectable: a legacy production slice name, and dark-factory's own unit
+# namespace.
 _C4_LISTING="$(_listing_triple 111)
 $(_listing_triple 222)
 $(_listing_triple 333)
@@ -237,7 +242,7 @@ reify-governed-agents.slice     loaded active active Slice /reify/governed/agent
 df-verify-abc-def.scope         loaded active running /usr/bin/env
 
 "
-assert "C4: mixed listing (dead + live + self + production + df-verify + blank) => only the dead parent" \
+assert "C4: mixed listing (dead + live + self + legacy production + df-verify + blank) => only the dead parent" \
     _expect_stale 333 "222" "$_C4_LISTING" "reify-govtest111.slice"
 
 # C5 — several leaked runs reap independently, one parent line each, in
@@ -476,7 +481,7 @@ assert "D1: dead predecessor => exactly one stop, of the PARENT slice" \
 _D2_LISTING="$(_listing_triple 111)
 $(_listing_triple 222)
 reify-governed-agents.slice     loaded active active Slice /reify/governed/agents"
-assert "D2: live pid, own pid (via default \$\$) and production slice all skipped; only the dead parent stopped" \
+assert "D2: live pid, own pid (via default \$\$) and legacy production slice all skipped; only the dead parent stopped" \
     _expect_reap_stops "$_STUB_ROOT/bin-ok" "222" 1 "$_D2_LISTING" \
         "reify-govtest111.slice"
 
@@ -566,6 +571,74 @@ assert "D6: TWO dead predecessors => two stops, parents only, first-seen order" 
 assert "D7: listing of only live + own units => enumerated, but nothing stopped" \
     _expect_reap_stops "$_STUB_ROOT/bin-ok" "222" 1 "$(_listing_triple 222)" ""
 
+# D8/D9 — the reap also REVERTS each reaped run's drop-ins (task 8826). A
+# set-property drop-in survives `stop`, so a stop alone leaves the leak.
+
+# _reap_log_reload_free: no daemon-reload, and every revert is --no-reload.
+# A plain revert daemon-reloads the user manager every lane shares.
+_reap_log_reload_free() {
+    if grep -q 'daemon-reload' "$_REAP_LOG"; then
+        echo "stub log contains a daemon-reload:"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    if awk '/revert/ && !/--no-reload/ { bad = 1 } END { exit !bad }' "$_REAP_LOG"; then
+        echo "stub log contains a revert without --no-reload:"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    return 0
+}
+
+_D_REVERT_111="--user --no-reload revert reify-govtest111-agents.slice reify-govtest111-merge.slice reify-govtest111.slice"
+
+_expect_reap_reverts_after_stop() {
+    _REAP_ALIVE="$_ALIVE_NONE"
+    _REAP_ADD_SELF=0
+    _stub_reap "$_STUB_ROOT/bin-ok" "$_D_DEAD_ONLY" 999
+    if [ "$_REAP_RC" -ne 0 ]; then
+        echo "govtest_reap_stale rc=$_REAP_RC, want 0"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        return 1
+    fi
+    if ! awk -v stop="--user stop reify-govtest111.slice" -v rev="$_D_REVERT_111" '
+            $0 == stop && !s { s = NR }
+            $0 == rev && s && NR > s { ok = 1 }
+            END { exit !ok }' "$_REAP_LOG"; then
+        printf 'want the stop of reify-govtest111.slice followed by:\n%s\n--- full stub log ---\n' "$_D_REVERT_111"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    _reap_log_reload_free
+}
+assert "D8: a reaped dead run is stopped, then its three units reverted in one --no-reload call" \
+    _expect_reap_reverts_after_stop
+
+# D9 — the D2 listing again: a live pid, this child's own pid (injected) and a
+# legacy production slice. Only the dead run's units may be reverted.
+_expect_reap_reverts_only_dead() {
+    _REAP_ALIVE="222"
+    _REAP_ADD_SELF=1
+    _stub_reap "$_STUB_ROOT/bin-ok" "$_D2_LISTING"
+    if [ "$_REAP_RC" -ne 0 ]; then
+        echo "govtest_reap_stale rc=$_REAP_RC, want 0"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        return 1
+    fi
+    local got
+    got="$(sed -n '/revert/p' "$_REAP_LOG")"
+    if [ "$got" != "$_D_REVERT_111" ]; then
+        printf 'revert calls:\n%s\n--- want ---\n%s\n--- driver stderr ---\n' "$got" "$_D_REVERT_111"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        echo "--- full stub log ---"
+        cat "$_REAP_LOG"
+        return 1
+    fi
+    return 0
+}
+assert "D9: live pid, own pid and legacy production slice are never reverted; only the dead run is" \
+    _expect_reap_reverts_only_dead
+
 # ---------------------------------------------------------------------------
 # Block E — govtest_slice_teardown: the function that closes the CLEAN-EXIT
 # leak.
@@ -591,6 +664,10 @@ cat > "$_STUB_ROOT/teardown.sh" <<'DRIVEREOF'
 set -euo pipefail
 # shellcheck source=tests/infra/govtest_slice_reaper_lib.sh
 source "$GOVTEST_DRIVER_LIB"
+if [ -n "${GOVTEST_DRIVER_PROFILE:-}" ]; then
+    # shellcheck disable=SC2086 # split into <prefix> <child_suffix>... on purpose
+    govtest_profile_set $GOVTEST_DRIVER_PROFILE
+fi
 _rc=0
 govtest_slice_teardown "$1" || _rc=$?
 exit "$_rc"
@@ -598,12 +675,15 @@ DRIVEREOF
 chmod +x "$_STUB_ROOT/teardown.sh"
 
 # _stub_teardown <bindir> <pid>  — truncate log, run teardown, set _REAP_RC.
+#   A caller may set _TEARDOWN_PROFILE (e.g. `local`) to a govtest_profile_set
+#   argument list; unset, the library's default profile applies.
 _stub_teardown() {
     local bindir="$1" pid="$2"
     : > "$_REAP_LOG"
     _REAP_RC=0
     GOVTEST_STUB_LOG="$_REAP_LOG" \
     GOVTEST_DRIVER_LIB="$REAPER_LIB" \
+    GOVTEST_DRIVER_PROFILE="${_TEARDOWN_PROFILE:-}" \
     PATH="$bindir" \
     "$BASH" "$_STUB_ROOT/teardown.sh" "$pid" >/dev/null 2>"$_REAP_STDERR" || _REAP_RC=$?
     return 0
@@ -650,12 +730,12 @@ _expect_teardown_scoped_to_pid() {
     # implementation.
     lines="$(wc -l < "$_REAP_LOG" 2>/dev/null || echo 0)"
     lines="${lines//[[:space:]]/}"
-    if [ "${lines:-0}" -ne 3 ]; then
-        printf 'expected exactly 3 stub invocations (3 stops, no enumeration), got %s:\n' "$lines"
+    if [ "${lines:-0}" -ne 4 ]; then
+        printf 'expected exactly 4 stub invocations (3 stops, 1 revert, no enumeration), got %s:\n' "$lines"
         cat "$_REAP_LOG" 2>/dev/null || true
         return 1
     fi
-    if grep -qv '^--user stop reify-govtest4242' "$_REAP_LOG"; then
+    if grep -Evq '^--user stop reify-govtest4242|^--user --no-reload revert( reify-govtest4242(-agents|-merge)?\.slice)+$' "$_REAP_LOG"; then
         printf 'stub log contains an invocation outside pid 4242:\n'
         cat "$_REAP_LOG" 2>/dev/null || true
         return 1
@@ -683,6 +763,44 @@ assert "E4: systemctl absent from PATH => teardown exits 0" \
     _expect_teardown_rc0 "$_STUB_ROOT/bin-none"
 assert "E5: systemctl failing every call => teardown still exits 0 (EXIT-trap safe)" \
     _expect_teardown_rc0 "$_STUB_ROOT/bin-fail"
+
+# E6/E7 — after the stops, teardown REVERTS the run's units in ONE
+# --no-reload call (task 8826): a set-property drop-in survives `stop`.
+_expect_teardown_log() {
+    local want="$1" got
+    _stub_teardown "$_STUB_ROOT/bin-ok" 4242
+    if [ "$_REAP_RC" -ne 0 ]; then
+        echo "govtest_slice_teardown rc=$_REAP_RC, want 0"
+        cat "$_REAP_STDERR" 2>/dev/null || true
+        return 1
+    fi
+    got="$(<"$_REAP_LOG")"
+    if [ "$got" != "$want" ]; then
+        printf 'stub log:\n%s\n--- want ---\n%s\n' "$got" "$want"
+        return 1
+    fi
+    _reap_log_reload_free
+}
+
+_E6_WANT_LOG="--user stop reify-govtest4242-agents.slice
+--user stop reify-govtest4242-merge.slice
+--user stop reify-govtest4242.slice
+--user --no-reload revert reify-govtest4242-agents.slice reify-govtest4242-merge.slice reify-govtest4242.slice"
+assert "E6: teardown 4242 stops its three units, then reverts them in one --no-reload call" \
+    _expect_teardown_log "$_E6_WANT_LOG"
+
+_E7_WANT_LOG="--user stop reify-test4242-agents.slice
+--user stop reify-test4242-merge.slice
+--user stop reify-test4242-taskweight.slice
+--user stop reify-test4242-mergeweight.slice
+--user stop reify-test4242.slice
+--user --no-reload revert reify-test4242-agents.slice reify-test4242-merge.slice reify-test4242-taskweight.slice reify-test4242-mergeweight.slice reify-test4242.slice"
+_expect_teardown_log_hostexcl() {
+    local _TEARDOWN_PROFILE="reify-test agents merge taskweight mergeweight"
+    _expect_teardown_log "$_E7_WANT_LOG"
+}
+assert "E7: under the hostexcl profile, teardown 4242 reverts all five reify-test4242 units in one --no-reload call" \
+    _expect_teardown_log_hostexcl
 
 # ---------------------------------------------------------------------------
 # Block F — WIRING. Prove the library is actually used by
@@ -888,14 +1006,16 @@ assert "F5: LIFECYCLE_ONLY without REIFY_GOVTEST_TEST_MODE is refused loudly and
 # validated profile and everything else is shared.
 #
 # THE SETTER IS A SAFETY BOUNDARY, NOT A CONVENIENCE.  govtest_slice_pid's
-# anchored grammar is the single chokepoint that makes the production
+# anchored grammar is the single chokepoint that makes the production role
+# slices (scripts/lib_cgroup.sh::cgroup_role_slice) and the legacy
 # reify-governed-*.slice units unreachable from every stop path in this
 # library, and the profile is interpolated UNQUOTED into that regex (quoted,
 # it would match literally and the grammar would never fire at all).  The
 # charset validation asserted in G8/G9 is therefore the thing standing between
 # a caller and a widened blast radius: a prefix of `reify-.*` would make
-# `reify.slice` a match, and that is the shared implicit ROOT of the LIVE
-# orchestrator hierarchy — stopping it cascades into real agent placement.
+# `reify.slice` a match, and that is the shared implicit ROOT of every
+# profile's run slices and of the legacy reify-governed-* names — stopping it
+# cascades into every concurrent run's slices.
 #
 # From G1 on, this FILE runs under the reify-test profile; Blocks H, I and J
 # all target that namespace.  Blocks A-F above are deliberately left untouched
@@ -962,11 +1082,12 @@ _expect_pid_all_empty() {
 }
 
 # G6 is the assertion this whole design turns on.  reify.slice is the shared
-# implicit root of BOTH hierarchies — the production reify-governed.slice and
-# reify-governed-agents.slice nest under it and carry live orchestrator agent
-# placement — so a grammar that matched it would hand every stop path in this
-# library the ability to cascade-kill the running fleet.
-assert "G6: reify.slice and the production reify-governed-* slices => EMPTY (never selectable)" \
+# implicit root of every profile's run slices (reify-govtest<pid>,
+# reify-test<pid>) and of the legacy pre-9998 reify-governed.slice /
+# reify-governed-agents.slice names, which idle units on a long-lived host may
+# still carry — so a grammar that matched it would hand every stop path in
+# this library the ability to cascade into every concurrent run's slices.
+assert "G6: reify.slice and the legacy production reify-governed-* slices => EMPTY (never selectable)" \
     _expect_pid_all_empty \
         "reify.slice" \
         "reify-governed.slice" \
@@ -1365,9 +1486,9 @@ assert "H4: a concurrent run's reify-test<pid>.slice units do NOT block the lega
 # (e) THE REFUSALS — the safety core.  Each of these is passed EXPLICITLY as a
 # legacy arg AND is present in the listing, so only the prefix re-check can
 # keep it out.  reify.slice is the one that matters: it is the shared implicit
-# root of BOTH hierarchies, the production reify-governed.slice /
-# reify-governed-agents.slice nest under it carrying live orchestrator agent
-# placement, and stopping it would cascade into the running fleet.  It is also
+# root of every profile's run slices and of the legacy reify-governed.slice /
+# reify-governed-agents.slice names, so stopping it would cascade into every
+# concurrent run's slices and any legacy units still idling there.  It is also
 # exactly the name a careless "strip the last dash segment and stop the
 # parent" design would arrive at from reify-test.slice, which is why it is
 # asserted rather than assumed.
@@ -1376,7 +1497,7 @@ reify-governed.slice        loaded active active Slice /reify/governed
 reify-governed-agents.slice loaded active active Slice /reify/governed/agents
 reify-govtest999.slice      loaded active active Slice /reify/govtest999
 ../reify.slice              loaded active active Slice /reify"
-assert "H5: reify.slice, the production slices, the other profile and a traversal string are NEVER emitted" \
+assert "H5: reify.slice, the legacy production slices, the other profile and a traversal string are NEVER emitted" \
     _expect_legacy_stale "$_H_E_LISTING" "" \
         "reify.slice" "reify-governed.slice" "reify-governed-agents.slice" \
         "reify-govtest999.slice" "../reify.slice"
@@ -1637,16 +1758,17 @@ _expect_legacy_survives_failing_systemctl() {
 assert "I7: systemctl failing every call => still exit 0 (fail-soft)" \
     _expect_legacy_survives_failing_systemctl
 
-# (g) — the assertion that stands between a bug in this actuator and killing
-# live orchestrator agent placement. reify.slice is the shared implicit root
-# of BOTH hierarchies; reify-governed-agents.slice carries real agent
-# placement. Both are present in the listing AND passed explicitly as legacy
-# args here, so only govtest_legacy_stale's prefix re-check keeps them out.
+# (g) — the assertion that stands between a bug in this actuator and stopping
+# reify.slice, the shared implicit root of every concurrent run's slices and
+# of the legacy reify-governed-* names; reify-governed-agents.slice is one of
+# those legacy production names, not live placement. Both are present in the
+# listing AND passed explicitly as legacy args here, so only
+# govtest_legacy_stale's prefix re-check keeps them out.
 _I_PROD_LISTING="reify.slice                 loaded active active Slice /reify
 reify-governed.slice        loaded active active Slice /reify/governed
 reify-governed-agents.slice loaded active active Slice /reify/governed/agents
 $_I_HOST_LISTING"
-assert "I8: reify.slice and reify-governed-agents.slice are never stopped, even when passed as legacy args" \
+assert "I8: reify.slice and legacy reify-governed-agents.slice are never stopped, even when passed as legacy args" \
     _expect_legacy_stops "$_STUB_ROOT/bin-ok" "$_I_PROD_LISTING" "$_I_WANT" \
         "reify.slice" "reify-governed.slice" "reify-governed-agents.slice" \
         "reify-test-task.slice" "reify-test-merge.slice" "reify-test.slice"
@@ -1962,22 +2084,24 @@ assert "J5: the legacy sweep is wired — the two leaves stopped, their still-pa
     _j_legacy_reaped
 
 # J6 — the assertion that stands between a bug anywhere in this wiring and
-# killing live orchestrator agent placement. Both names are in the listing the
-# child's sweeps actually saw (see the fixture note above), so only the
-# grammar and prefix re-checks keep them out.
-_j_production_untouched() {
+# stopping reify.slice, the shared implicit root of every concurrent run's
+# slices and of the legacy reify-governed-* names (reify-governed-agents.slice
+# is one of them). Both names are in the listing the child's sweeps actually
+# saw (see the fixture note above), so only the grammar and prefix re-checks
+# keep them out.
+_j_root_and_legacy_untouched() {
     local unit
     for unit in reify.slice reify-governed-agents.slice; do
         if _j_word_present "$unit"; then
-            printf 'STOPPED %s — this would cascade into live orchestrator agent placement:\n' "$unit"
+            printf 'STOPPED %s — reify.slice and the legacy governed slices are outside every profile namespace:\n' "$unit"
             cat "$_J_LOG" 2>/dev/null || true
             return 1
         fi
     done
     return 0
 }
-assert "J6: reify.slice and reify-governed-agents.slice were never stopped by any code path in the drive" \
-    _j_production_untouched
+assert "J6: reify.slice and legacy reify-governed-agents.slice were never stopped by any code path in the drive" \
+    _j_root_and_legacy_untouched
 
 # J7 — pins the seam itself, and with it this block's pool cost. A full run
 # ends by printing test_helpers.sh's "Results: N passed, M failed"; the
@@ -2054,5 +2178,122 @@ _j_seam_refused_without_arming() {
 }
 assert "J8: LIFECYCLE_ONLY without REIFY_GOVTEST_TEST_MODE is refused loudly and the suite runs on" \
     _j_seam_refused_without_arming
+
+# ---------------------------------------------------------------------------
+# Block K — MAP-WIRING. Pin scripts/verify-pipeline-infra-tests.txt's routing
+# for tests/infra/govtest_slice_reaper_lib.sh (task 6427).
+#
+# That map routes a changed verify-pipeline artifact to the infra-test
+# glob(s) that guard it (consumed by verify.sh's select_infra_tests()); this
+# library had no row until task 6427, so a task-scope (--scope branch) verify
+# touching only the lib selected zero infra tests. K1/K2 pin the routing so a
+# future edit to the map or the classification manifest cannot silently drop
+# or misroute it again.
+#
+# K1 (POSITIVE) — the map routes the lib to THIS file. Mirrors
+# select_infra_tests()'s own parse exactly (same active-row filter, same
+# two-field `read`, same glob expansion under $REPO_ROOT) — same idiom as
+# tests/infra/test_verify_pipeline_guard.sh:599-627 and
+# tests/infra/test_target_per_lane_independence.sh:74,293.
+#
+# K2 (NEGATIVE) — the map never routes the lib to a target classified
+# host-exclusive in run-all-classification.manifest (bucket looked up via
+# run-all-classification-lib.sh's classification_bucket accessor, the single
+# parse implementation for that file, rather than re-parsing it here).
+#
+# Scoped to THIS artifact's own rows only — NOT a repo-wide "no map row
+# targets host-exclusive" invariant. That broader claim is false today
+# independent of this task: map lines 39/40/45/50 already route
+# provision-warm-lane-fs.sh / seed-warm-lane.sh / refresh-warm-base.sh /
+# warm-lane-preflight.sh to test_warm_lane_pool.sh, host-exclusive at
+# manifest:71, so asserting the broad form would be a doomed RED no
+# implementer could turn green. That precedent is cheap by construction
+# (two-layer arm-with-a-knob: the always-run half is hermetic, the real
+# end-to-end half is substrate-gated and skips gracefully absent
+# REIFY_WARM_LANE_MOUNT / REIFY_RUN_WARM_LANE_GATE) — opposite polarity from
+# test_cpu_load_governance.sh, which burns real CPU BY DEFAULT and is cheap
+# ONLY under REIFY_GOVTEST_TEST_MODE, a key nothing in production sets. K2
+# pins that this lib's map rows never reach that expensive-by-default test —
+# a deliberate omission, not missing coverage: the lib's wiring into that
+# consumer is already proven hermetically and sub-second by Block F above
+# (~line 714), which K1's own row already selects.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- Block K: verify-pipeline-infra-tests.txt routing ---"
+
+VP_INFRA_MAP="$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt"
+_SELF_TEST_PATH="$SCRIPT_DIR/test_govtest_slice_reaper.sh"
+
+# shellcheck source=tests/infra/run-all-classification-lib.sh
+source "$SCRIPT_DIR/run-all-classification-lib.sh"
+
+# _map_targets_for <artifact-path> — mirror select_infra_tests()'s parse
+# exactly (same active-row filter, same two-field `read`), then print every
+# matching row's glob, expanded under $REPO_ROOT, one EXISTING REGULAR FILE
+# per line. `-f` (not `-e`) deliberately mirrors verify.sh's own selective-
+# infra emitter loop (`[ -f "$_vt" ] || continue`, scripts/verify.sh:2910):
+# a glob expansion that resolves to a directory or other non-regular path
+# must be excluded here exactly as it would be at runtime, or this helper
+# could report a routing that select_infra_tests() would not actually drive.
+_map_targets_for() {
+    local _want="$1" _artifact _glob _line _expanded
+    [ -f "$VP_INFRA_MAP" ] || return 0
+    while IFS= read -r _line; do
+        read -r _artifact _glob <<< "$_line"
+        [ -n "$_artifact" ] || continue
+        [ -n "$_glob" ]     || continue
+        [ "$_artifact" = "$_want" ] || continue
+        for _expanded in "$REPO_ROOT"/$_glob; do
+            [ -f "$_expanded" ] && printf '%s\n' "$_expanded"
+        done
+    done < <(grep -v '^\s*#' "$VP_INFRA_MAP" | grep -v '^\s*$')
+    return 0
+}
+
+# _map_selects_this_test <artifact-path> — success if _map_targets_for's
+# expansion for <artifact-path> contains THIS test file.
+_map_selects_this_test() {
+    local _want="$1" _t
+    while IFS= read -r _t; do
+        [ "$_t" = "$_SELF_TEST_PATH" ] && return 0
+    done < <(_map_targets_for "$_want")
+    return 1
+}
+
+# _map_never_targets_bucket <artifact-path> <bucket> — success if NONE of
+# <artifact-path>'s mapped targets are classified <bucket> in
+# run-all-classification.manifest.
+#
+# Self-anchored: classification_bucket() returns rc 0 with EMPTY output both
+# when the manifest is absent/renamed (`[ -f "$_manifest" ] || return 0` in
+# run-all-classification-lib.sh) and when <bucket> is a typo'd token that
+# matches no manifest row — either way `_members` would be empty and the
+# scan loop below could never match, making the assertion pass vacuously
+# instead of catching the regression it exists to catch. Fail loudly instead
+# of silently in both cases: an empty bucket lookup means this check's own
+# input has disappeared, not that the artifact is clean.
+_map_never_targets_bucket() {
+    local _want="$1" _bucket="$2" _t _base _members
+    _members="$(classification_bucket "$_bucket")"
+    if [ -z "$_members" ]; then
+        echo "bucket '$_bucket' resolved to no members — manifest missing/renamed or bucket token typo'd; cannot assert a negative against an empty set"
+        return 1
+    fi
+    while IFS= read -r _t; do
+        [ -n "$_t" ] || continue
+        _base="$(basename "$_t")"
+        if printf '%s\n' "$_members" | grep -qx -- "$_base"; then
+            echo "artifact $_want routes to $_base, classified $_bucket"
+            return 1
+        fi
+    done < <(_map_targets_for "$_want")
+    return 0
+}
+
+assert "K1: verify-pipeline-infra-tests.txt maps tests/infra/govtest_slice_reaper_lib.sh -> this test" \
+    _map_selects_this_test tests/infra/govtest_slice_reaper_lib.sh
+
+assert "K2: verify-pipeline-infra-tests.txt never routes tests/infra/govtest_slice_reaper_lib.sh to a host-exclusive test" \
+    _map_never_targets_bucket tests/infra/govtest_slice_reaper_lib.sh host-exclusive
 
 test_summary

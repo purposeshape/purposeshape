@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use reify_core::DimensionVector;
-use reify_ir::{Value, quaternion_is_finite};
+use reify_ir::{PersistentMap, StructureInstanceData, Value, quaternion_is_finite};
 
 /// Apply a function to a single argument (by reference, for pattern matching).
 pub(crate) fn unary(args: &[Value], f: impl FnOnce(&Value) -> Value) -> Value {
@@ -86,12 +86,6 @@ pub(crate) fn sanitize_value(v: Value) -> Value {
         Value::Scalar { si_value, .. } if !si_value.is_finite() => Value::Undef,
         Value::Complex { re, im, .. } if !re.is_finite() || !im.is_finite() => Value::Undef,
         Value::Orientation { w, x, y, z } if !quaternion_is_finite(*w, *x, *y, *z) => Value::Undef,
-        // Direction (β / task 4382): a non-finite component sanitizes to Undef,
-        // mirroring the Orientation guard. (Wildcard below means this is not
-        // compile-forced, but a non-finite Direction must not propagate.)
-        Value::Direction { x, y, z } if !x.is_finite() || !y.is_finite() || !z.is_finite() => {
-            Value::Undef
-        }
         _ => v,
     }
 }
@@ -187,6 +181,26 @@ pub(crate) fn make_kind_map(kind: &str, fields: Vec<(&str, Value)>) -> Value {
     Value::Map(m)
 }
 
+/// Mint a `Value::StructureInstance` of the nominal `type_name` with the given
+/// fields. `eval_builtin` has no `StructureRegistry`, so the `type_name` is the
+/// source of truth, and the type must be declared in a stdlib `.ri` for the
+/// DSL to type the value.
+pub(crate) fn mint_registry_free_instance(type_name: &str, fields: Vec<(String, Value)>) -> Value {
+    let fields: PersistentMap<String, Value> = fields.into_iter().collect();
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        type_name, fields,
+    )))
+}
+
+/// The three cells of a `Value::Point` / `Value::Vector` / `Value::List` of
+/// exactly three, or `None` for any other shape or arity.
+pub(crate) fn vec3_cells(v: &Value) -> Option<&[Value]> {
+    match v {
+        Value::Point(c) | Value::Vector(c) | Value::List(c) if c.len() == 3 => Some(c),
+        _ => None,
+    }
+}
+
 /// Validate that `v` is a usable topology-selector target.
 ///
 /// Three shapes are accepted:
@@ -198,9 +212,8 @@ pub(crate) fn make_kind_map(kind: &str, fields: Vec<(&str, Value)>) -> Value {
 ///   migration lands.
 /// - `Value::Map` — the canonical opaque-selector shape used by the existing
 ///   stub fixtures (e.g. a Map with `kind: "face_stub"`).
-/// - `Value::String` — the pre-migration named-selector sentinel form, analogous
-///   to `PressureLoad`'s `"normal"` direction sentinel. Kept for transition
-///   safety.
+/// - `Value::String` — the pre-migration named-selector sentinel form. Kept
+///   for transition safety.
 ///
 /// Every other variant is rejected, including numeric primitives
 /// (`Real`/`Int`/`Bool`/`Undef`) and dimensioned containers
@@ -222,24 +235,47 @@ pub(crate) fn validate_selector_target(v: &Value) -> Option<()> {
     }
 }
 
-/// Validate that `v` is a `Value::Scalar` with dimension matching `expected_dim`
-/// and a finite SI value.
+/// Validate that `v` carries `expected_dim` and a finite SI value.
 ///
 /// Returns `Some(si_value)` on success, `None` on any failure.
+///
+/// # An adapter, not a rival
+///
+/// Since task 5791 (PRD `docs/prds/v0_6/dimension-checked-readers.md` §6
+/// decision 8) this is a THIN ADAPTER over
+/// [`reify_ir::arg_acceptance::accept_arg`], so the dimension predicate — and
+/// the rejection wording that goes with it — has exactly ONE implementation in
+/// the repo instead of an eval-layer one and a stdlib-layer one drifting apart.
+/// Adding a dimension rule here rather than there is how the two would fork
+/// again; don't.
+///
+/// The signature deliberately keeps taking a bare `DimensionVector` rather than
+/// an `&ArgSpec`: this helper returns `Option<f64>` and never formats a
+/// message, so it has no use for `type_name`/`migration_hint`, and changing the
+/// signature would churn its 8 production call sites and 12 tests for no
+/// contract gain. Per-position `ArgSpec` adoption (§7 I1) is the consuming
+/// leaves' work.
+///
+/// # The finiteness filter is a DELIBERATE narrowing
+///
+/// `accept_arg` ACCEPTS a non-finite Scalar — it IS the expected dimension,
+/// merely NaN/±inf — and `crates/reify-ir/src/arg_acceptance.rs`'s module doc
+/// assigns promoting non-finite handling into the shared family to **task
+/// 6157**. Until then this adapter keeps its own finiteness post-filter, and
+/// that divergence is intentional rather than an oversight: it is pinned
+/// two-sidedly by
+/// `validate_dimensioned_scalar_keeps_its_finiteness_filter_over_accept_arg`,
+/// so a later "simplification" that drops it turns red.
 pub(crate) fn validate_dimensioned_scalar(v: &Value, expected_dim: DimensionVector) -> Option<f64> {
-    match v {
-        Value::Scalar {
-            si_value,
-            dimension,
-        } => {
-            if *dimension != expected_dim {
-                return None;
-            }
-            if !si_value.is_finite() {
-                return None;
-            }
-            Some(*si_value)
-        }
+    // `type_name` and `migration_hint` are unused: this helper returns
+    // `Option<f64>` and never formats an `ArgRejection` message.
+    let spec = reify_ir::arg_acceptance::ArgSpec {
+        type_name: "",
+        dimension: expected_dim,
+        migration_hint: None,
+    };
+    match reify_ir::arg_acceptance::accept_arg(v, &spec) {
+        reify_ir::arg_acceptance::Acceptance::Accepted(si) if si.is_finite() => Some(si),
         _ => None,
     }
 }
@@ -261,47 +297,6 @@ pub(crate) fn validate_dimensioned_vec3(v: &Value, expected_dim: DimensionVector
         return None;
     }
     Some(())
-}
-
-/// Validate that `v` is a `Value::Vector` (or Tensor/Point) of exactly 3
-/// dimensionless components, all finite, with a non-zero, finite squared
-/// magnitude — and return the raw (un-normalized) `[x, y, z]` components.
-///
-/// Returns `None` for any of:
-/// - Non-Tensor/Vector/Point input (Real, Int, Bool, Undef, String, …) or empty container.
-/// - Wrong arity (length ≠ 3).
-/// - Non-DIMENSIONLESS dimension (e.g. LENGTH-dimensioned vector).
-/// - Any non-finite component (NaN, ±Inf).
-/// - Zero-magnitude vector `[0, 0, 0]`.
-/// - Squared magnitude overflows to `+inf` (e.g. `[f64::MAX, 0, 0]`).
-///
-/// The `mag_sq.is_finite()` guard is required to catch overflow inputs like
-/// `[f64::MAX, 0, 0]` whose squared magnitude is `+inf`. Without this guard
-/// such inputs would be silently accepted as valid axes — the very
-/// consistency hole this unified helper closes.
-///
-/// Used by `supports::eval_supports` (RollerSupport) and `joints::validate_axis`
-/// (one-line wrapper preserved for rustdoc cross-references and the 8 existing
-/// call sites).  `loads::validate_pressure_direction` was a former caller; it
-/// was deleted in task 3544 (SIR-β-load) when the `pressure_load` builtin
-/// retired and `PressureLoad` became a stdlib `structure def`.
-pub(crate) fn validate_dimensionless_unit_axis_vec3(v: &Value) -> Option<[f64; 3]> {
-    let (comps, dim) = tensor_components_f64(v)?;
-    if comps.len() != 3 {
-        return None;
-    }
-    if dim != DimensionVector::DIMENSIONLESS {
-        return None;
-    }
-    let [x, y, z] = [comps[0], comps[1], comps[2]];
-    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-        return None;
-    }
-    let mag_sq = x * x + y * y + z * z;
-    if mag_sq == 0.0 || !mag_sq.is_finite() {
-        return None;
-    }
-    Some([x, y, z])
 }
 
 /// Shared rank-1 guard loop: validates that `items` is non-empty, that all
@@ -1143,229 +1138,6 @@ mod tests {
         }
     }
 
-    // ── validate_dimensionless_unit_axis_vec3 ─────────────────────────────────
-    //
-    // Unified helper hoisted from supports::validate_unit_axis_vec3,
-    // joints::validate_axis, and the former non-sentinel branch of
-    // loads::validate_pressure_direction (that function was deleted in task 3544
-    // (SIR-β-load) when the pressure_load builtin retired). Returns the raw
-    // (un-normalized) [x, y, z] components on success; rejects wrong arity,
-    // wrong dimension, non-finite components, zero magnitude, and
-    // squared-magnitude overflow (e.g. `[f64::MAX, 0, 0]` whose `mag_sq` is
-    // `+inf`).
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_real_vector_returns_components() {
-        let v = Value::Vector(vec![Value::Real(1.0), Value::Real(2.0), Value::Real(3.0)]);
-        let result = validate_dimensionless_unit_axis_vec3(&v);
-        assert_eq!(
-            result,
-            Some([1.0, 2.0, 3.0]),
-            "Vector of dimensionless Reals should return raw (un-normalized) components"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_dimensionless_tensor_returns_components() {
-        let v = Value::Tensor(vec![Value::Real(0.5), Value::Real(-0.25), Value::Real(1.5)]);
-        assert_eq!(
-            validate_dimensionless_unit_axis_vec3(&v),
-            Some([0.5, -0.25, 1.5]),
-            "Tensor of dimensionless Reals should return raw components"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_dimensionless_point_returns_components() {
-        let v = Value::Point(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
-        assert_eq!(
-            validate_dimensionless_unit_axis_vec3(&v),
-            Some([0.0, 0.0, 1.0]),
-            "Point of dimensionless Reals should return raw components"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_vec2_returns_none() {
-        let v = Value::Vector(vec![Value::Real(1.0), Value::Real(2.0)]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "Vec2 (wrong arity) should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_vec4_returns_none() {
-        let v = Value::Vector(vec![
-            Value::Real(1.0),
-            Value::Real(2.0),
-            Value::Real(3.0),
-            Value::Real(4.0),
-        ]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "Vec4 (wrong arity) should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_nan_component_returns_none() {
-        let v = Value::Vector(vec![
-            Value::Real(f64::NAN),
-            Value::Real(0.0),
-            Value::Real(1.0),
-        ]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "NaN component should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_pos_inf_component_returns_none() {
-        let v = Value::Vector(vec![
-            Value::Real(f64::INFINITY),
-            Value::Real(0.0),
-            Value::Real(0.0),
-        ]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "+Inf component should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_neg_inf_component_returns_none() {
-        let v = Value::Vector(vec![
-            Value::Real(0.0),
-            Value::Real(f64::NEG_INFINITY),
-            Value::Real(0.0),
-        ]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "-Inf component should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_zero_vector_returns_none() {
-        let v = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(0.0)]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "Zero-magnitude vector should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_overflow_magnitude_returns_none() {
-        // Regression: `[f64::MAX, 0.0, 0.0]` has `mag_sq` = f64::MAX^2 → +inf.
-        // This is the consistency-hole assertion: the (now-retired)
-        // loads.rs::validate_pressure_direction copy did not guard against
-        // `mag_sq.is_finite()` and silently accepted this input.
-        // That function was deleted in task 3544 (SIR-β-load); the fix
-        // lives here in the shared helper.
-        let v = Value::Vector(vec![
-            Value::Real(f64::MAX),
-            Value::Real(0.0),
-            Value::Real(0.0),
-        ]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "[f64::MAX, 0, 0] (mag_sq overflow to +inf) should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_length_dimensioned_returns_none() {
-        let v = Value::Vector(vec![
-            Value::Scalar {
-                si_value: 1.0,
-                dimension: DimensionVector::LENGTH,
-            },
-            Value::Scalar {
-                si_value: 0.0,
-                dimension: DimensionVector::LENGTH,
-            },
-            Value::Scalar {
-                si_value: 0.0,
-                dimension: DimensionVector::LENGTH,
-            },
-        ]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "LENGTH-dimensioned vector should return None (not DIMENSIONLESS)"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_real_returns_none() {
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&Value::Real(1.0)).is_none(),
-            "Bare Real should return None (not a Tensor/Vector/Point)"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_int_returns_none() {
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&Value::Int(1)).is_none(),
-            "Int should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_bool_returns_none() {
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&Value::Bool(true)).is_none(),
-            "Bool should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_undef_returns_none() {
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&Value::Undef).is_none(),
-            "Undef should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_string_returns_none() {
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&Value::String("normal".to_string())).is_none(),
-            "String should return None (no sentinel handling at this layer)"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_empty_vector_returns_none() {
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&Value::Vector(vec![])).is_none(),
-            "Empty Vector should return None"
-        );
-    }
-
-    #[test]
-    fn validate_dimensionless_unit_axis_vec3_mixed_dimensions_returns_none() {
-        // Locks the contract at the helper boundary: mixed dimensions
-        // (here `[Real, Scalar<LENGTH>, Real]`) are rejected. The underlying
-        // `tensor_components_f64` enforces dimension consistency, but we
-        // assert it here too so the contract cannot drift if the upstream
-        // helper changes its rejection policy.
-        let v = Value::Vector(vec![
-            Value::Real(1.0),
-            Value::Scalar {
-                si_value: 0.0,
-                dimension: DimensionVector::LENGTH,
-            },
-            Value::Real(0.0),
-        ]);
-        assert!(
-            validate_dimensionless_unit_axis_vec3(&v).is_none(),
-            "Mixed-dimension Vector should return None"
-        );
-    }
-
     // ── validate_selector_target ──────────────────────────────────────────────
     //
     // Hoisted from supports.rs and loads.rs (byte-for-byte identical bodies).
@@ -1465,23 +1237,11 @@ mod tests {
     /// by step-10.
     #[test]
     fn validate_selector_target_selector_accepted() {
-        use reify_core::identity::RealizationNodeId;
         use reify_core::ty::SelectorKind;
-        use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
+        use reify_test_support::selector_fixtures::named_leaf_selector;
 
-        let target = GeometryHandleRef {
-            realization_ref: RealizationNodeId::new("TestBody", 0),
-            upstream_values_hash: [0u8; 32],
-            kernel_handle: None,
-        };
-        let sel = SelectorValue::leaf(
-            SelectorKind::Face,
-            target,
-            LeafQuery::Named("x_max".to_string()),
-        )
-        .expect("LeafQuery::Named accepts any SelectorKind");
         assert_eq!(
-            validate_selector_target(&Value::Selector(sel)),
+            validate_selector_target(&named_leaf_selector(SelectorKind::Face, "x_max")),
             Some(()),
             "Value::Selector (typed region reference) should be accepted as a selector target"
         );
@@ -2034,4 +1794,154 @@ mod tests {
             "Tensor input should return None (only List accepted)"
         );
     }
+
+    // ── PRD 5 §3 Leg A: cross-crate reachability of the shared acceptance family ──
+
+    /// Structural guard for PRD 5 §3 Leg A
+    /// (`docs/prds/v0_6/dimension-checked-readers.md`, task 5791): the
+    /// dimension-acceptance family (`ArgSpec`/`Acceptance`/`accept_arg`) lives in
+    /// **reify-ir**, the one crate BOTH `reify-eval` and `reify-stdlib` already
+    /// depend on, so the two layers share ONE dimension-acceptance rule instead of
+    /// forking it.
+    ///
+    /// reify-stdlib CANNOT reach the family at its former home in `reify-eval` —
+    /// the crate edge runs the other way (`reify-eval` deps `reify-stdlib`, never
+    /// the reverse) — so re-privatising `reify_ir::arg_acceptance`, or moving it
+    /// back into `reify-eval`, must turn this test red as a COMPILE failure, not
+    /// as a silent behavioural drift.
+    ///
+    /// `crates/reify-stdlib/Cargo.toml` already deps `reify-ir` in both
+    /// `[dependencies]` and `[dev-dependencies]`; this test adds no new edge.
+    #[test]
+    fn arg_acceptance_is_reachable_from_reify_stdlib() {
+        use reify_ir::arg_acceptance::{Acceptance, accept_arg, length_spec};
+
+        let ten_mm = Value::Scalar {
+            si_value: 0.01,
+            dimension: DimensionVector::LENGTH,
+        };
+        assert_eq!(
+            accept_arg(&ten_mm, &length_spec()),
+            Acceptance::Accepted(0.01),
+            "a LENGTH Scalar must be Accepted with its SI value through the \
+             shared reify-ir family"
+        );
+        assert!(
+            matches!(
+                accept_arg(&Value::Real(10.0), &length_spec()),
+                Acceptance::Rejected(_)
+            ),
+            "a bare Real must still be Rejected at a length_spec position (the \
+             10-vs-10mm 1000x hazard)"
+        );
+    }
+
+
+    // ── PRD 5 §6 decision 8: validate_dimensioned_scalar as an accept_arg ─────
+    // ── adapter — what that must and must NOT change ─────────────────────────
+
+    /// (a) The ONE observable behaviour change the adapter makes, and exactly
+    /// PRD §7 I3: at a DIMENSIONLESS expectation, a bare `Real`/`Int` is now
+    /// accepted, inheriting `accept_arg`'s guarded bare arm.
+    ///
+    /// MEASURED SAFE: none of the 8 production call sites passes DIMENSIONLESS.
+    /// `fea/loads.rs:161` passes `accel_dim` (ACCELERATION); `stackup.rs:32`
+    /// and `tolerancing.rs:86`/`:87`/`:116`/`:117`/`:178`/`:190` all pass
+    /// LENGTH. So this widening is unreachable from every shipped caller and is
+    /// here for the readers PRD §3 Leg B's "deliberately bare" list will route
+    /// through it.
+    #[test]
+    fn validate_dimensioned_scalar_accepts_bare_numbers_at_a_dimensionless_expectation() {
+        assert_eq!(
+            validate_dimensioned_scalar(&Value::Real(0.3), DimensionVector::DIMENSIONLESS),
+            Some(0.3),
+            "a bare Real at a DIMENSIONLESS expectation must now be accepted \
+             (PRD §7 I3, inherited from accept_arg's guarded bare arm)"
+        );
+        assert_eq!(
+            validate_dimensioned_scalar(&Value::Int(7), DimensionVector::DIMENSIONLESS),
+            Some(7.0),
+            "a bare Int at a DIMENSIONLESS expectation must now be accepted, \
+             widened to f64"
+        );
+    }
+
+    /// (b) The load-bearing floor that must NOT move: the 1000x bare-metres
+    /// hazard stays closed at every real call site.
+    #[test]
+    fn validate_dimensioned_scalar_still_rejects_bare_numbers_at_a_length_expectation() {
+        assert_eq!(
+            validate_dimensioned_scalar(&Value::Real(10.0), DimensionVector::LENGTH),
+            None,
+            "a bare Real at a LENGTH expectation must stay None — `10` is not \
+             `10mm`, and reading it as 10 SI metres is the 1000x hazard"
+        );
+        assert_eq!(
+            validate_dimensioned_scalar(&Value::Int(10), DimensionVector::LENGTH),
+            None,
+            "a bare Int at a LENGTH expectation must stay None"
+        );
+    }
+
+    /// (c) The DELIBERATE DIVERGENCE from `accept_arg`, written as an explicit
+    /// TWO-SIDED comparison so a later "simplification" that drops the filter
+    /// turns this red rather than silently letting NaN through.
+    ///
+    /// `accept_arg` ACCEPTS a non-finite Scalar — it IS the right dimension,
+    /// merely NaN/±inf — and `crates/reify-ir/src/arg_acceptance.rs`'s module
+    /// doc assigns promoting non-finite handling into the shared family to
+    /// **task 6157**, not to this adapter. This helper's finiteness post-filter
+    /// is therefore its own INTENTIONAL narrowing of the shared predicate, and
+    /// is NOT PRD §7 I4's non-finite work.
+    #[test]
+    fn validate_dimensioned_scalar_keeps_its_finiteness_filter_over_accept_arg() {
+        use reify_ir::arg_acceptance::{Acceptance, accept_arg, force_spec};
+
+        for (label, si) in [("NaN", f64::NAN), ("+inf", f64::INFINITY)] {
+            let v = Value::Scalar {
+                si_value: si,
+                dimension: DimensionVector::FORCE,
+            };
+
+            match accept_arg(&v, &force_spec()) {
+                Acceptance::Accepted(got) => assert!(
+                    !got.is_finite(),
+                    "{label}: accept_arg must ACCEPT a non-finite FORCE Scalar \
+                     and carry the non-finite SI through (task 6157 owns \
+                     changing that, not this adapter)"
+                ),
+                other => panic!(
+                    "{label}: accept_arg must Accept a non-finite FORCE Scalar, got {other:?}"
+                ),
+            }
+
+            assert_eq!(
+                validate_dimensioned_scalar(&v, DimensionVector::FORCE),
+                None,
+                "{label}: the adapter's finiteness post-filter must still turn \
+                 that Accepted into None — this divergence is deliberate"
+            );
+        }
+    }
+
+    /// (d) Parity for `Value::Undef`: `accept_arg` classifies it as
+    /// `Undefined`, and the adapter — which has only `Option<f64>` to say it
+    /// with — collapses that to `None`, exactly as it does today.
+    #[test]
+    fn validate_dimensioned_scalar_maps_accept_arg_undefined_to_none() {
+        use reify_ir::arg_acceptance::{Acceptance, accept_arg, force_spec};
+
+        assert_eq!(
+            accept_arg(&Value::Undef, &force_spec()),
+            Acceptance::Undefined,
+            "accept_arg must classify Undef as Undefined"
+        );
+        assert_eq!(
+            validate_dimensioned_scalar(&Value::Undef, DimensionVector::FORCE),
+            None,
+            "the adapter collapses Undefined to None (its return type cannot \
+             carry the distinction)"
+        );
+    }
+
 }

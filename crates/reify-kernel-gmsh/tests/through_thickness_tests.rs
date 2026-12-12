@@ -17,26 +17,7 @@ use reify_ir::{ElementOrderTag, Mesh, VolumeConnectivity, VolumeMesh};
 /// Surface mesh of an axis-aligned 10×10×0.5 slab — six faces, two
 /// triangles per face = 12 triangles. The thickness direction is Z.
 fn slab_surface_mesh() -> Mesh {
-    let v = vec![
-        // Bottom face Z=0 (4 verts: 0..3)
-        0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 10.0, 0.0,
-        // Top face Z=0.5 (4 verts: 4..7)
-        0.0, 0.0, 0.5, 10.0, 0.0, 0.5, 10.0, 10.0, 0.5, 0.0, 10.0, 0.5,
-    ];
-    let i = vec![
-        // Bottom (CCW from below)
-        0, 2, 1, 0, 3, 2, // Top
-        4, 5, 6, 4, 6, 7, // Side faces (we don't care about exact winding for this test)
-        0, 1, 5, 0, 5, 4, //
-        1, 2, 6, 1, 6, 5, //
-        2, 3, 7, 2, 7, 6, //
-        3, 0, 4, 3, 4, 7, //
-    ];
-    Mesh {
-        vertices: v,
-        indices: i,
-        normals: None,
-    }
+    reify_test_support::mesh_fixtures::prismatic_box_mesh(10.0, 10.0, 0.5)
 }
 
 /// Slab with only ONE tet spanning the thickness direction triggers a
@@ -370,20 +351,16 @@ fn empty_tet_indices_returns_empty_vec() {
 
 /// Shared scaffold for the three non-finite-centroid guard tests.
 ///
-/// Primes the tracing callsite cache, builds a single-P1-tet `VolumeMesh`
-/// whose first vertex has `coord` for all three coordinates (the remaining
-/// three vertices are the finite slab corners), runs `through_thickness_check`
-/// under a WARN-counting subscriber, and asserts:
+/// Builds a single-P1-tet `VolumeMesh` whose first vertex has `coord` for
+/// all three coordinates (the remaining three vertices are the finite slab
+/// corners), runs `through_thickness_check` under a WARN-counting
+/// subscriber, and asserts:
 ///
 /// - (a) the returned `Vec` is empty — a non-finite centroid signals upstream
 ///   pathology, not an under-resolved region,
 /// - (b) exactly one WARN event is emitted at the
 ///   `reify_kernel_gmsh::through_thickness` target.
 fn assert_non_finite_first_vertex_returns_empty(coord: f32) {
-    // Prime the callsite cache so per-test with_default subscribers see events
-    // even if a prior test thread hit the callsite with no subscriber active.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let surface = slab_surface_mesh();
 
     // Single P1 tet whose first vertex uses `coord` for all three axes.

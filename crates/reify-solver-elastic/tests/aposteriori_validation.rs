@@ -18,8 +18,9 @@
 //!   localization at the concave edge, plus the directional adaptive-vs-uniform
 //!   log-log convergence-rate gap (the PRD CI gate).
 //! - **(b) Plate-with-hole stress concentration** — indicator localization on
-//!   the hole perimeter, plus the recovered peak von Mises monotonically
-//!   approaching the analytical Kirsch SCF (`≈ 3·σ_far`) from below.
+//!   the hole perimeter, plus the recovered peak von Mises rising under
+//!   refinement to within a band of the finite-width gross-section stress
+//!   concentration factor (`≈ 3.13·σ_far` at d/W = 0.2).
 //! - **(c) Cantilever smooth control** — monotone global-indicator drop and
 //!   `convergence_status` termination-reason coverage; also the control that
 //!   gives the L-shaped rate gap its meaning (a smooth solution should NOT be
@@ -29,15 +30,10 @@
 //!
 //! The PRD's parts (d) (`thickness=auto` vs `max_von_mises`, per-probe
 //! `target_accuracy`) and (e) (morph slides / cache-hits / refine-now /
-//! morph-reestablish) are deliberately NOT covered here. Both require
-//! DSL/eval/morph-cache infrastructure that is verified absent from `main`:
-//! `reify-eval`'s `elastic_static` compute target returns a hardcoded
-//! non-adaptive `Converged{0.0}` and never calls [`run_adaptive_refinement`];
-//! there is no per-probe `target_accuracy` (0.01 near / 0.10 far)
-//! classification anywhere; and there is no morph-cache-invalidation-on-
-//! refinement. These are pending task 3000's deliverables (not a declared dep
-//! of this task) — see escalation esc-3002-72 for the recommended
-//! 3000-gated follow-up.
+//! morph-reestablish) are deliberately NOT covered here: both need
+//! DSL/eval/morph-cache machinery this kernel-crate test file cannot reach.
+//! Their integration tests belong in `reify-eval` and are owned by #4904
+//! (split out of this suite by escalation esc-3002-72).
 //!
 //! # Gmsh gating: runtime `GMSH_AVAILABLE`, NOT `cfg(has_gmsh)`
 //!
@@ -65,8 +61,7 @@
 //! (with an `eprintln!`) when it is `false`. This preserves the same "stub
 //! build stays all-OK" posture while still actually exercising the real
 //! pipeline on hosts where gmsh is present. Pure-math tests (e.g.
-//! `loglog_slope`, `characteristic_size_from_volume`) run unconditionally —
-//! no gmsh involved.
+//! `loglog_slope`) run unconditionally — no gmsh involved.
 //!
 //! # Cheap always-on gate vs. heavy `#[ignore]` rate studies
 //!
@@ -84,161 +79,107 @@
 //! heuristically stable across gmsh versions/platforms — kept off the
 //! always-on gate to avoid a cross-version flake, not for runtime cost.
 //!
-//! # Reused FEA harness
+//! # Shared FEA harness
 //!
-//! The procedural box-mesh + Dirichlet/load helpers below are ported from
-//! `tests/analytical_validation.rs` (task #2928's harness) rather than
-//! re-implemented, so the solve pipeline shape (`element_stiffness` ->
-//! `assemble_global_stiffness` -> `apply_dirichlet_row_elimination` ->
-//! `solve_cg`) is identical to the rest of the FEA validation suite.
+//! The box-mesh, clamp, load and P1-solve helpers come from the shared
+//! `common/fea_harness.rs` module. Every plane BC and load face here refuses
+//! an empty selection, which the harness's selectors do not: plane loads and
+//! symmetry rollers select through [`nodes_on_plane`], and
+//! [`dirichlet_clamp_plane`] wraps the harness clamp.
 
 use reify_ir::{ElementOrderTag, Mesh, VolumeConnectivity, VolumeMesh};
-use reify_kernel_gmsh::{MeshingOptions, refine_volume_with_size_field};
+use reify_kernel_gmsh::{BackgroundSizeField, MeshingOptions, refine_volume_with_size_field};
 use reify_solver_elastic::{
-    AdaptiveEstimate, AdaptiveProblem, AssemblyElement, AssemblyMode, BudgetReason, CgResult,
-    CgSolverOptions, ConvergenceStatus, DORFLER_THETA, DirichletBc, ElementOrder, ElementStiffness,
-    IsotropicElastic, RefineError, RefinementBudget, SolverMode, StressElement,
-    apply_dirichlet_row_elimination, assemble_global_stiffness, compute_zz_indicator,
-    element_stiffness, element_stress_p1, mark_dorfler, recover_nodal_stress_p1,
-    refine_marked_elements, run_adaptive_refinement, solve_cg, tet_volume_p1,
+    AdaptiveEstimate, AdaptiveProblem, BudgetReason, ConvergenceStatus, DORFLER_THETA, DirichletBc,
+    IsotropicElastic, RefineError, RefinementBudget, StressElement, compute_zz_indicator,
+    element_stress_p1, mark_dorfler, recover_nodal_stress_p1, refine_marked_elements,
+    run_adaptive_refinement, tet_mean_edge_lengths, tet_volume_p1,
+};
+use reify_test_support::mesh_fixtures::prismatic_box_mesh;
+
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
+use fea_harness::{
+    box_p1_mesh, dirichlet_fix_face, dirichlet_prescribe_boundary_field, distributed_tip_load,
+    gather_u_p1, solve_p1_pipeline, von_mises_of_tensor,
 };
 
-// ─── ported FEA harness helpers (tests/analytical_validation.rs, task 2928) ─
+// ─── on-plane node selection for BCs and loads ─────────────────────────────
 
-/// Split a hex cell into 6 tetrahedra via the Kuhn triangulation.
+/// Relative tolerance of [`on_plane_tol`].
+const ON_PLANE_REL_TOL: f64 = 1e-6;
+
+/// Tolerance for selecting the nodes ON a boundary plane of the fixture
+/// bounded by `surface`: [`ON_PLANE_REL_TOL`] x the largest axis extent of
+/// `surface`'s vertex AABB, mirroring production's realized BC selection
+/// (reify-eval `elastic_static.rs`'s `realized_cantilever_bc_node_sets`,
+/// 1e-6 x extent).
 ///
-/// Ported verbatim from `tests/analytical_validation.rs`; private dependency
-/// of [`box_p1_mesh`].
-fn kuhn_split_hex_to_six_tets(c: [usize; 8]) -> [[usize; 4]; 6] {
-    [
-        [c[0], c[1], c[2], c[6]],
-        [c[0], c[1], c[5], c[6]],
-        [c[0], c[3], c[2], c[6]],
-        [c[0], c[3], c[7], c[6]],
-        [c[0], c[4], c[5], c[6]],
-        [c[0], c[4], c[7], c[6]],
-    ]
-}
-
-/// Build a structured P1 tet mesh for a rectangular box `[0,Lx] x [0,Ly] x
-/// [0,Lz]` with `nx x ny x nz` hex cells (each Kuhn-split into 6 tets).
-///
-/// Ported verbatim from `tests/analytical_validation.rs`. Used starting
-/// step-3 both as the cantilever control fixture and as the procedural seed
-/// for the cheap box-shaped `convergence_status` fixture (step-17/18).
-fn box_p1_mesh(
-    lx: f64,
-    ly: f64,
-    lz: f64,
-    nx: usize,
-    ny: usize,
-    nz: usize,
-) -> (Vec<[f64; 3]>, Vec<[usize; 4]>) {
-    let nnx = nx + 1;
-    let nny = ny + 1;
-    let nnz = nz + 1;
-
-    let mut nodes = Vec::with_capacity(nnx * nny * nnz);
-    for iz in 0..nnz {
-        for iy in 0..nny {
-            for ix in 0..nnx {
-                nodes.push([
-                    ix as f64 * lx / nx as f64,
-                    iy as f64 * ly / ny as f64,
-                    iz as f64 * lz / nz as f64,
-                ]);
-            }
+/// Never tied to mesh size: adaptive refinement shrinks h below any band
+/// sized from the seed mesh, and the band then pins interior nodes too (the
+/// plate's rigid-strip artefact, task #7890). Not tighter than ~1e-7 relative
+/// either, because coordinates round-trip through f32 (f32(1.4) is off by
+/// 2.4e-8; the plate's `(0, r)` arc endpoint sits at x = -1.09e-8).
+fn on_plane_tol(surface: &Mesh) -> f64 {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for xyz in surface.vertices.chunks_exact(3) {
+        for a in 0..3 {
+            lo[a] = lo[a].min(f64::from(xyz[a]));
+            hi[a] = hi[a].max(f64::from(xyz[a]));
         }
     }
-
-    let node_idx = |ix: usize, iy: usize, iz: usize| -> usize { iz * nny * nnx + iy * nnx + ix };
-
-    let mut connectivity = Vec::with_capacity(6 * nx * ny * nz);
-    for iz in 0..nz {
-        for iy in 0..ny {
-            for ix in 0..nx {
-                let c = [
-                    node_idx(ix, iy, iz),
-                    node_idx(ix + 1, iy, iz),
-                    node_idx(ix + 1, iy + 1, iz),
-                    node_idx(ix, iy + 1, iz),
-                    node_idx(ix, iy, iz + 1),
-                    node_idx(ix + 1, iy, iz + 1),
-                    node_idx(ix + 1, iy + 1, iz + 1),
-                    node_idx(ix, iy + 1, iz + 1),
-                ];
-                for tet in kuhn_split_hex_to_six_tets(c) {
-                    connectivity.push(tet);
-                }
-            }
-        }
-    }
-
-    (nodes, connectivity)
+    let extent = (0..3).map(|a| hi[a] - lo[a]).fold(0.0_f64, f64::max);
+    ON_PLANE_REL_TOL * extent
 }
 
-/// Build Dirichlet BCs to fix all 3 DOFs on nodes within `tol` of
-/// `nodes[n][axis] == value`.
+/// Indices of every node with `nodes[n][axis]` within `tol` of `value` — the
+/// node selection behind every plane load and symmetry roller below.
 ///
-/// Ported verbatim from `tests/analytical_validation.rs`. Used starting
-/// step-3 to clamp the cantilever's `x=0` face.
-fn dirichlet_fix_face(nodes: &[[f64; 3]], axis: usize, value: f64, tol: f64) -> Vec<DirichletBc> {
-    let mut bcs = Vec::new();
-    for (node, n) in nodes.iter().enumerate() {
-        if (n[axis] - value).abs() < tol {
-            for dof_idx in 0..3_usize {
-                bcs.push(DirichletBc {
-                    dof: node * 3 + dof_idx,
-                    value: 0.0,
-                });
-            }
-        }
-    }
-    bcs
-}
-
-/// Indices of every node on the free-end face `x = l` (within `tol`).
+/// # Panics
 ///
-/// Ported verbatim from `tests/analytical_validation.rs`. Used starting
-/// step-3 to identify the cantilever's loaded/measured end face.
-fn end_face_nodes(nodes: &[[f64; 3]], l: f64, tol: f64) -> Vec<usize> {
-    nodes
+/// If no node lies on the plane. Every caller feeds the selection into a BC
+/// or a load, where an empty one fails far from its cause: a load split over
+/// zero nodes divides by zero, and a missing clamp leaves a rigid-body mode
+/// that surfaces only as "CG did not converge".
+fn nodes_on_plane(nodes: &[[f64; 3]], axis: usize, value: f64, tol: f64) -> Vec<usize> {
+    let on_plane: Vec<usize> = nodes
         .iter()
         .enumerate()
-        .filter(|(_, n)| (n[0] - l).abs() < tol)
+        .filter(|(_, n)| (n[axis] - value).abs() < tol)
         .map(|(i, _)| i)
-        .collect()
+        .collect();
+    assert!(
+        !on_plane.is_empty(),
+        "nodes_on_plane: none of the {} nodes lies within tol = {tol:e} of the \
+         plane x[{axis}] = {value}",
+        nodes.len(),
+    );
+    on_plane
 }
 
-/// Distribute a transverse shear resultant `f_mag` (in -y) equally over the
-/// `end` nodes — a set of nodal point loads whose resultant is exactly
-/// `-f_mag` at `x = l`. By Saint-Venant the equal split is immaterial to the
-/// tip deflection (only the resultant matters far from the end).
-///
-/// Ported verbatim from `tests/analytical_validation.rs`. Used starting
-/// step-3 to load the cantilever's free end.
-fn distributed_tip_load(end: &[usize], f_mag: f64) -> Vec<(usize, f64)> {
-    let per = f_mag / end.len() as f64;
-    end.iter().map(|&n| (n * 3 + 1, -per)).collect()
-}
-
-/// Compute von Mises stress from a 3x3 Cauchy stress tensor.
-///
-/// Ported verbatim from `tests/analytical_validation.rs`. Used starting
-/// step-15/16 to track the peak von Mises across the plate-with-hole
-/// refinement sequence (compared against the analytical Kirsch SCF).
-fn von_mises_of_tensor(s: &[[f64; 3]; 3]) -> f64 {
-    let (s11, s22, s33) = (s[0][0], s[1][1], s[2][2]);
-    let (s12, s23, s13) = (s[0][1], s[1][2], s[0][2]);
-    let v = 0.5 * ((s11 - s22).powi(2) + (s22 - s33).powi(2) + (s33 - s11).powi(2))
-        + 3.0 * (s12.powi(2) + s23.powi(2) + s13.powi(2));
-    v.sqrt()
+/// Clamp BC: the harness's [`dirichlet_fix_face`], refusing an empty plane as
+/// [`nodes_on_plane`] does.
+fn dirichlet_clamp_plane(
+    nodes: &[[f64; 3]],
+    axis: usize,
+    value: f64,
+    tol: f64,
+) -> Vec<DirichletBc> {
+    let clamp = dirichlet_fix_face(nodes, axis, value, tol);
+    assert!(
+        !clamp.is_empty(),
+        "dirichlet_clamp_plane: none of the {} nodes lies within tol = {tol:e} \
+         of the plane x[{axis}] = {value}",
+        nodes.len(),
+    );
+    clamp
 }
 
 // ─── step-1/2: pure, no-FEA convergence-study helpers ──────────────────────
 //
-// `loglog_slope` and `characteristic_size_from_volume` have no FEA or gmsh
-// dependency: they are exercised directly by the tests below.
+// `loglog_slope` has no FEA or gmsh dependency: it is exercised directly by
+// the tests below.
 
 /// Least-squares slope of `ln(error)` vs `ln(dof)` over `points` (`(dof,
 /// error)` pairs in element order) — the convergence-rate exponent of an
@@ -276,20 +217,6 @@ fn loglog_slope(points: &[(f64, f64)]) -> f64 {
          Σ(x-x̄)² == 0, slope is undefined; see preconditions in the doc above",
     );
     num / den
-}
-
-/// Cube-root "characteristic edge length" proxy for a tetrahedron of volume
-/// `v`: `(6·v)^(1/3)`.
-///
-/// `6·v` undoes the canonical tet-volume formula `V = |det J| / 6` for a
-/// unit-edge reference tet (see [`tet_volume_p1`]'s doc), so this recovers a
-/// length on the same scale as the mesh's actual element sizes. Feeds the
-/// per-element `current_sizes` recomputation after a Gmsh remesh: the new
-/// element volumes are known from [`tet_volume_p1`], but
-/// [`refine_marked_elements`]'s `current_sizes` argument wants a
-/// characteristic *size* per element, not a volume.
-fn characteristic_size_from_volume(v: f64) -> f64 {
-    (6.0 * v).cbrt()
 }
 
 /// On exact power-law samples `error = C · dof^(-p)`, the least-squares
@@ -340,144 +267,12 @@ fn loglog_slope_strictly_decreasing_error_sequence_is_negative() {
     );
 }
 
-/// `characteristic_size_from_volume(v) = (6·v)^(1/3)` is the cube-root "edge
-/// length" proxy that undoes the canonical tet-volume formula `V = |det J| /
-/// 6` for a unit reference tet. Pinned at the canonical unit tet (`V = 1/6`
-/// ⇒ size `1.0`) and the edge-doubled tet (`V = 8/6` ⇒ size `2.0`, mirroring
-/// `tet_volume_p1`'s own `V ∝ L³` scaling pin in `src/result.rs`).
-#[test]
-fn characteristic_size_from_volume_recovers_cube_root_edge_proxy_for_known_tet_volume() {
-    let unit = characteristic_size_from_volume(1.0 / 6.0);
-    assert!(
-        (unit - 1.0).abs() < 1e-12,
-        "characteristic_size_from_volume(1/6) = {unit}, expected 1.0 (unit tet)",
-    );
-
-    let doubled = characteristic_size_from_volume(8.0 / 6.0);
-    assert!(
-        (doubled - 2.0).abs() < 1e-12,
-        "characteristic_size_from_volume(8/6) = {doubled}, expected 2.0 (edge-doubled tet)",
-    );
-}
-
 // ─── step-4: FeaAdaptiveProblem — real solve → estimate wiring ─────────────
 //
 // GREEN (this commit): defines `FeaAdaptiveProblem` and wires
 // `AdaptiveProblem::solve_and_estimate` through the real pipeline. `refine`
 // is a `todo!()` stub until step-6 — step-3/4 is scoped to
 // `solve_and_estimate` only (see plan step-5/6 for `refine`).
-
-/// Gather the 12 element DOFs (`[u_x,u_y,u_z]` per corner) for a P1 tet from
-/// the global displacement vector, in element-local node order.
-///
-/// Ported verbatim from `tests/analytical_validation.rs`.
-fn gather_u_p1(u: &[f64], conn: &[usize; 4]) -> [f64; 12] {
-    let mut ue = [0.0_f64; 12];
-    for (k, &node) in conn.iter().enumerate() {
-        ue[3 * k] = u[3 * node];
-        ue[3 * k + 1] = u[3 * node + 1];
-        ue[3 * k + 2] = u[3 * node + 2];
-    }
-    ue
-}
-
-/// Deduplicate Dirichlet BCs (`apply_dirichlet_row_elimination` panics on
-/// duplicate DOF indices in debug builds).
-///
-/// Ported verbatim from `tests/analytical_validation.rs`.
-fn dedup_bcs(bcs: &mut Vec<DirichletBc>) {
-    bcs.sort_by_key(|bc| bc.dof);
-    if cfg!(debug_assertions) {
-        for w in bcs.windows(2) {
-            if w[0].dof == w[1].dof {
-                assert_eq!(
-                    w[0].value, w[1].value,
-                    "dedup_bcs: conflicting values at DOF {} ({} vs {})",
-                    w[0].dof, w[0].value, w[1].value,
-                );
-            }
-        }
-    }
-    bcs.dedup_by_key(|bc| bc.dof);
-}
-
-/// Assemble, apply BCs, and CG-solve a P1 tetrahedral FEA system. Uses
-/// `SolverMode::Deterministic` for bit-stable, CI-safe results.
-///
-/// Ported verbatim from `tests/analytical_validation.rs::solve_p1_pipeline`
-/// — the exact pipeline shape [`FeaAdaptiveProblem::solve_and_estimate`]
-/// reuses.
-///
-/// # Returns
-///
-/// Displacement vector `u` of length `3 * nodes.len()`.
-fn solve_p1_pipeline(
-    nodes: &[[f64; 3]],
-    conns: &[[usize; 4]],
-    bcs: &mut Vec<DirichletBc>,
-    point_loads: &[(usize, f64)],
-    mat: &IsotropicElastic,
-) -> Vec<f64> {
-    let n_nodes = nodes.len();
-    let ndof = 3 * n_nodes;
-
-    let ke_list: Vec<ElementStiffness> = conns
-        .iter()
-        .map(|conn| {
-            let elem_nodes: Vec<[f64; 3]> = conn.iter().map(|&i| nodes[i]).collect();
-            element_stiffness(ElementOrder::P1, &elem_nodes, mat)
-        })
-        .collect();
-
-    let elements: Vec<AssemblyElement<'_>> = conns
-        .iter()
-        .zip(ke_list.iter())
-        .enumerate()
-        .map(|(i, (conn, ke))| AssemblyElement {
-            id: i,
-            connectivity: conn.as_slice(),
-            k_e: ke,
-        })
-        .collect();
-
-    let mut k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
-
-    let mut f = vec![0.0_f64; ndof];
-    for &(dof, val) in point_loads {
-        f[dof] += val;
-    }
-
-    dedup_bcs(bcs);
-    apply_dirichlet_row_elimination(&mut k, &mut f, bcs);
-
-    let opts = CgSolverOptions::default();
-    let result: CgResult = solve_cg(&k, &f, opts, SolverMode::Deterministic);
-    assert!(
-        result.converged,
-        "solve_p1_pipeline: CG did not converge (iterations={})",
-        result.iterations,
-    );
-    result.u().to_vec()
-}
-
-/// One characteristic size per element of `(nodes, conns)`, in element
-/// order, via [`characteristic_size_from_volume`] of each tet's
-/// [`tet_volume_p1`].
-///
-/// Shared by [`FeaAdaptiveProblem::new`] (seeds `current_sizes` from the
-/// initial mesh) and `AdaptiveProblem::refine` (recomputes it from the
-/// post-remesh mesh, starting step-6) — the same characteristic-size
-/// definition must be used both times so `current_sizes` stays meaningful
-/// across a refine.
-fn current_sizes_from_nodes_conns(nodes: &[[f64; 3]], conns: &[[usize; 4]]) -> Vec<f64> {
-    conns
-        .iter()
-        .map(|c| {
-            let elem_nodes = [nodes[c[0]], nodes[c[1]], nodes[c[2]], nodes[c[3]]];
-            characteristic_size_from_volume(tet_volume_p1(&elem_nodes))
-        })
-        .collect()
-}
 
 /// Pack `(nodes, conns)` (the procedural [`box_p1_mesh`] output format) into
 /// a [`VolumeMesh`] (`f32` flat vertices + `u32` flat tet indices, `P1`
@@ -517,8 +312,8 @@ fn volume_mesh_from_nodes_conns(nodes: &[[f64; 3]], conns: &[[usize; 4]]) -> Vol
 /// returning (and remaps `conns` to the compacted indices). A real Gmsh
 /// remesh can emit boundary vertices that survive `classify_surfaces` but
 /// are not incident to any volume tet — the same orphaned-vertex artifact
-/// `reify_solver_elastic::volume_refine::project_volume_to_surface_vertices`
-/// already guards against (there, via an `f64::INFINITY` sentinel; here, via
+/// `reify_kernel_gmsh::BackgroundSizeField::from_tet_mesh` already tolerates
+/// (there, by reading sizes only at vertices a tet references; here, by
 /// dropping the vertex outright). Left in `nodes`, an orphaned vertex gets no
 /// stiffness-matrix contribution at all, silently inflating `n_dofs` and — if
 /// any Dirichlet BC or point load ever targets it — panicking downstream in
@@ -599,7 +394,7 @@ type LoadsFn = Box<dyn Fn(&[[f64; 3]]) -> Vec<(usize, f64)>>;
 /// [`refine_marked_elements`] calls): node indices are NOT preserved across
 /// a refine. `bcs_fn`/`loads_fn` are therefore closures over the CURRENT
 /// node *positions*, re-evaluated fresh on every `solve_and_estimate` call —
-/// mirroring [`dirichlet_fix_face`]/[`distributed_tip_load`]'s own
+/// mirroring [`dirichlet_clamp_plane`]/[`distributed_tip_load`]'s own
 /// position-based (not index-based) contract.
 struct FeaAdaptiveProblem {
     /// Current volume mesh (`P1` tets). Replaced wholesale by `refine`.
@@ -610,8 +405,7 @@ struct FeaAdaptiveProblem {
     surface: Mesh,
     material: IsotropicElastic,
     /// One characteristic size per element of `volume_mesh`, in element
-    /// order; recomputed after every remesh via
-    /// [`characteristic_size_from_volume`].
+    /// order; recomputed after every remesh via [`tet_mean_edge_lengths`].
     current_sizes: Vec<f64>,
     meshing_options: MeshingOptions,
     bcs_fn: BcsFn,
@@ -632,9 +426,8 @@ struct FeaAdaptiveProblem {
 impl FeaAdaptiveProblem {
     /// Build a problem from an initial `(nodes, conns)` mesh (the procedural
     /// [`box_p1_mesh`] output format). `current_sizes` is computed fresh
-    /// from each element's volume via [`characteristic_size_from_volume`],
-    /// so it is correct from the very first solve — not just after the
-    /// first `refine`.
+    /// via [`tet_mean_edge_lengths`], so it is correct from the very first
+    /// solve — not just after the first `refine`.
     fn new(
         nodes: &[[f64; 3]],
         conns: &[[usize; 4]],
@@ -648,7 +441,7 @@ impl FeaAdaptiveProblem {
             volume_mesh: volume_mesh_from_nodes_conns(nodes, conns),
             surface,
             material,
-            current_sizes: current_sizes_from_nodes_conns(nodes, conns),
+            current_sizes: tet_mean_edge_lengths(nodes, conns),
             meshing_options,
             bcs_fn,
             loads_fn,
@@ -660,13 +453,13 @@ impl FeaAdaptiveProblem {
 impl AdaptiveProblem for FeaAdaptiveProblem {
     type Error = RefineError;
 
-    fn solve_and_estimate(&mut self) -> AdaptiveEstimate {
+    fn solve_and_estimate(&mut self) -> Result<AdaptiveEstimate, Self::Error> {
         let (nodes, conns) = nodes_conns_from_volume_mesh(&self.volume_mesh);
         let n_nodes = nodes.len();
 
-        let mut bcs = (self.bcs_fn)(&nodes);
+        let bcs = (self.bcs_fn)(&nodes);
         let point_loads = (self.loads_fn)(&nodes);
-        let u = solve_p1_pipeline(&nodes, &conns, &mut bcs, &point_loads, &self.material);
+        let u = solve_p1_pipeline(&nodes, &conns, bcs, &point_loads, &self.material);
 
         let mut per_stress: Vec<[[f64; 3]; 3]> = Vec::with_capacity(conns.len());
         let mut per_volume: Vec<f64> = Vec::with_capacity(conns.len());
@@ -695,11 +488,12 @@ impl AdaptiveProblem for FeaAdaptiveProblem {
         let zz = compute_zz_indicator(&stress_elements, &self.volume_mesh, &self.material);
         self.last_nodal_stress = recover_nodal_stress_p1(n_nodes, &stress_elements);
 
-        AdaptiveEstimate {
-            global_indicator: zz.global_relative_energy_error,
+        Ok(AdaptiveEstimate {
+            relative_error: zz.global_relative_energy_error,
             per_element: zz.per_element,
             n_dofs: 3 * n_nodes,
-        }
+            qoi: None,
+        })
     }
 
     fn refine(&mut self, marked: &[usize]) -> Result<(), Self::Error> {
@@ -711,7 +505,7 @@ impl AdaptiveProblem for FeaAdaptiveProblem {
             &self.meshing_options,
         )?;
         let (nodes, conns) = nodes_conns_from_volume_mesh(&refined);
-        self.current_sizes = current_sizes_from_nodes_conns(&nodes, &conns);
+        self.current_sizes = tet_mean_edge_lengths(&nodes, &conns);
         self.volume_mesh = refined;
         Ok(())
     }
@@ -732,43 +526,6 @@ fn dummy_surface() -> Mesh {
     }
 }
 
-/// Prescribe the full 3-DOF displacement `field(x)` on every node lying on
-/// any of the six bounding planes of `[0,lx]x[0,ly]x[0,lz]` (within `tol`).
-///
-/// Ported verbatim from `tests/analytical_validation.rs`. Used starting
-/// step-3 for the Zienkiewicz constant-strain patch-test fixture:
-/// prescribing the exact linear field `u = (gamma·y, 0, 0)` on the whole
-/// boundary makes the interior solution that same field (P1 tets represent
-/// it exactly), yielding a uniform stress state and — the property this
-/// suite's patch test checks — a ~zero Z-Z indicator.
-fn dirichlet_prescribe_boundary_field(
-    nodes: &[[f64; 3]],
-    lx: f64,
-    ly: f64,
-    lz: f64,
-    tol: f64,
-    field: impl Fn([f64; 3]) -> [f64; 3],
-) -> Vec<DirichletBc> {
-    let mut bcs = Vec::new();
-    for (node, &p) in nodes.iter().enumerate() {
-        let on_boundary = p[0].abs() < tol
-            || (p[0] - lx).abs() < tol
-            || p[1].abs() < tol
-            || (p[1] - ly).abs() < tol
-            || p[2].abs() < tol
-            || (p[2] - lz).abs() < tol;
-        if on_boundary {
-            for (dof_idx, &val) in field(p).iter().enumerate() {
-                bcs.push(DirichletBc {
-                    dof: node * 3 + dof_idx,
-                    value: val,
-                });
-            }
-        }
-    }
-    bcs
-}
-
 /// Cantilever-style box fixture: `[0,2]x[0,1]x[0,1]`, clamped at `x=0`,
 /// distributed shear load at the free end `x=2`. A non-uniform (bending)
 /// stress state, exercising the "real" (not patch-test) wiring path.
@@ -785,9 +542,9 @@ fn cantilever_box_problem() -> FeaAdaptiveProblem {
         dummy_surface(),
         mat,
         MeshingOptions::default(),
-        Box::new(move |ns: &[[f64; 3]]| dirichlet_fix_face(ns, 0, 0.0, tol_x)),
+        Box::new(move |ns: &[[f64; 3]]| dirichlet_clamp_plane(ns, 0, 0.0, tol_x)),
         Box::new(move |ns: &[[f64; 3]]| {
-            let end = end_face_nodes(ns, 2.0, tol_x);
+            let end = nodes_on_plane(ns, 0, 2.0, tol_x);
             distributed_tip_load(&end, 1.0)
         }),
     )
@@ -828,7 +585,7 @@ fn fea_adaptive_problem_solve_and_estimate_matches_mesh_shape_under_nonuniform_s
     let n_nodes = 5 * 3 * 3; // (nx+1)*(ny+1)*(nz+1) for nx=4,ny=2,nz=2
     let n_elements = 6 * 4 * 2 * 2; // 6 tets per hex cell
 
-    let estimate = problem.solve_and_estimate();
+    let estimate = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
 
     assert_eq!(
         estimate.n_dofs,
@@ -841,15 +598,15 @@ fn fea_adaptive_problem_solve_and_estimate_matches_mesh_shape_under_nonuniform_s
         "per_element must have one entry per mesh element",
     );
     assert!(
-        estimate.global_indicator.is_finite(),
-        "global_indicator must be finite, got {}",
-        estimate.global_indicator,
+        estimate.relative_error.is_finite(),
+        "relative_error must be finite, got {}",
+        estimate.relative_error,
     );
     assert!(
-        estimate.global_indicator > 0.0,
+        estimate.relative_error > 0.0,
         "cantilever bending is a non-uniform stress state, so the ZZ \
          indicator must be strictly positive; got {}",
-        estimate.global_indicator,
+        estimate.relative_error,
     );
 }
 
@@ -864,19 +621,19 @@ fn fea_adaptive_problem_solve_and_estimate_matches_mesh_shape_under_nonuniform_s
 fn fea_adaptive_problem_solve_and_estimate_patch_test_yields_near_zero_indicator() {
     let mut problem = patch_test_box_problem();
 
-    let estimate = problem.solve_and_estimate();
+    let estimate = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
 
     // Conservative bound: CG converges to 1e-8 relative residual and the
     // patch-test property is coordinate-perturbation-agnostic (it holds for
     // any conforming P1 tessellation, so the VolumeMesh's f32 vertex
-    // rounding does not break it) — the residual global_indicator should sit
+    // rounding does not break it) — the residual relative_error should sit
     // many orders below this eps, dominated by CG's own tolerance.
     let eps = 1e-4;
     assert!(
-        estimate.global_indicator.abs() <= eps,
+        estimate.relative_error.abs() <= eps,
         "Zienkiewicz patch test: prescribing an exact linear field on the \
          whole boundary must yield a ~zero global indicator; got {} (eps={eps})",
-        estimate.global_indicator,
+        estimate.relative_error,
     );
 }
 
@@ -887,58 +644,19 @@ fn fea_adaptive_problem_solve_and_estimate_patch_test_yields_near_zero_indicator
 // runtime (a legitimate RED: the test binary compiles, this ONE test fails).
 // GREEN lands in step-6.
 
-/// Closed-surface box mesh `[0,Lx] x [0,Ly] x [0,Lz]` (8 vertices, 12
-/// outward-winding triangles). Generalizes the unit-cube fixture from
-/// `crates/reify-kernel-gmsh/tests/refine_volume_tests.rs` to arbitrary box
-/// dimensions; winding convention copied verbatim. Needed starting step-5:
-/// unlike the step-3/4 `dummy_surface` placeholder (never touched by
-/// `solve_and_estimate`), `refine` performs a REAL remesh from `surface`, so
-/// a genuine closed, outward-wound boundary is required.
-fn box_surface_mesh(lx: f64, ly: f64, lz: f64) -> Mesh {
-    let (lxf, lyf, lzf) = (lx as f32, ly as f32, lz as f32);
-    Mesh {
-        #[rustfmt::skip]
-        vertices: vec![
-            0.0,  0.0,  0.0, // 0
-            lxf,  0.0,  0.0, // 1
-            lxf,  lyf,  0.0, // 2
-            0.0,  lyf,  0.0, // 3
-            0.0,  0.0,  lzf, // 4
-            lxf,  0.0,  lzf, // 5
-            lxf,  lyf,  lzf, // 6
-            0.0,  lyf,  lzf, // 7
-        ],
-        #[rustfmt::skip]
-        indices: vec![
-            // -Z bottom (outward = -Z, CW from +Z view)
-            0, 2, 1,  0, 3, 2,
-            // +Z top
-            4, 5, 6,  4, 6, 7,
-            // -Y front
-            0, 1, 5,  0, 5, 4,
-            // +Y back
-            3, 7, 6,  3, 6, 2,
-            // -X left
-            0, 4, 7,  0, 7, 3,
-            // +X right
-            1, 2, 6,  1, 6, 5,
-        ],
-        normals: None,
-    }
-}
-
 /// Seed an initial [`VolumeMesh`] from a closed `surface` via a UNIFORM
-/// per-vertex size field — the real-gmsh counterpart to the procedural
+/// background size field — the real-gmsh counterpart to the procedural
 /// [`box_p1_mesh`] fixtures above.
 ///
 /// `refine` performs a full remesh FROM `surface` (see
-/// `reify_solver_elastic::volume_refine`'s module doc), and its nearest-
-/// surface-vertex size projection is only meaningful when the mesh being
-/// refined already came from that same surface — established by
-/// `tests/volume_refine_tests.rs::localized_size_reduction_refines_marked_region_only`,
-/// which seeds via `GmshKernel::mesh_to_volume` rather than a procedural
-/// mesh. A uniform size field is the initial-seed equivalent of that
-/// baseline call.
+/// `reify_solver_elastic::volume_refine`'s module doc) under a background
+/// size field built on the current volume mesh's own tets, and a background
+/// field only sizes the region its tets cover. Seeding from that same
+/// `surface` makes the seed fill exactly the region `surface` bounds, so
+/// every point gmsh queries for a size during a refine lies inside some field
+/// tet — the field-support argument `volume_refine::boundary_surface_mesh`'s
+/// doc makes for the realized path, where the surface is extracted from the
+/// volume mesh instead.
 ///
 /// # Panics
 ///
@@ -950,10 +668,58 @@ fn seed_volume_from_surface(
     uniform_size: f64,
     options: &MeshingOptions,
 ) -> VolumeMesh {
-    let n_surf_verts = surface.vertices.len() / 3;
-    let sizes = vec![uniform_size; n_surf_verts];
-    refine_volume_with_size_field(surface, &sizes, options, ElementOrderTag::P1)
+    let size_field = uniform_field_over_aabb(surface, uniform_size);
+    refine_volume_with_size_field(surface, &size_field, options, ElementOrderTag::P1)
         .expect("seed_volume_from_surface: initial gmsh mesh must succeed")
+}
+
+/// A uniform [`BackgroundSizeField`] of `size` over `surface`'s axis-aligned
+/// bounding box, as the 6-tet Kuhn decomposition of that box.
+///
+/// The box covers everything gmsh meshes, so every size comes from the field
+/// itself rather than from gmsh extending the sizing mesh by its nearest node,
+/// which is what it does outside one (pinned by reify-kernel-gmsh's
+/// `the_region_outside_a_partial_sizing_mesh_takes_the_nearest_hint_not_the_cap`).
+/// A uniform field needs no more resolution than six tets.
+fn uniform_field_over_aabb(surface: &Mesh, size: f64) -> BackgroundSizeField {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for xyz in surface.vertices.chunks_exact(3) {
+        for a in 0..3 {
+            lo[a] = lo[a].min(xyz[a]);
+            hi[a] = hi[a].max(xyz[a]);
+        }
+    }
+    // Corner order matches `kuhn_6tet_unit_cube_vm`: a CCW ring per z-level.
+    let corners = [
+        [lo[0], lo[1], lo[2]],
+        [hi[0], lo[1], lo[2]],
+        [hi[0], hi[1], lo[2]],
+        [lo[0], hi[1], lo[2]],
+        [lo[0], lo[1], hi[2]],
+        [hi[0], lo[1], hi[2]],
+        [hi[0], hi[1], hi[2]],
+        [lo[0], hi[1], hi[2]],
+    ];
+    let vm = VolumeMesh {
+        vertices: corners.iter().flatten().copied().collect(),
+        #[rustfmt::skip]
+        connectivity: VolumeConnectivity::Tet {
+            indices: vec![
+                0, 1, 2, 6,
+                0, 1, 5, 6,
+                0, 3, 2, 6,
+                0, 3, 7, 6,
+                0, 4, 5, 6,
+                0, 4, 7, 6,
+            ],
+            order: ElementOrderTag::P1,
+        },
+        normals: None,
+        boundary: None,
+    };
+    BackgroundSizeField::from_tet_mesh(&vm, &vec![size; corners.len()])
+        .expect("uniform_field_over_aabb: a uniform field over the AABB must be valid")
 }
 
 /// Centroid of tet element `conn` over `nodes`.
@@ -998,16 +764,15 @@ fn nearest_element_size_at(
 /// `(element_index, centroid)` satisfies `in_region` — the region-averaged
 /// counterpart to [`nearest_element_size_at`]'s single-point sample.
 ///
-/// A single far element's characteristic size is sensitive to exactly where
-/// it lands within gmsh's size-field interpolation: [`box_surface_mesh`] has
-/// only 8 vertices, so the size hints `refine_marked_elements` projects onto
-/// the surface are necessarily coarse, and a lone sample point can pick up
-/// more of that coarse interpolation's gradient than the "roughly unchanged"
-/// claim intends. Averaging over a whole region is the same robust
-/// methodology `tests/volume_refine_tests.rs::avg_tet_edge_in_region_x_ge`
-/// already relies on for its own "unmarked region roughly unchanged" check —
-/// against that identical 8-vertex box surface, the regional average holds
-/// within tolerance even though a single-point sample would not.
+/// A single element's characteristic size depends on exactly where it lands
+/// in the independent tetrahedralization gmsh builds on every remesh: the
+/// size hints reach gmsh as a per-vertex background field over the
+/// pre-refine mesh's tets (each vertex taking the MIN of its incident
+/// elements' hints), so an element near a marked region samples that field's
+/// gradient, and element sizes scatter around the target even where the
+/// field is flat. Averaging over a whole region is the same methodology
+/// `tests/volume_refine_tests.rs::mean_tet_edge_where` relies on for its own
+/// far-band "unmarked region roughly unchanged" check.
 ///
 /// # Panics
 ///
@@ -1040,7 +805,7 @@ fn avg_size_in_region(
 /// [`mark_dorfler`] marks a geometrically-coherent subset there.
 fn refine_test_box_problem() -> FeaAdaptiveProblem {
     let (lx, ly, lz) = (1.0_f64, 1.0, 1.0);
-    let surface = box_surface_mesh(lx, ly, lz);
+    let surface = prismatic_box_mesh(lx as f32, ly as f32, lz as f32);
     let options = MeshingOptions {
         mesh_size: Some(0.25),
         deterministic: true,
@@ -1048,7 +813,7 @@ fn refine_test_box_problem() -> FeaAdaptiveProblem {
     };
     let volume = seed_volume_from_surface(&surface, 0.25, &options);
     let (nodes, conns) = nodes_conns_from_volume_mesh(&volume);
-    let tol_x = 0.05;
+    let tol_x = on_plane_tol(&surface);
     let material = IsotropicElastic {
         youngs_modulus: 1.0,
         poisson_ratio: 0.3,
@@ -1059,9 +824,9 @@ fn refine_test_box_problem() -> FeaAdaptiveProblem {
         surface,
         material,
         options,
-        Box::new(move |ns: &[[f64; 3]]| dirichlet_fix_face(ns, 0, 0.0, tol_x)),
+        Box::new(move |ns: &[[f64; 3]]| dirichlet_clamp_plane(ns, 0, 0.0, tol_x)),
         Box::new(move |ns: &[[f64; 3]]| {
-            let end = end_face_nodes(ns, lx, tol_x);
+            let end = nodes_on_plane(ns, 0, lx, tol_x);
             distributed_tip_load(&end, 1.0)
         }),
     )
@@ -1083,7 +848,7 @@ fn fea_adaptive_problem_refine_shrinks_marked_region_grows_mesh() {
     }
 
     let mut problem = refine_test_box_problem();
-    let estimate = problem.solve_and_estimate();
+    let estimate = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
     let marked = mark_dorfler(&estimate.per_element, DORFLER_THETA);
     assert!(
         !marked.is_empty(),
@@ -1151,12 +916,16 @@ fn fea_adaptive_problem_refine_shrinks_marked_region_grows_mesh() {
 /// the boundary surface (there is no incremental/local-split path), so gmsh
 /// regenerates an independent tetrahedralization on every call. The
 /// far-region average size is therefore only heuristically stable, and a
-/// fixed ±25% band on an 8-vertex box surface with coarse size hints is
+/// fixed ±25% band on a coarse (`mesh_size = 0.25`) unit box — where each
+/// vertex of a marked element takes that element's halved hint, so the fine
+/// region reaches up to one coarse element past the marked set — is
 /// plausibly flaky across gmsh versions/platforms — being in the always-on
 /// set would turn any such flake into a recurring red gate. The
 /// version-independent claims (element count strictly grows, marked-region
 /// size strictly shrinks) already carry the CI gate above; this on-demand
-/// check adds the softer regional-stability claim without that risk.
+/// check adds the softer regional-stability claim without that risk. Its
+/// band and its `FAR_REGION_X` predate #7447's background-field refiner;
+/// re-measuring them is task #7891.
 #[test]
 #[ignore = "flaky: far-region average characteristic size after a full gmsh \
             remesh-from-surface is only heuristically stable across gmsh \
@@ -1169,7 +938,7 @@ fn fea_adaptive_problem_refine_far_region_size_roughly_unchanged() {
     }
 
     let mut problem = refine_test_box_problem();
-    let estimate = problem.solve_and_estimate();
+    let estimate = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
     let marked = mark_dorfler(&estimate.per_element, DORFLER_THETA);
     assert!(
         !marked.is_empty(),
@@ -1182,10 +951,9 @@ fn fea_adaptive_problem_refine_far_region_size_roughly_unchanged() {
         is_marked[m] = true;
     }
 
-    // "Far" region: the domain half opposite the x=0 clamp (mirroring
-    // tests/volume_refine_tests.rs's own half-domain x >= 0.5 split), which
-    // for this cantilever-bending fixture is far from where mark_dorfler
-    // concentrates its top-indicator elements. See avg_size_in_region's doc
+    // "Far" region: the domain half opposite the x=0 clamp, which for this
+    // cantilever-bending fixture is far from where mark_dorfler concentrates
+    // its top-indicator elements. See avg_size_in_region's doc
     // for why this must be a region average, not a single-point sample.
     const FAR_REGION_X: f64 = 0.5;
     let far_region = |e: usize, c: [f64; 3]| c[0] >= FAR_REGION_X && !is_marked[e];
@@ -1232,7 +1000,7 @@ fn fea_adaptive_problem_refine_far_region_size_roughly_unchanged() {
 // own control flow.
 
 /// Wraps an [`AdaptiveProblem`] and records every `solve_and_estimate`
-/// call's `global_indicator` into `history`, in iteration order — the
+/// call's `relative_error` into `history`, in iteration order — the
 /// instrumented wrapper [`run_adaptive_refinement`] is driven through below
 /// so the per-iteration trajectory (not just the final status) can be
 /// asserted.
@@ -1253,15 +1021,35 @@ impl<P: AdaptiveProblem> RecordingProblem<P> {
 impl<P: AdaptiveProblem> AdaptiveProblem for RecordingProblem<P> {
     type Error = P::Error;
 
-    fn solve_and_estimate(&mut self) -> AdaptiveEstimate {
-        let estimate = self.inner.solve_and_estimate();
-        self.history.push(estimate.global_indicator);
-        estimate
+    fn solve_and_estimate(&mut self) -> Result<AdaptiveEstimate, Self::Error> {
+        let estimate = self.inner.solve_and_estimate()?;
+        self.history.push(estimate.relative_error);
+        Ok(estimate)
     }
 
     fn refine(&mut self, marked: &[usize]) -> Result<(), Self::Error> {
         self.inner.refine(marked)
     }
+}
+
+/// A budgeted gate's run must spend its whole refinement budget: end on the
+/// iteration cap with one solve per refine plus the seed solve. A loop that
+/// stalls or trips another budget earlier is the weakened gate, not a pass.
+fn assert_full_budget_ran(status: &ConvergenceStatus, history: &[f64], budget: &RefinementBudget) {
+    assert_eq!(
+        *status,
+        ConvergenceStatus::NotConverged {
+            reason: BudgetReason::MaxIterations
+        },
+        "the loop must end on the iteration cap; history: {history:?}",
+    );
+    assert_eq!(
+        history.len(),
+        budget.max_refinement_iterations + 1,
+        "expected {} refine(s), got {} solve(s): {history:?}",
+        budget.max_refinement_iterations,
+        history.len(),
+    );
 }
 
 /// Real-gmsh cantilever fixture for the smooth-control convergence study:
@@ -1274,22 +1062,24 @@ impl<P: AdaptiveProblem> AdaptiveProblem for RecordingProblem<P> {
 ///
 /// `mesh_size = 0.25` is not an arbitrary choice: it is the specific
 /// resolution measured during impl to give a genuine (non-noise) global-
-/// indicator drop on the FIRST Dörfler refine — currently ≈15%, though the
-/// absolute indicator values move whenever the mesher is recalibrated, which
-/// is why callers key their targets off a measured seed rather than off a
-/// number quoted here. Coarser/finer meshes and other θ values were also
-/// measured and
-/// found noisier (the volume-weighted-average ZZ recovery is not the full
-/// SPR scheme — see `error_estimator.rs`'s module doc — and a full remesh
-/// from surface regenerates an independent tetrahedralization each refine,
-/// so the global indicator does not decrease monotonically over MANY
-/// iterations at CI-affordable resolution); this fixture's role is the
-/// cheap, always-on "one clean refine converges" sanity check, not a deep
-/// rate study (that is step-9/10's `#[ignore]`'d heavy test).
+/// indicator drop on the FIRST Dörfler refine — 31.1% since #7890 (0.3412 ->
+/// 0.2350, 761 -> 2403 tets; 41.9% under #7447's `(6V)^(1/3)` size proxy,
+/// ≈15% before #7447), though the absolute
+/// indicator values move whenever the mesher is recalibrated, which is why
+/// callers key their targets off a measured seed rather than off a number
+/// quoted here. Coarser/finer meshes and other θ values were also measured
+/// before #7447 and found noisier (the volume-weighted-average ZZ recovery
+/// is not the full SPR scheme — see `error_estimator.rs`'s module doc — and
+/// a full remesh from surface regenerates an independent tetrahedralization
+/// each refine, so the global indicator did not decrease monotonically over
+/// MANY iterations at CI-affordable resolution; the post-#7447 rate study's
+/// DOF-bounded sequences do). This fixture's role is the cheap, always-on "one
+/// clean refine converges" sanity check, not a deep rate study (that is
+/// step-9/10's `#[ignore]`'d heavy test).
 fn cantilever_gmsh_problem() -> FeaAdaptiveProblem {
     let (lx, ly, lz) = (2.0_f64, 1.0, 1.0);
     let mesh_size = 0.25_f64;
-    let surface = box_surface_mesh(lx, ly, lz);
+    let surface = prismatic_box_mesh(lx as f32, ly as f32, lz as f32);
     let options = MeshingOptions {
         mesh_size: Some(mesh_size),
         deterministic: true,
@@ -1297,7 +1087,7 @@ fn cantilever_gmsh_problem() -> FeaAdaptiveProblem {
     };
     let volume = seed_volume_from_surface(&surface, mesh_size, &options);
     let (nodes, conns) = nodes_conns_from_volume_mesh(&volume);
-    let tol_x = 0.0625;
+    let tol_x = on_plane_tol(&surface);
     let material = IsotropicElastic {
         youngs_modulus: 1.0,
         poisson_ratio: 0.3,
@@ -1308,9 +1098,9 @@ fn cantilever_gmsh_problem() -> FeaAdaptiveProblem {
         surface,
         material,
         options,
-        Box::new(move |ns: &[[f64; 3]]| dirichlet_fix_face(ns, 0, 0.0, tol_x)),
+        Box::new(move |ns: &[[f64; 3]]| dirichlet_clamp_plane(ns, 0, 0.0, tol_x)),
         Box::new(move |ns: &[[f64; 3]]| {
-            let end = end_face_nodes(ns, lx, tol_x);
+            let end = nodes_on_plane(ns, 0, lx, tol_x);
             distributed_tip_load(&end, 1.0)
         }),
     )
@@ -1339,7 +1129,9 @@ fn cantilever_gmsh_problem() -> FeaAdaptiveProblem {
 /// The 0.95 factor is what makes the trajectory non-vacuous: it must undercut
 /// the seed (else iteration 0 converges immediately) while staying above the
 /// once-refined indicator (else the budget's iteration cap trips first). The
-/// measured first-refine drop is ≈15%, so 5% leaves margin on both sides.
+/// measured first-refine drop is 31.1% since #7890 (41.9% under #7447, ≈15%
+/// before it), so the once-refined indicator sits at 0.69x the seed: 5% still
+/// undercuts the seed, and the target is still met by exactly one refine.
 #[test]
 fn cantilever_smooth_control_converges_within_few_iterations_with_monotone_drop() {
     if !reify_kernel_gmsh::GMSH_AVAILABLE {
@@ -1359,7 +1151,7 @@ fn cantilever_smooth_control_converges_within_few_iterations_with_monotone_drop(
     // [`convergence_status_reports_converged_when_target_is_reachable_immediately`],
     // and avoids a second full gmsh remesh + FEA solve + ZZ recovery.
     let mut inner = cantilever_gmsh_problem();
-    let seed_indicator = inner.solve_and_estimate().global_indicator;
+    let seed_indicator = inner.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors").relative_error;
 
     let mut problem = RecordingProblem::new(inner);
     let budget = RefinementBudget {
@@ -1409,7 +1201,7 @@ fn cantilever_smooth_control_converges_within_few_iterations_with_monotone_drop(
 // gap its meaning" (see the module doc's part (c)): drive a MULTI-iteration
 // adaptive sequence and a MULTI-iteration uniform sequence (mark every
 // element every step) from the SAME coarse cantilever, fit [`loglog_slope`]
-// to each sequence's `(dof, global_indicator)` pairs, and assert both trend
+// to each sequence's `(dof, relative_error)` pairs, and assert both trend
 // down and the adaptive rate is not materially worse than the uniform rate on
 // this smooth solution.
 //
@@ -1418,45 +1210,57 @@ fn cantilever_smooth_control_converges_within_few_iterations_with_monotone_drop(
 // convention already used for step-1/step-3/step-7. GREEN (next commit)
 // defines it.
 //
-// # Calibration note: noise floor measured during impl
+// # Calibration note: before #7447 (task #3002 impl, 8-corner-anchor refiner)
 //
 // An empirical sweep (mesh_size 0.15-0.4, sequence lengths up to 7 points —
 // see the `project_3002_zz_indicator_noisy_across_iterations` memory note)
-// confirms `compute_zz_indicator`'s volume-weighted-average recovery,
-// combined with `refine_marked_elements`'s full-remesh-every-iteration from a
-// fixed 8-vertex surface, makes the per-iteration `global_indicator` NOISY at
-// CI-affordable resolution: individual mesh sizes can show a flat or even
-// slightly INCREASING trend (e.g. `mesh_size=0.3` measured
-// `adaptive_slope ≈ +0.034`, `uniform_slope ≈ +0.001` — neither converging),
-// and which sequence "wins" the gap is mesh-size-sensitive. This is the same
-// noise floor already documented on [`cantilever_gmsh_problem`]'s doc comment
-// (no configuration gives a clean MONOTONE multi-iteration drop).
+// found the per-iteration `relative_error` NOISY at CI-affordable resolution
+// under the refiner of the time, whose remesh honoured only the 8 box
+// corners' size hints and so was quasi-uniform: individual mesh sizes could
+// show a flat or even slightly INCREASING trend (e.g. `mesh_size=0.3`
+// measured `adaptive_slope ≈ +0.034`, `uniform_slope ≈ +0.001`), and which
+// sequence "won" the gap was mesh-size-sensitive. At `mesh_size = 0.25`, a
+// fixed 6-refine adaptive (7 points) and 2-refine uniform (3 points) sequence
+// measured `adaptive_slope ≈ -0.0545`, `uniform_slope ≈ -0.0138`. The
+// thresholds were calibrated below those values: `CLEARLY_NEGATIVE_SLOPE =
+// -0.005` and `GAP_MARGIN = 0.02` (the assertion lets adaptive be up to
+// `GAP_MARGIN` shallower than uniform). Both constants are unchanged since.
 //
-// A least-squares `loglog_slope` fit over a LONGER sequence (7 adaptive
-// points, 3 uniform points) at `mesh_size = 0.25` — the SAME resolution
-// already calibrated in step-7/8 for a clean single-step drop — recovers the
-// theory-predicted direction despite the individual-step noise: measured
-// `adaptive_slope ≈ -0.0545`, `uniform_slope ≈ -0.0138` (both comfortably
-// negative, and the adaptive rate clearly steeper). The thresholds below are
-// calibrated conservatively BELOW these measured values, not blind-tuned:
-// `CLEARLY_NEGATIVE_SLOPE = -0.005` (both measured slopes clear it by >2x)
-// and `GAP_MARGIN = 0.02` (the measured gap is ≈0.041, so the margin leaves
-// ≈50% headroom for host/gmsh-version variation while still requiring a
-// real, non-vacuous gap).
+// # Calibration note: after #7447 (background size field, DOF-bounded)
 //
-// Iteration counts are asymmetric by design: uniform marks EVERY element
-// each step (h/2 everywhere), so its element/dof count grows much faster
-// than Dörfler-marked adaptive — 3+ uniform refines pushed the default
-// `CgSolverOptions` (max_iter=1000) to non-convergence in the calibration
-// sweep at finer starting resolutions, so this test caps the uniform
-// sequence at 2 refines (3 points) while the more-slowly-growing adaptive
-// sequence safely runs 6 refines (7 points) for a more robust least-squares
-// fit.
+// Since #7447 the refiner drives gmsh from a background size field, so a
+// refine really applies h/2 at every marked element. Fixed step counts
+// became infeasible (on the #7447 branch a 6-refine adaptive run did not
+// finish in >30 min), so [`run_refinement_sequence`] stops refining once a
+// solve reaches [`RATE_STUDY_MAX_DOFS`]. Measured 2026-10-06 under #7890's
+// mean-edge size proxy (libgmsh 4.15.2; tet, dof and CG counts are
+// load-independent because gmsh is pinned to one thread):
+//
+// | sequence | tets per solve         | (dofs, relative_error) pairs                                | CG iters        | slope   |
+// |----------|------------------------|-------------------------------------------------------------|-----------------|---------|
+// | adaptive | 761, 2403, 9482, 34325 | (756, 0.3412) (1989, 0.2350) (6642, 0.1583) (21603, 0.1079) | 146/197/307/476 | -0.3412 |
+// | uniform  | 761, 4727, 26782       | (756, 0.3412) (3774, 0.2099) (18234, 0.1281)                | 146/282/519     | -0.3078 |
+//
+// Both sequences drop monotonically; both slopes clear
+// `CLEARLY_NEGATIVE_SLOPE` by >60x; adaptive is 0.033 STEEPER than uniform,
+// 0.053 inside `GAP_MARGIN`. The adaptive slope matches the -1/3 rate P1
+// theory predicts for the energy-norm error against dof count on a smooth
+// solution (it was -0.2386 under #7447's `(6V)^(1/3)` proxy).
+//
+// The cap is 10_000 because the last solve lands one refine past it, and the
+// CG budget is `CgSolverOptions::default()`'s 1000 iterations: the most any
+// solve here took is 519 (uniform, 18234 dofs). The study runs in ~9-12 s.
 
-/// Run `n_steps` refinement iterations (`n_steps + 1` solves total) over
-/// `problem`, collecting `(n_dofs, global_indicator)` pairs in iteration
-/// order — the raw material [`loglog_slope`] fits a convergence-rate
-/// exponent to.
+/// A [`run_refinement_sequence`] stops refining once a solve reaches this
+/// many DOFs — the same at-or-over rule as [`RefinementBudget::max_dofs`],
+/// so a sequence's last solve is at most one refine past it. See the
+/// "after #7447" calibration note above for how the value was measured.
+const RATE_STUDY_MAX_DOFS: usize = 10_000;
+
+/// Run up to `max_steps` refinement iterations over `problem`, stopping
+/// early once a solve reaches [`RATE_STUDY_MAX_DOFS`], collecting
+/// `(n_dofs, relative_error)` pairs in iteration order — the raw material
+/// [`loglog_slope`] fits a convergence-rate exponent to.
 ///
 /// When `uniform` is `true`, every element is marked each iteration (the
 /// "refine everywhere" baseline, h/2 globally); when `false`, elements are
@@ -1466,14 +1270,16 @@ fn cantilever_smooth_control_converges_within_few_iterations_with_monotone_drop(
 /// can reuse it unchanged.
 fn run_refinement_sequence<P: AdaptiveProblem>(
     problem: &mut P,
-    n_steps: usize,
+    max_steps: usize,
     uniform: bool,
 ) -> Vec<(f64, f64)> {
-    let mut pairs = Vec::with_capacity(n_steps + 1);
-    for i in 0..=n_steps {
-        let est = problem.solve_and_estimate();
-        pairs.push((est.n_dofs as f64, est.global_indicator));
-        if i == n_steps {
+    let mut pairs = Vec::with_capacity(max_steps + 1);
+    for i in 0..=max_steps {
+        let est = problem.solve_and_estimate().unwrap_or_else(|_| {
+            panic!("solve_and_estimate must succeed on the Z-Z path (iteration {i})")
+        });
+        pairs.push((est.n_dofs as f64, est.relative_error));
+        if i == max_steps || est.n_dofs >= RATE_STUDY_MAX_DOFS {
             break;
         }
         let marked = if uniform {
@@ -1492,7 +1298,7 @@ fn run_refinement_sequence<P: AdaptiveProblem>(
 /// ([`cantilever_gmsh_problem`], `mesh_size = 0.25`), an adaptive
 /// (Dörfler-marked) refinement sequence and a uniform (mark-everything)
 /// refinement sequence must BOTH show a clearly-negative `(dof,
-/// global_indicator)` log-log slope, and the adaptive slope must not be
+/// relative_error)` log-log slope, and the adaptive slope must not be
 /// materially worse than the uniform slope — a smooth solution is the
 /// control case where adaptive refinement should be at least competitive
 /// with uniform, giving meaning to the L-shaped case's later directional gap
@@ -1502,8 +1308,8 @@ fn run_refinement_sequence<P: AdaptiveProblem>(
 /// See the section doc above for the calibration basis of
 /// `CLEARLY_NEGATIVE_SLOPE` and `GAP_MARGIN`.
 #[test]
-#[ignore = "heavy: 10 real gmsh remesh+solve iterations across two sequences; \
-            on-demand/nightly rate study (mirrors \
+#[ignore = "heavy: two DOF-bounded real gmsh remesh+solve sequences (solves up \
+            to ~2e4 DOFs); on-demand/nightly rate study (mirrors \
             analytical_validation.rs::cantilever_faithful_convergence_study)"]
 fn cantilever_adaptive_vs_uniform_rate_gap() {
     if !reify_kernel_gmsh::GMSH_AVAILABLE {
@@ -1519,6 +1325,10 @@ fn cantilever_adaptive_vs_uniform_rate_gap() {
 
     let adaptive_slope = loglog_slope(&adaptive_pairs);
     let uniform_slope = loglog_slope(&uniform_pairs);
+    eprintln!(
+        "CALIBRATION adaptive_slope={adaptive_slope} uniform_slope={uniform_slope} \
+         adaptive_pairs={adaptive_pairs:?} uniform_pairs={uniform_pairs:?}"
+    );
 
     assert!(
         adaptive_slope <= CLEARLY_NEGATIVE_SLOPE,
@@ -1546,9 +1356,9 @@ fn cantilever_adaptive_vs_uniform_rate_gap() {
 // elasticity-singularity benchmark. This cheap, always-on section checks
 // only the two preconditions the (heavier, #[ignore]'d) step-13/14 rate-gap
 // study depends on: (1) the ZZ indicator actually LOCALIZES at the
-// re-entrant corner on a single coarse solve, and (2) a FEW
-// `run_adaptive_refinement` iterations produce a well-formed
-// `ConvergenceStatus` and a substantially improved global indicator.
+// re-entrant corner on a single coarse solve, and (2) a three-refine
+// `run_adaptive_refinement` run spends its whole budget and substantially
+// improves the global indicator.
 
 /// Outer leg length of the [`l_shaped_gmsh_problem`] L-cross-section. Kept
 /// short relative to `L_SHAPE_LEG_T` (leg length beyond the corner =
@@ -1570,17 +1380,18 @@ const L_SHAPE_LZ: f64 = 1.0;
 /// tetrahedralization each remesh, not a smooth function of the target edge
 /// length (the same "NOISY" ZZ recovery already documented on
 /// [`cantilever_gmsh_problem`] and the step-9/10 rate study). `0.163` is the
-/// specific value from that sweep giving the best simultaneous localization
-/// ratio (comfortably above `K = 1.5`) and single-refine drop (the highest
-/// "clean" — i.e. not immediately followed by a regressing second refine —
-/// value found, ~8.94%).
+/// specific value from that task-#3002 sweep (pre-#7447 refiner) giving the
+/// best simultaneous localization ratio (comfortably above `K = 1.5`) and
+/// single-refine drop (the highest "clean" — i.e. not immediately followed by
+/// a regressing second refine — value found, ~8.94%). The test's `DROP_FACTOR`
+/// note records the current (#7890) reading.
 const L_SHAPE_MESH_SIZE: f64 = 0.163;
 
 /// Closed-surface L-shaped prism: an L cross-section (outer legs of length
 /// `leg_a`, width `leg_t`, `leg_t < leg_a`) extruded along z from `0` to
 /// `lz` — the classic re-entrant (reflex, 270°) corner elasticity-singularity
 /// benchmark. Cross-section vertices, CCW in the xy-plane (outward `+Z` for
-/// the top cap, mirroring [`box_surface_mesh`]'s winding convention):
+/// the top cap, mirroring [`prismatic_box_mesh`]'s winding convention):
 ///
 /// ```text
 ///  y
@@ -1601,9 +1412,9 @@ const L_SHAPE_MESH_SIZE: f64 = 0.163;
 /// triangle's vertices all satisfy `y <= leg_t` (the `(v0,v1,v2)`/`(v0,v2,v3)`
 /// pair) or `x <= leg_t` (the `(v0,v3,v4)`/`(v0,v4,v5)` pair) — so none
 /// crosses into the removed `(leg_t,leg_a] x (leg_t,leg_a]` notch — giving a
-/// valid, non-overlapping decomposition of the cap. Side walls use the same
-/// `(bottom_i,bottom_{i+1},top_{i+1})`, `(bottom_i,top_{i+1},top_i)` pattern
-/// as [`box_surface_mesh`]: for a CCW polygon, the outward normal of edge
+/// valid, non-overlapping decomposition of the cap. Side walls use the
+/// `(bottom_i,bottom_{i+1},top_{i+1})`, `(bottom_i,top_{i+1},top_i)` pattern:
+/// for a CCW polygon, the outward normal of edge
 /// `(p_i, p_{i+1})` is that edge's direction rotated -90 deg, a rule that
 /// stays correct at the reflex corner too (independent of local convexity),
 /// so all 6 side faces come out consistently outward-wound.
@@ -1668,7 +1479,7 @@ fn reentrant_corner_distance(c: [f64; 3]) -> f64 {
 /// doc part (a)): clamp the vertical leg's far end (`y = L_SHAPE_LEG_A`),
 /// distributed in-plane shear tip load at the horizontal leg's far end (`x =
 /// L_SHAPE_LEG_A`) — mirrors [`cantilever_gmsh_problem`]'s clamp/tip-load
-/// recipe verbatim ([`dirichlet_fix_face`] + [`end_face_nodes`] +
+/// recipe verbatim ([`dirichlet_clamp_plane`] + [`nodes_on_plane`] +
 /// [`distributed_tip_load`]), applied to the L's two leg ends instead of a
 /// single beam's two ends.
 ///
@@ -1701,7 +1512,7 @@ fn l_shaped_gmsh_problem() -> FeaAdaptiveProblem {
     };
     let volume = seed_volume_from_surface(&surface, mesh_size, &options);
     let (nodes, conns) = nodes_conns_from_volume_mesh(&volume);
-    let tol = 0.25 * mesh_size;
+    let tol = on_plane_tol(&surface);
     let material = IsotropicElastic {
         youngs_modulus: 1.0,
         poisson_ratio: 0.3,
@@ -1712,9 +1523,9 @@ fn l_shaped_gmsh_problem() -> FeaAdaptiveProblem {
         surface,
         material,
         options,
-        Box::new(move |ns: &[[f64; 3]]| dirichlet_fix_face(ns, 1, leg_a, tol)),
+        Box::new(move |ns: &[[f64; 3]]| dirichlet_clamp_plane(ns, 1, leg_a, tol)),
         Box::new(move |ns: &[[f64; 3]]| {
-            let end = end_face_nodes(ns, leg_a, tol);
+            let end = nodes_on_plane(ns, 0, leg_a, tol);
             distributed_tip_load(&end, 1.0)
         }),
     )
@@ -1722,10 +1533,11 @@ fn l_shaped_gmsh_problem() -> FeaAdaptiveProblem {
 
 /// L-shaped re-entrant-corner indicator localization + cheap CI-gate proxy
 /// (module doc part (a)). A single coarse solve must show the ZZ indicator
-/// concentrating at the re-entrant corner; a FEW `run_adaptive_refinement`
-/// iterations (NOT the full rate study — step-13/14's `#[ignore]`'d heavy
-/// test) must show a well-formed `ConvergenceStatus` and a substantially
-/// improved global indicator.
+/// concentrating at the re-entrant corner; a three-refine
+/// `run_adaptive_refinement` run (NOT the full rate study — step-13/14's
+/// `#[ignore]`'d heavy test) must spend all three refines (ending
+/// `NotConverged { MaxIterations }`) and substantially improve the global
+/// indicator.
 #[test]
 fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
     if !reify_kernel_gmsh::GMSH_AVAILABLE {
@@ -1734,7 +1546,7 @@ fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
     }
 
     let mut problem = l_shaped_gmsh_problem();
-    let estimate0 = problem.solve_and_estimate();
+    let estimate0 = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
 
     let (nodes, conns) = nodes_conns_from_volume_mesh(&problem.volume_mesh);
     const NEAR_RADIUS: f64 = 0.15;
@@ -1759,6 +1571,7 @@ fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
     );
 
     let mut recording = RecordingProblem::new(problem);
+    // See the DROP_FACTOR calibration note below for the measured per-solve table.
     let budget = RefinementBudget {
         target_accuracy: 1e-6,
         max_refinement_iterations: 3,
@@ -1771,46 +1584,32 @@ fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
         recording.history
     );
 
-    match &status {
-        ConvergenceStatus::Converged { final_indicator } => {
-            assert!(
-                final_indicator.is_finite() && *final_indicator >= 0.0,
-                "Converged final_indicator must be finite and non-negative, got {final_indicator}",
-            );
-        }
-        ConvergenceStatus::NotConverged { reason } => {
-            assert_ne!(
-                *reason,
-                BudgetReason::TargetMissed,
-                "TargetMissed is reserved for DSL mirroring and never emitted by \
-                 run_adaptive_refinement",
-            );
-        }
-    }
-
-    assert!(
-        recording.history.len() >= 2,
-        "expected at least one refinement, got {} solve(s): {:?}",
-        recording.history.len(),
-        recording.history,
-    );
-    let first = estimate0.global_indicator;
+    assert_full_budget_ran(&status, &recording.history, &budget);
+    let first = estimate0.relative_error;
     let last = *recording.history.last().unwrap();
-    // Calibration note: measured during impl, same noise floor as
-    // cantilever_gmsh_problem/cantilever_adaptive_vs_uniform_rate_gap. A
-    // sweep over mesh_size (0.10-0.40) and leg proportions found a single
-    // clean Dörfler refine's global-indicator drop tops out around 8-9% for
-    // this fixture (best clean run: 8.94%) — comparable to
-    // cantilever_gmsh_problem's own single-refine drop (~8.9%, see that
-    // fixture's doc), and well short of a blind 10% guess. `run_adaptive_
-    // refinement`'s stall check (STALL_MIN_RELATIVE_DROP = 10%) means the
-    // FIRST refine's drop determines this test's outcome: if it doesn't
-    // clear 10% the loop stalls immediately and `last` IS that first-refine
-    // value, so this threshold cannot be worked around with more iterations.
-    // DROP_FACTOR is calibrated conservatively below the measured ceiling
-    // (0.94 ⇒ >= 6% drop required, comfortable margin under the ~9% ceiling
-    // for host/gmsh-version variation) while still requiring a real,
-    // non-vacuous improvement.
+    // Calibration note. DROP_FACTOR = 0.94 (>= 6% drop required) was set at
+    // task #3002 against the pre-#7447 refiner, whose best clean single
+    // Dörfler refine dropped the global indicator only ~8-9% on this fixture
+    // (best: 8.94%, from a sweep over mesh_size 0.10-0.40 and leg
+    // proportions). It stays fixed as a floor for a real, non-vacuous
+    // improvement.
+    //
+    // Measured 2026-10-06 at `max_refinement_iterations: 3` (libgmsh 4.15.2;
+    // tet, dof and CG counts are load-independent because gmsh is pinned to
+    // one thread):
+    //
+    // | solve | marked        | tets  | dofs  | CG iters | relative_error | drop  | wall   |
+    // |-------|---------------|-------|-------|----------|----------------|-------|--------|
+    // | 0     | —             | 2221  | 1896  | 206      | 0.3369         | —     | 0.1 s  |
+    // | 1     | 495 of 2221   | 6118  | 4542  | 268      | 0.2513         | 25.4% | 0.8 s  |
+    // | 2     | 1744 of 6118  | 20513 | 13329 | 417      | 0.1819         | 27.6% | 2.6 s  |
+    // | 3     | 6146 of 20513 | 73258 | 43923 | 651      | 0.1312         | 27.9% | 14.2 s |
+    //
+    // (`wall` is the refine producing that mesh plus its solve; the whole test
+    // ran in 17.5-21.9 s, host load ~76-98.) The loop ends `NotConverged {
+    // MaxIterations }`; no drop trips the stall check (STALL_MIN_RELATIVE_DROP
+    // = 10%). `last` is solve 3, 0.389 x first against DROP_FACTOR's 0.94.
+    // The pre-refine localization ratio measures 5.33 (K = 1.5).
     const DROP_FACTOR: f64 = 0.94;
     assert!(
         last <= DROP_FACTOR * first,
@@ -1823,8 +1622,8 @@ fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
 // ─── step-13/14: L-shaped adaptive-vs-uniform RATE GAP — the rigorous CI gate
 // ────────────────────────────────────────────────────────────────────────────
 //
-// The cheap step-11/12 test above only checks localization + a single-refine
-// drop. This heavy (`#[ignore]`'d) test is the rigorous rate-gap study the
+// The cheap step-11/12 test above only checks localization + a short
+// adaptive run's drop. This heavy (`#[ignore]`'d) test is the rigorous rate-gap study the
 // module doc's part (a) promises: fit [`loglog_slope`] to an adaptive AND a
 // uniform refinement sequence on the L-prism, and show the adaptive rate is
 // CLEARLY steeper than uniform's — unlike the cantilever smooth control
@@ -1839,7 +1638,7 @@ fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
 //
 // [`l_shaped_gmsh_problem`]'s finer starting mesh (`L_SHAPE_MESH_SIZE =
 // 0.163`, vs [`cantilever_gmsh_problem`]'s `0.25`) makes it MORE sensitive to
-// the same "NOISY per-iteration global_indicator" artifact already
+// the same "NOISY per-iteration relative_error" artifact already
 // documented on [`cantilever_adaptive_vs_uniform_rate_gap`]: a sweep over
 // `n_adaptive_steps` found the fitted adaptive slope is NOT monotonically
 // better with more iterations — `n=3` (4 pts) -> -0.092, `n=4` (5 pts) ->
@@ -1853,6 +1652,13 @@ fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
 // `CgSolverOptions` (max_iter=1000) to non-convergence at this finer starting
 // resolution — exactly the failure mode step-9/10's own doc comment warned
 // of, confirmed by measurement here too.
+//
+// Those step counts and every figure in this section predate #7447. Since
+// #7447, [`run_refinement_sequence`] also stops once a solve reaches
+// [`RATE_STUDY_MAX_DOFS`], so the step counts passed below — for the
+// L-prism and for the cantilever reference — are ceilings, not lengths, and
+// the sequences are shorter than described here. Re-measuring this study
+// under the background-field refiner is task #7891.
 //
 // # Reformulation note: part (ii) is a GAP comparison, not a direct
 // uniform-vs-uniform comparison
@@ -1903,11 +1709,11 @@ fn l_shaped_reentrant_corner_indicator_localizes_and_drops() {
 /// in-test measurement is used instead of a hardcoded constant).
 fn adaptive_vs_uniform_gap<P: AdaptiveProblem>(
     mut make_problem: impl FnMut() -> P,
-    n_adaptive_steps: usize,
-    n_uniform_steps: usize,
+    max_adaptive_steps: usize,
+    max_uniform_steps: usize,
 ) -> (f64, f64, f64) {
-    let adaptive_pairs = run_refinement_sequence(&mut make_problem(), n_adaptive_steps, false);
-    let uniform_pairs = run_refinement_sequence(&mut make_problem(), n_uniform_steps, true);
+    let adaptive_pairs = run_refinement_sequence(&mut make_problem(), max_adaptive_steps, false);
+    let uniform_pairs = run_refinement_sequence(&mut make_problem(), max_uniform_steps, true);
     let adaptive_slope = loglog_slope(&adaptive_pairs);
     let uniform_slope = loglog_slope(&uniform_pairs);
     (adaptive_slope, uniform_slope, uniform_slope - adaptive_slope)
@@ -1921,9 +1727,10 @@ fn adaptive_vs_uniform_gap<P: AdaptiveProblem>(
 /// lengths and margins, and for why part (ii) is a gap-vs-gap comparison
 /// rather than a direct uniform-vs-uniform one.
 #[test]
-#[ignore = "heavy: 7 real gmsh remesh+solve iterations on the L-prism plus a \
-            fresh 10-iteration cantilever reference measurement; on-demand/nightly \
-            rate study (mirrors cantilever_adaptive_vs_uniform_rate_gap, step-9/10)"]
+#[ignore = "heavy: DOF-bounded real gmsh remesh+solve sequences on the L-prism \
+            plus a fresh DOF-bounded cantilever reference measurement; \
+            on-demand/nightly rate study (mirrors \
+            cantilever_adaptive_vs_uniform_rate_gap, step-9/10)"]
 fn l_shaped_adaptive_vs_uniform_rate_gap() {
     if !reify_kernel_gmsh::GMSH_AVAILABLE {
         eprintln!("skipping: libgmsh not available in this build");
@@ -1978,47 +1785,41 @@ fn l_shaped_adaptive_vs_uniform_rate_gap() {
 // Module doc part (b): a quarter-symmetry plate with a through-thickness
 // circular hole under uniaxial tension — the classic Kirsch stress-
 // concentration benchmark. Assert (1) the ZZ indicator localizes on the hole
-// perimeter, and (2) the recovered peak von Mises monotonically APPROACHES
-// the analytical Kirsch SCF (`≈ 3·σ_far`) FROM BELOW across a refinement,
-// staying within a conservative band (not a hard 5% bound — see the
-// calibration note in step-16 for the finite-plate vs infinite-plate caveat).
+// perimeter, and (2) the recovered peak von Mises rises across a refinement
+// while staying within `BAND` of the finite-width gross-section stress
+// concentration factor ([`finite_width_gross_kt`]).
 //
 // RED (this commit): `plate_with_hole_gmsh_problem`, `hole_boundary_distance`,
 // `peak_von_mises`, and `PLATE_SIGMA_FAR` are all undeclared, so the test
 // below fails to resolve (E0425 / E0433) — mirrors the "name absent => RED"
 // convention from step-1/3/5/7/9/11/13. GREEN (next commit) defines them.
 //
-// # Calibration note: dimensions, mesh size, and the finite-plate caveat
+// # Calibration note: dimensions, mesh size, and the finite-width reference
 //
 // `PLATE_HALF_WIDTH = PLATE_HALF_HEIGHT = 1.25` against `PLATE_HOLE_RADIUS =
-// 0.25` gives a plate-to-hole ratio of 5 — comfortably large enough that the
-// quarter model's outer edges are "far enough" from the hole for the applied
-// remote tension to approximate the Kirsch problem's boundary-at-infinity
-// condition, while keeping the mesh small (a bigger ratio would shrink the
-// hole's relative mesh resolution at fixed `mesh_size`, or force a finer
-// `mesh_size` to compensate — either way growing DOF). This is a MODELING
-// APPROXIMATION, not the textbook infinite-plate case: `refined_peak`'s
-// approach to `3·σ_far` is bounded by a conservative `BAND`, not a tight
-// bound, precisely because a finite plate's peak stress asymptotically
-// UNDERSHOOTS the infinite-plate SCF as the ratio shrinks (in addition to the
-// usual coarse-P1-tet-mesh undershoot this suite's other fixtures already
-// document).
+// 0.25` gives a plate-to-hole ratio of 5 — the quarter model's outer edges sit
+// well away from the hole while the mesh stays small (a bigger ratio would
+// shrink the hole's relative mesh resolution at fixed `mesh_size`, or force a
+// finer `mesh_size` to compensate — either way growing DOF). The plate is NOT
+// the textbook infinite plate: at d/W = 0.2 the gross-section stress
+// concentration is 3.13, above Kirsch's 3, so the reference is
+// [`finite_width_gross_kt`] of the fixture's own dimensions.
 //
-// `PLATE_HOLE_SEGMENTS = 8` (8 flat facets over the quarter-circle's 90°, a
-// 32-facet-equivalent full circle) is the "modest" segment count the plan
-// asks for — fine enough that gmsh's size field resolves the arc as a smooth
-// curve at `PLATE_MESH_SIZE`'s resolution, without inflating the boundary
-// vertex count.
+// `PLATE_HOLE_SEGMENTS = 32` (32 flat facets over the quarter-circle's 90°):
+// at 8 facets the recovered peak plateaus ~3% higher (3.321 vs 3.223 at
+// budget 2, a faceting effect), while 32 still keeps every solve's CG under
+// 800 of its 1000 iterations.
 //
 // `PLATE_MESH_SIZE = 0.09` is the specific value measured during impl to give
-// BOTH a genuine localization signal (measured ratio ≈1.51, against the
-// test's conservatively-calibrated `K = 1.3` — see the test's own comment for
-// why `K` sits well below the measured value rather than pinned to it) AND a
-// genuine (not noise-dominated) peak-von-Mises INCREASE on the first Dörfler
-// refine — the same "sweep for a clean, robust configuration" methodology
-// already used for `L_SHAPE_MESH_SIZE`. Coarser meshes (`>= 0.15`)
+// BOTH a genuine localization signal (measured ratio ≈1.51 at the fixture's
+// original task-#3002 calibration, 8.33 on the current seed;
+// against the test's conservatively-calibrated `K = 1.3` — see the test's own
+// comment for why `K` sits below the measured value rather than pinned to it)
+// AND a genuine (not noise-dominated) peak-von-Mises INCREASE on the first
+// Dörfler refine — the same "sweep for a clean, robust configuration"
+// methodology already used for `L_SHAPE_MESH_SIZE`. Coarser meshes (`>= 0.15`)
 // under-resolve the hole boundary badly enough that the coarse-mesh peak sits
-// far below `3·σ_far` and a single refine's recovered peak barely moves;
+// far below the reference and a single refine's recovered peak barely moves;
 // `0.09` starts close enough to the hole's curvature scale (`hole_radius /
 // mesh_size ≈ 2.8` elements per radius) that a Dörfler refine visibly
 // sharpens the recovered concentration. The near/far localization ratio is
@@ -2026,6 +1827,28 @@ fn l_shaped_adaptive_vs_uniform_rate_gap() {
 // see the test's `FAR_RADIUS_LO`/`FAR_RADIUS_HI` comment for the bounded-shell
 // reasoning that excludes the loaded edge's own discretization artifact from
 // the "far field" baseline.
+//
+// # Calibration note: two refines
+//
+// Measured 2026-10-06 at `max_refinement_iterations: 2` (libgmsh 4.15.2; tet,
+// dof and CG counts are load-independent because gmsh is pinned to one
+// thread); `peak VM` is the `PEAK_REGION_RADIUS`-restricted nodal peak:
+//
+// | solve | marked       | tets  | dofs  | CG iters (cap 1000) | relative_error | peak VM | peak location |
+// |-------|--------------|-------|-------|---------------------|----------------|---------|---------------|
+// | 0     | —            | 2834  | 2559  | 379                 | 0.0828         | 3.044   | (0, r)        |
+// | 1     | 407 of 2834  | 5840  | 4968  | 499                 | 0.0702         | 3.198   | (0, r)        |
+// | 2     | 1702 of 5840 | 20420 | 14751 | 773                 | 0.0554         | 3.223   | (0, r)        |
+//
+// The loop ends `NotConverged { MaxIterations }`; the peak sits at the Kirsch
+// point `(0, r)` every solve and plateaus at 1.029 x the finite-width
+// reference. The test runs in ~6-11 s. Under #7447 this budget failed on two
+// harness defects: the `(6V)^(1/3)` size proxy over-refined (third solve
+// 61468 tets, CG unconverged at 1000), and BC/load nodes selected within
+// 0.25 x `PLATE_MESH_SIZE` of each plane pinned interior nodes into a rigid
+// strip once refinement made h < 0.0225 (alone, that drives the peak to 3.78
+// and stalls the indicator). Sizes are now [`tet_mean_edge_lengths`] and
+// selection is on-plane via [`on_plane_tol`].
 //
 // A single anchor node's z-DOF (nearest `(PLATE_HALF_WIDTH, 0, 0)`) is pinned
 // to remove an otherwise-unconstrained rigid-body Z-translation: neither
@@ -2050,8 +1873,8 @@ fn hole_boundary_distance(c: [f64; 3]) -> f64 {
 /// `in_region`, reading the volume-weighted-average nodal stress `nodal_stress`
 /// (in node order, same length as `nodes`) — the tracker
 /// [`plate_with_hole_gmsh_problem`]'s test drives across a refinement to
-/// check the recovered concentration approaches the analytical Kirsch SCF
-/// from below. Reads [`FeaAdaptiveProblem::last_nodal_stress`] (populated by
+/// check the recovered concentration against [`finite_width_gross_kt`].
+/// Reads [`FeaAdaptiveProblem::last_nodal_stress`] (populated by
 /// the most recent `solve_and_estimate`), since [`AdaptiveEstimate`] itself
 /// only exposes the ZZ indicator, not stress.
 ///
@@ -2062,7 +1885,7 @@ fn hole_boundary_distance(c: [f64; 3]) -> f64 {
 /// artifact (Saint-Venant's principle says it does not affect the FAR
 /// field, but it easily dominates an unrestricted max). Restricting to a
 /// region near the hole (see the test's `PEAK_REGION_RADIUS`) keeps the
-/// measurement on the physically interesting Kirsch concentration.
+/// measurement on the physically interesting hole concentration.
 ///
 /// # Panics
 ///
@@ -2107,27 +1930,25 @@ fn nearest_node_index(nodes: &[[f64; 3]], target: [f64; 3]) -> usize {
 }
 
 /// Symmetry-plane Dirichlet BC: fix ONLY the `axis` displacement component
-/// (leaving the other two free) for every node with `nodes[n][axis]` within
-/// `tol` of `value`. The single-DOF counterpart of [`dirichlet_fix_face`]'s
-/// full 3-DOF clamp — needed for [`plate_with_hole_gmsh_problem`]'s two
-/// symmetry-cut planes (module doc part (b)), where only the normal
-/// displacement is zero (a roller), not the in-plane ones.
+/// (leaving the other two free) for every [`nodes_on_plane`]
+/// `nodes[n][axis] == value` (within `tol`). The single-DOF counterpart of
+/// [`dirichlet_clamp_plane`]'s full 3-DOF clamp — needed for
+/// [`plate_with_hole_gmsh_problem`]'s two symmetry-cut planes (module doc
+/// part (b)), where only the normal displacement is zero (a roller), not the
+/// in-plane ones.
 fn dirichlet_symmetry_plane(
     nodes: &[[f64; 3]],
     axis: usize,
     value: f64,
     tol: f64,
 ) -> Vec<DirichletBc> {
-    let mut bcs = Vec::new();
-    for (node, n) in nodes.iter().enumerate() {
-        if (n[axis] - value).abs() < tol {
-            bcs.push(DirichletBc {
-                dof: node * 3 + axis,
-                value: 0.0,
-            });
-        }
-    }
-    bcs
+    nodes_on_plane(nodes, axis, value, tol)
+        .into_iter()
+        .map(|node| DirichletBc {
+            dof: node * 3 + axis,
+            value: 0.0,
+        })
+        .collect()
 }
 
 /// Distribute a resultant force `f_mag` along `+axis` equally over the `end`
@@ -2146,7 +1967,7 @@ fn distributed_axial_load(end: &[usize], axis: usize, f_mag: f64) -> Vec<(usize,
 /// quarter-circle arc's facet count.
 ///
 /// Cross-section vertices, CCW in the xy-plane (outward `+Z` for the top cap,
-/// mirroring [`box_surface_mesh`]/[`l_prism_surface_mesh`]'s winding
+/// mirroring [`prismatic_box_mesh`]/[`l_prism_surface_mesh`]'s winding
 /// convention), fan apex `v0 = (half_width, half_height)` (the far corner
 /// from the hole):
 ///
@@ -2174,7 +1995,7 @@ fn distributed_axial_load(end: &[usize], axis: usize, f_mag: f64) -> Vec<(usize,
 /// [`l_prism_surface_mesh`]'s fan reasoning (there star-shaped from `v0` for
 /// an analogous reflex-corner domain). Side walls use the same
 /// `(bottom_i,bottom_{i+1},top_{i+1})`, `(bottom_i,top_{i+1},top_i)` pattern
-/// as [`box_surface_mesh`]/[`l_prism_surface_mesh`].
+/// as [`l_prism_surface_mesh`].
 fn plate_with_hole_surface_mesh(
     half_width: f64,
     half_height: f64,
@@ -2241,24 +2062,44 @@ fn plate_with_hole_surface_mesh(
 
 /// Hole radius of the [`plate_with_hole_gmsh_problem`] cross-section.
 const PLATE_HOLE_RADIUS: f64 = 0.25;
-/// Quarter-plate half-width (x-extent) — `5x` [`PLATE_HOLE_RADIUS`]; see the
-/// fixture's calibration note for the finite-vs-infinite-plate tradeoff.
+/// Quarter-plate half-width (x-extent, along the load) — `5x`
+/// [`PLATE_HOLE_RADIUS`]; see the fixture's calibration note.
 const PLATE_HALF_WIDTH: f64 = 1.25;
-/// Quarter-plate half-height (y-extent), matching [`PLATE_HALF_WIDTH`] (a
-/// square quarter-plate).
+/// Quarter-plate half-height (y-extent, transverse to the load), matching
+/// [`PLATE_HALF_WIDTH`] (a square quarter-plate). `PLATE_HOLE_RADIUS /
+/// PLATE_HALF_HEIGHT` is the d/W of [`finite_width_gross_kt`].
 const PLATE_HALF_HEIGHT: f64 = 1.25;
 /// Extrusion depth (z) of the [`plate_with_hole_gmsh_problem`] prism.
 const PLATE_THICKNESS: f64 = 0.25;
 /// Quarter-circle facet count for [`plate_with_hole_surface_mesh`].
-const PLATE_HOLE_SEGMENTS: usize = 8;
+const PLATE_HOLE_SEGMENTS: usize = 32;
 /// Uniform gmsh target edge length for [`plate_with_hole_gmsh_problem`]. See
 /// the fixture's calibration note for why this specific value was chosen.
 const PLATE_MESH_SIZE: f64 = 0.09;
 /// Remote uniaxial tension magnitude applied at `x = PLATE_HALF_WIDTH`. `1.0`
 /// (matching this suite's other fixtures' load-magnitude convention) since
-/// the Kirsch SCF is a ratio (`peak_von_mises / PLATE_SIGMA_FAR`) independent
-/// of the actual magnitude for a linear-elastic solve.
+/// the stress concentration factor is a ratio (`peak_von_mises /
+/// PLATE_SIGMA_FAR`) independent of the actual magnitude for a linear-elastic
+/// solve.
 const PLATE_SIGMA_FAR: f64 = 1.0;
+
+/// Gross-section stress concentration factor of a finite-width strip with a
+/// central circular hole under uniaxial tension, for hole diameter / strip
+/// width `d_over_w`: peak hole-edge stress over the remote (gross-section)
+/// stress.
+///
+/// Peterson's fit to Howland's solution gives the NET-section factor
+/// `Kt_net = 3 - 3.14 (d/W) + 3.667 (d/W)^2 - 1.527 (d/W)^3`; the net section
+/// carries `1 / (1 - d/W)` times the gross stress, so
+/// `Kt_gross = Kt_net / (1 - d/W)`. At `d/W = 0.2`: `Kt_net = 2.5065`,
+/// `Kt_gross = 3.133`, above the infinite-plate Kirsch value 3 that it
+/// approaches as `d/W -> 0`. Cross-check: Heywood's `Kt_net = 2 + (1 - d/W)^3`
+/// gives `Kt_gross = 3.140`.
+fn finite_width_gross_kt(d_over_w: f64) -> f64 {
+    #[allow(clippy::approx_constant)] // 3.14 is Peterson's fitted coefficient, not π
+    let kt_net = 3.0 - 3.14 * d_over_w + 3.667 * d_over_w.powi(2) - 1.527 * d_over_w.powi(3);
+    kt_net / (1.0 - d_over_w)
+}
 
 /// Real-gmsh quarter-plate-with-hole fixture exciting the Kirsch stress
 /// concentration (module doc part (b)): symmetry rollers on the `x=0` and
@@ -2283,7 +2124,7 @@ fn plate_with_hole_gmsh_problem() -> FeaAdaptiveProblem {
     };
     let volume = seed_volume_from_surface(&surface, PLATE_MESH_SIZE, &options);
     let (nodes, conns) = nodes_conns_from_volume_mesh(&volume);
-    let tol = 0.25 * PLATE_MESH_SIZE;
+    let tol = on_plane_tol(&surface);
     let material = IsotropicElastic {
         youngs_modulus: 1.0,
         poisson_ratio: 0.3,
@@ -2307,27 +2148,27 @@ fn plate_with_hole_gmsh_problem() -> FeaAdaptiveProblem {
             bcs
         }),
         Box::new(move |ns: &[[f64; 3]]| {
-            let end = end_face_nodes(ns, PLATE_HALF_WIDTH, tol);
+            let end = nodes_on_plane(ns, 0, PLATE_HALF_WIDTH, tol);
             distributed_axial_load(&end, 0, f_total)
         }),
     )
 }
 
-/// Plate-with-hole indicator localization + peak-von-Mises Kirsch-SCF
-/// approach (module doc part (b)). A single coarse solve must show the ZZ
-/// indicator concentrating on the hole perimeter; a refine must grow the
-/// recovered peak von Mises toward (but not past a conservative band around)
-/// the analytical Kirsch SCF; `run_adaptive_refinement` must return a
-/// well-formed `ConvergenceStatus`.
+/// Plate-with-hole indicator localization + peak von Mises rising to within a
+/// band of the finite-width stress concentration (module doc part (b)). A
+/// single coarse solve must show the ZZ indicator concentrating on the hole
+/// perimeter; refining must raise the recovered peak von Mises to within
+/// `BAND` (either side) of [`finite_width_gross_kt`]; `run_adaptive_refinement`
+/// must spend both refines (ending `NotConverged { MaxIterations }`).
 #[test]
-fn plate_with_hole_indicator_localizes_and_peak_von_mises_approaches_kirsch_scf_from_below() {
+fn plate_with_hole_indicator_localizes_and_peak_von_mises_rises_into_finite_width_kt_band() {
     if !reify_kernel_gmsh::GMSH_AVAILABLE {
         eprintln!("skipping: libgmsh not available in this build");
         return;
     }
 
     let mut problem = plate_with_hole_gmsh_problem();
-    let estimate0 = problem.solve_and_estimate();
+    let estimate0 = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
     let (nodes, conns) = nodes_conns_from_volume_mesh(&problem.volume_mesh);
 
     // Restricting the peak search to a small ring around the hole excludes
@@ -2365,11 +2206,12 @@ fn plate_with_hole_indicator_localizes_and_peak_von_mises_approaches_kirsch_scf_
         near_mean / far_mean,
     );
 
-    // K=1.3 is calibrated conservatively below the ~1.51 ratio measured
-    // during impl at (PLATE_MESH_SIZE, NEAR_RADIUS, FAR_RADIUS_LO/HI) above —
-    // leaving comfortable headroom (mirroring the L-shaped localization
-    // test's own measured-ratio-vs-K margin), rather than pinning K to the
-    // measured value itself.
+    // K=1.3 was calibrated conservatively below the ~1.51 ratio measured at
+    // task #3002's impl at (PLATE_MESH_SIZE, NEAR_RADIUS, FAR_RADIUS_LO/HI)
+    // above — leaving comfortable headroom (mirroring the L-shaped
+    // localization test's own measured-ratio-vs-K margin), rather than
+    // pinning K to the measured value itself. The current seed measures 8.33
+    // (see the fixture's calibration notes).
     const K: f64 = 1.3;
     assert!(
         near_mean >= K * far_mean,
@@ -2379,6 +2221,7 @@ fn plate_with_hole_indicator_localizes_and_peak_von_mises_approaches_kirsch_scf_
     );
 
     let mut recording = RecordingProblem::new(problem);
+    // See the fixture's calibration note for the measured per-solve table.
     let budget = RefinementBudget {
         target_accuracy: 1e-6,
         max_refinement_iterations: 2,
@@ -2396,43 +2239,28 @@ fn plate_with_hole_indicator_localizes_and_peak_von_mises_approaches_kirsch_scf_
         recording.history,
     );
 
-    match &status {
-        ConvergenceStatus::Converged { final_indicator } => {
-            assert!(
-                final_indicator.is_finite() && *final_indicator >= 0.0,
-                "Converged final_indicator must be finite and non-negative, got {final_indicator}",
-            );
-        }
-        ConvergenceStatus::NotConverged { reason } => {
-            assert_ne!(
-                *reason,
-                BudgetReason::TargetMissed,
-                "TargetMissed is reserved for DSL mirroring and never emitted by \
-                 run_adaptive_refinement",
-            );
-        }
-    }
-
-    assert!(
-        recording.history.len() >= 2,
-        "expected at least one refinement, got {} solve(s): {:?}",
-        recording.history.len(),
-        recording.history,
-    );
+    assert_full_budget_ran(&status, &recording.history, &budget);
     assert!(
         refined_peak > coarse_peak,
         "peak von Mises must increase after refining toward the hole: coarse_peak={coarse_peak}, \
          refined_peak={refined_peak}",
     );
 
-    const KIRSCH_SCF: f64 = 3.0;
-    const BAND: f64 = 0.15;
-    let bound = PLATE_SIGMA_FAR * KIRSCH_SCF * (1.0 + BAND);
+    // The strip width transverse to the +X load is 2 * PLATE_HALF_HEIGHT.
+    let kt_reference = finite_width_gross_kt(PLATE_HOLE_RADIUS / PLATE_HALF_HEIGHT);
+    // Measured refined_peak / kt_reference = 1.029 (3.223 / 3.133); BAND
+    // leaves ~2% headroom above it. A seed-size-tied BC band's rigid-strip
+    // artefact reads 3.78 here, outside the band. The FE peak plateaus ~3%
+    // above the reference and the coarse peak (3.044, 0.972x) is already
+    // inside the band, so this checks rise-into-band, not convergence onto
+    // the reference; do not tighten BAND without a measurement.
+    const BAND: f64 = 0.05;
+    let band = PLATE_SIGMA_FAR * kt_reference * (1.0 - BAND)
+        ..=PLATE_SIGMA_FAR * kt_reference * (1.0 + BAND);
     assert!(
-        refined_peak <= bound,
-        "refined peak von Mises must stay within a conservative band of the analytical Kirsch \
-         SCF (finite-plate model, not the infinite-plate exact value): refined_peak={refined_peak}, \
-         bound={bound}",
+        band.contains(&refined_peak),
+        "refined peak von Mises must lie within BAND = {BAND} of the finite-width gross Kt \
+         reference {kt_reference:.4}: band = {band:.4?}, refined_peak = {refined_peak}",
     );
 }
 
@@ -2443,27 +2271,13 @@ fn plate_with_hole_indicator_localizes_and_peak_von_mises_approaches_kirsch_scf_
 // always-on fixture ([`cantilever_gmsh_problem`], step-7/8's fixture) so this
 // section stays "small mesh, <=1 refine" per the module doc's cheap-vs-heavy
 // split. `Stalled` is intentionally NOT covered here: it is already
-// unit-pinned at the `adaptive.rs` level with synthetic values
-// (`is_stalled_*` in `src/adaptive.rs`'s test module).
+// unit-pinned with synthetic values in `tests/adaptive_refinement_tests.rs`
+// and in `src/adaptive.rs`'s test module (`is_stalled_*`).
 //
-// RED (step-17): scenario (i) below originally set `max_dofs` to
-// `seed.n_dofs + 1` — "just above" the seed dof count, per this step's
-// literal wording — so iteration 0's `n_dofs >= max_dofs` check did NOT fire
-// and the loop refined once before re-checking, which failed: got
-// `NotConverged { reason: Stalled }`, not `MaxDofs`.
-//
-// GREEN (this commit) resolves what that naive setup actually measures:
-// `cantilever_gmsh_problem`'s global indicator drops by <=10% from iteration
-// 0 to iteration 1 (measured during impl), so `is_stalled` — termination
-// precedence #2, ABOVE `MaxDofs` at #4, see `run_adaptive_refinement`'s own
-// doc comment — fires first and reports `Stalled` before the post-refine dof
-// count is ever compared against the budget. Per that same doc comment
-// ("being at/over the ceiling means the next refine necessarily exceeds
-// it"), the `MaxDofs` check does not require an actual refine to have run
-// first — setting `max_dofs` to EXACTLY `seed.n_dofs` trips it on iteration
-// 0's very first check, before the stall check is even reachable (`prev_global`
-// is `None` on the first iteration regardless of `max_dofs`). This is the
-// deterministic form of "the dof budget cap is exercised" the scenario needs.
+// The `MaxDofs` scenario sets `max_dofs` to EXACTLY `seed.n_dofs`, so the dof
+// ceiling binds on iteration 0's very first check, before any refine — the
+// deterministic form of "the dof budget cap is exercised", independent of how
+// far this fixture's indicator drops under refinement.
 
 /// `run_adaptive_refinement` must report `NotConverged { reason: MaxDofs }`
 /// when the dof budget is tight around the seed mesh.
@@ -2475,10 +2289,10 @@ fn convergence_status_reports_max_dofs_when_next_refine_would_exceed_budget() {
     }
 
     let mut problem = cantilever_gmsh_problem();
-    let seed = problem.solve_and_estimate();
+    let seed = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
     eprintln!(
-        "CALIBRATION seed.global_indicator={} seed.n_dofs={}",
-        seed.global_indicator, seed.n_dofs,
+        "CALIBRATION seed.relative_error={} seed.n_dofs={}",
+        seed.relative_error, seed.n_dofs,
     );
 
     let budget = RefinementBudget {
@@ -2486,8 +2300,7 @@ fn convergence_status_reports_max_dofs_when_next_refine_would_exceed_budget() {
         max_refinement_iterations: 5, // > 0: doesn't let the iteration cap preempt this
         // AT (not "just above") the seed dof count: trips MaxDofs on
         // iteration 0's very first check, before any refine and before the
-        // stall check is even reachable — see the section comment above for
-        // why "+1" instead falls through to Stalled on this fixture.
+        // stall check is even reachable — see the section comment above.
         max_dofs: seed.n_dofs,
     };
 
@@ -2546,13 +2359,13 @@ fn convergence_status_reports_converged_when_target_is_reachable_immediately() {
     }
 
     let mut problem = cantilever_gmsh_problem();
-    let seed = problem.solve_and_estimate();
+    let seed = problem.solve_and_estimate().expect("the Z-Z solve_and_estimate path never errors");
 
     let budget = RefinementBudget {
         // Doubling the measured seed indicator keeps this comfortably above
         // it regardless of exact host/gmsh-version numeric drift, rather
         // than hardcoding a specific measured value.
-        target_accuracy: seed.global_indicator * 2.0,
+        target_accuracy: seed.relative_error * 2.0,
         max_refinement_iterations: 5,
         max_dofs: 1_000_000,
     };

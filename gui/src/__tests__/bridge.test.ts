@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { GuiState, RawGuiState, EvaluationStatus, MechanismDescriptor } from '../types';
+import type { RawGuiState, RawConstraintData, EvaluationStatus, MechanismDescriptor, PublishedState, RawPublishedState } from '../types';
+import { CONSTRAINT_STATUSES, DebugListenerBindFailure } from '../types';
+import { makeRawConstraint } from './constraintFixtures';
 
 // Mock Tauri API modules
 vi.mock('@tauri-apps/api/core', () => ({
@@ -21,12 +23,15 @@ import { listen } from '@tauri-apps/api/event';
 import {
   getInitialState,
   setParameter,
+  previewParameter,
   saveFile,
   updateSource,
   exportGeometry,
   refreshFullState,
+  openFileEngine,
   getEntityTree,
   onMeshUpdate,
+  onConstraintUpdate,
   onEvaluationStatus,
   onSerializationError,
   onTessellationDiagnostics,
@@ -49,7 +54,7 @@ import {
   onDisplayAppearanceUpdate,
 } from '../bridge';
 import type { PersistentViewState } from '../types';
-import type { KernelStatus } from '../bridge';
+import type { EditOrder, KernelStatus } from '../bridge';
 import { open, ask as pluginAsk } from '@tauri-apps/plugin-dialog';
 import * as bridgeAll from '../bridge';
 
@@ -59,43 +64,129 @@ const mockPluginAsk = vi.mocked(pluginAsk);
 const mockInvoke = vi.mocked(invoke);
 const mockListen = vi.mocked(listen);
 
+const ANY_EDIT_ORDER = { epoch: expect.any(Number), seq: expect.any(Number) };
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe('bridge commands', () => {
-  it('getInitialState calls invoke with correct command', async () => {
-    const mockState: GuiState = { fea_convergence: null,
-      meshes: [],
+  /** A whole-state reply as it arrives over IPC: stamped, with wire-format meshes. */
+  const rawPublished = (): RawPublishedState => ({
+    generation: 4,
+    state: {
+      meshes: [{ entity_path: 'Box.body', vertices: [1, 2, 3], indices: [0, 1, 2], normals: null }],
       values: [],
       constraints: [],
-      files: [],
+      files: [{ path: 'main.ri', content: 'content' }],
       tessellation_diagnostics: [],
       compile_diagnostics: [],
-      tensegrity_wires: [],
-      tensegrity_surfaces: [],
-      display_panes: [],
-      display_appearance: [],
-      fea_diagnostics: [],
-    };
-    mockInvoke.mockResolvedValue(mockState);
-
-    const result = await getInitialState();
-
-    expect(mockInvoke).toHaveBeenCalledWith('get_initial_state');
-    expect(result).toEqual(mockState);
+    },
   });
 
-  it('setParameter calls invoke with cellId and value', async () => {
-    const rawState: RawGuiState = { meshes: [], values: [], constraints: [], files: [], tessellation_diagnostics: [], compile_diagnostics: [] };
-    mockInvoke.mockResolvedValue(rawState);
+  function expectConvertedPublishedState(result: PublishedState) {
+    expect(result.generation).toBe(4);
+    expect(result.state.meshes[0].vertices).toBeInstanceOf(Float32Array);
+    expect(result.state.meshes[0].indices).toBeInstanceOf(Uint32Array);
+    expect(result.state.files).toEqual([{ path: 'main.ri', content: 'content' }]);
+  }
+
+  // refreshFullState is the missed-event recovery alias of getInitialState.
+  it.each([
+    ['getInitialState', getInitialState],
+    ['refreshFullState', refreshFullState],
+  ])('%s invokes get_initial_state and converts the stamped reply', async (_name, fetchState) => {
+    mockInvoke.mockResolvedValue(rawPublished());
+
+    const result = await fetchState();
+
+    expect(mockInvoke).toHaveBeenCalledWith('get_initial_state');
+    expectConvertedPublishedState(result);
+  });
+
+  it('openFileEngine invokes open_file_engine with the path and converts the stamped reply', async () => {
+    mockInvoke.mockResolvedValue(rawPublished());
+
+    const result = await openFileEngine('/project/bracket.ri');
+
+    expect(mockInvoke).toHaveBeenCalledWith('open_file_engine', { path: '/project/bracket.ri' });
+    expectConvertedPublishedState(result);
+  });
+
+  // The two wire names carry opposite cadences, so a swap would be silent and
+  // expensive: previews would rewrite the design 60 times a second, and a
+  // released slider would leave nothing behind. Pinned side by side.
+  it('setParameter calls invoke with cellId, value and an edit order', async () => {
+    mockInvoke.mockResolvedValue(null);
 
     await setParameter('cell_001', '42.0');
 
     expect(mockInvoke).toHaveBeenCalledWith('set_parameter', {
       cellId: 'cell_001',
       value: '42.0',
+      order: ANY_EDIT_ORDER,
     });
+  });
+
+  it('previewParameter calls invoke with cellId, value and an edit order', async () => {
+    mockInvoke.mockResolvedValue(null);
+
+    await previewParameter('cell_001', '42.0');
+
+    expect(mockInvoke).toHaveBeenCalledWith('preview_parameter', {
+      cellId: 'cell_001',
+      value: '42.0',
+      order: ANY_EDIT_ORDER,
+    });
+  });
+
+  it('updateSource calls invoke with path, content and an edit order', async () => {
+    mockInvoke.mockResolvedValue(null);
+
+    await updateSource('main.ri', 'updated');
+
+    expect(mockInvoke).toHaveBeenCalledWith('update_source', {
+      path: 'main.ri',
+      content: 'updated',
+      order: ANY_EDIT_ORDER,
+    });
+  });
+
+  // The backend keeps only the newest edit of each cell or buffer, judged by
+  // these stamps. One counter serves all three calls, so a slider's commit
+  // outranks every preview of its own drag.
+  it('edit orders share one epoch and a strictly increasing seq across all edit calls', async () => {
+    mockInvoke.mockResolvedValue(null);
+
+    await Promise.all([
+      previewParameter('c1', '1'),
+      updateSource('main.ri', 'a'),
+      previewParameter('c1', '2'),
+      setParameter('c1', '2'),
+      previewParameter('c2', '3'),
+    ]);
+
+    const orders = mockInvoke.mock.calls.map(([, args]) => (args as { order: EditOrder }).order);
+    expect(orders).toHaveLength(5);
+    for (const { epoch, seq } of orders) {
+      // Both arrive as a Rust u64.
+      expect(Number.isSafeInteger(epoch) && epoch >= 0).toBe(true);
+      expect(Number.isSafeInteger(seq) && seq >= 0).toBe(true);
+    }
+    expect(new Set(orders.map(({ epoch }) => epoch)).size).toBe(1);
+    for (let i = 1; i < orders.length; i++) {
+      expect(orders[i].seq).toBeGreaterThan(orders[i - 1].seq);
+    }
+  });
+
+  // Tauri sends `null` for a Rust `()`. An edit's resulting state reaches the
+  // store only through delta events, so its reply is never read.
+  it('edit calls resolve to undefined without reading the reply', async () => {
+    mockInvoke.mockResolvedValue(null);
+
+    await expect(setParameter('c1', '42.0')).resolves.toBeUndefined();
+    await expect(previewParameter('c1', '42.0')).resolves.toBeUndefined();
+    await expect(updateSource('main.ri', 'updated')).resolves.toBeUndefined();
   });
 
   it('saveFile calls invoke with both path and content', async () => {
@@ -120,48 +211,6 @@ describe('bridge commands', () => {
     });
   });
 
-  // S5: setParameter should return a converted GuiState (not void)
-  it('setParameter returns a GuiState with typed arrays', async () => {
-    const rawState: RawGuiState = {
-      meshes: [{ entity_path: 'Box.body', vertices: [0, 1, 2], indices: [0, 1, 2], normals: null }],
-      values: [{ cell_id: 'c1', name: 'w', value: '10', unit: 'mm', determinacy: 'determined', entity_path: 'Box.w', kind: 'parameter', freshness: 'final' }],
-      constraints: [],
-      files: [],
-      tessellation_diagnostics: [],
-      compile_diagnostics: [],
-    };
-    mockInvoke.mockResolvedValue(rawState);
-
-    const result = await setParameter('c1', '42.0');
-
-    expect(mockInvoke).toHaveBeenCalledWith('set_parameter', { cellId: 'c1', value: '42.0' });
-    // result should be a converted GuiState with typed arrays
-    expect(result).toBeDefined();
-    expect(result.meshes[0].vertices).toBeInstanceOf(Float32Array);
-    expect(result.meshes[0].indices).toBeInstanceOf(Uint32Array);
-    expect(result.values).toHaveLength(1);
-  });
-
-  // S6: updateSource should return a converted GuiState (not void)
-  it('updateSource returns a GuiState with typed arrays', async () => {
-    const rawState: RawGuiState = {
-      meshes: [],
-      values: [],
-      constraints: [{ node_id: 'n1', expression: 'x > 0', status: 'satisfied', label: null, parameter_ids: [] }],
-      files: [{ path: 'main.ri', content: 'updated' }],
-      tessellation_diagnostics: [],
-      compile_diagnostics: [],
-    };
-    mockInvoke.mockResolvedValue(rawState);
-
-    const result = await updateSource('main.ri', 'updated');
-
-    expect(mockInvoke).toHaveBeenCalledWith('update_source', { path: 'main.ri', content: 'updated' });
-    expect(result).toBeDefined();
-    expect(result.constraints).toHaveLength(1);
-    expect(result.files).toHaveLength(1);
-  });
-
   it('getEntityTree calls invoke with get_entity_tree and returns payload', async () => {
     const sampleTree = [
       {
@@ -179,27 +228,6 @@ describe('bridge commands', () => {
 
     expect(mockInvoke).toHaveBeenCalledWith('get_entity_tree');
     expect(result).toEqual(sampleTree);
-  });
-
-  // S7: refreshFullState should call get_initial_state and return a converted GuiState
-  it('refreshFullState calls get_initial_state and returns converted GuiState', async () => {
-    const rawState: RawGuiState = {
-      meshes: [{ entity_path: 'Box.body', vertices: [1, 2, 3], indices: [0, 1, 2], normals: null }],
-      values: [],
-      constraints: [],
-      files: [{ path: 'main.ri', content: 'content' }],
-      tessellation_diagnostics: [],
-      compile_diagnostics: [],
-    };
-    mockInvoke.mockResolvedValue(rawState);
-
-    const result = await refreshFullState();
-
-    expect(mockInvoke).toHaveBeenCalledWith('get_initial_state');
-    expect(result).toBeDefined();
-    expect(result.meshes[0].vertices).toBeInstanceOf(Float32Array);
-    expect(result.meshes[0].indices).toBeInstanceOf(Uint32Array);
-    expect(result.files).toHaveLength(1);
   });
 });
 
@@ -1005,6 +1033,51 @@ describe('onFileRemoved', () => {
   });
 });
 
+describe('onConstraintUpdate', () => {
+  // The handler is captured from the listen() call and invoked directly, as
+  // Tauri would invoke it later, so a throw surfaces from the handler itself
+  // rather than as a rejected subscription.
+  function registeredHandler(): (event: { payload: RawConstraintData }) => void {
+    return mockListen.mock.calls[0][1] as (event: { payload: RawConstraintData }) => void;
+  }
+
+  it('subscribes to the constraint-update channel and returns its UnlistenFn', async () => {
+    const unlisten = vi.fn();
+    mockListen.mockResolvedValue(unlisten);
+
+    const result = await onConstraintUpdate(vi.fn());
+
+    expect(mockListen).toHaveBeenCalledWith('constraint-update', expect.any(Function));
+    expect(result).toBe(unlisten);
+  });
+
+  it.each(CONSTRAINT_STATUSES)('forwards a constraint carrying %j unchanged', async (token) => {
+    mockListen.mockResolvedValue(vi.fn());
+    const callback = vi.fn();
+    await onConstraintUpdate(callback);
+
+    const raw = makeRawConstraint(token);
+    registeredHandler()({ payload: raw });
+
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback.mock.calls[0][0]).toStrictEqual(raw);
+  });
+
+  it('throws on an out-of-contract token by name and never reaches the callback', async () => {
+    mockListen.mockResolvedValue(vi.fn());
+    const callback = vi.fn();
+    await onConstraintUpdate(callback);
+
+    const raw = makeRawConstraint('Satisfied');
+    const deliver = () => registeredHandler()({ payload: raw });
+
+    expect(deliver).toThrow(Error);
+    expect(deliver).toThrow('"Satisfied"');
+    expect(deliver).toThrow(raw.node_id);
+    expect(callback).not.toHaveBeenCalled();
+  });
+});
+
 describe('ask', () => {
   it('delegates to plugin ask with warning kind, returns true when plugin resolves true', async () => {
     mockPluginAsk.mockResolvedValue(true);
@@ -1040,5 +1113,107 @@ describe('ask', () => {
       ipcError,
     );
     consoleSpy.mockRestore();
+  });
+});
+
+// --- Launcher commands (task 9730: Start view, Recent, mode) ---
+
+describe('bridge launcher commands', () => {
+  it('createNewFile invokes create_new_file with { path } and resolves the FileData', async () => {
+    const created = { path: '/t/x.ri', content: 'module x\n' };
+    mockInvoke.mockResolvedValue(created);
+
+    const result = await bridgeAll.createNewFile('/t/x.ri');
+
+    expect(mockInvoke).toHaveBeenCalledWith('create_new_file', { path: '/t/x.ri' });
+    expect(result).toEqual(created);
+  });
+
+  it('listRecent invokes list_recent and resolves the RecentEntry list', async () => {
+    const recent = [{ path: '/t/a.ri', opened_at: 2000 }, { path: '/t/b.ri', opened_at: 1000 }];
+    mockInvoke.mockResolvedValue(recent);
+
+    const result = await bridgeAll.listRecent();
+
+    expect(mockInvoke).toHaveBeenCalledWith('list_recent');
+    expect(result).toEqual(recent);
+  });
+
+  it('recordRecent invokes record_recent with { path } and resolves the returned list', async () => {
+    const recent = [{ path: '/t/x.ri', opened_at: 3000 }];
+    mockInvoke.mockResolvedValue(recent);
+
+    const result = await bridgeAll.recordRecent('/t/x.ri');
+
+    expect(mockInvoke).toHaveBeenCalledWith('record_recent', { path: '/t/x.ri' });
+    expect(result).toEqual(recent);
+  });
+
+  it('takeInitialFileLoadFailure invokes take_initial_file_load_failure and resolves the failure', async () => {
+    const failure = { path: '/t/broken.ri', error: 'Error reading /t/broken.ri: denied' };
+    mockInvoke.mockResolvedValue(failure);
+
+    const result = await bridgeAll.takeInitialFileLoadFailure();
+
+    expect(mockInvoke).toHaveBeenCalledWith('take_initial_file_load_failure');
+    expect(result).toEqual(failure);
+  });
+
+  it('takeInitialFileLoadFailure resolves null when the launch file loaded', async () => {
+    mockInvoke.mockResolvedValue(null);
+
+    const result = await bridgeAll.takeInitialFileLoadFailure();
+
+    expect(result).toBeNull();
+  });
+
+  it('setMode invokes set_mode with { mode } and resolves the ModeState', async () => {
+    const state = { mode: 'debug', debug_port: 3939 };
+    mockInvoke.mockResolvedValue(state);
+
+    const result = await bridgeAll.setMode('debug');
+
+    expect(mockInvoke).toHaveBeenCalledWith('set_mode', { mode: 'debug' });
+    expect(result).toEqual(state);
+  });
+
+  it('setMode rejects with a DebugListenerBindFailure when set_mode reports a debug_listener_bind error', async () => {
+    const message = 'failed to bind debug server on 127.0.0.1:3939: Address already in use (os error 98)';
+    mockInvoke.mockRejectedValue({ kind: 'debug_listener_bind', message });
+
+    const rejection = await bridgeAll.setMode('debug').then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+
+    expect(rejection).toBeInstanceOf(DebugListenerBindFailure);
+    expect(rejection).toHaveProperty('message', message);
+  });
+
+  it.each([
+    ['a plain-string IPC failure', 'IPC channel closed'],
+    ['an object of another kind', { kind: 'something_else', message: 'x' }],
+  ])('setMode passes %s through unchanged', async (_name, rejected) => {
+    mockInvoke.mockRejectedValue(rejected);
+
+    const rejection = await bridgeAll.setMode('debug').then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+
+    expect(rejection).toBe(rejected);
+    expect(rejection).not.toBeInstanceOf(DebugListenerBindFailure);
+  });
+
+  it.each([
+    ['createNewFile', () => bridgeAll.createNewFile('/t/x.ri')],
+    ['listRecent', () => bridgeAll.listRecent()],
+    ['recordRecent', () => bridgeAll.recordRecent('/t/x.ri')],
+    ['takeInitialFileLoadFailure', () => bridgeAll.takeInitialFileLoadFailure()],
+    ['setMode', () => bridgeAll.setMode('debug')],
+  ])('%s propagates a rejected invoke', async (_name, call) => {
+    mockInvoke.mockRejectedValue(new Error('backend said no'));
+
+    await expect(call()).rejects.toThrow('backend said no');
   });
 });

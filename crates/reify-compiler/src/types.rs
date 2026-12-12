@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::{
-    ConstraintNodeId, ContentHash, DimensionVector, RealizationNodeId, SourceSpan, Type,
-    ValueCellId,
+    ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
+    KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet};
+use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
+
+use crate::port_path::PortPath;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
 
@@ -278,8 +280,8 @@ pub struct CompiledPurposeLet {
 pub struct ResolvedSchemaQuery {
     /// The purpose parameter name this query was on (e.g., "subject").
     pub param_name: String,
-    /// The kind of schema query (e.g., "params", "geometric_params", "ports").
-    pub query_kind: String,
+    /// The schema query resolved.
+    pub query_kind: ReflectiveQueryKind,
     /// The resolved ValueCellIds from the bound entity's TopologyTemplate.
     pub resolved_ids: Vec<ValueCellId>,
 }
@@ -325,7 +327,7 @@ pub struct CompiledPurpose {
 /// `auto_type_param::resolve_auto_type_params`; the caller wraps the result via
 /// `AutoTypeSubstitution::new(outcome.substitution)`.
 ///
-/// **Consumer:** `Snapshot::from_compiled_module` calls `.clone().into_inner()`
+/// **Consumer:** `Snapshot::from_env` calls `.clone().into_inner()`
 /// to populate `EvaluationGraph::auto_type_substitution` (still a plain `Vec`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AutoTypeSubstitution(Vec<(String, String)>);
@@ -355,7 +357,7 @@ impl AutoTypeSubstitution {
 
     /// Consumes the newtype and returns the underlying `Vec<(String, String)>`.
     ///
-    /// Used by `Snapshot::from_compiled_module` to populate the still-`Vec`
+    /// Used by `Snapshot::from_env` to populate the still-`Vec`
     /// `EvaluationGraph::auto_type_substitution` field.
     pub fn into_inner(self) -> Vec<(String, String)> {
         self.0
@@ -384,6 +386,7 @@ pub struct CompiledModule {
     /// Compiled unit declarations from this module.
     pub units: Vec<CompiledUnit>,
     /// Compiled type alias declarations from this module.
+    /// In ascending name order (see `TypeAliasRegistry::into_compiled`).
     pub type_aliases: Vec<CompiledTypeAlias>,
     /// Constraint definitions declared in this module — both pub and non-pub.
     ///
@@ -423,20 +426,15 @@ pub struct CompiledModule {
     /// validation outcome would force them to re-derive it from
     /// `module.pragmas`.
     pub solver_pragma: Option<SolverPragma>,
-    /// Module-level `#kernel` value (the user-declared kernel ident), or None
-    /// when absent / when the pragma was malformed.
+    /// Module-level `#kernel` target.
     ///
-    /// Populated by `module_pragmas::apply_module_pragmas` from the first
-    /// well-formed `#kernel(<ident>)` module-level pragma. Storage reflects
-    /// the user-declared name regardless of validation outcome (per PRD §4 —
-    /// round-trip + doc-tool consumption), mirroring the policy used by
-    /// `declared_version` and `solver_pragma`. v0.1 dispatch always uses OCCT
-    /// regardless of the stored value: a non-`occt` ident produces an
-    /// error-level diagnostic, but the user-declared name is still stored so
-    /// downstream tooling (doc generator, future kernel-registry lookup) sees
-    /// the verbatim intent. Only malformed shapes (zero args, key=value-first,
-    /// non-Ident bare values) leave the field as None.
-    pub kernel_pragma: Option<String>,
+    /// `Some(kernel)` only for the first well-formed `#kernel(<ident>)`
+    /// module-level pragma whose ident names a pragma target
+    /// ([`KernelId::is_pragma_target`]). An unknown or excluded ident gets an
+    /// error diagnostic and stores `None`; malformed shapes warn and store
+    /// `None`. Build and tessellate pass it to the dispatcher as the
+    /// preferred kernel's registry name.
+    pub kernel_pragma: Option<KernelId>,
     /// Module-scope `#deterministic` flag (PRD task #18). `true` when a
     /// well-formed `#deterministic` module-level pragma is present, else `false`.
     ///
@@ -621,44 +619,30 @@ pub enum CompiledForallBody {
     },
     /// Per-element connection body: `forall v in coll: connect <l> <op> <r> [: T(...)]`.
     ///
-    /// Task 2690 — wired. The substituted `coll[0]` placeholder appears
-    /// pre-baked in `left_port_template` and `right_port_template` (e.g.
-    /// `"vents[0].inlet"`); at runtime the engine rewrites each occurrence
-    /// of `format!("{coll_sub_name}[0]")` to `format!("{coll_sub_name}[{i}]")`
-    /// to materialise per-element connections.
+    /// Both endpoints are typed [`PortPath`]s; the bound variable is
+    /// [`PortRoot::Element`](crate::PortRoot::Element), and
+    /// [`PortPath::at_element`] is the only materialiser of it. A
+    /// source-written literal index (`coll[0]`, `bays["intake"]`) is a
+    /// `Literal` root and is never rewritten, so each element's connection
+    /// names the same ports the resolved (non-deferred) path names.
     ///
-    /// **Semantic divergence vs. the resolved (non-deferred) path** (mirrors
-    /// the Constraint variant's `body_expr` doc): a user-written explicit
-    /// `coll[0]` reference inside the connect body — vanishingly rare in
-    /// practice — is *also* rewritten to `coll[i]` for each `i`. Anchoring
-    /// the substring on `coll_sub_name` (not just `[0]`) reduces the risk of
-    /// accidentally rewriting an unrelated literal `[0]` in a port name.
+    /// **Kept from `compile_connection`:** the endpoint existence and direction
+    /// checks. `forall_elaborate.rs` runs them once, at capture, on the
+    /// bound-element endpoints: every element shares the collection sub's
+    /// child template, so the verdict holds whatever the count. At runtime each
+    /// element gets a fresh `CompiledConnection` paired with a compatibility
+    /// constraint carrying `directions_compatible`; `port_mappings` is carried
+    /// verbatim.
     ///
-    /// At runtime emission, the engine synthesises a fresh
-    /// compatibility-constraint `ConstraintNodeId` per element and pushes a
-    /// fresh `CompiledConnection` into `EvaluationGraph::connections`. The
-    /// synthetic compatibility constraint is a `Bool::True` literal — the
-    /// connect-time direction-check is NOT replicated at runtime; this
-    /// mirrors the Constraint arm's "compile substitution; trust at runtime"
-    /// policy. Auto-creation of `connector_sub` / `frame_constraint` is
-    /// deferred to a future task.
-    ///
-    /// **Connector-spec drop at runtime** (task 2690 amendment): for the
-    /// rich form (`forall v in coll: connect a -> b : T(p = e, ...)`) the
-    /// captured `connector_type` and `params` fields are populated here at
-    /// compile time, but `engine_edit.rs`'s re-emission drops them — only
-    /// the port-to-port connection is materialised, with `connector_sub`
-    /// set to `None` and `port_mappings` carried verbatim. The deferred
-    /// compile-time path emits an info diagnostic surfacing this limitation;
-    /// the captured fields are kept for a future task that wires
-    /// connector-spec-aware runtime emission.
+    /// **Dropped:** `connector_type` / `params`, which one info diagnostic at
+    /// capture reports — no `connector_sub`, connector-param validation or
+    /// `frame_constraint` is created — and the own-entity-only port-member
+    /// auto-matching and asymmetric-LocatedPort warning.
     Connect {
-        /// Substituted left-side port name (e.g. `"vents[0].inlet"`).
-        left_port_template: String,
+        left: PortPath,
         /// Direction operator from the source `connect` declaration.
         operator: reify_ast::ConnectOp,
-        /// Substituted right-side port name (e.g. `"air_channel"`).
-        right_port_template: String,
+        right: PortPath,
         /// Optional explicit connector type name (e.g. `BoltSet`).
         connector_type: Option<String>,
         /// Pre-substituted, pre-compiled connect parameters
@@ -667,6 +651,9 @@ pub enum CompiledForallBody {
         /// Explicit port-mappings (left_member, right_member). Carried
         /// through verbatim from the source declaration.
         port_mappings: Vec<(String, String)>,
+        /// The capture-time direction verdict that each element's
+        /// compatibility constraint carries.
+        directions_compatible: bool,
     },
 }
 
@@ -705,6 +692,8 @@ pub struct TopologyTemplate {
     pub relations: Vec<CompiledExpr>,
     pub ports: Vec<CompiledPort>,
     pub connections: Vec<CompiledConnection>,
+    /// Parent-first: every group comes before any group nested in it, so a
+    /// group's `parent_guard` names the `guard_value_cell` of an earlier entry.
     pub guarded_groups: Vec<CompiledGuardedGroup>,
     /// ValueCellIds whose boolean value controls topology (guard cells).
     pub structure_controlling: HashSet<ValueCellId>,
@@ -856,6 +845,104 @@ pub fn find_template<'a>(
     name: &str,
 ) -> Option<&'a TopologyTemplate> {
     templates.iter().find(|t| t.name == name)
+}
+
+/// The prelude-derived lookup tables `compile_entity` threads through the
+/// entity-compile recursion, bundled into one named-field value.
+///
+/// The two maps have the SAME type and different meanings, so as adjacent
+/// positional parameters in an already 20+-argument signature a future call
+/// site could transpose them and the compiler could not catch it — and the
+/// resulting bug (the Structure-filtered map used for sub targets) is exactly
+/// the one task #5867 fixed. Field names make that transposition unspellable.
+///
+/// `'r` is the borrow of the tables themselves; `'t` is the lifetime of the
+/// prelude templates they point at. They are separate because the tables are
+/// phase-locals in `phase_entities` while the templates outlive it.
+pub(crate) struct PreludeRegistries<'r, 't> {
+    /// Prelude templates for CONSTRUCTOR lowering — the `EntityKind::Structure`-
+    /// FILTERED view of `sub_target`, because only `structure def`s are
+    /// constructible via `Foo()` (task 3540 / esc-3540-177 RULING 1).
+    pub(crate) ctor: &'r HashMap<String, &'t TopologyTemplate>,
+    /// Prelude templates for SUB-TARGET resolution, each name bound by
+    /// [`crate::name_env`] (NS-P1) — UNFILTERED by `EntityKind`, because a sub
+    /// target may be an occurrence (`sub o = STLOutput(…)`). Read only via
+    /// [`resolve_sub_target_template`].
+    pub(crate) sub_target: &'r HashMap<String, &'t TopologyTemplate>,
+    /// Entity names THIS module declares itself (local only — never seeded
+    /// from the prelude). Suppresses the prelude fallback for a name the
+    /// module owns; see property 1 of [`resolve_sub_target_template`].
+    pub(crate) local_entity_names: &'r HashSet<String>,
+    /// Each imported trait's defining-module enum names, by trait name, which
+    /// that trait's default code may spell.
+    pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
+}
+
+/// Resolve a **sub-target** template by name: module-local first, stdlib
+/// prelude second.
+///
+/// This is the compile-side single source of truth for the question "which
+/// template does `sub x = Foo(…)` / `sub x : Foo` point at?", mirroring
+/// `reify_eval::DefEnv::resolve_template` on the eval side. Every
+/// sub-target lookup in `entity.rs` routes through here so no resolver on the
+/// path is left module-only — the asymmetry that caused esc-5360-9, where one
+/// resolver gained the prelude fallback and its sibling did not.
+///
+/// Three properties the callers depend on:
+///
+/// 1. **Module-local definitions shadow the prelude — in BOTH declaration
+///    orders.** `find_template` is consulted first, so a user module that
+///    defines its own `DisplayStyle` wins over the stdlib one. That arm alone
+///    is not enough, though: `templates` holds only the templates compiled
+///    EARLIER in the module, so a local definition appearing AFTER its first
+///    use would miss it and bind to the prelude instead. The
+///    `local_entity_names` guard closes that hole by suppressing the prelude
+///    arm for any name the module declares, restoring the pre-existing
+///    forward-declared/optimistic path for that case. MEASURED without the
+///    guard: `structure def User { sub c = Color(alpha: 0.5mm) … }` followed by
+///    a local `structure def Color` bound to stdlib `Color`
+///    (`materials_appearance.ri:17`) and hard-errored `unknown member 'alpha'
+///    on sub 'c'` — a new build failure on source that compiled clean before.
+///    Guard reach: `local_entity_names` comes from `ctx.seen_entity_names`,
+///    which `pre_pass::collect_decl_refs` fills via
+///    `CompilationCtx::record_or_report_duplicate` from EVERY entity
+///    declaration in the module — top-level `Declaration::Structure` /
+///    `Declaration::Occurrence` AND the structures nested inside a
+///    `Declaration::Purpose` body (task 4639), all recorded under a
+///    "structure"/"occurrence" kind. So a purpose-nested definition shadows a
+///    prelude name exactly as a top-level one does. What the guard does NOT
+///    see is a template that was never a source declaration — a synthesized
+///    monomorph — whose name is mangled and so cannot collide with a prelude
+///    entity name in the first place.
+/// 2. **The prelude fallback is load-bearing, not belt-and-braces.** Stdlib
+///    templates live in the prelude and are deliberately NOT merged into
+///    `CompiledModule::templates` (io-export δ / esc-4287-15), so a bare
+///    `find_template` never sees them. Task #5867: that miss left
+///    `sub_member_types` / `sub_realization_names` unpopulated while
+///    `sub_component_types` was populated — precisely the "forward-declared"
+///    shape that makes a relaying `let` lower to a `RealizationDecl` instead of
+///    a value cell, silently.
+/// 3. **The registry consulted must be UNFILTERED by `EntityKind`.** This
+///    reads [`PreludeRegistries::sub_target`], never `ctor`: the latter is
+///    `EntityKind::Structure`-filtered on purpose, because it drives
+///    constructor lowering where occurrences are correctly excluded. Sub
+///    targets may be occurrences — `sub o = STLOutput(…)` is a shipped shape —
+///    and a Structure-filtered registry leaves exactly that case broken
+///    (MEASURED, task #5867).
+pub(crate) fn resolve_sub_target_template<'a>(
+    templates: &'a [TopologyTemplate],
+    prelude: &PreludeRegistries<'_, 'a>,
+    name: &str,
+) -> Option<&'a TopologyTemplate> {
+    find_template(templates, name).or_else(|| {
+        // Property 1, forward-reference half: a name the module declares is
+        // the module's, whether or not it has been compiled yet.
+        if prelude.local_entity_names.contains(name) {
+            None
+        } else {
+            prelude.sub_target.get(name).copied()
+        }
+    })
 }
 
 /// Return `true` iff synthesizing a monomorph named `mono` would collide with a
@@ -1046,12 +1133,44 @@ pub struct SubComponentDecl {
     pub content_hash: ContentHash,
 }
 
+impl SubComponentDecl {
+    /// The structure each instance of this sub is: a keyed sub's element
+    /// structure from `type_args[0]` (its `structure_name` is the `Keyed`
+    /// wrapper), otherwise `structure_name`. A `List<T>` sub already holds
+    /// `T` in `structure_name`.
+    pub fn element_structure_name(&self) -> &str {
+        match (self.keyed_members.is_empty(), self.type_args.first()) {
+            (false, Some(Type::StructureRef(name))) => name,
+            _ => &self.structure_name,
+        }
+    }
+
+    /// The Error that this sub's [`Self::element_structure_name`] names no
+    /// template its module can see, at check time and at eval time alike.
+    pub fn unknown_structure_diagnostic(&self) -> Diagnostic {
+        Diagnostic::error(format!(
+            "sub-component \"{}\" references unknown structure \"{}\"",
+            self.name,
+            self.element_structure_name()
+        ))
+        .with_code(DiagnosticCode::UnknownSubStructure)
+        .with_label(DiagnosticLabel::new(
+            self.span,
+            "references unknown structure",
+        ))
+    }
+}
+
 /// A compiled guarded group — a set of members/constraints active only when a guard condition is true.
 #[derive(Debug, Clone)]
 pub struct CompiledGuardedGroup {
-    /// The compiled guard condition expression.
+    /// The compiled guard condition expression. Its value selects a branch:
+    /// `true` selects `members`, `false` selects `else_members`, and any other
+    /// value selects neither — undef, as for a nested group whose enclosing
+    /// branch is inactive.
     pub guard_expr: CompiledExpr,
-    /// Synthetic ValueCellId for the guard (Bool, Let kind).
+    /// Synthetic ValueCellId for the guard (Bool, Let kind). Holds the value of
+    /// `guard_expr`, with the same three-valued branch selection.
     pub guard_value_cell: ValueCellId,
     /// Members active when guard is true.
     pub members: Vec<ValueCellDecl>,
@@ -1061,10 +1180,43 @@ pub struct CompiledGuardedGroup {
     pub else_members: Vec<ValueCellDecl>,
     /// Constraints active when guard is false (else branch).
     pub else_constraints: Vec<CompiledConstraint>,
-    /// Parent guard ValueCellId for nested guards (None for top-level guards).
+    /// The enclosing group's `guard_value_cell` for a nested group, whichever
+    /// branch of it the group sits in (None for top-level guards).
     /// Used to suppress false-positive cross-guard diagnostics when
     /// inner guard members reference outer guard members.
     pub parent_guard: Option<ValueCellId>,
+}
+
+/// A cell a guarded group owns: its synthetic guard cell, or a declared
+/// member of either branch.
+#[derive(Debug, Clone, Copy)]
+pub enum GuardedGroupCell<'a> {
+    Guard(&'a CompiledGuardedGroup),
+    Member(&'a ValueCellDecl),
+}
+
+impl<'a> GuardedGroupCell<'a> {
+    pub fn id(self) -> &'a ValueCellId {
+        match self {
+            GuardedGroupCell::Guard(group) => &group.guard_value_cell,
+            GuardedGroupCell::Member(decl) => &decl.id,
+        }
+    }
+}
+
+impl CompiledGuardedGroup {
+    /// The declared members of both branches: `members`, then `else_members`.
+    // G-allow: SPOT for the hand-written members+else_members chains in reify-compiler/reify-eval/reify-lsp; their migration is debt: ticket tkt_0RX6HCDSPKGE6ZSK86ZYBXY3GW
+    pub fn member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
+        self.members.iter().chain(&self.else_members)
+    }
+
+    /// Every cell this group owns, in contribution order: the guard cell,
+    /// then [`Self::member_decls`].
+    pub fn owned_cells(&self) -> impl Iterator<Item = GuardedGroupCell<'_>> {
+        std::iter::once(GuardedGroupCell::Guard(self))
+            .chain(self.member_decls().map(GuardedGroupCell::Member))
+    }
 }
 
 /// A single arm of a match-block decl group (task 2372).
@@ -1231,6 +1383,38 @@ pub struct CompiledConstraint {
     pub arg_bindings: Vec<(String, CompiledExpr)>,
 }
 
+/// Marks a `RealizationDecl` as one element of a *geometry-list let* —
+/// a `let` whose initializer statically unrolls to a fixed-length sequence of
+/// geometry expressions (`[<geom>, ...]` or `generate(<int literal>, |i|
+/// <geom>)`).
+///
+/// Realizations are compile-time-declared IR nodes that eval hydrates *by
+/// name*, so a list of geometry is represented as N sibling realizations
+/// rather than one realization holding N shapes. This binding is what lets
+/// eval regroup those siblings back into a single `Value::List` cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeometryListBinding {
+    /// The user-facing name of the geometry-list `let` this element belongs to.
+    pub list_name: String,
+    /// This element's 0-based position within the list.
+    pub index: usize,
+    /// The list's COMPILE-TIME element count — i.e. `index < len` for every
+    /// sibling, and every sibling of one list carries the same `len`.
+    ///
+    /// Deliberately not derivable from the emitted siblings. Eval's
+    /// all-or-nothing regrouping must compare what resolved against what the
+    /// compiler *intended*, not against what it managed to emit: the emission
+    /// loop drops an element whenever `compile_geometry_call` returns `None`,
+    /// and two of those returns are diagnostic-free. Counting emitted
+    /// realizations would make a dropped element look like a complete shorter
+    /// list, which would then disagree with the `<list>.count` already
+    /// constant-folded from `scope.geometry_list_elements[name].len()` —
+    /// silently, and in exactly
+    /// the silent-wrong-value class task #5385 exists to eliminate (review
+    /// esc-5385-3).
+    pub len: usize,
+}
+
 /// A realization declaration — specifies geometry to produce.
 #[derive(Debug, Clone)]
 pub struct RealizationDecl {
@@ -1255,6 +1439,48 @@ pub struct RealizationDecl {
     /// `TopologyTemplateBuilder` test helpers likewise default to `false`.
     /// Downstream (reify-eval) reads this to set `MeshSurface.default_visible`.
     pub is_aux: bool,
+    /// Whether this realization exists ONLY to give a geometry *query* an
+    /// evaluable handle, and is therefore not product geometry at all
+    /// (task 5345).
+    ///
+    /// Set exclusively for the synthetic `__geoq_<N>` lets that
+    /// `desugar_inline_geometry_query_args` (geometry_query_hoist.rs) mints
+    /// when hoisting an inline geometry call out of a whole-handle query
+    /// argument — e.g.
+    /// `let v = volume(torus(20mm, 5mm))` desugars to
+    /// `let __geoq_0 = torus(20mm, 5mm); let v = volume(__geoq_0)`. Every
+    /// user-authored `let`/`param` constructs with `false`.
+    ///
+    /// This is deliberately NOT the same axis as [`Self::is_aux`]. `aux` means
+    /// "real geometry the user declared, but with no external geometric
+    /// effect": it is still a body, it still participates in the
+    /// final-realization selection, and a structure whose bodies are ALL aux is
+    /// an error ("all realized bodies are aux; no product geometry to export").
+    /// A query-only realization is not a body at all — it is measurement
+    /// scaffolding synthesized by the desugarer, and the pre-hoist behaviour it
+    /// must preserve is "no realization existed here". Consequently reify-eval
+    /// must exclude it from:
+    ///   * the `had_realization_ops` predicate (so a structure whose only
+    ///     geometry lives inside a query arg exports nothing *without* an
+    ///     error, exactly as it did before the hoist);
+    ///   * final-realization selection AND the export skip set
+    ///     (`non_final_realization_indices`) — otherwise a later-indexed
+    ///     `__geoq_N` would displace the user's real product body from
+    ///     STEP/STL/3MF;
+    ///   * the tessellation body list (otherwise the viewer shows a phantom
+    ///     body the user never declared).
+    ///
+    /// It must NOT be excluded from realization *execution* or from
+    /// `named_steps`/`terminal_handles` recording — the query reads its handle
+    /// from exactly there.
+    pub is_query_only: bool,
+    /// `Some(..)` iff this realization is element `index` of the geometry-list
+    /// let named `list_name`; its `name` is then the synthetic
+    /// `"{list_name}#{index}"`, which cannot collide with a user identifier
+    /// because `#` is not an identifier character.
+    ///
+    /// `None` for every ordinary (single-geometry) realization.
+    pub list_binding: Option<GeometryListBinding>,
     pub operations: Vec<CompiledGeometryOp>,
     pub span: SourceSpan,
 }
@@ -1330,8 +1556,26 @@ pub enum CompiledGeometryOp {
     },
 }
 
+impl CompiledGeometryOp {
+    /// The op's named scalar arguments; a `Boolean` has none, only operands.
+    pub fn args(&self) -> &[(String, CompiledExpr)] {
+        match self {
+            CompiledGeometryOp::Boolean { .. } => &[],
+            CompiledGeometryOp::Primitive { args, .. }
+            | CompiledGeometryOp::Modify { args, .. }
+            | CompiledGeometryOp::Transform { args, .. }
+            | CompiledGeometryOp::Pattern { args, .. }
+            | CompiledGeometryOp::Sweep { args, .. }
+            | CompiledGeometryOp::Curve { args, .. }
+            | CompiledGeometryOp::Profile { args, .. }
+            | CompiledGeometryOp::Surface { args, .. }
+            | CompiledGeometryOp::Isosurface { args, .. } => args,
+        }
+    }
+}
+
 /// Primitive geometry kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum PrimitiveKind {
     Box,
     Cylinder,
@@ -1351,41 +1595,19 @@ pub enum PrimitiveKind {
     /// layer via `BRepPrimAPI_MakeTorus`. The first non-convex primitive.
     Torus,
     /// Half-space (infinite solid on one side of a boundary plane):
-    /// `half_space(px, py, pz, nx, ny, nz)` where `(px, py, pz)` is a
-    /// point on the boundary plane and `(nx, ny, nz)` is the outward normal
-    /// pointing toward the retained material side. Built at the kernel layer
+    /// `half_space(origin, normal)` where `origin` is a `Point3<Length>` on the
+    /// boundary plane and `normal` is the outward `Direction` pointing toward
+    /// the retained material side. Built at the kernel layer
     /// via `BRepPrimAPI_MakeHalfSpace`. The first `Bounded=false` primitive.
     HalfSpace,
 }
 
 impl PrimitiveKind {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `PrimitiveKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 8] = [
-        Self::Box,
-        Self::Cylinder,
-        Self::Sphere,
-        Self::Tube,
-        Self::Cone,
-        Self::Wedge,
-        Self::Torus,
-        Self::HalfSpace,
-    ];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
     /// locks `ALL_PRIMITIVE.len() == PrimitiveKind::VARIANT_COUNT` at compile time.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for PrimitiveKind {
@@ -1404,7 +1626,7 @@ impl std::fmt::Display for PrimitiveKind {
 }
 
 /// Boolean geometry operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum BooleanOp {
     Union,
     Difference,
@@ -1412,26 +1634,13 @@ pub enum BooleanOp {
 }
 
 impl BooleanOp {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `BooleanOp` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 3] = [Self::Union, Self::Difference, Self::Intersection];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify-eval/tests/compile_geometry_op_characterization.rs` locks
     /// `ALL_BOOLEAN.len() == BooleanOp::VARIANT_COUNT` at compile time.  Booleans have
     /// no `*_COMPILERS` fn-table (they dispatch by inline match), so that characterization
     /// table is the whole registry surface for this family.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for BooleanOp {
@@ -1445,7 +1654,7 @@ impl std::fmt::Display for BooleanOp {
 }
 
 /// Modification operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum ModifyKind {
     Fillet,
     Chamfer,
@@ -1467,6 +1676,12 @@ pub enum ModifyKind {
     ThickenAsymmetric,
     ZoneSlab,
     OffsetSolid,
+    /// Offset a surface along its normal by a scalar distance
+    /// `offset_surface(surface, distance)` (θ, task 4192). Uses the Skin
+    /// (surface) mode of `BRepOffsetAPI_MakeOffsetShape`, distinct from
+    /// `OffsetSolid`, which takes a solid, not a face. Produces a fresh Surface.
+    /// Collapses to `Operation::ModifyOffsetSurface` (BRep kernel capability).
+    OffsetSurface,
     /// Planar/spatial curve offset `offset_curve(curve, distance[, reference|direction])`
     /// (ι, task 4193). Produces a fresh Wire offset from the target curve by
     /// `distance`. The optional 3rd arg — a reference Surface or a direction
@@ -1476,38 +1691,11 @@ pub enum ModifyKind {
 }
 
 impl ModifyKind {
-    /// Every variant of this enum, as a fixed-size const array.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
-    /// This is the **single source of truth** for the set of `ModifyKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array (add the new
-    /// element) and bump its explicit size annotation from `[Self; N]` to `[Self; N+1]`.
-    /// Rust rejects any length mismatch at compile time, so the size annotation is itself
-    /// an additional tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates, and
-    /// `const _: () = assert!(CASES.len() == ModifyKind::VARIANT_COUNT, ...)` in
-    /// `geometry_modify::single_geom_target_kinds()` fires at `cargo check`, forcing the
-    /// matching `CASES` row to be added.
-    const ALL: [Self; 10] = [
-        Self::Fillet,
-        Self::Chamfer,
-        Self::ChamferAsymmetric,
-        Self::Shell,
-        Self::Draft,
-        Self::Thicken,
-        Self::ThickenAsymmetric,
-        Self::ZoneSlab,
-        Self::OffsetSolid,
-        Self::OffsetCurve,
-    ];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
-    ///
-    /// Cannot independently drift from `ALL` because it is `Self::ALL.len()`.  Consumer:
-    /// `geometry_modify::single_geom_target_kinds()` uses `const _: () = assert!(CASES.len()
+    /// Consumer: `geometry_modify::single_geom_target_kinds()` uses `const _: () = assert!(CASES.len()
     /// == ModifyKind::VARIANT_COUNT, ...)` to lock `CASES` coverage at compile time.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for ModifyKind {
@@ -1522,13 +1710,14 @@ impl std::fmt::Display for ModifyKind {
             ModifyKind::ThickenAsymmetric => f.write_str("thicken_asymmetric"),
             ModifyKind::ZoneSlab => f.write_str("zone_slab"),
             ModifyKind::OffsetSolid => f.write_str("offset_solid"),
+            ModifyKind::OffsetSurface => f.write_str("offset_surface"),
             ModifyKind::OffsetCurve => f.write_str("offset_curve"),
         }
     }
 }
 
 /// Transform operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum TransformKind {
     Translate,
     Rotate,
@@ -1544,32 +1733,11 @@ pub enum TransformKind {
 }
 
 impl TransformKind {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `TransformKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 7] = [
-        Self::Translate,
-        Self::Rotate,
-        Self::Scale,
-        Self::RotateAround,
-        Self::ApplyTransform,
-        Self::AffineApply,
-        Self::ScaleNonUniform,
-    ];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
     /// locks `ALL_TRANSFORM.len() == TransformKind::VARIANT_COUNT` at compile time.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for TransformKind {
@@ -1587,7 +1755,7 @@ impl std::fmt::Display for TransformKind {
 }
 
 /// Pattern operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum PatternKind {
     Linear,
     Circular,
@@ -1597,46 +1765,38 @@ pub enum PatternKind {
 }
 
 impl PatternKind {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `PatternKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 5] = [
-        Self::Linear,
-        Self::Circular,
-        Self::Mirror,
-        Self::Linear2D,
-        Self::Arbitrary,
-    ];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
     /// locks `ALL_PATTERN.len() == PatternKind::VARIANT_COUNT` at compile time.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
+/// CONTRACT: these labels are USER-FACING, not variant nicknames.
+///
+/// `reify_eval::geometry_ops` interpolates this `Display` as the `kind_label`
+/// of its Contract C diagnostics (`{kind_label}: 'spacing' argument expects
+/// Length, got Int`), so each label MUST be the builtin name the `.ri` author
+/// actually TYPED — the only token they can grep for. Rendering the internal
+/// nickname instead (`linear` for `linear_pattern`) names a symbol that appears
+/// nowhere in their source.
+///
+/// Pinned by `pattern_kind_display` below — change a label there and here
+/// together, and migrate the call sites the change newly rejects (C6).
 impl std::fmt::Display for PatternKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PatternKind::Linear => f.write_str("linear"),
-            PatternKind::Circular => f.write_str("circular"),
+            PatternKind::Linear => f.write_str("linear_pattern"),
+            PatternKind::Circular => f.write_str("circular_pattern"),
             PatternKind::Mirror => f.write_str("mirror"),
-            PatternKind::Linear2D => f.write_str("linear_2d"),
-            PatternKind::Arbitrary => f.write_str("arbitrary"),
+            PatternKind::Linear2D => f.write_str("linear_pattern_2d"),
+            PatternKind::Arbitrary => f.write_str("arbitrary_pattern"),
         }
     }
 }
 
 /// Sweep operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum SweepKind {
     Loft,
     Extrude,
@@ -1658,36 +1818,13 @@ pub enum SweepKind {
 }
 
 impl SweepKind {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `SweepKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 9] = [
-        Self::Loft,
-        Self::Extrude,
-        Self::Revolve,
-        Self::Sweep,
-        Self::ExtrudeSymmetric,
-        Self::ExtrudeInfinite,
-        Self::SweepGuided,
-        Self::LoftGuided,
-        Self::Pipe,
-    ];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
     /// locks `ALL_SWEEP.len() == SweepKind::VARIANT_COUNT` at compile time.  That lock
     /// caught a real hole on its first application: `ALL_SWEEP` omitted `ExtrudeInfinite`
     /// while `SWEEP_COMPILERS` registered it, so the loop below it never checked that row.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for SweepKind {
@@ -1707,7 +1844,7 @@ impl std::fmt::Display for SweepKind {
 }
 
 /// Curve construction operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum CurveKind {
     LineSegment,
     Arc,
@@ -1718,31 +1855,11 @@ pub enum CurveKind {
 }
 
 impl CurveKind {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `CurveKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 6] = [
-        Self::LineSegment,
-        Self::Arc,
-        Self::Helix,
-        Self::InterpCurve,
-        Self::BezierCurve,
-        Self::NurbsCurve,
-    ];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
     /// locks `ALL_CURVE.len() == CurveKind::VARIANT_COUNT` at compile time.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for CurveKind {
@@ -1764,7 +1881,7 @@ impl std::fmt::Display for CurveKind {
 /// Used by [`CompiledGeometryOp::Profile`] and mapped to
 /// [`reify_ir::GeometryOp::RectangleProfile`] / [`reify_ir::GeometryOp::CircleProfile`]
 /// at eval time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum ProfileKind {
     /// Axis-aligned centred rectangle: `rectangle(width, height)`.
     Rectangle,
@@ -1777,24 +1894,11 @@ pub enum ProfileKind {
 }
 
 impl ProfileKind {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `ProfileKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 4] = [Self::Rectangle, Self::Circle, Self::Polygon, Self::Ellipse];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
     /// locks `ALL_PROFILE.len() == ProfileKind::VARIANT_COUNT` at compile time.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for ProfileKind {
@@ -1813,33 +1917,20 @@ impl std::fmt::Display for ProfileKind {
 /// Each variant produces a non-planar, non-closed Surface-dimension BRep face.
 /// Used by [`CompiledGeometryOp::Surface`] and mapped to the corresponding
 /// `reify_ir::GeometryOp` variant at eval time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
 pub enum SurfaceKind {
     /// NURBS surface: `nurbs_surface(control_points, weights, u_knots, v_knots, u_degree, v_degree)`.
     Nurbs,
 }
 
 impl SurfaceKind {
-    /// Every variant of this enum, as a fixed-size const array.
-    ///
-    /// This is the **single source of truth** for the set of `SurfaceKind` variants.
-    /// `VARIANT_COUNT` is derived from `ALL.len()`, so it cannot independently drift
-    /// from this list.
-    ///
-    /// **Maintenance contract**: to add a new variant, extend this array and bump its
-    /// explicit size annotation from `[Self; N]` to `[Self; N+1]`.  Rust rejects any
-    /// length mismatch at compile time, so the size annotation is itself an additional
-    /// tripwire.  Once you bump the size, `VARIANT_COUNT` auto-updates and the consumer
-    /// lock named on it fires at `cargo check`, forcing the matching registry row.
-    const ALL: [Self; 1] = [Self::Nurbs];
-
-    /// Count of variants — derived from `ALL.len()`, not hand-maintained.
+    /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
     ///
     /// Consumer: `reify-eval/tests/compile_geometry_op_characterization.rs` locks
     /// `ALL_SURFACE.len() == SurfaceKind::VARIANT_COUNT` at compile time.  Surfaces have
     /// no `*_COMPILERS` fn-table (they dispatch by inline match), so that characterization
     /// table is the whole registry surface for this family.
-    pub const VARIANT_COUNT: usize = Self::ALL.len();
+    pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
 impl std::fmt::Display for SurfaceKind {
@@ -1857,6 +1948,23 @@ pub enum GeomRef {
     Step(usize),
     /// A sub-component's geometry output.
     Sub(String),
+    /// A geometry member of a `let`-constructed structure instance.
+    InstanceMember(InstanceMemberRef),
+}
+
+/// A geometry member read from a `let`-constructed structure instance
+/// (`c.body` for `let c = Cutter()`).
+///
+/// Produced by `geometry_operand` from `member_path::resolve_member_path`'s
+/// value receiver; realized per instance by PRD uniform-member-access M3.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceMemberRef {
+    /// Binding path from the consuming entity to the instance: `["c"]` for
+    /// `c.body`, `["k", "cutter"]` for `k.cutter.body`.
+    pub instance_path: Vec<String>,
+    /// The concrete structure that declares `member`.
+    pub structure: String,
+    pub member: String,
 }
 
 /// A compiled unit — the public output representation in `CompiledModule`.
@@ -1873,8 +1981,11 @@ pub struct CompiledUnit {
 /// A compiled type alias — the public output representation in `CompiledModule`.
 ///
 /// Carries the raw `reify_ast::TypeExpr` body across the module boundary so that
-/// parametric PRELUDE aliases (e.g. `Rate<Q: Dimension> = Q / Time`) can be
-/// instantiated in downstream user modules at use-site substitution time.
+/// a parametric alias (e.g. `Rate<Q: Dimension> = Q / Time`) can be
+/// instantiated in every importing module, stdlib prelude and user import
+/// alike, at use-site substitution time. The alias names that body mentions
+/// travel with it in `body_scope`, so they keep the meaning they had where the
+/// alias was defined.
 /// This mirrors the `constraint_defs[].predicates: Vec<reify_ast::Expr>` precedent
 /// (reify_ast types already cross the boundary) and introduces no new crate
 /// dependency. `CompiledModule` has no serde, so this is in-memory struct-field
@@ -1890,6 +2001,13 @@ pub struct CompiledTypeAlias {
     /// parameterized alias instantiation at use sites.  `None` for aliases that
     /// were constructed without a body (e.g. synthetic test fixtures).
     pub type_expr: Option<reify_ast::TypeExpr>,
+    /// The defining module's alias bindings that `type_expr` resolves against
+    /// wherever the alias is used. `Some` on every alias a module exports whose
+    /// body is read at a use site: a parametric one, or a non-parametric one
+    /// the alias DFS left unresolved, typically because its body names an
+    /// entity (#10354). `None` means resolve the body in
+    /// whichever registry the alias was looked up in.
+    pub body_scope: Option<Vec<CompiledTypeAlias>>,
     pub is_pub: bool,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
@@ -2017,6 +2135,21 @@ pub fn is_material_param_type(ty: &Type) -> bool {
     matches!(ty, Type::StructureRef(n) | Type::TraitObject(n) if n == MATERIAL_TYPE_NAME)
 }
 
+/// The single decision of which value cells a reflective purpose query admits, used by
+/// `compile_purpose` and the engine's activation fallback.
+pub fn reflective_query_admits(
+    kind: ReflectiveQueryKind,
+    cell_kind: &ValueCellKind,
+    cell_type: &Type,
+) -> bool {
+    matches!(cell_kind, ValueCellKind::Param | ValueCellKind::Auto { .. })
+        && match kind {
+            ReflectiveQueryKind::Params => true,
+            ReflectiveQueryKind::GeometricParams => is_geometric_param_type(cell_type),
+            ReflectiveQueryKind::MaterialParams => is_material_param_type(cell_type),
+        }
+}
+
 #[cfg(test)]
 mod kind_display_tests {
     //! Display-impl round-trip tests for op-kind enums.
@@ -2070,6 +2203,7 @@ mod kind_display_tests {
             (ModifyKind::Thicken, "thicken"),
             (ModifyKind::ZoneSlab, "zone_slab"),
             (ModifyKind::OffsetSolid, "offset_solid"),
+            (ModifyKind::OffsetSurface, "offset_surface"),
             (ModifyKind::OffsetCurve, "offset_curve"),
         ]);
     }
@@ -2097,11 +2231,11 @@ mod kind_display_tests {
     #[test]
     fn pattern_kind_display() {
         check(&[
-            (PatternKind::Linear, "linear"),
-            (PatternKind::Circular, "circular"),
+            (PatternKind::Linear, "linear_pattern"),
+            (PatternKind::Circular, "circular_pattern"),
             (PatternKind::Mirror, "mirror"),
-            (PatternKind::Linear2D, "linear_2d"),
-            (PatternKind::Arbitrary, "arbitrary"),
+            (PatternKind::Linear2D, "linear_pattern_2d"),
+            (PatternKind::Arbitrary, "arbitrary_pattern"),
         ]);
     }
 
@@ -2142,8 +2276,13 @@ mod reflective_param_type_predicate_tests {
     //! boundary, independent of the parse/compile pipeline. They are the
     //! ground-truth complement to the integration tests in
     //! `purpose_compile_tests.rs` and `purpose_activation.rs`.
-    use super::{MATERIAL_TYPE_NAME, is_geometric_param_type, is_material_param_type};
+    use super::{
+        MATERIAL_TYPE_NAME, ValueCellKind, is_geometric_param_type, is_material_param_type,
+        reflective_query_admits,
+    };
     use reify_core::{DimensionVector, Type};
+    use reify_ir::ReflectiveQueryKind;
+    use strum::IntoEnumIterator;
 
     // ── is_geometric_param_type ───────────────────────────────────────────────
 
@@ -2262,6 +2401,133 @@ mod reflective_param_type_predicate_tests {
             !is_material_param_type(&Type::length()),
             "Length must be excluded"
         );
+    }
+
+    // ── reflective_query_admits ───────────────────────────────────────────────
+
+    /// Which value cells each reflective query admits: only param and auto
+    /// cells, further filtered by the kind's type predicate.
+    #[test]
+    fn reflective_query_admits_matches_kind_cell_kind_and_type() {
+        use ReflectiveQueryKind::{GeometricParams, MaterialParams, Params};
+        let strict = ValueCellKind::Auto { free: false };
+        let free = ValueCellKind::Auto { free: true };
+        let material = || Type::StructureRef(MATERIAL_TYPE_NAME.to_string());
+        let rows: Vec<(ReflectiveQueryKind, ValueCellKind, Type, bool)> = vec![
+            (Params, ValueCellKind::Param, Type::length(), true),
+            (Params, strict, Type::dimensionless_scalar(), true),
+            (Params, free, Type::Bool, true),
+            (Params, ValueCellKind::Let, Type::length(), false),
+            (GeometricParams, ValueCellKind::Param, Type::length(), true),
+            (GeometricParams, strict, Type::angle(), true),
+            (
+                GeometricParams,
+                ValueCellKind::Param,
+                Type::dimensionless_scalar(),
+                false,
+            ),
+            (GeometricParams, ValueCellKind::Param, material(), false),
+            (GeometricParams, ValueCellKind::Let, Type::length(), false),
+            (MaterialParams, ValueCellKind::Param, material(), true),
+            (
+                MaterialParams,
+                strict,
+                Type::TraitObject(MATERIAL_TYPE_NAME.to_string()),
+                true,
+            ),
+            (MaterialParams, ValueCellKind::Param, Type::length(), false),
+            (MaterialParams, ValueCellKind::Let, material(), false),
+        ];
+
+        for (kind, cell_kind, cell_type, expected) in &rows {
+            assert_eq!(
+                reflective_query_admits(*kind, cell_kind, cell_type),
+                *expected,
+                "{kind:?} on a {cell_kind:?} cell of type {cell_type:?}"
+            );
+        }
+        for kind in ReflectiveQueryKind::iter() {
+            for admitted in [true, false] {
+                assert!(
+                    rows.iter().any(|(k, _, _, e)| *k == kind && *e == admitted),
+                    "{kind:?} needs a row with expected = {admitted}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod sub_component_decl_tests {
+    use reify_core::{DiagnosticCode, ModulePath};
+
+    use super::{CompiledModule, SubComponentDecl};
+
+    const KEYED_AND_PLAIN: &str = "structure def Vent { param area : Length = 1mm }\n\
+        structure def Manifold {\n\
+            sub vents : Keyed<Vent> {\n\
+                \"intake\" => { area = 5mm }\n\
+            }\n\
+            sub spare = Vent()\n\
+        }\n";
+
+    fn compile(src: &str) -> CompiledModule {
+        let parsed = reify_syntax::parse(src, ModulePath::single("test"));
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse: {:?}",
+            parsed.errors
+        );
+        crate::compile(&parsed)
+    }
+
+    fn manifold_sub<'a>(module: &'a CompiledModule, name: &str) -> &'a SubComponentDecl {
+        module
+            .templates
+            .iter()
+            .find(|t| t.name == "Manifold")
+            .and_then(|t| t.sub_components.iter().find(|sub| sub.name == name))
+            .unwrap_or_else(|| panic!("fixture declares Manifold.{name}"))
+    }
+
+    #[test]
+    fn a_keyed_sub_names_its_element_structure_not_its_container() {
+        let module = compile(KEYED_AND_PLAIN);
+        let vents = manifold_sub(&module, "vents");
+
+        assert_ne!(
+            vents.structure_name, "Vent",
+            "the keyed sub's raw structure name must differ from its element's, else this \
+             test passes vacuously"
+        );
+        assert_eq!(vents.element_structure_name(), "Vent");
+    }
+
+    #[test]
+    fn a_plain_sub_names_its_own_structure() {
+        let module = compile(KEYED_AND_PLAIN);
+        let spare = manifold_sub(&module, "spare");
+
+        assert_eq!(spare.structure_name, "Vent");
+        assert_eq!(spare.element_structure_name(), "Vent");
+    }
+
+    #[test]
+    fn the_unknown_structure_diagnostic_is_coded_names_the_element_and_labels_the_sub() {
+        let module = compile(KEYED_AND_PLAIN);
+        let vents = manifold_sub(&module, "vents");
+
+        let diagnostic = vents.unknown_structure_diagnostic();
+
+        assert_eq!(diagnostic.code, Some(DiagnosticCode::UnknownSubStructure));
+        assert_eq!(
+            diagnostic.message,
+            "sub-component \"vents\" references unknown structure \"Vent\""
+        );
+        let [label] = diagnostic.labels.as_slice() else {
+            panic!("expected one label, got {:?}", diagnostic.labels);
+        };
+        assert_eq!(label.span, vents.span);
     }
 }
 

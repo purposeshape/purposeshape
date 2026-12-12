@@ -1,0 +1,33 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod assoc_type_projection_reduction_tests;
+mod euler_convention_arg_types;
+mod fn_arg_trait_conformance_tests;
+mod fn_enum_param_resolution_tests;
+mod fn_enum_return_resolution_tests;
+mod fn_generic_body_permissive_tests;
+mod fn_generic_call_inference_tests;
+mod fn_generic_signature_tests;
+mod fn_generic_trait_bound_tests;
+mod fn_overload_tests;
+mod fn_param_default_consumption_tests;
+mod fn_param_struct_ctor_default_tests;
+mod fn_return_reconciliation_tests;
+mod fn_signature_type_resolution_tests;
+mod trait_arg_conformance_bench;
+mod trait_assoc_fn_conformance_tests;
+mod trait_assoc_fn_instance_tests;
+mod trait_assoc_fn_overload_tests;
+mod trait_assoc_fn_static_tests;
+mod trait_assoc_fn_structure_override_tests;
+mod trait_assoc_type_conformance_tests;
+mod trait_assoc_type_qualified_resolution_tests;
+mod trait_assoc_type_resolution_tests;
+mod trait_body_deferred_check_tests;
+mod trait_bounds_tests;
+mod trait_conformance_tests;
+mod trait_conformance_type_error_tests;
+mod trait_default_collision_tests;
+mod trait_merge_tests;
+mod trait_type_arg_rejection_tests;
+mod trait_typed_param_tests;

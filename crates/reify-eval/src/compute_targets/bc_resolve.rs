@@ -1,33 +1,31 @@
 //! Pure boundary-condition resolution helpers (task 4092 — FEA face-selector
 //! boundary conditions).
 //!
-//! Three helpers bridge a typed predicate topology [`SelectorValue`] and the
+//! Two helpers bridge the face handles a typed predicate topology
+//! [`SelectorValue`](reify_ir::value::SelectorValue) resolves to and the
 //! realized tet [`reify_ir::VolumeMesh`]'s per-node
 //! [`reify_ir::BoundaryAssociation`]:
 //!
-//! * [`resolve_selector_faces`] — BUILD-time (live kernel): a thin reuse-wrapper
-//!   over [`crate::topology_selectors::resolve`] that turns a predicate selector
-//!   into the matching `Vec<GeometryHandleId>` face handles on the realized body.
 //! * [`build_face_anchors`] — BUILD-time (live kernel): assembles the
 //!   `(face_handle, centroid)` anchor list the realization edge feeds to
 //!   `GeometryKernel::mesh_surface_to_volume_attributed`.
 //! * [`boundary_node_set`] — PURE (kernel-less): maps resolved face handles to
 //!   the sorted node-index set attributed `OnFace(handle)` on the realized mesh.
 //!
-//! The kernel-bearing halves run where a live [`GeometryKernel`] is available
-//! (`geometry_ops.rs` / the realization edge); the kernel-less
-//! [`boundary_node_set`] runs in the compute trampoline (which receives only
-//! value + realization inputs, no kernel). This split is why the trampoline
-//! consumes already-resolved face handles + the realized boundary rather than a
-//! [`SelectorValue`].
+//! The selector→face-handle half is [`crate::topology_selectors::resolve`],
+//! which turns a predicate selector into the matching `Vec<GeometryHandleId>`
+//! face handles on the realized body. It and [`build_face_anchors`] run where a
+//! live [`GeometryKernel`] is available (`geometry_ops.rs` / the realization
+//! edge); the kernel-less [`boundary_node_set`] runs in the compute trampoline
+//! (which receives only value + realization inputs, no kernel). This split is
+//! why the trampoline consumes already-resolved face handles + the realized
+//! boundary rather than a [`SelectorValue`](reify_ir::value::SelectorValue).
 
 use std::collections::HashSet;
 
 use reify_core::Diagnostic;
-use reify_ir::value::SelectorValue;
 use reify_ir::{
     BoundaryAssociation, GeometryHandleId, GeometryKernel, GeometryQuery, NodeAttachment,
-    QueryError,
 };
 
 /// Map a set of resolved face handles to the sorted, deduplicated node-index set
@@ -43,8 +41,9 @@ use reify_ir::{
 ///
 /// This is the half of the resolution that runs inside the kernel-less compute
 /// trampoline: it consumes already-resolved face handles (from
-/// [`resolve_selector_faces`], run at build time) plus the realized boundary
-/// (from `RealizationReadHandle::boundary()`), and needs no live kernel.
+/// [`crate::topology_selectors::resolve`], run at build time) plus the
+/// realized boundary (from `RealizationReadHandle::boundary()`), and needs no
+/// live kernel.
 pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandleId]) -> Vec<u32> {
     let face_set: HashSet<GeometryHandleId> = faces.iter().copied().collect();
     let mut out: Vec<u32> = boundary
@@ -57,24 +56,6 @@ pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandle
     out.sort_unstable();
     out.dedup();
     out
-}
-
-/// Resolve a typed predicate topology [`SelectorValue`] to the concrete list of
-/// face [`GeometryHandleId`]s on the realized body (task 4092 — BUILD-time, live
-/// kernel).
-///
-/// A thin reuse-wrapper over [`crate::topology_selectors::resolve`] (task 4118):
-/// no new selector logic. Predicate selectors (`faces_by_normal`, etc.) resolve
-/// to their matched handles; `Named` leaves resolve to empty and out-of-scope
-/// per 4118 (persistent-naming-v2). Runs where a live [`GeometryKernel`] is
-/// available (`geometry_ops.rs` / the realization edge), NOT in the kernel-less
-/// trampoline — which is why the trampoline consumes already-resolved handles.
-pub fn resolve_selector_faces(
-    selector: &SelectorValue,
-    kernel: &mut dyn GeometryKernel,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    crate::topology_selectors::resolve(selector, kernel, diagnostics)
 }
 
 /// Assemble the `(face_handle, centroid)` anchor list for the attributed
@@ -103,7 +84,7 @@ pub fn build_face_anchors(
         Ok(faces) => faces,
         Err(e) => {
             diagnostics.push(Diagnostic::warning(format!(
-                "build_face_anchors: extract_faces failed for body {body_handle:?}: {e:?}; \
+                "build_face_anchors: extract_faces failed for body {body_handle:?}: {e}; \
                  no face anchors produced"
             )));
             return Vec::new();
@@ -119,7 +100,7 @@ pub fn build_face_anchors(
                 ))),
             },
             Err(e) => diagnostics.push(Diagnostic::warning(format!(
-                "build_face_anchors: Centroid query failed for face {id:?}: {e:?}; face skipped"
+                "build_face_anchors: Centroid query failed for face {id:?}: {e}; face skipped"
             ))),
         }
     }
@@ -133,61 +114,12 @@ mod tests {
     use reify_core::Diagnostic;
     use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
     use reify_ir::{
-        BoundaryAssociation, ExportError, ExportFormat, GeometryError, GeometryHandle,
-        GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, NodeAttachment,
-        QueryError, TessError, Value,
+        BoundaryAssociation, GeometryHandleId, KernelFault, NodeAttachment, QueryError, Value,
     };
-    use std::collections::HashMap;
+    use reify_test_support::mocks::MockGeometryKernel;
 
     fn h(n: u64) -> GeometryHandleId {
         GeometryHandleId(n)
-    }
-
-    /// Minimal in-test `GeometryKernel`: `extract_faces` returns a fixed list,
-    /// `query` replies from a staged `(id → Value)` map (for `FaceNormal` /
-    /// `Centroid`), and an id absent from the map yields `InvalidHandle` so a
-    /// per-face Centroid failure is exercisable. All other trait methods that
-    /// have no default body are stubbed.
-    struct FakeKernel {
-        faces: Vec<GeometryHandleId>,
-        responses: HashMap<GeometryHandleId, Value>,
-    }
-
-    impl FakeKernel {
-        fn id_of(query: &GeometryQuery) -> Option<GeometryHandleId> {
-            match query {
-                GeometryQuery::FaceNormal(id) | GeometryQuery::Centroid(id) => Some(*id),
-                _ => None,
-            }
-        }
-    }
-
-    impl GeometryKernel for FakeKernel {
-        fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-            Err(GeometryError::OperationFailed("FakeKernel: execute unsupported".into()))
-        }
-        fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-            let id = Self::id_of(query)
-                .ok_or_else(|| QueryError::QueryFailed("FakeKernel: unsupported query".into()))?;
-            self.responses.get(&id).cloned().ok_or(QueryError::InvalidHandle(id))
-        }
-        fn export(
-            &self,
-            _handle: GeometryHandleId,
-            _format: ExportFormat,
-            _writer: &mut dyn std::io::Write,
-        ) -> Result<(), ExportError> {
-            Err(ExportError::FormatError("FakeKernel: export unsupported".into()))
-        }
-        fn tessellate(&self, _handle: GeometryHandleId, _tol: f64) -> Result<Mesh, TessError> {
-            Err(TessError::TessellationFailed("FakeKernel: tessellate unsupported".into()))
-        }
-        fn extract_faces(
-            &mut self,
-            _handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            Ok(self.faces.clone())
-        }
     }
 
     fn xyz(x: f64, y: f64, z: f64) -> Value {
@@ -227,37 +159,19 @@ mod tests {
         assert!(super::boundary_node_set(&b, &[]).is_empty());
     }
 
-    // ── (b) resolve_selector_faces ───────────────────────────────────────────
-
-    #[test]
-    fn resolve_selector_faces_returns_predicate_matched_faces() {
-        let body = h(100);
-        let mut responses = HashMap::new();
-        // Both faces normal ≈ +Z → both within tol of dir [0,0,1].
-        responses.insert(h(1), xyz(0.0, 0.0, 1.0));
-        responses.insert(h(2), xyz(0.0, 0.0, 1.0));
-        let mut kernel = FakeKernel { faces: vec![h(1), h(2)], responses };
-
-        let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
-        let mut diags: Vec<Diagnostic> = Vec::new();
-        let faces = super::resolve_selector_faces(&selector, &mut kernel, &mut diags)
-            .expect("resolve must succeed");
-        assert_eq!(faces, vec![h(1), h(2)]);
-    }
-
-    // ── (c) compose (b) → (a) ────────────────────────────────────────────────
+    // ── (b) compose selector resolution → boundary_node_set ──────────────────
 
     #[test]
     fn resolve_then_node_set_yields_nonempty_set() {
         let body = h(100);
-        let mut responses = HashMap::new();
-        responses.insert(h(1), xyz(0.0, 0.0, 1.0));
-        responses.insert(h(2), xyz(0.0, 0.0, 1.0));
-        let mut kernel = FakeKernel { faces: vec![h(1), h(2)], responses };
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(body, vec![h(1), h(2)])
+            .with_face_normal_result(h(1), xyz(0.0, 0.0, 1.0))
+            .with_face_normal_result(h(2), xyz(0.0, 0.0, 1.0));
 
         let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let faces = super::resolve_selector_faces(&selector, &mut kernel, &mut diags).unwrap();
+        let faces = crate::topology_selectors::resolve(&selector, &mut kernel, &mut diags).unwrap();
 
         // A realized boundary attributing node 4 to h1 and node 8 to h2.
         let mut boundary = BoundaryAssociation::default();
@@ -274,12 +188,13 @@ mod tests {
     #[test]
     fn build_face_anchors_pairs_faces_with_centroids_and_skips_query_failures() {
         let body = h(100);
-        let mut responses = HashMap::new();
-        responses.insert(h(1), xyz(1.0, 2.0, 3.0));
-        responses.insert(h(2), xyz(-4.0, 5.0, -6.0));
-        // h(3) has NO staged Centroid reply → its query errors (InvalidHandle)
-        // and the face must be skipped with a diagnostic (never a panic).
-        let mut kernel = FakeKernel { faces: vec![h(1), h(2), h(3)], responses };
+        // h(3) has NO staged Centroid reply → its query errors (the mock's
+        // QueryFailed) and the face must be skipped with a diagnostic (never a
+        // panic).
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(body, vec![h(1), h(2), h(3)])
+            .with_centroid_result(h(1), xyz(1.0, 2.0, 3.0))
+            .with_centroid_result(h(2), xyz(-4.0, 5.0, -6.0));
 
         let mut diags: Vec<Diagnostic> = Vec::new();
         let anchors = super::build_face_anchors(&mut kernel, body, &mut diags);
@@ -296,5 +211,65 @@ mod tests {
             1,
             "the per-face Centroid failure must emit exactly one diagnostic, got {diags:?}"
         );
+    }
+
+    const FFI_OP: &str = "make_pipe_with_history";
+    const KERNEL_DETAIL: &str = "face has no valid surface";
+
+    fn kernel_failure() -> QueryError {
+        QueryError::Kernel(KernelFault::KernelFailure {
+            op: FFI_OP.into(),
+            detail: KERNEL_DETAIL.into(),
+        })
+    }
+
+    fn assert_one_warning_with_detail_not_op(diags: &[Diagnostic]) {
+        assert_eq!(
+            diags.len(),
+            1,
+            "expected exactly one diagnostic, got {diags:?}"
+        );
+        let message = &diags[0].message;
+        assert!(
+            message.contains(KERNEL_DETAIL),
+            "the warning must carry the detail: {message}"
+        );
+        assert!(
+            !message.contains(FFI_OP),
+            "the warning must not show the kernel op: {message}"
+        );
+    }
+
+    #[test]
+    fn build_face_anchors_extract_faces_kernel_failure_warns_with_detail_not_op() {
+        let mut kernel =
+            MockGeometryKernel::new().with_extract_faces_error(h(100), kernel_failure());
+
+        let mut diags: Vec<Diagnostic> = Vec::new();
+        let anchors = super::build_face_anchors(&mut kernel, h(100), &mut diags);
+
+        assert!(
+            anchors.is_empty(),
+            "a failed extract_faces yields no anchors, got {anchors:?}"
+        );
+        assert_one_warning_with_detail_not_op(&diags);
+    }
+
+    #[test]
+    fn build_face_anchors_centroid_kernel_failure_warns_with_detail_not_op() {
+        let mut kernel = MockGeometryKernel::new()
+            .with_extracted_faces(h(100), vec![h(1), h(2)])
+            .with_centroid_result(h(1), xyz(1.0, 2.0, 3.0))
+            .with_centroid_error(h(2), kernel_failure());
+
+        let mut diags: Vec<Diagnostic> = Vec::new();
+        let anchors = super::build_face_anchors(&mut kernel, h(100), &mut diags);
+
+        assert_eq!(
+            anchors,
+            vec![(h(1), [1.0, 2.0, 3.0])],
+            "the good face's anchor is kept"
+        );
+        assert_one_warning_with_detail_not_op(&diags);
     }
 }

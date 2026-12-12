@@ -9,8 +9,6 @@
 //! lets us pin a non-origin location so the happy-path assertion catches
 //! "always-zero" regressions a buggy impl might hide.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, QueryError};
 

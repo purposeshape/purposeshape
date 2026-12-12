@@ -4,7 +4,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, Type, ValueCellId};
+// `reify-expr` is an optional dependency enabled by `containment-doubles`
+// (which `eval-helpers` includes); see the rationale on its entry in
+// Cargo.toml. Only the ContainmentQuery double below needs it, so both the
+// import and that double carry the same gate.
+#[cfg(feature = "containment-doubles")]
+use reify_expr::ContainmentQuery;
 use reify_ir::{AutoParam, BRepKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, ConstraintSolver, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, OptimizedImpl, OptimizedImplInput, OptimizedImplOutput, QueryError, ResolutionProblem, Satisfaction, SolveResult, TessError, Value, ValueMap, VolumeMesh};
+
+mod handle_ledger;
+use handle_ledger::HandleLedger;
 
 /// Create an empty `ResolutionProblem` with all fields set to empty/default values.
 pub fn empty_problem() -> ResolutionProblem {
@@ -20,14 +29,13 @@ pub fn empty_problem() -> ResolutionProblem {
 
 /// Standard single-param convenience for constraint-solving tests.
 ///
-/// Returns an `AutoParam` with `param_type = Type::length()`, `bounds = None`,
-/// `free = false`, and `id = cell_id`.  Callers that need a `Vec` can wrap with
+/// Returns an `AutoParam` with `param_type = Type::length()`, `free = false`,
+/// and `id = cell_id`.  Callers that need a `Vec` can wrap with
 /// `vec![single_auto_param(cell_id)]`.
 pub fn single_auto_param(cell_id: ValueCellId) -> AutoParam {
     AutoParam {
         id: cell_id,
         param_type: Type::length(),
-        bounds: None,
         free: false,
     }
 }
@@ -164,6 +172,7 @@ impl ConstraintChecker for MockConstraintChecker {
                         id: id.clone(),
                         satisfaction,
                         diagnostics: ConstraintDiagnostics::default(),
+                        indeterminate_reason: None,
                     }
                 })
                 .collect();
@@ -185,6 +194,7 @@ impl ConstraintChecker for MockConstraintChecker {
                     id: id.clone(),
                     satisfaction,
                     diagnostics: ConstraintDiagnostics::default(),
+                    indeterminate_reason: None,
                 }
             })
             .collect()
@@ -271,6 +281,7 @@ impl OptimizedImpl for MockOptimizedImpl {
                     id: id.clone(),
                     satisfaction,
                     diagnostics: ConstraintDiagnostics::default(),
+                    indeterminate_reason: None,
                 }
             })
             .collect();
@@ -655,12 +666,118 @@ fn density_bits(density: f64) -> u64 {
 }
 
 impl QueryKey {
+    /// Every handle this key names. Exhaustive, field patterns included, so
+    /// a new variant or a new handle field does not compile until it says
+    /// which handles it holds.
+    fn handles(&self) -> Vec<GeometryHandleId> {
+        match self {
+            QueryKey::Volume(handle)
+            | QueryKey::SurfaceArea(handle)
+            | QueryKey::Centroid(handle)
+            | QueryKey::BoundingBox(handle)
+            | QueryKey::IsWatertight(handle)
+            | QueryKey::IsManifold(handle)
+            | QueryKey::IsOrientable(handle)
+            | QueryKey::IsClosed(handle)
+            | QueryKey::IsConnected(handle)
+            | QueryKey::IsBounded(handle)
+            | QueryKey::EdgeLength(handle)
+            | QueryKey::EdgeTangent(handle)
+            | QueryKey::FaceNormal(handle)
+            | QueryKey::FaceSurfaceKind(handle)
+            | QueryKey::EdgeCurveKind(handle)
+            | QueryKey::FaceAnalyticDatum(handle)
+            | QueryKey::EdgeAnalyticDatum(handle)
+            | QueryKey::ShapeLocalTolerance(handle)
+            | QueryKey::OwnerBody(handle)
+            | QueryKey::MomentOfInertia {
+                handle,
+                axis_bits: _,
+            }
+            | QueryKey::CenterOfMass {
+                handle,
+                density_bits: _,
+            }
+            | QueryKey::InertiaTensor {
+                handle,
+                density_bits: _,
+            }
+            | QueryKey::ClosestPointOnShape {
+                handle,
+                px_bits: _,
+                py_bits: _,
+                pz_bits: _,
+            }
+            | QueryKey::PointOnShape {
+                handle,
+                px_bits: _,
+                py_bits: _,
+                pz_bits: _,
+                tol_bits: _,
+            }
+            | QueryKey::Contains {
+                handle,
+                px_bits: _,
+                py_bits: _,
+                pz_bits: _,
+                tol_bits: _,
+            }
+            | QueryKey::FaceNormalAt {
+                handle,
+                px_bits: _,
+                py_bits: _,
+                pz_bits: _,
+            }
+            | QueryKey::CurveCurvatureAt {
+                handle,
+                px_bits: _,
+                py_bits: _,
+                pz_bits: _,
+            }
+            | QueryKey::SurfaceCurvatureAt {
+                handle,
+                u_bits: _,
+                v_bits: _,
+            }
+            | QueryKey::AdjacentFaces {
+                shape: handle,
+                face_index: _,
+            }
+            | QueryKey::AncestorFacesOfEdge {
+                shape: handle,
+                edge_index: _,
+            }
+            | QueryKey::SharedEdges {
+                shape: handle,
+                face_a: _,
+                face_b: _,
+            } => vec![*handle],
+            QueryKey::Distance { from: a, to: b }
+            | QueryKey::GeoEquiv {
+                left: a,
+                right: b,
+                tol_bits: _,
+            }
+            | QueryKey::SurfaceAngle {
+                face_a: a,
+                face_b: b,
+            }
+            | QueryKey::MaxDeviation {
+                actual: a,
+                nominal: b,
+                tolerance_bits: _,
+            } => vec![*a, *b],
+        }
+    }
+
     fn from_query(query: &GeometryQuery) -> Self {
         match query {
             GeometryQuery::Volume(id) => QueryKey::Volume(*id),
             GeometryQuery::SurfaceArea(id) => QueryKey::SurfaceArea(*id),
             GeometryQuery::Centroid(id) => QueryKey::Centroid(*id),
-            GeometryQuery::BoundingBox(id) => QueryKey::BoundingBox(*id),
+            GeometryQuery::BoundingBox(id) | GeometryQuery::ConservativeBoundingBox(id) => {
+                QueryKey::BoundingBox(*id)
+            }
             GeometryQuery::Distance { from, to } => {
                 let (lo, hi) = normalize_distance_pair(*from, *to);
                 QueryKey::Distance { from: lo, to: hi }
@@ -835,7 +952,7 @@ impl QueryKey {
 ///
 /// These mocks used to return a single triangle, described in-comment as "a
 /// minimal valid mesh". It is not: a lone triangle has three boundary edges,
-/// so `reify_ir::geometry::Mesh::validate` rejects it under
+/// so `reify_ir::geometry::Mesh::check_mesh_contract` rejects it under
 /// `MeshInvariant::Closed` (`open_edges == 3`). That was harmless only while
 /// the kernel-seam mesh contract was warn-only. Once site 1 (the
 /// tessellate→ingest handoff in `reify-eval`) flipped to enforce-by-default,
@@ -884,7 +1001,10 @@ pub fn minimal_valid_mesh(with_normals: bool) -> Mesh {
 
 /// Mock geometry kernel that tracks operations and returns dummy handles.
 pub struct MockGeometryKernel {
-    next_id: u64,
+    /// Handle liveness: the mint counter `execute` and `make_compound` draw
+    /// ids from, the seeded and released ids, and the lenient or strict
+    /// policy set by [`MockGeometryKernel::strict_handles`].
+    handles: HandleLedger,
     operations: Arc<Mutex<Vec<GeometryOpRecord>>>,
     /// Tolerance values forwarded to every `tessellate(handle, tol)` call,
     /// in invocation order. Recorded behind an `Arc<Mutex<…>>` so
@@ -902,6 +1022,24 @@ pub struct MockGeometryKernel {
     queries: HashMap<GeometryHandleId, Value>,
     /// Per-query-type results (takes precedence over generic).
     typed_queries: HashMap<QueryKey, Value>,
+    /// Explicit per-query-type FAILURE seeding (task #6471): takes precedence
+    /// over `typed_queries` / `queries`. Lets a test state "this query fails"
+    /// directly — e.g. `with_volume_error(handle, err)` — mirroring the
+    /// `with_extract_vertices_error` pattern below, instead of achieving the
+    /// same effect by leaving `handle` unseeded and relying on the generic
+    /// "no mock result for …" fallback (seed-range starvation).
+    typed_query_errors: HashMap<QueryKey, QueryError>,
+    /// When `Some(n)`, every query whose [`GeometryQuery::primary_handle`]
+    /// has an id greater than `n` fails, regardless of query type or whether
+    /// `typed_queries` / `queries` also has an entry for that handle. Set via
+    /// `fail_after_n_dispatches` (task #6471) — the coarser sibling of
+    /// `typed_query_errors`: states "queries past handle `n` fail" directly,
+    /// replacing the seed-range-starvation mechanism where a test picked a
+    /// narrow success range and let handles past it go unanswered. The field
+    /// name reflects the intended usage (ids ARE dispatch ordinals for handles
+    /// `execute` / `make_compound` allocated); the gate itself is purely
+    /// `handle.0 > n` — see `fail_after_n_dispatches`'s doc.
+    fail_queries_after_dispatch: Option<u64>,
     /// Per-parent edge-extraction results; `Ok(vec)` or `Err(e)`.
     extracted_edges: HashMap<GeometryHandleId, Result<Vec<GeometryHandleId>, QueryError>>,
     /// Per-parent face-extraction results; `Ok(vec)` or `Err(e)`.
@@ -914,25 +1052,106 @@ pub struct MockGeometryKernel {
     /// default-Err (drives the honest-degradation projection path). Mirrors
     /// the configurable-output pattern of the query-result builders above.
     volume_mesh_output: Option<VolumeMesh>,
+    /// Optional canned [`Mesh`] returned from `tessellate(handle, tol)`, set by
+    /// [`Self::with_tessellation_output`]; `None` keeps `minimal_valid_mesh(true)`.
+    tessellation_output: Option<Mesh>,
+    /// Number of `GeometryKernel::reset()` calls received (task 5212). Held
+    /// behind an `Arc<Mutex<…>>` — like the `operations` recorder — so a test
+    /// can observe the count across the engine ownership boundary after the
+    /// mock is moved into `Engine::geometry_kernels`. Read via `reset_count()`.
+    reset_calls: Arc<Mutex<usize>>,
 }
 
 impl MockGeometryKernel {
     pub fn new() -> Self {
         Self {
-            next_id: 1,
+            handles: HandleLedger::new(),
             operations: Arc::new(Mutex::new(Vec::new())),
             tessellate_tolerances: Arc::new(Mutex::new(Vec::new())),
             queries: HashMap::new(),
             typed_queries: HashMap::new(),
+            typed_query_errors: HashMap::new(),
+            fail_queries_after_dispatch: None,
             extracted_edges: HashMap::new(),
             extracted_faces: HashMap::new(),
             extracted_vertices: HashMap::new(),
             volume_mesh_output: None,
+            tessellation_output: None,
+            reset_calls: Arc::new(Mutex::new(0)),
         }
+    }
+
+    /// Number of `GeometryKernel::reset()` calls this mock has received
+    /// (task 5212). Reads through the shared `Arc<Mutex<…>>`, so it stays
+    /// observable after the mock is moved into `Engine::geometry_kernels` —
+    /// letting reload-wiring tests assert reset fires exactly once per
+    /// whole-file reload and never on a slider edit. Mirrors `op_count()`.
+    pub fn reset_count(&self) -> usize {
+        *self.reset_calls.lock().unwrap()
+    }
+
+    /// Shared handle to the `reset()` call counter (task 5212). Clone this
+    /// BEFORE the mock is boxed into `Engine::geometry_kernels` /
+    /// `EngineSession::new`, then read `*handle.lock().unwrap()` afterward to
+    /// observe reset calls across the ownership boundary — `reset_count()`
+    /// itself needs `&MockGeometryKernel`, which the boxed `dyn GeometryKernel`
+    /// no longer exposes. Mirrors `operations_ref()`.
+    pub fn reset_calls_ref(&self) -> Arc<Mutex<usize>> {
+        self.reset_calls.clone()
+    }
+
+    /// Opt in to strict handle liveness. The default mock treats every
+    /// unreleased id as live, minted or not. A strict mock refuses an id it
+    /// neither minted (through `execute` or `make_compound`) nor seeded, with
+    /// the calling method's invalid-handle variant
+    /// (`GeometryError::InvalidReference`, or `QueryError` / `ExportError` /
+    /// `TessError::InvalidHandle`).
+    ///
+    /// Only these handles are checked: an op's [`GeometryOp::parents`] in
+    /// `execute`, a query's [`GeometryQuery::primary_handle`] in `query`,
+    /// every input of `make_compound`, and the single handle argument of each
+    /// other method. An op's other handles (the `edges` of a fillet or
+    /// chamfer, a sweep's or pipe's `path`, the guides of a guided sweep or
+    /// loft) and a query's second operand (`Distance::to`, ...) are not
+    /// checked, so a dangling one passes, and a query naming it is answered
+    /// whenever its primary handle has a result.
+    ///
+    /// Every handle a `with_*` builder takes is seeded, in either policy, so
+    /// `strict_handles()` may come anywhere in a builder chain. A new builder
+    /// keeps that rule by writing through `seed_query`, `seed_query_error`
+    /// or `seed_extraction`, or by seeding its handles itself.
+    pub fn strict_handles(mut self) -> Self {
+        self.handles.make_strict();
+        self
+    }
+
+    /// Record a typed query result, seeding every handle its key names.
+    fn seed_query(&mut self, key: QueryKey, value: Value) {
+        self.handles.seed(key.handles());
+        self.typed_queries.insert(key, value);
+    }
+
+    /// Record a typed query failure, seeding every handle its key names.
+    fn seed_query_error(&mut self, key: QueryKey, err: QueryError) {
+        self.handles.seed(key.handles());
+        self.typed_query_errors.insert(key, err);
+    }
+
+    /// Record an `extract_*` result for `parent` in `extracted`, seeding
+    /// `parent` and, on `Ok`, every child it lists.
+    fn seed_extraction(
+        handles: &mut HandleLedger,
+        extracted: &mut HashMap<GeometryHandleId, Result<Vec<GeometryHandleId>, QueryError>>,
+        parent: GeometryHandleId,
+        result: Result<Vec<GeometryHandleId>, QueryError>,
+    ) {
+        handles.seed(std::iter::once(parent).chain(result.iter().flatten().copied()));
+        extracted.insert(parent, result);
     }
 
     /// Configure a generic query response for a specific handle (fallback for all query types).
     pub fn with_query_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
+        self.handles.seed([handle]);
         self.queries.insert(handle, value);
         self
     }
@@ -946,29 +1165,36 @@ impl MockGeometryKernel {
         self
     }
 
+    /// Every `tessellate` call on a live handle returns a clone of `mesh`
+    /// instead of `minimal_valid_mesh(true)`, whatever the tolerance.
+    pub fn with_tessellation_output(mut self, mesh: Mesh) -> Self {
+        self.tessellation_output = Some(mesh);
+        self
+    }
+
     /// Configure a Volume query result for a specific handle.
     pub fn with_volume_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries.insert(QueryKey::Volume(handle), value);
+        self.seed_query(QueryKey::Volume(handle), value);
         self
     }
 
     /// Configure a SurfaceArea query result for a specific handle.
     pub fn with_surface_area_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries
-            .insert(QueryKey::SurfaceArea(handle), value);
+        self.seed_query(QueryKey::SurfaceArea(handle), value);
         self
     }
 
     /// Configure a Centroid query result for a specific handle.
     pub fn with_centroid_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries.insert(QueryKey::Centroid(handle), value);
+        self.seed_query(QueryKey::Centroid(handle), value);
         self
     }
 
-    /// Configure a BoundingBox query result for a specific handle.
+    /// Configure a BoundingBox query result for a specific handle. The same
+    /// staging answers `ConservativeBoundingBox`: a staged box carries no
+    /// tolerance inflation, so the two queries coincide.
     pub fn with_bbox_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries
-            .insert(QueryKey::BoundingBox(handle), value);
+        self.seed_query(QueryKey::BoundingBox(handle), value);
         self
     }
 
@@ -984,8 +1210,7 @@ impl MockGeometryKernel {
         value: Value,
     ) -> Self {
         let (lo, hi) = normalize_distance_pair(from, to);
-        self.typed_queries
-            .insert(QueryKey::Distance { from: lo, to: hi }, value);
+        self.seed_query(QueryKey::Distance { from: lo, to: hi }, value);
         self
     }
 
@@ -1010,7 +1235,7 @@ impl MockGeometryKernel {
             "MaxDeviation tolerance is NaN — to_bits would not roundtrip and \
              HashMap lookup would silently miss"
         );
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::MaxDeviation {
                 actual,
                 nominal,
@@ -1037,7 +1262,7 @@ impl MockGeometryKernel {
             "MomentOfInertia axis contains NaN: {:?} — NaN bits break HashMap lookup",
             axis
         );
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::MomentOfInertia {
                 handle,
                 axis_bits: [axis[0].to_bits(), axis[1].to_bits(), axis[2].to_bits()],
@@ -1066,7 +1291,7 @@ impl MockGeometryKernel {
         value: Value,
     ) -> Self {
         let density_bits = density_bits(density);
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::CenterOfMass {
                 handle,
                 density_bits,
@@ -1091,13 +1316,86 @@ impl MockGeometryKernel {
         value: Value,
     ) -> Self {
         let density_bits = density_bits(density);
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::InertiaTensor {
                 handle,
                 density_bits,
             },
             value,
         );
+        self
+    }
+
+    /// Configure a Volume query to explicitly FAIL for a specific handle
+    /// (task #6471). `kernel.query(&GeometryQuery::Volume(handle))` returns
+    /// `Err(err)` — takes precedence over `with_volume_result` / the generic
+    /// fallback for the same handle. Mirrors `with_extract_vertices_error`:
+    /// states "this query fails" directly instead of leaving `handle`
+    /// unseeded and relying on the generic "no mock result" fallback.
+    pub fn with_volume_error(mut self, handle: GeometryHandleId, err: QueryError) -> Self {
+        self.seed_query_error(QueryKey::Volume(handle), err);
+        self
+    }
+
+    /// Configure a Centroid query to explicitly FAIL for a specific handle
+    /// (task #6471). See [`Self::with_volume_error`] for the semantics.
+    pub fn with_centroid_error(mut self, handle: GeometryHandleId, err: QueryError) -> Self {
+        self.seed_query_error(QueryKey::Centroid(handle), err);
+        self
+    }
+
+    /// Configure an InertiaTensor query to explicitly FAIL for a specific
+    /// handle and density (task #6471). `density` must be bits-equal to the
+    /// value the query is issued with, matching `with_inertia_tensor_result`.
+    /// See [`Self::with_volume_error`] for the general semantics.
+    ///
+    /// # Panics (debug)
+    /// Panics if `density` is NaN — NaN bits are not equal to themselves,
+    /// which would silently break HashMap lookup.
+    pub fn with_inertia_tensor_error(
+        mut self,
+        handle: GeometryHandleId,
+        density: f64,
+        err: QueryError,
+    ) -> Self {
+        let density_bits = density_bits(density);
+        self.seed_query_error(
+            QueryKey::InertiaTensor {
+                handle,
+                density_bits,
+            },
+            err,
+        );
+        self
+    }
+
+    /// Configure the mock to FAIL every query whose
+    /// [`GeometryQuery::primary_handle`] has an id GREATER THAN `n`,
+    /// regardless of query type and regardless of whether
+    /// `typed_queries` / `queries` also has a (now-shadowed) entry for that
+    /// handle (task #6471).
+    ///
+    /// # The gate is a handle-ID threshold, not a dispatch counter
+    /// The dispatch-flavoured NAME describes the INTENDED usage, and holds
+    /// exactly for handles allocated by `execute` / `make_compound`: the
+    /// handle ledger's mint counter starts at 1 and is bumped by nothing
+    /// else, so for those handles "id > n" is precisely "allocated by the
+    /// `(n+1)`-th or later dispatch". The equivalence does NOT hold for a
+    /// handle a test invents directly (e.g. seeding `GeometryHandleId(5)`
+    /// having dispatched nothing), nor for the sub-entity handles handed back
+    /// by seeded `extract_edges` / `extract_faces`, which are never minted by
+    /// the ledger. Such handles are still failed whenever their id exceeds
+    /// `n` — they were simply never "dispatched", so read the gate
+    /// mechanically as `handle.0 > n`.
+    ///
+    /// This is the coarse-grained sibling of `with_volume_error` and friends:
+    /// where those target one query type on one handle, this states "the
+    /// kernel goes degenerate past handle `n`" directly, replacing the
+    /// seed-range-starvation idiom of seeding success only up to `n` and
+    /// relying on the generic "no mock result" fallback to fail everything
+    /// past it incidentally.
+    pub fn fail_after_n_dispatches(mut self, n: u64) -> Self {
+        self.fail_queries_after_dispatch = Some(n);
         self
     }
 
@@ -1109,7 +1407,12 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
     ) -> Self {
-        self.extracted_edges.insert(parent, Ok(edges));
+        Self::seed_extraction(
+            &mut self.handles,
+            &mut self.extracted_edges,
+            parent,
+            Ok(edges),
+        );
         self
     }
 
@@ -1121,7 +1424,12 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         faces: Vec<GeometryHandleId>,
     ) -> Self {
-        self.extracted_faces.insert(parent, Ok(faces));
+        Self::seed_extraction(
+            &mut self.handles,
+            &mut self.extracted_faces,
+            parent,
+            Ok(faces),
+        );
         self
     }
 
@@ -1130,13 +1438,23 @@ impl MockGeometryKernel {
     /// Typically used to inject `QueryError::InvalidHandle(parent)` for
     /// error-propagation tests.
     pub fn with_extract_edges_error(mut self, parent: GeometryHandleId, err: QueryError) -> Self {
-        self.extracted_edges.insert(parent, Err(err));
+        Self::seed_extraction(
+            &mut self.handles,
+            &mut self.extracted_edges,
+            parent,
+            Err(err),
+        );
         self
     }
 
     /// Configure `extract_faces(parent)` to return an error.
     pub fn with_extract_faces_error(mut self, parent: GeometryHandleId, err: QueryError) -> Self {
-        self.extracted_faces.insert(parent, Err(err));
+        Self::seed_extraction(
+            &mut self.handles,
+            &mut self.extracted_faces,
+            parent,
+            Err(err),
+        );
         self
     }
 
@@ -1148,7 +1466,12 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         vertices: Vec<GeometryHandleId>,
     ) -> Self {
-        self.extracted_vertices.insert(parent, Ok(vertices));
+        Self::seed_extraction(
+            &mut self.handles,
+            &mut self.extracted_vertices,
+            parent,
+            Ok(vertices),
+        );
         self
     }
 
@@ -1158,14 +1481,18 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         err: QueryError,
     ) -> Self {
-        self.extracted_vertices.insert(parent, Err(err));
+        Self::seed_extraction(
+            &mut self.handles,
+            &mut self.extracted_vertices,
+            parent,
+            Err(err),
+        );
         self
     }
 
     /// Configure an EdgeLength query result for a specific edge handle.
     pub fn with_edge_length_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries
-            .insert(QueryKey::EdgeLength(handle), value);
+        self.seed_query(QueryKey::EdgeLength(handle), value);
         self
     }
 
@@ -1175,8 +1502,7 @@ impl MockGeometryKernel {
     /// `{"x":..,"y":..,"z":..}` unit vector, matching the OCCT kernel's
     /// actual encoding consumed by `topology_selectors::edges_parallel_to`.
     pub fn with_edge_tangent_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries
-            .insert(QueryKey::EdgeTangent(handle), value);
+        self.seed_query(QueryKey::EdgeTangent(handle), value);
         self
     }
 
@@ -1186,8 +1512,7 @@ impl MockGeometryKernel {
     /// `{"x":..,"y":..,"z":..}` unit vector, matching the OCCT kernel's
     /// actual encoding consumed by `topology_selectors::faces_by_normal`.
     pub fn with_face_normal_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries
-            .insert(QueryKey::FaceNormal(handle), value);
+        self.seed_query(QueryKey::FaceNormal(handle), value);
         self
     }
 
@@ -1207,7 +1532,7 @@ impl MockGeometryKernel {
         point: [f64; 3],
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::FaceNormalAt {
                 handle,
                 px_bits: density_bits(point[0]),
@@ -1233,7 +1558,7 @@ impl MockGeometryKernel {
         point: [f64; 3],
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::CurveCurvatureAt {
                 handle,
                 px_bits: density_bits(point[0]),
@@ -1260,7 +1585,7 @@ impl MockGeometryKernel {
         uv: [f64; 2],
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::SurfaceCurvatureAt {
                 handle,
                 u_bits: density_bits(uv[0]),
@@ -1287,7 +1612,7 @@ impl MockGeometryKernel {
         point: [f64; 3],
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::ClosestPointOnShape {
                 handle,
                 px_bits: density_bits(point[0]),
@@ -1315,7 +1640,7 @@ impl MockGeometryKernel {
         tolerance: f64,
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::PointOnShape {
                 handle,
                 px_bits: density_bits(point[0]),
@@ -1344,7 +1669,7 @@ impl MockGeometryKernel {
         tolerance: f64,
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::Contains {
                 handle,
                 px_bits: density_bits(point[0]),
@@ -1375,7 +1700,7 @@ impl MockGeometryKernel {
         value: Value,
     ) -> Self {
         let (lo, hi) = normalize_distance_pair(left, right);
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::GeoEquiv {
                 left: lo,
                 right: hi,
@@ -1401,7 +1726,7 @@ impl MockGeometryKernel {
         value: Value,
     ) -> Self {
         let (lo, hi) = normalize_distance_pair(face_a, face_b);
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::SurfaceAngle {
                 face_a: lo,
                 face_b: hi,
@@ -1421,8 +1746,7 @@ impl MockGeometryKernel {
     /// `selector_vocabulary_v2::faces_by_surface_kind` selector via
     /// [`reify_types::FaceSurfaceKind`]'s `TryFrom<&str>` impl.
     pub fn with_face_surface_kind_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries
-            .insert(QueryKey::FaceSurfaceKind(handle), value);
+        self.seed_query(QueryKey::FaceSurfaceKind(handle), value);
         self
     }
 
@@ -1436,8 +1760,7 @@ impl MockGeometryKernel {
     /// `selector_vocabulary_v2::edges_by_curve_kind` selector via
     /// [`reify_types::EdgeCurveKind`]'s `TryFrom<&str>` impl.
     pub fn with_edge_curve_kind_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries
-            .insert(QueryKey::EdgeCurveKind(handle), value);
+        self.seed_query(QueryKey::EdgeCurveKind(handle), value);
         self
     }
 
@@ -1455,8 +1778,7 @@ impl MockGeometryKernel {
         handle: GeometryHandleId,
         value: Value,
     ) -> Self {
-        self.typed_queries
-            .insert(QueryKey::FaceAnalyticDatum(handle), value);
+        self.seed_query(QueryKey::FaceAnalyticDatum(handle), value);
         self
     }
 
@@ -1472,8 +1794,7 @@ impl MockGeometryKernel {
         handle: GeometryHandleId,
         value: Value,
     ) -> Self {
-        self.typed_queries
-            .insert(QueryKey::EdgeAnalyticDatum(handle), value);
+        self.seed_query(QueryKey::EdgeAnalyticDatum(handle), value);
         self
     }
 
@@ -1488,8 +1809,7 @@ impl MockGeometryKernel {
         handle: GeometryHandleId,
         value: Value,
     ) -> Self {
-        self.typed_queries
-            .insert(QueryKey::ShapeLocalTolerance(handle), value);
+        self.seed_query(QueryKey::ShapeLocalTolerance(handle), value);
         self
     }
 
@@ -1508,7 +1828,7 @@ impl MockGeometryKernel {
         face_index: usize,
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::AdjacentFaces {
                 shape: parent,
                 face_index,
@@ -1533,7 +1853,7 @@ impl MockGeometryKernel {
         edge_index: usize,
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::AncestorFacesOfEdge {
                 shape: parent,
                 edge_index,
@@ -1563,7 +1883,7 @@ impl MockGeometryKernel {
         face_b: usize,
         value: Value,
     ) -> Self {
-        self.typed_queries.insert(
+        self.seed_query(
             QueryKey::SharedEdges {
                 shape: parent,
                 face_a,
@@ -1591,8 +1911,8 @@ impl MockGeometryKernel {
         child: GeometryHandleId,
         parent: GeometryHandleId,
     ) -> Self {
-        self.typed_queries
-            .insert(QueryKey::OwnerBody(child), Value::Int(parent.0 as i64));
+        self.handles.seed([parent]);
+        self.seed_query(QueryKey::OwnerBody(child), Value::Int(parent.0 as i64));
         self
     }
 
@@ -1603,8 +1923,40 @@ impl MockGeometryKernel {
     /// returns `QueryError::QueryFailed` on a non-`Value::Int` payload
     /// (e.g. a `Value::String` from a hypothetical future kernel).
     pub fn with_owner_body_value(mut self, child: GeometryHandleId, value: Value) -> Self {
-        self.typed_queries.insert(QueryKey::OwnerBody(child), value);
+        self.seed_query(QueryKey::OwnerBody(child), value);
         self
+    }
+
+    /// Axis-aligned bbox staged for `handle` via [`Self::with_bbox_result`]
+    /// (the kernel's `{"xmin":..,...,"zmax":..}` JSON string shape). `None`
+    /// when nothing parseable is staged.
+    fn staged_bbox(&self, handle: GeometryHandleId) -> Option<Aabb> {
+        match self.typed_queries.get(&QueryKey::BoundingBox(handle))? {
+            Value::String(json) => Aabb::from_kernel_json(json),
+            _ => None,
+        }
+    }
+
+    /// Approximate OCCT's boolean classification (an empty or multi-body
+    /// COMPSOLID result is `Compound`, anything else `Solid`) from the
+    /// operands' staged bboxes alone. `yields_compound` is asked only when
+    /// both operands have a parseable staged bbox; every other result is
+    /// `Solid`.
+    ///
+    /// Boxes cannot see inside the solids, so this is blind to a cut that
+    /// splits its argument or empties it with an equal-bbox tool, and can be
+    /// misled by solids that do not fill their bboxes (an L-shape, a tube
+    /// around its argument).
+    fn boolean_kind(
+        &self,
+        left: GeometryHandleId,
+        right: GeometryHandleId,
+        yields_compound: impl Fn(&Aabb, &Aabb) -> bool,
+    ) -> BRepKind {
+        match (self.staged_bbox(left), self.staged_bbox(right)) {
+            (Some(l), Some(r)) if yields_compound(&l, &r) => BRepKind::Compound,
+            _ => BRepKind::Solid,
+        }
     }
 
     /// Get the operations received so far.
@@ -1668,6 +2020,34 @@ impl MockGeometryKernel {
     }
 }
 
+/// Axis-aligned bounding box used by the mock's boolean classification.
+struct Aabb {
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+impl Aabb {
+    fn from_kernel_json(json: &str) -> Option<Self> {
+        let parsed: serde_json::Value = serde_json::from_str(json).ok()?;
+        let coord = |key: &str| parsed.get(key)?.as_f64();
+        Some(Self {
+            min: [coord("xmin")?, coord("ymin")?, coord("zmin")?],
+            max: [coord("xmax")?, coord("ymax")?, coord("zmax")?],
+        })
+    }
+
+    /// Strictly separated on at least one axis (touching boxes are not disjoint).
+    fn is_disjoint_from(&self, other: &Aabb) -> bool {
+        (0..3).any(|a| self.max[a] < other.min[a] || other.max[a] < self.min[a])
+    }
+
+    /// `other` lies strictly inside `self` on every axis: an equal box, or one
+    /// sharing a face plane, does not qualify.
+    fn strictly_contains(&self, other: &Aabb) -> bool {
+        (0..3).all(|a| self.min[a] < other.min[a] && other.max[a] < self.max[a])
+    }
+}
+
 impl Default for MockGeometryKernel {
     fn default() -> Self {
         Self::new()
@@ -1675,9 +2055,23 @@ impl Default for MockGeometryKernel {
 }
 
 impl GeometryKernel for MockGeometryKernel {
+    /// Record a `reset()` call (task 5212). Overrides the trait no-op default
+    /// so reload-wiring tests can assert the engine invokes `reset()` on every
+    /// registered kernel exactly once per whole-file reload. Increments the
+    /// shared counter read by `reset_count()`.
+    fn reset(&mut self) {
+        *self.reset_calls.lock().unwrap() += 1;
+    }
+
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.handles.release(handle)
+    }
+
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        let id = GeometryHandleId(self.next_id);
-        self.next_id += 1;
+        for parent in op.parents() {
+            self.handles.check(*parent)?;
+        }
+        let id = self.handles.mint();
 
         self.operations.lock().unwrap().push(GeometryOpRecord {
             op: op.clone(),
@@ -1691,6 +2085,12 @@ impl GeometryKernel for MockGeometryKernel {
             | GeometryOp::InterpCurve { .. }
             | GeometryOp::BezierCurve { .. }
             | GeometryOp::NurbsCurve { .. } => Some(BRepKind::Wire),
+            GeometryOp::Union { left, right } | GeometryOp::Intersection { left, right } => {
+                Some(self.boolean_kind(*left, *right, |l, r| l.is_disjoint_from(r)))
+            }
+            GeometryOp::Difference { left, right } => {
+                Some(self.boolean_kind(*left, *right, |l, r| r.strictly_contains(l)))
+            }
             _ => Some(BRepKind::Solid),
         };
 
@@ -1698,8 +2098,41 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        // Check per-query-type map first
+        self.handles.check(query.primary_handle())?;
+        // Explicit per-query-type FAILURE seeding (task #6471) takes
+        // precedence over everything else — a test that configured this
+        // wants the failure enforced, not shadowed by a coincidentally
+        // seeded success.
         let key = QueryKey::from_query(query);
+        if let Some(err) = self.typed_query_errors.get(&key) {
+            return Err(err.clone());
+        }
+
+        // Coarse-grained `fail_after_n_dispatches` gate (task #6471): fails
+        // every query whose primary handle has an id past the configured
+        // ceiling, regardless of query type — a handle-ID threshold, which
+        // coincides with a dispatch ordinal only for handles `execute` /
+        // `make_compound` allocated (see the builder's doc). Checked
+        // before the `typed_queries` lookup as well as the OwnerBody
+        // special-case and the generic fallback, so it uniformly covers all
+        // three — in particular a success seeded past the ceiling by
+        // `with_volume_result` and friends (which all write to
+        // `typed_queries`) cannot shadow it, which would otherwise leave the
+        // gate inert against the ordinary seeding path.
+        if let Some(ceiling) = self.fail_queries_after_dispatch {
+            let handle = query.primary_handle();
+            if handle.0 > ceiling {
+                return Err(QueryError::QueryFailed(format!(
+                    "MockGeometryKernel: query for {handle:?} explicitly failed — \
+                     handle id > {ceiling} (configured via \
+                     fail_after_n_dispatches({ceiling})). Note this gates on \
+                     handle ID, which equals dispatch ordinal only for handles \
+                     allocated by execute/make_compound"
+                )));
+            }
+        }
+
+        // Check per-query-type map next
         if let Some(value) = self.typed_queries.get(&key) {
             return Ok(value.clone());
         }
@@ -1716,58 +2149,13 @@ impl GeometryKernel for MockGeometryKernel {
             )));
         }
 
-        // Fall back to generic handle-only map
-        let handle_id = match query {
-            GeometryQuery::Volume(id) => id,
-            GeometryQuery::SurfaceArea(id) => id,
-            GeometryQuery::Centroid(id) => id,
-            GeometryQuery::BoundingBox(id) => id,
-            GeometryQuery::Distance { from, .. } => from,
-            GeometryQuery::MomentOfInertia { handle, .. } => handle,
-            GeometryQuery::AdjacentFaces { shape, .. } => shape,
-            GeometryQuery::AncestorFacesOfEdge { shape, .. } => shape,
-            GeometryQuery::SharedEdges { shape, .. } => shape,
-            GeometryQuery::IsWatertight(id) => id,
-            GeometryQuery::IsManifold(id) => id,
-            GeometryQuery::IsOrientable(id) => id,
-            // θ conformance predicates (task #4171)
-            GeometryQuery::IsClosed(id) => id,
-            GeometryQuery::IsConnected(id) => id,
-            GeometryQuery::IsBounded(id) => id,
-            GeometryQuery::CenterOfMass { handle, .. } => handle,
-            GeometryQuery::InertiaTensor { handle, .. } => handle,
-            GeometryQuery::EdgeLength(id) => id,
-            GeometryQuery::EdgeTangent(id) => id,
-            GeometryQuery::FaceNormal(id) => id,
-            GeometryQuery::FaceSurfaceKind(id) => id,
-            GeometryQuery::EdgeCurveKind(id) => id,
-            // OwnerBody is handled above the generic fallback because its
-            // miss path produces a domain-specific error message. The
-            // exhaustiveness guard retains this arm so a future kernel
-            // change is forced to revisit the dispatch table.
-            GeometryQuery::OwnerBody(id) => id,
-            // Topology selectors (task 2324) — generic fallback returns the
-            // canonical first handle, parallel to the Distance arm.
-            GeometryQuery::ClosestPointOnShape { handle, .. } => handle,
-            GeometryQuery::PointOnShape { handle, .. } => handle,
-            GeometryQuery::Contains { handle, .. } => handle,
-            GeometryQuery::GeoEquiv { left, .. } => left,
-            GeometryQuery::SurfaceAngle { face_a, .. } => face_a,
-            GeometryQuery::FaceNormalAt { handle, .. } => handle,
-            GeometryQuery::CurveCurvatureAt { handle, .. } => handle,
-            GeometryQuery::SurfaceCurvatureAt { handle, .. } => handle,
-            // ζ / C4: generic fallback uses the `actual` handle as the
-            // representative handle (parallel to the Distance `from` arm).
-            GeometryQuery::MaxDeviation { actual, .. } => actual,
-            // ε: single-handle analytic-datum + tolerance queries fall back to
-            // their handle, parallel to the FaceSurfaceKind / EdgeCurveKind arms.
-            GeometryQuery::FaceAnalyticDatum(id) => id,
-            GeometryQuery::EdgeAnalyticDatum(id) => id,
-            GeometryQuery::ShapeLocalTolerance(id) => id,
-        };
+        // Fall back to generic handle-only map, keyed by
+        // `GeometryQuery::primary_handle` (the same handle the liveness check
+        // and the `fail_after_n_dispatches` gate above use).
+        let handle_id = query.primary_handle();
 
         self.queries
-            .get(handle_id)
+            .get(&handle_id)
             .cloned()
             .ok_or_else(|| QueryError::QueryFailed(format!("no mock result for {:?}", handle_id)))
     }
@@ -1776,6 +2164,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.handles.check(handle)?;
         match self.extracted_edges.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -1789,6 +2178,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.handles.check(handle)?;
         match self.extracted_faces.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -1802,6 +2192,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.handles.check(handle)?;
         match self.extracted_vertices.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -1813,10 +2204,11 @@ impl GeometryKernel for MockGeometryKernel {
 
     fn export(
         &self,
-        _handle: GeometryHandleId,
+        handle: GeometryHandleId,
         _format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
+        self.handles.check(handle)?;
         // Write minimal dummy content
         writer
             .write_all(b"MOCK_EXPORT_DATA")
@@ -1832,22 +2224,28 @@ impl GeometryKernel for MockGeometryKernel {
                 "make_compound: input handle list must not be empty".into(),
             ));
         }
-        let id = GeometryHandleId(self.next_id);
-        self.next_id += 1;
+        for input in handles {
+            self.handles.check(*input)?;
+        }
+        let id = self.handles.mint();
         Ok(GeometryHandle {
             id,
             repr: Some(BRepKind::Compound),
         })
     }
 
-    fn tessellate(&self, _handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+    fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+        self.handles.check(handle)?;
         // Task 2874 step-11: record the tolerance forwarded to each
         // `tessellate` call so integration tests can verify the engine's
         // per-stage tolerance-budget pipeline (step-12) routes the demanded
         // tolerance through to the kernel rather than the module-level
         // `effective_tessellation_tolerance` default.
         self.tessellate_tolerances.lock().unwrap().push(tolerance);
-        Ok(minimal_valid_mesh(true))
+        Ok(self
+            .tessellation_output
+            .clone()
+            .unwrap_or_else(|| minimal_valid_mesh(true)))
     }
 
     /// Realization-read VolumeMesh accessor (task γ): return a clone of the
@@ -1855,6 +2253,7 @@ impl GeometryKernel for MockGeometryKernel {
     /// trait default-Err when none was configured (so the same mock can drive
     /// both the content arm and — left unconfigured — the degradation arm).
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
+        self.handles.check(handle)?;
         match &self.volume_mesh_output {
             Some(vm) => Ok(vm.clone()),
             None => Err(QueryError::QueryFailed(format!(
@@ -1864,17 +2263,18 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     /// Task 5001 (γ): override the trait default so this mock can act as a
-    /// Voxel→Mesh MarchingCubes source in conversion-executor tests. Always
-    /// succeeds with a minimal non-empty contract-valid mesh, mirroring
-    /// `tessellate`'s canned-mesh pattern above (the caller-supplied `handle`
-    /// need not name a real voxel grid — this is a test double, not the real
-    /// FFI kernel).
+    /// Voxel→Mesh MarchingCubes source in conversion-executor tests. Succeeds
+    /// on any live handle with a minimal non-empty contract-valid mesh,
+    /// mirroring `tessellate`'s canned-mesh pattern above (the caller-supplied
+    /// `handle` need not name a real voxel grid — this is a test double, not
+    /// the real FFI kernel).
     fn realize_mesh_from_voxel(
         &self,
-        _handle: GeometryHandleId,
+        handle: GeometryHandleId,
         _iso_level: f64,
         _adaptive: bool,
     ) -> Result<Mesh, GeometryError> {
+        self.handles.check(handle)?;
         Ok(minimal_valid_mesh(false))
     }
 
@@ -1983,9 +2383,9 @@ impl QueryCounts {
 ///   `IsWatertight`, `IsManifold`, `IsOrientable`).
 /// * **Counted via default** — `query_many()` (the trait default forwards
 ///   per-element to `query()`, so each element is counted; see section below).
-/// * **Forwarded uncounted** — `execute`, `export`, `tessellate`,
-///   `extract_edges`, `extract_faces`, and `extract_vertices` are delegated
-///   to the inner kernel without touching any counter.
+/// * **Forwarded uncounted** — `execute`, `reset`, `release`, `export`,
+///   `tessellate`, `extract_edges`, `extract_faces`, and `extract_vertices`
+///   are delegated to the inner kernel without touching any counter.
 ///
 /// ## Arc-sharing contract
 ///
@@ -2036,6 +2436,14 @@ impl CountingMockKernel {
 impl GeometryKernel for CountingMockKernel {
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         self.inner.execute(op)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.inner.release(handle)
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -2167,6 +2575,48 @@ impl ConstraintSolver for MultiCallSpyConstraintSolver {
     }
 }
 
+/// A [`ContainmentQuery`] that answers every query with a pre-programmed
+/// `Option<bool>`, ignoring the region and point it is handed.
+///
+/// Requires the `containment-doubles` feature (which is what supplies
+/// `reify-expr`; `eval-helpers` includes it).
+///
+/// The trivial stub for tests that do not exercise real `restrict`/`sample`
+/// containment resolution but must still supply the capability: constructing
+/// it needs no `Engine` and no geometry kernel.
+///
+/// One parameterized double rather than a family of zero-field ones (a struct
+/// per answer): the answers a `ContainmentQuery` can give are exactly the three
+/// inhabitants of `result`, so a test needing a different answer sets the field
+/// instead of adding another struct here.
+///
+/// Choose `result` by the semantics [`ContainmentQuery`] documents for its
+/// return value — the three are NOT interchangeable, even where two of them
+/// produce the same observable `Value`:
+/// - `Some(true)` — the point is inside the region.
+/// - `Some(false)` — the point is strictly outside.
+/// - `None` — containment is *indeterminate* (non-geometry region, malformed
+///   point, kernel error). This yields `Value::Undef`, the same value
+///   `Some(false)` yields, but for a different reason — so a test that means
+///   "outside" must say `Some(false)`, not `None`.
+///
+/// `crates/reify-expr/tests/field_op_dispatch_tests.rs` imports this double
+/// directly (task #6322, follow-up to #6216) rather than hand-rolling its
+/// own copy — see the `reify-expr` entry in this crate's Cargo.toml for the
+/// measured reason the `containment-doubles`/`eval-helpers` split exists.
+#[cfg(feature = "containment-doubles")]
+pub struct MockContainmentQuery {
+    /// The answer returned for every `(region, point)` pair.
+    pub result: Option<bool>,
+}
+
+#[cfg(feature = "containment-doubles")]
+impl ContainmentQuery for MockContainmentQuery {
+    fn contains(&self, _region: &Value, _point: &Value) -> Option<bool> {
+        self.result
+    }
+}
+
 /// Run a closure on a background thread with a 10-second deadlock timeout.
 ///
 /// Wraps `f` in [`std::panic::catch_unwind`] so that a panic inside the closure
@@ -2228,7 +2678,6 @@ mod tests {
         let param = single_auto_param(cell_id.clone());
         assert_eq!(param.id, cell_id);
         assert_eq!(param.param_type, Type::length());
-        assert_eq!(param.bounds, None);
         assert!(!param.free);
     }
 
@@ -2445,9 +2894,9 @@ mod tests {
     fn mock_geometry_kernel_tracks_ops() {
         let mut kernel = MockGeometryKernel::new();
         let op = GeometryOp::Box {
-            width: Value::length(0.08),
-            height: Value::length(0.1),
-            depth: Value::length(0.005),
+            size_x: Value::length(0.08),
+            size_y: Value::length(0.1),
+            size_z: Value::length(0.005),
         };
 
         let handle = kernel.execute(&op).unwrap();
@@ -2671,9 +3120,9 @@ mod tests {
             .unwrap();
         kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -2712,9 +3161,9 @@ mod tests {
             .unwrap();
         kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         kernel
@@ -2748,9 +3197,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let base = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -2814,9 +3263,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let base = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -2879,9 +3328,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let left = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         let right = kernel
@@ -2912,9 +3361,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let left = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         let right = kernel
@@ -2946,9 +3395,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let left = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         let right = kernel
@@ -2974,15 +3423,175 @@ mod tests {
         }
     }
 
+    fn bbox_json(min: [f64; 3], max: [f64; 3]) -> Value {
+        Value::String(format!(
+            "{{\"xmin\":{},\"ymin\":{},\"zmin\":{},\"xmax\":{},\"ymax\":{},\"zmax\":{}}}",
+            min[0], min[1], min[2], max[0], max[1], max[2]
+        ))
+    }
+
+    /// Run `op(left, right)` on a mock whose handles 1 and 2 have the given
+    /// raw `BoundingBox` query payloads staged (`None` = unstaged) and return
+    /// the result's repr.
+    fn boolean_repr_staged(
+        left_payload: Option<Value>,
+        right_payload: Option<Value>,
+        op: impl Fn(GeometryHandleId, GeometryHandleId) -> GeometryOp,
+    ) -> Option<BRepKind> {
+        let mut kernel = MockGeometryKernel::new();
+        if let Some(payload) = left_payload {
+            kernel = kernel.with_bbox_result(GeometryHandleId(1), payload);
+        }
+        if let Some(payload) = right_payload {
+            kernel = kernel.with_bbox_result(GeometryHandleId(2), payload);
+        }
+        let unit_box = GeometryOp::Box {
+            size_x: Value::length(1.0),
+            size_y: Value::length(1.0),
+            size_z: Value::length(1.0),
+        };
+        let left = kernel.execute(&unit_box).unwrap();
+        let right = kernel.execute(&unit_box).unwrap();
+        kernel.execute(&op(left.id, right.id)).unwrap().repr
+    }
+
+    /// [`boolean_repr_staged`] with well-formed `(min, max)` bboxes.
+    fn boolean_repr(
+        left_bbox: Option<([f64; 3], [f64; 3])>,
+        right_bbox: Option<([f64; 3], [f64; 3])>,
+        op: impl Fn(GeometryHandleId, GeometryHandleId) -> GeometryOp,
+    ) -> Option<BRepKind> {
+        let payload =
+            |bbox: Option<([f64; 3], [f64; 3])>| bbox.map(|(min, max)| bbox_json(min, max));
+        boolean_repr_staged(payload(left_bbox), payload(right_bbox), op)
+    }
+
+    const UNIT: ([f64; 3], [f64; 3]) = ([0.0; 3], [1.0; 3]);
+    const OVERLAPPING: ([f64; 3], [f64; 3]) = ([0.5; 3], [1.5; 3]);
+    const FAR_AWAY: ([f64; 3], [f64; 3]) = ([5.0; 3], [6.0; 3]);
+    const ENGULFING: ([f64; 3], [f64; 3]) = ([-1.0; 3], [2.0; 3]);
+
+    fn union(left: GeometryHandleId, right: GeometryHandleId) -> GeometryOp {
+        GeometryOp::Union { left, right }
+    }
+    fn difference(left: GeometryHandleId, right: GeometryHandleId) -> GeometryOp {
+        GeometryOp::Difference { left, right }
+    }
+    fn intersection(left: GeometryHandleId, right: GeometryHandleId) -> GeometryOp {
+        GeometryOp::Intersection { left, right }
+    }
+
+    #[test]
+    fn mock_union_of_disjoint_bboxes_is_compound() {
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(FAR_AWAY), union),
+            Some(BRepKind::Compound)
+        );
+    }
+
+    #[test]
+    fn mock_union_of_overlapping_or_unstaged_operands_is_solid() {
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(OVERLAPPING), union),
+            Some(BRepKind::Solid)
+        );
+        assert_eq!(boolean_repr(Some(UNIT), None, union), Some(BRepKind::Solid));
+        assert_eq!(boolean_repr(None, None, union), Some(BRepKind::Solid));
+    }
+
+    #[test]
+    fn mock_union_of_touching_bboxes_is_solid() {
+        let touching = ([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]);
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(touching), union),
+            Some(BRepKind::Solid)
+        );
+    }
+
+    #[test]
+    fn mock_union_with_an_unusable_staged_bbox_is_solid() {
+        // Not a string, not JSON, JSON missing coordinates. The usable
+        // partner is FAR_AWAY: a decoder that fell back to a default box at
+        // the origin would call the pair disjoint.
+        let unusable = [
+            Value::Bool(true),
+            Value::String("not json".to_string()),
+            Value::String("{\"xmin\":0.0}".to_string()),
+        ];
+        let far_away = || Some(bbox_json(FAR_AWAY.0, FAR_AWAY.1));
+        for payload in unusable {
+            assert_eq!(
+                boolean_repr_staged(far_away(), Some(payload.clone()), union),
+                Some(BRepKind::Solid),
+                "unusable right bbox {payload:?}"
+            );
+            assert_eq!(
+                boolean_repr_staged(Some(payload.clone()), far_away(), union),
+                Some(BRepKind::Solid),
+                "unusable left bbox {payload:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mock_intersection_of_disjoint_bboxes_is_empty_compound() {
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(FAR_AWAY), intersection),
+            Some(BRepKind::Compound)
+        );
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(OVERLAPPING), intersection),
+            Some(BRepKind::Solid)
+        );
+    }
+
+    #[test]
+    fn mock_difference_by_strictly_engulfing_tool_is_empty_compound() {
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(ENGULFING), difference),
+            Some(BRepKind::Compound)
+        );
+        // Reversed roles: a small tool cutting a big argument leaves a solid.
+        assert_eq!(
+            boolean_repr(Some(ENGULFING), Some(UNIT), difference),
+            Some(BRepKind::Solid)
+        );
+        // Disjoint tool removes nothing.
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(FAR_AWAY), difference),
+            Some(BRepKind::Solid)
+        );
+    }
+
+    #[test]
+    fn mock_difference_by_equal_or_face_sharing_tool_bbox_is_solid() {
+        // Equal bboxes: the boxes cannot tell an identical-shape cut (empty in
+        // OCCT) from a cut by a smaller solid, so containment must be strict.
+        assert_eq!(
+            boolean_repr(Some(UNIT), Some(UNIT), difference),
+            Some(BRepKind::Solid)
+        );
+        // Tool boxes covering the argument's but sharing its x = 0 / x = 1 face plane.
+        let sharing_min_face = ([0.0, -1.0, -1.0], [2.0, 2.0, 2.0]);
+        let sharing_max_face = ([-1.0, -1.0, -1.0], [1.0, 2.0, 2.0]);
+        for tool in [sharing_min_face, sharing_max_face] {
+            assert_eq!(
+                boolean_repr(Some(UNIT), Some(tool), difference),
+                Some(BRepKind::Solid),
+                "tool bbox {tool:?}"
+            );
+        }
+    }
+
     // step-11: tests exercising shape and manufacturing ops
     #[test]
     fn mock_execute_extrude_records_op() {
         let mut kernel = MockGeometryKernel::new();
         let profile = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.001),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.001),
             })
             .unwrap();
 
@@ -3008,9 +3617,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let profile = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.05),
-                depth: Value::length(0.001),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.05),
+                size_z: Value::length(0.001),
             })
             .unwrap();
 
@@ -3118,16 +3727,16 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.05),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.05),
             })
             .unwrap();
         let plane = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(1.0),
-                height: Value::length(1.0),
-                depth: Value::length(0.001),
+                size_x: Value::length(1.0),
+                size_y: Value::length(1.0),
+                size_z: Value::length(0.001),
             })
             .unwrap();
 
@@ -3135,7 +3744,7 @@ mod tests {
             .execute(&GeometryOp::Draft {
                 target: target.id,
                 faces: vec![],
-                angle: Value::Real(0.05),
+                angle: Value::angle(0.05),
                 plane: plane.id,
             })
             .unwrap();
@@ -3150,7 +3759,15 @@ mod tests {
             } => {
                 assert_eq!(*target, GeometryHandleId(1));
                 assert!(faces.is_empty(), "expected empty faces for back-compat draft");
-                assert_eq!(*angle, Value::Real(0.05));
+                assert_eq!(
+                    *angle,
+                    Value::angle(0.05),
+                    "Draft fixtures are retyped to ANGLE ahead of δ's (5780) draft \
+                     gate — task 5777. Production's draft path is still an ungated \
+                     raw-Value passthrough (`let angle = eval_arg(\"angle\")?` in \
+                     reify-eval's modify_draft), so for a bare .ri literal it still \
+                     emits Value::Real today"
+                );
                 assert_eq!(*plane, GeometryHandleId(2));
             }
             other => panic!("expected Draft, got {:?}", other),
@@ -3188,9 +3805,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -3225,9 +3842,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.01),
-                height: Value::length(0.01),
-                depth: Value::length(0.01),
+                size_x: Value::length(0.01),
+                size_y: Value::length(0.01),
+                size_z: Value::length(0.01),
             })
             .unwrap();
 
@@ -3301,9 +3918,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.05),
-                height: Value::length(0.05),
-                depth: Value::length(0.05),
+                size_x: Value::length(0.05),
+                size_y: Value::length(0.05),
+                size_z: Value::length(0.05),
             })
             .unwrap();
 
@@ -3335,9 +3952,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.01),
-                height: Value::length(0.01),
-                depth: Value::length(0.01),
+                size_x: Value::length(0.01),
+                size_y: Value::length(0.01),
+                size_z: Value::length(0.01),
             })
             .unwrap();
 
@@ -3381,9 +3998,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.01),
-                height: Value::length(0.01),
-                depth: Value::length(0.01),
+                size_x: Value::length(0.01),
+                size_y: Value::length(0.01),
+                size_z: Value::length(0.01),
             })
             .unwrap();
 
@@ -3421,9 +4038,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -3450,9 +4067,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -3488,6 +4105,212 @@ mod tests {
         assert_eq!(vol, mm3(1000.0)); // typed wins
     }
 
+    // Task #6471 step-2: pin the DOCUMENTED precedence of the coarse
+    // `fail_after_n_dispatches` gate relative to the per-query-type maps.
+    // Full chain: `typed_query_errors` -> gate -> `typed_queries` ->
+    // OwnerBody special-case -> generic `queries` fallback.
+
+    #[test]
+    fn mock_fail_after_n_dispatches_overrides_seeded_success() {
+        // The gate must fire for a handle past the ceiling even when
+        // `with_volume_result` seeded a success for it — `with_*_result`
+        // writes to `typed_queries`, which is the ordinary seeding path, so
+        // if that shadowed the gate the gate would be near-inert in practice.
+        let kernel = MockGeometryKernel::new()
+            .with_volume_result(GeometryHandleId(5), Value::Real(1.0))
+            .fail_after_n_dispatches(2);
+
+        let result = kernel.query(&GeometryQuery::Volume(GeometryHandleId(5)));
+        assert!(
+            result.is_err(),
+            "handle 5 is past ceiling 2 — the gate must win over the seeded \
+             typed_queries success, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn mock_fail_after_n_dispatches_leaves_handles_at_or_below_ceiling_seeded() {
+        // Guard against over-correction: the gate must not fail everything.
+        // Handles at/below the ceiling keep returning their seeded value.
+        let kernel = MockGeometryKernel::new()
+            .with_volume_result(GeometryHandleId(1), mm3(1000.0))
+            .with_volume_result(GeometryHandleId(2), mm3(2000.0))
+            .fail_after_n_dispatches(2);
+
+        let below = kernel
+            .query(&GeometryQuery::Volume(GeometryHandleId(1)))
+            .expect("handle 1 is below ceiling 2 — seeded success must survive");
+        assert_eq!(below, mm3(1000.0));
+
+        let at_ceiling = kernel
+            .query(&GeometryQuery::Volume(GeometryHandleId(2)))
+            .expect("handle 2 is AT ceiling 2 — seeded success must survive");
+        assert_eq!(at_ceiling, mm3(2000.0));
+    }
+
+    #[test]
+    fn mock_typed_query_error_overrides_fail_after_n_dispatches() {
+        // `typed_query_errors` stays the highest-precedence knob: a handle
+        // below the ceiling seeded via `with_volume_error` returns that
+        // SPECIFIC error, not the gate's generic message. Tests match on the
+        // specific diagnostic text, so the coarse gate must not replace it.
+        let kernel = MockGeometryKernel::new()
+            .with_volume_error(
+                GeometryHandleId(1),
+                QueryError::QueryFailed("deliberate volume failure".to_string()),
+            )
+            .fail_after_n_dispatches(2);
+
+        let err = kernel
+            .query(&GeometryQuery::Volume(GeometryHandleId(1)))
+            .expect_err("with_volume_error must make this handle fail");
+        match err {
+            QueryError::QueryFailed(msg) => assert_eq!(
+                msg, "deliberate volume failure",
+                "the specific seeded error must win over the gate's generic message"
+            ),
+            other => panic!("expected QueryFailed, got {other:?}"),
+        }
+    }
+
+    // Task #6471 amendment: `with_centroid_error` / `with_inertia_tensor_error`
+    // shipped alongside the tested `with_volume_error` with no coverage of
+    // their own. `with_inertia_tensor_error` in particular bit-keys on the
+    // density, so a caller whose density is not bits-equal to the queried one
+    // gets a silent HashMap miss instead of the seeded failure — pin that.
+
+    #[test]
+    fn mock_with_centroid_error_fails_that_handle_and_overrides_seeded_success() {
+        let failing = GeometryHandleId(1);
+        let ok = GeometryHandleId(2);
+        let centroid = Value::String("{\"x\":0,\"y\":0,\"z\":0}".to_string());
+
+        let kernel = MockGeometryKernel::new()
+            // Same handle seeded BOTH ways: the error must outrank the success,
+            // matching `typed_query_errors`' documented top precedence.
+            .with_centroid_result(failing, centroid.clone())
+            .with_centroid_error(
+                failing,
+                QueryError::QueryFailed("deliberate centroid failure".to_string()),
+            )
+            .with_centroid_result(ok, centroid.clone());
+
+        let err = kernel
+            .query(&GeometryQuery::Centroid(failing))
+            .expect_err("with_centroid_error must make this handle fail");
+        match err {
+            QueryError::QueryFailed(msg) => assert_eq!(
+                msg, "deliberate centroid failure",
+                "the seeded error must win over the same handle's seeded success"
+            ),
+            other => panic!("expected QueryFailed, got {other:?}"),
+        }
+
+        // Scoping: the seeding is per-handle, not global.
+        let unaffected = kernel
+            .query(&GeometryQuery::Centroid(ok))
+            .expect("handle 2 was never seeded to fail");
+        assert_eq!(unaffected, centroid);
+
+        // Scoping: it is also per-QUERY-TYPE — a Volume query on the failing
+        // handle is untouched by a Centroid error.
+        assert!(
+            kernel.query(&GeometryQuery::Volume(failing)).is_err(),
+            "Volume is unseeded here, so it falls through to the generic \
+             \"no mock result\" miss rather than the centroid error"
+        );
+    }
+
+    #[test]
+    fn mock_with_inertia_tensor_error_hits_only_the_bits_matching_density() {
+        let id = GeometryHandleId(1);
+        let tensor = Value::List(vec![
+            Value::List(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]),
+            Value::List(vec![Value::Real(0.0), Value::Real(2.0), Value::Real(0.0)]),
+            Value::List(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(3.0)]),
+        ]);
+
+        let kernel = MockGeometryKernel::new()
+            // Success seeded at BOTH densities; failure seeded at 7850.0 only.
+            .with_inertia_tensor_result(id, 7850.0, tensor.clone())
+            .with_inertia_tensor_result(id, 2700.0, tensor.clone())
+            .with_inertia_tensor_error(
+                id,
+                7850.0,
+                QueryError::QueryFailed("deliberate inertia failure".to_string()),
+            );
+
+        let err = kernel
+            .query(&GeometryQuery::InertiaTensor {
+                handle: id,
+                density: 7850.0,
+            })
+            .expect_err("bits-equal density must hit the seeded error");
+        match err {
+            QueryError::QueryFailed(msg) => assert_eq!(msg, "deliberate inertia failure"),
+            other => panic!("expected QueryFailed, got {other:?}"),
+        }
+
+        // A DIFFERENT density is a different key, so it misses the seeded
+        // error entirely and resolves to its own seeded success. This is the
+        // silent-miss failure mode a caller hits when the density they seed
+        // is not the one the query is issued with.
+        let other_density = kernel
+            .query(&GeometryQuery::InertiaTensor {
+                handle: id,
+                density: 2700.0,
+            })
+            .expect("density 2700.0 was never seeded to fail");
+        assert_eq!(
+            other_density, tensor,
+            "the error is keyed on (handle, density_bits) — 2700.0 must not \
+             inherit 7850.0's failure"
+        );
+    }
+
+    #[test]
+    fn mock_with_inertia_tensor_error_canonicalizes_signed_zero_density() {
+        // Mirrors `mock_with_inertia_tensor_result_canonicalizes_signed_zero_density`:
+        // both directions go through `density_bits`, so ±0.0 share one key.
+        let id = GeometryHandleId(1);
+
+        // The seeded payloads are matched exactly: a `query` that MISSES the
+        // seeded key still errors, via the generic fallback
+        // (`no mock result for ...`), so `.is_err()` alone would pass whether
+        // or not ±0.0 canonicalize to one key.
+        let kernel = MockGeometryKernel::new().with_inertia_tensor_error(
+            id,
+            -0.0_f64,
+            QueryError::QueryFailed("seeded at -0.0".to_string()),
+        );
+        let err = kernel
+            .query(&GeometryQuery::InertiaTensor {
+                handle: id,
+                density: 0.0_f64,
+            })
+            .expect_err("insert -0.0 / query +0.0 should hit the same key");
+        match err {
+            QueryError::QueryFailed(msg) => assert_eq!(msg, "seeded at -0.0"),
+            other => panic!("expected QueryFailed, got {other:?}"),
+        }
+
+        let kernel = MockGeometryKernel::new().with_inertia_tensor_error(
+            id,
+            0.0_f64,
+            QueryError::QueryFailed("seeded at +0.0".to_string()),
+        );
+        let err = kernel
+            .query(&GeometryQuery::InertiaTensor {
+                handle: id,
+                density: -0.0_f64,
+            })
+            .expect_err("insert +0.0 / query -0.0 should hit the same key");
+        match err {
+            QueryError::QueryFailed(msg) => assert_eq!(msg, "seeded at +0.0"),
+            other => panic!("expected QueryFailed, got {other:?}"),
+        }
+    }
+
     // step-15: integration test — multi-op workflow with queries + inspection
     #[test]
     fn mock_multi_op_workflow_with_queries_and_inspection() {
@@ -3496,9 +4319,9 @@ mod tests {
         // Create a box
         let box_h = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.2),
-                depth: Value::length(0.05),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.2),
+                size_z: Value::length(0.05),
             })
             .unwrap();
         assert_eq!(box_h.id, GeometryHandleId(1));
@@ -4100,9 +4923,9 @@ mod tests {
     fn failing_kernel_execute_returns_err() {
         let mut kernel = FailingMockGeometryKernel;
         let op = GeometryOp::Box {
-            width: Value::length(0.08),
-            height: Value::length(0.1),
-            depth: Value::length(0.005),
+            size_x: Value::length(0.08),
+            size_y: Value::length(0.1),
+            size_z: Value::length(0.005),
         };
         let result = kernel.execute(&op);
         assert!(result.is_err());
@@ -4613,4 +5436,16 @@ mod tests {
             "extract_vertices must not increment is_orientable"
         );
     }
+
+    // No unit test pins `MockContainmentQuery` here: one could only restate its
+    // own one-line body (`self.result`), and sampled argument pairs cannot
+    // establish the "for every (region, point)" claim anyway. The double is
+    // already load-bearing in the consuming tests, which fail loudly on any
+    // behaviour change — reify-eval's
+    // `cell_eval_ctx_containment_resolves_via_wired_query` only reaches
+    // `Value::Real(42.0)` because its `result: Some(true)` instance answers
+    // inside, and the determinacy assertions in the same module fail if a
+    // `result: None` instance ever starts resolving. Those tests also perform
+    // the `&dyn ContainmentQuery` coercion, so it needs no separate guard here
+    // either.
 }

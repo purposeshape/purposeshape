@@ -34,13 +34,13 @@ mod common;
 
 mod audit_integration {
 
-use crate::common::schema::{seed_db, insert_task_completed_event};
+use crate::common::schema::{runs_db, seed_db, insert_task_completed_event};
 use crate::common::fixtures::legacy_meta;
 use reify_audit::{
-    AuditContext, ChangedSymbol, DoneProvenance, EvidenceRef, MockGitOps, MockJCodemunchOps,
-    Pattern, Severity, TaskMetadata, p1_producer_orphan, p2_consumer_stub, p5_phantom_done,
+    AuditContext, ChangedSymbol, DeclSuppression, DoneProvenance, EvidenceRef, MockGitOps,
+    MockJCodemunchOps, Pattern, Severity, TaskMetadata, p1_producer_orphan, p2_consumer_stub,
+    p5_phantom_done,
 };
-use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -68,12 +68,12 @@ mod tests {
     ///   short-circuits before per-symbol iteration (symbol mock
     ///   seeded so the guard is demonstrably load-bearing).
     /// - task 2358 → P1 guard B4: `prd` + paired pending consumer (task 2358_c,
-    ///   `consumer_ref` matching 2358's `prd`) → `has_pending_consumer`
-    ///   returns true → P1 short-circuits.
+    ///   `consumer_ref` matching 2358's `prd`) → `pending_consumer_prds`
+    ///   contains that `prd` → P1 short-circuits.
     /// - task 2658 → P1 guard B2: `done_provenance=None` (legacy_meta) →
     ///   P1 skips the task at commit-resolution before per-symbol iteration.
     /// - task 2699 → P1 guard B7: `g_allow_marker=Some("non-blank")` →
-    ///   `is_g_allow_suppressed` returns true → P1 skips the symbol.
+    ///   `DeclSuppression::opts_out` returns true → P1 skips the symbol.
     /// - task 2954 → P2 guard C2: `files=["crates/x/tests/foo.rs"]` →
     ///   `is_test_path` fires → P2 skips the diff scan entirely.
     ///
@@ -128,9 +128,7 @@ mod tests {
                 name: "would_be_orphan".to_string(),
                 file: "crates/reify-x/src/foo.rs".to_string(),
                 line: 10,
-                has_allow_dead_code: false,
-                has_cfg_test: false,
-                g_allow_marker: None,
+                suppression: Some(DeclSuppression::default()),
             }],
         );
         // Fixture 4 (task 2358, guard B4 pending-consumer-ref): symbol seeded
@@ -143,9 +141,7 @@ mod tests {
                 name: "producer_fn".to_string(),
                 file: "crates/reify-y/src/bar.rs".to_string(),
                 line: 20,
-                has_allow_dead_code: false,
-                has_cfg_test: false,
-                g_allow_marker: None,
+                suppression: Some(DeclSuppression::default()),
             }],
         );
         // Fixture 5 (task 2658, guard B2 commit-resolution): done_provenance=None
@@ -159,9 +155,7 @@ mod tests {
                 name: "stdlib_def".to_string(),
                 file: "crates/reify-stdlib/src/foo.ri".to_string(),
                 line: 5,
-                has_allow_dead_code: false,
-                has_cfg_test: false,
-                g_allow_marker: None,
+                suppression: Some(DeclSuppression::default()),
             }],
         );
         // Fixture 6 (task 2699, guard B7 G-allow marker): previously exercised
@@ -175,9 +169,10 @@ mod tests {
                 name: "g_allowed_fn".to_string(),
                 file: "crates/reify-z/src/baz.rs".to_string(),
                 line: 7,
-                has_allow_dead_code: false,
-                has_cfg_test: false,
-                g_allow_marker: Some("// G-allow: consumed by upcoming PRD consumer".to_string()),
+                suppression: Some(DeclSuppression {
+                    g_allow_marker: Some("// G-allow: consumed by upcoming PRD consumer".to_string()),
+                    ..Default::default()
+                }),
             }],
         );
 
@@ -238,7 +233,7 @@ mod tests {
         );
 
         // Fixture 4 — task 2358, guard B4 (P1 pending-consumer-ref):
-        // has_pending_consumer matches task 2358_c's consumer_ref against this
+        // pending_consumer_prds holds task 2358_c's consumer_ref, which is this
         // prd → P1 short-circuits before iterating changed_symbols.
         // done_provenance=None → P5 early-returns (guard A1).
         task_metadata.insert(
@@ -277,7 +272,7 @@ mod tests {
 
         // Fixture 6 — task 2699, guard B7 (P1 G-allow marker):
         // changed_symbols entry has g_allow_marker=Some("non-blank") →
-        // is_g_allow_suppressed returns true → P1 skips the symbol.
+        // DeclSuppression::opts_out returns true → P1 skips the symbol.
         // done_provenance=None → P5 early-returns (guard A1).
         task_metadata.insert(
             "2699".to_string(),
@@ -302,17 +297,10 @@ mod tests {
             },
         );
 
-        let ctx = AuditContext {
-            project_root: PathBuf::from("/tmp/fake-project"),
-            conn: &conn,
-            git: &git,
-            jcodemunch: &jc,
-            task_metadata,
-            target_task_id: None,
-            window: None,
-            now: Some(NOW),
-            producer_branch: None,
-        };
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
+            .with_tasks(task_metadata)
+            .at_time(NOW);
 
         let p5_findings = p5_phantom_done::check(&ctx);
         let p1_findings = p1_producer_orphan::check(&ctx);
@@ -330,7 +318,7 @@ mod tests {
         for (detector, findings) in [("P5", &p5_findings), ("P1", &p1_findings), ("P2", &p2_findings)] {
             for f in findings {
                 findings_by_task
-                    .entry(f.task_id.clone())
+                    .entry(f.subject_key().to_string())
                     .or_default()
                     .push(format!("{}: {:?}", detector, f));
             }
@@ -349,8 +337,6 @@ mod tests {
     /// in the single consolidated finding (per-file aggregation).
     #[test]
     fn p2_consumer_stub_c39_manifold_hook_shape_flags_both_markers() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-        // P2 issues zero SQL; in-memory connection satisfies AuditContext.conn.
         let hook_path = "crates/reify-kernel-manifold/src/attr_hook.rs";
 
         let mut git = MockGitOps::new();
@@ -384,21 +370,18 @@ mod tests {
                 consumer_ref: None,
                 audit_foundation: None,
                 done_at: None,
+                dependencies: vec![],
+                has_old_core_release: false,
+                has_deferred_watch: false,
+                trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
         let jc = MockJCodemunchOps::new(); // P2 ignores jcodemunch
-        let ctx = AuditContext {
-            project_root: PathBuf::from("/tmp/fake-project"),
-            conn: &conn,
-            git: &git,
-            jcodemunch: &jc,
-            task_metadata,
-            target_task_id: None,
-            window: None,
-            now: None,
-            producer_branch: None,
-        };
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_tasks(task_metadata);
 
         let findings = p2_consumer_stub::check(&ctx);
         // P2 aggregates per (task, file): two stub lines on one file → one finding.
@@ -409,33 +392,33 @@ mod tests {
             findings
         );
         let f = &findings[0];
-        assert_eq!(f.pattern, Pattern::P2ConsumerStub, "wrong pattern: {:?}", f);
+        assert_eq!(f.pattern(), Pattern::P2ConsumerStub, "wrong pattern: {:?}", f);
         assert_eq!(
-            f.severity,
+            f.severity(),
             Severity::Medium,
             "benign title → Medium; got {:?}",
-            f.severity
+            f.severity()
         );
-        assert_eq!(f.task_id, "2657");
+        assert_eq!(f.subject_key(), "2657");
         // Evidence must reference the hook path.
         assert!(
-            f.evidence.iter().any(|e| matches!(
+            f.evidence().iter().any(|e| matches!(
                 e,
                 EvidenceRef::File { path } if path == hook_path
             )),
             "expected EvidenceRef::File for attr_hook.rs; got {:?}",
-            f.evidence
+            f.evidence()
         );
         // The §14 hand-off requirement: summary must contain BOTH canonical labels.
         assert!(
-            f.summary.contains("tracing::warn!(task_pending)"),
+            f.summary().contains("tracing::warn!(task_pending)"),
             "summary must contain tracing::warn! label; got: {:?}",
-            f.summary
+            f.summary()
         );
         assert!(
-            f.summary.contains("unimplemented!"),
+            f.summary().contains("unimplemented!"),
             "summary must contain unimplemented! label; got: {:?}",
-            f.summary
+            f.summary()
         );
     }
 
@@ -448,8 +431,6 @@ mod tests {
         // 15 days past done-flip: strictly beyond the 14-day grace window.
         let done_at = NOW - 15 * DAY;
 
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-        // P1 issues zero SQL; in-memory connection satisfies AuditContext.conn.
         let git = MockGitOps::new(); // P1 doesn't touch git
 
         let mut jc = MockJCodemunchOps::new();
@@ -462,9 +443,7 @@ mod tests {
                 name: "resolve_unique_by_attribute".to_string(),
                 file: "crates/reify-eval/src/selector_resolution.rs".to_string(),
                 line: 42,
-                has_allow_dead_code: false,
-                has_cfg_test: false,
-                g_allow_marker: None,
+                suppression: Some(DeclSuppression::default()),
             }],
         );
         // Zero callers → true orphan.
@@ -488,20 +467,18 @@ mod tests {
                 consumer_ref: None,
                 audit_foundation: None,
                 done_at: Some(done_at),
+                dependencies: vec![],
+                has_old_core_release: false,
+                has_deferred_watch: false,
+                trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
-        let ctx = AuditContext {
-            project_root: PathBuf::from("/tmp/fake-project"),
-            conn: &conn,
-            git: &git,
-            jcodemunch: &jc,
-            task_metadata,
-            target_task_id: None,
-            window: None,
-            now: Some(NOW),
-            producer_branch: None,
-        };
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_tasks(task_metadata)
+            .at_time(NOW);
 
         let findings = p1_producer_orphan::check(&ctx);
         assert_eq!(
@@ -511,22 +488,22 @@ mod tests {
             findings
         );
         let f = &findings[0];
-        assert_eq!(f.pattern, Pattern::P1ProducerOrphan, "wrong pattern: {:?}", f);
+        assert_eq!(f.pattern(), Pattern::P1ProducerOrphan, "wrong pattern: {:?}", f);
         assert_eq!(
-            f.severity,
+            f.severity(),
             Severity::Medium,
             "15 days > 14-day grace → Medium; got {:?}",
-            f.severity
+            f.severity()
         );
-        assert_eq!(f.task_id, "7301");
+        assert_eq!(f.subject_key(), "7301");
         // Evidence must include EvidenceRef::File for the symbol's declaring file.
         assert!(
-            f.evidence.iter().any(|e| matches!(
+            f.evidence().iter().any(|e| matches!(
                 e,
                 EvidenceRef::File { path } if path == "crates/reify-eval/src/selector_resolution.rs"
             )),
             "expected EvidenceRef::File for selector_resolution.rs; got {:?}",
-            f.evidence
+            f.evidence()
         );
         // Severity::Medium + Pattern::P1ProducerOrphan already prove the post-grace
         // branch executed; a summary-substring check would pin prose rather than
@@ -577,21 +554,19 @@ mod tests {
                 consumer_ref: None,
                 audit_foundation: None,
                 done_at: None,
+                dependencies: vec![],
+                has_old_core_release: false,
+                has_deferred_watch: false,
+                trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
         let jc = MockJCodemunchOps::new(); // P5 ignores jcodemunch
-        let ctx = AuditContext {
-            project_root: PathBuf::from("/tmp/fake-project"),
-            conn: &conn,
-            git: &git,
-            jcodemunch: &jc,
-            task_metadata,
-            target_task_id: None,
-            window: None,
-            now: None,
-            producer_branch: None,
-        };
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(conn))
+            .with_tasks(task_metadata);
 
         let findings = p5_phantom_done::check(&ctx);
         assert_eq!(
@@ -601,12 +576,12 @@ mod tests {
             findings
         );
         let f = &findings[0];
-        assert_eq!(f.pattern, Pattern::P5PhantomDone, "wrong pattern: {:?}", f);
-        assert_eq!(f.severity, Severity::High, "expected High severity; got {:?}", f.severity);
-        assert_eq!(f.task_id, "3242");
+        assert_eq!(f.pattern(), Pattern::P5PhantomDone, "wrong pattern: {:?}", f);
+        assert_eq!(f.severity(), Severity::High, "expected High severity; got {:?}", f.severity());
+        assert_eq!(f.subject_key(), "3242");
 
         // Evidence must include a MetadataFiles ref naming the missing path.
-        let meta_files_evidence = f.evidence.iter().find_map(|e| match e {
+        let meta_files_evidence = f.evidence().iter().find_map(|e| match e {
             EvidenceRef::MetadataFiles { entries } => Some(entries),
             _ => None,
         });

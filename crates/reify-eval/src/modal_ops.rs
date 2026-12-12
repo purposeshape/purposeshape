@@ -7,32 +7,40 @@
 //! `reify-solver-elastic` (which `reify-stdlib` does not depend on); `reify-eval`
 //! depends on both. Mirrors `compute_targets/buckling.rs`.
 //!
-//! `solve_modal_core` is the core FEA eigensolve; the public
-//! `solve_modal_analysis_trampoline` wires it into the `@optimized` dispatch
-//! path (registered as `modal::free_vibration` in `compute_targets::mod`). The
+//! `assemble_modal_km` (K/M assembly, cached across calls) and
+//! `eigensolve_modal` (free-DOF eigensolve) are the core FEA solve;
+//! `run_modal_analysis` and the public `solve_modal_analysis_trampoline` wire
+//! them into the `@optimized` dispatch path (registered as
+//! `modal::free_vibration` in `compute_targets::mod`). The
 //! trampoline transitively reaches the mesh / projection / density-guard helpers,
 //! so they need no `#[allow(dead_code)]`. `ModalCoreResult` keeps a struct-level
 //! `#[allow(dead_code)]`: several fields (eigenvalues, `phi_free`, the `m_free`
 //! handle, the convergence counts) are read only by the unit tests; `phi_full`
 //! is read by both the trampoline (serialized as `Mode.shape`) and the tests.
 
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 use faer::sparse::{SparseRowMat, Triplet};
 
-use reify_core::{Diagnostic, DimensionVector};
-use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
+use reify_core::{Diagnostic, DiagnosticCode, DimensionVector};
+use reify_ir::{
+    OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, UnitVec3, Value,
+};
 use reify_solver_elastic::{
     AssemblyElement, AssemblyMode, DirichletBc, EigenSolverOptions, EigenSolverResult,
     ElementOrder, ElementStiffness, IsotropicElastic, JointStiffness, add_joint_stiffness,
     assemble_global_stiffness, consistent_element_mass_tet_p1, consistent_element_mass_tet_p2,
-    element_stiffness, solve_eigen_dense, solve_eigen_shift_invert,
+    ShiftInvertFailure, SupportKind, element_stiffness, solve_eigen_dense,
+    try_solve_eigen_shift_invert,
 };
-use reify_stdlib::dynamics::mass_props::resolve_density_strict;
-use reify_stdlib::{mass_properties_from_value, resolve_body_mass};
+// Not re-exported from the crate root: the shift-contract C5 rule belongs beside
+// the other shift helpers, and this is the module path to it.
+use reify_solver_elastic::eigensolve::conservative_shift_provenance;
+use reify_stdlib::dynamics::mass_props::{MassProperties, resolve_density_strict};
 use reify_stdlib::modal::free_vibration::{
     eigenvalue_to_frequency_hz, is_rigid_body_mode, mass_normalization_scale,
-    modal_participation_mass, rayleigh_damping_ratio,
+    modal_participation_mass, rayleigh_damping_ratio, total_damping_ratio,
 };
 use reify_stdlib::modal::trampoline::{ModalCacheKey, TransientCacheKey};
 use reify_stdlib::modal::transient::{
@@ -40,8 +48,23 @@ use reify_stdlib::modal::transient::{
     impulse_force_at, integrate_prepared, prepare_modal_integrator, reconstruct_series,
     sampled_force_at, solve_modal_response, step_force_at, uniform_time_grid,
 };
+use reify_stdlib::resolve_body_mass;
 
+use crate::arg_acceptance::{
+    angle_spec, dimensionless_spec, force_spec, frequency_spec, impulse_spec, length_spec,
+    time_spec,
+};
+use crate::compute_targets::modal_result::{
+    ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
+};
+use crate::compute_targets::point_support::{self, PointTarget, nearest_node};
 use crate::compute_targets::result_topology::carried_topology_from_result;
+use crate::compute_targets::stdlib_inputs::{
+    DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
+    MechanismModalOptions, ModalOptions, PartitionedSupports, Target, partition_supports,
+    positional, read_direction, read_list, read_positional, required_direction, required_field,
+    required_value, structure_fields, support_structure_name,
+};
 use crate::topology_selectors::{nodes_for_faces, resolve_against_carried_topology};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -49,7 +72,7 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 // Beam mesh
 // ---------------------------------------------------------------------------
 
-/// P1-tet beam mesh shared by [`solve_modal_core`] and its unit tests.
+/// P1-tet beam mesh shared by [`run_modal_analysis`] and its unit tests.
 ///
 /// Layout: X = beam axis (length), Y = width, Z = height (bending axis) —
 /// identical to `compute_targets::elastic_static::solve_cantilever_fea`.
@@ -127,7 +150,7 @@ pub(crate) fn build_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh 
     BeamMesh { nodes, tets }
 }
 
-/// The finite-element discretization [`solve_modal_core`] assembles `K`/`M` over,
+/// The finite-element discretization [`assemble_modal_km`] assembles `K`/`M` over,
 /// with the element order carried by the variant.
 ///
 /// `P1` borrows the original 4-node [`BeamMesh`] and assembles the constant-strain
@@ -136,8 +159,7 @@ pub(crate) fn build_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh 
 /// here lets the Dirichlet BC realization and the K/M assembly share a single
 /// `promote_beam_mesh_to_p2` walk instead of each recomputing it — eliminating the
 /// duplicated O(elements) promotion and the latent risk of the two promotion sites
-/// drifting (the trampoline previously promoted once for BCs and `solve_modal_core`
-/// promoted again for assembly).
+/// drifting.
 pub(crate) enum ModalMesh<'a> {
     /// P1 constant-strain path: the 4-node beam mesh, used directly.
     P1(&'a BeamMesh),
@@ -165,7 +187,7 @@ impl ModalMesh<'_> {
 // Core modal solve
 // ---------------------------------------------------------------------------
 
-/// Output of [`solve_modal_core`].
+/// Output of [`eigensolve_modal`].
 ///
 /// Field consumption is staged: `frequencies` / `phi_full` / `n_nodes` are
 /// pinned now (step 3/4); `eigenvalues` / `phi_free` / `m_free` feed mass
@@ -205,12 +227,16 @@ pub(crate) struct ModalCoreResult {
     /// Frobenius norm `‖K‖_F` of the full assembled stiffness matrix —
     /// the companion `ModalResult.stiffness_matrix_norm` diagnostic (PRD §4.1).
     pub(crate) stiffness_matrix_norm: f64,
-    /// Non-fatal diagnostics surfaced by the solve: `W_ModalRigidBodyMode` (a
+    /// Diagnostics surfaced by the solve: `W_ModalRigidBodyMode` (a
     /// near-zero / rigid-body mode → possible under-constraint) and
     /// `W_ModalConvergence` (fewer modes converged than requested). Message-
     /// based (`code: None`) per design_decision #6; the trampoline forwards
-    /// these into the `ComputeOutcome` (step 14).
+    /// these into the `ComputeOutcome` (step 14). When `fault` is not
+    /// [`ModalSolveFault::None`] they also carry the refusal's `Error`.
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// Why the eigensolve returned nothing, when it refused; the trampoline
+    /// fails the solve on any fault other than [`ModalSolveFault::None`].
+    fault: ModalSolveFault,
 }
 
 /// The assembled, BC- and `n_modes`-independent product of the modal solve: the
@@ -250,10 +276,10 @@ pub(crate) struct ModalAssembly {
 /// [`ModalMesh`] at its element order, returning a [`ModalAssembly`] (the
 /// matrices plus their `‖K‖_F`/`‖M‖_F` norms and the node count).
 ///
-/// The expensive, BC-/`n_modes`-independent half of [`solve_modal_core`] — the
-/// product the task-κ warm-state cache holds so it can be amortized across calls
-/// that change only the eigensolve inputs. The assembly logic is MOVED verbatim
-/// from the original `solve_modal_core`, so its output is bit-identical.
+/// The expensive, BC-/`n_modes`-independent half of the modal solve
+/// ([`eigensolve_modal`] is the other half) — the product the task-κ warm-state
+/// cache holds so it can be amortized across calls that change only the
+/// eigensolve inputs.
 ///
 /// P1 keeps the original constant-strain path bit-for-bit. P2 receives a
 /// pre-promoted 10-node mesh (edge-midpoint nodes already inserted by the
@@ -308,11 +334,41 @@ pub(crate) fn assemble_modal_km(
     }
 }
 
+/// The `W_ModalConvergence` warning for a solve that returned `n_returned` of
+/// `n_requested` modes, `residual_check_failures` of which failed the
+/// eigensolver's post-solve residual check — or `None` when every requested
+/// mode came back verified.
+///
+/// ONE template with two optional clauses (a count shortfall, unverified
+/// pairs), so the two facts cannot drift into two templates.  Uncoded, like
+/// every convergence warning before it.
+fn modal_convergence_warning(
+    n_returned: usize,
+    n_requested: usize,
+    residual_check_failures: usize,
+) -> Option<Diagnostic> {
+    let shortfall = (n_returned < n_requested).then(|| {
+        format!(
+            "eigensolver returned {n_returned} of {n_requested} requested modes; \
+             the result is partial (raise max_iters/tol or lower n_modes)."
+        )
+    });
+    let unverified = (residual_check_failures > 0).then(|| {
+        format!(
+            "{residual_check_failures} of the {n_returned} returned modes failed the \
+             eigensolver's post-solve residual check and are not verified eigenpairs."
+        )
+    });
+    let clauses: Vec<String> = shortfall.into_iter().chain(unverified).collect();
+    (!clauses.is_empty())
+        .then(|| Diagnostic::warning(format!("W_ModalConvergence: {}", clauses.join(" "))))
+}
+
 /// Eigensolve over a prebuilt [`ModalAssembly`]: project `K`/`M` to the free-DOF
 /// subspace, solve `K_free φ = λ M_free φ`, and scatter the mode shapes back to
 /// the full DOF space.
 ///
-/// The cheap, BC-/`n_modes`-dependent half of [`solve_modal_core`]: it consumes
+/// The cheap, BC-/`n_modes`-dependent half of the modal solve: it consumes
 /// an assembly that [`assemble_modal_km`] (or the task-κ cache) produced, so the
 /// expensive assembly is never redone for a call that only changes the BCs or an
 /// eigen knob. `n_nodes` and the `‖K‖_F`/`‖M‖_F` norms are read straight off the
@@ -378,17 +434,21 @@ pub(crate) fn eigensolve_modal(
     // A connected 3-D elastic solid has a 6-dimensional rigid-body null space, so
     // K_free is SPD (hence Cholesky-factorable) only once the Dirichlet BCs remove
     // all six rigid-body modes — which needs at least 6 constrained DOFs. Fewer
-    // than that leaves K_free singular, and solve_eigen_shift_invert factors K up
-    // front (before its own dense fallback), so it would PANIC on such an
-    // under-constrained model whenever n_free is large enough to take the
-    // shift-invert path (e.g. the production default n_modes = 10 on n_free > 64).
-    // Route these cases to the dense generalized solver, which tolerates a
-    // singular K_free and lets the W_ModalRigidBodyMode diagnostic surface
-    // gracefully regardless of mesh size — matching the small-mesh behaviour the
-    // rigid-body diagnostic was designed for (suggestion 1 / robustness).
+    // than that leaves K_free singular, and the shift-invert path factors K up
+    // front, so it would PANIC on such an under-constrained model.
+    //
+    // This count is a NECESSARY condition for SPD-ness, never a sufficient one:
+    // a Pinned-only support set constrains one Z DOF per face node (≥ 6, so this
+    // detector stays quiet) yet still leaves 3–4 rigid-body modes alive. It is
+    // therefore kept only as a CHEAP FAST PATH for the common no/insufficient-
+    // supports user error — skipping a factorization that is known in advance to
+    // fail — and is NOT load-bearing for panic-safety. That guarantee lives in
+    // `solve_generalized_eigen`, which measures SPD-ness directly via
+    // `try_solve_eigen_shift_invert` (task 6663).
     const RIGID_BODY_DOFS: usize = 6;
     let under_constrained = n_dofs.saturating_sub(n_free) < RIGID_BODY_DOFS;
-    let eig = solve_generalized_eigen(&k_free, &m_free, eigen_opts.clone(), under_constrained);
+    let GeneralizedEigenOutcome { result: eig, fault } =
+        solve_generalized_eigen(&k_free, &m_free, eigen_opts.clone(), under_constrained);
 
     // ---- Convert λ→f and scatter φ_free → φ_full --------------------------
     let n_modes_out = eig.eigenvalues.len();
@@ -471,22 +531,115 @@ pub(crate) fn eigensolve_modal(
     for (i, &f) in frequencies.iter().enumerate() {
         let omega = 2.0 * PI * f;
         if is_rigid_body_mode(omega, RIGID_BODY_OMEGA_TOL) {
-            diagnostics.push(Diagnostic::warning(format!(
-                "W_ModalRigidBodyMode: mode {i} has near-zero angular frequency \
-                 ω = {omega:.3e} rad/s (≤ {RIGID_BODY_OMEGA_TOL:.1e}); the model \
-                 may be under-constrained (rigid-body or spurious mode)."
-            )));
+            // σ from `eig.shift` — the shift ACTUALLY used — for the same
+            // reason `W_ShiftSkippedModes` below names it from there: both
+            // clauses tell the author to move a σ, so neither may name a σ the
+            // solve might not have applied.
+            diagnostics.push(rigid_body_mode_diagnostic(
+                i,
+                omega,
+                RIGID_BODY_OMEGA_TOL,
+                eig.shift,
+            ));
         }
     }
 
-    // Convergence shortfall: `eig.converged` is false iff fewer modes were
-    // returned than requested (holds for both the dense and shift-invert paths).
-    if !eig.converged {
-        diagnostics.push(Diagnostic::warning(format!(
-            "W_ModalConvergence: eigensolver returned {} of {} requested modes; \
-             the result is partial (raise max_iters/tol or lower n_modes).",
-            n_modes_out, eigen_opts.n_modes,
-        )));
+    // Why the solve returned nothing, when it returned nothing. Matched rather
+    // than tested carrier by carrier: each fault names a DIFFERENT remedy, so an
+    // implementation able to report two at once can send an author to fix the
+    // wrong thing. [`ModalSolveFault`] carries the rationale.
+    //
+    // δ (#7261) landed the rest of the shift's surfacing beside this match: the
+    // λ-space read in the `ModalOptions` decoder and the `W_ShiftSkippedModes`
+    // provenance warning below. The refusal stays HERE, in the fault match,
+    // because it is a fault; the warning is deliberately not a fourth arm.
+    match fault {
+        ModalSolveFault::None => {}
+        // The `W_ModalRigidBodyMode` prefix is deliberate: the model IS
+        // under-constrained, and existing assertions and consumer grouping keys
+        // key on it. The companion `Error` is what makes the outcome impossible
+        // to walk past — unlike every other rigid-body warning this one has NO
+        // frequencies behind it, and stdlib `first_frequency` reads an
+        // out-of-bounds `result.modes[0]` as a silent `Undef`, so a warning
+        // alone would pass every `errors.is_empty()` gate in the pipeline.
+        ModalSolveFault::SingularKOverCeiling => {
+            diagnostics.push(Diagnostic::warning(format!(
+                "W_ModalRigidBodyMode: K_free is singular (the model is \
+                 under-constrained) and n_free = {n_free} exceeds the \
+                 dense-fallback ceiling {DENSE_FALLBACK_MAX_DIM}; no modes were \
+                 computed. Add supports that remove all six rigid-body modes."
+            )));
+            diagnostics.push(Diagnostic::error(format!(
+                "E_ModalNoModesComputed: the modal solve returned NO modes \
+                 (n_free = {n_free}, K_free singular above the dense-fallback \
+                 ceiling {DENSE_FALLBACK_MAX_DIM}), so every frequency read off \
+                 this result — `first_frequency`, `mode_frequency` — is Undef. \
+                 This is a failed solve, not a result with rigid-body modes in \
+                 it. Add supports that remove all six rigid-body modes."
+            )));
+        }
+        // α's canonical template VERBATIM (`DiagnosticCode::ShiftAtEigenvalue`'s
+        // rustdoc), never a second wording: δ reuses that template, and two
+        // drifting messages for one condition is the SPOT violation this file
+        // guards against elsewhere. The message does NOT restate the honesty
+        // limit `ShiftInvertFailure::ShiftAtEigenvalue` records — this Error can
+        // also mean "converged nothing", not ruled out on this path and not
+        // observed on it either. Splitting the two causes is #7617's.
+        ModalSolveFault::ShiftAtEigenvalue(sigma) => {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "E_ShiftAtEigenvalue: the shift sigma = {sigma} lies on an \
+                     eigenvalue of the pencil, so K − sigma·B is singular; move \
+                     sigma off the eigenvalue"
+                ))
+                .with_code(DiagnosticCode::ShiftAtEigenvalue),
+            );
+        }
+    }
+
+    // Convergence: a shortfall in the returned count, unverified returned pairs
+    // (#7602), or both — `eig.converged` is false iff either holds.
+    //
+    // Suppressed on a REFUSED solve. A refusal returns no modes at all, so the
+    // result is not "partial", and "raise max_iters/tol or lower n_modes" is the
+    // wrong remedy for both faults above — it would stand beside the right one
+    // and contradict it.
+    if fault == ModalSolveFault::None {
+        diagnostics.extend(modal_convergence_warning(
+            n_modes_out,
+            eigen_opts.n_modes,
+            eig.residual_check_failures,
+        ));
+    }
+
+    // Shift provenance (PRD contract clause C5): the returned set is a WINDOW
+    // around σ, not the bottom of the spectrum, because some eigenvalue lies
+    // between zero and σ and is absent from it. Advisory, not an error —
+    // inspecting a band around σ is a legitimate use.
+    //
+    // σ is named from `eig.shift` — the shift ACTUALLY used, per that field's
+    // contract — never from `eigen_opts.sigma`: a caller must not have to infer
+    // which σ was applied.
+    //
+    // The count is OMITTED from α's template. `EigenSolverResult` carries only
+    // the C5 BOOLEAN; there is no count field to read, and α's rustdoc records
+    // that omitting the count is always correct while including it is correct
+    // only on the dense path (the Lanczos path's Cholesky/LU discriminator
+    // yields a boolean, not an inertia count). Do not "improve" this into a
+    // fabricated number.
+    //
+    // Suppressed unless there is a result to describe — the rule and its three
+    // empty-result channels live in [`shift_window_is_reportable`].
+    if shift_window_is_reportable(eig.shift_skipped_modes, fault, frequencies.len()) {
+        diagnostics.push(
+            Diagnostic::warning(format!(
+                "W_ShiftSkippedModes: the shift sigma = {} skipped mode(s) below \
+                 it; the result is a window around sigma, not the bottom of the \
+                 spectrum",
+                eig.shift,
+            ))
+            .with_code(DiagnosticCode::ShiftSkippedModes),
+        );
     }
 
     ModalCoreResult {
@@ -502,38 +655,8 @@ pub(crate) fn eigensolve_modal(
         mass_matrix_norm,
         stiffness_matrix_norm,
         diagnostics,
+        fault,
     }
-}
-
-/// Core free-vibration FEA eigensolve over a prebuilt [`ModalMesh`]: a thin
-/// composition of [`assemble_modal_km`] (assemble `K` + consistent `M` — the
-/// expensive, BC-/`n_modes`-independent step the task-κ warm-state cache reuses)
-/// and [`eigensolve_modal`] (free-DOF projection + generalized eigensolve +
-/// scatter-back).
-///
-/// Splitting the two lets the trampoline cache the assembled `(K, M)` across
-/// calls that differ only in `n_modes`/BCs (task κ); callers with no cache — the
-/// unit tests, and any non-caching path — compose them here and get behaviour
-/// bit-identical to the pre-split `solve_modal_core`. See [`assemble_modal_km`]
-/// for the P1/P2 assembly and [`eigensolve_modal`] for the `reference_direction`
-/// / free-DOF-subspace semantics.
-///
-/// `#[allow(dead_code)]`: since task κ the production trampoline composes
-/// [`assemble_modal_km`] + [`eigensolve_modal`] directly (to thread the cache
-/// between them), so this convenience wrapper is exercised only by the
-/// `modal_ops` unit tests (which assert the composed path stays bit-identical).
-#[allow(dead_code)]
-// G-allow: modal::free_vibration ComputeFn pipeline (task #4066, done) — composed assemble+eigensolve wrapper reached only via the fn-pointer registered in compute_targets::register_compute_fns (mod.rs:140), which the orphan audit cannot trace. Exercised by the modal_ops unit tests.
-pub(crate) fn solve_modal_core(
-    mesh: ModalMesh<'_>,
-    density: f64,
-    material: &IsotropicElastic,
-    reference_direction: [f64; 3],
-    bcs: &[DirichletBc],
-    eigen_opts: &EigenSolverOptions,
-) -> ModalCoreResult {
-    let assembly = assemble_modal_km(mesh, density, material);
-    eigensolve_modal(&assembly, reference_direction, bcs, eigen_opts)
 }
 
 /// Promote a P1 [`BeamMesh`] to a P2 (10-node) tet mesh by inserting
@@ -545,7 +668,7 @@ pub(crate) fn solve_modal_core(
 /// the eval-side P2 modal path and the kernel-side benchmark promote with
 /// identical node numbering. The trampoline calls this once and feeds the
 /// promoted `(nodes, tets)` into BOTH the Dirichlet BC realization and
-/// [`solve_modal_core`] (as a [`ModalMesh::P2`]), so the BC DOF indices and the
+/// [`assemble_modal_km`] (as a [`ModalMesh::P2`]), so the BC DOF indices and the
 /// assembled `K`/`M` node numbering come from a single shared promotion.
 fn promote_beam_mesh_to_p2(mesh: &BeamMesh) -> (Vec<[f64; 3]>, Vec<[usize; 10]>) {
     reify_solver_elastic::assembly::test_support::promote_tets_to_p2(&mesh.nodes, &mesh.tets)
@@ -667,7 +790,7 @@ fn csr_nnz(a: &SparseRowMat<usize, f64>) -> usize {
 /// `items[order[i]]`, moving elements out (no deep clone) via `std::mem::take`.
 /// `order` must be a permutation of `0..items.len()` (each index used exactly
 /// once) — guaranteed by the sort that produces it — so no element is taken
-/// twice. Applies the ascending-frequency sort across `solve_modal_core`'s
+/// twice. Applies the ascending-frequency sort across `eigensolve_modal`'s
 /// parallel per-mode arrays in lockstep.
 fn permute_by<T: Default>(mut items: Vec<T>, order: &[usize]) -> Vec<T> {
     order
@@ -729,41 +852,313 @@ fn non_finite_frequency_diagnostic(n_modes: usize) -> Diagnostic {
     ))
 }
 
+/// The [`ModalCoreResult::diagnostics`] entry pushed for a per-mode `ω ≈ 0`, one
+/// mode at a time.
+///
+/// Extracted from the loop in [`eigensolve_modal`] so the exact rendering can be
+/// asserted DIRECTLY, without a test having to reproduce a spurious eigenvalue
+/// numerically — the σ ≠ 0 case below is reachable only through a near-singular
+/// `K − σM`, which is not a thing a deterministic test should have to conjure.
+///
+/// ONE format template, never two `format!` arms for one condition: two
+/// templates drift, which is the SPOT violation this file guards against
+/// elsewhere.
+///
+/// At σ ≠ 0 a shift clause is APPENDED — one template with an optional part,
+/// the same discipline α mandates for `W_ShiftSkippedModes`. A near-zero mode
+/// at a shifted solve is more likely a spurious artifact of a near-singular
+/// `K − σM` than a rigid-body mode of the model, so the remedy is to move σ,
+/// not to add supports. Without the clause this warning sends the author to fix
+/// the one thing that is not broken.
+///
+/// The σ = 0 rendering is today's, BYTE FOR BYTE — every existing caller and
+/// assertion keyed on this message reads the unshifted path — so the
+/// `W_ModalRigidBodyMode:` prefix (a consumer grouping key, and the anchor for
+/// β's negative assertions), the `{omega:.3e}` / `{tol:.1e}` formats and the
+/// clause order all stay put. No [`DiagnosticCode`] is attached and the severity
+/// stays `Warning`: this is not one of α's three codes, and inventing a fourth
+/// is out of scope.
+///
+/// `sigma` is the shift ACTUALLY USED — [`EigenSolverResult::shift`], never the
+/// requested [`EigenSolverOptions::sigma`]. Same rule, and for the same reason,
+/// as `W_ShiftSkippedModes` in [`eigensolve_modal`]: both diagnostics name a σ
+/// to an author who is being told to move it, so a path that did not honor the
+/// requested shift must name the one it solved at rather than the one it was
+/// handed.
+fn rigid_body_mode_diagnostic(mode_index: usize, omega: f64, tol: f64, sigma: f64) -> Diagnostic {
+    let shift_note = if sigma == 0.0 {
+        String::new()
+    } else {
+        format!(
+            " A non-zero spectral shift sigma = {sigma} was applied; at a \
+             shifted solve a near-zero mode is more likely a spurious artifact \
+             of a near-singular K − sigma·M than a rigid-body mode of the \
+             model, so move sigma before adding supports."
+        )
+    };
+    Diagnostic::warning(format!(
+        "W_ModalRigidBodyMode: mode {mode_index} has near-zero angular frequency \
+         ω = {omega:.3e} rad/s (≤ {tol:.1e}); the model \
+         may be under-constrained (rigid-body or spurious mode).{shift_note}"
+    ))
+}
+
+/// Whether a `W_ShiftSkippedModes` window claim would describe a result that
+/// EXISTS.
+///
+/// "The returned set is a window around σ" is a statement ABOUT a returned mode
+/// set, so an empty one makes it confidently wrong — and the C5 flag alone does
+/// not exclude that, because two of the three ways a shifted solve can come back
+/// empty carry `shift_skipped_modes == true`:
+///
+/// * the REFUSAL (`ShiftAtEigenvalue`) and the over-ceiling degenerate return,
+///   both via `conservative_shift_provenance(σ)`: no spectrum was computed, so
+///   C5 forbids establishing `false`. Both are faults, and both are suppressed
+///   here by `fault == None` alone;
+/// * a solve that CONVERGED NOTHING. Today `try_solve_eigen_shift_invert`
+///   folds that into the refusal — `shift_is_numerically_singular` returns
+///   `true` for an empty eigenvalue list, so the σ≠0 branch never returns `Ok`
+///   with no eigenpairs (MEASURED: every starved shifted solve reachable from
+///   `eigensolve_modal` arrives carrying `E_ShiftAtEigenvalue`). So the
+///   emptiness test is NOT load-bearing today.
+///
+/// It is kept anyway because the fault test is a PROXY for the property, and a
+/// proxy maintained in another crate is the kind that breaks silently: #7617 is
+/// chartered to split `ShiftAtEigenvalue`'s two causes, and a "converged
+/// nothing" outcome that stops being a refusal makes `fault == None` with an
+/// empty result live. Keying on the property directly costs one comparison and
+/// cannot be invalidated from outside this function.
+///
+/// Deliberately NOT gated on σ: at σ ≠ 0 below λ₁ the flag is ESTABLISHED
+/// `false` by a successful Cholesky, which is the case a `σ != 0.0` test would
+/// get wrong.
+fn shift_window_is_reportable(
+    shift_skipped_modes: bool,
+    fault: ModalSolveFault,
+    n_modes_returned: usize,
+) -> bool {
+    shift_skipped_modes && fault == ModalSolveFault::None && n_modes_returned > 0
+}
+
+/// Largest `n_free` for which a SINGULAR `K_free` is still routed to the dense
+/// generalized solver rather than degenerating to "no modes".
+///
+/// [`solve_eigen_dense`] densifies the problem: it allocates four `n × n`
+/// `faer::Mat<f64>`s plus three `Col`s, i.e. ≈ `32·n²` bytes, and its QZ costs
+/// `O(n³)`. At 1024 that is ≈ 34 MB and a few seconds — an acceptable price for
+/// turning an under-constrained model into a graceful `W_ModalRigidBodyMode`
+/// result. 2048 (≈ 134 MB) is the upper end of what is defensible; beyond that
+/// the "fallback" becomes strictly worse than the panic it replaces (a 25 345-DOF
+/// singular system would need ≈ 20.6 GB — a guaranteed OOM).
+///
+/// This ceiling gates ONLY the singular fallback. An SPD `K_free` never reaches
+/// it (the shift-invert path succeeds and returns first), and the small-model
+/// regime `n ≤ max(64, 2·n_modes)` already goes dense by design, so no
+/// well-posed model changes behaviour because of this constant.
+const DENSE_FALLBACK_MAX_DIM: usize = 1024;
+
+/// What [`solve_generalized_eigen`] produced, plus the one fact the caller
+/// cannot recover from an [`EigenSolverResult`] alone.
+struct GeneralizedEigenOutcome {
+    result: EigenSolverResult,
+    fault: ModalSolveFault,
+}
+
+/// Why `GeneralizedEigenOutcome::result` carries no eigenpairs, when it carries
+/// none.
+///
+/// A sum type rather than one carrier per fault: the faults are mutually
+/// exclusive by construction and each names a DIFFERENT remedy, so a shape that
+/// can hold two at once can also hand an author two contradicting remedies.
+/// Stated structurally here, the exclusion needs no comment to hold, and a
+/// fault added later breaks every consumer's match instead of silently widening
+/// a matrix of flags. [`ShiftInvertFailure`] keeps the same discipline one level
+/// down; this is that channel carried up rather than flattened on arrival.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ModalSolveFault {
+    /// The eigensolve ran. `result` carries whatever spectrum it found, which
+    /// may still be partial (`converged: false`).
+    None,
+    /// `K_free` was singular AND `n_free` exceeded [`DENSE_FALLBACK_MAX_DIM`],
+    /// so densifying was unaffordable. Remedy: add supports.
+    ///
+    /// Carried out of band because an empty `result` is otherwise
+    /// indistinguishable from a converge-to-zero failure, and the rigid-body
+    /// diagnostic loop in [`eigensolve_modal`] has no modes left to inspect.
+    SingularKOverCeiling,
+    /// The shifted solve REFUSED the requested σ: `K − σM` is singular there, so
+    /// shift-invert had no operator to apply. Remedy: move σ.
+    ///
+    /// See [`ShiftInvertFailure::ShiftAtEigenvalue`] for why this fault and
+    /// `SingularKOverCeiling` must not be merged.
+    ShiftAtEigenvalue(f64),
+}
+
 /// Solve the generalized symmetric eigenproblem `K_free φ = λ M_free φ`,
 /// returning eigenvalues ascending by |λ| with column-major eigenvectors.
 ///
 /// Dispatches to the dense path directly in the small regime instead of always
-/// going through [`solve_eigen_shift_invert`], which unconditionally
-/// Cholesky-factors `K` up front and would panic on a singular / near-singular
-/// `K_free` (e.g. an unconstrained fixture's rigid-body modes). The dense-regime
-/// predicate `n ≤ max(64, 2·n_modes)` mirrors the wrapper's own internal
-/// dense-fallback threshold, so the numerical path is identical to what the
-/// wrapper would pick — minus the premature factorization. Larger constrained
-/// problems (`K_free` SPD after BCs) take the shift-invert Lanczos path
-/// (design_decision #4).
+/// going through the shift-invert wrapper, which unconditionally Cholesky-factors
+/// `K` up front and would panic on a singular / near-singular `K_free` (e.g. an
+/// unconstrained fixture's rigid-body modes). The dense-regime predicate
+/// `n ≤ max(64, 2·n_modes)` mirrors the wrapper's own internal dense-fallback
+/// threshold, so the numerical path is identical to what the wrapper would pick —
+/// minus the premature factorization. Larger constrained problems (`K_free` SPD
+/// after BCs) take the shift-invert Lanczos path (design_decision #4).
 ///
-/// `force_dense` overrides the size heuristic to take the dense path regardless
-/// of `n`. The caller sets it when the model is detected as under-constrained
-/// (too few Dirichlet DOFs to remove the rigid-body null space), so a singular
-/// `K_free` never reaches `solve_eigen_shift_invert`'s up-front Cholesky and
-/// panics. NOTE: the caller's detector (constrained-DOF count) is a *necessary*
-/// condition for SPD-ness, not a sufficient one — a pathological
-/// ≥6-but-rank-deficient constraint set on a mesh large enough to take the
-/// shift-invert path could still reach the panicking factorization. Closing that
-/// residual edge would need an explicit SPD probe (a throwaway Cholesky attempt
-/// with graceful fallback) and is deferred as a follow-up; the common
-/// no/insufficient-supports user error is handled here.
+/// # Singular `K_free` is measured, not predicted
+///
+/// Above the small regime this calls [`try_solve_eigen_shift_invert`], whose
+/// `Err(KNotSpd)` means EXACTLY "`K` is not SPD" — the non-positive-pivot arm of faer's
+/// Cholesky error, with a resource failure (out of memory / index overflow)
+/// panicking there rather than arriving here disguised as an under-constrained
+/// model. That is a direct measurement, so the
+/// ≥6-but-rank-deficient edge this function's doc previously deferred as a
+/// follow-up is now CLOSED — and closed at zero cost, because the `try_` variant
+/// factors `K` once and reuses that factorization on the healthy path. A
+/// well-posed model therefore pays nothing: same call, same factorization, same
+/// numbers.
+///
+/// `Err(KNotSpd)` is not confined to σ = 0: with a non-identity mass and σ above a
+/// mode, `K_free − σM_free` is indefinite and the solver runs in the `K` inner
+/// product, so it measures `K_free` there too — a singular `K_free` with σ above
+/// its rigid-body modes arrives here the same way.
+///
+/// On `Err(KNotSpd)` the model is genuinely under-constrained and the response is size-
+/// dependent: at or below [`DENSE_FALLBACK_MAX_DIM`] the dense generalized solver
+/// tolerates the singular `K_free` and the rigid modes come back as `ω ≈ 0`,
+/// which [`eigensolve_modal`]'s `RIGID_BODY_OMEGA_TOL` loop turns into
+/// `W_ModalRigidBodyMode` warnings. Above it, densifying would be a resource bomb
+/// (see the constant), so the result degenerates to no eigenpairs with
+/// `converged: false` and `ModalSolveFault::SingularKOverCeiling`, and the caller emits
+/// the explanatory diagnostics — a `W_ModalRigidBodyMode` Warning naming the
+/// ceiling AND an `E_ModalNoModesComputed` **Error**, because unlike every other
+/// rigid-body warning this outcome has no frequencies in it at all and would
+/// otherwise reach the author as a silent `Undef` cell.
+///
+/// `force_dense` is the caller's CHEAP FAST PATH for the common no-supports error
+/// (constrained DOFs < 6, which cannot possibly remove a 6-dimensional null
+/// space): it skips a factorization attempt already known to fail. It is no
+/// longer load-bearing for panic-safety — the `try_` call is. Note that it is
+/// routed through the SAME ceiling, which also closes a pre-existing hazard for
+/// free: before task 6663, a no-supports model on a large mesh set `force_dense`
+/// and walked straight into the dense allocation described above.
 fn solve_generalized_eigen(
     k_free: &SparseRowMat<usize, f64>,
     m_free: &SparseRowMat<usize, f64>,
     opts: EigenSolverOptions,
     force_dense: bool,
-) -> EigenSolverResult {
+) -> GeneralizedEigenOutcome {
     let n = k_free.nrows();
-    if force_dense || n <= 64_usize.max(2 * opts.n_modes) {
-        solve_eigen_dense(k_free, m_free, opts)
+
+    // Small-model regime: dense by design and cheap, whatever K looks like.
+    if n <= 64_usize.max(2 * opts.n_modes) {
+        return GeneralizedEigenOutcome {
+            result: solve_eigen_dense(k_free, m_free, opts),
+            fault: ModalSolveFault::None,
+        };
+    }
+
+    // Well-posed models: shift-invert Lanczos, exactly as before. The failure
+    // channel is TYPED, and each arm is routed on its own meaning rather than
+    // collapsed. A resource failure inside the factorization panics there
+    // instead of arriving here, so the under-constrained branch below is never
+    // reached by an allocation problem.
+    if !force_dense {
+        match try_solve_eigen_shift_invert(k_free, m_free, opts.clone()) {
+            Ok(result) => {
+                return GeneralizedEigenOutcome {
+                    result,
+                    fault: ModalSolveFault::None,
+                };
+            }
+            // K is not SPD — measured at σ = 0, or at σ ≠ 0 when M ≠ cI and σ
+            // lies above a mode: fall through to the under-constrained branch
+            // below, exactly as the former `None` did.
+            Err(ShiftInvertFailure::KNotSpd) => {}
+            // REACHABLE from ordinary `.ri` input — `ModalOptions` declares
+            // `param shift_frequency : Frequency = 0Hz` unconstrained, so any f
+            // whose (2π·f)² lands on an eigenvalue reaches here. It was inert
+            // only while the Lanczos path IGNORED σ; β (#7259) made σ live
+            // there, so this arm is live too.
+            // `shift_landing_on_an_eigenvalue_is_returned_not_panicked` walks
+            // the trace link by link.
+            //
+            // Returned as its own fault, never repaired: no re-solve at a nudged
+            // σ and no silent substitution of σ = 0. Automatic perturbation is
+            // the class this PRD exists to close
+            // (`shift_is_numerically_singular`'s rustdoc carries the rule).
+            Err(ShiftInvertFailure::ShiftAtEigenvalue { sigma }) => {
+                return GeneralizedEigenOutcome {
+                    result: EigenSolverResult {
+                        eigenvalues: Vec::new(),
+                        eigenvectors: faer::Mat::<f64>::zeros(n, 0),
+                        n_converged: 0,
+                        converged: false,
+                        residual_check_failures: 0,
+                        shift: sigma,
+                        // Nothing was factored and no spectrum was computed, so
+                        // C5 forbids ESTABLISHING `false` here — the same
+                        // argument the over-ceiling degenerate site below makes,
+                        // for the same reason.
+                        shift_skipped_modes: conservative_shift_provenance(sigma),
+                    },
+                    fault: ModalSolveFault::ShiftAtEigenvalue(sigma),
+                };
+            }
+        }
+    }
+
+    // Under-constrained: degrade gracefully if that is affordable, degenerately
+    // if it is not.
+    if n <= DENSE_FALLBACK_MAX_DIM {
+        GeneralizedEigenOutcome {
+            result: solve_eigen_dense(k_free, m_free, opts),
+            fault: ModalSolveFault::None,
+        }
     } else {
-        solve_eigen_shift_invert(k_free, m_free, opts)
+        GeneralizedEigenOutcome {
+            result: EigenSolverResult {
+                eigenvalues: Vec::new(),
+                eigenvectors: faer::Mat::<f64>::zeros(n, 0),
+                n_converged: 0,
+                converged: false,
+                residual_check_failures: 0,
+                shift: opts.sigma,
+                // No spectrum was computed at all here, so `false` cannot be
+                // ESTABLISHED and C5 forbids assuming it.  The rule itself lives
+                // in the solver crate (SPOT) — writing it out here too is how
+                // this copy and the solver's own drift apart.
+                //
+                // This is the CONSERVATIVE form, and correctly so: the sparse
+                // shift-invert path establishes a real answer from which
+                // factorization of `K − σB` succeeded, but this branch factored
+                // nothing and computed nothing, so it has no such evidence.
+                shift_skipped_modes: conservative_shift_provenance(opts.sigma),
+            },
+            fault: ModalSolveFault::SingularKOverCeiling,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Modal-family failure
+// ---------------------------------------------------------------------------
+
+/// The modal family's one non-decode failure: a [`ComputeOutcome::Failed`]
+/// carrying `diagnostics`, at least one of which is an `Error`, so a loud modal
+/// failure can never be built quiet. Decode failures go through
+/// [`InputDecodeError::into_failed`] instead.
+fn modal_failure(diagnostics: Vec<Diagnostic>) -> ComputeOutcome {
+    debug_assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.severity == reify_core::Severity::Error),
+        "a modal failure carries at least one Severity::Error diagnostic; got {diagnostics:?}"
+    );
+    ComputeOutcome::Failed {
+        diagnostics,
+        structured_detail: vec![],
     }
 }
 
@@ -772,7 +1167,7 @@ fn solve_generalized_eigen(
 // ---------------------------------------------------------------------------
 
 /// Extract the material's mass density (kg/m³) for the consistent mass matrix,
-/// or short-circuit to a degenerate result.
+/// or fail the solve.
 ///
 /// The trampoline's first guard. The consistent mass matrix is
 /// `M = ∫ ρ NᵀN dV` — it cannot be assembled without a positive mass density,
@@ -782,10 +1177,9 @@ fn solve_generalized_eigen(
 ///
 /// Returns `Ok(density)` for a positive `density` scalar (expected dimension
 /// `MASS_DENSITY`; read in SI = kg/m³). Otherwise returns `Err(outcome)`, where
-/// `outcome` is a [`ComputeOutcome::Completed`] carrying an `E_ModalNoMassMatrix`
-/// `Error` diagnostic and a degenerate empty-modes `ModalResult` — the
-/// trampoline forwards this verbatim (step 14). Message-based diagnostic
-/// (`code: None`) per design_decision #6.
+/// `outcome` is a [`ComputeOutcome::Failed`] carrying an `E_ModalNoMassMatrix`
+/// `Error` diagnostic — the trampoline forwards this verbatim (step 14).
+/// Message-based diagnostic (`code: None`) per design_decision #6.
 ///
 /// The dimension tag is intentionally NOT asserted here (the guard predicate is
 /// "missing or ≤ 0", mirroring buckling's permissive `Scalar { si_value, .. }`
@@ -800,7 +1194,7 @@ fn solve_generalized_eigen(
 /// until the step-14 trampoline consumes it; until then only the step-11 unit
 /// test calls it.
 #[allow(clippy::result_large_err)]
-fn extract_density_or_degenerate(material: &Value) -> Result<f64, ComputeOutcome> {
+fn require_mass_density(material: &Value) -> Result<f64, ComputeOutcome> {
     // Marshal the material density into Option<f64>, keeping the existing
     // Scalar-only + positivity predicate (modal's own "no usable density" guard;
     // `> 0.0` also rejects NaN). Then delegate to the shared rung-walk so the
@@ -820,76 +1214,66 @@ fn extract_density_or_degenerate(material: &Value) -> Result<f64, ComputeOutcome
     }
 }
 
-/// Build the degenerate short-circuit outcome for a missing / non-positive mass
-/// density: an `E_ModalNoMassMatrix` `Error` diagnostic plus an empty-modes
-/// `ModalResult` (no eigenproblem was solved).
+/// Build the failed outcome for a missing / non-positive mass density: an
+/// `E_ModalNoMassMatrix` `Error` diagnostic (no eigenproblem was solved).
 fn no_mass_matrix_outcome() -> ComputeOutcome {
     let diagnostic = Diagnostic::error(
         "E_ModalNoMassMatrix: the material carries no positive mass density \
          (`density` missing or ≤ 0), so the consistent mass matrix M cannot be \
          assembled and the free-vibration eigenproblem Kφ = λMφ is undefined; \
-         returning an empty modal result.",
+         the modal solve fails.",
     );
-    ComputeOutcome::Completed {
-        result: degenerate_modal_result(),
-        new_warm_state: None,
-        cost_per_byte: None,
-        diagnostics: vec![diagnostic],
-        structured_detail: vec![],
+    modal_failure(vec![diagnostic])
+}
+
+/// The runtime type name of a material value, for a diagnostic's subject.
+///
+/// A non-`StructureInstance` value cannot carry one, so a stable placeholder
+/// stands in rather than the message silently losing its subject — a diagnostic
+/// that names nothing is barely better than no diagnostic at all.
+fn material_type_name(val: &Value) -> &str {
+    match val {
+        Value::StructureInstance(data) => data.type_name.as_str(),
+        _ => "<non-structure material value>",
     }
 }
 
-/// Opaque `Part` placeholder — a zero-field `StructureInstance` whose
-/// `type_name` is `"Part"`.  All four production echo sites emit this value
-/// for the `part` field until the Part registry is wired (task 4578).
-/// `StructureTypeId(u32::MAX)` is the registry-free sentinel, mirroring the
-/// other degenerate builders in this file.
-/// Returns the topology `Value` to embed in a ModalResult.
+/// Build the failed outcome for a `MaterialDamping` solve over a material that
+/// does not conform to `trait Damped` (task #6878, PRD leaf β §C6): an
+/// `E_ModalDampingMaterialNotDamped` `Error` diagnostic.
 ///
-/// Today the modal solver synthesizes a beam mesh with no B-rep attribution,
-/// so this always returns `Value::Undef` — the honest signal for R3b that no
-/// attributed topology is available. When an attributed realized `VolumeMesh`
-/// with per-face normals is threaded through the modal path (R3b/follow-up),
-/// this becomes `CarriedTopology::from_realized_mesh(...).to_value()`.
-fn build_modal_topology_value() -> Value {
-    // R3a scope boundary: no attributed mesh on the synthetic-beam path.
-    // Real population deferred to R3b follow-up per task 4654 design decision.
-    Value::Undef
-}
-
-fn placeholder_part() -> Value {
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "Part".to_string(),
-        version: 1,
-        fields: PersistentMap::default(),
-    }))
-}
-
-/// Build a degenerate `ModalResult` `Value::StructureInstance`: an empty `modes`
-/// list and zeroed matrix norms — the result returned when the modal solve is
-/// short-circuited (no mass matrix). Shaped to the α structure-def (6 fields,
-/// `modal_analysis.ri`); the trait-typed `damping` field is left `Value::Undef`
-/// (the tet-result convention for unpopulated fields, cf. buckling's
-/// `pre_stress`), and `StructureTypeId(u32::MAX)` is the registry-free sentinel.
-fn degenerate_modal_result() -> Value {
-    let fields: PersistentMap<String, Value> = [
-        ("part".to_string(), placeholder_part()),
-        ("modes".to_string(), Value::List(Vec::new())),
-        ("boundary_conditions".to_string(), Value::List(Vec::new())),
-        ("damping".to_string(), Value::Undef),
-        ("mass_matrix_norm".to_string(), Value::Real(0.0)),
-        ("stiffness_matrix_norm".to_string(), Value::Real(0.0)),
-        ("topology".to_string(), Value::Undef),
-    ]
-    .into_iter()
-    .collect();
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ModalResult".to_string(),
-        version: 1,
-        fields,
-    }))
+/// Fourth member of this file's eval-time-precondition-failure family, copying
+/// [`no_mass_matrix_outcome`]'s shape exactly (message-prefix code, a
+/// [`modal_failure`] outcome, short-circuit return placed before the expensive
+/// work).
+///
+/// THE FAILURE IS THE POINT, not a side effect. B8's normative wording is
+/// "eval error naming the material; NOT `damping_ratio = 0`". Returning valid
+/// frequencies alongside the Error would still put a literal `damping_ratio = 0`
+/// on the author's result surface — the exact artifact the signal forbids — and a
+/// downstream consumer reading `ModalResult` without inspecting the diagnostics
+/// channel would be right back in the silent-zero shape. The cost is losing the
+/// frequencies for a solve the author explicitly mis-configured; that is the
+/// intended pressure toward the one-line fix the message names.
+fn material_not_damped_outcome(material_type_name: &str) -> ComputeOutcome {
+    let diagnostic = Diagnostic::error(format!(
+        "E_ModalDampingMaterialNotDamped: the material `{material_type_name}` \
+         carries no usable hysteretic loss factor (`loss_factor` missing, \
+         non-numeric, negative or non-finite), but \
+         `ModalOptions.damping = MaterialDamping(...)` selects the \
+         modal-strain-energy value source ζ_i = ½·(Σ_e η_e·SE_e)/(Σ_e SE_e), \
+         which REQUIRES a per-material η. Fix it one of three ways: (1) conform \
+         the material to `DampedMaterial` — `structure def \
+         {material_type_name} : DampedMaterial + Visual {{ … param loss_factor \
+         : Real = <η> }}` in the style of \
+         crates/reify-compiler/stdlib/materials_fea.ri; (2) use one of the \
+         conforming stdlib presets, which already declare a `loss_factor`; or \
+         (3) switch the descriptor to `RayleighDamping(alpha, beta)` or \
+         `NoDamping()`, neither of which needs one. The solve fails rather \
+         than returning modes with `damping_ratio = 0`, because a silent zero \
+         would be indistinguishable from a genuinely undamped model."
+    ));
+    modal_failure(vec![diagnostic])
 }
 
 // ---------------------------------------------------------------------------
@@ -936,6 +1320,10 @@ impl ModalAnalysisCache {
     }
 }
 
+/// The stdlib fn [`run_modal_analysis`] implements, named in its decode
+/// diagnostics.
+const MODAL_ANALYSIS: &str = "modal_analysis";
+
 /// Result of the in-crate modal core [`run_modal_analysis`]: the engine-facing
 /// [`ComputeOutcome`] plus a white-box `reused_assembly` flag the unit tests
 /// assert cache amortization against (the public `ComputeFn` returns only the
@@ -948,6 +1336,16 @@ pub(crate) struct ModalTrampolineRun {
     /// tests); the public `ComputeFn` discards it, hence `allow(dead_code)`.
     #[allow(dead_code)]
     pub(crate) reused_assembly: bool,
+}
+
+impl ModalTrampolineRun {
+    /// The run that fails `modal_analysis` on a decode error.
+    fn decode_failed(err: InputDecodeError) -> Self {
+        Self {
+            outcome: err.into_failed(MODAL_ANALYSIS),
+            reused_assembly: false,
+        }
+    }
 }
 
 /// In-crate modal core behind [`solve_modal_analysis_trampoline`], adding the
@@ -964,25 +1362,31 @@ pub(crate) struct ModalTrampolineRun {
 /// [1] length   : Length           (Scalar { LENGTH })
 /// [2] width    : Length           (Scalar { LENGTH })
 /// [3] height   : Length           (Scalar { LENGTH })
-/// [4] options  : ModalOptions     (StructureInstance — n_modes/tol/max_iters/sigma/
-///                                  damping/reference_direction/boundary_conditions)
+/// [4] options  : ModalOptions     (StructureInstance — n_modes/tol/max_iters/
+///                                  shift_frequency/damping/reference_direction/
+///                                  boundary_conditions)
 /// ```
 ///
 /// Reconstructs the beam mesh from length/width/height (no Part→trampoline
 /// geometry channel — the same deviation `solve_buckling` documents,
 /// design_decision #1), realizes the Dirichlet BCs from the `boundary_conditions`
-/// faces, runs [`solve_modal_core`], and shapes a `ModalResult`
-/// `Value::StructureInstance` (6 fields, α struct-def; `StructureTypeId(u32::MAX)`
-/// sentinel). Each mode is a `Mode` StructureInstance `{ frequency: Scalar<Frequency>(Hz),
+/// faces, assembles K/M with [`assemble_modal_km`] (or reuses the cached
+/// assembly), solves with [`eigensolve_modal`], and builds the `ModalResult`
+/// with [`build_modal_result`]. Each mode is a `Mode` `{ frequency: Scalar<Frequency>(Hz),
 /// shape: List<Vector3<Dimensionless>>, participation_mass: Real, damping_ratio: Real }`,
-/// where `damping_ratio` is the Rayleigh ratio `ζ_i = (α + β·ω_i²)/(2·ω_i)` (0
-/// for `NoDamping`). `Mode.shape` is the mass-normalized eigenvector reshaped
+/// where `damping_ratio` is the COMPOSED ratio
+/// `ζ_i = ζ_material + (α + β·ω_i²)/(2·ω_i)` (task #6878) — summed, and floored
+/// near ω = 0, by `total_damping_ratio`, whose doc owns both semantics. It is 0
+/// for `NoDamping`, and reduces to the plain Rayleigh ratio for every pre-#6878
+/// descriptor (`ζ_material == 0`).
+/// `Mode.shape` is the mass-normalized eigenvector reshaped
 /// from `phi_full` (length `3·n_nodes`) into `n_nodes` per-node `Vector3`,
 /// `(0,0,0)` at every Dirichlet-constrained node.
 ///
-/// A material with no positive `density` short-circuits to a degenerate
-/// empty-modes result plus an `E_ModalNoMassMatrix` Error (the
-/// [`extract_density_or_degenerate`] guard) — no mesh / eigensolve runs.
+/// A material with no positive `density` fails the solve with an
+/// `E_ModalNoMassMatrix` Error (the [`require_mass_density`] guard) — no mesh /
+/// eigensolve runs. An eigensolve the solver refuses ([`ModalSolveFault`]) fails
+/// the solve too, and donates no warm state.
 // G-allow: modal::free_vibration ComputeFn entry point (task #4066, done) — reached only via the fn-pointer registered in compute_targets::register_compute_fns (mod.rs:140), which the orphan audit cannot trace. Wired + tested in this file.
 pub(crate) fn run_modal_analysis(
     value_inputs: &[Value],
@@ -1004,9 +1408,9 @@ pub(crate) fn run_modal_analysis(
     }
 
     // ── (1) density guard — no M without a positive density (short-circuit) ──
-    // The guard's degenerate outcome already carries new_warm_state = None, so a
-    // missing density neither reuses nor donates a cache (reused_assembly = false).
-    let density = match extract_density_or_degenerate(&value_inputs[0]) {
+    // The guard's outcome is Failed, so a missing density neither reuses nor
+    // donates a cache (reused_assembly = false).
+    let density = match require_mass_density(&value_inputs[0]) {
         Ok(d) => d,
         Err(outcome) => {
             return ModalTrampolineRun {
@@ -1016,23 +1420,85 @@ pub(crate) fn run_modal_analysis(
         }
     };
 
-    // ── (2) material elastic constants (E, ν) ────────────────────────────────
-    let material = extract_isotropic_material(&value_inputs[0]);
+    // ── (1b) the damping plan, INCLUDING its conformance rejection ───────────
+    // Task #6878, PRD leaf β §C6. `modal_analysis(material : ElasticMaterial, …)`
+    // does NOT require `Damped`, so a material with no `loss_factor` reaches this
+    // trampoline and the compiler cannot catch it. Declaring `MaterialDamping`
+    // over such a material is an author error with no honest answer: the
+    // modal-strain-energy ratio it selects is undefined without η, and reporting
+    // ζ = 0 would be indistinguishable from a genuinely undamped model.
+    //
+    // SINGLE DECISION POINT. [`plan_modal_damping`] owns BOTH the plan and that
+    // rejection — its `Err` arm IS the missing-η case — so no second site can
+    // reconstruct ζ = 0 from an absent loss factor. An earlier shape split the
+    // two (a damping classification + `extract_loss_factor` guard here, and an
+    // `unwrap_or(0.0)` floor inside the planner) and was only correct so long as
+    // the two stayed ordered; folding them removes that cross-site invariant
+    // along with a duplicate classification per solve.
+    //
+    // ORDERING. Placed AFTER the density guard (1) so a material missing BOTH a
+    // density and a loss factor still reports `E_ModalNoMassMatrix` first — that
+    // is the more fundamental failure (without M there is no eigenproblem at all,
+    // damped or not), matching how the transient path orders its guards by
+    // root-cause depth. Placed BEFORE the mesh build, the cache lookup and the
+    // assembly because the rejection is a genuine SHORT-CIRCUIT: no eigensolve is
+    // run for a solve whose declared damping intent cannot be honoured. Mirrors
+    // `no_mass_matrix_outcome`'s placement. The call is pure and O(1) — it reads
+    // only the decoded damping and `value_inputs[0]` — so it costs nothing here.
+    //
+    // Nothing downstream changes for a pre-#6878 descriptor: the eigensolve, the
+    // assembly cache key (which deliberately EXCLUDES damping) and the
+    // `ModalResult.damping` echo are all untouched.
+    //
+    // The `ModalOptions` decode (S15 β #8679) is the one read of `value_inputs[4]`,
+    // placed here because the damping plan is its first consumer.
+    let options = match ModalOptions::decode(&value_inputs[4]) {
+        Ok(options) => options,
+        Err(err) => return ModalTrampolineRun::decode_failed(err),
+    };
+    let (plan, damping_diagnostics) = match plan_modal_damping(&options.damping, &value_inputs[0]) {
+        Ok(planned) => planned,
+        Err(outcome) => {
+            return ModalTrampolineRun {
+                outcome,
+                reused_assembly: false,
+            };
+        }
+    };
+
+    // ── (2) material elastic constants (E, ν), decoded as an ElasticMaterial ─
+    // After the density guard and the damping plan, so their ordering holds.
+    let material = match IsotropicElastic::decode(&value_inputs[0]) {
+        Ok(material) => material,
+        Err(err) => return ModalTrampolineRun::decode_failed(err),
+    };
 
     // ── (3) geometry scalars (SI metres) ─────────────────────────────────────
-    let length = read_scalar_si(&value_inputs[1]);
-    let width = read_scalar_si(&value_inputs[2]);
-    let height = read_scalar_si(&value_inputs[3]);
+    let dims = (|| {
+        Ok::<_, InputDecodeError>((
+            read_positional(&value_inputs[1], "length", &length_spec())?,
+            read_positional(&value_inputs[2], "width", &length_spec())?,
+            read_positional(&value_inputs[3], "height", &length_spec())?,
+        ))
+    })();
+    let (length, width, height) = match dims {
+        Ok(dims) => dims,
+        Err(err) => return ModalTrampolineRun::decode_failed(err),
+    };
     // Build the beam mesh once and share it between the BC realization (4) and
     // the eigensolve (5); both index DOFs against the same node numbering.
     let mesh = build_beam_mesh(length, width, height);
 
     // ── (4) ModalOptions: eigen knobs, excitation direction, damping, BCs ────
-    let options = &value_inputs[4];
-    let (n_modes, tol, max_iters, sigma) = extract_eigen_knobs(options);
-    let reference_direction = extract_reference_direction(options);
-    let (alpha, beta) = extract_damping(options);
-    let element_order = extract_element_order(options);
+    let PartitionedSupports { faces, points } = partition_supports(options.boundary_conditions);
+    let supports = match support_targets(&faces) {
+        Ok(supports) => supports,
+        Err(err) => return ModalTrampolineRun::decode_failed(err),
+    };
+    // Task #6878: `plan` / `damping_diagnostics` are already resolved at (1b)
+    // above — genuinely above the mesh build, not merely above the assembly —
+    // because the planner's rejection arm must short-circuit before any of it.
+    let element_order = options.element_order;
     // Map the order to the cache-key discriminant from the SAME source that picks
     // the ModalMesh below, so the key and the assembled (K, M) can never disagree
     // (task 4066: P1 and P2 assemble distinct matrices and node counts).
@@ -1042,7 +1508,7 @@ pub(crate) fn run_modal_analysis(
     };
     // P2 promotes the beam mesh to 10-node tets ONCE here; the promoted node set
     // then drives BOTH the Dirichlet BC realization AND the K/M assembly in
-    // `solve_modal_core` (handed across as `ModalMesh::P2`). P2 promotion inserts
+    // `assemble_modal_km` (handed across as `ModalMesh::P2`). P2 promotion inserts
     // edge-midpoint nodes, so the face-coordinate BC selection must run over the
     // PROMOTED nodes — otherwise a clamped/pinned face would miss its midpoint
     // nodes and be only partially constrained. Promoting once (instead of once for
@@ -1056,24 +1522,41 @@ pub(crate) fn run_modal_analysis(
         None => ModalMesh::P1(&mesh),
         Some((nodes, tets)) => ModalMesh::P2 { nodes, tets },
     };
+    // Task 7189: a point provably off the beam fails the solve rather than
+    // snapping to its nearest node. `h_max` comes from the P1 corners: P2
+    // promotion adds midpoints, never a longer edge, so it bounds the test on
+    // either node set. Modal has no rigid-body guard (coordinate-target-fea
+    // C5): an under-restrained model keeps W_ModalRigidBodyMode.
+    if !points.is_empty() {
+        let h_max = point_support::max_tet_edge_length(&mesh.nodes, &mesh.tets);
+        let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
+        if !off_body.is_empty() {
+            return ModalTrampolineRun {
+                outcome: modal_failure(off_body),
+                reused_assembly: false,
+            };
+        }
+    }
     // BC selection reads only node coordinates, so it takes the order-correct node
     // slice directly (no half-populated `BeamMesh` sentinel): the P1 mesh nodes or
     // the promoted P2 node set, whichever `modal_mesh` carries.
-    let bcs = build_dirichlet_bcs(options, modal_mesh.nodes(), length, width, height);
+    let DirichletRealization { bcs, diagnostics: bc_diagnostics } =
+        build_dirichlet_bcs(&supports, &points, modal_mesh.nodes(), length, width, height);
     let eigen_opts = EigenSolverOptions {
-        n_modes,
-        tol,
-        max_iters,
-        sigma,
+        n_modes: options.n_modes,
+        tol: options.tol,
+        max_iters: options.max_iters,
+        sigma: options.sigma,
     };
 
     // ── (5) cache lookup: reuse the assembled (K, M) on a key HIT ────────────
     // The key captures EXACTLY the (K, M)-determining inputs (geometry + material
-    // + element_order); n_modes / tol / sigma / max_iters / boundary_conditions /
-    // damping / reference_direction are excluded, so a call differing only in
-    // those HITs. On a miss (or no prior) assemble fresh. The cheap mesh + BCs
-    // above are rebuilt either way — a HIT still needs them to realize the
-    // Dirichlet BCs by coordinate; only the expensive (K, M) assembly is reused.
+    // + element_order); n_modes / tol / shift_frequency / max_iters /
+    // boundary_conditions / damping / reference_direction are excluded, so a
+    // call differing only in those HITs. On a miss (or no prior) assemble fresh.
+    // The cheap mesh + BCs above are rebuilt either way — a HIT still needs them
+    // to realize the Dirichlet BCs by coordinate; only the expensive (K, M)
+    // assembly is reused.
     let key = ModalCacheKey::new(
         length,
         width,
@@ -1106,10 +1589,36 @@ pub(crate) fn run_modal_analysis(
     }
 
     // Free-DOF eigensolve over the reused-or-fresh assembly (the cheap half).
-    let core = eigensolve_modal(&assembly, reference_direction, &bcs, &eigen_opts);
+    let core = eigensolve_modal(
+        &assembly,
+        options.reference_direction.components(),
+        &bcs,
+        &eigen_opts,
+    );
+
+    // BC-realization notes FIRST, then the damping plan's, then the solve's own:
+    // an author reading a `W_ModalRigidBodyMode` warning wants the realization
+    // that produced it above the warning, not below. The damping notes sit
+    // between them because they describe the same INPUT-interpretation stage as
+    // the BC realization (what the trampoline made of the options you wrote),
+    // whereas `core.diagnostics` reports what the SOLVE then found. Ordering is
+    // deterministic by construction — all three are plain appends, none depends
+    // on iteration order.
+    let mut diagnostics = bc_diagnostics;
+    diagnostics.extend(damping_diagnostics);
+    diagnostics.extend(core.diagnostics);
+
+    // A refused eigensolve returned no modes: the solve fails, carrying every
+    // note gathered above beside the refusal's Error, and donates nothing.
+    if core.fault != ModalSolveFault::None {
+        return ModalTrampolineRun {
+            outcome: modal_failure(diagnostics),
+            reused_assembly,
+        };
+    }
 
     // ── (6) modes list: one Mode StructureInstance per returned mode ─────────
-    // phi_full and frequencies are pushed in lockstep by solve_modal_core; assert
+    // phi_full and frequencies are pushed in lockstep by eigensolve_modal; assert
     // the invariant in debug builds so a future upstream change trips loudly.
     debug_assert_eq!(
         core.phi_full.len(),
@@ -1118,84 +1627,51 @@ pub(crate) fn run_modal_analysis(
         core.phi_full.len(),
         core.frequencies.len()
     );
-    let modes_list: Vec<Value> = core
+    let modes: Vec<ModeParts> = core
         .frequencies
         .iter()
         .enumerate()
         .map(|(i, &f)| {
             let omega = 2.0 * PI * f;
-            let damping_ratio = rayleigh_damping_ratio(alpha, beta, omega);
-            let participation_mass = core.participation_mass.get(i).copied().unwrap_or(0.0);
-            let fields: PersistentMap<String, Value> = [
-                // `Mode.frequency : Frequency` (modal_analysis.ri, task 4548) —
-                // emit a dimensioned Scalar, not a bare Real placeholder.
-                (
-                    "frequency".to_string(),
-                    Value::Scalar {
-                        si_value: f,
-                        dimension: DimensionVector::FREQUENCY,
-                    },
-                ),
-                (
-                    "shape".to_string(),
-                    core.phi_full
-                        .get(i)
-                        .map(|p| mode_shape_value(p))
-                        .unwrap_or(Value::Undef),
-                ),
-                (
-                    "participation_mass".to_string(),
-                    Value::Real(participation_mass),
-                ),
-                ("damping_ratio".to_string(), Value::Real(damping_ratio)),
-            ]
-            .into_iter()
-            .collect();
-            Value::StructureInstance(Box::new(StructureInstanceData {
-                type_id: StructureTypeId(u32::MAX),
-                type_name: "Mode".to_string(),
-                version: 1,
-                fields,
-            }))
+            // Task #6878: ADDITIVE composition, ζ_i = ζ_material + ζ_extra(ω_i).
+            // The sum and its near-zero-ω floor both belong to
+            // `total_damping_ratio`, whose doc argues them; the sum is NOT
+            // written out here precisely because that would put the material
+            // half outside the floor.
+            //
+            // B4 (no regression) holds BY CONSTRUCTION, not by inspection: for
+            // `Absent` / `NoDamping` / `Rayleigh` / `Unsupported`,
+            // `zeta_material` is exactly 0.0 and `(alpha, beta)` are bit-for-bit
+            // what the pre-#6878 Rayleigh-only read returned, and
+            // `total_damping_ratio(0.0, α, β, ω)` IS `rayleigh_damping_ratio(α,
+            // β, ω)` — the latter is defined as the former in
+            // `free_vibration.rs`. Those results are therefore byte-identical.
+            //
+            // Getting the floor wrong here would not be cosmetic:
+            // `run_transient_response` reads `Mode.damping_ratio` back into the
+            // modal integrator AND into its cache key.
+            let damping_ratio =
+                total_damping_ratio(plan.zeta_material, plan.alpha, plan.beta, omega);
+            ModeParts {
+                frequency_hz: f,
+                shape: core.phi_full.get(i).map(|p| nodal_shape(p)),
+                participation_mass: core.participation_mass.get(i).copied(),
+                damping_ratio,
+            }
         })
         .collect();
 
     // ── (7) ModalResult: echo the input BCs + damping, report matrix norms ───
-    let boundary_conditions = field_or(options, "boundary_conditions", Value::List(Vec::new()));
-    let damping = field_or(options, "damping", Value::Undef);
-    // topology: Value::Undef on the synthetic-beam path (no B-rep attributed
-    // mesh available); always present as a stable field contract for R3b.
-    // When an attributed realized VolumeMesh with per-face normals is
-    // available, build_modal_topology_value returns a populated CarriedTopology
-    // encoding; today the modal path never reaches that branch (task 4654 R3a
-    // scope boundary — real wiring deferred to R3b/follow-up).
-    let topology_val = build_modal_topology_value();
-    let result_fields: PersistentMap<String, Value> = [
-        ("part".to_string(), placeholder_part()),
-        ("modes".to_string(), Value::List(modes_list)),
-        ("boundary_conditions".to_string(), boundary_conditions),
-        ("damping".to_string(), damping),
-        (
-            "mass_matrix_norm".to_string(),
-            Value::Real(core.mass_matrix_norm),
-        ),
-        (
-            "stiffness_matrix_norm".to_string(),
-            Value::Real(core.stiffness_matrix_norm),
-        ),
-        ("topology".to_string(), topology_val),
-    ]
-    .into_iter()
-    .collect();
-    let result = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ModalResult".to_string(),
-        version: 1,
-        fields: result_fields,
-    }));
+    let result = build_modal_result(ModalResultParts {
+        modes,
+        boundary_conditions: options.boundary_conditions_echo,
+        damping: options.damping_echo,
+        mass_matrix_norm: core.mass_matrix_norm,
+        stiffness_matrix_norm: core.stiffness_matrix_norm,
+    });
 
     // ── (8) donate the assembled (K, M) as warm state (task κ) ───────────────
-    // `run_compute_dispatch` donates `new_warm_state` to the Compute node on a
+    // `run_compute_dispatch` donates the warm state to the Compute node on a
     // Completed outcome (and restores the prior on Cancelled/Failed). `key` is a
     // `Copy` ModalCacheKey, so reusing it from the (5) match guard is fine.
     // `cost_per_byte` is the reciprocal of the cache's estimated byte size — a
@@ -1211,14 +1687,8 @@ pub(crate) fn run_modal_analysis(
     } else {
         None
     };
-    let new_warm_state = Some(state);
-    let outcome = ComputeOutcome::Completed {
-        result,
-        new_warm_state,
-        cost_per_byte,
-        diagnostics: core.diagnostics,
-        structured_detail: vec![],
-    };
+    let outcome =
+        ComputeOutcome::completed_with_warm_state(result, diagnostics, state, cost_per_byte);
     ModalTrampolineRun {
         outcome,
         reused_assembly,
@@ -1324,7 +1794,7 @@ fn spring_rate_for_lumped_dof(v: &Value) -> (Option<f64>, Option<StiffnessSkipKi
 ///   springs skipped with a warning).
 /// - `M` is an `n_dof × n_dof` diagonal `SparseRowMat` with `M[i,i] =` body
 ///   `i`'s scalar mass extracted via the canonical two-step
-///   `resolve_body_mass` → `mass_properties_from_value`.
+///   `resolve_body_mass` → `MassProperties::from_value`.
 /// - `n_dof` = number of spanning-tree bodies (= `bodies.len()` for open chains).
 /// - `diagnostics` is a `Vec<Diagnostic>` of non-fatal advisory messages (e.g. a
 ///   `W_MechanismModalRotationalDOF` when a joint has `ROTATIONAL_STIFFNESS` —
@@ -1389,34 +1859,33 @@ fn assemble_mechanism_km(
                     "E_MechanismModalNoMass: body at list index {i}{body_id_tag} has \
                      an unresolvable mass (no MassProperties solid). The lumped \
                      generalized-coordinate eigenproblem Kφ = λMφ requires a known \
-                     scalar mass for every spanning-tree body — returning an empty \
-                     modal result.",
+                     scalar mass for every spanning-tree body — the modal solve \
+                     fails.",
                 )));
                 return (None, diagnostics);
             }
         };
-        let (mass, _, _) = match mass_properties_from_value(&mp) {
+        let MassProperties { mass, .. } = match MassProperties::from_value(&mp) {
             Some(v) => v,
             None => {
                 diagnostics.push(Diagnostic::error(format!(
                     "E_MechanismModalNoMass: body at list index {i}{body_id_tag} has \
-                     a MassProperties solid but mass_properties_from_value could not \
+                     a MassProperties solid but MassProperties::from_value could not \
                      extract its scalar mass. The lumped generalized-coordinate \
-                     eigenproblem Kφ = λMφ is undefined — returning an empty \
-                     modal result.",
+                     eigenproblem Kφ = λMφ is undefined — the modal solve fails.",
                 )));
                 return (None, diagnostics);
             }
         };
         // Guard: a zero or negative diagonal mass makes Kφ=λMφ singular.
-        // Route to the degenerate result rather than letting inf/NaN propagate
-        // from solve_eigen_dense into the returned frequencies.
+        // Fail the solve rather than letting inf/NaN propagate from
+        // solve_eigen_dense into the returned frequencies.
         if mass <= 0.0 {
             diagnostics.push(Diagnostic::error(format!(
                 "E_MechanismModalNoMass: body at list index {i}{body_id_tag} has \
                  non-positive mass ({mass} kg). The lumped generalized-coordinate \
                  model requires mass > 0 to form a positive-definite M matrix — \
-                 returning an empty modal result.",
+                 the modal solve fails.",
             )));
             return (None, diagnostics);
         }
@@ -1488,27 +1957,87 @@ fn get_sparse_diag(mat: &SparseRowMat<usize, f64>, i: usize) -> f64 {
     0.0
 }
 
+/// The lumped path's `W_ModalOptionUnsupported` Warning for a non-zero
+/// `ModalOptions.shift_frequency` (Hz) — `None` at the `0Hz` default. The
+/// lumped model always returns its lowest modes, so a requested shift would
+/// otherwise be dropped silently.
+fn mechanism_shift_unsupported_diagnostic(shift_hz: f64) -> Option<Diagnostic> {
+    (shift_hz != 0.0).then(|| {
+        Diagnostic::warning(format!(
+            "W_ModalOptionUnsupported: ModalOptions.shift_frequency = {shift_hz} Hz is \
+             declared but not yet honored by the mechanism_modal_analysis (lumped) \
+             trampoline (the lumped model always returns its lowest modes; #7263); \
+             solve falls back to the default 0 Hz",
+        ))
+        .with_code(DiagnosticCode::ModalOptionUnsupported)
+    })
+}
+
+/// The stdlib fn [`run_mechanism_modal`] implements, named in its decode
+/// diagnostics.
+const MECHANISM_MODAL_ANALYSIS: &str = "mechanism_modal_analysis";
+
 /// Core implementation for the `modal::mechanism_modal` compute target (task
 /// #4271).
 ///
 /// Builds a lumped generalized-coordinate eigenproblem from the assembled
 /// `(K, M)` (via [`assemble_mechanism_km`]), solves it with
 /// [`solve_eigen_dense`], and shapes the result as a `ModalResult`
-/// `Value::StructureInstance` with frequency-only `Mode` records.
+/// `Value::StructureInstance`.
+///
+/// **Per-mode damping (task #6875)**: each `Mode` carries the Rayleigh ratio
+/// ζ_i = (α + β·ω_i²)/(2·ω_i) computed from the `ModalOptions.damping`
+/// descriptor the caller supplied, via the same `ModalOptions` damping decode
+/// the FEA path ([`run_modal_analysis`]) discriminates on. This path then applies
+/// [`rayleigh_damping_ratio`] directly rather than the composing
+/// `total_damping_ratio`: the modal-strain-energy term is undefined for a lumped
+/// model (see the `DampingKind::Material` arm below).
+/// `NoDamping`, an absent `damping` field, and a rigid-joint ω = 0 mode all
+/// give ζ_i = 0.
+///
+/// **Field dispositions (INV-PD-2)** of the `Mode`s and the `ModalResult` it
+/// builds:
+///
+/// - `Mode.frequency`, `Mode.damping_ratio`: populated from the solve.
+/// - `Mode.shape`: degraded to `Undef`. The lumped eigenvector is one scalar
+///   generalized coordinate per spanning-tree body, so there is no per-node
+///   `Vector3` displacement field to report.
+/// - `Mode.participation_mass`: degraded to `Undef`. It is a projection onto
+///   `ModalOptions.reference_direction`, but the lumped DOFs carry no spatial
+///   direction that the solve uses.
+/// - `ModalResult.part`: allowlisted to #7097, which owns replacing
+///   [`placeholder_part`].
+/// - `ModalResult.modes`: populated, one `Mode` per physical mode.
+/// - `ModalResult.boundary_conditions`: degraded to `Undef`. The joint tree, not
+///   a `Support`, constrains the lumped solve, so `[]` or an echo of the
+///   caller's list would misreport it.
+/// - `ModalResult.damping`: populated input-conditionally, as the echo of the
+///   caller's `ModalOptions.damping` descriptor (task #6875); `Undef` when the
+///   caller supplied none.
+/// - `ModalResult.mass_matrix_norm` / `stiffness_matrix_norm`: populated with
+///   the Frobenius norms of the physical lumped M and K, excluding the anchor
+///   DOF.
+/// - `ModalResult.topology`: an undeclared write owned by #7097; always `Undef`
+///   ([`build_modal_result`]).
 ///
 /// DOF model: one generalized DOF per spanning-tree body.  Diagonal M[i,i] =
 /// body scalar mass; diagonal K[i,i] = body inbound joint spring_rate (0 for
 /// rigid joints).  First-mode λ₀ = k/m (closed-form exact for diagonal
 /// system) → f = √λ₀/(2π) Hz via [`eigenvalue_to_frequency_hz`].
 ///
-/// Returns a degenerate empty-modes `ModalResult` with an `Error` diagnostic
-/// when the mechanism has no spanning-tree bodies or a body mass is
-/// unresolvable.
+/// Fails with an `Error` diagnostic when the mechanism has no spanning-tree
+/// bodies or a body mass is unresolvable.
 ///
 /// **`ModalOptions.n_modes` is respected**: the returned modes list is
 /// truncated to `n_modes` when `n_modes < n_physical_modes`.
+/// `ModalOptions.shift_frequency` is read and WARNED, not honored: a non-zero
+/// value carries [`mechanism_shift_unsupported_diagnostic`]'s Warning and the
+/// solve still returns the lowest modes (honoring it is #7263's).
 /// `ModalOptions.boundary_conditions` and `reference_direction` are unused
-/// (they are FEA-mesh concepts without meaning in the lumped model).
+/// (they are FEA-mesh concepts without meaning in the lumped model), so
+/// `ModalResult.boundary_conditions` is `Undef` rather than an echo. Any
+/// input-side warning for the two belongs to INV-PD-1
+/// (`docs/prds/v0_6/trampoline-param-drop-closure.md`).
 ///
 /// **Multi-body advisory**: for `n_dof ≥ 2` the model uses a strictly diagonal
 /// M and K (one uncoupled DOF per body), which ignores inertial cross-coupling.
@@ -1516,8 +2045,7 @@ fn get_sparse_diag(mat: &SparseRowMat<usize, f64>, i: usize) -> f64 {
 /// uncoupled frequencies for true coupled multi-body modes.
 ///
 /// Closed-chain mechanisms (any non-empty `loop_closures` list) are not
-/// supported and return the degenerate result. Only open-chain mechanisms are
-/// handled.
+/// supported and fail the solve. Only open-chain mechanisms are handled.
 fn run_mechanism_modal(
     value_inputs: &[Value],
     _prior_warm_state: Option<&OpaqueState>,
@@ -1544,15 +2072,9 @@ fn run_mechanism_modal(
                 "E_MechanismModalClosedChain: closed-chain mechanisms (non-empty \
                  loop_closures) are not supported by the lumped generalized-coordinate \
                  modal model. Only open-chain mechanisms (spanning-tree topologies) are \
-                 handled — returning an empty modal result.",
+                 handled — the modal solve fails.",
             );
-            return ComputeOutcome::Completed {
-                result: degenerate_modal_result(),
-                new_warm_state: None,
-                cost_per_byte: None,
-                diagnostics: vec![diag],
-                structured_detail: vec![],
-            };
+            return modal_failure(vec![diag]);
         }
     }
 
@@ -1569,18 +2091,16 @@ fn run_mechanism_modal(
                     "E_MechanismModalNoMass: the mechanism has no spanning-tree bodies \
                      or a body's mass is unresolvable or non-positive; the lumped \
                      generalized-coordinate eigenproblem Kφ = λMφ is undefined — \
-                     returning an empty modal result.",
+                     the modal solve fails.",
                 ));
             }
-            return ComputeOutcome::Completed {
-                result: degenerate_modal_result(),
-                new_warm_state: None,
-                cost_per_byte: None,
-                diagnostics,
-                structured_detail: vec![],
-            };
+            return modal_failure(diagnostics);
         }
     };
+    // Norms of the PHYSICAL lumped M and K, taken before the step-(2) anchor
+    // pad for the same reason the anchor's mode is kept out of `modes`.
+    let mass_matrix_norm = frobenius_norm(&m_mat);
+    let stiffness_matrix_norm = frobenius_norm(&k_mat);
 
     // ── (1c) multi-body uncoupled-estimate advisory (suggestion: S1) ─────────
     // The lumped model uses a strictly diagonal M and K (one DOF per body),
@@ -1690,75 +2210,129 @@ fn run_mechanism_modal(
         }
     }
 
-    // ── (5) shape Mode records (frequency-only; lumped model has no 3D shape) ─
-    // The stdlib accessors first_frequency/mode_frequency read only
-    // Mode.frequency, so frequency-only modes fully satisfy the contract.
-    let mut modes_list: Vec<Value> = frequencies
+    // ── (4c) read the caller's ModalOptions ──────────────────────────────────
+    // Hoisted above the Mode construction below because step (5) needs the
+    // `damping` descriptor per mode; step (5b) reuses the same binding for
+    // `n_modes` and step (6) for the descriptor echo.
+    //
+    // This path CLASSIFIES rather than flattening the descriptor to an (α, β)
+    // pair: such a view maps an unimplemented descriptor to (0, 0), which is
+    // indistinguishable from a genuinely undamped model.  Reporting the
+    // `Unsupported` arm is what
+    // keeps the ζ = 0 degrade honest (INV-SF-3, task #6875).  The match is
+    // deliberately exhaustive with no `_` catch-all, so adding a fourth
+    // `DampingKind` variant fails to compile HERE rather than defaulting to
+    // silence.
+    //
+    // Placement: after assembly succeeded and before the modes are shaped.  A
+    // mechanism that cannot be solved (closed chain, unresolvable mass) fails
+    // above with its own `E_MechanismModal*` Error and has no modes to damp, so
+    // the Error is the louder and correct signal there.
+    let raw_options = value_inputs.get(1).unwrap_or(&Value::Undef);
+    let options = match MechanismModalOptions::decode(raw_options) {
+        Ok(options) => options,
+        Err(err) => return err.into_failed(MECHANISM_MODAL_ANALYSIS),
+    };
+    let (alpha, beta) = match options.damping {
+        DampingKind::Rayleigh { alpha, beta } => (alpha, beta),
+        DampingKind::Unsupported(type_name) => {
+            diagnostics.push(Diagnostic::warning(format!(
+                "W_MechanismModalUnsupportedDamping: ModalOptions.damping is a \
+                 `{type_name}` descriptor, which the lumped generalized-coordinate \
+                 mechanism-modal model does not implement. Only `RayleighDamping` \
+                 (ζ_i = (α + β·ω_i²)/(2·ω_i)) and `NoDamping` are honored here; every \
+                 Mode.damping_ratio is reported as 0 for this solve. ModalResult.damping \
+                 still echoes the `{type_name}` descriptor you supplied — the declared \
+                 damping intent is NOT applied. Use `RayleighDamping`, or use the FEA \
+                 `modal_analysis` path if it supports `{type_name}`.",
+            )));
+            (0.0, 0.0)
+        }
+        // Task #6878, the arm this match's deliberate exhaustiveness demanded.
+        // `MaterialDamping` keeps the mechanism path's observable behaviour
+        // BYTE-IDENTICAL to before #6878: the same coded warning, and ζ = 0 for
+        // every mode.
+        //
+        // Not merely unimplemented here — UNDEFINED here. The lumped
+        // generalized-coordinate model has no finite elements, so there is no
+        // modal strain energy SE_e to weight η against; the MSE ratio the
+        // descriptor selects has no meaning on this path at all. The FEA
+        // `modal_analysis` path is where it does, so that is where the message
+        // sends the author.
+        //
+        // The `extra` half is deliberately NOT honored either, even though
+        // `rayleigh_damping_ratio` would happily evaluate it: reporting only
+        // part of a declared ADDITIVE total, while looking like a successful
+        // solve, is a strictly worse silent-failure shape than reporting 0 under
+        // a loud warning. Either the whole declared intent is applied or none of
+        // it is, and here it cannot be.
+        DampingKind::Material { .. } => {
+            diagnostics.push(Diagnostic::warning(
+                "W_MechanismModalUnsupportedDamping: ModalOptions.damping is a \
+                 `MaterialDamping` descriptor, which the lumped \
+                 generalized-coordinate mechanism-modal model does not implement. \
+                 Only `RayleighDamping` (ζ_i = (α + β·ω_i²)/(2·ω_i)) and \
+                 `NoDamping` are honored here; every Mode.damping_ratio is \
+                 reported as 0 for this solve. ModalResult.damping still echoes \
+                 the `MaterialDamping` descriptor you supplied — the declared \
+                 damping intent, INCLUDING its `extra` companion, is NOT applied. \
+                 `MaterialDamping` selects the modal-strain-energy value source \
+                 ζ_i = ½·(Σ_e η_e·SE_e)/(Σ_e SE_e): a lumped mechanism has no \
+                 finite elements and therefore no modal strain energy to weight, \
+                 so that ratio is undefined here rather than merely unimplemented. \
+                 Use the FEA `modal_analysis` path for material damping, or \
+                 `RayleighDamping` on this one."
+                    .to_string(),
+            ));
+            (0.0, 0.0)
+        }
+        DampingKind::Absent | DampingKind::NoDamping => (0.0, 0.0),
+    };
+
+    // ── (5) shape Mode records ───────────────────────────────────────────────
+    // `damping_ratio` carries the Rayleigh ratio read from
+    // `ModalOptions.damping` (task #6875).
+    //
+    // ω = 0 needs no extra guard here: `rayleigh_damping_ratio` floors at
+    // MIN_OMEGA_FOR_DAMPING = 1e-9 and returns 0.0, so a rigid-joint body
+    // (K[i,i] = 0 ⇒ f = 0 Hz, the W_MechanismModalRigidBodyMode case above)
+    // yields ζ = 0 rather than a 1/ω blow-up.
+    let mut modes: Vec<ModeParts> = frequencies
         .iter()
-        .map(|&f| {
-            let fields: PersistentMap<String, Value> = [
-                (
-                    "frequency".to_string(),
-                    Value::Scalar { si_value: f, dimension: DimensionVector::FREQUENCY },
-                ),
-                ("shape".to_string(), Value::List(Vec::new())),
-                ("participation_mass".to_string(), Value::Real(0.0)),
-                ("damping_ratio".to_string(), Value::Real(0.0)),
-            ]
-            .into_iter()
-            .collect();
-            Value::StructureInstance(Box::new(StructureInstanceData {
-                type_id: StructureTypeId(u32::MAX),
-                type_name: "Mode".to_string(),
-                version: 1,
-                fields,
-            }))
+        .map(|&f| ModeParts {
+            frequency_hz: f,
+            shape: None,
+            participation_mass: None,
+            damping_ratio: rayleigh_damping_ratio(alpha, beta, 2.0 * PI * f),
         })
         .collect();
 
     // ── (5b) honour ModalOptions.n_modes — truncate if caller requests fewer ──
-    // extract_eigen_knobs falls back to n_modes=10 when options is not a
-    // StructureInstance or the field is absent.  Truncate only when the
-    // caller explicitly asked for fewer modes than we computed.
-    let options = value_inputs.get(1).unwrap_or(&Value::Undef);
-    let (requested_n_modes, _, _, _) = extract_eigen_knobs(options);
-    if requested_n_modes < modes_list.len() {
+    // `n_modes` is the decoded count (step (4c)); truncate only when it is
+    // fewer than the modes computed.
+    let requested_n_modes = options.n_modes;
+    diagnostics.extend(mechanism_shift_unsupported_diagnostic(
+        options.shift_frequency_hz,
+    ));
+    if requested_n_modes < modes.len() {
         diagnostics.push(Diagnostic::warning(format!(
             "I_MechanismModalNModesTruncated: ModalOptions.n_modes={requested_n_modes} \
              requested; returning {requested_n_modes} of {n_physical} physical mode(s). \
              Note: the lumped generalized-coordinate model always computes all n_dof \
              physical modes first and then truncates to n_modes.",
         )));
-        modes_list.truncate(requested_n_modes);
+        modes.truncate(requested_n_modes);
     }
 
-    // ── (6) shape ModalResult (7-field, mirroring run_modal_analysis step 7) ──
-    // topology is always present (Value::Undef on the mechanism path — no B-rep
-    // attributed mesh; stable contract for R3b per task 4654 R3a design decision).
-    let result_fields: PersistentMap<String, Value> = [
-        ("part".to_string(), placeholder_part()),
-        ("modes".to_string(), Value::List(modes_list)),
-        ("boundary_conditions".to_string(), Value::List(Vec::new())),
-        ("damping".to_string(), Value::Undef),
-        ("mass_matrix_norm".to_string(), Value::Real(0.0)),
-        ("stiffness_matrix_norm".to_string(), Value::Real(0.0)),
-        ("topology".to_string(), build_modal_topology_value()),
-    ]
-    .into_iter()
-    .collect();
-    let result = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ModalResult".to_string(),
-        version: 1,
-        fields: result_fields,
-    }));
-    ComputeOutcome::Completed {
-        result,
-        new_warm_state: None,
-        cost_per_byte: None,
-        diagnostics,
-        structured_detail: vec![],
-    }
+    // ── (6) shape ModalResult ────────────────────────────────────────────────
+    let result = build_modal_result(ModalResultParts {
+        modes,
+        boundary_conditions: Value::Undef,
+        damping: options.damping_echo,
+        mass_matrix_norm,
+        stiffness_matrix_norm,
+    });
+    ComputeOutcome::completed(result, diagnostics)
 }
 
 // G-allow: modal::mechanism_modal ComputeFn entry point (task #4271, done) — reached
@@ -1778,37 +2352,12 @@ pub fn solve_mechanism_modal_trampoline(
 // Trampolines (modal::transient_response, modal::displacement_at) — task ι
 // ---------------------------------------------------------------------------
 
-/// Build a degenerate `DisplacementTimeHistory` `Value::StructureInstance`: an
-/// empty `t_samples` list and empty `mode_coords`, echoing a degenerate (empty)
-/// `ModalResult`. This is the result returned when the transient solve is
-/// short-circuited (the step-14 empty-forcing guard) and by the step-10 stub
-/// before the full mode-superposition solve lands (step-12). Shaped to the ι
-/// structure-def (4 fields, `modal_analysis.ri`); `StructureTypeId(u32::MAX)` is
-/// the registry-free sentinel, mirroring [`degenerate_modal_result`].
-fn degenerate_displacement_history() -> Value {
-    let fields: PersistentMap<String, Value> = [
-        ("part".to_string(), placeholder_part()),
-        ("modal_result".to_string(), degenerate_modal_result()),
-        ("t_samples".to_string(), Value::List(Vec::new())),
-        ("mode_coords".to_string(), Value::List(Vec::new())),
-    ]
-    .into_iter()
-    .collect();
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "DisplacementTimeHistory".to_string(),
-        version: 1,
-        fields,
-    }))
-}
-
-/// Build the degenerate short-circuit outcome for a `ForcingTimeHistory` that
-/// carries no usable sources (`sources` empty or absent): an
-/// `E_TransientForcingMissing` `Error` diagnostic plus a degenerate (empty
-/// `t_samples` / `mode_coords`) `DisplacementTimeHistory` — no transient was
-/// integrated. The transient twin of [`no_mass_matrix_outcome`]; message-based
-/// diagnostic (`code: None`) per design_decision #6, and no warm state is
-/// donated (ι owns fn+dispatch; caching is λ's job).
+/// Build the failed outcome for a `ForcingTimeHistory` that carries no usable
+/// sources (`sources` empty or absent): an `E_TransientForcingMissing` `Error`
+/// diagnostic — no transient was integrated. The transient twin of
+/// [`no_mass_matrix_outcome`]; message-based diagnostic (`code: None`) per
+/// design_decision #6, and no warm state is donated (ι owns fn+dispatch;
+/// caching is λ's job).
 ///
 /// The `ForcingTimeHistory` ctor's `sources.count > 0` constraint
 /// (`modal_analysis.ri`) catches the common case at construction, so an e2e
@@ -1818,113 +2367,40 @@ fn forcing_missing_outcome() -> ComputeOutcome {
     let diagnostic = Diagnostic::error(
         "E_TransientForcingMissing: the forcing time-history carries no sources \
          (`sources` empty or absent), so there is no load to project onto the \
-         modes and the mode-superposition transient is undefined; returning an \
-         empty displacement history.",
+         modes and the mode-superposition transient is undefined.",
     );
-    ComputeOutcome::Completed {
-        result: degenerate_displacement_history(),
-        new_warm_state: None,
-        cost_per_byte: None,
-        diagnostics: vec![diagnostic],
-        structured_detail: vec![],
-    }
+    modal_failure(vec![diagnostic])
 }
 
-/// Build the degenerate short-circuit outcome for a `modal_result` input that
-/// carries no usable modes (`modal_result` absent / `Value::Undef`, or a
-/// `ModalResult` struct whose `modes` list is empty / absent): an
-/// `E_TransientModalResultMissing` `Error` diagnostic plus a degenerate (empty
-/// `t_samples` / `mode_coords`) `DisplacementTimeHistory` — no transient was
-/// integrated. Mirrors [`forcing_missing_outcome`]; message-based diagnostic
-/// (`code: None`) per design_decision #6, and no warm state is donated.
+/// Build the failed outcome for an Undef `modal_result` input (absent inputs
+/// read as Undef): an `E_TransientModalResultMissing` `Error` diagnostic — no
+/// transient was integrated. Mirrors [`forcing_missing_outcome`]; message-based
+/// diagnostic (`code: None`) per design_decision #6, and no warm state is
+/// donated.
 ///
-/// This guard closes the third silent-failure path in `run_transient_response`:
-/// without it, the per-mode loop runs zero times and the trampoline returns a
-/// structurally-valid but all-zero result that masks an upstream failed
-/// `modal::free_vibration` node. Placed before the empty-forcing guard so that
-/// a failed modal-analysis node (the root cause) is surfaced first.
+/// An Undef input has no modes to superpose: without this guard the per-mode
+/// loop would run zero times into a structurally valid but all-zero result.
+/// Placed before the empty-forcing guard so the missing input is surfaced
+/// first. A defined `modal_result` without modes is malformed input instead,
+/// refused by [`decode_modal_result_modes`].
 fn modal_result_missing_outcome() -> ComputeOutcome {
     let diagnostic = Diagnostic::error(
-        "E_TransientModalResultMissing: the modal result carries no modes \
-         (`modal_result` absent/Undef or its `modes` list empty), so there are \
-         no mode shapes to project the forcing onto and the mode-superposition \
-         transient is undefined; returning an empty displacement history. This \
-         typically indicates the upstream modal analysis (modal::free_vibration) \
-         failed or was not yet evaluated.",
+        "E_TransientModalResultMissing: the `modal_result` input is Undef, so \
+         there are no modes to superpose and the mode-superposition transient \
+         is undefined.",
     );
-    ComputeOutcome::Completed {
-        result: degenerate_displacement_history(),
-        new_warm_state: None,
-        cost_per_byte: None,
-        diagnostics: vec![diagnostic],
-        structured_detail: vec![],
-    }
+    modal_failure(vec![diagnostic])
 }
 
 /// Fetch field `name` from a StructureInstance `val` by reference (no clone);
-/// `None` if `val` is not a StructureInstance or lacks the field. The borrowing
-/// companion to [`field_or`], used by the transient trampolines to read forcing /
-/// mode sub-values without cloning the whole field map.
+/// `None` if `val` is not a StructureInstance or lacks the field. Used by the
+/// transient trampolines to read forcing / history sub-values without cloning
+/// the whole field map.
 fn field_ref<'a>(val: &'a Value, name: &str) -> Option<&'a Value> {
     if let Value::StructureInstance(data) = val {
         return data.fields.get(name);
     }
     None
-}
-
-/// Read a `Vector3` runtime value into `[f64; 3]`, tolerating both the
-/// `Value::Vector` encoding [`mode_shape_value`] emits and a `Value::List` of
-/// numerics; missing components / non-vector values read as `0.0` (defensive —
-/// the type-checker guarantees the shape upstream).
-fn read_vec3(val: &Value) -> [f64; 3] {
-    let comps = match val {
-        Value::Vector(c) | Value::List(c) => c,
-        _ => return [0.0; 3],
-    };
-    let mut out = [0.0; 3];
-    for (slot, v) in out.iter_mut().zip(comps.iter()) {
-        *slot = read_scalar_si(v);
-    }
-    out
-}
-
-/// Read a `List<Scalar>` runtime value into `Vec<f64>` (SI magnitudes); a
-/// non-list reads as empty. Used for `SampledForce.time_samples / force_samples`.
-fn read_real_list(val: &Value) -> Vec<f64> {
-    match val {
-        Value::List(items) => items.iter().map(read_scalar_si).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The `modes` list of a `ModalResult` StructureInstance, by reference; an empty
-/// slice if absent / mis-shaped.
-fn modal_result_modes(modal_result: &Value) -> &[Value] {
-    if let Value::StructureInstance(data) = modal_result
-        && let Some(Value::List(modes)) = data.fields.get("modes")
-    {
-        return modes;
-    }
-    &[]
-}
-
-/// Read one `Mode`'s `shape` field (a `List<Vector3>`) into per-node `[f64; 3]`
-/// displacements; empty if absent / mis-shaped.
-fn read_mode_shape(mode: &Value) -> Vec<[f64; 3]> {
-    match field_ref(mode, "shape") {
-        Some(Value::List(nodes)) => nodes.iter().map(read_vec3).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Per-mode node shapes Φᵢ of a `ModalResult` (one `Vec<[f64; 3]>` per mode).
-/// Shared by [`solve_transient_response_trampoline`] (forcing projection) and
-/// [`displacement_at_trampoline`] (reconstruction) — both form Φᵢ[node]·dir.
-fn extract_mode_shapes(modal_result: &Value) -> Vec<Vec<[f64; 3]>> {
-    modal_result_modes(modal_result)
-        .iter()
-        .map(read_mode_shape)
-        .collect()
 }
 
 /// The forcing sources of a `ForcingTimeHistory` StructureInstance, cloned; empty
@@ -2028,14 +2504,25 @@ fn resolve_location_value(
     resolve_location_node(location_str, mode0_shape)
 }
 
+/// The input name a forcing source's decode diagnostics start with when its
+/// kind is not yet known.
+const FORCING_FUNCTION: &str = "ForcingFunction";
+
 /// A forcing source with its invariant (time-independent) fields pre-extracted
 /// once. Resolving each source into this form *before* the grid loop hoists the
-/// per-source `field_ref` reads — and, for `Sampled`, the `Vec<f64>` table clone
-/// — out of the per-timestep sampler, so [`ResolvedForcing::sample`] does only
-/// arithmetic. This removes the O(T) redundant field lookups/allocations per
-/// source that arose when the closed-form params were re-parsed on every one of
-/// the T timesteps.
-enum ResolvedForcing {
+/// per-source field reads — and, for `Sampled`, the `Vec<f64>` table — out of
+/// the per-timestep sampler, so [`ForcingSampler::sample`] does only
+/// arithmetic.
+struct ResolvedForcing {
+    /// The unit `direction : Direction` the source pushes along.
+    direction: UnitVec3,
+    sampler: ForcingSampler,
+}
+
+/// The closed-form sampler family of the θ-solver
+/// (`reify-stdlib::modal::transient`), one variant per `ForcingFunction`
+/// conformer, with its fields in SI.
+enum ForcingSampler {
     Step {
         magnitude: f64,
         start_time: f64,
@@ -2053,44 +2540,78 @@ enum ResolvedForcing {
         times: Vec<f64>,
         forces: Vec<f64>,
     },
-    /// Unrecognised / non-struct source — contributes no force at any `t`.
-    Zero,
 }
 
 impl ResolvedForcing {
-    /// Pre-extract a forcing source's invariant fields once, dispatched by
-    /// `type_name` to the θ-solver closed-form sampler family
-    /// (`reify-stdlib::modal::transient`). An unrecognised / non-struct source
-    /// resolves to [`ResolvedForcing::Zero`].
-    fn from_value(source: &Value) -> Self {
-        let type_name = match source {
-            Value::StructureInstance(data) => data.type_name.as_str(),
-            _ => return ResolvedForcing::Zero,
+    /// Resolve one source, each field read through the spec its declaration
+    /// in `modal_analysis.ri` names. Loads stay quiet (B6): an `Undef` source,
+    /// or one with an unresolved field, is `None` and contributes no force. A
+    /// defined non-structure is not a `ForcingFunction`, and a conformer with
+    /// no sampler is an unsupported kind.
+    fn from_value(source: &Value) -> Result<Option<Self>, InputDecodeError> {
+        if matches!(source, Value::Undef) {
+            return Ok(None);
+        }
+        match Self::from_fields(structure_fields(source, FORCING_FUNCTION)?) {
+            Err(err) if err.is_unresolved() => Ok(None),
+            resolved => resolved.map(Some),
+        }
+    }
+
+    fn from_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
+        let sampler = match data.type_name.as_str() {
+            "StepForce" => ForcingSampler::Step {
+                magnitude: required_field(data, "StepForce", "magnitude", &force_spec())?,
+                start_time: required_field(data, "StepForce", "start_time", &time_spec())?,
+            },
+            "HarmonicForce" => ForcingSampler::Harmonic {
+                amplitude: required_field(data, "HarmonicForce", "amplitude", &force_spec())?,
+                frequency: required_field(data, "HarmonicForce", "frequency", &frequency_spec())?,
+                phase: required_field(data, "HarmonicForce", "phase", &angle_spec())?,
+            },
+            "ImpulseForce" => ForcingSampler::Impulse {
+                impulse: required_field(data, "ImpulseForce", "impulse", &impulse_spec())?,
+                time: required_field(data, "ImpulseForce", "time", &time_spec())?,
+            },
+            "SampledForce" => ForcingSampler::Sampled {
+                times: required_list(data, "SampledForce", "time_samples", &time_spec())?,
+                forces: required_list(data, "SampledForce", "force_samples", &force_spec())?,
+            },
+            kind => {
+                return Err(InputDecodeError::new(
+                    FORCING_FUNCTION,
+                    None,
+                    DecodeFailure::UnsupportedKind {
+                        kind: kind.to_string(),
+                        owner: None,
+                    },
+                ));
+            }
         };
-        let scalar = |name: &str| field_ref(source, name).map(read_scalar_si).unwrap_or(0.0);
-        match type_name {
-            "StepForce" => ResolvedForcing::Step {
-                magnitude: scalar("magnitude"),
-                start_time: scalar("start_time"),
-            },
-            "HarmonicForce" => ResolvedForcing::Harmonic {
-                amplitude: scalar("amplitude"),
-                frequency: scalar("frequency"),
-                phase: scalar("phase"),
-            },
-            "ImpulseForce" => ResolvedForcing::Impulse {
-                impulse: scalar("impulse"),
-                time: scalar("time"),
-            },
-            "SampledForce" => ResolvedForcing::Sampled {
-                times: field_ref(source, "time_samples")
-                    .map(read_real_list)
-                    .unwrap_or_default(),
-                forces: field_ref(source, "force_samples")
-                    .map(read_real_list)
-                    .unwrap_or_default(),
-            },
-            _ => ResolvedForcing::Zero,
+        let kind = sampler.structure();
+        let direction = required_direction(data, kind, "direction")?;
+        Ok(Self { direction, sampler })
+    }
+}
+
+/// The required list field `key` of `data`, each entry read through `spec`.
+fn required_list(
+    data: &StructureInstanceData,
+    input: &'static str,
+    key: &'static str,
+    spec: &crate::arg_acceptance::ArgSpec,
+) -> Result<Vec<f64>, InputDecodeError> {
+    read_list(required_value(data, input, key)?, input, Some(key), spec)
+}
+
+impl ForcingSampler {
+    /// The `ForcingFunction` conformer this sampler was read from.
+    fn structure(&self) -> &'static str {
+        match self {
+            ForcingSampler::Step { .. } => "StepForce",
+            ForcingSampler::Harmonic { .. } => "HarmonicForce",
+            ForcingSampler::Impulse { .. } => "ImpulseForce",
+            ForcingSampler::Sampled { .. } => "SampledForce",
         }
     }
 
@@ -2099,18 +2620,17 @@ impl ResolvedForcing {
     /// step (only the `Impulse` discrete-pulse approximation needs it).
     fn sample(&self, t: f64, dt: f64) -> f64 {
         match self {
-            ResolvedForcing::Step {
+            ForcingSampler::Step {
                 magnitude,
                 start_time,
             } => step_force_at(*magnitude, *start_time, t),
-            ResolvedForcing::Harmonic {
+            ForcingSampler::Harmonic {
                 amplitude,
                 frequency,
                 phase,
             } => harmonic_force_at(*amplitude, *frequency, *phase, t),
-            ResolvedForcing::Impulse { impulse, time } => impulse_force_at(*impulse, *time, t, dt),
-            ResolvedForcing::Sampled { times, forces } => sampled_force_at(times, forces, t),
-            ResolvedForcing::Zero => 0.0,
+            ForcingSampler::Impulse { impulse, time } => impulse_force_at(*impulse, *time, t, dt),
+            ForcingSampler::Sampled { times, forces } => sampled_force_at(times, forces, t),
         }
     }
 }
@@ -2186,6 +2706,28 @@ pub(crate) struct TransientTrampolineRun {
     pub(crate) reused_setup: bool,
 }
 
+/// The stdlib fn [`run_transient_response`] implements, named in its decode
+/// diagnostics.
+const TRANSIENT_RESPONSE: &str = "transient_response";
+
+impl TransientTrampolineRun {
+    /// The run that fails `transient_response` on a decode error.
+    fn decode_failed(err: InputDecodeError) -> Self {
+        Self {
+            outcome: err.into_failed(TRANSIENT_RESPONSE),
+            reused_setup: false,
+        }
+    }
+}
+
+/// `transient_response`'s `(t_start, t_end, dt)`, each read as a Time.
+fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDecodeError> {
+    let time = |index: usize, input: &'static str| {
+        read_positional(positional(value_inputs, index, input)?, input, &time_spec())
+    };
+    Ok((time(2, "t_start")?, time(3, "t_end")?, time(4, "dt")?))
+}
+
 /// In-crate transient core behind [`solve_transient_response_trampoline`],
 /// adding the task-λ warm-state cache — reuse the pre-derived grid + per-mode
 /// integrators across calls whose [`TransientCacheKey`] matches — on top of
@@ -2194,8 +2736,9 @@ pub(crate) struct TransientTrampolineRun {
 /// setup was reused; the public trampoline takes only `.outcome`.
 ///
 /// Cache behaviour (mirrors `run_modal_analysis` / task κ):
-/// - Empty-forcing guard and degenerate-grid guard short-circuit WITHOUT
-///   donating a cache (those paths cannot form a valid `TransientCache`).
+/// - The input guards (Undef modal result, malformed modes, empty forcing,
+///   degenerate grid) fail WITHOUT donating a cache (those paths cannot form a
+///   valid `TransientCache`).
 /// - A cold call (no prior, or a key MISS) builds the grid + prepared
 ///   integrators fresh and donates them.
 /// - A warm hit (key HIT) reuses the cached `grid + prepared` and re-runs
@@ -2210,7 +2753,9 @@ pub(crate) struct TransientTrampolineRun {
 /// `reify-stdlib` dependency-free).
 ///
 /// CONVENTION (post-32218afeb6): all field reads use borrowed `&str` literal
-/// keys (e.g. `field_ref(mode, "frequency")`), NOT `.get(&"x".to_string())`.
+/// keys (e.g. `field_ref(src, "at")`), NOT `.get(&"x".to_string())`. The modes
+/// are not read field by field: they decode through
+/// [`decode_modal_result_modes`].
 pub(crate) fn run_transient_response(
     value_inputs: &[Value],
     prior_warm_state: Option<&OpaqueState>,
@@ -2232,23 +2777,30 @@ pub(crate) fn run_transient_response(
     // value_inputs = [modal_result, forcing, t_start, t_end, dt]
     let modal_result = value_inputs.first().cloned().unwrap_or(Value::Undef);
     let forcing = value_inputs.get(1).cloned().unwrap_or(Value::Undef);
-    let t_start = value_inputs.get(2).map(read_scalar_si).unwrap_or(0.0);
-    let t_end = value_inputs.get(3).map(read_scalar_si).unwrap_or(0.0);
-    let dt = value_inputs.get(4).map(read_scalar_si).unwrap_or(0.0);
+    let (t_start, t_end, dt) = match read_time_window(value_inputs) {
+        Ok(window) => window,
+        Err(err) => return TransientTrampolineRun::decode_failed(err),
+    };
 
-    // ── (1) missing-modal-result guard ───────────────────────────────────────
-    // modal_result is the primary positional input: Undef / non-ModalResult /
-    // ModalResult with empty modes all yield &[] from modal_result_modes, which
-    // would silently produce a zero-displacement history by summing over zero
-    // modes. Fire this guard first (even when forcing is also empty) so the
-    // diagnostic points at the root cause — the upstream modal solve — rather
-    // than the secondary empty-forcing symptom. Mirrors forcing_missing_outcome.
-    if modal_result_modes(&modal_result).is_empty() {
+    // ── (1) Undef-modal-result guard ─────────────────────────────────────────
+    // modal_result is the primary positional input, and an Undef one has no
+    // modes to superpose. Fire this guard first (even when forcing is also
+    // empty) so the diagnostic points at the missing input rather than the
+    // secondary empty-forcing symptom. Mirrors forcing_missing_outcome.
+    if matches!(modal_result, Value::Undef) {
         return TransientTrampolineRun {
             outcome: modal_result_missing_outcome(),
             reused_setup: false,
         };
     }
+
+    // ── (1b) the modes to superpose: a non-empty list, else malformed ────────
+    // A defined ModalResult with no modes would otherwise sum over zero modes
+    // into a silent all-zero history.
+    let modes: Vec<ModeParts> = match decode_modal_result_modes(&modal_result) {
+        Ok(modes) => modes,
+        Err(err) => return TransientTrampolineRun::decode_failed(err),
+    };
 
     // ── (2) empty-forcing guard (no cache — mirrors density guard) ────────────
     let sources = extract_forcing_sources(&forcing);
@@ -2264,22 +2816,18 @@ pub(crate) fn run_transient_response(
     // forcing projection, not the cached coefficients; the echoed modal_result
     // supplies them, so a key match over (freq, zeta, dt, t_range) fully certifies
     // the cached payload — mode shapes are explicitly excluded from the key).
-    let modes = modal_result_modes(&modal_result);
-    let shapes = extract_mode_shapes(&modal_result);
+    // A mode without a per-node shape (the lumped mechanism solve) projects no
+    // forcing.
+    let shapes: Vec<&[[f64; 3]]> = modes
+        .iter()
+        .map(|mode| mode.shape.as_deref().unwrap_or(&[]))
+        .collect();
 
     // Collect (frequency_hz, damping_ratio) pairs for the cache key; also used
-    // to compute omega below. Borrowed from the modal_result via field_ref.
+    // to compute omega below.
     let mode_params: Vec<(f64, f64)> = modes
         .iter()
-        .map(|mode| {
-            let freq = field_ref(mode, "frequency")
-                .map(read_scalar_si)
-                .unwrap_or(0.0);
-            let zeta = field_ref(mode, "damping_ratio")
-                .map(read_scalar_si)
-                .unwrap_or(0.0);
-            (freq, zeta)
-        })
+        .map(|mode| (mode.frequency_hz, mode.damping_ratio))
         .collect();
 
     // ── (4) cache lookup: try to reuse the grid + prepared integrators ────────
@@ -2301,17 +2849,10 @@ pub(crate) fn run_transient_response(
                     "E_TransientTimeGridDegenerate: the transient time parameters are \
                      degenerate (t_start = {t_start}, t_end = {t_end}, dt = {dt}); a \
                      uniform time grid requires dt > 0 and t_end ≥ t_start, so no \
-                     timesteps were generated and an empty displacement history is \
-                     returned.",
+                     timesteps were generated.",
                 ));
                 return TransientTrampolineRun {
-                    outcome: ComputeOutcome::Completed {
-                        result: degenerate_displacement_history(),
-                        new_warm_state: None,
-                        cost_per_byte: None,
-                        diagnostics: vec![diagnostic],
-                        structured_detail: vec![],
-                    },
+                    outcome: modal_failure(vec![diagnostic]),
                     reused_setup: false,
                 };
             }
@@ -2328,31 +2869,37 @@ pub(crate) fn run_transient_response(
 
     // ── (5) forcing projection (always, even on a cache HIT) ─────────────────
     // Per source: resolve node, direction, sample p_src(tⱼ) over the grid.
-    let mode0_shape: &[[f64; 3]] = shapes.first().map(Vec::as_slice).unwrap_or(&[]);
+    let mode0_shape: &[[f64; 3]] = shapes.first().copied().unwrap_or(&[]);
     struct SourceProjection {
         node: usize,
         dir: [f64; 3],
         samples: Vec<f64>,
     }
-    let projections: Vec<SourceProjection> = sources
-        .iter()
-        .map(|src| {
-            // Dispatch on the `at` Value: String → 3823 resolver; Selector →
-            // carried-topology resolution against the ModalResult's topology field
-            // → representative node (task 4122 R3b). Shares resolve_location_value
-            // with displacement_at so "force at <sel>" / "query at <sel>" agree.
-            let node = match field_ref(src, "at") {
-                Some(at_val) => resolve_location_value(at_val, Some(&modal_result), mode0_shape),
-                None => resolve_location_node("", mode0_shape),
-            };
-            let dir = field_ref(src, "direction")
-                .map(read_vec3)
-                .unwrap_or([0.0; 3]);
-            let resolved = ResolvedForcing::from_value(src);
-            let samples = grid.iter().map(|&t| resolved.sample(t, dt)).collect();
-            SourceProjection { node, dir, samples }
-        })
-        .collect();
+    let mut projections: Vec<SourceProjection> = Vec::with_capacity(sources.len());
+    for src in &sources {
+        let resolved = match ResolvedForcing::from_value(src) {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => continue,
+            Err(err) => return TransientTrampolineRun::decode_failed(err),
+        };
+        // Dispatch on the `at` Value: String → 3823 resolver; Selector →
+        // carried-topology resolution against the ModalResult's topology field
+        // → representative node (task 4122 R3b). Shares resolve_location_value
+        // with displacement_at so "force at <sel>" / "query at <sel>" agree.
+        let node = match field_ref(src, "at") {
+            Some(at_val) => resolve_location_value(at_val, Some(&modal_result), mode0_shape),
+            None => resolve_location_node("", mode0_shape),
+        };
+        let samples = grid
+            .iter()
+            .map(|&t| resolved.sampler.sample(t, dt))
+            .collect();
+        projections.push(SourceProjection {
+            node,
+            dir: resolved.direction.components(),
+            samples,
+        });
+    }
 
     // ── (6) per-mode integration (+ cancellation poll between modes) ──────────
     let mut mode_coords: Vec<Value> = Vec::with_capacity(modes.len());
@@ -2365,7 +2912,7 @@ pub(crate) fn run_transient_response(
             };
         }
 
-        let shape_i: &[[f64; 3]] = shapes.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        let shape_i: &[[f64; 3]] = shapes.get(i).copied().unwrap_or(&[]);
         let omega = 2.0 * PI * mode_params[i].0;
         let _ = (zeta, omega); // used via prepared[i] below
 
@@ -2428,13 +2975,8 @@ pub(crate) fn run_transient_response(
     } else {
         None
     };
-    let outcome = ComputeOutcome::Completed {
-        result,
-        new_warm_state: Some(state),
-        cost_per_byte,
-        diagnostics: Vec::new(),
-        structured_detail: vec![],
-    };
+    let outcome =
+        ComputeOutcome::completed_with_warm_state(result, Vec::new(), state, cost_per_byte);
     TransientTrampolineRun {
         outcome,
         reused_setup,
@@ -2448,7 +2990,7 @@ pub(crate) fn run_transient_response(
 ///   1. read `t_start/t_end/dt`, build the uniform grid (`uniform_time_grid`);
 ///   2. read each mode's `(ω = 2π·frequency, ζ = damping_ratio, Φ shape)`;
 ///   3. per forcing source: resolve its node (`resolve_location_node`), read its
-///      direction, and sample its scalar `p_src(tⱼ)` (`ResolvedForcing::sample`,
+///      direction, and sample its scalar `p_src(tⱼ)` (`ForcingSampler::sample`,
 ///      its invariant fields pre-resolved once per source);
 ///   4. project onto each mode: `f_i[j] = Σ_src (Φ_i[node]·dir)·p_src(tⱼ)`;
 ///   5. integrate each decoupled SDOF mode (`solve_modal_response`) → ξ_i(tⱼ);
@@ -2481,8 +3023,12 @@ pub fn solve_transient_response_trampoline(
 ///
 /// Lazy: only the queried node's time series is reconstructed — the full
 /// `n_nodes × n_times` displacement field is never materialized. Unlike the other
-/// modal trampolines this returns a non-struct `Value::List(Real)` (PRD §5.2). No
-/// warm state is donated (ι owns fn+dispatch; caching is λ's job).
+/// modal trampolines this returns a non-struct value: a `Value::List` of
+/// LENGTH-dimensioned `Value::Scalar`s in SI metres (PRD §5.2) — Length, not a
+/// bare Real, since #6094; WHY the reconstruction is metres is derived at the
+/// declaration, `reify-compiler/stdlib/modal_analysis.ri` ::
+/// `displacement_at`. No warm state is donated (ι owns fn+dispatch; caching is
+/// λ's job).
 pub fn displacement_at_trampoline(
     value_inputs: &[Value],
     _realization_inputs: &[RealizationReadHandle],
@@ -2495,18 +3041,40 @@ pub fn displacement_at_trampoline(
         Some(h) => h,
         None => return displacement_series_outcome(Vec::new()),
     };
+    match reconstruct_displacement_at(history, value_inputs) {
+        Ok(series) => displacement_series_outcome(series),
+        Err(err) => err.into_failed(DISPLACEMENT_AT),
+    }
+}
+
+/// The stdlib fn [`displacement_at_trampoline`] implements, named in its
+/// decode diagnostics.
+const DISPLACEMENT_AT: &str = "displacement_at";
+
+/// The queried node's displacement series `u(tⱼ)` of `history`, in SI metres.
+fn reconstruct_displacement_at(
+    history: &Value,
+    value_inputs: &[Value],
+) -> Result<Vec<f64>, InputDecodeError> {
     let location = value_inputs.get(1);
-    let direction = value_inputs.get(2).map(read_vec3).unwrap_or([0.0; 3]);
+    let direction =
+        read_direction(positional(value_inputs, 2, "direction")?, "direction", None)?.components();
 
     // The echoed ModalResult carries both the per-mode node shapes Φᵢ (Φᵢ[node]
     // supplies each projection coefficient) and — task 4122 R3b — the `topology`
-    // field a `Selector` location resolves against. Borrowed off the history.
+    // field a `Selector` location resolves against. Borrowed off the history. A
+    // present one decodes as transient_response's input does; an absent one
+    // reads as no modes (the DisplacementTimeHistory has no decode of its own).
     let modal_result = field_ref(history, "modal_result");
-    let shapes = match modal_result {
-        Some(mr) => extract_mode_shapes(mr),
+    let modes = match modal_result {
+        Some(mr) => decode_modal_result_modes(mr)?,
         None => Vec::new(),
     };
-    let mode0_shape: &[[f64; 3]] = shapes.first().map(Vec::as_slice).unwrap_or(&[]);
+    let shapes: Vec<&[[f64; 3]]> = modes
+        .iter()
+        .map(|mode| mode.shape.as_deref().unwrap_or(&[]))
+        .collect();
+    let mode0_shape: &[[f64; 3]] = shapes.first().copied().unwrap_or(&[]);
     // Dispatch on the location Value: String → 3823 resolver; Selector → carried-
     // topology resolution → representative node; absent → permissive antinode.
     let node = match location {
@@ -2525,453 +3093,1014 @@ pub fn displacement_at_trampoline(
 
     // The stored modal-coordinate matrix ξ_i(tⱼ) as Vec<Vec<f64>> (List<List<Real>>).
     let mode_coords: Vec<Vec<f64>> = match field_ref(history, "mode_coords") {
-        Some(Value::List(series)) => series.iter().map(read_real_list).collect(),
+        Some(Value::List(series)) => series
+            .iter()
+            .map(|coords| {
+                read_list(
+                    coords,
+                    "DisplacementTimeHistory",
+                    Some("mode_coords"),
+                    &dimensionless_spec(),
+                )
+            })
+            .collect::<Result<_, _>>()?,
         _ => Vec::new(),
     };
 
-    displacement_series_outcome(reconstruct_series(&coeffs, &mode_coords))
+    Ok(reconstruct_series(&coeffs, &mode_coords))
 }
 
-/// Wrap a reconstructed displacement series in a `ComputeOutcome::Completed`
-/// carrying a `Value::List(Real)` (PRD §5.2) — the non-struct result shape unique
-/// to `displacement_at`. No warm state / diagnostics (ι donates neither).
+/// Wrap a reconstructed displacement series in a Completed [`ComputeOutcome`]
+/// carrying a `Value::List` of LENGTH-dimensioned `Value::Scalar`s in SI metres
+/// (PRD §5.2) — the non-struct result shape unique to `displacement_at`, and the
+/// runtime counterpart of the `-> List<Length>` declaration at
+/// `stdlib/modal_analysis.ri` (#6094). No warm state / diagnostics (ι donates
+/// neither).
 fn displacement_series_outcome(series: Vec<f64>) -> ComputeOutcome {
-    ComputeOutcome::Completed {
-        result: Value::List(series.into_iter().map(Value::Real).collect()),
-        new_warm_state: None,
-        cost_per_byte: None,
-        diagnostics: Vec::new(),
-        structured_detail: vec![],
+    ComputeOutcome::completed(
+        Value::List(crate::compute_targets::scalar_list(
+            &series,
+            DimensionVector::LENGTH,
+        )),
+        Vec::new(),
+    )
+}
+
+/// Read the per-material hysteretic loss factor η off a material value.
+///
+/// `Some(η)` means "this material conforms to `trait Damped`
+/// (`param loss_factor : Real`, `crates/reify-compiler/stdlib/materials_fea.ri`,
+/// task #6877) and here is its loss factor". `None` means "this material does
+/// NOT carry a usable loss factor" — which is the trigger for the
+/// `E_ModalDampingMaterialNotDamped` rejection in [`run_modal_analysis`], not a
+/// value to substitute a default for.
+///
+/// NON-DEFENSIVE ON PURPOSE. The `ElasticMaterial` decoder treats a missing
+/// `youngs_modulus` / `poisson_ratio` as a malformed input, because the
+/// type-checker guarantees both on any real `ElasticMaterial`. Here the
+/// absence is the signal, and that is measured:
+/// `modal_analysis(material : ElasticMaterial, …)` does NOT require `Damped`, so
+/// a `structure def PlainSteel : ElasticMaterial { … }` type-checks, evaluates
+/// clean, and reaches this fn with no `loss_factor` at all. The absence is a
+/// real, reachable, author-caused condition and IS the signal — folding it to
+/// `0.0` would reconstruct exactly the silent ζ = 0 that PRD §C6 forbids.
+///
+/// The `Option` also keeps a genuinely-undamped CONFORMER (`loss_factor = 0.0` →
+/// `Some(0.0)`, accepted) distinct from a NON-conformer (`None`, rejected) — a
+/// distinction a bare `f64` cannot carry.
+///
+/// `loss_factor : Real` reads through `dimensionless_spec` at
+/// `Damped.loss_factor`, under the one refusal rule: a present value the spec
+/// refuses (a dimensioned `Scalar`, a non-number) is an `Err` naming that path,
+/// never a silent non-conformer, and an `Undef` one is unresolved. A negative
+/// or non-finite η is `None` — `trait Damped`'s `constraint loss_factor >= 0`
+/// is the CHECK-time gate on the author surface, but a hand-built runtime value
+/// can carry a NaN past it, and a NaN ζ must not reach `Mode.damping_ratio`.
+fn extract_loss_factor(material: &Value) -> Result<Option<f64>, InputDecodeError> {
+    let Value::StructureInstance(data) = material else {
+        return Ok(None);
+    };
+    match required_field(data, "Damped", "loss_factor", &dimensionless_spec()) {
+        Ok(eta) => Ok((eta.is_finite() && eta >= 0.0).then_some(eta)),
+        Err(InputDecodeError {
+            failure: DecodeFailure::Missing,
+            ..
+        }) => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
-/// Read an SI scalar magnitude from a numeric `Value`, tolerating the runtime
-/// spellings a stdlib numeric field takes: `Scalar { si_value }` (dimensioned —
-/// geometry, density, E), `Real`, and `Int`. Non-numeric values read as `0.0`
-/// (the upstream type-checker guarantees the shape; this is a defensive floor,
-/// not a validation point — mirrors buckling's permissive scalar reads).
-fn read_scalar_si(val: &Value) -> f64 {
-    match val {
-        Value::Scalar { si_value, .. } => *si_value,
-        Value::Real(r) => *r,
-        Value::Int(n) => *n as f64,
-        _ => 0.0,
-    }
+/// The per-solve damping contributions [`run_modal_analysis`] applies, resolved
+/// ONCE from the options and the material before any expensive work runs.
+///
+/// Two INDEPENDENT contributions, summed per mode:
+///   `zeta_material` — the modal-strain-energy term, MODE-INDEPENDENT across the
+///                     FLEXIBLE band on this path (see [`plan_modal_damping`]
+///                     for why);
+///   `(alpha, beta)` — the Rayleigh coefficients, mode-dependent through ω.
+///
+/// The plan carries COEFFICIENTS ONLY; it does not own the near-zero-ω floor.
+/// `total_damping_ratio` does, and it floors BOTH contributions together — so
+/// `zeta_material` being mode-independent is a statement about the flexible
+/// band, NOT a licence to add it unguarded. Why the material half is floored
+/// too is argued once, on that function's doc.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ModalDampingPlan {
+    zeta_material: f64,
+    alpha: f64,
+    beta: f64,
 }
 
-/// Extract `IsotropicElastic { youngs_modulus, poisson_ratio }` from the
-/// material StructureInstance (`youngs_modulus : Scalar<Pressure>`,
-/// `poisson_ratio : Real`). Missing fields read as `0.0` via [`read_scalar_si`]
-/// (defensive; the type-checker guarantees presence for a real ElasticMaterial).
-fn extract_isotropic_material(val: &Value) -> IsotropicElastic {
-    let mut youngs_modulus = 0.0;
-    let mut poisson_ratio = 0.0;
-    if let Value::StructureInstance(data) = val {
-        if let Some(v) = data.fields.get("youngs_modulus") {
-            youngs_modulus = read_scalar_si(v);
+/// Resolve the damping descriptor plus the material's loss factor into a
+/// [`ModalDampingPlan`] (task #6878, PRD leaf β).
+///
+/// ## The B4 argument, structurally
+///
+/// For every PRE-EXISTING descriptor this returns `zeta_material == 0.0` and an
+/// `(alpha, beta)` pair that is bit-for-bit what the pre-#6878 Rayleigh-only
+/// read returned. The per-mode expression therefore reduces to exactly the landed
+/// one, and `NoDamping` / `RayleighDamping` results are byte-identical. That is
+/// a property of this table, not of a test — but it is also pinned by
+/// `trampoline_composes_material_damping_additively_with_extra` and by the
+/// author-surface `material_damping_leaves_nodamping_and_rayleigh_byte_identical`.
+///
+/// ## Why ζ_material is MODE-INDEPENDENT here
+///
+/// [`run_modal_analysis`] reads exactly ONE material (`value_inputs[0]`), which
+/// is PRD §C5's degenerate case: the energy ratio collapses to 1 for any mode
+/// shape whatsoever, giving ζ = η/2 exactly. The derivation is written out once,
+/// author-facing, on `structure def MaterialDamping`
+/// (`crates/reify-compiler/stdlib/modal_analysis.ri`) — including the
+/// FLEXIBLE-band qualifier — and is not repeated here.
+///
+/// What IS owned here is the implementation choice: that identity is realized as
+/// an algebraic short-circuit rather than by summing per-element SE_e. The sum
+/// would add per-element work, re-derive element matrices outside
+/// `assemble_modal_km`, produce the same number to fp rounding, and introduce
+/// accumulation error into an assertion whose whole point is exactness. The
+/// heterogeneous case — where the ratio is genuinely ≠ 1 and ζ genuinely varies
+/// by mode — is a later leaf of the same PRD and is deliberately not implemented
+/// here.
+///
+/// ## Returns diagnostics alongside the plan
+///
+/// Both the `Material { extra }` arm and the `Unsupported` arm can discover a
+/// declared damping intent this trampoline cannot honour, and dropping either
+/// silently would reintroduce INV-SF-3 — one level down from where #6875 closed
+/// it, and one level up, respectively. Those warnings are returned here rather
+/// than pushed to a shared buffer so this fn stays a pure function of its two
+/// inputs — which is what lets it be hoisted above the mesh build and the cache
+/// lookup without ordering hazards. [`run_modal_analysis`] merges them at a
+/// single, deterministic point.
+///
+/// ## The conformance rejection lives HERE, not at the call site
+///
+/// `MaterialDamping` over a material carrying no usable η has no honest answer,
+/// so this fn returns `Err(material_not_damped_outcome(…))` and the producer
+/// short-circuits on it. Expressing the missing η AS the rejection is what makes
+/// the silent-ζ = 0 reconstruction unrepresentable: there is no `unwrap_or(0.0)`
+/// floor to fall through, and no second call site that has to replicate a guard
+/// to keep this one correct. A future producer that starts calling this fn
+/// inherits the rejection rather than having to remember it.
+///
+/// `clippy::result_large_err` is allowed for the same reason its sibling guard
+/// [`require_mass_density`] allows it, and deliberately by the same
+/// mechanism so the two read alike: the `Err` carries a [`ComputeOutcome`] that
+/// [`run_modal_analysis`] returns BY VALUE and consumes immediately (the whole
+/// compute contract traffics in by-value `ComputeOutcome`), so boxing this
+/// transient rejection would add an allocation on a path that is about to return
+/// anyway, for no benefit — and would leave the file's two short-circuit guards
+/// gratuitously different in shape.
+#[allow(clippy::result_large_err)]
+fn plan_modal_damping(
+    damping: &DampingKind,
+    material: &Value,
+) -> Result<(ModalDampingPlan, Vec<Diagnostic>), ComputeOutcome> {
+    const UNDAMPED: ModalDampingPlan = ModalDampingPlan {
+        zeta_material: 0.0,
+        alpha: 0.0,
+        beta: 0.0,
+    };
+    let no_diagnostics = Vec::new();
+    Ok(match damping {
+        DampingKind::Absent | DampingKind::NoDamping => (UNDAMPED, no_diagnostics),
+        &DampingKind::Rayleigh { alpha, beta } => (
+            ModalDampingPlan {
+                zeta_material: 0.0,
+                alpha,
+                beta,
+            },
+            no_diagnostics,
+        ),
+        // A TOP-LEVEL descriptor this trampoline does not implement. The plan is
+        // the undamped triple exactly as before #6878 — but no longer SILENTLY
+        // so. `run_mechanism_modal` has degraded loudly here since #6875
+        // (`W_MechanismModalUnsupportedDamping`), and once the `extra` slot below
+        // started warning for a nested unsupported descriptor, staying mute for
+        // the top-level one made the FEA path inconsistent with both its sibling
+        // producer and with itself. The numbers are unchanged; only the silence
+        // is (INV-SF-3).
+        //
+        // Distinct code from `W_ModalDampingUnsupportedExtra`, and deliberately
+        // NOT a prefix of it, so a `contains` assertion cannot conflate the two
+        // altitudes.
+        DampingKind::Unsupported(type_name) => (
+            UNDAMPED,
+            vec![Diagnostic::warning(format!(
+                "W_ModalDampingUnsupportedDescriptor: ModalOptions.damping is a \
+                 `{type_name}` descriptor, which the FEA `modal_analysis` \
+                 trampoline does not implement. Every Mode.damping_ratio is \
+                 reported as 0 for this solve and ModalResult.damping still echoes \
+                 the `{type_name}` descriptor you supplied — the declared damping \
+                 intent is NOT applied. Only `NoDamping()`, \
+                 `RayleighDamping(alpha, beta)` (ζ = (α + β·ω²)/(2·ω)) and \
+                 `MaterialDamping(extra)` (ζ = ½·(Σ_e η_e·SE_e)/(Σ_e SE_e) + \
+                 ζ_extra) are honored on this path."
+            ))],
+        ),
+        DampingKind::Material { extra } => {
+            // THE conformance decision, made here and nowhere else: a material
+            // with no usable η cannot answer the modal-strain-energy question
+            // this descriptor asks, and `Err` is the only honest reply. Folding
+            // `None` to 0.0 here would be precisely the silent ζ = 0 PRD §C6
+            // forbids, reconstructed inside the fn built to prevent it.
+            let Some(eta) =
+                extract_loss_factor(material).map_err(|err| err.into_failed(MODAL_ANALYSIS))?
+            else {
+                return Err(material_not_damped_outcome(material_type_name(material)));
+            };
+            let mut diagnostics = Vec::new();
+            let (alpha, beta) = match **extra {
+                DampingKind::Rayleigh { alpha, beta } => (alpha, beta),
+                DampingKind::Absent | DampingKind::NoDamping => (0.0, 0.0),
+                // A descriptor we cannot honour in `extra` position. The MSE
+                // half IS applied — a PARTIAL degrade, not a failure — so this
+                // is a Warning rather than the Error
+                // `E_ModalDampingMaterialNotDamped` uses. Without it the
+                // trait-typed `extra` slot would silently drop a declared
+                // additive intent: the INV-SF-3 shape #6875 was filed to
+                // eliminate one level up, reintroduced one level down.
+                //
+                // A NESTED `MaterialDamping` warns identically rather than
+                // recursing into a second η/2 term: additive composition of a
+                // descriptor with itself is not a defined semantics (PRD §C5),
+                // and silently doubling ζ would be a worse answer than
+                // declining with a warning.
+                //
+                // Message shape deliberately follows
+                // `W_MechanismModalUnsupportedDamping` — same "the declared
+                // intent is NOT applied" honesty framing — so the two damping
+                // degrades read as one family.
+                ref unhonored => {
+                    let type_name = match unhonored {
+                        DampingKind::Unsupported(name) => name.clone(),
+                        DampingKind::Material { .. } => "MaterialDamping".to_string(),
+                        // Unreachable: the two arms above cover every other
+                        // variant. Named rather than `unreachable!()` so a future
+                        // variant degrades loudly instead of panicking a solve.
+                        other => format!("{other:?}"),
+                    };
+                    diagnostics.push(Diagnostic::warning(format!(
+                        "W_ModalDampingUnsupportedExtra: MaterialDamping.extra is a \
+                         `{type_name}` descriptor, which this trampoline does not \
+                         implement as an additive companion. The modal-strain-energy \
+                         half IS applied (ζ_i = ½·(Σ_e η_e·SE_e)/(Σ_e SE_e), which \
+                         for this single-material model is η/2), but the `extra` half \
+                         contributes 0 — the declared additive total is NOT what you \
+                         get. Only `RayleighDamping(alpha, beta)` (ζ = (α + β·ω²)/(2·ω)) \
+                         and `NoDamping()` are honored in `extra` position; \
+                         `NoDamping()` is the default and means \"no additive \
+                         companion\". Note that nesting `MaterialDamping` inside \
+                         `extra` is not a defined composition — a descriptor cannot \
+                         compose additively with itself."
+                    )));
+                    (0.0, 0.0)
+                }
+            };
+            (
+                ModalDampingPlan {
+                    zeta_material: eta / 2.0,
+                    alpha,
+                    beta,
+                },
+                diagnostics,
+            )
         }
-        if let Some(v) = data.fields.get("poisson_ratio") {
-            poisson_ratio = read_scalar_si(v);
-        }
-    }
-    IsotropicElastic {
-        youngs_modulus,
-        poisson_ratio,
-    }
+    })
 }
 
-/// Extract the eigensolver knobs `(n_modes, tol, max_iters, sigma)` from a
-/// `ModalOptions` StructureInstance, falling back to the PRD §4.3 defaults
-/// (`n_modes = 10`, `tol = 1e-9`, `max_iters = 200`, `sigma = 0`) when the value
-/// is not a StructureInstance or a field is missing / malformed. Mirrors
-/// buckling's `extract_buckling_options`.
-fn extract_eigen_knobs(val: &Value) -> (usize, f64, usize, f64) {
-    let default_n_modes = 10_usize;
-    let default_tol = 1e-9_f64;
-    let default_max_iters = 200_usize;
-    let default_sigma = 0.0_f64;
-
-    let data = match val {
-        Value::StructureInstance(d) => d,
-        _ => {
-            return (
-                default_n_modes,
-                default_tol,
-                default_max_iters,
-                default_sigma,
-            );
-        }
-    };
-    let n_modes = match data.fields.get("n_modes") {
-        Some(Value::Int(n)) => (*n).max(1) as usize,
-        _ => default_n_modes,
-    };
-    let tol = match data.fields.get("tol") {
-        Some(Value::Real(r)) if r.is_finite() && *r > 0.0 => *r,
-        _ => default_tol,
-    };
-    let max_iters = match data.fields.get("max_iters") {
-        Some(Value::Int(n)) => (*n).max(1) as usize,
-        _ => default_max_iters,
-    };
-    let sigma = match data.fields.get("sigma") {
-        Some(Value::Real(r)) if r.is_finite() => *r,
-        _ => default_sigma,
-    };
-    (n_modes, tol, max_iters, sigma)
-}
-
-/// Extract the unit excitation `reference_direction` (along which per-mode
-/// participation mass is projected) from a `ModalOptions` StructureInstance.
-/// Reads the `Value::Vector` field's three components (each via
-/// [`read_scalar_si`]) and normalizes to a unit vector — realizing the
-/// `reference_direction.norm() > 0` invariant deferred from the structure-def to
-/// this trampoline (modal_analysis.ri:382-389). A missing / degenerate
-/// (zero-norm) direction falls back to the slender bending default `[0, 0, 1]`.
-fn extract_reference_direction(val: &Value) -> [f64; 3] {
-    let default_dir = [0.0, 0.0, 1.0];
-    let raw = match val {
-        Value::StructureInstance(data) => match data.fields.get("reference_direction") {
-            Some(Value::Vector(items)) if items.len() == 3 => [
-                read_scalar_si(&items[0]),
-                read_scalar_si(&items[1]),
-                read_scalar_si(&items[2]),
-            ],
-            _ => return default_dir,
-        },
-        _ => return default_dir,
-    };
-    let norm = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
-    if norm > 0.0 {
-        [raw[0] / norm, raw[1] / norm, raw[2] / norm]
-    } else {
-        default_dir
-    }
-}
-
-/// Extract the Rayleigh damping coefficients `(α, β)` from a `ModalOptions`
-/// StructureInstance's `damping` field. A `RayleighDamping { alpha, beta }`
-/// StructureInstance yields its coefficients; `NoDamping` (or any other shape)
-/// yields `(0, 0)` — the undamped case (ζ_i = 0 for every mode). The
-/// discriminator is the runtime `type_name`, matching the SIR-α nominal type-tag
-/// the structure-defs document.
-fn extract_damping(val: &Value) -> (f64, f64) {
-    if let Value::StructureInstance(data) = val
-        && let Some(Value::StructureInstance(damping)) = data.fields.get("damping")
-        && damping.type_name == "RayleighDamping"
-    {
-        let alpha = damping
-            .fields
-            .get("alpha")
-            .map(read_scalar_si)
-            .unwrap_or(0.0);
-        let beta = damping
-            .fields
-            .get("beta")
-            .map(read_scalar_si)
-            .unwrap_or(0.0);
-        return (alpha, beta);
-    }
-    (0.0, 0.0)
-}
-
-/// Extract the requested finite-element order from a `ModalOptions`
-/// StructureInstance's `element_order` field.
+/// Build the homogeneous Dirichlet BCs from the `boundary_conditions` supports.
 ///
-/// An `ElementOrder.P2` enum value (runtime `Value::Enum { variant: "P2", .. }`)
-/// selects [`ElementOrder::P2`] — the quadratic 10-node-tet path that resolves
-/// bending curvature (task 4066). Everything else — a missing field, a non-enum
-/// value, or the explicit `ElementOrder.P1` — defaults to [`ElementOrder::P1`],
-/// keeping the constant-strain path and every existing P1 fixture/test bit-for-bit
-/// unchanged (matching `ModalOptions.element_order`'s declared `ElementOrder.P1`
-/// default). Mirrors [`extract_damping`]'s match-then-default defensive field read;
-/// the enum is discriminated solely by its `variant` tag, the runtime
-/// representation of an `ElementOrder` value (reify-ir `Value::Enum`).
-fn extract_element_order(val: &Value) -> ElementOrder {
-    if let Value::StructureInstance(data) = val
-        && let Some(Value::Enum { variant, .. }) = data.fields.get("element_order")
-        && variant == "P2"
-    {
-        return ElementOrder::P2;
-    }
-    ElementOrder::P1
-}
-
-/// Build the homogeneous Dirichlet BCs from the `boundary_conditions` faces.
+/// Realization is **per named face and KIND-AWARE** (task 6663): EVERY support
+/// contributes constraints on its own target face, and what it constrains there
+/// is decided by the support's `type_name` (via [`face_realization`]), not by how
+/// many supports the model happens to carry.
 ///
-/// Two realizations, discriminated by the named faces (design_decision #1; the
-/// `Part`/`Support`-topology channel that would carry richer BC intent has not
-/// landed, so the support *targets* encode the configuration):
+///   • **`FixedSupport` (and every other support kind)** — clamp all three
+///     translational DOFs on every mesh node of the named face
+///     (`"x_min"`/`"x_max"`/`"y_min"`/`"y_max"`/`"z_min"`/`"z_max"`). This is the
+///     cantilever root clamp (step-16), and — with BOTH end faces named — the
+///     genuine clamped-clamped beam.
 ///
-///   • **Simply-supported (pin-pin)** — both beam-axis end faces (`"x_min"` AND
-///     `"x_max"`) are named (the `simply_supported_beam_modes.ri` two-support
-///     fixture). Delegates to [`simply_supported_pin_pin_bcs`]: pin only the
-///     transverse (Z) DOF on both end faces + minimal axial/lateral anchors, so
-///     the bending rotation stays free and the modes follow the `(nπ)²`
-///     simply-supported family (NOT fixed-fixed).
+///   • **`PinnedSupport`** — a simple support: pin the transverse (Z) DOF on
+///     every node of the named face plus the lateral (Y) DOF at the face's
+///     neutral-axis node, leaving both bending rotations free (see
+///     [`FaceRealization::PinTransverse`]) — but ONLY on a beam-axis end face of
+///     a model whose supports name another distinct recognized face. A lone or
+///     non-beam-axis pinned face clamps instead, matching
+///     `PinnedOnTetEquivalentToFixed`; see [`face_realization`] for why that
+///     scoping is load-bearing.
 ///
-///   • **Clamp the named face(s)** — any other target set (the cantilever's lone
-///     `"x_min"` support). Every mesh node on each named face
-///     (`"x_min"`/`"x_max"`/`"y_min"`/`"y_max"`/`"z_min"`/`"z_max"`) has all three
-///     translational DOFs clamped — the cantilever root clamp (step-16).
+///   • **Simply-supported (pin-pin) special case** — when BOTH beam-axis end
+///     faces (`"x_min"` AND `"x_max"`) are named AND every support naming an end
+///     face is `PinnedSupport`, both end faces are simple supports and nothing
+///     else restrains the beam axially, so ONE axial anchor is added
+///     ([`pin_pin_axial_anchor`]). It re-interprets nothing: every face,
+///     including the two ends, is realized per-face exactly as in any other
+///     configuration.
+///
+///   • **`PointSupport`s** (task 7189) — the three translational DOFs of every
+///     node in each point's patch, unioned on top of the face realization.
+///     Points name no face, so they never enter `targets` and never give a
+///     face [`FaceCompany`]: adding one cannot re-realize a pinned end face.
+///
+/// **Why the kind matters here, even though a face-pin equals a face-clamp on a
+/// solid tet body** (`reify-solver-elastic/src/shell_boundary.rs:133-140`,
+/// `(Tet, Pinned) => (3, 3, PinnedOnTetEquivalentToFixed)`): that equivalence is
+/// about a *single* face's DOF count in the static path. Two fully-clamped END
+/// FACES are a genuinely different STRUCTURE from two pinned ones — the
+/// clamped-clamped fundamental is `(4.730041/π)² = 2.267×` the simply-supported
+/// one. Until task 6663 this function discriminated on the target face NAMES
+/// only and threw the kind away, so two `FixedSupport`s silently produced the
+/// bit-identical pinned-pinned BC set (measured: 391.049 Hz for both, against
+/// the clamped-clamped analytic 900.7 Hz).
 ///
 /// Takes only the node coordinates (`&[[f64; 3]]`) of the discretization the
-/// trampoline hands to [`solve_modal_core`] — BC selection is coordinate-only and
+/// trampoline hands to [`assemble_modal_km`] — BC selection is coordinate-only and
 /// never touches element connectivity, so the node slice is the whole contract
 /// (no half-populated `BeamMesh` sentinel needed for the P2 path). The DOF indices
 /// line up with the solve's mesh because both index the same node set.
 /// `length`/`width`/`height` still parameterize the face-coordinate thresholds.
-/// Duplicate DOFs (a corner shared by two named faces) are harmless —
-/// `solve_modal_core` records constraints idempotently.
+///
+/// The returned vector is **sorted by `dof` and deduplicated**. A corner node
+/// shared by two named faces is visited once per face, so the raw union repeats
+/// that node's DOFs. That is harmless for the modal solve itself
+/// (`eigensolve_modal` records constraints idempotently via `is_constrained`),
+/// but the same shape debug-PANICS in `apply_dirichlet_row_elimination`
+/// (`reify-solver-elastic/src/boundary/dirichlet.rs:175-188`, "duplicate
+/// DirichletBc dof"), so the uniqueness is part of this function's contract
+/// rather than a downstream consumer's problem. Every BC here is homogeneous
+/// (`value: 0.0`), so deduplicating by `dof` alone loses nothing.
+///
+/// # Diagnostics
+///
+/// Returns a [`DirichletRealization`], not a bare vector, because the
+/// `PinnedSupport` realization decision depends on whether the model's
+/// supports name ANOTHER DISTINCT RECOGNIZED face, and would otherwise be
+/// invisible: naming or un-naming a second face elsewhere on the body
+/// silently re-realizes a pinned beam end (clamp ⇄ simple support), and the
+/// author's only observable would be a frequency that moved. Every such face
+/// therefore carries one `I_ModalPinnedFaceRealization` `Severity::Info`
+/// diagnostic naming what it was realized as AND why — see
+/// [`pinned_end_face_realization_diagnostics`]. Numbers are unaffected; this
+/// is a reporting channel only.
 fn build_dirichlet_bcs(
-    options: &Value,
+    targets: &[(SupportKind, String)],
+    points: &[PointTarget],
+    nodes: &[[f64; 3]],
+    length: f64,
+    width: f64,
+    height: f64,
+) -> DirichletRealization {
+    // Each target's realization is decided from its own [`FaceCompany`] — a
+    // face-LOCAL fact, not a model-wide count. Two hazards fall out of that one
+    // choice, and both are mechanism classes:
+    //
+    //   * A support whose target names NO recognized face constrains nothing
+    //     (`per_face_bcs` skips it through this same [`face_bound`] predicate),
+    //     so it must not give another face company — otherwise a typo'd name
+    //     flips a `PinnedSupport` on a beam end from a clamp to a lone simple support,
+    //     turning a well-posed cantilever into a mechanism. Pinned by
+    //     `build_dirichlet_bcs_ignores_supports_that_name_no_face`.
+    //   * DUPLICATES collapse. `[Pinned("x_min"), Pinned("x_min")]` — the
+    //     ordinary copy-paste authoring error — names ONE face twice, and a
+    //     face cannot be its own company, so it stays `Alone`, restoring the
+    //     pre-6663 cantilever instead of flipping to a lone simple support —
+    //     a mechanism, reported under a mere `W_ModalRigidBodyMode` Warning.
+    //     Pinned by
+    //     `build_dirichlet_bcs_ignores_duplicate_face_targets`.
+    //
+    // `PinTransverse` can fire ONLY when a beam-axis end face has another
+    // DISTINCT face's company — and every such configuration is well posed:
+    // the pin-pin special case below (both ends simple supports, one axial
+    // anchor added), a propped cantilever (the other end `Fixed`, hence fully
+    // clamped), or an end pin plus a non-end face, which always clamps (see
+    // [`face_realization`]). So this closes the transverse-pin mechanism class
+    // outright rather than documenting it as a residual.
+    // `solve_generalized_eigen`'s singular-K fallback remains the backstop for
+    // a singular K_free arriving by any other route.
+    //
+    // All three shapes are pinned by tests, so the argument cannot rot silently:
+    // the pin-pin case and the propped cantilever by
+    // `build_dirichlet_bcs_discriminates_support_kind` (i)/(iv), and the third —
+    // where the whole argument rests on the non-end face being a FULL clamp — by
+    // `build_dirichlet_bcs_pins_transversely_only_on_a_supported_beam_end` (iii).
+    //
+    // A face's company is still something the author did not write on the
+    // support, which is why every pinned end face also reports what it was
+    // realized as: see [`pinned_end_face_realization_diagnostics`].
+
+    // Resolve every support's `FaceCompany` up front — ONCE per target — so
+    // the per-face realization below and the diagnostics after it read the
+    // exact same fact instead of each deriving their own; see
+    // `pinned_end_face_realization_diagnostics`'s "One pass, two consumers".
+    let companies: Vec<FaceCompany> = targets
+        .iter()
+        .map(|(_, target)| face_company(target, targets))
+        .collect();
+    let faces: Vec<(FaceRealization, &str)> = targets
+        .iter()
+        .zip(companies.iter())
+        .map(|((kind, target), company)| {
+            (face_realization(*kind, target, company), target.as_str())
+        })
+        .collect();
+
+    // Simply-supported (pin-pin) special case: BOTH beam-axis end faces named,
+    // and every support naming an end face is Pinned. A single `FixedSupport`
+    // among them makes this a clamped or propped configuration instead. Each
+    // pinned end has the other as company, so both are already `PinTransverse`
+    // simple supports; the special case only adds the axial anchor.
+    let names_face = |face: &str| targets.iter().any(|(_, t)| t == face);
+    let end_face_supports_all_pinned = targets
+        .iter()
+        .filter(|(_, t)| is_beam_axis_end_face(t))
+        .all(|(kind, _)| *kind == SupportKind::Pinned);
+    let simply_supported =
+        names_face("x_min") && names_face("x_max") && end_face_supports_all_pinned;
+    let diagnostics =
+        pinned_end_face_realization_diagnostics(targets, &companies, simply_supported);
+
+    let mut bcs = per_face_bcs(&faces, nodes, length, width, height);
+    if simply_supported {
+        bcs.push(pin_pin_axial_anchor(nodes, height));
+    }
+    bcs.extend(
+        point_support::point_support_dofs(points, nodes)
+            .into_iter()
+            .map(|dof| DirichletBc { dof, value: 0.0 }),
+    );
+    DirichletRealization {
+        bcs: normalize_bcs(bcs),
+        diagnostics,
+    }
+}
+
+/// What [`build_dirichlet_bcs`] realized: the Dirichlet set itself, plus the
+/// advisory diagnostics explaining any realization the author cannot read off
+/// their own declaration.
+///
+/// A struct rather than a bare `Vec<DirichletBc>` because the `PinnedSupport`
+/// realization is decided per-face via [`face_company`], so the two halves
+/// must be produced from the SAME per-target [`FaceCompany`] vector:
+/// [`build_dirichlet_bcs`] computes it once and shares it with
+/// [`pinned_end_face_realization_diagnostics`], so the note cannot drift from
+/// the DOFs that were actually emitted — a sibling function recomputing the
+/// decision from scratch is precisely the silent-BC-reinterpretation class
+/// task 6663 exists to close.
+struct DirichletRealization {
+    /// The homogeneous Dirichlet set: sorted by `dof` and deduplicated.
+    bcs: Vec<DirichletBc>,
+    /// `Severity::Info` notes about context-dependent realizations. Empty for
+    /// every model whose supports are all `FixedSupport`, and for every
+    /// `PinnedSupport` that names no beam-axis end face — those realizations are
+    /// unconditional and need no explanation.
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// What a `PinnedSupport` on a beam-axis end face is realized as whenever it is
+/// not clamped ([`FaceRealization::PinTransverse`]), in the words every
+/// `I_ModalPinnedFaceRealization` note uses — spelled once so the three notes
+/// cannot drift apart from each other or from the realized DOFs.
+const PINNED_BEAM_END_REALIZATION: &str = "a transverse (Z) pin across the face plus a lateral \
+     (Y) anchor at its neutral-axis node — the simply-supported beam idealization, both bending \
+     rotations free";
+
+/// One `I_ModalPinnedFaceRealization` `Severity::Info` diagnostic per DISTINCT
+/// beam-axis end face carrying a `PinnedSupport`, naming what that face was
+/// realized as and WHY.
+///
+/// # Why this exists
+///
+/// [`face_realization`] decides what a `PinnedSupport` on a beam end constrains
+/// from whether the model's supports name another distinct recognized face,
+/// i.e. from something the author did NOT write on that support. Going from
+/// `[Pinned("x_min")]` to `[Pinned("x_min"), Fixed("y_min")]` re-realizes
+/// x_min from a full 3-DOF clamp to a simple support (a transverse Z pin plus
+/// a lateral Y anchor), and vice versa on removal — a change of idealization
+/// on a face that was never edited.
+/// Without a diagnostic the only observable is a frequency that moved, which
+/// is the same silent-BC-reinterpretation failure mode this task closes,
+/// merely narrowed from "the kind is ignored" to "the kind is read in a
+/// context you cannot see".
+///
+/// The scoping argument in [`face_realization`] stands: no reachable
+/// `PinTransverse` configuration is a mechanism. This does not change any
+/// number; it puts the face-company-dependence in the same diagnostic stream
+/// the rest of the modal solve reports through, so the flip is legible in
+/// BOTH directions (pinned as a simple support, and pinned-therefore-clamped).
+///
+/// # One pass, two consumers
+///
+/// `companies` is the SAME per-target [`FaceCompany`] vector
+/// [`build_dirichlet_bcs`] computed to decide the DOFs (`face_company` is
+/// called once per target, there, not here), so the message below is read
+/// off the exact fact that drove the realization rather than a second call
+/// to `face_company` that could in principle disagree. `WithAnotherFace`'s
+/// payload is also what lets the message name the specific other face
+/// (review suggestion 4), instead of merely asserting that one exists.
+///
+/// # What is reported, and what is not
+///
+/// One note per distinct face, not per support: `[Pinned("x_min"),
+/// Pinned("x_min")]` is one face (the same `face_bound` predicate the decision
+/// itself reads, so the message can never disagree with the decision it
+/// describes) and gets one note. `FixedSupport` is silent — it clamps
+/// unconditionally, so there is nothing context-dependent to explain. A
+/// `PinnedSupport` on a NON-end face is silent for the same reason (it always
+/// clamps). A `PinnedSupport` whose target names no recognized face is silent
+/// because it selects nothing at all.
+fn pinned_end_face_realization_diagnostics(
+    targets: &[(SupportKind, String)],
+    companies: &[FaceCompany],
+    simply_supported: bool,
+) -> Vec<Diagnostic> {
+    let mut seen: BTreeSet<(usize, bool)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for ((kind, target), company) in targets.iter().zip(companies.iter()) {
+        if *kind != SupportKind::Pinned || !is_beam_axis_end_face(target) {
+            continue;
+        }
+        let Some(bound) = face_bound(target) else {
+            continue;
+        };
+        if !seen.insert(bound) {
+            continue;
+        }
+        let message = if simply_supported {
+            format!(
+                "I_ModalPinnedFaceRealization: PinnedSupport on face \"{target}\" is realized as \
+                 {PINNED_BEAM_END_REALIZATION}, because BOTH beam-axis end faces are pinned; \
+                 ONE axial (X) anchor is added at the x_min neutral-axis node so K_free is not \
+                 singular. The same declaration clamps all 3 translational DOFs when it is the \
+                 only face the model's supports name."
+            )
+        } else if let FaceCompany::WithAnotherFace(other) = company {
+            format!(
+                "I_ModalPinnedFaceRealization: PinnedSupport on face \"{target}\" is realized as \
+                 {PINNED_BEAM_END_REALIZATION}, because the model's supports also name \
+                 \"{other}\". Were this the only face named, the SAME declaration would clamp \
+                 all 3 translational DOFs instead and the fundamental would rise."
+            )
+        } else {
+            format!(
+                "I_ModalPinnedFaceRealization: PinnedSupport on face \"{target}\" clamps all 3 \
+                 translational DOFs, because it is the only face the model's supports name (a \
+                 lone simple support is a mechanism). Naming a second distinct face would \
+                 re-realize this one as {PINNED_BEAM_END_REALIZATION}, and the fundamental \
+                 would drop."
+            )
+        };
+        out.push(Diagnostic::info(message));
+    }
+    out
+}
+
+/// Realize each `(what, face)` pair independently: select the face's nodes by
+/// coordinate and emit that realization's DOFs.
+///
+/// Per-face and order-independent by construction, so a third support ADDS a
+/// face rather than reinterpreting the whole model. (The pre-6663 discriminator
+/// did the opposite: a set like `[x_min, x_max, y_min]` silently DROPPED y_min
+/// and flipped the whole model to pin-pin, with no diagnostic. A target outside
+/// the six recognized face names still selects nothing — that gap is unchanged
+/// here — but it can no longer cause the rest of the model to be reinterpreted,
+/// nor, since it no longer counts as a support upstream, another face's
+/// realization to be flipped.)
+///
+/// # Scope of that claim
+///
+/// It is about THIS function: given `(realization, face)` pairs, each pair is
+/// selected and emitted independently of the others. It is NOT a whole-pipeline
+/// claim, because the upstream realization DECISION is still context-dependent:
+/// [`face_realization`] takes a [`FaceCompany`], so adding a support **that
+/// names a second DISTINCT recognized face** can flip a `Pinned` beam-end face
+/// from a clamp to a simple support (transverse pin plus lateral anchor)
+/// without that face being mentioned again. That is a deliberate, documented
+/// trade-off (see [`face_realization`]'s "Why `Pinned` is not a simple support,
+/// always"), not an oversight — and, since review
+/// suggestion 1, a REPORTED one: every pinned beam-end face carries an
+/// `I_ModalPinnedFaceRealization` Info diagnostic naming which way it went and
+/// why ([`pinned_end_face_realization_diagnostics`]), so the flip is legible
+/// without re-reading this paragraph. It still means "adds rather than
+/// reinterprets" holds for face SELECTION and DOF emission, not for
+/// the choice of realization. Two inputs that used to perturb that decision no
+/// longer can, because face identity runs over DISTINCT FACES via
+/// [`face_bound`]: a support naming NO recognized face cannot give another
+/// face company, and a support DUPLICATING a face already named adds no OTHER
+/// face to be company for.
+///
+/// The result is a raw union: repeats are possible when two faces share a corner
+/// node, so callers must pass it through [`normalize_bcs`].
+fn per_face_bcs(
+    faces: &[(FaceRealization, &str)],
     nodes: &[[f64; 3]],
     length: f64,
     width: f64,
     height: f64,
 ) -> Vec<DirichletBc> {
-    let targets = support_targets(options);
-
-    // Simply-supported (pin-pin) discriminator: BOTH beam-axis end faces named.
-    let pins_x_min = targets.iter().any(|t| t == "x_min");
-    let pins_x_max = targets.iter().any(|t| t == "x_max");
-    if pins_x_min && pins_x_max {
-        return simply_supported_pin_pin_bcs(nodes, length, height);
-    }
-
-    // General "clamp the named face" realization (cantilever root clamp).
-    let eps = 1e-9_f64;
+    let extent = [length, width, height];
+    let zero_dof = |dof: usize| DirichletBc { dof, value: 0.0 };
     let mut bcs = Vec::new();
-    for target in &targets {
-        for (n, coord) in nodes.iter().enumerate() {
-            let on_face = match target.as_str() {
-                "x_min" => coord[0] <= eps,
-                "x_max" => coord[0] >= length - eps,
-                "y_min" => coord[1] <= eps,
-                "y_max" => coord[1] >= width - eps,
-                "z_min" => coord[2] <= eps,
-                "z_max" => coord[2] >= height - eps,
-                _ => false,
-            };
-            if on_face {
-                for axis in 0..3 {
-                    bcs.push(DirichletBc {
-                        dof: 3 * n + axis,
-                        value: 0.0,
-                    });
-                }
+    for (realization, target) in faces {
+        // Face-name vocabulary lives in ONE place ([`face_bound`]), shared with
+        // `face_company` in `build_dirichlet_bcs`, so the set of names that can
+        // select nodes and the set that can influence a realization cannot
+        // drift apart. An unrecognized name selects nothing, exactly as the
+        // former inline `_ => false` arm did.
+        let Some((axis, is_max)) = face_bound(target) else {
+            continue;
+        };
+        let on_face = face_nodes(nodes, axis, is_max, extent[axis]);
+        match realization {
+            // Clamp: all three translational DOFs on every node of the face.
+            FaceRealization::ClampAllDofs => {
+                bcs.extend(on_face.flat_map(|n| (0..3).map(move |a| zero_dof(3 * n + a))));
+            }
+            // Simple support: Z on every node of the face, plus Y at the face's
+            // neutral-axis node. See `FaceRealization::PinTransverse` for why
+            // that leaves both bending rotations free.
+            FaceRealization::PinTransverse => {
+                assert_eq!(
+                    axis, 0,
+                    "PinTransverse is a beam-END realization: `face_realization` yields it \
+                     only for a beam-axis end face, got {target:?}",
+                );
+                bcs.extend(on_face.map(|n| zero_dof(3 * n + 2)));
+                let x_face = if is_max { extent[axis] } else { 0.0 };
+                bcs.push(zero_dof(
+                    3 * end_face_neutral_axis_node(nodes, x_face, height) + 1,
+                ));
             }
         }
     }
     bcs
 }
 
-/// Realize the simply-supported (pin-pin) Dirichlet BCs for the beam (step-18).
-///
-/// A simply-supported beam pins the transverse deflection at both ends while
-/// leaving the bending rotation `dw/dx` free, giving natural frequencies in the
-/// `fₙ = ((nπ)²/2π)·√(EI/ρAL⁴)` family. Realizing that in the 3-D solid model
-/// without spuriously clamping the rotation (which would yield the *fixed-fixed*
-/// family, ~2.45× higher) requires care:
-///
-///   1. **Simple supports** — pin ONLY the transverse Z DOF on every node of
-///      both end faces (`x ≈ 0` and `x ≈ L`). The bending rotation at a support
-///      is carried by the *axial* displacement `u(z) = −(z − z_c)·dw/dx`, NOT by
-///      `w`, so pinning `w` (not `u`) on the end face leaves `dw/dx` free — a
-///      genuine simple support. Pinning `w` across the full end face also removes
-///      three rigid-body modes whose `w`-field is nonzero there: the Z
-///      translation, the X-axis twist, and the global rigid Y-rotation.
-///
-///   2. **Minimal anchors** — the three rigid-body modes left after step 1 (the X
-///      translation, the Y translation, and the in-plane Z-rotation) must be
-///      removed or `K_free` is singular and the shift-invert Cholesky fails.
-///      They are killed at the two end-face NEUTRAL-axis nodes (`z = h/2`):
-///      - pin **X** at the `x_min` neutral node → removes X translation;
-///      - pin **Y** at the `x_min` AND `x_max` neutral nodes (separated by `L`
-///        along x) → removes Y translation *and* the in-plane Z-rotation
-///        (a single Y anchor cannot remove both — a rotation about the vertical
-///        axis through that one node leaves it fixed; two anchors separated in
-///        x pin the rotation too).
-///
-/// Both anchor families are non-intrusive to the vertical bending modes (the
-/// task's headline signal): the vertical mode has `u = 0` at the neutral axis
-/// (so the X anchor sits on its node line) and `v = 0` everywhere (so the Y
-/// anchors never load it). Anchoring at the neutral axis — rather than clamping
-/// `u` across a full face — is precisely what keeps the support rotation free.
-fn simply_supported_pin_pin_bcs(nodes: &[[f64; 3]], length: f64, height: f64) -> Vec<DirichletBc> {
-    // `width` is not a parameter: the Z simple-support spans the full end face by
-    // node coordinate, and the anchors sit on the y = 0 neutral-axis node line.
+/// The indices of the nodes on the face `(axis, is_max)` selects (see
+/// [`face_bound`]): coordinate `axis` within `1e-9` of `0` for a min face, or
+/// of `extent` for a max face.
+fn face_nodes(
+    nodes: &[[f64; 3]],
+    axis: usize,
+    is_max: bool,
+    extent: f64,
+) -> impl Iterator<Item = usize> + '_ {
     let eps = 1e-9_f64;
-    let mut bcs = Vec::new();
-
-    // (1) Simple supports: pin the transverse (Z) DOF on both end faces.
-    for (n, coord) in nodes.iter().enumerate() {
-        let on_end = coord[0] <= eps || coord[0] >= length - eps;
-        if on_end {
-            bcs.push(DirichletBc {
-                dof: 3 * n + 2,
-                value: 0.0,
-            }); // Z (bending)
-        }
-    }
-
-    // (2) Minimal anchors at the two end-face neutral-axis nodes (z = h/2).
-    let root = nearest_node(nodes, [0.0, 0.0, height / 2.0]);
-    let tip = nearest_node(nodes, [length, 0.0, height / 2.0]);
-    bcs.push(DirichletBc {
-        dof: 3 * root,
-        value: 0.0,
-    }); // X anchor (axial)
-    bcs.push(DirichletBc {
-        dof: 3 * root + 1,
-        value: 0.0,
-    }); // Y anchor (lateral, root)
-    bcs.push(DirichletBc {
-        dof: 3 * tip + 1,
-        value: 0.0,
-    }); // Y anchor (lateral, tip)
-    bcs
-}
-
-/// Index of the mesh node nearest `target` in Euclidean distance.
-///
-/// Used to place the simply-supported anchors on the end-face neutral-axis nodes
-/// robustly — by coordinate, independent of `build_beam_mesh`'s internal node
-/// numbering (mirroring the unit tests' coordinate-based face selection).
-///
-/// Fail-closed, never panics (PRD `compute-fea-hardening.md` Resolved design
-/// decision 5): normalizes a non-finite squared distance to `+INFINITY` so a
-/// non-finite node/target coordinate can never win an [`f64::total_cmp`]
-/// pick, and emits a WARN as telemetry. Assumes coordinates stay within a
-/// non-overflowing range — an extreme but finite coordinate that overflows
-/// `dist2` to `+INFINITY` trips the same guard/WARN. See the tests below for
-/// the NaN-sign-bit and infinite-coordinate edge cases this covers.
-fn nearest_node(nodes: &[[f64; 3]], target: [f64; 3]) -> usize {
-    let dist2 = |p: &[f64; 3]| -> f64 {
-        let dx = p[0] - target[0];
-        let dy = p[1] - target[1];
-        let dz = p[2] - target[2];
-        dx * dx + dy * dy + dz * dz
-    };
-
-    // Latches on any non-finite dist2 (NaN, or +INFINITY from a non-finite
-    // or overflowing coordinate) for the WARN below, and normalizes NaN to
-    // +INFINITY so it can never win the total_cmp pick (see doc comment).
-    let saw_non_finite = std::cell::Cell::new(false);
-    let key = |p: &[f64; 3]| -> f64 {
-        let d = dist2(p);
-        if !d.is_finite() {
-            saw_non_finite.set(true);
-        }
-        if d.is_nan() { f64::INFINITY } else { d }
-    };
-
-    // Precompute each node's key once, rather than inside the `min_by`
-    // comparator (which would otherwise re-run it ~2(n-1) times over the
-    // node set for a single pick).
-    let nearest = nodes
+    nodes
         .iter()
         .enumerate()
-        .map(|(i, p)| (i, key(p)))
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(i, _)| i)
-        .expect("beam mesh has at least one node");
-
-    if saw_non_finite.get() {
-        tracing::warn!(
-            target: "reify_eval::modal_ops",
-            reason = "non_finite_squared_distance",
-            n_nodes = nodes.len(),
-            "nearest_node: non-finite squared distance (non-finite or \
-             overflowing node/target coordinate); falling back to total_cmp \
-             for a deterministic nearest-node pick (a simply-supported BC \
-             anchor may be mis-placed)"
-        );
-    }
-
-    nearest
+        .filter(move |(_, coord)| {
+            if is_max {
+                coord[axis] >= extent - eps
+            } else {
+                coord[axis] <= eps
+            }
+        })
+        .map(|(n, _)| n)
 }
 
-/// Collect the `target` face names from the options' `boundary_conditions` list
-/// (`FixedSupport { target : String }` instances). Non-StructureInstance entries
-/// and entries without a string `target` are skipped.
-fn support_targets(options: &Value) -> Vec<String> {
-    let mut targets = Vec::new();
-    if let Value::StructureInstance(data) = options
-        && let Some(Value::List(items)) = data.fields.get("boundary_conditions")
+/// Sort a homogeneous Dirichlet set by `dof` and drop repeats.
+///
+/// Required by `apply_dirichlet_row_elimination`'s debug assertion
+/// (`reify-solver-elastic/src/boundary/dirichlet.rs:175-188`), which panics on a
+/// duplicate `dof`, even though `eigensolve_modal`'s own `is_constrained` map is
+/// idempotent. Every BC [`build_dirichlet_bcs`] emits carries `value: 0.0`, so
+/// collapsing by `dof` alone can never discard a distinct prescribed value.
+fn normalize_bcs(mut bcs: Vec<DirichletBc>) -> Vec<DirichletBc> {
+    bcs.sort_by_key(|b| b.dof);
+    bcs.dedup_by_key(|b| b.dof);
+    bcs
+}
+
+/// The node every beam-end anchor sits on: the one nearest `(x, 0, h/2)` —
+/// on the end face at `x`, on the `y = 0` edge, at mid-height, the vertical
+/// bending neutral axis. The single placement rule for the lateral anchor of
+/// [`FaceRealization::PinTransverse`] and for [`pin_pin_axial_anchor`].
+fn end_face_neutral_axis_node(nodes: &[[f64; 3]], x: f64, height: f64) -> usize {
+    nearest_node(nodes, [x, 0.0, height / 2.0])
+}
+
+/// The pin-pin special case's ONE extra constraint: the axial (X) DOF at the
+/// `x_min` face's neutral-axis node.
+///
+/// With both beam-axis end faces realized as simple supports
+/// ([`FaceRealization::PinTransverse`]), axial translation is the ONLY
+/// rigid-body mode left. The two faces' Z pins remove the Z translation, the
+/// X-axis twist and the rigid Y-rotation; their two Y anchors, separated by
+/// `L` along x, remove the Y translation and the rigid Z-rotation (one anchor
+/// alone could not — a rotation about the vertical axis through it leaves it
+/// fixed). Nothing restrains X, so without this anchor `K_free` is singular
+/// and the shift-invert Cholesky fails. It sits on the neutral axis, where
+/// vertical bending's `u = −(z − h/2)·dw/dx` vanishes, so it leaves the
+/// support rotation free.
+fn pin_pin_axial_anchor(nodes: &[[f64; 3]], height: f64) -> DirichletBc {
+    DirichletBc {
+        dof: 3 * end_face_neutral_axis_node(nodes, 0.0, height),
+        value: 0.0,
+    }
+}
+
+/// What a support actually constrains on its target face, after
+/// [`face_realization`] has interpreted the declared kind in context.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FaceRealization {
+    /// Clamp all three translational DOFs on every node of the face. This is
+    /// also how a *pinned* face is realized everywhere else in the system
+    /// (`PinnedOnTetEquivalentToFixed`), so it is the default, not the exception.
+    ClampAllDofs,
+    /// A simple support on a beam-axis end face: pin the transverse (Z) DOF on
+    /// every node of the face, plus the lateral (Y) DOF at ONE node, the
+    /// face's neutral-axis node ([`end_face_neutral_axis_node`]). The
+    /// simply-supported BEAM idealization — see [`face_realization`] for why it
+    /// is scoped rather than applied to every `PinnedSupport`.
+    ///
+    /// Both bending rotations stay free. `dw/dx` at the support is carried by
+    /// the axial `u(z) = −(z − h/2)·dw/dx`, not by `w`, so pinning `w` across
+    /// the face leaves it free; `dv/dx` is likewise carried by `u`, and a Y
+    /// anchor at a single node leaves the rotation about the vertical axis
+    /// through it free. The anchor sits at `z = h/2`, where vertical bending's
+    /// Poisson lateral displacement `v = ν(z − h/2)κ(y − b/2)` vanishes, so it
+    /// does not load the vertical modes.
+    ///
+    /// The anchor is a lateral SUPPORT, not only rigid-body removal: an end
+    /// pinned in Z alone is laterally FREE, which would leave
+    /// `[Fixed("x_min"), Pinned("x_max")]` a lateral clamped-free cantilever
+    /// whose first Y-bending mode sits `(3.9266 / 1.8751)² ≈ 4.4×` below the
+    /// propped bending fundamental.
+    PinTransverse,
+}
+
+/// The two beam-axis end faces. The simply-supported idealization is about
+/// these and only these: a "pin" on any other face is not a beam end support.
+fn is_beam_axis_end_face(target: &str) -> bool {
+    target == "x_min" || target == "x_max"
+}
+
+/// Which coordinate bound a target face name selects: the axis index
+/// (`0 = x`, `1 = y`, `2 = z`) and whether it is the MAX end of that axis'
+/// extent. `None` for any name outside the six recognized faces.
+///
+/// This is the SINGLE place the face-name vocabulary is written down. Two
+/// callers depend on it agreeing with itself:
+///   * [`per_face_bcs`] selects a face's nodes through it, and
+///   * [`face_company`] compares faces' bounds through it to decide whether a
+///     `PinnedSupport` on a beam end realizes as a simple support or a clamp.
+///
+/// Keeping both on one predicate is what stops a support that can select NO
+/// node from silently changing another face's realization: before task 6663's
+/// amendment the decision read `targets.len()`, so `[Pinned("x_min"),
+/// Fixed("<typo>")]` — or a support naming the empty face — counted as two
+/// supports and flipped `x_min` from a clamp
+/// (a well-posed cantilever) to a Z-only pin (a 4-rigid-body-mode mechanism).
+///
+/// The `(axis, is_max)` return is also what makes face identity independent of
+/// spelling: identifying a face by the bound it selects, rather than by its
+/// target string, is what makes `[Pinned("x_min"), Pinned("x_min")]`'s second
+/// entry resolve to the SAME face as the first rather than another one, so
+/// [`face_company`] reports it `Alone` rather than in company.
+fn face_bound(target: &str) -> Option<(usize, bool)> {
+    match target {
+        "x_min" => Some((0, false)),
+        "x_max" => Some((0, true)),
+        "y_min" => Some((1, false)),
+        "y_max" => Some((1, true)),
+        "z_min" => Some((2, false)),
+        "z_max" => Some((2, true)),
+        _ => None,
+    }
+}
+
+/// Whether the model's supports name a recognized face OTHER than `target`'s
+/// own — the face-LOCAL fact [`face_realization`] decides a `PinnedSupport`
+/// beam end's transverse-pin eligibility from, in place of a model-wide count.
+///
+/// Not `Copy` (review suggestion 4): `WithAnotherFace` carries the OTHER
+/// face's target name, so [`pinned_end_face_realization_diagnostics`] can
+/// name it in the note instead of only asserting that it exists.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum FaceCompany {
+    /// No support names a recognized face other than this one's own.
+    Alone,
+    /// At least one support names a DISTINCT recognized face — this is its
+    /// target string, as declared (the first one found, when there are
+    /// several).
+    WithAnotherFace(String),
+}
+
+/// Decide `target`'s [`FaceCompany`]: whether `targets` names a recognized
+/// face other than `target`'s own, identified by [`face_bound`] rather than by
+/// spelling.
+///
+/// # Precondition
+///
+/// `target` is expected to be the target of one of the entries in `targets` —
+/// both call sites ask this only of a face that is itself one of the model's
+/// declared support targets ([`build_dirichlet_bcs`] maps over `targets`
+/// itself to build `companies`, and
+/// [`pinned_end_face_realization_diagnostics`] receives that same vector
+/// zipped with `targets`). The function still returns for a `target` outside
+/// that list, but nothing relies on that answer meaning anything — see
+/// `face_company_identifies_faces_by_bound` for the cases that matter.
+///
+/// The KIND each support declared is deliberately not read here — company is
+/// about which faces are RECOGNIZED, not about what any of them constrain;
+/// [`face_realization`] is what reads the kind. Identifying a face by the
+/// coordinate bound [`face_bound`] resolves it to, rather than by its target
+/// string, is what makes a duplicate spelling of `target` not count as
+/// "another face" (it resolves to the same bound as `target`'s own) and an
+/// unrecognized or empty target no face at all (`face_bound` returns `None`,
+/// which cannot equal anything).
+fn face_company(target: &str, targets: &[(SupportKind, String)]) -> FaceCompany {
+    let own = face_bound(target);
+    match targets
+        .iter()
+        .find(|(_, t)| face_bound(t).is_some_and(|b| Some(b) != own))
     {
-        for item in items {
-            if let Value::StructureInstance(support) = item
-                && let Some(Value::String(target)) = support.fields.get("target")
-            {
-                targets.push(target.clone());
+        Some((_, other)) => FaceCompany::WithAnotherFace(other.clone()),
+        None => FaceCompany::Alone,
+    }
+}
+
+/// Decide what `kind` constrains on `target`, given whether the model's
+/// supports name another DISTINCT RECOGNIZED face (`company` — see
+/// [`face_company`], which reads [`face_bound`]; a support that can select no
+/// node contributes no face, and a support naming the SAME face as `target`
+/// gives it no OTHER face's company, because neither may flip `target`'s own
+/// realization).
+///
+/// `Fixed` always clamps. `Pinned` realizes as a simple support
+/// ([`FaceRealization::PinTransverse`]: a transverse pin plus a lateral anchor)
+/// ONLY on a beam-axis end face that has another DISTINCT face's company;
+/// otherwise it clamps like every other pinned face in the system.
+///
+/// Because that decision reads a fact the author did not write on the
+/// support, [`build_dirichlet_bcs`] reports it: every pinned beam-end face
+/// gets an `I_ModalPinnedFaceRealization` Info diagnostic in BOTH directions
+/// (see [`pinned_end_face_realization_diagnostics`]). The rules below decide
+/// the realization; that diagnostic is what makes the decision legible.
+///
+/// # Why `Pinned` is not a simple support, always
+///
+/// The simple-support realization is a property of the simply-supported BEAM
+/// idealization, not of the `PinnedSupport` kind. Everywhere else in the system
+/// a pin on a solid tet body is a full 3-DOF clamp
+/// (`reify-solver-elastic/src/shell_boundary.rs`,
+/// `(Tet, Pinned) => (3, 3, PinnedOnTetEquivalentToFixed)`; the static path's
+/// `loads_supports_to_bc_node_sets` clamps all three DOFs for any support kind).
+/// Applying it per face unconditionally would make the same DSL word mean
+/// two different things in two solvers, and would regress two configurations
+/// that used to return a real answer into ≈ 0 Hz mechanisms reported under a
+/// mere Warning:
+///
+///   * `[PinnedSupport on x_min]` alone — a LONE support is the model's only
+///     restraint, and a lone simple support is a mechanism by construction:
+///     nothing restrains the X translation, the hinge rotation about the
+///     face's own Y axis, or the rotation about the vertical axis through its
+///     single lateral anchor. Pre-6663 this returned the cantilever answer,
+///     which is also what
+///     `PinnedOnTetEquivalentToFixed` says a single pinned tet face means.
+///     Clamping restores that.
+///   * `[PinnedSupport on y_min, PinnedSupport on y_max]` — neither face is a
+///     beam end, so Z-pinning both leaves the beam free to slide axially.
+///
+/// Both propped configurations the task cares about are unaffected: the
+/// pin-pin special case in [`build_dirichlet_bcs`] handles two pinned end
+/// faces, and `[Fixed("x_min"), Pinned("x_max")]` still realizes x_max as a
+/// genuine simple-support prop (two distinct faces, beam-axis end face).
+///
+/// # Why company is about FACES and not about supports
+///
+/// A duplicated support — `[Pinned("x_min"), Pinned("x_min")]`, the ordinary
+/// copy-paste authoring error — names one face twice. Reading SUPPORTS as
+/// company made that a two-support model and flipped x_min to `PinTransverse`,
+/// i.e. turned a well-posed cantilever into a 4-rigid-body-mode mechanism
+/// whose ≈ 0 Hz modes come back under a mere `W_ModalRigidBodyMode` Warning.
+/// Reading distinct FACES as company makes the duplicate `Alone` again (the
+/// pre-6663 clamp) and, as [`build_dirichlet_bcs`] argues in its own comment,
+/// leaves NO reachable `PinTransverse` configuration that is a mechanism: a
+/// second distinct face is either the other beam end (pin-pin special case, or
+/// `Fixed` and therefore clamped) or a non-end face, which always clamps.
+fn face_realization(kind: SupportKind, target: &str, company: &FaceCompany) -> FaceRealization {
+    match kind {
+        SupportKind::Fixed => FaceRealization::ClampAllDofs,
+        SupportKind::Pinned
+            if is_beam_axis_end_face(target)
+                && matches!(company, FaceCompany::WithAnotherFace(_)) =>
+        {
+            FaceRealization::PinTransverse
+        }
+        SupportKind::Pinned => FaceRealization::ClampAllDofs,
+    }
+}
+
+/// The `(declared kind, target face name)` pair of every decoded
+/// `ModalOptions.boundary_conditions` support (an unknown support kind, a
+/// support with no target and a malformed target are already decode errors). The face name is the `Named` leaf of the typed `target`
+/// selector (`face(beam, "x_min")` → `"x_min"`). A support whose target is not
+/// a Named leaf — a predicate or composed selector the kind-agnostic
+/// `Selector` field admits (`faces(beam)`, a union), or a resolved handle list
+/// — is skipped with a `tracing::warn!`, because the solve then runs without
+/// that support. Interim name read; Bmig2-consume (#5313, PRD D9) replaces it
+/// with node-set resolution. An `Undef` target is `Unresolved`, never
+/// skipped: frequencies computed without a declared support would be
+/// plausible wrong numbers, so the solve fails quietly instead (esc-8683-2).
+///
+/// The declared kind is what the author WROTE; what it constrains on a face
+/// is [`FaceRealization`], decided by [`face_realization`].
+fn support_targets(
+    supports: &[FaceSupportSpec],
+) -> Result<Vec<(SupportKind, String)>, InputDecodeError> {
+    let mut targets = Vec::new();
+    for support in supports {
+        let kind = support.kind;
+        match &support.target {
+            Target::Named(face) => targets.push((kind, face.clone())),
+            Target::Unresolved => return Err(support.unresolved_target()),
+            unread @ (Target::Resolved(_) | Target::Unreadable(_)) => {
+                let structure = support_structure_name(kind);
+                tracing::warn!(
+                    support = structure,
+                    target = %unread,
+                    "{structure}.target is not a single Named-leaf selector; the modal \
+                     solve does not realize this support",
+                );
             }
         }
     }
-    targets
+    Ok(targets)
 }
 
 /// Reshape a full-DOF mode shape `phi_full` (length `3·n_nodes`, `0.0` at
-/// constrained DOFs) into the `List<Vector3<Dimensionless>>` representation
-/// declared on `Mode.shape`: one per-node displacement `Vector([Real;3])` per
-/// mesh node, collected into a `List`.
-fn mode_shape_value(phi_full: &[f64]) -> Value {
+/// constrained DOFs) into one per-node displacement per mesh node, in node
+/// order: the `ModeParts.shape` that `build_mode` writes as `Mode.shape`.
+fn nodal_shape(phi_full: &[f64]) -> Vec<[f64; 3]> {
     debug_assert_eq!(
         phi_full.len() % 3,
         0,
         "phi_full must have exactly 3 DOFs per node (got len={})",
         phi_full.len()
     );
-    Value::List(
-        phi_full
-            .chunks_exact(3)
-            .map(|c| {
-                Value::Vector(vec![
-                    Value::Real(c[0]),
-                    Value::Real(c[1]),
-                    Value::Real(c[2]),
-                ])
-            })
-            .collect(),
-    )
-}
-
-/// Fetch field `name` from a StructureInstance `val`, cloning it; returns
-/// `fallback` if `val` is not a StructureInstance or lacks the field. Used to
-/// echo the input `boundary_conditions` / `damping` onto the `ModalResult`.
-fn field_or(val: &Value, name: &str, fallback: Value) -> Value {
-    if let Value::StructureInstance(data) = val
-        && let Some(v) = data.fields.get(name)
-    {
-        return v.clone();
-    }
-    fallback
+    phi_full
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use faer::sparse::SparseRowMat;
+    use reify_core::direction::DIRECTION_MIGRATION_HINT;
     use reify_core::{Diagnostic, DimensionVector, Severity};
     use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value};
     use reify_solver_elastic::assembly::test_support::promote_tets_to_p2;
     use reify_solver_elastic::{DirichletBc, EigenSolverOptions, IsotropicElastic};
     use reify_stdlib::dynamics::mass_props::resolve_density_strict;
-    use reify_stdlib::modal::free_vibration::{is_rigid_body_mode, rayleigh_damping_ratio};
+    use reify_stdlib::modal::free_vibration::{
+        is_rigid_body_mode, rayleigh_damping_ratio,
+    };
     use reify_stdlib::modal::trampoline::{ModalCacheKey, TransientCacheKey};
     use reify_stdlib::modal::transient::uniform_time_grid;
 
+    use std::collections::HashSet;
+
     use super::{
-        ModalAnalysisCache, ModalAssembly, ModalCoreResult, ModalMesh, ModalTrampolineRun,
-        TransientCache, assemble_mechanism_km, assemble_modal_km, build_beam_mesh,
-        build_dirichlet_bcs, degenerate_displacement_history, degenerate_modal_result,
-        displacement_at_trampoline, eigensolve_modal, extract_damping,
-        extract_density_or_degenerate, extract_eigen_knobs, extract_reference_direction,
-        mode_shape_value, nearest_node, placeholder_part, read_real_list, read_scalar_si,
-        resolve_location_node, run_modal_analysis, run_transient_response,
-        simply_supported_pin_pin_bcs, solve_mechanism_modal_trampoline,
-        solve_modal_analysis_trampoline, solve_modal_core, solve_transient_response_trampoline,
+        BeamMesh, DENSE_FALLBACK_MAX_DIM, DampingKind, DirichletRealization, FaceCompany,
+        FaceRealization,
+        ModalAnalysisCache, ModalAssembly, SupportKind,
+        ModalCoreResult, ModalDampingPlan, ModalMesh, ModalTrampolineRun, TransientCache,
+        assemble_mechanism_km,
+        assemble_modal_km, build_beam_mesh, build_dirichlet_bcs,
+        displacement_at_trampoline,
+        eigensolve_modal, require_mass_density,
+        extract_loss_factor, face_company, face_realization,
+        frobenius_norm,
+        modal_convergence_warning,
+        nodal_shape,
+        plan_modal_damping,
+        resolve_location_node, rigid_body_mode_diagnostic, run_modal_analysis,
+        run_transient_response,
+        ModalSolveFault, shift_window_is_reportable,
+        solve_generalized_eigen,
+        solve_mechanism_modal_trampoline,
+        solve_modal_analysis_trampoline, solve_transient_response_trampoline,
+        support_targets,
     };
+    use crate::compute_targets::modal_result::test_support::assert_modal_result_parity;
+    use crate::compute_targets::modal_result::{
+        ModalResultParts, ModeParts, build_modal_result, build_mode,
+    };
+    use crate::compute_targets::point_support::PointTarget;
     use crate::{CancellationHandle, ComputeOutcome};
+    use reify_core::DiagnosticCode;
+    /// The eigensolve fixtures (the 1-D Laplacian pencil and its closed form,
+    /// the graded-`B` pencil, the singular Neumann `K`) come from the solver
+    /// crate's `#[doc(hidden)] pub` test-support seam — the same seam this module
+    /// already imports `promote_tets_to_p2` through — so each has ONE definition
+    /// across the crates whose tests drive them.
+    use reify_solver_elastic::eigensolve::test_support::{
+        graded_diagonal_b_pencil, laplacian_lambda, laplacian_pencil, neumann_laplacian,
+    };
 
     /// `aᵀ · M · b` for the free×free mass matrix `M` (sparse CSR row matvec then
     /// dot). Test-local invariant probe; the production normalization path
@@ -3009,7 +4138,7 @@ mod tests {
     ///
     /// The face is identified by node coordinate (`x ≈ 0`) read from the shared
     /// [`build_beam_mesh`] mesh, so the test stays robust to the internal node
-    /// numbering of `solve_modal_core` (which meshes via the same helper).
+    /// numbering of the solve (its callers pass the same [`build_beam_mesh`] mesh).
     fn clamp_x_min_face(nodes: &[[f64; 3]]) -> (Vec<DirichletBc>, Vec<usize>) {
         let mut bcs = Vec::new();
         let mut dofs = Vec::new();
@@ -3025,6 +4154,21 @@ mod tests {
             }
         }
         (bcs, dofs)
+    }
+
+    /// Composes [`assemble_modal_km`] and [`eigensolve_modal`] over one prebuilt
+    /// mesh — the uncached path [`run_modal_analysis`] takes on a cache miss — so
+    /// a fixture can drive the whole modal solve in one call.
+    fn solve_modal_core(
+        mesh: ModalMesh<'_>,
+        density: f64,
+        material: &IsotropicElastic,
+        reference_direction: [f64; 3],
+        bcs: &[DirichletBc],
+        eigen_opts: &EigenSolverOptions,
+    ) -> ModalCoreResult {
+        let assembly = assemble_modal_km(mesh, density, material);
+        eigensolve_modal(&assembly, reference_direction, bcs, eigen_opts)
     }
 
     /// step-3 (RED → GREEN in step-4): shape + sanity pin for `solve_modal_core`.
@@ -3123,14 +4267,15 @@ mod tests {
     /// `eigensolve_modal` split that lets the warm-state cache hold the
     /// BC-/n_modes-independent assembled `(K, M)`.
     ///
-    /// `solve_modal_core` is split into a `assemble_modal_km` (the expensive
-    /// per-element K/M assembly + the `‖K‖_F`/`‖M‖_F` norms — BC- and
-    /// n_modes-independent) and a cheap `eigensolve_modal` (free-DOF projection +
-    /// eigensolve). This pins both halves on the coarse cantilever fixture:
+    /// The solve is split into `assemble_modal_km` (the expensive per-element
+    /// K/M assembly + the `‖K‖_F`/`‖M‖_F` norms — BC- and n_modes-independent)
+    /// and a cheap `eigensolve_modal` (free-DOF projection + eigensolve). This
+    /// pins both halves on the coarse cantilever fixture:
     ///
-    /// (a) the `ModalAssembly`'s `n_nodes` and norms BIT-equal what a full
-    ///     `solve_modal_core` reports for the same inputs — equal by construction
-    ///     because step-4 MOVES the assembly + Frobenius-norm code unchanged.
+    /// (a) `eigensolve_modal` passes the assembly's `n_nodes` and norms through
+    ///     bit-unchanged: the test-local `solve_modal_core` composition
+    ///     (`assemble_modal_km` → `eigensolve_modal`) reports the same values
+    ///     as the `ModalAssembly` it assembled.
     /// (b) ONE assembled `ModalAssembly` is reusable across requests that differ
     ///     only in `n_modes`: `eigensolve_modal` run with n_modes = 2 then 4 on
     ///     the SAME assembly returns 2 and 4 modes, and the fundamental is
@@ -3151,7 +4296,7 @@ mod tests {
         let (bcs, _) = clamp_x_min_face(&mesh.nodes);
         let reference_direction = [0.0, 0.0, 1.0];
 
-        // ── (a) assembly n_nodes / norms equal a full solve_modal_core's ──────
+        // ── (a) eigensolve_modal passes the assembly's n_nodes / norms through ─
         let assembly: ModalAssembly =
             assemble_modal_km(ModalMesh::P1(&mesh), STEEL_DENSITY, &steel());
         let opts2 = EigenSolverOptions {
@@ -3175,12 +4320,12 @@ mod tests {
         assert_eq!(
             assembly.mass_matrix_norm.to_bits(),
             core.mass_matrix_norm.to_bits(),
-            "assembly ‖M‖_F must bit-equal core's (code moved unchanged)",
+            "assembly ‖M‖_F must bit-equal core's",
         );
         assert_eq!(
             assembly.stiffness_matrix_norm.to_bits(),
             core.stiffness_matrix_norm.to_bits(),
-            "assembly ‖K‖_F must bit-equal core's (code moved unchanged)",
+            "assembly ‖K‖_F must bit-equal core's",
         );
 
         // ── (b) one assembly, two eigensolves differing only in n_modes ───────
@@ -3235,7 +4380,7 @@ mod tests {
             ),
             (
                 "reference_direction".to_string(),
-                Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]),
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
             ),
         ];
         if let Some(eo) = element_order {
@@ -3248,6 +4393,286 @@ mod tests {
             length_scalar(height),
             modal_options(opts),
         ]
+    }
+
+    // ── S15 α T1/T2 (task 8674): free vibration decodes an ElasticMaterial ──
+
+    fn run_free_vibration(material: Value) -> ComputeOutcome {
+        let mut inputs = modal_inputs(0.5, 0.05, 0.05, 7850.0, 2, None);
+        inputs[0] = material;
+        solve_modal_analysis_trampoline(
+            &inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// The presets carry a positive density, so the density guard passes and
+    /// the material decode is what fails, with ONE coded Error naming the
+    /// trait path.
+    #[test]
+    fn free_vibration_fails_a_malformed_elastic_material_naming_the_trait_path() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, material_missing_poisson_ratio,
+            material_with_length_youngs_modulus,
+        };
+        assert_one_coded_error(
+            &run_free_vibration(material_missing_poisson_ratio()),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "ElasticMaterial.poisson_ratio",
+        );
+        assert_one_coded_error(
+            &run_free_vibration(material_with_length_youngs_modulus()),
+            reify_core::DiagnosticCode::DimensionedArgRejected,
+            "ElasticMaterial.youngs_modulus",
+        );
+    }
+
+    fn run_free_vibration_with_dim(index: usize, dim: Value) -> ComputeOutcome {
+        let mut inputs = modal_inputs(0.5, 0.05, 0.05, 7850.0, 2, None);
+        inputs[index] = dim;
+        solve_modal_analysis_trampoline(
+            &inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// The beam geometry reads through `length_spec`: a dimension other than
+    /// Length is rejected, a bare number is malformed, and an unresolved one
+    /// fails quietly. None of them is read as metres.
+    #[test]
+    fn free_vibration_reads_its_beam_geometry_as_lengths() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        for (index, arg) in [(1, "length"), (2, "width"), (3, "height")] {
+            let mass = Value::Scalar {
+                si_value: 0.05,
+                dimension: DimensionVector::MASS,
+            };
+            let rejected = run_free_vibration_with_dim(index, mass);
+            assert_one_coded_error(
+                &rejected,
+                reify_core::DiagnosticCode::DimensionedArgRejected,
+                &format!("modal_analysis: {arg} argument expects Length"),
+            );
+            assert_one_coded_error(
+                &run_free_vibration_with_dim(index, Value::Real(0.05)),
+                reify_core::DiagnosticCode::ComputeInputMalformed,
+                arg,
+            );
+            match run_free_vibration_with_dim(index, Value::Undef) {
+                ComputeOutcome::Failed { diagnostics, .. } => {
+                    assert!(diagnostics.is_empty(), "{arg}: {diagnostics:?}")
+                }
+                other => panic!("an Undef {arg} must fail quietly, got {other:?}"),
+            }
+        }
+    }
+
+    // ── S15 γ T8 (task 8683): free vibration decodes its supports ──
+
+    fn run_free_vibration_with_supports(supports: Vec<Value>) -> ComputeOutcome {
+        let mut inputs = modal_inputs(0.5, 0.05, 0.05, 7850.0, 2, None);
+        inputs[4] = with_field(
+            inputs[4].clone(),
+            "boundary_conditions",
+            Some(Value::List(supports)),
+        );
+        solve_modal_analysis_trampoline(
+            &inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// An eigensolve the solver refuses fails the solve. With no supports the
+    /// beam keeps its rigid-body null space, so `K_free` is singular and the
+    /// solver takes the dense route, which is unaffordable above
+    /// [`DENSE_FALLBACK_MAX_DIM`]: no modes are computed, and the outcome is a
+    /// `Failed` carrying the rigid-body warning beside the refusal's Error.
+    #[test]
+    fn free_vibration_without_supports_above_the_dense_ceiling_fails() {
+        assert!(
+            3 * build_beam_mesh(0.5, 0.05, 0.05).nodes.len() > DENSE_FALLBACK_MAX_DIM,
+            "premise: the fixture beam's free DOF count must exceed the dense-fallback ceiling"
+        );
+        let diagnostics = assert_failed_with_error(
+            run_free_vibration_with_supports(vec![]),
+            "E_ModalNoModesComputed",
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Warning
+                && d.message.starts_with("W_ModalRigidBodyMode")),
+            "the refusal keeps its W_ModalRigidBodyMode companion; got {diagnostics:?}"
+        );
+    }
+
+    /// A support kind the solver does not know is refused naming it and the
+    /// trait, never realized as a clamp.
+    #[test]
+    fn free_vibration_fails_an_unknown_support_type_name_as_unknown_variant() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let roller = struct_instance(
+            "RollerSupport",
+            vec![("target".to_string(), face_target("x_min"))],
+        );
+        assert_one_coded_error(
+            &run_free_vibration_with_supports(vec![roller]),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "Support: unknown variant \"RollerSupport\"",
+        );
+    }
+
+    /// A support with no target is refused naming its own field, never
+    /// silently dropped.
+    #[test]
+    fn free_vibration_fails_a_support_without_a_target_as_missing() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        assert_one_coded_error(
+            &run_free_vibration_with_supports(vec![struct_instance("FixedSupport", vec![])]),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "FixedSupport.target",
+        );
+    }
+
+    /// A support whose target is Undef fails quietly rather than being
+    /// skipped: frequencies without a declared support are wrong numbers
+    /// (esc-8683-2).
+    #[test]
+    fn free_vibration_fails_a_support_with_an_unresolved_target_quietly() {
+        use crate::compute_targets::stdlib_inputs::test_support::fixed_support;
+        match run_free_vibration_with_supports(vec![fixed_support(Value::Undef)]) {
+            ComputeOutcome::Failed {
+                diagnostics,
+                structured_detail,
+            } => {
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                assert!(structured_detail.is_empty());
+            }
+            other => panic!("an Undef support target must fail quietly, got {other:?}"),
+        }
+    }
+
+    /// An unresolved modulus fails quietly: Undef in, Undef out.
+    #[test]
+    fn free_vibration_fails_an_unresolved_youngs_modulus_quietly() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            hand_built_material, steel_density,
+        };
+        let material = hand_built_material(vec![
+            ("youngs_modulus", Value::Undef),
+            ("poisson_ratio", Value::Real(0.29)),
+            ("density", steel_density()),
+        ]);
+        match run_free_vibration(material) {
+            ComputeOutcome::Failed {
+                diagnostics,
+                structured_detail,
+            } => {
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                assert!(structured_detail.is_empty());
+            }
+            other => panic!("an Undef youngs_modulus must fail quietly, got {other:?}"),
+        }
+    }
+
+    // ── S15 β T5 (task 8679): both modal producers decode their ModalOptions ──
+
+    /// `ModalOptions()` evaluated from the `.ri`, with the three params it
+    /// declares without a default supplied, as an author must until #7874.
+    fn declared_modal_options() -> Value {
+        reify_test_support::stdlib_defaults::with_fields(
+            reify_test_support::stdlib_defaults::stdlib_default_instance("ModalOptions"),
+            &[
+                ("damping", struct_instance("NoDamping", vec![])),
+                (
+                    "reference_direction",
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+                ),
+                (
+                    "boundary_conditions",
+                    Value::List(vec![fixed_support("x_min")]),
+                ),
+            ],
+        )
+    }
+
+    fn run_one_body_mechanism(options: Value) -> ComputeOutcome {
+        solve_mechanism_modal_trampoline(
+            &[
+                one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0)),
+                options,
+            ],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// A hand-built `ModalOptions` without `n_modes` is refused naming it,
+    /// never solved for a restated count of 10.
+    #[test]
+    fn free_vibration_fails_a_modal_options_without_n_modes_naming_it() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let mut inputs = modal_inputs(0.5, 0.05, 0.05, STEEL_DENSITY, 2, None);
+        inputs[4] =
+            reify_test_support::stdlib_defaults::without_field(declared_modal_options(), "n_modes");
+        let run = run_modal_analysis(&inputs, None, &CancellationHandle::new());
+        assert_one_coded_error(
+            &run.outcome,
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "modal_analysis: ModalOptions.n_modes: missing",
+        );
+    }
+
+    /// The mechanism solve reads `n_modes` too, so its absence is refused the
+    /// same way.
+    #[test]
+    fn mechanism_modal_fails_a_modal_options_without_n_modes_naming_it() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        assert_one_coded_error(
+            &run_one_body_mechanism(reify_test_support::stdlib_defaults::without_field(
+                declared_modal_options(),
+                "n_modes",
+            )),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "mechanism_modal_analysis: ModalOptions.n_modes: missing",
+        );
+    }
+
+    /// The mechanism solve's read set is `n_modes`, `shift_frequency` and
+    /// `damping`: a malformed `tol`, `reference_direction` or `element_order`,
+    /// which only the FEA solve reads, does not fail it.
+    #[test]
+    fn mechanism_modal_does_not_read_the_fea_only_modal_options() {
+        for (key, malformed) in [
+            ("tol", Value::Real(-1.0)),
+            (
+                "reference_direction",
+                Value::Vector(vec![
+                    length_value(1.0),
+                    length_value(0.0),
+                    length_value(0.0),
+                ]),
+            ),
+            ("element_order", Value::enum_unit("ElementOrder", "P3")),
+        ] {
+            let options = reify_test_support::stdlib_defaults::with_fields(
+                declared_modal_options(),
+                &[(key, malformed)],
+            );
+            match run_one_body_mechanism(options) {
+                ComputeOutcome::Completed { .. } => {}
+                other => panic!("a malformed {key} must not fail the mechanism solve: {other:?}"),
+            }
+        }
     }
 
     /// Number of `Mode`s in a `Completed` `ModalResult` outcome (panics if the
@@ -3844,6 +5269,64 @@ mod tests {
         );
     }
 
+    /// #7602: `converged` can now be false with every requested mode returned
+    /// — a pair failed the eigensolver's post-solve residual check — and the
+    /// warning must say THAT, not "returned 2 of 2 … partial".
+    ///
+    /// (a) A shortfall alone keeps today's text verbatim.
+    #[test]
+    fn modal_convergence_warning_keeps_the_shortfall_text_verbatim() {
+        let d = modal_convergence_warning(1, 2, 0).expect("a shortfall warns");
+        assert_eq!(d.severity, Severity::Warning);
+        assert!(d.code.is_none(), "the convergence warning stays uncoded");
+        assert_eq!(
+            d.message,
+            "W_ModalConvergence: eigensolver returned 1 of 2 requested modes; \
+             the result is partial (raise max_iters/tol or lower n_modes).",
+        );
+    }
+
+    /// (b) Every mode returned, some unverified: name the residual-check
+    /// failure, and never call the result partial.
+    #[test]
+    fn modal_convergence_warning_names_unverified_modes_without_calling_them_partial() {
+        let d = modal_convergence_warning(2, 2, 1).expect("an unverified mode warns");
+        assert_eq!(d.severity, Severity::Warning);
+        assert!(d.code.is_none(), "the convergence warning stays uncoded");
+        assert!(d.message.starts_with("W_ModalConvergence:"), "{}", d.message);
+        assert!(
+            d.message.contains(
+                "1 of the 2 returned modes failed the eigensolver's post-solve residual check"
+            ),
+            "{}",
+            d.message,
+        );
+        assert!(d.message.contains("not verified eigenpairs"), "{}", d.message);
+        assert!(!d.message.contains("partial"), "{}", d.message);
+        assert!(!d.message.contains("returned 2 of 2"), "{}", d.message);
+    }
+
+    /// (c) Both at once: one diagnostic carrying both facts.
+    #[test]
+    fn modal_convergence_warning_carries_both_facts_in_one_diagnostic() {
+        let d = modal_convergence_warning(2, 3, 1).expect("both conditions warn");
+        assert!(d.message.starts_with("W_ModalConvergence:"), "{}", d.message);
+        assert!(d.message.contains("returned 2 of 3 requested modes"), "{}", d.message);
+        assert!(
+            d.message.contains(
+                "1 of the 2 returned modes failed the eigensolver's post-solve residual check"
+            ),
+            "{}",
+            d.message,
+        );
+    }
+
+    /// (d) Neither: no warning.
+    #[test]
+    fn modal_convergence_warning_is_silent_on_a_verified_full_result() {
+        assert!(modal_convergence_warning(2, 2, 0).is_none());
+    }
+
     /// Amendment (suggestion 1 / robustness): an under-constrained model must NOT
     /// panic the engine, regardless of mesh size.
     ///
@@ -3903,6 +5386,1319 @@ mod tests {
         );
     }
 
+    /// Amendment (review suggestions 1 + 4): the shared body of the two
+    /// over-ceiling degeneracy tests below.
+    ///
+    /// `pinned_only_large_mesh_does_not_exhaust_memory` and
+    /// `unconstrained_large_mesh_force_dense_still_respects_ceiling` reach the
+    /// same branch of [`solve_generalized_eigen`] by the two different routes its
+    /// doc advertises, and were near-verbatim copies of each other: same mesh,
+    /// same knobs, same preconditions, same three assertion groups. Only the BC
+    /// vector differs, so only the BC vector stays at the call site.
+    ///
+    /// Builds the 1.0 × 0.05 × 0.1 m mesh both routes need (large enough that
+    /// `n_free` clears [`DENSE_FALLBACK_MAX_DIM`] by a wide margin), solves with
+    /// the production default knobs, and asserts the full over-ceiling contract:
+    ///
+    ///   1. NO eigenpairs are returned — the branch degenerates rather than
+    ///      densifying an `n_free²` system (`solve_eigen_dense` allocates ≈ 32·n²
+    ///      bytes and costs O(n³)).
+    ///   2. The explanatory `W_ModalRigidBodyMode` ceiling Warning is present and
+    ///      names the offending `n_free`, so an empty spectrum is never silent.
+    ///   3. The companion `E_ModalNoModesComputed` **Error** is present — the
+    ///      amendment for review suggestion 2. A no-modes outcome must not pass
+    ///      an `errors.is_empty()` gate, because stdlib `first_frequency` indexes
+    ///      `modes[0]` and an out-of-bounds index is a silent `Undef`.
+    ///   4. Backstop: wall clock. Not a benchmark — the point is that the O(n³)
+    ///      dense path was genuinely SKIPPED, not merely relabelled, so a future
+    ///      regression that re-densified while still emitting the right text
+    ///      would be caught here.
+    fn over_ceiling_mesh() -> BeamMesh {
+        build_beam_mesh(1.0_f64, 0.05_f64, 0.1_f64)
+    }
+
+    /// See [`over_ceiling_mesh`] for what this asserts and why. `label` names the
+    /// route under test so a failure says which one broke.
+    fn assert_over_ceiling_degenerate(mesh: &BeamMesh, bcs: &[DirichletBc], label: &str) {
+        let n_free = 3 * mesh.nodes.len() - bcs.len();
+        assert!(
+            n_free > DENSE_FALLBACK_MAX_DIM,
+            "[{label}] fixture must sit ABOVE the dense-fallback ceiling \
+             ({DENSE_FALLBACK_MAX_DIM}) for the guard to be under test; \
+             got n_free = {n_free}",
+        );
+
+        // Production default knobs (the trampoline's own).
+        let eigen_opts = EigenSolverOptions {
+            n_modes: 10,
+            tol: 1e-8,
+            max_iters: 200,
+            sigma: 0.0,
+        };
+
+        let started = std::time::Instant::now();
+        let result: ModalCoreResult = solve_modal_core(
+            ModalMesh::P1(mesh),
+            STEEL_DENSITY,
+            &steel(),
+            [0.0, 0.0, 1.0],
+            bcs,
+            &eigen_opts,
+        );
+        let elapsed = started.elapsed();
+
+        // (1) The degenerate outcome itself.
+        assert!(
+            result.frequencies.is_empty(),
+            "[{label}] above the dense-fallback ceiling the singular solve must \
+             return no eigenpairs rather than densifying a {n_free}² system; got \
+             {} frequencies: {:?}",
+            result.frequencies.len(),
+            result.frequencies,
+        );
+
+        // (2) The specific ceiling Warning — not merely the shared
+        //     `W_ModalRigidBodyMode` prefix, which the per-mode near-zero loop
+        //     also emits and which cannot fire here (there are no modes to
+        //     inspect).
+        let ceiling_diag = result
+            .diagnostics
+            .iter()
+            .find(|d| {
+                d.severity == Severity::Warning
+                    && d.message.contains("exceeds the dense-fallback ceiling")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "[{label}] expected the dense-fallback-ceiling Warning; got {:?}",
+                    result.diagnostics,
+                )
+            });
+        assert!(
+            ceiling_diag.message.starts_with("W_ModalRigidBodyMode"),
+            "[{label}] the ceiling diagnostic must keep the W_ModalRigidBodyMode \
+             prefix that assertions and consumer grouping keys are keyed on; got {:?}",
+            ceiling_diag.message,
+        );
+        assert!(
+            ceiling_diag.message.contains(&n_free.to_string()),
+            "[{label}] the ceiling diagnostic must name the offending n_free = \
+             {n_free}; got {:?}",
+            ceiling_diag.message,
+        );
+
+        // (3) Amendment (review suggestion 2): the companion ERROR. Severity, not
+        //     text, is what stops a no-modes result from being walked past by an
+        //     `errors.is_empty()` gate, so this asserts the severity explicitly
+        //     rather than only the code.
+        let error_diag = result
+            .diagnostics
+            .iter()
+            .find(|d| d.message.starts_with("E_ModalNoModesComputed"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "[{label}] a no-modes outcome must raise an \
+                     E_ModalNoModesComputed diagnostic — a Warning alone lets an \
+                     Undef frequency cell pass every errors.is_empty() gate; got {:?}",
+                    result.diagnostics,
+                )
+            });
+        assert_eq!(
+            error_diag.severity,
+            Severity::Error,
+            "[{label}] E_ModalNoModesComputed must be Error severity (that IS the \
+             point of it); got {:?}",
+            error_diag,
+        );
+        assert!(
+            error_diag.message.contains(&n_free.to_string()),
+            "[{label}] the no-modes Error must name the offending n_free = {n_free}; \
+             got {:?}",
+            error_diag.message,
+        );
+
+        // (4) Backstop only — see `over_ceiling_mesh`'s doc.
+        assert!(
+            elapsed < std::time::Duration::from_secs(60),
+            "[{label}] the ceiling guard must not densify a large system; took {elapsed:?}",
+        );
+    }
+
+    /// A transverse-only pin on the `x_min` face: the Z DOF of every node on
+    /// that face and nothing else. No realization emits this set —
+    /// `PinTransverse` also anchors the face's lateral DOF — but it is
+    /// SINGULAR, which is what the solver-layer tests below need.
+    ///
+    /// **Amendment (review suggestion 1): built by hand, deliberately.** The two
+    /// tests below are about a DOWNSTREAM contract — `solve_modal_core` must
+    /// degrade gracefully on a singular `K_free`, whatever produced it — and that
+    /// contract is a solver-layer one. Until this amendment they reached it
+    /// through the DSL, with `[Pinned("x_min"), Pinned("x_min")]`: a duplicated
+    /// support kept the SUPPORT count above 1, so `face_realization` returned
+    /// `PinTransverse` on a singly-supported model. That input now clamps (the
+    /// duplicate resolves to the SAME face via `face_company` — see
+    /// `build_dirichlet_bcs_ignores_duplicate_face_targets`), and no DSL input
+    /// reaches this shape any more, which is exactly the point of that fix.
+    ///
+    /// Constructing the vector directly keeps the solver contract under test
+    /// without re-opening the modelling hole that used to be the only way to
+    /// express it. The emitted set is bit-identical to what the pre-amendment
+    /// fixture produced through `build_dirichlet_bcs`, so the measurements quoted
+    /// in the tests below still describe exactly this input.
+    fn z_only_x_min_bcs(mesh: &BeamMesh) -> Vec<DirichletBc> {
+        mesh.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, xyz)| xyz[0] <= 1e-9)
+            .map(|(n, _)| DirichletBc {
+                dof: 3 * n + 2,
+                value: 0.0,
+            })
+            .collect()
+    }
+
+    /// Task 6663 / review blocker (a): a transverse-pin-ONLY support set must
+    /// not panic.
+    ///
+    /// The subject is a Z-only set on one face with NO rigid-body anchors,
+    /// which is genuinely a mechanism. `eigensolve_modal`'s guard is
+    /// `n_dofs - n_free < 6`, which counts CONSTRAINED DOFs rather than
+    /// rigid-body modes actually removed: one Z DOF per face node here is
+    /// 14 ≥ 6, so `force_dense` stays false, the solve takes the shift-invert
+    /// path, and its up-front Cholesky `.expect(...)` PANICS on the singular
+    /// `K_free`.
+    ///
+    /// MEASURED pre-fix on exactly this BC set (debug):
+    /// `n_dofs = 84  n_constrained = 14  bcs dofs = [2, 8, 14, 20, 26, 32] …`
+    /// (Z-only, stride 6) → `panicked at eigensolve.rs:660: eigensolve: K must
+    /// be SPD; sp_cholesky failed … NonPositivePivot { index: 67 }`.
+    ///
+    /// Same geometry as
+    /// `solve_modal_core_unconstrained_default_n_modes_does_not_panic`, which
+    /// covers the 0-constrained-DOF sibling case that the count-based guard
+    /// *does* catch.
+    ///
+    /// **Where the BCs come from** (amendment, review suggestion 1): from
+    /// [`z_only_x_min_bcs`], not from `build_dirichlet_bcs`. See that helper for
+    /// why — in short, this test's subject is the solver's response to a singular
+    /// `K_free`, and the DSL spelling that used to produce one is now (correctly)
+    /// unreachable. The set is bit-identical either way.
+    #[test]
+    fn pinned_only_single_face_does_not_panic() {
+        let mesh = build_beam_mesh(0.02_f64, 0.05_f64, 0.1_f64);
+
+        let bcs = z_only_x_min_bcs(&mesh);
+        assert!(
+            bcs.len() >= 6,
+            "fixture must constrain ≥ 6 DOFs so the count-based under-constraint \
+             guard does NOT fire (that is the whole point); got {}",
+            bcs.len(),
+        );
+        assert!(
+            bcs.iter().all(|b| b.dof % 3 == 2),
+            "fixture must be transverse (Z) only — that is what leaves K_free \
+             singular while constraining ≥ 6 DOFs",
+        );
+        let n_free = 3 * mesh.nodes.len() - bcs.len();
+        assert!(
+            n_free > 64,
+            "fixture must exceed the dense-regime threshold so the shift-invert \
+             path is selected on size; got n_free = {n_free}",
+        );
+        // Amendment (review suggestion 5): this fixture pins the side of the
+        // ceiling BELOW `DENSE_FALLBACK_MAX_DIM`, where the graceful dense
+        // fallback is still taken and modes ARE returned. Its sibling,
+        // `pinned_only_large_mesh_does_not_exhaust_memory`, pins the side above.
+        assert!(
+            n_free < DENSE_FALLBACK_MAX_DIM,
+            "fixture must sit BELOW the dense-fallback ceiling ({DENSE_FALLBACK_MAX_DIM}) \
+             so the graceful dense fallback is exercised; got n_free = {n_free}",
+        );
+
+        // Production default knobs (the trampoline's own).
+        let eigen_opts = EigenSolverOptions {
+            n_modes: 10,
+            tol: 1e-8,
+            max_iters: 200,
+            sigma: 0.0,
+        };
+
+        let result: ModalCoreResult = solve_modal_core(
+            ModalMesh::P1(&mesh),
+            STEEL_DENSITY,
+            &steel(),
+            [0.0, 0.0, 1.0],
+            &bcs,
+            &eigen_opts,
+        );
+
+        assert!(
+            !result.frequencies.is_empty(),
+            "a pinned-only (under-constrained) solve must still return modes, \
+             not panic",
+        );
+        let has_rigid_warning = result.diagnostics.iter().any(|d| {
+            d.severity == Severity::Warning && d.message.starts_with("W_ModalRigidBodyMode")
+        });
+        assert!(
+            has_rigid_warning,
+            "expected a W_ModalRigidBodyMode Warning for the pinned-only model \
+             (measured: 4 surviving rigid-body modes — X translation, Y \
+             translation, in-plane Z-rotation and the bending-plane Y-rotation); \
+             got {:?}",
+            result.diagnostics,
+        );
+        // Amendment (review suggestion 5): BELOW the ceiling the degenerate
+        // no-eigenpairs path must NOT be taken, so the explanatory ceiling
+        // diagnostic must be absent. Without this the test would still pass if
+        // the ceiling were mis-set low enough to swallow this fixture too.
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("exceeds the dense-fallback ceiling")),
+            "below the ceiling the graceful dense fallback must run — no \
+             ceiling diagnostic expected; got {:?}",
+            result.diagnostics,
+        );
+        // Amendment (review suggestion 2): and no no-modes Error either — modes
+        // WERE computed here, so the Error must stay scoped to the empty-spectrum
+        // outcome rather than firing on any under-constrained model.
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("E_ModalNoModesComputed")),
+            "modes were returned, so the no-modes Error must NOT fire; got {:?}",
+            result.diagnostics,
+        );
+    }
+
+    /// Task 6663 / review blocker (b): the singular-K fallback must not trade a
+    /// panic for an OOM.
+    ///
+    /// `solve_eigen_dense` allocates four `n × n` `Mat`s plus three `Col`s
+    /// (≈ 32·n² bytes) and costs O(n³), so the naive fix — "on Cholesky failure
+    /// just fall back to dense" — is harmless at the ~70-DOF scale of
+    /// [`pinned_only_single_face_does_not_panic`] but a resource bomb at real
+    /// mesh sizes (the reviewer's release repro reports a pivot failure at index
+    /// 25345; 32·25345² ≈ 20.6 GB, a guaranteed OOM, i.e. strictly WORSE than
+    /// today's panic, which the trampoline at least catches into `f1 = Undef`).
+    ///
+    /// This fixture is `n_free = 2548` (MEASURED: `n_nodes = 854`,
+    /// `n_dofs = 2562`, `n_constrained = 14`), comfortably above any defensible
+    /// dense-fallback ceiling, so it pins that the guarded path degrades
+    /// gracefully instead of densifying. Pre-fix it panics at the same
+    /// `eigensolve.rs:660` (`NonPositivePivot { index: 2542 }`) in ~221 ms — RED
+    /// as a fast panic, not as a hang.
+    ///
+    /// This is route 1 into the over-ceiling branch — `try_solve_eigen_shift_invert`
+    /// MEASURES K as non-SPD and returns `None`. It constrains 14 DOFs, so
+    /// `under_constrained` is false and `force_dense` never becomes true here;
+    /// `unconstrained_large_mesh_force_dense_still_respects_ceiling` covers
+    /// route 2. The shared contract lives in [`assert_over_ceiling_degenerate`].
+    ///
+    /// BCs come from [`z_only_x_min_bcs`] rather than `build_dirichlet_bcs` —
+    /// see that helper (amendment, review suggestion 1).
+    #[test]
+    fn pinned_only_large_mesh_does_not_exhaust_memory() {
+        let mesh = over_ceiling_mesh();
+        let bcs = z_only_x_min_bcs(&mesh);
+        let n_free = 3 * mesh.nodes.len() - bcs.len();
+        assert!(
+            n_free > 2000,
+            "fixture must be large enough that a dense fallback would be \
+             unacceptable; got n_free = {n_free}",
+        );
+        assert!(
+            bcs.iter().all(|b| b.dof % 3 == 2),
+            "route 1 needs a Z-only set: K_free must be SINGULAR while ≥ 6 DOFs \
+             are constrained, so that force_dense stays FALSE and the branch is \
+             reached by measurement rather than by the count guard",
+        );
+
+        assert_over_ceiling_degenerate(&mesh, &bcs, "route 1: measured non-SPD K_free");
+    }
+
+    /// Task 6663 / review suggestion 4: the OTHER route into the degenerate
+    /// no-eigenpairs branch — `force_dense == true` — must hit the same ceiling.
+    ///
+    /// [`solve_generalized_eigen`] can reach the over-ceiling branch two ways,
+    /// and its doc advertises both:
+    ///
+    ///   1. `try_solve_eigen_shift_invert` measures K as non-SPD and returns
+    ///      `None`. That is what `pinned_only_large_mesh_does_not_exhaust_memory`
+    ///      exercises.
+    ///   2. `force_dense` short-circuits the factorization attempt entirely
+    ///      (constrained DOFs < `RIGID_BODY_DOFS`, the common no-supports error).
+    ///      The doc claims routing this through the SAME ceiling "closes a
+    ///      pre-existing hazard for free: before task 6663, a no-supports model
+    ///      on a large mesh set `force_dense` and walked straight into the dense
+    ///      allocation".
+    ///
+    /// Route 2 was the untested one. An EMPTY BC set on the same 1.0 m mesh gives
+    /// 0 constrained DOFs (so `force_dense` is true) and n_free far above the
+    /// ceiling — precisely the `force_dense && n > DENSE_FALLBACK_MAX_DIM` corner.
+    /// Without this test, a regression that restored `if force_dense { dense }`
+    /// AHEAD of the ceiling check would reinstate the resource bomb silently:
+    /// every existing test either sits below the ceiling or arrives via route 1.
+    #[test]
+    fn unconstrained_large_mesh_force_dense_still_respects_ceiling() {
+        let mesh = over_ceiling_mesh();
+
+        // No supports at all: 0 constrained DOFs => `under_constrained` (and so
+        // `force_dense`) is true, which is what distinguishes this from the
+        // pinned-only fixture above.
+        let bcs: Vec<DirichletBc> = Vec::new();
+
+        assert_over_ceiling_degenerate(&mesh, &bcs, "route 2: force_dense (no supports)");
+    }
+
+    // -----------------------------------------------------------------------
+    // β (#7259): a σ that lands on an eigenvalue of the modal pencil
+    // -----------------------------------------------------------------------
+
+    /// β (#7259): a σ landing ON an eigenvalue of the pencil comes back from
+    /// [`solve_generalized_eigen`] as a RETURNED, typed outcome — not a panic,
+    /// and not folded into `singular_k_over_ceiling`.
+    ///
+    /// # The arm is reachable from ordinary `.ri` input
+    ///
+    /// Each link re-checked against this tree rather than assumed:
+    ///
+    /// - `ModalOptions` declares `param shift_frequency : Frequency = 0Hz` as a
+    ///   deliberately UNCONSTRAINED, user-settable parameter
+    ///   (`crates/reify-compiler/stdlib/modal_analysis.ri`, whose sibling note
+    ///   records the "explicitly NOT constrained" discipline);
+    /// - the `ModalOptions` decoder converts any `Scalar<Frequency>` whose
+    ///   σ = (2π·f)² is finite with no clamping — pinned by
+    ///   `a_hz_shift_frequency_reads_as_its_eigenvalue` in `stdlib_inputs`;
+    /// - that value is written straight into the `EigenSolverOptions` literal
+    ///   [`run_modal_analysis`] builds, and reaches [`solve_generalized_eigen`]
+    ///   with NO clamping anywhere on the path.
+    ///
+    /// Before this diff the Lanczos path IGNORED σ, so the plumbed value was
+    /// inert and the arm really was unreachable — which is what the "unreachable
+    /// today" comment this diff deletes recorded, correctly, at the time. β makes
+    /// σ live on that path, and a live σ turns a dead field into a reachable
+    /// failure.
+    #[test]
+    fn shift_landing_on_an_eigenvalue_is_returned_not_panicked() {
+        const N: usize = 80;
+        let (k, m) = laplacian_pencil(N);
+        let opts = EigenSolverOptions {
+            n_modes: 2,
+            tol: 1e-10,
+            max_iters: 1000,
+            // Exactly λ₃, computed in f64, so `K − σM` is genuinely singular
+            // rather than merely ill-conditioned.
+            sigma: laplacian_lambda(N, 3),
+        };
+        // K is SPD, so `KNotSpd` cannot fire and confound the result; and
+        // n = 80 > max(64, 2·n_modes) = 64, so the small-model dense arm — which
+        // forms no `K − σM` at all, and on which C6 is satisfied vacuously — is
+        // genuinely bypassed.
+        assert!(
+            N > 64.max(2 * opts.n_modes),
+            "the fixture must bypass the small-model dense arm, or it tests \
+             nothing about the shifted factorization",
+        );
+
+        let outcome = solve_generalized_eigen(&k, &m, opts.clone(), false);
+
+        // One assertion, two claims — which is the point of the sum type. It
+        // must NAME the offending σ (so the caller can say WHICH shift was
+        // refused), and it must not be `SingularKOverCeiling`, which δ (#7261)
+        // forbids here by name: that fault's remedy is "add supports", and this
+        // model's supports are perfectly fine.
+        assert_eq!(
+            outcome.fault,
+            ModalSolveFault::ShiftAtEigenvalue(opts.sigma),
+            "a refused shift must be carried out of band as its own fault",
+        );
+
+        // The degenerate result itself: this branch computed nothing, and says so
+        // rather than handing back a plausible-looking spectrum.
+        assert!(
+            outcome.result.eigenvalues.is_empty(),
+            "a refused shift must yield NO eigenpairs; got {:?}",
+            outcome.result.eigenvalues,
+        );
+        assert_eq!(outcome.result.n_converged, 0);
+        assert!(!outcome.result.converged);
+        assert_eq!(
+            outcome.result.shift, opts.sigma,
+            "the degenerate result must still report the σ that was attempted",
+        );
+        assert!(
+            outcome.result.shift_skipped_modes,
+            "no spectrum was computed here, so C5 forbids ESTABLISHING `false` — \
+             the conservative answer is the only one this branch has evidence for",
+        );
+    }
+
+    /// Every arm of [`solve_generalized_eigen`] reports exactly the σ it was
+    /// asked for (`shift.to_bits() == σ.to_bits()`): the small-model dense arm,
+    /// the shift-invert pass-through, the refused-shift and over-ceiling
+    /// degenerate literals, and the under-constrained dense fallback, each
+    /// reached both by a measured `KNotSpd` and by `force_dense`. A refused
+    /// shift also carries σ in its fault, which `E_ShiftAtEigenvalue` names.
+    ///
+    /// Each row declares its arm and the arm is checked from the outcome, so a
+    /// fixture that drifts onto another arm fails here.
+    #[test]
+    fn every_modal_eigensolve_route_reports_the_requested_shift() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum ModalArm {
+            SmallModelDense,
+            Lanczos,
+            RefusedShift,
+            UnderConstrainedDense,
+            OverCeiling,
+        }
+        impl ModalArm {
+            const ALL: [ModalArm; 5] = [
+                ModalArm::SmallModelDense,
+                ModalArm::Lanczos,
+                ModalArm::RefusedShift,
+                ModalArm::UnderConstrainedDense,
+                ModalArm::OverCeiling,
+            ];
+        }
+
+        const N_MODES: usize = 2;
+
+        // No wildcard: a new fault does not compile here until it has an arm
+        // and a row. The two dense arms both report `n_converged == 0` with no
+        // fault, so the model size tells them apart.
+        fn observed_arm(fault: ModalSolveFault, n_converged: usize, n: usize) -> ModalArm {
+            match fault {
+                ModalSolveFault::None if n_converged > 0 => ModalArm::Lanczos,
+                ModalSolveFault::None if n <= 64.max(2 * N_MODES) => ModalArm::SmallModelDense,
+                ModalSolveFault::None => ModalArm::UnderConstrainedDense,
+                ModalSolveFault::ShiftAtEigenvalue(_) => ModalArm::RefusedShift,
+                ModalSolveFault::SingularKOverCeiling => ModalArm::OverCeiling,
+            }
+        }
+
+        struct Row<'a> {
+            label: &'static str,
+            k_free: &'a SparseRowMat<usize, f64>,
+            m_free: &'a SparseRowMat<usize, f64>,
+            sigma: f64,
+            force_dense: bool,
+            arm: ModalArm,
+        }
+
+        const SMALL: usize = 40;
+        const MID: usize = 80;
+        const OVER: usize = 1050;
+        assert!(
+            SMALL <= 64.max(2 * N_MODES),
+            "n = {SMALL} must take the small-model arm"
+        );
+        assert!(
+            MID > 64.max(2 * N_MODES),
+            "n = {MID} must bypass the small-model arm"
+        );
+        const {
+            assert!(
+                OVER > DENSE_FALLBACK_MAX_DIM,
+                "OVER must exceed DENSE_FALLBACK_MAX_DIM"
+            )
+        };
+
+        let small = laplacian_pencil(SMALL);
+        let mid = laplacian_pencil(MID);
+        let over = laplacian_pencil(OVER);
+        let neumann_mid = neumann_laplacian(MID);
+        let graded_mid = graded_diagonal_b_pencil(MID).1;
+        let neumann_over = neumann_laplacian(OVER);
+        let graded_over = graded_diagonal_b_pencil(OVER).1;
+
+        let mut rows = Vec::new();
+        for sigma in [0.0, -0.5, 0.3] {
+            rows.push(Row {
+                label: "(a) small-model dense, Laplacian n = 40",
+                k_free: &small.0,
+                m_free: &small.1,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::SmallModelDense,
+            });
+        }
+        for sigma in [
+            0.0,
+            -0.5,
+            0.5 * (laplacian_lambda(MID, 9) + laplacian_lambda(MID, 10)),
+        ] {
+            rows.push(Row {
+                label: "(b) shift-invert pass-through, Laplacian n = 80",
+                k_free: &mid.0,
+                m_free: &mid.1,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::Lanczos,
+            });
+        }
+        rows.push(Row {
+            label: "(c) refused shift, σ = λ₃ of Laplacian n = 80",
+            k_free: &mid.0,
+            m_free: &mid.1,
+            sigma: laplacian_lambda(MID, 3),
+            force_dense: false,
+            arm: ModalArm::RefusedShift,
+        });
+        for sigma in [0.0, 0.05] {
+            rows.push(Row {
+                label: "(d) measured KNotSpd, Neumann n = 80 with graded M",
+                k_free: &neumann_mid,
+                m_free: &graded_mid,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::UnderConstrainedDense,
+            });
+        }
+        rows.push(Row {
+            label: "(d) force_dense, Laplacian n = 80",
+            k_free: &mid.0,
+            m_free: &mid.1,
+            sigma: -0.5,
+            force_dense: true,
+            arm: ModalArm::UnderConstrainedDense,
+        });
+        for sigma in [-0.5, 1.5] {
+            rows.push(Row {
+                label: "(e) force_dense over the ceiling, Laplacian n = 1050",
+                k_free: &over.0,
+                m_free: &over.1,
+                sigma,
+                force_dense: true,
+                arm: ModalArm::OverCeiling,
+            });
+        }
+        for sigma in [0.0, 0.05] {
+            rows.push(Row {
+                label: "(e) measured KNotSpd over the ceiling, Neumann n = 1050 with graded M",
+                k_free: &neumann_over,
+                m_free: &graded_over,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::OverCeiling,
+            });
+        }
+
+        for arm in ModalArm::ALL {
+            assert!(
+                rows.iter().any(|row| row.arm == arm),
+                "no row declares {arm:?}, so that arm's reported shift is unguarded",
+            );
+        }
+
+        let mut mismatches = Vec::new();
+        for row in &rows {
+            let opts = EigenSolverOptions {
+                n_modes: N_MODES,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma: row.sigma,
+            };
+            let o = solve_generalized_eigen(row.k_free, row.m_free, opts, row.force_dense);
+            let arm = observed_arm(o.fault, o.result.n_converged, row.k_free.nrows());
+            if arm != row.arm {
+                mismatches.push(format!(
+                    "{} at σ = {}: declared {:?}, ran {arm:?} (fault {:?})",
+                    row.label, row.sigma, row.arm, o.fault,
+                ));
+            }
+            if o.result.shift.to_bits() != row.sigma.to_bits() {
+                mismatches.push(format!(
+                    "{} at σ = {}: reported shift {:e}, requested {:e}",
+                    row.label, row.sigma, o.result.shift, row.sigma,
+                ));
+            }
+            if let ModalSolveFault::ShiftAtEigenvalue(carried) = o.fault
+                && carried.to_bits() != row.sigma.to_bits()
+            {
+                mismatches.push(format!(
+                    "{} at σ = {}: the refusal carries σ = {carried:e}, requested {:e}",
+                    row.label, row.sigma, row.sigma,
+                ));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "{} route mismatch(es):\n{}",
+            mismatches.len(),
+            mismatches.join("\n"),
+        );
+    }
+
+    /// The step-14 pencil wrapped in the smallest [`ModalAssembly`] that
+    /// [`eigensolve_modal`] accepts, so the refusal can be driven through the
+    /// DIAGNOSTIC-PRODUCING path and not only through the solver call.
+    ///
+    /// `eigensolve_modal` reads `K`/`M` over `3·n_nodes` DOFs and projects out
+    /// the constrained ones, so the free block is sized backwards from the pencil
+    /// wanted: 29 nodes → 87 DOFs, minus the 7 TRAILING DOFs the BCs pin →
+    /// `n_free = 80`. The free block of a tridiagonal matrix under a trailing
+    /// constraint set is its leading principal submatrix, so `K_free` is exactly
+    /// `tridiag(−1, 2, −1)` at 80 and `M_free` exactly `I` — the closed form
+    /// `λ_k = 2(1 − cos(kπ/81))` survives the projection intact, which is what
+    /// still lets σ be placed exactly on λ₃.
+    ///
+    /// SEVEN constrained DOFs, not six: `n_free = 80` needs `n_dofs ≡ 0 (mod 3)`
+    /// and 87 is the smallest such size above 86. Any count ≥ `RIGID_BODY_DOFS`
+    /// would do — what matters is that `under_constrained` stays FALSE, because
+    /// the cheap no-supports fast path would otherwise set `force_dense` and
+    /// bypass the shifted factorization entirely, leaving the fixture testing
+    /// nothing.
+    fn laplacian_modal_assembly() -> (ModalAssembly, Vec<DirichletBc>) {
+        laplacian_modal_assembly_sized(29, 80)
+    }
+
+    /// [`laplacian_modal_assembly`] at a caller-chosen size, so a test can pick
+    /// which DISPATCH ARM of [`solve_generalized_eigen`] it exercises — the two
+    /// arms compute `shift_skipped_modes` by structurally different predicates
+    /// (absence-based and exact on the dense arm, Cholesky/LU-based and
+    /// conservative on the Lanczos arm), so one arm's coverage is not the
+    /// other's.
+    ///
+    /// The constraint set is always the TRAILING `n_dofs − n_free` DOFs, which
+    /// keeps `K_free` the leading principal submatrix of the tridiagonal and so
+    /// keeps the closed form [`laplacian_lambda`]`(n_free, k)` exact.
+    fn laplacian_modal_assembly_sized(
+        n_nodes: usize,
+        n_free: usize,
+    ) -> (ModalAssembly, Vec<DirichletBc>) {
+        let n_dofs = 3 * n_nodes;
+        let (k_full, m_full) = laplacian_pencil(n_dofs);
+        let bcs: Vec<DirichletBc> = (n_free..n_dofs)
+            .map(|dof| DirichletBc { dof, value: 0.0 })
+            .collect();
+        assert!(
+            n_dofs - bcs.len() == n_free && bcs.len() >= 6,
+            "the fixture must leave n_free = {n_free} free DOFs while keeping \
+             `under_constrained` false",
+        );
+        let assembly = ModalAssembly {
+            mass_matrix_norm: frobenius_norm(&m_full),
+            stiffness_matrix_norm: frobenius_norm(&k_full),
+            k_full,
+            m_full,
+            n_nodes,
+        };
+        (assembly, bcs)
+    }
+
+    /// β (#7259): a σ on an eigenvalue reaches the AUTHOR as an `Error`, and as
+    /// neither of the two diagnoses that would be confidently wrong.
+    ///
+    /// The out-of-band carrier from step-15 is invisible until something says
+    /// so, and an empty mode set that raises nothing is a SILENT WRONG ANSWER:
+    /// every frequency reads `Undef` (stdlib `first_frequency` is
+    /// `result.modes[0].frequency`, and an out-of-bounds index is `Undef`) while
+    /// `errors.is_empty()` still passes. That is the failure
+    /// `E_ModalNoModesComputed` was itself introduced to close, so the refusal is
+    /// not optional polish.
+    ///
+    /// # The negative half is the point
+    ///
+    /// `W_ModalRigidBodyMode` and `E_ModalNoModesComputed` both tell an author to
+    /// "add supports that remove all six rigid-body modes"; `W_ModalConvergence`
+    /// tells them to "raise max_iters/tol or lower n_modes". This model's
+    /// supports are fine and its budget is ample — its only fault is where σ was
+    /// placed — so each of the three is a confidently wrong remedy, which is
+    /// exactly what δ (#7261) forbids by name. Asserting only the positive half
+    /// would pass on an implementation that emitted the new Error ALONGSIDE all
+    /// three, which is the likeliest way to get this subtly wrong.
+    ///
+    /// # Severity, not wording
+    ///
+    /// The refusal must be an `Error`: INV-SF-2 (`error-severity-exits-nonzero`)
+    /// is what makes `reify eval` exit non-zero, and a refusal that exits 0 is
+    /// not a refusal. The assertions key on the message PREFIX plus the attached
+    /// `DiagnosticCode` — the convention the file's existing
+    /// `message.starts_with("E_ModalNoModesComputed")` assertions already follow
+    /// — never on the full prose, which δ will extend.
+    #[test]
+    fn shift_on_an_eigenvalue_refuses_without_blaming_the_supports() {
+        const N_FREE: usize = 80;
+        let (assembly, bcs) = laplacian_modal_assembly();
+        let sigma = laplacian_lambda(N_FREE, 3);
+        let eigen_opts = EigenSolverOptions {
+            n_modes: 2,
+            tol: 1e-10,
+            max_iters: 1000,
+            sigma,
+        };
+
+        let result = eigensolve_modal(&assembly, [0.0, 0.0, 1.0], &bcs, &eigen_opts);
+
+        let errors: Vec<&Diagnostic> = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert_eq!(
+            errors.len(),
+            1,
+            "a refused shift must raise EXACTLY ONE Error — the refusal itself, \
+             and none of the under-constrained diagnoses; got {:?}",
+            result.diagnostics,
+        );
+        let refusal = errors[0];
+        assert!(
+            refusal.message.starts_with("E_ShiftAtEigenvalue:"),
+            "the refusal must carry the E_ShiftAtEigenvalue prefix consumers key \
+             on; got {:?}",
+            refusal.message,
+        );
+        assert!(
+            refusal.message.contains(&sigma.to_string()),
+            "the refusal must NAME the offending σ = {sigma} so the author knows \
+             which shift to move; got {:?}",
+            refusal.message,
+        );
+        assert_eq!(
+            refusal.code,
+            Some(reify_core::DiagnosticCode::ShiftAtEigenvalue),
+            "the refusal must carry the code α minted for exactly this consumer, \
+             so a machine reader need not parse the prose; got {:?}",
+            refusal.code,
+        );
+        assert_eq!(
+            refusal.severity,
+            Severity::Error,
+            "INV-SF-2: a refusal that exits 0 is not a refusal",
+        );
+
+        // The negative half.
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("W_ModalRigidBodyMode")),
+            "this model's supports are fine — σ's placement is the fault — so no \
+             rigid-body diagnosis may fire; got {:?}",
+            result.diagnostics,
+        );
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("E_ModalNoModesComputed")),
+            "the no-modes Error tells an author to add supports, which is the \
+             wrong remedy for a misplaced σ; got {:?}",
+            result.diagnostics,
+        );
+        // The THIRD wrong remedy, and the easiest to ship by accident: a refused
+        // solve also has `converged == false`, so the convergence-shortfall
+        // warning would otherwise fire beside the refusal and advise "raise
+        // max_iters/tol or lower n_modes" — advice that cannot help a σ sitting
+        // on an eigenvalue, and that contradicts the refusal standing next to it.
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("W_ModalConvergence")),
+            "a refused solve is not a PARTIAL one, and none of max_iters/tol/\
+             n_modes is the remedy for a misplaced σ; got {:?}",
+            result.diagnostics,
+        );
+
+        // σ = 0 CONTROL, same fixture: the refusal must be specific to where σ
+        // was put, not raised by every shifted-capable solve.
+        let control = eigensolve_modal(
+            &assembly,
+            [0.0, 0.0, 1.0],
+            &bcs,
+            &EigenSolverOptions {
+                sigma: 0.0,
+                ..eigen_opts
+            },
+        );
+        assert!(
+            !control
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("E_ShiftAtEigenvalue")),
+            "σ = 0 on the same pencil is a healthy solve; got {:?}",
+            control.diagnostics,
+        );
+        assert!(
+            !control.frequencies.is_empty(),
+            "the control must actually solve, or it cannot witness that the \
+             refusal is about σ rather than about the fixture",
+        );
+    }
+
+    /// Every `W_ShiftSkippedModes` diagnostic on a modal result, keyed on the
+    /// typed code rather than on prose — the convention this file's existing
+    /// shift assertions already follow.
+    fn shift_skipped_warnings(result: &ModalCoreResult) -> Vec<&Diagnostic> {
+        result
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == Some(reify_core::DiagnosticCode::ShiftSkippedModes))
+            .collect()
+    }
+
+    /// δ (#7261): the shift-provenance warning must not stand beside a solve
+    /// that returned NOTHING.
+    ///
+    /// `solve_generalized_eigen` sets `shift_skipped_modes` from
+    /// `conservative_shift_provenance(sigma)` — i.e. `sigma != 0.0` — on the
+    /// refused branch, because that branch computed no spectrum and C5 forbids
+    /// ESTABLISHING `false` without evidence. So the flag is `true` here while
+    /// the result holds ZERO eigenpairs.
+    ///
+    /// Emitting "the result is a window around sigma" beside "the solve returned
+    /// nothing" is a confidently wrong statement about a result that does not
+    /// exist — the same defect class as `W_ModalConvergence` standing beside the
+    /// refusal and advising "raise max_iters", which β already fences off. The
+    /// gate therefore keys on the FAULT, not on the flag and not on σ.
+    ///
+    /// The `E_ShiftAtEigenvalue` half is asserted too, so this test cannot pass
+    /// by the refusal itself having regressed into a silent success.
+    #[test]
+    fn shift_skipped_modes_is_not_claimed_beside_a_refused_solve() {
+        const N_FREE: usize = 80;
+        let (assembly, bcs) = laplacian_modal_assembly();
+        let sigma = laplacian_lambda(N_FREE, 3);
+
+        let result = eigensolve_modal(
+            &assembly,
+            [0.0, 0.0, 1.0],
+            &bcs,
+            &EigenSolverOptions {
+                n_modes: 2,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma,
+            },
+        );
+
+        assert!(
+            result.frequencies.is_empty(),
+            "the premise of this test is a solve that returned nothing; got {:?}",
+            result.frequencies,
+        );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(reify_core::DiagnosticCode::ShiftAtEigenvalue)),
+            "the refusal must still be raised, or this test passes for the wrong \
+             reason; got {:?}",
+            result.diagnostics,
+        );
+        assert!(
+            shift_skipped_warnings(&result).is_empty(),
+            "a refused solve holds no eigenpairs, so it cannot be described as a \
+             window around σ; got {:?}",
+            shift_skipped_warnings(&result),
+        );
+    }
+
+    /// δ (#7261): σ = 0 can never raise the shift-provenance warning.
+    ///
+    /// `shift_provenance_from_factorization` and `conservative_shift_provenance`
+    /// both start from `sigma != 0.0`, so the flag is unconditionally `false` on
+    /// an unshifted solve. Pins that the warning is about WHERE σ was put, not
+    /// raised by every shift-capable solve — and asserts the control actually
+    /// solved, since a silent empty result would witness nothing.
+    #[test]
+    fn shift_skipped_modes_is_silent_at_sigma_zero() {
+        let (assembly, bcs) = laplacian_modal_assembly();
+
+        let result = eigensolve_modal(
+            &assembly,
+            [0.0, 0.0, 1.0],
+            &bcs,
+            &EigenSolverOptions {
+                n_modes: 2,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma: 0.0,
+            },
+        );
+
+        assert!(
+            !result.frequencies.is_empty(),
+            "the control must actually solve, or it witnesses nothing",
+        );
+        assert!(
+            shift_skipped_warnings(&result).is_empty(),
+            "an unshifted solve skips nothing by construction; got {:?}",
+            shift_skipped_warnings(&result),
+        );
+    }
+
+    /// δ (#7261): THE DISCRIMINATING NEGATIVE — σ ≠ 0 below the first mode is
+    /// silent.
+    ///
+    /// With `0 < σ < λ₁`, `K − σM` stays positive definite, so Cholesky
+    /// SUCCEEDS and `shift_provenance_from_factorization` ESTABLISHES `false`
+    /// from real evidence rather than defaulting to it. Nothing was skipped:
+    /// the returned set is still the bottom of the spectrum.
+    ///
+    /// A naive `if sigma != 0.0` emission would wrongly fire here. This test is
+    /// what pins that δ READS the C5 flag rather than re-deriving a rule of its
+    /// own from σ, and it is the guard rail that keeps the fault gate from being
+    /// written too wide.
+    #[test]
+    fn shift_skipped_modes_is_silent_for_a_shift_below_the_first_mode() {
+        const N_FREE: usize = 80;
+        let (assembly, bcs) = laplacian_modal_assembly();
+        let sigma = laplacian_lambda(N_FREE, 1) / 2.0;
+
+        let result = eigensolve_modal(
+            &assembly,
+            [0.0, 0.0, 1.0],
+            &bcs,
+            &EigenSolverOptions {
+                n_modes: 2,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma,
+            },
+        );
+
+        assert!(
+            !result.frequencies.is_empty(),
+            "a shift below λ₁ is a healthy solve and must return modes; got {:?}",
+            result.diagnostics,
+        );
+        assert!(
+            shift_skipped_warnings(&result).is_empty(),
+            "no eigenvalue lies between 0 and σ = {sigma}, so nothing was \
+             skipped; got {:?}",
+            shift_skipped_warnings(&result),
+        );
+    }
+
+    /// δ (#7261): the positive case at unit granularity, independent of the FEA
+    /// fixture.
+    ///
+    /// σ placed strictly BETWEEN λ₃ and λ₄ with `n_modes = 2` makes `K − σM`
+    /// indefinite: Cholesky fails, LU wins, and
+    /// `shift_provenance_from_factorization` reports `true` — while the solve
+    /// still returns modes, so there is a real result to describe as a window.
+    /// The midpoint keeps σ off both eigenvalues, so this exercises the skipped
+    /// path rather than β's refusal.
+    #[test]
+    fn shift_skipped_modes_warns_once_for_a_shift_above_the_first_mode() {
+        const N_FREE: usize = 80;
+        let (assembly, bcs) = laplacian_modal_assembly();
+        let sigma = (laplacian_lambda(N_FREE, 3) + laplacian_lambda(N_FREE, 4)) / 2.0;
+
+        let result = eigensolve_modal(
+            &assembly,
+            [0.0, 0.0, 1.0],
+            &bcs,
+            &EigenSolverOptions {
+                n_modes: 2,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma,
+            },
+        );
+
+        assert!(
+            !result.frequencies.is_empty(),
+            "this is a SUCCESSFUL shifted solve — the window it returns is the \
+             thing the warning describes; got {:?}",
+            result.diagnostics,
+        );
+
+        let warnings = shift_skipped_warnings(&result);
+        assert_eq!(
+            warnings.len(),
+            1,
+            "a skipped-mode window must be reported EXACTLY once; got {:?}",
+            result.diagnostics,
+        );
+        assert_eq!(
+            warnings[0].severity,
+            Severity::Warning,
+            "inspecting a band around σ is legitimate, so this stays advisory",
+        );
+        assert!(
+            warnings[0].message.starts_with("W_ShiftSkippedModes:"),
+            "consumers key on the prefix, not the prose; got {:?}",
+            warnings[0].message,
+        );
+        assert!(
+            warnings[0].message.contains(&sigma.to_string()),
+            "the warning must NAME σ = {sigma} so a reader never has to infer \
+             which shift produced the window; got {:?}",
+            warnings[0].message,
+        );
+    }
+
+    /// Amendment (suggestion 1): the window claim is gated on a RESULT THAT
+    /// EXISTS, over the whole input cube.
+    ///
+    /// Asserted on [`shift_window_is_reportable`] directly, for the same reason
+    /// [`rigid_body_mode_diagnostic`] is: one corner — `fault == None` with a
+    /// `true` flag and ZERO modes — is not reachable through `eigensolve_modal`
+    /// today, because `try_solve_eigen_shift_invert` folds a zero-converged
+    /// shifted solve into `ShiftAtEigenvalue` (`shift_is_numerically_singular`
+    /// answers `true` for an empty eigenvalue list). MEASURED: every starved
+    /// shifted solve reachable from here — σ ∈ {5, 10, 10², 10⁴, 10⁸} on the
+    /// n_free = 80 pencil at `tol = 1e-300, max_iters = 1` — came back carrying
+    /// `E_ShiftAtEigenvalue`, never an empty success.
+    ///
+    /// Driving the predicate directly is therefore the only way to pin that
+    /// corner, and pinning it is the point: it is what makes the emptiness test
+    /// survive #7617 splitting that refusal's two causes, after which the corner
+    /// goes live. The two REACHABLE empty results keep their own end-to-end
+    /// tests below.
+    #[test]
+    fn shift_window_is_reportable_only_for_a_non_empty_result_at_no_fault() {
+        let faults = [
+            ModalSolveFault::None,
+            ModalSolveFault::SingularKOverCeiling,
+            ModalSolveFault::ShiftAtEigenvalue(2.5),
+        ];
+        for flag in [false, true] {
+            for fault in faults {
+                for n_modes_returned in [0_usize, 1, 7] {
+                    let expected =
+                        flag && fault == ModalSolveFault::None && n_modes_returned > 0;
+                    assert_eq!(
+                        shift_window_is_reportable(flag, fault, n_modes_returned),
+                        expected,
+                        "flag = {flag}, fault = {fault:?}, modes = {n_modes_returned}: \
+                         a window claim is legitimate ONLY when the C5 flag is set, \
+                         nothing faulted, and there is a mode set to describe",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Amendment (suggestion 3): the OTHER empty-at-σ≠0 result — the
+    /// over-ceiling degenerate return — is suppressed too.
+    ///
+    /// `solve_generalized_eigen`'s last arm sets `shift_skipped_modes` from
+    /// `conservative_shift_provenance(σ)` exactly as the refusal does, so the
+    /// flag is `true` here while the result holds no eigenpairs. This is the arm
+    /// where the suppression matters MOST: it already pushes a
+    /// `W_ModalRigidBodyMode` AND an `E_ModalNoModesComputed`, both saying "add
+    /// supports", so a leaked window claim would stack a third, contradictory
+    /// remedy on top of them.
+    ///
+    /// Driven with fewer than `RIGID_BODY_DOFS` constrained DOFs (which sets
+    /// `force_dense`) above [`DENSE_FALLBACK_MAX_DIM`], the two conditions that
+    /// arm requires. Two-sided like its refusal sibling: the Error is asserted
+    /// PRESENT so this cannot pass by the degenerate return having regressed
+    /// into a silent success.
+    #[test]
+    fn shift_skipped_modes_is_not_claimed_beside_an_over_ceiling_result() {
+        // 350 nodes → 1050 free DOFs > DENSE_FALLBACK_MAX_DIM = 1024, with ZERO
+        // constrained DOFs so `under_constrained` (< 6) sets `force_dense`.
+        const N_NODES: usize = 350;
+        let n_dofs = 3 * N_NODES;
+        assert!(
+            n_dofs > DENSE_FALLBACK_MAX_DIM,
+            "the fixture must sit ABOVE the dense-fallback ceiling",
+        );
+        let (k_full, m_full) = laplacian_pencil(n_dofs);
+        let assembly = ModalAssembly {
+            mass_matrix_norm: frobenius_norm(&m_full),
+            stiffness_matrix_norm: frobenius_norm(&k_full),
+            k_full,
+            m_full,
+            n_nodes: N_NODES,
+        };
+
+        let result = eigensolve_modal(
+            &assembly,
+            [0.0, 0.0, 1.0],
+            &[],
+            &EigenSolverOptions {
+                n_modes: 2,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma: 1.5,
+            },
+        );
+
+        assert!(
+            result.frequencies.is_empty(),
+            "the premise of this test is a degenerate return with no modes; got {:?}",
+            result.frequencies,
+        );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("E_ModalNoModesComputed")),
+            "the over-ceiling refusal must still be raised, or this test passes \
+             for the wrong reason; got {:?}",
+            result.diagnostics,
+        );
+        assert!(
+            shift_skipped_warnings(&result).is_empty(),
+            "this result holds no eigenpairs and already carries an \"add \
+             supports\" remedy; a window claim would be a third, contradictory \
+             one; got {:?}",
+            shift_skipped_warnings(&result),
+        );
+    }
+
+    /// Amendment (suggestion 4): the DENSE arm's provenance reaches the warning
+    /// too.
+    ///
+    /// The two dispatch arms compute `shift_skipped_modes` by structurally
+    /// different predicates — the dense arm's
+    /// `any_eigenvalue_skipped_between_zero_and_shift` is ABSENCE-based and
+    /// exact, the Lanczos arm's `shift_provenance_from_factorization` is
+    /// Cholesky/LU-based and conservative. Every other test here (and the
+    /// committed `.ri` fixture pair, deliberately sized to n_free = 504) routes
+    /// to the Lanczos arm, so without this one the dense half of the emission is
+    /// wired but unwitnessed.
+    ///
+    /// `n_free = 63 ≤ max(64, 2·n_modes)` takes the small-model dense arm before
+    /// any factorization is attempted. σ between λ₃ and λ₄ with `n_modes = 2`
+    /// selects {λ₃, λ₄} and leaves λ₁, λ₂ inside `(0, σ)` and ABSENT — exactly
+    /// the condition that predicate tests.
+    #[test]
+    fn shift_skipped_modes_warns_once_on_the_dense_path() {
+        const N_NODES: usize = 23;
+        const N_FREE: usize = 63;
+        const N_MODES: usize = 2;
+        assert!(
+            N_FREE <= 64.max(2 * N_MODES),
+            "the fixture must take the SMALL-MODEL DENSE arm, or it witnesses \
+             the same Lanczos predicate every other test already covers",
+        );
+        let (assembly, bcs) = laplacian_modal_assembly_sized(N_NODES, N_FREE);
+        let sigma = (laplacian_lambda(N_FREE, 3) + laplacian_lambda(N_FREE, 4)) / 2.0;
+
+        let result = eigensolve_modal(
+            &assembly,
+            [0.0, 0.0, 1.0],
+            &bcs,
+            &EigenSolverOptions {
+                n_modes: N_MODES,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma,
+            },
+        );
+
+        assert_eq!(
+            result.frequencies.len(),
+            N_MODES,
+            "the dense arm returns the whole spectrum and selects from it, so \
+             this is a SUCCESSFUL solve with a real window to describe; got {:?}",
+            result.diagnostics,
+        );
+        let warnings = shift_skipped_warnings(&result);
+        assert_eq!(
+            warnings.len(),
+            1,
+            "λ₁ and λ₂ lie in (0, σ) and are absent from the selected set, so \
+             the dense path's exact predicate must report the window EXACTLY \
+             once; got {:?}",
+            result.diagnostics,
+        );
+        assert!(
+            warnings[0].message.contains(&sigma.to_string()),
+            "the warning must NAME σ = {sigma} on this arm too; got {:?}",
+            warnings[0].message,
+        );
+    }
+
+    /// The exact σ = 0 rendering of [`rigid_body_mode_diagnostic`], as every
+    /// existing caller and assertion reads it today. Any change to
+    /// `RIGID_BODY_OMEGA_TOL`, to the `{omega:.3e}` / `{tol:.1e}` formats or to
+    /// the clause order moves this string, which is the point.
+    const RIGID_BODY_MESSAGE_AT_SIGMA_ZERO: &str =
+        "W_ModalRigidBodyMode: mode 0 has near-zero angular frequency \
+         ω = 0.000e0 rad/s (≤ 1.0e0); the model \
+         may be under-constrained (rigid-body or spurious mode).";
+
+    /// δ (#7261): the UNSHIFTED rigid-body message does not move.
+    ///
+    /// Asserted as full equality rather than by prefix: this is a regression
+    /// floor for every existing consumer of the unshifted path, and step-8's
+    /// optional shift clause must be strictly additive.
+    #[test]
+    fn rigid_body_diagnostic_at_sigma_zero_is_unchanged() {
+        let d = rigid_body_mode_diagnostic(0, 0.0, 1.0, 0.0);
+        assert_eq!(
+            d.message, RIGID_BODY_MESSAGE_AT_SIGMA_ZERO,
+            "the σ = 0 rendering is today's, byte for byte",
+        );
+    }
+
+    /// δ (#7261): at σ ≠ 0, "add supports" must not be the standing remedy.
+    ///
+    /// MEASURED on the `shift_invert_modal_*` fixture geometry: with σ set to
+    /// that model's own λ₁ (13996484663.660404), `reify eval` returns
+    /// `f1 = 0 Hz` and emits the rigid-body warning above. The model's supports
+    /// are perfectly fine — the zero mode is a spurious artifact of a
+    /// near-singular `K − σM` — so the σ-blind loop hands the author a remedy
+    /// that is wrong for a fault entirely about WHERE σ was put. That is the
+    /// confidently-wrong-diagnosis class this leaf is forbidden to create, and
+    /// it is reachable only because β + δ made σ live.
+    ///
+    /// The `W_ModalRigidBodyMode:` prefix and the leading clause are KEPT — β's
+    /// negative assertions and consumer grouping keys depend on them — and the
+    /// shift note is APPENDED. The appended prose itself is not asserted, only
+    /// that σ is named in it: the remedy's wording is free to improve.
+    #[test]
+    fn rigid_body_diagnostic_at_a_shifted_solve_names_the_shift() {
+        let sigma = 13996484663.660404_f64;
+        let d = rigid_body_mode_diagnostic(0, 0.0, 1.0, sigma);
+
+        assert!(
+            d.message.starts_with("W_ModalRigidBodyMode:"),
+            "the prefix is a consumer grouping key and must survive; got {:?}",
+            d.message,
+        );
+        assert!(
+            d.message.starts_with(RIGID_BODY_MESSAGE_AT_SIGMA_ZERO),
+            "the shift note must EXTEND the one template, not replace it — two \
+             templates for one condition drift; got {:?}",
+            d.message,
+        );
+        assert!(
+            d.message.contains(&sigma.to_string()),
+            "the appended clause must NAME σ = {sigma}, or the author cannot tell \
+             which shift to move; got {:?}",
+            d.message,
+        );
+        assert!(
+            d.message.len() > RIGID_BODY_MESSAGE_AT_SIGMA_ZERO.len(),
+            "σ ≠ 0 must say strictly MORE than σ = 0; got {:?}",
+            d.message,
+        );
+    }
+
+    /// δ (#7261): severity and code are unchanged at both shifts.
+    ///
+    /// This stays the advisory it is, and α minted exactly THREE codes for this
+    /// PRD — `ShiftSkippedModes`, `ShiftAtEigenvalue` and
+    /// `FirstModeNotInShiftedResult`. This is none of them; do not invent a
+    /// fourth.
+    #[test]
+    fn rigid_body_diagnostic_stays_an_uncoded_warning_at_every_shift() {
+        for sigma in [0.0, 13996484663.660404_f64] {
+            let d = rigid_body_mode_diagnostic(0, 0.0, 1.0, sigma);
+            assert_eq!(
+                d.severity,
+                Severity::Warning,
+                "σ = {sigma}: this stays advisory",
+            );
+            assert_eq!(d.code, None, "σ = {sigma}: no fourth code is minted here");
+        }
+    }
+
     /// Build a minimal `ElasticMaterial`-shaped `Value::StructureInstance` with
     /// the usual elastic fields, optionally carrying a `density` scalar. Mirrors
     /// the runtime material shape the trampoline reads (cf. buckling's
@@ -3936,49 +6732,64 @@ mod tests {
         }))
     }
 
-    /// Assert the density-guard short-circuit: the returned outcome is a
-    /// `Completed` carrying (a) an `Error` diagnostic whose message starts
-    /// `"E_ModalNoMassMatrix"` and (b) a degenerate `ModalResult` whose `modes`
-    /// list is empty (no eigenproblem was solved). No panic on any path.
-    fn assert_no_mass_degenerate(outcome: ComputeOutcome) {
-        let ComputeOutcome::Completed {
-            result,
-            diagnostics,
-            ..
-        } = outcome
-        else {
-            panic!("expected a Completed degenerate outcome, got a non-Completed variant");
+    /// [`material_with_density`] plus a `loss_factor`, i.e. a material that
+    /// conforms to `trait Damped` (materials_fea.ri, task #6877) — the input
+    /// `MaterialDamping` requires. `Steel_AISI_1045`'s real η is 0.0006.
+    ///
+    /// Kept separate from [`material_with_density`] rather than adding an
+    /// `Option` param to it: every existing caller of that helper is asserting
+    /// behaviour for a material that does NOT conform to `Damped`, which is a
+    /// meaningful state (it is the B8 rejection case), so widening it would
+    /// blur exactly the distinction task #6878 turns on.
+    fn damped_material(eta: f64) -> Value {
+        let Value::StructureInstance(mut data) = material_with_density(Some(STEEL_DENSITY)) else {
+            unreachable!("material_with_density returns a StructureInstance")
         };
+        data.type_name = "Steel_AISI_1045".to_string();
+        data.fields.insert("loss_factor".to_string(), Value::Real(eta));
+        Value::StructureInstance(data)
+    }
 
-        // (a) an Error diagnostic identifies the no-mass-matrix condition.
-        let has_err = diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error && d.message.starts_with("E_ModalNoMassMatrix"));
+    /// The plan every descriptor that contributes NO damping resolves to
+    /// (`Absent` / `NoDamping`, and the `Unsupported` degrade). Named once so
+    /// the B4 "pre-#6878 descriptors are byte-identical" assertions read as one
+    /// claim rather than three coincident struct literals.
+    const UNDAMPED_PLAN: ModalDampingPlan = ModalDampingPlan {
+        zeta_material: 0.0,
+        alpha: 0.0,
+        beta: 0.0,
+    };
+
+    /// Assert that `outcome` is a `Failed` carrying an `Error` diagnostic whose
+    /// message starts with `mnemonic`, and return its diagnostics for any
+    /// further message checks. A failed outcome has no result to inspect.
+    fn assert_failed_with_error(outcome: ComputeOutcome, mnemonic: &str) -> Vec<Diagnostic> {
+        let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
+            panic!("expected a Failed outcome carrying {mnemonic}, got {outcome:?}");
+        };
         assert!(
-            has_err,
-            "expected an Error starting \"E_ModalNoMassMatrix\"; got {diagnostics:?}",
+            diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error && d.message.starts_with(mnemonic)),
+            "expected an Error starting {mnemonic:?}; got {diagnostics:?}",
         );
+        diagnostics
+    }
 
-        // (b) the result is a degenerate ModalResult with an empty modes list.
-        let data = match &result {
-            Value::StructureInstance(d) => d,
-            other => panic!("expected a ModalResult StructureInstance, got {other:?}"),
-        };
-        assert_eq!(
-            data.type_name, "ModalResult",
-            "degenerate result must be a ModalResult, got {}",
-            data.type_name,
-        );
-        match data.fields.get("modes") {
-            Some(Value::List(modes)) => assert!(
-                modes.is_empty(),
-                "degenerate ModalResult.modes must be empty; got {} modes",
-                modes.len(),
-            ),
-            other => {
-                panic!("expected ModalResult.modes to be an (empty) Value::List, got {other:?}")
-            }
-        }
+    /// Assert the density guard's failure: the outcome is a `Failed` carrying an
+    /// `Error` diagnostic whose message starts `"E_ModalNoMassMatrix"`. No panic
+    /// on any path.
+    fn assert_no_mass_failure(outcome: ComputeOutcome) {
+        assert_failed_with_error(outcome, "E_ModalNoMassMatrix");
+    }
+
+    /// The modal family's one non-decode failure point refuses to build a
+    /// failure that carries no `Error`, so a loud modal failure cannot go quiet.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Severity::Error")]
+    fn modal_failure_refuses_a_failure_without_an_error() {
+        let _ = super::modal_failure(vec![Diagnostic::warning("W_Probe: advisory")]);
     }
 
     /// step-11 (RED → GREEN in step-12): no-mass-matrix density guard at the
@@ -3986,36 +6797,36 @@ mod tests {
     ///
     /// The consistent mass matrix `M` cannot be assembled without a positive
     /// mass density, and `Kφ = λMφ` is meaningless with no `M`. So the
-    /// trampoline's density-extraction entry must short-circuit — emit an
-    /// `E_ModalNoMassMatrix` Error and a degenerate empty-modes `ModalResult` —
-    /// when the material carries no usable `density` (missing or ≤ 0), rather
+    /// trampoline's density-extraction entry must fail the solve with an
+    /// `E_ModalNoMassMatrix` Error when the material carries no usable
+    /// `density` (missing or ≤ 0), rather
     /// than panicking or assembling/eigensolving. A positive density passes the
     /// guard and yields `Ok(density)` (PRD diagnostics; design_decision #6:
     /// message-based, `code: None`).
     ///
-    /// RED: `extract_density_or_degenerate` is absent until step 12.
+    /// RED: `require_mass_density` is absent until step 12.
     #[test]
     fn trampoline_density_guard_flags_missing_or_nonpositive_density() {
-        // (a) missing `density` field → degenerate + E_ModalNoMassMatrix.
-        match extract_density_or_degenerate(&material_with_density(None)) {
-            Err(outcome) => assert_no_mass_degenerate(outcome),
+        // (a) missing `density` field → Failed with E_ModalNoMassMatrix.
+        match require_mass_density(&material_with_density(None)) {
+            Err(outcome) => assert_no_mass_failure(outcome),
             Ok(d) => panic!("missing density must short-circuit; got Ok({d})"),
         }
 
-        // (b) zero density → degenerate (≤ 0 fails the guard).
-        match extract_density_or_degenerate(&material_with_density(Some(0.0))) {
-            Err(outcome) => assert_no_mass_degenerate(outcome),
+        // (b) zero density → Failed (≤ 0 fails the guard).
+        match require_mass_density(&material_with_density(Some(0.0))) {
+            Err(outcome) => assert_no_mass_failure(outcome),
             Ok(d) => panic!("zero density must short-circuit; got Ok({d})"),
         }
 
-        // (c) negative density → degenerate.
-        match extract_density_or_degenerate(&material_with_density(Some(-1.0))) {
-            Err(outcome) => assert_no_mass_degenerate(outcome),
+        // (c) negative density → Failed.
+        match require_mass_density(&material_with_density(Some(-1.0))) {
+            Err(outcome) => assert_no_mass_failure(outcome),
             Ok(d) => panic!("negative density must short-circuit; got Ok({d})"),
         }
 
         // (d) positive density → Ok(density), no short-circuit.
-        match extract_density_or_degenerate(&material_with_density(Some(7850.0))) {
+        match require_mass_density(&material_with_density(Some(7850.0))) {
             Ok(got) => assert!(
                 (got - 7850.0).abs() < 1e-9,
                 "positive density must pass through unchanged; got {got}",
@@ -4038,30 +6849,326 @@ mod tests {
         }))
     }
 
-    /// A `FixedSupport { target }` instance — the runtime support shape
-    /// `support_targets` reads to discriminate the BC realization.
+    /// The `target` a support authored as `face(beam, "<target>")` evaluates
+    /// to: a Face selector whose single Named leaf is `target`.
+    fn face_target(target: &str) -> Value {
+        crate::compute_targets::stdlib_inputs::test_support::named_target(target)
+    }
+
+    /// `FixedSupport(target: face(beam, "<target>"))`.
     fn fixed_support(target: &str) -> Value {
-        struct_instance(
+        crate::compute_targets::stdlib_inputs::test_support::fixed_support(face_target(target))
+    }
+
+    /// `PinnedSupport(target: face(beam, "<target>"))`: the same field shape as
+    /// [`fixed_support`], differing ONLY in `type_name`, which is exactly why
+    /// the support decode reads the kind off `type_name` (task 6663).
+    fn pinned_support(target: &str) -> Value {
+        crate::compute_targets::stdlib_inputs::test_support::pinned_support(face_target(target))
+    }
+
+    /// The face targets [`support_targets`] reads off `supports`, decoded as a
+    /// `ModalOptions.boundary_conditions` list.
+    fn supports_of(
+        supports: Vec<Value>,
+    ) -> Result<Vec<(SupportKind, String)>, crate::compute_targets::stdlib_inputs::InputDecodeError>
+    {
+        use crate::compute_targets::stdlib_inputs::{decode_supports, partition_supports};
+        support_targets(&partition_supports(decode_supports(&Value::List(supports))?).faces)
+    }
+
+    /// A typed `target` the interim name read cannot realize — here the
+    /// all-faces leaf `faces(beam)` mints — drops the support with a warning
+    /// naming it, never silently; a Named-leaf target stays quiet.
+    #[test]
+    fn support_targets_warns_when_it_drops_a_non_named_target() {
+        use reify_core::ty::SelectorKind;
+        use reify_ir::value::LeafQuery;
+        use reify_test_support::selector_fixtures::leaf_selector;
+        use reify_test_support::warn_capturing_subscriber;
+
+        let all_faces = leaf_selector(SelectorKind::Face, LeafQuery::All);
+        let unread = struct_instance("PinnedSupport", vec![("target".to_string(), all_faces)]);
+
+        let (subscriber, capture) = warn_capturing_subscriber();
+        let targets = tracing::subscriber::with_default(subscriber, || {
+            supports_of(vec![unread]).expect("decodes")
+        });
+        assert!(
+            targets.is_empty(),
+            "a non-Named target is not read: {targets:?}"
+        );
+        capture.assert_count_and_any_message_contains(1, "PinnedSupport.target");
+
+        let (subscriber, capture) = warn_capturing_subscriber();
+        tracing::subscriber::with_default(subscriber, || {
+            supports_of(vec![fixed_support("x_min")]).expect("decodes")
+        });
+        capture.assert_count(0);
+    }
+
+    /// Task 5312 (D8): the retired `target: "x_min"` String form is never read
+    /// as a face: it is a malformed target. Only the typed Named-leaf target
+    /// names a face.
+    #[test]
+    fn support_targets_refuses_a_bare_string_target() {
+        use crate::compute_targets::stdlib_inputs::{DecodeFailure, InputDecodeError};
+        let string_target = struct_instance(
             "FixedSupport",
-            vec![("target".to_string(), Value::String(target.to_string()))],
-        )
+            vec![("target".to_string(), Value::String("x_min".to_string()))],
+        );
+        match supports_of(vec![string_target]) {
+            Err(InputDecodeError {
+                input: "FixedSupport",
+                field: Some("target"),
+                failure: DecodeFailure::WrongShape { expected, .. },
+            }) => assert_eq!(expected, "Selector"),
+            other => panic!("a bare String target must be a WrongShape, got {other:?}"),
+        }
+        assert_eq!(
+            supports_of(vec![fixed_support("x_min")]),
+            Ok(vec![(SupportKind::Fixed, "x_min".to_string())]),
+            "the typed Named-leaf target names its face"
+        );
     }
 
     /// A `RayleighDamping { alpha, beta }` instance — the damped shape
-    /// `extract_damping` discriminates by `type_name`.
+    /// the damping decode discriminates by `type_name`.
+    ///
+    /// Fields are DIMENSIONED (`Frequency`, `Time`) to match both the stdlib
+    /// declaration (task #6093) and what the migrated corpus evaluates to, so
+    /// these fixtures cannot pass on a shape real input no longer produces.
+    /// The Rayleigh read stays deliberately tolerant of bare `Real`
+    /// (`accept_field_or_bare`); retiring that tolerance belongs to
+    /// docs/prds/v0_6/dimension-checked-readers.md.
     fn rayleigh_damping(alpha: f64, beta: f64) -> Value {
         struct_instance(
             "RayleighDamping",
             vec![
-                ("alpha".to_string(), Value::Real(alpha)),
-                ("beta".to_string(), Value::Real(beta)),
+                (
+                    "alpha".to_string(),
+                    Value::Scalar {
+                        si_value: alpha,
+                        dimension: DimensionVector::FREQUENCY,
+                    },
+                ),
+                (
+                    "beta".to_string(),
+                    Value::Scalar {
+                        si_value: beta,
+                        dimension: DimensionVector::TIME,
+                    },
+                ),
             ],
         )
     }
 
-    /// Assemble a `ModalOptions`-shaped instance from the given fields.
+    /// The decoded `damping` of `options`, which must decode.
+    fn classified(options: &Value) -> DampingKind {
+        use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, MechanismModalOptions};
+        MechanismModalOptions::decode(options)
+            .expect("these damping options decode")
+            .damping
+    }
+
+    /// `ModalOptions()` evaluated from the `.ri`, with `fields` replacing or
+    /// adding fields. The three params declared without a default stay absent
+    /// unless given (#7874).
     fn modal_options(fields: Vec<(String, Value)>) -> Value {
-        struct_instance("ModalOptions", fields)
+        let overrides: Vec<(&str, Value)> = fields
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        reify_test_support::stdlib_defaults::with_fields(
+            reify_test_support::stdlib_defaults::stdlib_default_instance("ModalOptions"),
+            &overrides,
+        )
+    }
+
+    /// Amendment (review suggestion 3): the shared fixture every
+    /// `build_dirichlet_bcs_*` unit test used to re-declare verbatim — the same
+    /// 20 × 50 × 100 mm beam mesh, and the same "wrap these supports in a
+    /// `ModalOptions` and collect the emitted `dof`s" closure.
+    ///
+    /// Four tests carried byte-identical copies of that prologue, so a change to
+    /// the options shape or to the mesh had to be made in four places. Hoisting
+    /// it also makes the mesh a single documented choice rather than a repeated
+    /// literal: `build_beam_mesh` derives `nx` from `length / height`, so these
+    /// extents give a short, thick beam (nx = 1, nz = 6) whose x_min / x_max /
+    /// y_min faces all carry many nodes and SHARE corner nodes — which is what
+    /// makes the dedup and superset assertions real signals.
+    struct BcFixture {
+        mesh: BeamMesh,
+        length: f64,
+        width: f64,
+        height: f64,
+    }
+
+    impl BcFixture {
+        fn new() -> Self {
+            let length = 0.02_f64;
+            let width = 0.05_f64;
+            let height = 0.1_f64;
+            Self {
+                mesh: build_beam_mesh(length, width, height),
+                length,
+                width,
+                height,
+            }
+        }
+
+        fn n_nodes(&self) -> usize {
+            self.mesh.nodes.len()
+        }
+
+        /// What [`build_dirichlet_bcs`] realizes for the face `supports`,
+        /// wrapped in `ModalOptions.boundary_conditions` exactly as the
+        /// trampoline presents them, plus the point supports `points`.
+        fn realize(&self, supports: Vec<Value>, points: &[PointTarget]) -> DirichletRealization {
+            build_dirichlet_bcs(
+                &supports_of(supports).expect("these supports decode"),
+                points,
+                &self.mesh.nodes,
+                self.length,
+                self.width,
+                self.height,
+            )
+        }
+
+        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`
+        /// and `points`.
+        fn dof_set_with_points(
+            &self,
+            supports: Vec<Value>,
+            points: &[PointTarget],
+        ) -> HashSet<usize> {
+            self.realize(supports, points)
+                .bcs
+                .iter()
+                .map(|b| b.dof)
+                .collect()
+        }
+
+        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`.
+        fn dof_set(&self, supports: Vec<Value>) -> HashSet<usize> {
+            self.dof_set_with_points(supports, &[])
+        }
+
+        /// The `I_ModalPinnedFaceRealization` messages [`build_dirichlet_bcs`]
+        /// emits for `supports` and `points`, in emission order.
+        fn realization_notes_with_points(
+            &self,
+            supports: Vec<Value>,
+            points: &[PointTarget],
+        ) -> Vec<String> {
+            self.realize(supports, points)
+                .diagnostics
+                .into_iter()
+                .inspect(|d| {
+                    assert_eq!(
+                        d.severity,
+                        Severity::Info,
+                        "a BC-realization note must be advisory, never a Warning/Error: {d:?}",
+                    );
+                })
+                .map(|d| d.message)
+                .collect()
+        }
+
+        /// The `I_ModalPinnedFaceRealization` messages [`build_dirichlet_bcs`]
+        /// emits for `supports`, in emission order.
+        fn realization_notes(&self, supports: Vec<Value>) -> Vec<String> {
+            self.realization_notes_with_points(supports, &[])
+        }
+
+        fn on_x_min(&self, n: usize) -> bool {
+            self.mesh.nodes[n][0] <= BC_FIXTURE_EPS
+        }
+
+        fn on_x_max(&self, n: usize) -> bool {
+            self.mesh.nodes[n][0] >= self.length - BC_FIXTURE_EPS
+        }
+
+        /// Either beam-axis end face.
+        fn on_end(&self, n: usize) -> bool {
+            self.on_x_min(n) || self.on_x_max(n)
+        }
+
+        fn on_y_min(&self, n: usize) -> bool {
+            self.mesh.nodes[n][1] <= BC_FIXTURE_EPS
+        }
+
+        fn on_y_max(&self, n: usize) -> bool {
+            self.mesh.nodes[n][1] >= self.width - BC_FIXTURE_EPS
+        }
+
+        /// The UNIQUE node at `xyz`, every coordinate matched within
+        /// [`BC_FIXTURE_EPS`]. Locates an anchor by coordinate, independently of
+        /// the production `nearest_node`, so an anchor that moved is caught
+        /// rather than followed.
+        fn node_at(&self, xyz: [f64; 3]) -> usize {
+            let matches: Vec<usize> = (0..self.n_nodes())
+                .filter(|&n| {
+                    (0..3).all(|a| (self.mesh.nodes[n][a] - xyz[a]).abs() <= BC_FIXTURE_EPS)
+                })
+                .collect();
+            match matches.as_slice() {
+                [n] => *n,
+                _ => panic!(
+                    "BcFixture::node_at({xyz:?}) must match exactly one mesh node; matched {matches:?}",
+                ),
+            }
+        }
+    }
+
+    /// Coordinate tolerance for the face predicates above — the same `1e-9` the
+    /// production selector in `per_face_bcs` uses.
+    const BC_FIXTURE_EPS: f64 = 1e-9;
+
+    /// Node `n` has all three translational DOFs constrained (a full clamp).
+    fn clamped(set: &HashSet<usize>, n: usize) -> bool {
+        set.contains(&(3 * n)) && set.contains(&(3 * n + 1)) && set.contains(&(3 * n + 2))
+    }
+
+    /// Node `n` has ONLY its transverse (Z) DOF constrained — impossible under a
+    /// full clamp, so this is the discriminator between the two realizations.
+    fn z_only(set: &HashSet<usize>, n: usize) -> bool {
+        set.contains(&(3 * n + 2)) && !set.contains(&(3 * n)) && !set.contains(&(3 * n + 1))
+    }
+
+    /// Assert that the nodes `on_face` selects carry the simple-support shape
+    /// of a pinned beam end: Z on every node, X on none, and Y on exactly
+    /// `{anchor}` — the face's neutral-axis node.
+    fn assert_simple_support(
+        set: &HashSet<usize>,
+        face_nodes: &[usize],
+        anchor: usize,
+        what: &str,
+    ) {
+        assert!(
+            face_nodes.contains(&anchor),
+            "{what}: the lateral anchor node {anchor} must lie on the face being checked",
+        );
+        assert!(
+            face_nodes.iter().all(|&n| set.contains(&(3 * n + 2))),
+            "{what}: every node of a pinned beam end must carry its transverse (Z) DOF",
+        );
+        assert!(
+            !face_nodes.iter().any(|&n| set.contains(&(3 * n))),
+            "{what}: no node of a pinned beam end may carry its axial (X) DOF — that would \
+             clamp the bending rotation",
+        );
+        let lateral: HashSet<usize> = face_nodes
+            .iter()
+            .copied()
+            .filter(|&n| set.contains(&(3 * n + 1)))
+            .collect();
+        assert_eq!(
+            lateral,
+            HashSet::from([anchor]),
+            "{what}: a pinned beam end must restrain its lateral (Y) DOF at exactly ONE node, \
+             the face's neutral-axis node — a laterally free pinned end is a lateral cantilever",
+        );
     }
 
     /// A `Length` scalar (SI metres), as the trampoline reads geometry inputs.
@@ -4072,304 +7179,2199 @@ mod tests {
         }
     }
 
-    /// Amendment (suggestion 2): `extract_eigen_knobs` reads populated fields and
-    /// falls back to the PRD §4.3 defaults for missing / malformed / non-struct
-    /// inputs.
+    /// The BARE-`Value::Real` tolerance on the Rayleigh coefficients (the
+    /// transitional bare rule of `accept_field_or_bare`), asserted through the
+    /// PRODUCTION seam (task #6093
+    /// amendment; re-targeted onto the damping classification by the #6878 amendment
+    /// pass, which deleted the test-only `extract_damping` view this used to be
+    /// written against — a witness that pins a `#[cfg(test)]` helper cannot
+    /// detect a shipped-behaviour regression).
+    ///
+    /// Once the `rayleigh_damping` builder above migrated to dimensioned fields
+    /// — correctly, since real input no longer produces the bare shape —
+    /// nothing else in this crate exercised that arm, so an edit making the
+    /// reader reject a bare `Real` would have passed the whole in-crate suite
+    /// while the builder's docstring still claimed the tolerance was deliberate
+    /// and preserved. Tightening it is a decision owned by
+    /// `docs/prds/v0_6/dimension-checked-readers.md`; until that lands
+    /// deliberately, this is the witness.
+    ///
+    /// Scoped to exactly that: the classifier's discrimination between
+    /// `Rayleigh` / `NoDamping` / `Absent` is pinned once, by
+    /// `mechanism_modal_warns_on_unsupported_damping_descriptor`'s Case C, and
+    /// is deliberately not restated here.
     #[test]
-    fn extract_eigen_knobs_reads_fields_and_falls_back() {
-        // Populated: every field present and well-formed.
-        let opts = modal_options(vec![
-            ("n_modes".to_string(), Value::Int(7)),
-            ("tol".to_string(), Value::Real(1e-7)),
-            ("max_iters".to_string(), Value::Int(50)),
-            ("sigma".to_string(), Value::Real(2.5)),
-        ]);
-        assert_eq!(extract_eigen_knobs(&opts), (7, 1e-7, 50, 2.5));
-
-        // Missing fields → defaults (10, 1e-9, 200, 0.0).
+    fn classify_damping_tolerates_bare_real_rayleigh_coefficients() {
+        let dimensioned =
+            modal_options(vec![("damping".to_string(), rayleigh_damping(0.5, 1e-6))]);
         assert_eq!(
-            extract_eigen_knobs(&modal_options(vec![])),
-            (10, 1e-9, 200, 0.0)
-        );
-
-        // Malformed: non-positive n_modes clamps to ≥ 1; non-positive tol and
-        // non-finite sigma fall back to their defaults.
-        let bad = modal_options(vec![
-            ("n_modes".to_string(), Value::Int(0)),
-            ("tol".to_string(), Value::Real(-1.0)),
-            ("sigma".to_string(), Value::Real(f64::NAN)),
-        ]);
-        assert_eq!(extract_eigen_knobs(&bad), (1, 1e-9, 200, 0.0));
-
-        // Non-StructureInstance → all defaults.
-        assert_eq!(extract_eigen_knobs(&Value::Undef), (10, 1e-9, 200, 0.0));
-    }
-
-    /// Amendment (suggestion 2): `extract_reference_direction` normalizes the
-    /// vector and falls back to the bending default `[0,0,1]` for missing /
-    /// zero-norm / non-struct inputs.
-    #[test]
-    fn extract_reference_direction_normalizes_and_falls_back() {
-        let dir = |x: f64, y: f64, z: f64| {
-            modal_options(vec![(
-                "reference_direction".to_string(),
-                Value::Vector(vec![Value::Real(x), Value::Real(y), Value::Real(z)]),
-            )])
-        };
-
-        // Non-unit input is normalized to a unit vector.
-        let got = extract_reference_direction(&dir(3.0, 0.0, 0.0));
-        assert!((got[0] - 1.0).abs() < 1e-12 && got[1] == 0.0 && got[2] == 0.0);
-        let got = extract_reference_direction(&dir(0.0, 0.0, 2.0));
-        assert!(got[0] == 0.0 && got[1] == 0.0 && (got[2] - 1.0).abs() < 1e-12);
-
-        // Zero-norm → bending default; missing field → default; non-struct → default.
-        assert_eq!(
-            extract_reference_direction(&dir(0.0, 0.0, 0.0)),
-            [0.0, 0.0, 1.0]
-        );
-        assert_eq!(
-            extract_reference_direction(&modal_options(vec![])),
-            [0.0, 0.0, 1.0]
-        );
-        assert_eq!(extract_reference_direction(&Value::Undef), [0.0, 0.0, 1.0]);
-    }
-
-    /// Amendment (suggestion 2): `extract_damping` returns the Rayleigh
-    /// coefficients only for a `RayleighDamping` instance; `NoDamping`, a missing
-    /// field, and a non-struct all read as the undamped `(0, 0)`.
-    #[test]
-    fn extract_damping_discriminates_rayleigh_from_none() {
-        let damped = modal_options(vec![("damping".to_string(), rayleigh_damping(0.5, 1e-6))]);
-        assert_eq!(extract_damping(&damped), (0.5, 1e-6));
-
-        let nodamp = modal_options(vec![(
-            "damping".to_string(),
-            struct_instance("NoDamping", vec![]),
-        )]);
-        assert_eq!(extract_damping(&nodamp), (0.0, 0.0));
-
-        assert_eq!(extract_damping(&modal_options(vec![])), (0.0, 0.0));
-        assert_eq!(extract_damping(&Value::Undef), (0.0, 0.0));
-    }
-
-    /// Amendment (suggestion 2): `build_dirichlet_bcs` selects the pin-pin
-    /// realization iff BOTH beam-axis end faces are named, otherwise clamps the
-    /// named face(s).
-    #[test]
-    fn build_dirichlet_bcs_selects_pin_pin_vs_clamp() {
-        let length = 0.02_f64;
-        let width = 0.05_f64;
-        let height = 0.1_f64;
-        let mesh = build_beam_mesh(length, width, height);
-        let eps = 1e-9_f64;
-        let on_x_min = |n: usize| mesh.nodes[n][0] <= eps;
-        let on_end = |n: usize| mesh.nodes[n][0] <= eps || mesh.nodes[n][0] >= length - eps;
-
-        // (a) Both x_min AND x_max named → pin-pin: some end-face node has ONLY
-        //     its Z DOF constrained (X and Y free) — impossible under a full
-        //     clamp, which constrains all three.
-        let pin_opts = modal_options(vec![(
-            "boundary_conditions".to_string(),
-            Value::List(vec![fixed_support("x_min"), fixed_support("x_max")]),
-        )]);
-        let pin_set: std::collections::HashSet<usize> =
-            build_dirichlet_bcs(&pin_opts, &mesh.nodes, length, width, height)
-                .iter()
-                .map(|b| b.dof)
-                .collect();
-        let z_only_end_node = (0..mesh.nodes.len()).any(|n| {
-            on_end(n)
-                && pin_set.contains(&(3 * n + 2))
-                && !pin_set.contains(&(3 * n))
-                && !pin_set.contains(&(3 * n + 1))
-        });
-        assert!(
-            z_only_end_node,
-            "pin-pin must leave an end-face node with only Z constrained"
-        );
-
-        // (b) Only x_min named → clamp: every x_min node has all three DOFs.
-        let clamp_opts = modal_options(vec![(
-            "boundary_conditions".to_string(),
-            Value::List(vec![fixed_support("x_min")]),
-        )]);
-        let clamp_set: std::collections::HashSet<usize> =
-            build_dirichlet_bcs(&clamp_opts, &mesh.nodes, length, width, height)
-                .iter()
-                .map(|b| b.dof)
-                .collect();
-        let all_x_min_clamped = (0..mesh.nodes.len()).filter(|&n| on_x_min(n)).all(|n| {
-            clamp_set.contains(&(3 * n))
-                && clamp_set.contains(&(3 * n + 1))
-                && clamp_set.contains(&(3 * n + 2))
-        });
-        assert!(
-            all_x_min_clamped,
-            "clamp realization must constrain all three DOFs on every x_min node",
-        );
-    }
-
-    /// Amendment (suggestion 2): `simply_supported_pin_pin_bcs` pins Z on every
-    /// end-face node and adds exactly the three minimal anchors (1 axial X +
-    /// 2 lateral Y) at the end-face neutral-axis nodes — the configuration that
-    /// yields the simply-supported `(nπ)²` family rather than fixed-fixed.
-    #[test]
-    fn simply_supported_pin_pin_bcs_places_minimal_anchors() {
-        let length = 0.02_f64;
-        let width = 0.05_f64;
-        let height = 0.1_f64;
-        let mesh = build_beam_mesh(length, width, height);
-        let eps = 1e-9_f64;
-
-        let bcs = simply_supported_pin_pin_bcs(&mesh.nodes, length, height);
-
-        // Count constraints per axis (dof % 3): X = axial anchor, Y = lateral
-        // anchors, Z = simple supports.
-        let (mut nx, mut ny, mut nz) = (0usize, 0usize, 0usize);
-        for b in &bcs {
-            match b.dof % 3 {
-                0 => nx += 1,
-                1 => ny += 1,
-                _ => nz += 1,
+            classified(&dimensioned),
+            DampingKind::Rayleigh {
+                alpha: 0.5,
+                beta: 1e-6
             }
-        }
-        assert_eq!(nx, 1, "expected exactly one X (axial) anchor");
-        assert_eq!(ny, 2, "expected exactly two Y (lateral) anchors");
-
-        let n_end_nodes = (0..mesh.nodes.len())
-            .filter(|&n| mesh.nodes[n][0] <= eps || mesh.nodes[n][0] >= length - eps)
-            .count();
-        assert_eq!(nz, n_end_nodes, "Z must be pinned on every end-face node");
-    }
-
-    /// step-1 (RED → GREEN in step-2): a NaN node coordinate must not win the
-    /// `min_by` pick. Node 0's distance² to `target` is NaN (poisoned by its
-    /// NaN x-coordinate); the true finite nearest is node 2 (dist² = 0.0 vs.
-    /// node 1's dist² = 16.0). Before the `total_cmp` swap,
-    /// `partial_cmp(...).unwrap_or(Ordering::Equal)` treats the NaN distance
-    /// as equal-to-everything and `min_by` returns the NaN node (index 0)
-    /// instead — this assertion is RED until step-2 lands. Also asserts
-    /// repeated calls are deterministic (not a silently-arbitrary pick).
-    #[test]
-    fn nearest_node_picks_true_finite_nearest_over_nan_deterministically() {
-        let nodes = [[f64::NAN, 0.0, 0.0], [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-        let target = [1.0, 0.0, 0.0];
-
-        assert_eq!(
-            nearest_node(&nodes, target),
-            2,
-            "true nearest node (dist² = 0.0) must win over the NaN-poisoned \
-             node 0, not be silently treated as equal-to-everything"
         );
 
-        for _ in 0..3 {
+        // Legacy bare-`Real` damping fields still read identically to the
+        // dimensioned shape — the reader is dimension-blind by construction.
+        let bare = modal_options(vec![(
+            "damping".to_string(),
+            struct_instance(
+                "RayleighDamping",
+                vec![
+                    ("alpha".to_string(), Value::Real(0.5)),
+                    ("beta".to_string(), Value::Real(1e-6)),
+                ],
+            ),
+        )]);
+        assert_eq!(
+            classified(&bare),
+            classified(&dimensioned),
+            "the damping decode must fold bare Value::Real fields to the same \
+             (alpha, beta) as the dimensioned Value::Scalar fields — \
+             the bare tolerance is deliberate and is not this task's \
+             to tighten (docs/prds/v0_6/dimension-checked-readers.md)"
+        );
+    }
+
+    /// Task #6878 (PRD leaf β) step-5: `extract_loss_factor` reads the
+    /// per-material hysteretic loss factor η off a material value.
+    ///
+    /// ## Why this helper is deliberately NON-defensive
+    ///
+    /// The `ElasticMaterial` decoder treats a MISSING `youngs_modulus` /
+    /// `poisson_ratio` as a malformed input, because the type-checker
+    /// guarantees both are present on any real `ElasticMaterial`.
+    ///
+    /// Here the opposite is true and it is MEASURED, not assumed.
+    /// `modal_analysis(material : ElasticMaterial, …)`
+    /// (`crates/reify-compiler/stdlib/modal_analysis.ri`) does NOT require
+    /// `Damped`, so a material with no `loss_factor` reaches the solver and the
+    /// compiler cannot catch it — a probe `structure def PlainSteel :
+    /// ElasticMaterial { … }` type-checks and evaluates clean today. The absence
+    /// of the field is therefore a real, reachable, AUTHOR-CAUSED condition, and
+    /// it IS the signal: it means "this material does not conform to `Damped`".
+    /// Folding it to `0.0` would reconstruct precisely the silent ζ = 0 that PRD
+    /// §C6 forbids, and would do it in the one place designed to prevent it.
+    ///
+    /// Hence `Option<f64>`, and hence the η = 0 case below: an explicitly
+    /// undamped CONFORMER (`loss_factor = 0.0` → `Some(0.0)`) must stay
+    /// distinguishable from a NON-conformer (`None`). A bare `f64` cannot carry
+    /// that distinction, and collapsing them is the single most likely way to
+    /// get this wrong.
+    ///
+    /// The accepted spellings are `dimensionless_spec`'s: `loss_factor : Real`
+    /// is dimensionless, but a dimensionless `Value::Scalar` spelling must not
+    /// be mis-read as absent. A value that spec refuses (a dimensioned
+    /// `Scalar`, a non-number) is a refused input rather than a non-conformer,
+    /// pinned through the trampoline by
+    /// `material_damping_refuses_a_loss_factor_the_spec_refuses`.
+    ///
+    /// RED before step-6: `extract_loss_factor` does not exist.
+    #[test]
+    fn extract_loss_factor_reads_conformers_and_rejects_non_conformers() {
+        /// A material-shaped instance carrying exactly the given `loss_factor`
+        /// value. `Steel_AISI_1045`'s real η is 0.0006 (materials_fea.ri).
+        fn material_with(loss_factor: Value) -> Value {
+            struct_instance(
+                "Steel_AISI_1045",
+                vec![("loss_factor".to_string(), loss_factor)],
+            )
+        }
+
+        // ── ACCEPTED: the numeric spellings a stdlib `Real` field can take ──
+        assert_eq!(
+            extract_loss_factor(&material_with(Value::Real(0.0006))),
+            Ok(Some(0.0006)),
+            "a `Real` loss_factor — the shape Steel_AISI_1045 actually \
+             evaluates to — must read back exactly"
+        );
+        assert_eq!(
+            extract_loss_factor(&material_with(Value::Int(0))),
+            Ok(Some(0.0)),
+            "an `Int` loss_factor must read as a conforming material, not as \
+             absent"
+        );
+        assert_eq!(
+            extract_loss_factor(&material_with(Value::Scalar {
+                si_value: 0.02,
+                dimension: DimensionVector::DIMENSIONLESS,
+            })),
+            Ok(Some(0.02)),
+            "a dimensionless `Scalar` spelling must read as a conforming \
+             material — `loss_factor : Real` is dimensionless, but a Scalar \
+             spelling must not be mistaken for absence"
+        );
+
+        // η = 0 IS A CONFORMER. This is the boundary most likely to be wrongly
+        // folded into the rejection: an explicitly undamped `Damped` material is
+        // a completely different author intent from a material that never
+        // declared a loss factor at all, even though both give ζ_material = 0.
+        assert_eq!(
+            extract_loss_factor(&material_with(Value::Real(0.0))),
+            Ok(Some(0.0)),
+            "η = 0.0 is an explicitly UNDAMPED CONFORMER and must NOT collapse \
+             to None — a `Damped` material that declares zero loss is valid \
+             input, not a rejection"
+        );
+
+        // ── REJECTED: every shape that is not a usable loss factor ──────────
+        assert_eq!(
+            extract_loss_factor(&struct_instance(
+                "PlainSteel",
+                vec![
+                    ("youngs_modulus".to_string(), Value::Real(2.05e11)),
+                    ("poisson_ratio".to_string(), Value::Real(0.29)),
+                ],
+            )),
+            Ok(None),
+            "a StructureInstance with NO loss_factor field is the B8 case: an \
+             ElasticMaterial that does not conform to `Damped`. This is THE \
+             signal — it must be None, never Some(0.0)"
+        );
+        // A present loss_factor the dimensionless spec refuses (a String, a
+        // PRESSURE Scalar) is a refused input, not a non-conformer:
+        // `material_damping_refuses_a_loss_factor_the_spec_refuses` pins it.
+        assert_eq!(
+            extract_loss_factor(&Value::Undef),
+            Ok(None),
+            "a non-StructureInstance material value must be None"
+        );
+
+        // A hand-built value can carry a negative or non-finite η past the
+        // `constraint loss_factor >= 0` on `trait Damped` (that constraint is a
+        // CHECK-time gate on the author surface, not a runtime one). The
+        // trampoline must not propagate such a value into ζ = η/2, so it is
+        // rejected here rather than producing a negative or NaN damping ratio.
+        for bad in [-1e-6, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
-                nearest_node(&nodes, target),
-                2,
-                "repeated calls on the same NaN-containing input must yield \
-                 the identical index (deterministic, not arbitrary)"
+                extract_loss_factor(&material_with(Value::Real(bad))),
+                Ok(None),
+                "a negative or non-finite η ({bad}) must be rejected — \
+                 `trait Damped`'s `constraint loss_factor >= 0` is the \
+                 check-time gate, but the trampoline must not propagate a \
+                 negative or NaN ζ if a hand-built value slips past it"
             );
         }
     }
 
-    /// step-1 (positive characterization): on all-finite node coordinates,
-    /// `nearest_node` still picks the true nearest node by Euclidean
-    /// distance — dist² = [3.61, 0.81, 0.01], so node 2 wins.
+    /// Task #6878 (PRD leaf β) step-3: the damping classification gains its
+    /// `MaterialDamping` arm, and the arm carries the RECURSIVELY-classified
+    /// `extra` companion rather than a pre-flattened `(α, β)` pair.
+    ///
+    /// `MaterialDamping` selects the modal-strain-energy value source for
+    /// `Mode.damping_ratio`; its `extra : DampingDescriptor` slot is the
+    /// ADDITIVE companion (ζ = ζ_MSE + ζ_extra). Because that slot is
+    /// TRAIT-typed it accepts any refinement — including one this trampoline
+    /// does not implement, and including a nested `MaterialDamping`. Flattening
+    /// it at classification time would reproduce exactly the lossy-view defect
+    /// #6875 split this classifier out to fix: the producer could no longer tell
+    /// "the author declared no extra damping" from "the author declared an extra
+    /// descriptor we silently dropped". So the nested
+    /// descriptor is CARRIED, and every sub-case below asserts the carried
+    /// classification, never just the outer variant.
+    ///
+    /// The final arm asserts where the composition ACTUALLY happens: the
+    /// classifier carries the descriptor, and `plan_modal_damping` — the seam
+    /// `run_modal_analysis` consumes — is what turns it into the
+    /// (ζ_material, α, β) triple. Pinning that separates "the classifier
+    /// carries, it does not evaluate" from "the new variant accidentally leaked
+    /// its MSE term into the Rayleigh coefficients". (It was originally written
+    /// against the lossy `extract_damping` view; the #6878 amendment pass
+    /// deleted that `#[cfg(test)]` helper and re-targeted the claim here, since
+    /// a helper compiled out of the shipped build cannot witness a
+    /// shipped-behaviour regression.)
+    ///
+    /// RED before step-4: `DampingKind::Material` does not exist, so this does
+    /// not compile.
     #[test]
-    fn nearest_node_picks_true_nearest_on_finite_nodes() {
-        let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
-        let target = [1.9, 0.0, 0.0];
+    fn classify_damping_material_arm_carries_recursive_extra() {
+        /// `MaterialDamping { … }` options value, from the `extra` field list.
+        fn material_options(extra: Vec<(String, Value)>) -> Value {
+            modal_options(vec![(
+                "damping".to_string(),
+                struct_instance("MaterialDamping", extra),
+            )])
+        }
 
-        assert_eq!(nearest_node(&nodes, target), 2);
-    }
+        // (i) `extra` ABSENT. The stdlib declares
+        // `param extra : DampingDescriptor = NoDamping()`, so a value that came
+        // through the author surface ALWAYS carries a `NoDamping`. This arm is
+        // therefore about a hand-built / malformed value, and the chosen mapping
+        // is asserted explicitly rather than left to inference: a missing field
+        // classifies as `Absent`, exactly as the outer wrapper maps a missing
+        // `damping` field. `Absent` and `NoDamping` are both silent and both
+        // contribute ζ_extra = 0, so nothing observable rides on which one this
+        // is — but the trampoline must not ASSUME a well-formed value, and an
+        // arm that silently invented `NoDamping` here would be claiming to have
+        // seen a default that was never written.
+        match classified(&material_options(vec![])) {
+            DampingKind::Material { extra } => assert_eq!(
+                *extra,
+                DampingKind::Absent,
+                "a MaterialDamping with NO `extra` field must classify its \
+                 companion as Absent — the trampoline must not assume the \
+                 stdlib default was materialized"
+            ),
+            other => panic!("expected Material, got {other:?}"),
+        }
 
-    /// step-3 (RED → GREEN in step-4): a non-finite node/target coordinate
-    /// must emit a WARN (telemetry only — the pick itself is already
-    /// deterministic via `total_cmp` after step-2). Clean, all-finite input
-    /// must stay quiet (no spurious warn).
-    #[test]
-    fn nearest_node_warns_once_on_non_finite_and_is_quiet_on_finite() {
-        use reify_test_support::warn_capturing_subscriber;
+        // (ii) `extra: NoDamping()` — the stdlib default, i.e. what every real
+        // author-surface `MaterialDamping()` actually carries.
+        match classified(&material_options(vec![(
+            "extra".to_string(),
+            struct_instance("NoDamping", vec![]),
+        )])) {
+            DampingKind::Material { extra } => assert_eq!(
+                *extra,
+                DampingKind::NoDamping,
+                "the stdlib `NoDamping()` default must classify as NoDamping \
+                 inside the Material arm"
+            ),
+            other => panic!("expected Material, got {other:?}"),
+        }
 
-        // Inoculate against tracing's per-callsite Interest cache — see
-        // `prime_tracing_callsite_cache` in reify-test-support for why.
-        reify_test_support::prime_tracing_callsite_cache();
+        // (iii) `extra: RayleighDamping(α, β)` — the composition case B7 pins
+        // at the author surface. The coefficients must survive classification
+        // intact, because the producer calls `rayleigh_damping_ratio` on them
+        // verbatim.
+        match classified(&material_options(vec![(
+            "extra".to_string(),
+            rayleigh_damping(0.5, 1e-6),
+        )])) {
+            DampingKind::Material { extra } => assert_eq!(
+                *extra,
+                DampingKind::Rayleigh {
+                    alpha: 0.5,
+                    beta: 1e-6
+                },
+                "a RayleighDamping in `extra` position must classify through \
+                 the SAME discriminator as one in top-level position, carrying \
+                 its (α, β) — the recursion is what guarantees that"
+            ),
+            other => panic!("expected Material, got {other:?}"),
+        }
 
-        let (subscriber, capture) = warn_capturing_subscriber();
-        tracing::subscriber::with_default(subscriber, || {
-            let _ = super::nearest_node(&[[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0]], [1.0, 0.0, 0.0]);
-        });
-        capture.assert_count_and_any_message_contains(1, "non-finite");
+        // (iv) `extra: <a refinement this trampoline does not implement>`. The
+        // nested descriptor is carried, never flattened away: its runtime
+        // type_name is what step-12's `W_ModalDampingUnsupportedExtra` names.
+        match classified(&material_options(vec![(
+            "extra".to_string(),
+            struct_instance("HystereticDamping", vec![]),
+        )])) {
+            DampingKind::Material { extra } => assert_eq!(
+                *extra,
+                DampingKind::Unsupported("HystereticDamping".to_string()),
+                "an unimplemented descriptor in `extra` position must be \
+                 CARRIED as Unsupported(type_name), not flattened to \
+                 NoDamping — otherwise the producer cannot tell a declared-and- \
+                 dropped companion from an absent one (INV-SF-3)"
+            ),
+            other => panic!("expected Material, got {other:?}"),
+        }
 
-        let (subscriber, capture) = warn_capturing_subscriber();
-        tracing::subscriber::with_default(subscriber, || {
-            let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
-            let _ = super::nearest_node(&nodes, [1.9, 0.0, 0.0]);
-        });
-        capture.assert_count(0);
-    }
-
-    /// Amendment (suggestion 1): a *negatively*-signed NaN node coordinate
-    /// (e.g. the x86_64 "real indefinite" QNaN bit pattern
-    /// `0xFFF8_0000_0000_0000`) must not win the pick either. `total_cmp`
-    /// alone ranks a negative-signed NaN below every finite value (and below
-    /// `-infinity`), so without the `key` helper's explicit NaN → `+INFINITY`
-    /// normalization, this exact case would select the poisoned node instead
-    /// of the true nearest — the fail-open the guard exists to prevent.
-    #[test]
-    fn nearest_node_picks_true_finite_nearest_over_negative_signed_nan() {
-        let neg_nan = f64::from_bits(0xFFF8_0000_0000_0000);
-        assert!(neg_nan.is_nan(), "fixture must actually be NaN");
+        // The classifier CARRIES; `plan_modal_damping` COMPOSES. The MSE term
+        // reaches `Mode.damping_ratio` as the plan's `zeta_material` — a
+        // separate channel from (α, β), which carry the `extra` companion's
+        // coefficients verbatim. The two must not be conflated: an edit that
+        // folded η/2 into `alpha` would still give the right ζ at one ω and the
+        // wrong ζ at every other, since only the Rayleigh half scales with ω.
+        let (plan, diagnostics) = plan_modal_damping(
+            &classified(&material_options(vec![(
+                "extra".to_string(),
+                rayleigh_damping(0.5, 1e-6),
+            )])),
+            &damped_material(0.0006),
+        )
+        .expect("a MaterialDamping over a conforming Damped material must plan");
+        assert_eq!(
+            plan,
+            ModalDampingPlan {
+                zeta_material: 0.0003,
+                alpha: 0.5,
+                beta: 1e-6,
+            },
+            "MaterialDamping must compose as η/2 in `zeta_material` PLUS the \
+             `extra` companion's (α, β) — carried on separate channels, never \
+             flattened into one pair"
+        );
         assert!(
-            neg_nan.is_sign_negative(),
-            "fixture must be a negative-signed NaN"
-        );
-
-        let nodes = [[neg_nan, 0.0, 0.0], [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-        let target = [1.0, 0.0, 0.0];
-
-        assert_eq!(
-            nearest_node(&nodes, target),
-            2,
-            "true nearest node (dist² = 0.0) must win over a negative-signed \
-             NaN-poisoned node — total_cmp alone ranks negative NaN below \
-             every finite value, so an unguarded comparison would wrongly \
-             pick the poisoned node here"
+            diagnostics.is_empty(),
+            "a Rayleigh `extra` is fully honoured, so the plan must be silent; \
+             got {diagnostics:?}"
         );
     }
 
-    /// Amendment (suggestion 2): non-finite `+infinity`/`-infinity` node
-    /// coordinates must not win the pick either, pinning the "non-finite
-    /// never wins" contract for the infinite case alongside the NaN cases
-    /// above.
-    #[test]
-    fn nearest_node_picks_true_finite_nearest_over_infinite_coordinates() {
-        let nodes = [
-            [f64::INFINITY, 0.0, 0.0],
-            [f64::NEG_INFINITY, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-        ];
-        let target = [1.0, 0.0, 0.0];
 
-        assert_eq!(
-            nearest_node(&nodes, target),
-            2,
-            "true finite nearest node must win over both +infinity and \
-             -infinity node coordinates"
+    /// Task 6663: `build_dirichlet_bcs` realizes each named face independently
+    /// and KIND-AWARELY. Four cases over `build_beam_mesh` node coordinates:
+    ///
+    ///   (i)   two `PinnedSupport`s on x_min+x_max → pin-pin (some end-face node
+    ///         has ONLY its Z DOF constrained);
+    ///   (ii)  two `FixedSupport`s on x_min+x_max → clamped-clamped (EVERY node
+    ///         of BOTH end faces has all three DOFs, and NO end-face node is
+    ///         Z-only) — the defect this task fixes: this input used to return
+    ///         the bit-identical pin-pin set;
+    ///   (iii) one `FixedSupport` on x_min → the cantilever, unchanged;
+    ///   (iv)  `[FixedSupport on x_min, PinnedSupport on x_max]` → a genuine
+    ///         propped cantilever (x_min fully clamped, x_max a simple support:
+    ///         Z on every node, no X, and Y only at its neutral-axis node).
+    ///
+    /// Supersedes `build_dirichlet_bcs_selects_pin_pin_vs_clamp`, which fed two
+    /// `fixed_support(...)` and asserted the pin-pin set — i.e. PINNED THE DEFECT.
+    #[test]
+    fn build_dirichlet_bcs_discriminates_support_kind() {
+        let f = BcFixture::new();
+        let (on_x_min, on_x_max, on_end) = (
+            |n: usize| f.on_x_min(n),
+            |n: usize| f.on_x_max(n),
+            |n: usize| f.on_end(n),
+        );
+        let dof_set = |supports: Vec<Value>| f.dof_set(supports);
+
+        // (i) Two PINNED supports naming both end faces → pin-pin: some end-face
+        //     node has ONLY its Z DOF constrained (X and Y free) — impossible
+        //     under a full clamp, which constrains all three.
+        let pin_pin = dof_set(vec![pinned_support("x_min"), pinned_support("x_max")]);
+        assert!(
+            (0..f.n_nodes()).any(|n| on_end(n) && z_only(&pin_pin, n)),
+            "pin-pin must leave an end-face node with only Z constrained",
+        );
+
+        // (ii) Two FIXED supports naming both end faces → clamped-clamped: every
+        //      node of BOTH end faces carries all three DOFs, and NO end-face
+        //      node is Z-only. Before task 6663 this input returned the pin-pin
+        //      set above verbatim (measured: an identical 391.049 Hz).
+        let fix_fix = dof_set(vec![fixed_support("x_min"), fixed_support("x_max")]);
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| on_end(n))
+                .all(|n| clamped(&fix_fix, n)),
+            "two FixedSupports must clamp all three DOFs on every node of BOTH end faces",
+        );
+        assert!(
+            !(0..f.n_nodes()).any(|n| on_end(n) && z_only(&fix_fix, n)),
+            "two FixedSupports must NOT degrade to the pin-pin realization \
+             (no end-face node may be Z-only)",
+        );
+
+        // (iii) One FixedSupport on x_min → the cantilever: every x_min node
+        //       fully clamped, no x_max node touched. Unchanged by task 6663.
+        let cantilever = dof_set(vec![fixed_support("x_min")]);
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| on_x_min(n))
+                .all(|n| clamped(&cantilever, n)),
+            "clamp realization must constrain all three DOFs on every x_min node",
+        );
+        assert!(
+            !(0..f.n_nodes())
+                .filter(|&n| on_x_max(n) && !on_x_min(n))
+                .any(|n| (0..3).any(|a| cantilever.contains(&(3 * n + a)))),
+            "a lone x_min support must leave the x_max face entirely free",
+        );
+
+        // (iv) Mixed [Fixed(x_min), Pinned(x_max)] → a genuine propped
+        //      cantilever: x_min fully clamped, x_max a simple support that
+        //      restrains Y at its neutral-axis node (a laterally free x_max
+        //      would make the fundamental a lateral clamped-free cantilever).
+        let propped = dof_set(vec![fixed_support("x_min"), pinned_support("x_max")]);
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| on_x_min(n))
+                .all(|n| clamped(&propped, n)),
+            "propped cantilever must fully clamp every x_min node",
+        );
+        let x_max_nodes: Vec<usize> = (0..f.n_nodes())
+            .filter(|&n| on_x_max(n) && !on_x_min(n))
+            .collect();
+        assert_simple_support(
+            &propped,
+            &x_max_nodes,
+            f.node_at([f.length, 0.0, f.height / 2.0]),
+            "propped cantilever, pinned x_max",
         );
     }
 
-    /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
-    /// clamped steel beam with a `RayleighDamping` option yields a well-shaped
-    /// `ModalResult` (non-empty modes, positive matrix norms, ascending finite
-    /// frequencies) whose per-mode `damping_ratio` matches the Rayleigh formula
-    /// ζ = (α + β·ω²)/(2ω) — exercising the trampoline shaping the e2e tests
-    /// (steps 15/17) cover only release-gated and end-to-end.
+    /// Amendment (review suggestion 1): the pin-pin special case must never
+    /// DISCARD a support that names some other face.
+    ///
+    /// `[Pinned(x_min), Pinned(x_max), Fixed(y_min)]` satisfies the special
+    /// case's predicate (both end faces named, every end-face support pinned),
+    /// and the first cut of the task-6663 fix returned
+    /// `simply_supported_pin_pin_bcs(...)` wholesale from that branch — silently
+    /// throwing the `y_min` clamp away with no diagnostic, for a beam that is
+    /// pinned at both ends AND clamped on a side face. That is the same
+    /// silent-wrong-answer class as the original defect, only reached through
+    /// the `PinnedSupport` spelling instead of the `FixedSupport` one.
+    ///
+    /// Every face, the two ends included, is realized per-face and the special
+    /// case only ADDS one axial anchor, so no branch can discard anything.
+    /// Asserted as: the
+    /// three-support set is a strict SUPERSET of the plain pin-pin set (so the
+    /// simply-supported realization is bit-preserved — no anchor moved, nothing
+    /// dropped) that additionally clamps all three DOFs on every `y_min` node.
     #[test]
-    fn trampoline_shapes_modal_result_with_rayleigh_damping() {
-        let (alpha, beta) = (0.5_f64, 1e-6_f64);
+    fn build_dirichlet_bcs_pin_pin_special_case_does_not_discard_other_faces() {
+        let f = BcFixture::new();
+        let (on_y_min, on_end) = (|n: usize| f.on_y_min(n), |n: usize| f.on_end(n));
+        let dof_set = |supports: Vec<Value>| f.dof_set(supports);
+
+        let pin_pin = dof_set(vec![pinned_support("x_min"), pinned_support("x_max")]);
+        let pin_pin_plus_side = dof_set(vec![
+            pinned_support("x_min"),
+            pinned_support("x_max"),
+            fixed_support("y_min"),
+        ]);
+
+        // Fixture sanity: the y_min face exists and is not already fully covered
+        // by the pin-pin set, so "superset" below is a real signal.
+        assert!(
+            (0..f.n_nodes()).any(on_y_min),
+            "fixture must have y_min face nodes",
+        );
+
+        // (1) Nothing from the simply-supported realization is lost or moved.
+        assert!(
+            pin_pin.is_subset(&pin_pin_plus_side),
+            "adding a third support must not perturb the simply-supported \
+             realization; missing DOFs: {:?}",
+            pin_pin.difference(&pin_pin_plus_side).collect::<Vec<_>>(),
+        );
+
+        // (2) The third support is actually realized: every y_min node is fully
+        //     clamped. Pre-amendment this set was bit-identical to `pin_pin`.
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| on_y_min(n))
+                .all(|n| clamped(&pin_pin_plus_side, n)),
+            "the FixedSupport on y_min must clamp all three DOFs on every \
+             y_min node — the pin-pin special case must not discard it",
+        );
+        assert!(
+            pin_pin_plus_side.len() > pin_pin.len(),
+            "the three-support set must be strictly larger than the pin-pin set \
+             ({} vs {}) — an equal size means the y_min clamp was dropped",
+            pin_pin_plus_side.len(),
+            pin_pin.len(),
+        );
+
+        // (3) The end faces still read as simple supports, not clamps: some
+        //     end-face node off y_min keeps X and Y free.
+        assert!(
+            (0..f.n_nodes())
+                .any(|n| on_end(n) && !on_y_min(n) && z_only(&pin_pin_plus_side, n)),
+            "the end faces must stay simply supported (some off-y_min end-face \
+             node with only Z constrained)",
+        );
+    }
+
+    /// Amendment (review suggestion 2): a `PinnedSupport` realizes as a simple
+    /// support — a transverse (Z) pin across the face plus one lateral (Y)
+    /// anchor at its neutral-axis node — ONLY where the
+    /// simply-supported BEAM idealization applies: a beam-axis end face of a
+    /// model that carries another support. Everywhere else it clamps, matching
+    /// `PinnedOnTetEquivalentToFixed`
+    /// (`reify-solver-elastic/src/shell_boundary.rs`) and the static path.
+    ///
+    /// Two configurations regress into ≈ 0 Hz mechanisms under an
+    /// unconditional simple-support rule, and both are pinned here:
+    ///
+    ///   (i)  `[Pinned("x_min")]` — a LONE support, whose Z-only realization
+    ///        leaves four rigid-body modes. Pre-6663 this returned the
+    ///        cantilever answer; the amendment restores that, so the set is
+    ///        asserted EQUAL to `[Fixed("x_min")]`'s.
+    ///   (ii) `[Pinned("y_min"), Pinned("y_max")]` — neither face is a beam end,
+    ///        so Z-pinning both leaves the beam free to slide axially. Both
+    ///        faces clamp instead.
+    ///
+    /// Case (iii), added by review suggestion 4, is the other side: the beam-end
+    /// pin that DOES realize as a simple support, in the one shape the
+    /// no-mechanism argument depends on rather than merely illustrates —
+    /// `[Pinned("x_min"), Fixed("y_min")]`, where the second face is a non-end
+    /// face and must therefore be a FULL clamp for the model to be well posed.
+    /// Case (iv), `[Pinned("x_min"), Fixed("y_max")]`, is the same shape with
+    /// the lateral anchor OFF the clamped side face, so the anchor itself is
+    /// visible in the x_min set.
+    ///
+    /// The propped case `[Fixed("x_min"), Pinned("x_max")]` (covered by
+    /// `build_dirichlet_bcs_discriminates_support_kind` case (iv)) is the
+    /// counterexample that keeps this scoping from collapsing into "Pinned
+    /// always clamps": there, x_max IS a simple support.
+    #[test]
+    fn build_dirichlet_bcs_pins_transversely_only_on_a_supported_beam_end() {
+        let f = BcFixture::new();
+        let dof_set = |supports: Vec<Value>| f.dof_set(supports);
+
+        // (i) A lone PinnedSupport is the model's only restraint, so it must
+        //     fully clamp — bit-identical to the FixedSupport spelling, i.e.
+        //     the pre-6663 cantilever answer rather than a 4-mode mechanism.
+        assert_eq!(
+            dof_set(vec![pinned_support("x_min")]),
+            dof_set(vec![fixed_support("x_min")]),
+            "a LONE PinnedSupport must clamp its face (PinnedOnTetEquivalentToFixed), \
+             not degrade the model to a lone simple-support mechanism",
+        );
+
+        // (ii) Non-beam-axis pinned faces clamp too: Z-pinning y_min + y_max
+        //      would leave the beam free to slide along its own axis.
+        let side_pins = dof_set(vec![pinned_support("y_min"), pinned_support("y_max")]);
+        let side_clamps = dof_set(vec![fixed_support("y_min"), fixed_support("y_max")]);
+        assert_eq!(
+            side_pins, side_clamps,
+            "PinnedSupports on non-beam-axis faces must clamp all three DOFs",
+        );
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| f.on_y_min(n))
+                .all(|n| clamped(&side_pins, n)),
+            "every y_min node must carry all three DOFs",
+        );
+
+        // (iii) Amendment (review suggestion 4): `[Pinned("x_min"),
+        //       Fixed("y_min")]` — the third and last shape that can reach
+        //       `PinTransverse`, and the ONE the no-mechanism argument rests
+        //       entirely on. `build_dirichlet_bcs`'s body comment enumerates
+        //       three: the pin-pin special case (covered by
+        //       `build_dirichlet_bcs_discriminates_support_kind` case (i)), the
+        //       propped cantilever (case (iv)) and "an end pin plus a non-end
+        //       face, which always clamps" — this one, previously untested.
+        //
+        //       Both halves must hold TOGETHER. x_min being a simple support
+        //       (transverse pin plus one lateral anchor) is only well posed
+        //       because y_min removes the remaining rigid-body modes; an edit to
+        //       `face_realization` that made a non-end `Fixed` face anything
+        //       less than a full clamp would leave the model a mechanism whose
+        //       ≈ 0 Hz modes come back under a mere Warning, with nothing else
+        //       in this module red.
+        let end_pin_plus_side = dof_set(vec![pinned_support("x_min"), fixed_support("y_min")]);
+        let off_y_min_x_min: Vec<usize> = (0..f.n_nodes())
+            .filter(|&n| f.on_x_min(n) && !f.on_y_min(n))
+            .collect();
+        assert!(
+            !off_y_min_x_min.is_empty(),
+            "the fixture must have x_min nodes off the y_min edge for this case to say anything",
+        );
+        // The x_min lateral anchor (0, 0, h/2) lies ON the y_min edge, which is
+        // fully clamped — that, not an absent anchor, is why every x_min node
+        // OFF y_min reads Z-only below.
+        let x_min_anchor = f.node_at([0.0, 0.0, f.height / 2.0]);
+        assert!(
+            f.on_y_min(x_min_anchor),
+            "the x_min neutral-axis anchor must sit on the clamped y_min edge for the \
+             Z-only assertion below to hold",
+        );
+        assert!(
+            off_y_min_x_min
+                .iter()
+                .all(|&n| z_only(&end_pin_plus_side, n)),
+            "every x_min node off y_min must be transverse-only (Z): a beam-end PinnedSupport \
+             in a model naming a second distinct face is the simply-supported idealization",
+        );
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| f.on_y_min(n))
+                .all(|n| clamped(&end_pin_plus_side, n)),
+            "every y_min node must be FULLY clamped — that is the only thing removing the \
+             rigid-body modes the simply-supported x_min end leaves behind",
+        );
+
+        // (iv) The same shape with the lateral anchor OFF the named
+        //      side face, so the anchor is visible in the x_min set itself.
+        let end_pin_plus_far_side = dof_set(vec![pinned_support("x_min"), fixed_support("y_max")]);
+        let off_y_max_x_min: Vec<usize> = (0..f.n_nodes())
+            .filter(|&n| f.on_x_min(n) && !f.on_y_max(n))
+            .collect();
+        assert_simple_support(
+            &end_pin_plus_far_side,
+            &off_y_max_x_min,
+            x_min_anchor,
+            "[Pinned(x_min), Fixed(y_max)], x_min off y_max",
+        );
+    }
+
+    /// `PinnedSupport` means ONE thing on a beam end, whatever the other end
+    /// carries, and the pin-pin special case adds ONLY the axial anchor on top
+    /// of it. A pinned end laterally restrained in one configuration but FREE
+    /// in another would be two different supports under one name.
+    ///
+    ///   (a) The pinned x_max face realizes identically in pin-pin and propped.
+    ///   (b) The pinned x_min face realizes identically in pin-pin and in the
+    ///       mirrored propped cantilever, except for EXACTLY one DOF: the axial
+    ///       (X) anchor at its neutral-axis node.
+    ///   (c) The Dirichlet sets form a strict chain pin_pin ⊊ propped ⊊ fix_fix.
+    ///       K and M are identical across the three solves (only the BCs
+    ///       differ), so by Courant–Fischer every raw eigenvalue is ordered
+    ///       λ_k(pin_pin) ≤ λ_k(propped) ≤ λ_k(fix_fix) — the basis of the e2e
+    ///       raw-frequency ordering signal in `modal_analysis_e2e.rs`.
+    #[test]
+    fn build_dirichlet_bcs_realizes_a_pinned_beam_end_identically_in_every_configuration() {
+        let f = BcFixture::new();
+        let restrict = |set: &HashSet<usize>, on_face: &dyn Fn(usize) -> bool| -> HashSet<usize> {
+            set.iter().copied().filter(|&d| on_face(d / 3)).collect()
+        };
+        let on_x_min = |n: usize| f.on_x_min(n);
+        let on_x_max = |n: usize| f.on_x_max(n);
+
+        let pin_pin = f.dof_set(vec![pinned_support("x_min"), pinned_support("x_max")]);
+        let propped = f.dof_set(vec![fixed_support("x_min"), pinned_support("x_max")]);
+        let mirrored = f.dof_set(vec![pinned_support("x_min"), fixed_support("x_max")]);
+        let fix_fix = f.dof_set(vec![fixed_support("x_min"), fixed_support("x_max")]);
+
+        // (a) The pinned x_max end: pin-pin and propped agree exactly.
+        assert_eq!(
+            restrict(&pin_pin, &on_x_max),
+            restrict(&propped, &on_x_max),
+            "a pinned x_max must realize identically whether x_min is pinned or fixed",
+        );
+
+        // (b) The pinned x_min end: pin-pin adds exactly the axial anchor.
+        let axial_anchor = 3 * f.node_at([0.0, 0.0, f.height / 2.0]);
+        let mut mirrored_plus_axial = restrict(&mirrored, &on_x_min);
+        assert!(
+            mirrored_plus_axial.insert(axial_anchor),
+            "the mirrored propped cantilever must not already carry the pin-pin axial anchor",
+        );
+        assert_eq!(
+            restrict(&pin_pin, &on_x_min),
+            mirrored_plus_axial,
+            "a pinned x_min must realize identically in pin-pin and the mirrored propped \
+             cantilever, except for the ONE axial (X) anchor the pin-pin special case adds",
+        );
+
+        // (c) Strict superset chain.
+        assert!(
+            pin_pin.is_subset(&propped) && pin_pin.len() < propped.len(),
+            "pin_pin must be a STRICT subset of propped; pin-pin DOFs missing from propped: {:?}",
+            pin_pin.difference(&propped).collect::<Vec<_>>(),
+        );
+        assert!(
+            propped.is_subset(&fix_fix) && propped.len() < fix_fix.len(),
+            "propped must be a STRICT subset of fix_fix; propped DOFs missing from fix_fix: {:?}",
+            propped.difference(&fix_fix).collect::<Vec<_>>(),
+        );
+    }
+
+    /// Amendment (review suggestion 1): the context-dependent `PinnedSupport`
+    /// realization must be VISIBLE, in both directions.
+    ///
+    /// [`face_realization`] decides what a pinned beam end constrains from
+    /// whether the model's supports name another distinct recognized face, so
+    /// naming or un-naming an unrelated support elsewhere on the body
+    /// re-realizes a face the author never edited. The DOF sets asserted
+    /// throughout this module pin that the decision is CORRECT; this pins that
+    /// it is REPORTED, so the author's only observable is not a frequency that
+    /// moved.
+    ///
+    /// Three realizations, three messages, and the pairing is what matters: the
+    /// same declaration, a `PinnedSupport` on x_min, reports "clamps all 3
+    /// translational DOFs" alone and a "transverse (Z) pin" plus a "lateral (Y)"
+    /// anchor once a second face is named — and all three notes name that same
+    /// simple-support realization. `FixedSupport` stays silent (its
+    /// realization is unconditional).
+    #[test]
+    fn build_dirichlet_bcs_reports_context_dependent_pinned_realization() {
+        let f = BcFixture::new();
+        let notes = |supports: Vec<Value>| f.realization_notes(supports);
+
+        // (a) The flip's CLAMP side: a lone pinned beam end.
+        let lone = notes(vec![pinned_support("x_min")]);
+        assert_eq!(
+            lone.len(),
+            1,
+            "a lone pinned beam end must report exactly one realization note; got {lone:?}",
+        );
+        assert!(
+            lone[0].starts_with("I_ModalPinnedFaceRealization:")
+                && lone[0].contains("x_min")
+                && lone[0].contains("clamps all 3 translational DOFs"),
+            "the lone-face note must say the pin CLAMPED, and name the face: {:?}",
+            lone[0],
+        );
+        assert!(
+            lone[0].contains("lateral (Y)"),
+            "the lone-face note's forward clause must name the FULL realization a second face \
+             would produce — the same simple support (b) reports, lateral anchor included: {:?}",
+            lone[0],
+        );
+
+        // (b) The flip's PIN side — the same declaration, one unrelated support
+        //     added on a face that is never mentioned again. This is the
+        //     silent-reinterpretation the note exists to make legible.
+        let flipped = notes(vec![pinned_support("x_min"), fixed_support("y_min")]);
+        assert_eq!(
+            flipped.len(),
+            1,
+            "only the PINNED face is explained; FixedSupport clamps unconditionally and needs \
+             no note. got {flipped:?}",
+        );
+        assert!(
+            flipped[0].contains("x_min")
+                && flipped[0].contains("transverse (Z) pin")
+                && flipped[0].contains("lateral (Y)"),
+            "adding an unrelated support must report x_min as a simple support — a transverse \
+             (Z) pin AND its lateral (Y) anchor, the DOFs actually realized: {:?}",
+            flipped[0],
+        );
+        assert!(
+            flipped[0].contains("y_min"),
+            "the transverse-pin note must name the SPECIFIC other face that triggered the \
+             realization (review suggestion 4) — not merely assert one exists, leaving the \
+             author to map that back onto their own declaration: {:?}",
+            flipped[0],
+        );
+        assert_ne!(
+            lone[0], flipped[0],
+            "the two realizations of the SAME declaration must not report identically — that \
+             is the whole point of the note",
+        );
+
+        // Amendment (review suggestion 1, optional cross-check): the note and
+        // the DOFs it describes must agree, because both are now read off the
+        // SAME `FaceCompany` rather than two separate derivations.
+        let flipped_dofs = f.dof_set(vec![pinned_support("x_min"), fixed_support("y_min")]);
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| f.on_x_min(n) && !f.on_y_min(n))
+                .all(|n| z_only(&flipped_dofs, n)),
+            "the model whose note says 'transverse (Z) pin' must be the model whose x_min \
+             DOF set is actually Z-only off the clamped y_min edge (where its lateral anchor \
+             sits)",
+        );
+
+        // (c) The pin-pin special case names both ends, and says the ONE axial
+        //     anchor it adds is what keeps it well posed; each end's lateral
+        //     anchor belongs to the per-face realization.
+        let pin_pin = notes(vec![pinned_support("x_min"), pinned_support("x_max")]);
+        assert_eq!(
+            pin_pin.len(),
+            2,
+            "both pinned end faces must be explained; got {pin_pin:?}",
+        );
+        assert!(
+            pin_pin.iter().any(|m| m.contains("x_min"))
+                && pin_pin.iter().any(|m| m.contains("x_max"))
+                && pin_pin.iter().all(|m| m.contains("axial (X) anchor")),
+            "the simply-supported notes must name both faces and the axial anchor: {pin_pin:?}",
+        );
+
+        // (d) Silence where there is nothing context-dependent to explain: an
+        //     all-Fixed model, and a pinned NON-end face (which always clamps).
+        assert!(
+            notes(vec![fixed_support("x_min"), fixed_support("x_max")]).is_empty(),
+            "FixedSupport realizations are unconditional and must emit no notes",
+        );
+        assert!(
+            notes(vec![pinned_support("y_min"), pinned_support("y_max")]).is_empty(),
+            "a PinnedSupport on a non-beam-axis face always clamps — no company-dependence, \
+             so no note",
+        );
+
+        // (e) One note per distinct FACE, not per support — the same `face_bound`
+        //     predicate the realization decision itself reads, so the message
+        //     can never disagree with the decision it describes.
+        let duplicated = notes(vec![pinned_support("x_min"), pinned_support("x_min")]);
+        assert_eq!(
+            duplicated.len(),
+            1,
+            "a duplicated support names ONE face and must produce ONE note; got {duplicated:?}",
+        );
+        assert_eq!(
+            duplicated[0], lone[0],
+            "a duplicated support is still a lone face, so it must report the CLAMP realization \
+             — matching `build_dirichlet_bcs_ignores_duplicate_face_targets`",
+        );
+    }
+
+    /// Amendment (review suggestion 3): a support that names NO recognized face
+    /// must not vote on another face's realization.
+    ///
+    /// `support_targets` collects every `StructureInstance` carrying a
+    /// Named-leaf `target`, including any typo'd or static-path name
+    /// (`"root"`). Before this amendment `build_dirichlet_bcs` counted those
+    /// into `n_supports`, so `[Pinned("x_min"), Fixed("")]` (then the stdlib's
+    /// empty String default) reached `face_realization` as a
+    /// TWO-support model and flipped x_min from a full clamp (a well-posed
+    /// cantilever, the pre-6663 answer) to a transverse-only Z pin — four
+    /// surviving rigid-body modes, reported under a mere Warning. That vote
+    /// now runs through [`face_company`]/[`face_bound`], the same predicate
+    /// `per_face_bcs` selects nodes with, so a support that can contribute no
+    /// DOF cannot reinterpret one either.
+    ///
+    /// Sibling exclusion, added later by review suggestion 1: face identity is
+    /// resolved by [`face_bound`], not by spelling, so a support DUPLICATING a
+    /// face already named is excluded on the same principle — it contributes
+    /// no NEW face to vote with. See
+    /// [`build_dirichlet_bcs_ignores_duplicate_face_targets`]. Between the two,
+    /// `PinTransverse` is unreachable for any singly-supported model.
+    ///
+    /// Asserted as set EQUALITY against the lone-`Fixed("x_min")` spelling —
+    /// the strongest available statement, since the extra support contributes
+    /// nothing and must therefore change nothing.
+    #[test]
+    fn build_dirichlet_bcs_ignores_supports_that_name_no_face() {
+        let f = BcFixture::new();
+        let dof_set = |supports: Vec<Value>| f.dof_set(supports);
+
+        let cantilever = dof_set(vec![fixed_support("x_min")]);
+        assert!(
+            !cantilever.is_empty(),
+            "the reference cantilever clamp must constrain something",
+        );
+
+        // A typo / a static-path selector name that means nothing to the modal
+        // coordinate selector.
+        assert_eq!(
+            dof_set(vec![pinned_support("x_min"), fixed_support("root")]),
+            cantilever,
+            "a support whose target names no recognized face must not change another \
+             face's realization",
+        );
+
+        // Symmetric guard on the pinned spelling of the non-selecting support,
+        // so the rule is about the TARGET, not about the kind that carries it.
+        assert_eq!(
+            dof_set(vec![pinned_support("x_min"), pinned_support("nope")]),
+            cantilever,
+            "the exclusion is a property of the unrecognized target, not of the support kind",
+        );
+
+        // And the counterexample that keeps this from collapsing into "Pinned
+        // always clamps": a second support that DOES name a face still counts.
+        assert_ne!(
+            dof_set(vec![pinned_support("x_min"), fixed_support("x_max")]),
+            cantilever,
+            "a second support that names a RECOGNIZED face must still count toward the \
+             transverse-pin scoping",
+        );
+    }
+
+    /// Amendment (review suggestion 1): a support DUPLICATING a face another
+    /// support already names must not vote on that face's realization either.
+    ///
+    /// `[PinnedSupport on x_min, PinnedSupport on x_min]` is the ordinary
+    /// copy-paste authoring error, and it is the LAST input that could reach
+    /// [`FaceRealization::PinTransverse`] as a mechanism. The count in
+    /// [`build_dirichlet_bcs`] used to be over SUPPORTS, so the duplicate read as
+    /// a two-support model and flipped x_min from a full clamp to a Z-only pin —
+    /// a well-posed cantilever silently becoming a 4-rigid-body-mode mechanism
+    /// whose ≈ 0 Hz modes come back under a mere `W_ModalRigidBodyMode` Warning.
+    /// Resolving faces by their bound (via [`face_bound`], which identifies a
+    /// face by the coordinate bound it selects rather than by its spelling)
+    /// collapses the duplicate back to one face and restores the pre-6663 clamp.
+    ///
+    /// Asserted as set EQUALITY against the lone-`Fixed("x_min")` cantilever, the
+    /// same shape [`build_dirichlet_bcs_ignores_supports_that_name_no_face`] uses
+    /// for its sibling exclusion: the second support contributes no NEW face, so
+    /// it must change nothing.
+    ///
+    /// With this and the no-face exclusion in place, `PinTransverse` is
+    /// reachable only from a beam end plus a second DISTINCT face — always the
+    /// pin-pin special case, a propped cantilever, or an end pin beside a
+    /// fully-clamped non-end face. None of those is a mechanism, which is why
+    /// the mechanism fixtures in this module now build their singular BC sets by
+    /// hand rather than through the DSL.
+    #[test]
+    fn build_dirichlet_bcs_ignores_duplicate_face_targets() {
+        let f = BcFixture::new();
+        let dof_set = |supports: Vec<Value>| f.dof_set(supports);
+
+        let cantilever = dof_set(vec![fixed_support("x_min")]);
+        assert!(
+            !cantilever.is_empty(),
+            "the reference cantilever clamp must constrain something",
+        );
+
+        assert_eq!(
+            dof_set(vec![pinned_support("x_min"), pinned_support("x_min")]),
+            cantilever,
+            "two PinnedSupports naming the SAME face name one face, so the model is \
+             still singly supported and must CLAMP — not degrade to a lone \
+             simple-support mechanism",
+        );
+
+        // Same face, mixed spellings: `Fixed` clamps unconditionally, so this
+        // pins that the collapse is about face IDENTITY (via `face_bound`) and
+        // not about the pair of supports happening to be identical.
+        assert_eq!(
+            dof_set(vec![pinned_support("x_min"), fixed_support("x_min")]),
+            cantilever,
+            "a Pinned and a Fixed support naming the same face still name ONE face",
+        );
+
+        // Every duplicate node of the face is fully clamped, stated directly
+        // rather than only through the set equality above.
+        let dup = dof_set(vec![pinned_support("x_min"), pinned_support("x_min")]);
+        assert!(
+            (0..f.n_nodes())
+                .filter(|&n| f.on_x_min(n))
+                .all(|n| clamped(&dup, n)),
+            "every x_min node must carry all three DOFs under the duplicated support",
+        );
+        assert!(
+            !(0..f.n_nodes()).any(|n| f.on_x_min(n) && z_only(&dup, n)),
+            "no x_min node may be Z-only — that is the mechanism this closes",
+        );
+    }
+
+    /// Task 6980 (concern 1): the realization decision is face-LOCAL — it
+    /// reads only whether THIS face has company, never a model-wide tally.
+    /// This is invisible through `build_dirichlet_bcs` (see
+    /// `face_company_identifies_faces_by_bound` for why), so it is pinned
+    /// directly against [`face_realization`]'s full decision table.
+    ///
+    /// The `WithAnotherFace` payload (review suggestion 4) is irrelevant to
+    /// this decision — `face_realization` only matches the variant, never the
+    /// face it names — so every case below reuses the same placeholder value.
+    #[test]
+    fn face_realization_decides_from_its_own_faces_company() {
+        let with_another = FaceCompany::WithAnotherFace("y_min".to_string());
+        assert_eq!(
+            face_realization(SupportKind::Pinned, "x_min", &FaceCompany::Alone),
+            FaceRealization::ClampAllDofs,
+            "a lone pinned beam end must clamp — a simple support alone is a mechanism",
+        );
+        assert_eq!(
+            face_realization(SupportKind::Pinned, "x_min", &with_another),
+            FaceRealization::PinTransverse,
+            "a pinned beam end WITH another recognized face must pin transversely",
+        );
+        assert_eq!(
+            face_realization(SupportKind::Pinned, "y_min", &with_another),
+            FaceRealization::ClampAllDofs,
+            "a non-beam-axis face clamps regardless of company — only a beam-axis end face \
+             is ever eligible for a simple support",
+        );
+        assert_eq!(
+            face_realization(SupportKind::Fixed, "x_min", &FaceCompany::Alone),
+            FaceRealization::ClampAllDofs,
+            "FixedSupport clamps unconditionally when alone",
+        );
+        assert_eq!(
+            face_realization(SupportKind::Fixed, "x_min", &with_another),
+            FaceRealization::ClampAllDofs,
+            "FixedSupport clamps unconditionally WithAnotherFace too — the kind, not the \
+             company, decides for Fixed",
+        );
+    }
+
+    /// Task 6980 (concern 1), narrowed by review suggestion 3: pins
+    /// `face_company` directly against every input shape its two call sites
+    /// can actually produce — `target` is always one of `targets` there (see
+    /// the precondition on [`face_company`]'s own doc).
+    ///
+    /// An earlier version of this test also asserted
+    /// `face_company("x_min", &[fixed_target("y_min")])` — i.e. asked about a
+    /// target that names no support of its own — as "the" proof that the
+    /// decision is face-local rather than a model-wide tally. Review
+    /// suggestion 3 pointed out that input violates the precondition above:
+    /// neither call site can construct it, so it discriminated between two
+    /// IMPLEMENTATIONS no caller can tell apart, not between two BEHAVIORS.
+    /// Dropped rather than kept as a documented precondition violation — the
+    /// cases below already cover everything a real `targets` list can put in
+    /// front of this function.
+    #[test]
+    fn face_company_identifies_faces_by_bound() {
+        let pinned_target = |t: &str| (SupportKind::Pinned, t.to_string());
+        let fixed_target = |t: &str| (SupportKind::Fixed, t.to_string());
+
+        assert_eq!(
+            face_company("x_min", &[pinned_target("x_min")]),
+            FaceCompany::Alone,
+            "a lone support names no face OTHER than its own",
+        );
+        assert_eq!(
+            face_company("x_min", &[pinned_target("x_min"), pinned_target("x_min")]),
+            FaceCompany::Alone,
+            "a duplicate names no face OTHER than the target's own — the ordinary \
+             copy-paste error must not flip a cantilever into a mechanism",
+        );
+        assert_eq!(
+            face_company("x_min", &[pinned_target("x_min"), fixed_target("")]),
+            FaceCompany::Alone,
+            "an unrecognized/empty target names no face at all and cannot vote",
+        );
+        assert_eq!(
+            face_company("x_min", &[pinned_target("x_min"), fixed_target("y_min")]),
+            FaceCompany::WithAnotherFace("y_min".to_string()),
+            "y_min is a distinct recognized face from x_min's own, and the company names it",
+        );
+        assert_eq!(
+            face_company("y_min", &[pinned_target("x_min"), fixed_target("y_min")]),
+            FaceCompany::WithAnotherFace("x_min".to_string()),
+            "the same list, decided for the OTHER target: x_min is company for y_min too",
+        );
+    }
+
+    /// Task 6663: the per-face realization must emit each DOF at most once.
+    ///
+    /// A corner node shared by two named faces is visited once per face, so the
+    /// un-deduped union emits several `DirichletBc`s for the same `dof`. That is
+    /// harmless for the modal solve (`eigensolve_modal`'s `is_constrained` map is
+    /// idempotent) but the same shape debug-PANICS in
+    /// `reify-solver-elastic/src/boundary/dirichlet.rs:175-188`
+    /// ("duplicate DirichletBc dof"), so the emitted vector must be unique.
+    #[test]
+    fn build_dirichlet_bcs_emits_no_duplicate_dofs() {
+        let f = BcFixture::new();
+
+        // x_min and y_min share an entire edge of nodes, so the un-deduped
+        // union emits those nodes' DOFs twice. This test reads the RAW
+        // `Vec<DirichletBc>` rather than [`BcFixture::dof_set`], because a
+        // `HashSet` of dofs is exactly what would hide the duplicates.
+        let bcs = f
+            .realize(vec![fixed_support("x_min"), fixed_support("y_min")], &[])
+            .bcs;
+
+        let mut seen = HashSet::new();
+        let dups: Vec<usize> = bcs
+            .iter()
+            .filter(|b| !seen.insert(b.dof))
+            .map(|b| b.dof)
+            .collect();
+        assert!(
+            dups.is_empty(),
+            "build_dirichlet_bcs emitted {} duplicate dof(s) out of {} constraints \
+             for a face set sharing corner nodes: {:?}",
+            dups.len(),
+            bcs.len(),
+            dups,
+        );
+    }
+
+    // ── task 7189: point supports in the modal Dirichlet set ────────────────
+
+    /// A radius-0 `PointTarget` at `at` (SI metres), with no source span.
+    fn point_target(at: [f64; 3]) -> PointTarget {
+        PointTarget {
+            at,
+            radius: 0.0,
+            span: None,
+        }
+    }
+
+    fn xyz_dofs(node: usize) -> HashSet<usize> {
+        [3 * node, 3 * node + 1, 3 * node + 2].into()
+    }
+
+    /// A point support adds the three translational DOFs of its node to what
+    /// the face supports realize.
+    #[test]
+    fn build_dirichlet_bcs_adds_point_support_dofs() {
+        let f = BcFixture::new();
+        let at = [f.length, 0.0, f.height / 2.0];
+        let expected = &f.dof_set(vec![fixed_support("x_min")]) | &xyz_dofs(f.node_at(at));
+        assert_eq!(
+            f.dof_set_with_points(vec![fixed_support("x_min")], &[point_target(at)]),
+            expected
+        );
+    }
+
+    /// The #6663 trap: a point names no face, so it is never a pinned face's
+    /// company. `[Pinned x_min]` with a point keeps the lone-pinned realization
+    /// (and its note) and adds only the point's DOFs.
+    #[test]
+    fn build_dirichlet_bcs_point_support_never_re_realizes_a_pinned_face() {
+        let f = BcFixture::new();
+        let at = [f.length, 0.0, f.height / 2.0];
+        let points = [point_target(at)];
+        let alone = f.dof_set(vec![pinned_support("x_min")]);
+        assert_eq!(
+            f.dof_set_with_points(vec![pinned_support("x_min")], &points),
+            &alone | &xyz_dofs(f.node_at(at))
+        );
+        assert_eq!(
+            f.realization_notes_with_points(vec![pinned_support("x_min")], &points),
+            f.realization_notes(vec![pinned_support("x_min")]),
+        );
+    }
+
+    /// A point patch overlapping the clamped face leaves the raw Dirichlet
+    /// vector sorted and duplicate-free.
+    #[test]
+    fn build_dirichlet_bcs_stays_sorted_and_unique_when_a_point_overlaps_a_face() {
+        let f = BcFixture::new();
+        let on_face = point_target([0.0, 0.0, f.height / 2.0]);
+        let bcs = f.realize(vec![fixed_support("x_min")], &[on_face]).bcs;
+        assert!(
+            bcs.windows(2).all(|pair| pair[0].dof < pair[1].dof),
+            "the Dirichlet set must be strictly ascending by dof: {:?}",
+            bcs.iter().map(|b| b.dof).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            bcs.iter().map(|b| b.dof).collect::<HashSet<_>>(),
+            f.dof_set(vec![fixed_support("x_min")]),
+            "a point on the clamped face adds nothing"
+        );
+    }
+
+    /// An off-body `PointSupport` fails the modal solve with one coded Error,
+    /// before any assembly, so no cache is reused.
+    #[test]
+    fn run_modal_analysis_fails_an_off_body_point_support() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+
+        let mut inputs = modal_inputs(0.02, 0.05, 0.1, STEEL_DENSITY, 2, None);
+        inputs[4] = modal_options(vec![
+            ("n_modes".to_string(), Value::Int(2)),
+            (
+                "boundary_conditions".to_string(),
+                Value::List(vec![
+                    fixed_support("x_min"),
+                    point_support([0.01, 0.025, 5.0], 0.0),
+                ]),
+            ),
+            (
+                "reference_direction".to_string(),
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+            ),
+        ]);
+        let run = run_modal_analysis(&inputs, None, &CancellationHandle::new());
+        assert!(!run.reused_assembly, "a refused solve reuses no assembly");
+        let ComputeOutcome::Failed { diagnostics, .. } = &run.outcome else {
+            panic!("an off-body PointSupport must fail, got {:?}", run.outcome);
+        };
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Error
+                && d.code == Some(DiagnosticCode::FeaPointOffBody)),
+            "expected a FeaPointOffBody Error: {diagnostics:#?}"
+        );
+    }
+
+    /// Characterization guard: `[Pinned(x_min), Pinned(x_max)]` realizes Z on
+    /// every end-face node plus exactly three neutral-axis anchors — X and Y at
+    /// the x_min node, Y at the x_max node — the set that yields the
+    /// simply-supported `(nπ)²` family rather than fixed-fixed. Asserted as
+    /// EXACT set equality, so the pin-pin Dirichlet set every simply-supported
+    /// consumer relies on — composed from the per-face realization plus
+    /// [`pin_pin_axial_anchor`] — is pinned bit-for-bit.
+    #[test]
+    fn build_dirichlet_bcs_pin_pin_places_minimal_anchors() {
+        let f = BcFixture::new();
+        let root = f.node_at([0.0, 0.0, f.height / 2.0]);
+        let tip = f.node_at([f.length, 0.0, f.height / 2.0]);
+
+        let mut expected: HashSet<usize> = (0..f.n_nodes())
+            .filter(|&n| f.on_end(n))
+            .map(|n| 3 * n + 2)
+            .collect();
+        expected.extend([3 * root, 3 * root + 1, 3 * tip + 1]);
+
+        assert_eq!(
+            f.dof_set(vec![pinned_support("x_min"), pinned_support("x_max")]),
+            expected,
+            "pin-pin must be Z on every end-face node plus X@root, Y@root and Y@tip at the \
+             end-face neutral-axis nodes — nothing more, nothing less",
+        );
+    }
+
+    /// Task #6878 (PRD leaf β) step-11: close the INV-SF-3 hole the recursive
+    /// `extra` slot opens.
+    ///
+    /// `param extra : DampingDescriptor` is TRAIT-typed, so it accepts any
+    /// refinement — including one the trampoline does not implement, and
+    /// including a nested `MaterialDamping`. `plan_modal_damping` maps both to
+    /// `(alpha, beta) = (0, 0)`, which without a diagnostic would silently drop a
+    /// DECLARED additive intent: exactly the shape #6875 was filed to eliminate
+    /// one level up, reintroduced one level down.
+    ///
+    /// A WARNING and not an Error, deliberately. The MSE half IS honoured
+    /// (ζ = η/2 is applied and the solve completes), so this is a PARTIAL
+    /// degrade, not a failure — the same family as
+    /// `W_MechanismModalUnsupportedDamping`, which also reports "your declared
+    /// intent is not applied" over a solve that otherwise succeeded. Contrast
+    /// `E_ModalDampingMaterialNotDamped`, an Error precisely because there the
+    /// declared intent cannot be honoured AT ALL.
+    ///
+    /// The nested-`MaterialDamping` case warns IDENTICALLY rather than recursing
+    /// into a second η/2 term: additive composition of a descriptor with itself is
+    /// not a defined semantics in PRD §C5, and silently doubling ζ would be a
+    /// worse answer than declining with a warning.
+    ///
+    /// The SILENCE half is what makes the warning a signal rather than noise:
+    /// `extra: NoDamping()` (the stdlib default, i.e. what every real
+    /// author-surface `MaterialDamping()` carries) and `extra: RayleighDamping`
+    /// must be completely silent, and the code must not fire at all for
+    /// `NoDamping` / `RayleighDamping` / absent TOP-level descriptors.
+    ///
+    /// RED before step-12: the code does not exist, and step-8 drops the nested
+    /// descriptor silently.
+    #[test]
+    fn trampoline_warns_when_material_dampings_extra_is_unsupported() {
+        const CODE: &str = "W_ModalDampingUnsupportedExtra";
+
+        /// Solve the shared damped fixture under `damping`, returning the modes
+        /// and diagnostics.
+        fn solve(damping: Option<Value>) -> (Vec<Value>, Vec<Diagnostic>) {
+            let mut option_fields = vec![
+                ("n_modes".to_string(), Value::Int(3)),
+                (
+                    "boundary_conditions".to_string(),
+                    Value::List(vec![fixed_support("x_min")]),
+                ),
+                (
+                    "reference_direction".to_string(),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+                ),
+            ];
+            if let Some(d) = damping {
+                option_fields.push(("damping".to_string(), d));
+            }
+            let value_inputs = vec![
+                damped_material(0.0006),
+                length_scalar(0.02),
+                length_scalar(0.05),
+                length_scalar(0.1),
+                modal_options(option_fields),
+            ];
+            let outcome = solve_modal_analysis_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            let ComputeOutcome::Completed {
+                result,
+                diagnostics,
+                ..
+            } = outcome
+            else {
+                panic!("expected a Completed outcome");
+            };
+            let Value::StructureInstance(data) = &result else {
+                panic!("expected a ModalResult StructureInstance, got {result:?}")
+            };
+            let Some(Value::List(modes)) = data.fields.get("modes") else {
+                panic!("ModalResult.modes must be a List")
+            };
+            (modes.clone(), diagnostics)
+        }
+
+        /// `MaterialDamping { extra }`.
+        fn material_with_extra(extra: Value) -> Value {
+            struct_instance("MaterialDamping", vec![("extra".to_string(), extra)])
+        }
+
+        // ── THE WARNING. Two nested descriptors that cannot be honoured. ─────
+        for (label, extra, expected_name) in [
+            (
+                "an unimplemented refinement",
+                struct_instance("HystereticDamping", vec![]),
+                "HystereticDamping",
+            ),
+            (
+                "a nested MaterialDamping",
+                struct_instance("MaterialDamping", vec![]),
+                "MaterialDamping",
+            ),
+        ] {
+            let (modes, diagnostics) = solve(Some(material_with_extra(extra)));
+
+            // (i) The MSE half IS honoured — a partial degrade, not a failure.
+            assert!(
+                !diagnostics.iter().any(|d| d.severity == Severity::Error),
+                "{label}: an unsupported `extra` must NOT abort the solve — the \
+                 MSE half is applied and only the companion is dropped; got \
+                 {diagnostics:?}"
+            );
+            assert!(
+                !modes.is_empty(),
+                "{label}: must still return a full modes list"
+            );
+            let expected_zeta = 0.0006 / 2.0;
+            for (i, mode) in modes.iter().enumerate() {
+                let Value::StructureInstance(m) = mode else {
+                    panic!("{label}: mode {i} must be a Mode StructureInstance")
+                };
+                let Some(Value::Real(zeta)) = m.fields.get("damping_ratio") else {
+                    panic!("{label}: mode {i} damping_ratio must be a Real")
+                };
+                assert!(
+                    (zeta - expected_zeta).abs() / expected_zeta < 1e-9,
+                    "{label}: mode {i} ζ must be the MSE half alone, η/2 = \
+                     {expected_zeta} (the `extra` companion contributes 0); got \
+                     {zeta}"
+                );
+            }
+
+            // (ii) EXACTLY ONE coded Warning, NAMING the nested descriptor.
+            let coded: Vec<&Diagnostic> = diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Warning && d.message.contains(CODE))
+                .collect();
+            assert_eq!(
+                coded.len(),
+                1,
+                "{label}: expected exactly one {CODE} Warning — zero means the \
+                 declared additive intent was dropped SILENTLY, which is the \
+                 INV-SF-3 shape this task exists to close; got {diagnostics:?}"
+            );
+            assert!(
+                coded[0].message.contains(expected_name),
+                "{label}: the warning must NAME the nested descriptor's runtime \
+                 type so the author can locate the dropped companion; got: {}",
+                coded[0].message
+            );
+        }
+
+        // ── THE SILENCE HALF. ───────────────────────────────────────────────
+        for (label, damping) in [
+            (
+                "extra: NoDamping (the stdlib default)",
+                Some(material_with_extra(struct_instance("NoDamping", vec![]))),
+            ),
+            (
+                "extra: RayleighDamping",
+                Some(material_with_extra(rayleigh_damping(0.0, 1e-4))),
+            ),
+            (
+                "bare MaterialDamping (no extra field)",
+                Some(struct_instance("MaterialDamping", vec![])),
+            ),
+            (
+                "top-level NoDamping",
+                Some(struct_instance("NoDamping", vec![])),
+            ),
+            ("top-level RayleighDamping", Some(rayleigh_damping(0.0, 1e-4))),
+            ("absent damping field", None),
+        ] {
+            let (modes, diagnostics) = solve(damping);
+            assert!(
+                !diagnostics.iter().any(|d| d.message.contains(CODE)),
+                "{label}: must emit NO {CODE} diagnostic — the warning is a \
+                 signal only if the honourable cases are silent; got \
+                 {diagnostics:?}"
+            );
+            assert!(
+                !modes.is_empty(),
+                "{label}: must still return a full modes list"
+            );
+        }
+    }
+
+    /// Amendment (reviewer suggestion 3): the FEA path must degrade LOUDLY for a
+    /// TOP-LEVEL descriptor it does not implement, not only for a nested one.
+    ///
+    /// `run_mechanism_modal` has warned here since #6875
+    /// (`W_MechanismModalUnsupportedDamping`), and step-12 above made the FEA
+    /// path warn for an unhonourable `MaterialDamping.extra`. That left the FEA
+    /// path mute for the TOP-level case alone — warning one level down while
+    /// staying silent one level up, which is both the INV-SF-3 shape and an
+    /// inconsistency with its own sibling producer. The numbers are unchanged
+    /// (ζ = 0, full modes list, no Error); only the silence is.
+    ///
+    /// A WARNING, not an Error, because the solve genuinely succeeds — the
+    /// frequencies are correct and only the damping intent is dropped. Same
+    /// family as `W_ModalDampingUnsupportedExtra` and
+    /// `W_MechanismModalUnsupportedDamping`; contrast
+    /// `E_ModalDampingMaterialNotDamped`, an Error because there the declared
+    /// intent cannot be honoured at all.
+    ///
+    /// The code is deliberately NOT a prefix of `W_ModalDampingUnsupportedExtra`
+    /// (and vice versa), so the `contains`-based assertions this file uses cannot
+    /// conflate the two altitudes; the silence half below asserts exactly that
+    /// separation in both directions.
+    #[test]
+    fn trampoline_warns_when_the_top_level_damping_descriptor_is_unsupported() {
+        const CODE: &str = "W_ModalDampingUnsupportedDescriptor";
+        const EXTRA_CODE: &str = "W_ModalDampingUnsupportedExtra";
+
+        /// Solve the shared damped fixture under `damping`, returning the modes
+        /// and diagnostics. `None` omits the field entirely (the `Absent` case).
+        fn solve(damping: Option<Value>) -> (Vec<Value>, Vec<Diagnostic>) {
+            let mut option_fields = vec![
+                ("n_modes".to_string(), Value::Int(3)),
+                (
+                    "boundary_conditions".to_string(),
+                    Value::List(vec![fixed_support("x_min")]),
+                ),
+                (
+                    "reference_direction".to_string(),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+                ),
+            ];
+            if let Some(d) = damping {
+                option_fields.push(("damping".to_string(), d));
+            }
+            let value_inputs = vec![
+                damped_material(0.0006),
+                length_scalar(0.02),
+                length_scalar(0.05),
+                length_scalar(0.1),
+                modal_options(option_fields),
+            ];
+            let outcome = solve_modal_analysis_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            let ComputeOutcome::Completed {
+                result,
+                diagnostics,
+                ..
+            } = outcome
+            else {
+                panic!("expected a Completed outcome");
+            };
+            let Value::StructureInstance(data) = &result else {
+                panic!("expected a ModalResult StructureInstance, got {result:?}")
+            };
+            let Some(Value::List(modes)) = data.fields.get("modes") else {
+                panic!("ModalResult.modes must be a List")
+            };
+            (modes.clone(), diagnostics)
+        }
+
+        // ── THE WARNING. ────────────────────────────────────────────────────
+        let unsupported = struct_instance(
+            "HystereticDamping",
+            vec![("loss_factor".to_string(), Value::Real(0.02))],
+        );
+        let (modes, diagnostics) = solve(Some(unsupported));
+
+        // (i) The solve still SUCCEEDS — this is a degrade, not a failure.
+        assert!(
+            !diagnostics.iter().any(|d| d.severity == Severity::Error),
+            "an unimplemented top-level descriptor must NOT abort the solve — \
+             the frequencies are correct and only the damping is dropped; got \
+             {diagnostics:?}"
+        );
+        assert!(!modes.is_empty(), "must still return a full modes list");
+
+        // (ii) EXACTLY ONE coded Warning, NAMING the offending descriptor.
+        let coded: Vec<&Diagnostic> = diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Warning && d.message.contains(CODE))
+            .collect();
+        assert_eq!(
+            coded.len(),
+            1,
+            "expected exactly one {CODE} Warning — zero means the FEA path \
+             dropped a declared damping descriptor SILENTLY (INV-SF-3), which \
+             is what its mechanism sibling has reported since #6875; got \
+             {diagnostics:?}"
+        );
+        assert!(
+            coded[0].message.contains("HystereticDamping"),
+            "the warning must NAME the offending descriptor's runtime type so \
+             the author can locate the dropped intent; got: {}",
+            coded[0].message
+        );
+
+        // (iii) The degrade is HONEST downstream: ζ really is 0 for every mode.
+        // Without this the warning could coexist with a partially-applied
+        // descriptor, which is a worse shape than either alone.
+        for (i, mode) in modes.iter().enumerate() {
+            let Value::StructureInstance(m) = mode else {
+                panic!("mode {i} must be a Mode StructureInstance")
+            };
+            assert_eq!(
+                m.fields.get("damping_ratio"),
+                Some(&Value::Real(0.0)),
+                "mode {i}: an unimplemented descriptor must report ζ = 0 \
+                 exactly — the warning is what makes that honest"
+            );
+        }
+
+        // (iv) The two altitudes must not be conflated: a TOP-level unsupported
+        // descriptor is not an `extra` one.
+        assert!(
+            !diagnostics.iter().any(|d| d.message.contains(EXTRA_CODE)),
+            "a top-level unsupported descriptor must NOT also emit \
+             {EXTRA_CODE}; got {diagnostics:?}"
+        );
+
+        // ── THE SILENCE HALF. ───────────────────────────────────────────────
+        // Without it the warning is noise. Note the `MaterialDamping { extra }`
+        // arm: it emits the EXTRA code and must not additionally emit this one,
+        // which is the other direction of the (iv) separation above.
+        for (label, damping) in [
+            (
+                "top-level NoDamping",
+                Some(struct_instance("NoDamping", vec![])),
+            ),
+            (
+                "top-level RayleighDamping",
+                Some(rayleigh_damping(0.0, 1e-4)),
+            ),
+            (
+                "top-level MaterialDamping",
+                Some(struct_instance("MaterialDamping", vec![])),
+            ),
+            (
+                "MaterialDamping with an unsupported extra",
+                Some(struct_instance(
+                    "MaterialDamping",
+                    vec![(
+                        "extra".to_string(),
+                        struct_instance("HystereticDamping", vec![]),
+                    )],
+                )),
+            ),
+            ("absent damping field", None),
+        ] {
+            let (modes, diagnostics) = solve(damping);
+            assert!(
+                !diagnostics.iter().any(|d| d.message.contains(CODE)),
+                "{label}: must emit NO {CODE} diagnostic — the warning is a \
+                 signal only if the honourable and the one-level-down cases are \
+                 silent; got {diagnostics:?}"
+            );
+            assert!(
+                !modes.is_empty(),
+                "{label}: must still return a full modes list"
+            );
+        }
+    }
+
+    /// Task #6878 (PRD leaf β) step-9(c): the in-crate twin of B8's loud coded
+    /// rejection, plus the boundary the author-surface e2e cannot reach.
+    ///
+    /// A `MaterialDamping` solve over a material that does not conform to
+    /// `trait Damped` must be a LOUD eval-time Error naming the material and the
+    /// fix — never modes carrying a silent `damping_ratio = 0` (PRD §C6,
+    /// INV-SF-2/SF-6).
+    ///
+    /// ## The boundary only this altitude can pin
+    ///
+    /// A material carrying `loss_factor = 0.0` is a CONFORMING, explicitly
+    /// UNDAMPED material and must be ACCEPTED (ζ = 0 + ζ_extra, no Error). That
+    /// is the case most likely to be wrongly folded into the rejection, since it
+    /// produces the same ζ as the rejected case; only [`extract_loss_factor`]'s
+    /// `Option` keeps them apart. The author-surface e2e cannot reach it without
+    /// a second `structure def`, so it is pinned here where the material value is
+    /// built by hand.
+    ///
+    /// ## INV-SF-2
+    ///
+    /// The clause asserting `Severity::Error` IS the nonzero-exit assertion:
+    /// `cmd_eval`'s severity gate turns any Error-severity diagnostic into a
+    /// process exit code of 1 — verified independently on this branch by
+    /// observing `reify eval` return 1 on an `E_ModalNoModesComputed` Error.
+    ///
+    /// RED before step-10: measured on this branch, this exact shape yields a
+    /// full modes list with ζ = 0 and zero diagnostics.
+    #[test]
+    fn trampoline_rejects_material_damping_over_a_non_damped_material() {
+        const CODE: &str = "E_ModalDampingMaterialNotDamped";
+
+        /// Solve with an arbitrary material value and damping descriptor.
+        /// `damping: None` omits the field entirely — the `Absent` case, which
+        /// is a distinct classification from an explicit `NoDamping()`.
+        fn solve(material: Value, damping: Option<Value>) -> ComputeOutcome {
+            let mut option_fields = vec![
+                ("n_modes".to_string(), Value::Int(3)),
+                (
+                    "boundary_conditions".to_string(),
+                    Value::List(vec![fixed_support("x_min")]),
+                ),
+                (
+                    "reference_direction".to_string(),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+                ),
+            ];
+            if let Some(d) = damping {
+                option_fields.push(("damping".to_string(), d));
+            }
+            let value_inputs = vec![
+                material,
+                length_scalar(0.02),
+                length_scalar(0.05),
+                length_scalar(0.1),
+                modal_options(option_fields),
+            ];
+            solve_modal_analysis_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
+        }
+
+        /// The modes list and diagnostics of an accepted (Completed) solve.
+        fn completed_modes(outcome: ComputeOutcome) -> (Vec<Value>, Vec<Diagnostic>) {
+            let ComputeOutcome::Completed {
+                result,
+                diagnostics,
+                ..
+            } = outcome
+            else {
+                panic!("expected a Completed outcome, got {outcome:?}");
+            };
+            let Value::StructureInstance(data) = &result else {
+                panic!("expected a ModalResult StructureInstance, got {result:?}")
+            };
+            let Some(Value::List(modes)) = data.fields.get("modes") else {
+                panic!("ModalResult.modes must be a List")
+            };
+            (modes.clone(), diagnostics)
+        }
+
+        // ── THE REJECTION. A material with a density (so the more fundamental
+        // E_ModalNoMassMatrix guard passes) but NO loss_factor. The solve
+        // FAILS: no modes carrying ζ = 0 reach the author's result surface. ──
+        {
+            let diagnostics = assert_failed_with_error(
+                solve(
+                    material_with_density(Some(STEEL_DENSITY)),
+                    Some(struct_instance("MaterialDamping", vec![])),
+                ),
+                CODE,
+            );
+
+            let errors: Vec<&Diagnostic> = diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .collect();
+            assert_eq!(
+                errors.len(),
+                1,
+                "expected EXACTLY ONE Error-severity diagnostic — zero means the \
+                 silent ζ = 0 defect is live, more than one means the guard did \
+                 not short-circuit; got {diagnostics:?}"
+            );
+            let message = &errors[0].message;
+            assert!(
+                message.starts_with(CODE),
+                "the diagnostic must start with the message-prefix code `{CODE}`; \
+                 got: {message}"
+            );
+            // NAMES THE MATERIAL. `material_with_density`'s type_name is
+            // `ElasticMaterial`, which is what an author would see.
+            assert!(
+                message.contains("ElasticMaterial"),
+                "the diagnostic must name the offending material's runtime type \
+                 so the author can locate it; got: {message}"
+            );
+            // NAMES THE FIX.
+            for needle in ["DampedMaterial", "loss_factor"] {
+                assert!(
+                    message.contains(needle),
+                    "the diagnostic must name the fix — it must mention \
+                     `{needle}`; got: {message}"
+                );
+            }
+        }
+
+        // ── THE BOUNDARY: η = 0.0 is a CONFORMER and must be ACCEPTED. ───────
+        {
+            let (modes, diagnostics) = completed_modes(solve(
+                damped_material(0.0),
+                Some(struct_instance(
+                    "MaterialDamping",
+                    vec![("extra".to_string(), rayleigh_damping(0.0, 1e-4))],
+                )),
+            ));
+            assert!(
+                !diagnostics.iter().any(|d| d.message.contains(CODE)),
+                "a material declaring `loss_factor = 0.0` CONFORMS to `Damped` — \
+                 it is explicitly undamped, not non-conforming — and must NOT be \
+                 rejected; got {diagnostics:?}"
+            );
+            assert!(
+                !diagnostics.iter().any(|d| d.severity == Severity::Error),
+                "an explicitly-undamped conforming material is a VALID solve and \
+                 must produce no Error at all; got {diagnostics:?}"
+            );
+            assert!(
+                !modes.is_empty(),
+                "an explicitly-undamped conforming material must still return a \
+                 full modes list — a guard that degenerates a valid solve is \
+                 worse than no guard"
+            );
+            // ζ = η/2 + ζ_extra = 0 + β·ω/2, i.e. the extra companion alone.
+            let Value::StructureInstance(m) = &modes[0] else {
+                panic!("mode 0 must be a Mode StructureInstance")
+            };
+            let Some(Value::Scalar { si_value: f, .. }) = m.fields.get("frequency") else {
+                panic!("mode 0 frequency must be a Scalar")
+            };
+            let expected = rayleigh_damping_ratio(0.0, 1e-4, 2.0 * std::f64::consts::PI * f);
+            assert!(expected > 0.0, "the fixture β must give a nonzero ζ_extra");
+            let Some(Value::Real(zeta)) = m.fields.get("damping_ratio") else {
+                panic!("mode 0 damping_ratio must be a Real")
+            };
+            assert!(
+                (zeta - expected).abs() / expected < 1e-9,
+                "with η = 0 the MSE half contributes exactly 0, so ζ must be the \
+                 `extra` companion alone: expected {expected}, got {zeta}"
+            );
+        }
+
+        // ── THE SILENCE HALF: the same non-conforming material is perfectly
+        // usable under every descriptor that does not need a loss factor. ────
+        for (label, damping) in [
+            ("NoDamping", Some(struct_instance("NoDamping", vec![]))),
+            ("RayleighDamping", Some(rayleigh_damping(0.0, 1e-4))),
+            ("absent", None),
+        ] {
+            let (modes, diagnostics) =
+                completed_modes(solve(material_with_density(Some(STEEL_DENSITY)), damping));
+            assert!(
+                !diagnostics.iter().any(|d| d.message.contains(CODE)),
+                "{label}: a material with no loss_factor is perfectly valid under \
+                 a descriptor that does not need one — the rejection must key on \
+                 the DESCRIPTOR as well as on conformance; got {diagnostics:?}"
+            );
+            assert!(
+                !modes.is_empty(),
+                "{label}: must still return a full modes list"
+            );
+        }
+    }
+
+    /// Solve the shared #6878 CANTILEVER fixture (20 x 50 x 100 mm steel beam,
+    /// `FixedSupport(target: face(beam, "x_min"))`, `n_modes = 3`) built from a `Damped`
+    /// material of loss factor `eta`, under `damping`, returning `(f, ζ)` per mode.
+    ///
+    /// Shared by the step-7 additive-composition twin and the step-15 near-zero-band
+    /// pin's part (d), so the "the floor swallowed no flexible mode" check runs
+    /// against literally the same fixture the B5/B7 identities are asserted on
+    /// rather than a copy that could drift away from it.
+    ///
+    /// The `f > 1.0 Hz` physical-band guard is part of the fixture's contract: this
+    /// beam is fully constrained at x_min, so a 0 Hz mode here would mean the BCs
+    /// silently stopped being realized and would make every ζ identity vacuously
+    /// satisfiable at ζ = 0. The near-zero band is covered by the separate
+    /// UNCONSTRAINED fixture in
+    /// [`trampoline_floors_material_damping_for_rigid_body_modes`], which is a
+    /// different model, not a relaxation of this one.
+    fn solve_damped_cantilever(eta: f64, damping: Value) -> Vec<(f64, f64)> {
         let value_inputs = vec![
+            damped_material(eta),
+            length_scalar(0.02),
+            length_scalar(0.05),
+            length_scalar(0.1),
+            modal_options(vec![
+                ("n_modes".to_string(), Value::Int(3)),
+                (
+                    "boundary_conditions".to_string(),
+                    Value::List(vec![fixed_support("x_min")]),
+                ),
+                ("damping".to_string(), damping),
+                (
+                    "reference_direction".to_string(),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+                ),
+            ]),
+        ];
+        let outcome = solve_modal_analysis_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected a Completed outcome");
+        };
+        assert!(
+            !diagnostics.iter().any(|d| d.severity == Severity::Error),
+            "a well-formed damped solve must produce no Error diagnostics; \
+             got {diagnostics:?}",
+        );
+        let Value::StructureInstance(data) = &result else {
+            panic!("expected a ModalResult StructureInstance, got {result:?}")
+        };
+        let Some(Value::List(modes)) = data.fields.get("modes") else {
+            panic!("ModalResult.modes must be a List")
+        };
+        assert!(!modes.is_empty(), "a happy-path solve must return ≥ 1 mode");
+        modes
+            .iter()
+            .enumerate()
+            .map(|(i, mode)| {
+                let Value::StructureInstance(m) = mode else {
+                    panic!("mode {i} must be a Mode StructureInstance")
+                };
+                let f = match m.fields.get("frequency") {
+                    Some(Value::Scalar {
+                        si_value,
+                        dimension,
+                    }) if *dimension == DimensionVector::FREQUENCY => *si_value,
+                    other => {
+                        panic!("mode {i} frequency must be Scalar<Frequency>; got {other:?}")
+                    }
+                };
+                let zeta = match m.fields.get("damping_ratio") {
+                    Some(Value::Real(z)) => *z,
+                    other => panic!("mode {i} damping_ratio must be Real; got {other:?}"),
+                };
+                // Physical-band guard: a 0 Hz rigid mode would make every ζ
+                // identity below vacuously satisfiable at ζ = 0.
+                assert!(
+                    f.is_finite() && f > 1.0,
+                    "mode {i} frequency {f} Hz must be finite and > 1 Hz"
+                );
+                (f, zeta)
+            })
+            .collect()
+    }
+
+    /// Task #6878 (PRD leaf β) step-7: the in-crate twin of the three author-
+    /// surface arms in
+    /// `crates/reify-eval/tests/harness_modal/modal_material_damping_e2e.rs`,
+    /// driving [`run_modal_analysis`] directly on hand-built `Value` inputs.
+    ///
+    /// Pinning the seam at BOTH altitudes is what makes a failure localise: if
+    /// this passes and the e2e fails, the defect is in the author surface
+    /// (stdlib declaration, ctor lowering, cell wiring); if both fail, it is in
+    /// the producer. The e2e cannot be replaced by this test — it is the only
+    /// thing that proves an author writing `damping: MaterialDamping()` reaches
+    /// this code at all — and this test cannot be replaced by the e2e, because
+    /// it runs in a fraction of the e2e's wall clock and so is the fast signal.
+    ///
+    /// The four arms share ONE geometry and ONE material, so the only thing that
+    /// varies between them is the descriptor:
+    ///   - `NoDamping`       → ζ == 0.0 exactly            (B4 regression)
+    ///   - `RayleighDamping` → ζ == β·ω/2                  (B4 regression)
+    ///   - `MaterialDamping` → ζ == η/2, mode-independent  (B5, RED before step-8)
+    ///   - `MaterialDamping{extra: Rayleigh}`
+    ///     → ζ == η/2 + β·ω/2                              (B7, RED before step-8)
+    ///
+    /// η comes from the fixture constant the material is BUILT from rather than
+    /// a transcribed literal, and ω is recomputed from the SAME f64 the producer
+    /// wrote into `Mode.frequency`, so 1e-9 relative is an fp-associativity
+    /// guard rather than a fitted tolerance — same discipline as the e2e.
+    ///
+    /// RED before step-8: measured on this branch, both MaterialDamping arms
+    /// yield ζ = 0 for every mode with zero diagnostics.
+    #[test]
+    fn trampoline_composes_material_damping_additively_with_extra() {
+        const ETA: f64 = 0.0006;
+        const BETA: f64 = 1e-4;
+
+        // The fixture solve is a module-level helper so step-15's part (d)
+        // runs against THIS fixture rather than a copy of it.
+        let solve = |damping: Value| solve_damped_cantilever(ETA, damping);
+
+        let rayleigh = || rayleigh_damping(0.0, BETA);
+        let none = solve(struct_instance("NoDamping", vec![]));
+        let rayl = solve(rayleigh());
+        let mat = solve(struct_instance("MaterialDamping", vec![]));
+        let both = solve(struct_instance(
+            "MaterialDamping",
+            vec![("extra".to_string(), rayleigh())],
+        ));
+
+        assert_eq!(
+            none.len(),
+            mat.len(),
+            "every arm must return the same mode count — they differ only in \
+             the damping descriptor, which is applied after the eigensolve"
+        );
+
+        let zeta_material = ETA / 2.0;
+        for (i, (&(f_none, z_none), &(f_mat, z_mat))) in none.iter().zip(mat.iter()).enumerate() {
+            let (f_rayl, z_rayl) = rayl[i];
+            let (f_both, z_both) = both[i];
+
+            // ── B4 (regression, green from the start) ───────────────────────
+            assert_eq!(
+                z_none, 0.0,
+                "mode {i}: NoDamping must give ζ exactly 0.0, got {z_none}"
+            );
+            let omega = 2.0 * std::f64::consts::PI * f_rayl;
+            let zeta_extra = rayleigh_damping_ratio(0.0, BETA, omega);
+            assert!(
+                zeta_extra > 0.0,
+                "mode {i}: the fixture β must give a nonzero Rayleigh ζ"
+            );
+            assert!(
+                (z_rayl - zeta_extra).abs() / zeta_extra < 1e-9,
+                "mode {i}: RayleighDamping ζ {z_rayl} must equal the closed form \
+                 {zeta_extra} — #6878 must not perturb the pre-existing path"
+            );
+            // Damping is applied after the eigensolve, so it must not move a
+            // single frequency bit on ANY arm.
+            for (label, f) in [("rayl", f_rayl), ("mat", f_mat), ("both", f_both)] {
+                assert_eq!(
+                    f, f_none,
+                    "mode {i}: the `{label}` arm's frequency must be BIT-FOR-BIT \
+                     equal to the undamped one — damping never touches the \
+                     eigensolve, and the assembly cache key deliberately \
+                     excludes it"
+                );
+            }
+
+            // ── B5: ζ = η/2 exactly, and mode-INDEPENDENT ───────────────────
+            assert!(
+                z_mat > 0.0,
+                "mode {i}: MaterialDamping must give a POSITIVE ζ (expected \
+                 η/2 = {zeta_material}), got {z_mat}. Exactly 0 means the \
+                 producer silently dropped the descriptor (INV-SF-3)"
+            );
+            assert!(
+                (z_mat - zeta_material).abs() / zeta_material < 1e-9,
+                "mode {i}: MaterialDamping ζ {z_mat} must equal η/2 = \
+                 {zeta_material}. With ONE material the modal-strain-energy \
+                 ratio is ≡ 1 for any mode shape (PRD §C5), so this is an \
+                 algebraic identity, not a converged value"
+            );
+            assert_eq!(
+                z_mat, mat[0].1,
+                "mode {i}: ζ_material must be MODE-INDEPENDENT — the degenerate \
+                 energy ratio is 1 for every φ, so all modes must agree \
+                 bit-for-bit"
+            );
+
+            // ── B7: additive composition, two independent statements ────────
+            let expected = zeta_material + zeta_extra;
+            assert!(
+                (z_both - expected).abs() / expected < 1e-9,
+                "mode {i}: MaterialDamping(extra: Rayleigh) ζ {z_both} must \
+                 equal η/2 + ζ_extra = {zeta_material} + {zeta_extra} = \
+                 {expected}"
+            );
+            let delta = z_both - z_mat;
+            assert!(
+                (delta - z_rayl).abs() / z_rayl < 1e-9,
+                "mode {i}: composition must be ADDITIVE — ζ_both − ζ_mat = \
+                 {delta} must equal the standalone ζ_rayl = {z_rayl}. This claim \
+                 is independent of either closed form"
+            );
+        }
+    }
+
+    /// Task #6878 (PRD leaf β) step-15: producer-altitude coverage for the
+    /// NEAR-ZERO-ω band under `MaterialDamping` — the arm every other fixture in
+    /// this suite structurally excludes, because both the in-crate step-7 twin
+    /// and its e2e counterpart assert `f > 1.0 Hz` in a physical-band guard.
+    ///
+    /// MEASURED on this machine (42 modes requested and emitted, bare
+    /// `MaterialDamping()` over a `Damped` steel with η = 0.0006 ⇒ η/2 = 3e-4):
+    ///
+    /// ```text
+    ///   modes 0–3   f == 0.0 EXACTLY (the λ ≤ 0 clamp)   → ζ = 0
+    ///   mode  4     f = 9.500896147742872e-4 Hz          → ζ = 3e-4
+    ///   mode  5     f = 1.4744505133453335e-3 Hz         → ζ = 3e-4
+    ///   modes 6–41  f = 1.676e4 … 1.222e5 Hz (flexible)  → ζ = 3e-4
+    ///   6 × W_ModalRigidBodyMode (modes 0–5), no Error
+    /// ```
+    ///
+    /// FOUR modes land at exactly `f == 0.0`, so the reviewer's case is pinned
+    /// here end-to-end and not only at helper altitude — assertion (c) below
+    /// asserts ζ == 0.0 on each of them by index. Their COUNT is deliberately
+    /// not asserted: the sign of a rigid-body eigenvalue is numerical noise and
+    /// not architecture-stable, so only their EXISTENCE and their ζ are pinned.
+    ///
+    /// Modes 4 and 5 are the reason the two near-zero thresholds must not be
+    /// conflated: `is_rigid_body_mode(ω, 1.0)` flags them (ω ≈ 6e-3 / 9e-3 rad/s,
+    /// hence six warnings), but both sit far ABOVE `MIN_OMEGA_FOR_DAMPING = 1e-9`,
+    /// so they correctly receive the full η/2. The floor is a singularity guard,
+    /// not the rigid-body *diagnostic* tolerance.
+    ///
+    /// The expectation is written OUT LONGHAND rather than by calling
+    /// `total_damping_ratio`: routing the assertion through the same helper the
+    /// producer calls would make it a tautology that a producer re-inlining
+    /// `zeta_material + rayleigh_damping_ratio(..)` — the step-8 defect — would
+    /// still pass.
+    ///
+    /// Discrimination CHECKED, not assumed: reverting [`run_modal_analysis`]'s
+    /// per-mode `total_damping_ratio(..)` call to the step-8
+    /// `plan.zeta_material + rayleigh_damping_ratio(..)` form makes this test
+    /// RED at mode 0, so it genuinely pins the floor rather than passing on both
+    /// sides of the fix. (The revert was local and is not committed.)
+    #[test]
+    fn trampoline_floors_material_damping_for_rigid_body_modes() {
+        const ETA: f64 = 0.0006;
+
+        // UNCONSTRAINED (empty BCs) — a free 3-D body admits six rigid-body
+        // modes (ω ≈ 0). Recipe lifted from
+        // `solve_modal_core_flags_rigid_body_modes_when_unconstrained`, which
+        // measures that it exposes them: n_modes ≥ n_free/2 forces the dense
+        // generalized regime, which handles the singular `K_free` without the
+        // shift-invert Cholesky panic.
+        let (length, width, height) = (0.02_f64, 0.05_f64, 0.1_f64);
+        let n_free = 3 * build_beam_mesh(length, width, height).nodes.len();
+
+        let value_inputs = vec![
+            damped_material(ETA),
+            length_scalar(length),
+            length_scalar(width),
+            length_scalar(height),
+            modal_options(vec![
+                ("n_modes".to_string(), Value::Int((n_free / 2) as i64)),
+                // Empty — the whole point of the fixture.
+                ("boundary_conditions".to_string(), Value::List(vec![])),
+                (
+                    "damping".to_string(),
+                    struct_instance("MaterialDamping", vec![]),
+                ),
+                (
+                    "reference_direction".to_string(),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+                ),
+            ]),
+        ];
+
+        let outcome = solve_modal_analysis_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected a Completed outcome");
+        };
+
+        // Extend the step-9 silence arm onto this fixture: the material CONFORMS
+        // to `Damped` and the `extra` is the `NoDamping()` default, so the new
+        // floor path must not smuggle in either coded diagnostic. Only
+        // `W_ModalRigidBodyMode` is expected here.
+        for code in [
+            "E_ModalDampingMaterialNotDamped",
+            "W_ModalDampingUnsupportedExtra",
+        ] {
+            assert!(
+                !diagnostics.iter().any(|d| d.message.starts_with(code)),
+                "unconstrained MaterialDamping solve over a conforming material \
+                 must not emit {code}; got {diagnostics:?}"
+            );
+        }
+        assert!(
+            !diagnostics.iter().any(|d| d.severity == Severity::Error),
+            "an unconstrained solve is a WARNING condition, not an Error; \
+             got {diagnostics:?}"
+        );
+
+        let Value::StructureInstance(data) = &result else {
+            panic!("expected a ModalResult StructureInstance, got {result:?}")
+        };
+        let Some(Value::List(modes)) = data.fields.get("modes") else {
+            panic!("ModalResult.modes must be a List")
+        };
+        assert!(!modes.is_empty(), "the solve must return ≥ 1 mode");
+
+        let per_mode: Vec<(f64, f64)> = modes
+            .iter()
+            .enumerate()
+            .map(|(i, mode)| {
+                let Value::StructureInstance(m) = mode else {
+                    panic!("mode {i} must be a Mode StructureInstance")
+                };
+                let f = match m.fields.get("frequency") {
+                    Some(Value::Scalar {
+                        si_value,
+                        dimension,
+                    }) if *dimension == DimensionVector::FREQUENCY => *si_value,
+                    other => panic!("mode {i} frequency must be Scalar<Frequency>; got {other:?}"),
+                };
+                let zeta = match m.fields.get("damping_ratio") {
+                    Some(Value::Real(z)) => *z,
+                    other => panic!("mode {i} damping_ratio must be Real; got {other:?}"),
+                };
+                (f, zeta)
+            })
+            .collect();
+
+        // (a) THE INVARIANT, over EVERY emitted mode. Longhand on purpose.
+        let omega_of = |f: f64| 2.0 * std::f64::consts::PI * f;
+        for (i, &(f, zeta)) in per_mode.iter().enumerate() {
+            let omega = omega_of(f);
+            // Bare `MaterialDamping()` ⇒ (α, β) = (0, 0), so the Rayleigh half is
+            // written out with its own zero coefficients rather than dropped —
+            // the shape of the composed formula is part of what is being pinned.
+            let expected = if omega.abs() <= 1e-9 {
+                0.0
+            } else {
+                ETA / 2.0 + (0.0 + 0.0 * omega * omega) / (2.0 * omega)
+            };
+            if expected == 0.0 {
+                assert_eq!(
+                    zeta, 0.0,
+                    "mode {i} (f = {f} Hz, ω = {omega}) is under the ω-floor: it \
+                     stores no strain energy, so the modal-strain-energy ratio is \
+                     0/0 — UNDEFINED, not 1 — and ζ must be exactly 0, not η/2"
+                );
+            } else {
+                assert!(
+                    (zeta - expected).abs() / expected < 1e-9,
+                    "mode {i} (f = {f} Hz) is above the ω-floor: ζ {zeta} must \
+                     equal η/2 = {expected}"
+                );
+            }
+        }
+
+        // (b) NON-VACUITY of the near-zero regime. Without this a future change
+        // that quietly stops returning rigid modes would leave (a) silently
+        // passing over a purely flexible spectrum. 1.0 rad/s is the sibling
+        // test's measured tolerance, sitting in the gap between the rigid modes
+        // and the first flexible one.
+        let rigid_count = per_mode
+            .iter()
+            .filter(|&&(f, _)| is_rigid_body_mode(omega_of(f), 1.0))
+            .count();
+        assert!(
+            rigid_count >= 1,
+            "fixture must expose ≥1 near-zero mode or (a) is vacuous; got {rigid_count}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("W_ModalRigidBodyMode")),
+            "the fixture must be the under-constrained one it claims to be; \
+             got {diagnostics:?}"
+        );
+
+        // (c) The reviewer's EXACT case, observed at producer altitude: a mode
+        // whose frequency is exactly 0.0 (the `eigenvalue_to_frequency_hz`
+        // λ ≤ 0 clamp) reports ζ = 0, not η/2. Measured: four such modes here.
+        // Their COUNT is numerical noise (the sign of a rigid-body eigenvalue is
+        // not architecture-stable), so only their EXISTENCE and their ζ are
+        // asserted — never how many there are.
+        let exact_zero: Vec<usize> = per_mode
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(f, _))| f == 0.0)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            !exact_zero.is_empty(),
+            "expected ≥1 mode at exactly f == 0.0 on this fixture (measured: 4); \
+             got {per_mode:?}"
+        );
+        for &i in &exact_zero {
+            assert_eq!(
+                per_mode[i].1,
+                0.0,
+                "mode {i} has f == 0.0 exactly — ζ must be exactly 0.0"
+            );
+        }
+
+        // (d) The PHYSICAL BAND is UNAFFECTED — the floor swallowed no flexible
+        // mode. Same helper, so this runs against literally the step-7 fixture.
+        let cantilever = solve_damped_cantilever(ETA, struct_instance("MaterialDamping", vec![]));
+        assert!(!cantilever.is_empty(), "the cantilever fixture must return modes");
+        for (i, &(f, zeta)) in cantilever.iter().enumerate() {
+            assert!(
+                (zeta - ETA / 2.0).abs() / (ETA / 2.0) < 1e-9,
+                "constrained mode {i} (f = {f} Hz) must still get exactly η/2 = \
+                 {}; got {zeta}",
+                ETA / 2.0
+            );
+        }
+    }
+
+    /// The free-vibration trampoline's happy-path inputs: a 20 × 50 × 100 mm
+    /// steel beam clamped at `x_min`, three modes, `RayleighDamping(alpha, beta)`.
+    fn rayleigh_clamped_beam_inputs(alpha: f64, beta: f64) -> Vec<Value> {
+        vec![
             material_with_density(Some(STEEL_DENSITY)),
             length_scalar(0.02), // length
             length_scalar(0.05), // width
@@ -4383,10 +9385,39 @@ mod tests {
                 ("damping".to_string(), rayleigh_damping(alpha, beta)),
                 (
                     "reference_direction".to_string(),
-                    Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
                 ),
             ]),
-        ];
+        ]
+    }
+
+    /// PRD §4 C4 / §5 T9 (ζ #8693): the free-vibration producer writes exactly
+    /// the fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
+    #[test]
+    fn free_vibration_modal_result_writes_exactly_the_declared_fields() {
+        let outcome = solve_modal_analysis_trampoline(
+            &rayleigh_clamped_beam_inputs(0.5, 1e-6),
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        assert_modal_result_parity(&result);
+    }
+
+    /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
+    /// clamped steel beam with a `RayleighDamping` option yields a well-shaped
+    /// `ModalResult` (non-empty modes, positive matrix norms, ascending finite
+    /// frequencies) whose per-mode `damping_ratio` matches the Rayleigh formula
+    /// ζ = (α + β·ω²)/(2ω) — exercising the trampoline shaping the e2e tests
+    /// (steps 15/17) cover only release-gated and end-to-end.
+    #[test]
+    fn trampoline_shapes_modal_result_with_rayleigh_damping() {
+        let (alpha, beta) = (0.5_f64, 1e-6_f64);
+        let value_inputs = rayleigh_clamped_beam_inputs(alpha, beta);
 
         let outcome = solve_modal_analysis_trampoline(
             &value_inputs,
@@ -4505,7 +9536,7 @@ mod tests {
                 ),
                 (
                     "reference_direction".to_string(),
-                    Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
                 ),
             ]),
         ];
@@ -4657,7 +9688,7 @@ mod tests {
                 ),
                 (
                     "reference_direction".to_string(),
-                    Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
                 ),
             ]),
         ];
@@ -4698,9 +9729,9 @@ mod tests {
     /// `ModalOptions.element_order` end-to-end.
     ///
     /// `solve_modal_analysis_trampoline` must read the `element_order` enum field
-    /// and dispatch `solve_modal_core` at that order. An `ElementOrder.P2` option
-    /// promotes the beam mesh (inserting edge-midpoint nodes) BEFORE assembling
-    /// K/M, so the serialized `Mode.shape` carries one per-node `Vector3` for every
+    /// and assemble K/M (`assemble_modal_km` over the order's `ModalMesh`) at that
+    /// order. An `ElementOrder.P2` option promotes the beam mesh (inserting
+    /// edge-midpoint nodes) BEFORE assembling K/M, so the serialized `Mode.shape` carries one per-node `Vector3` for every
     /// PROMOTED node — strictly more than the P1 node count. A missing
     /// `element_order` field must keep the P1 path (back-compat), so its shape
     /// length equals the P1 mesh node count.
@@ -4713,7 +9744,7 @@ mod tests {
     /// RED: the trampoline hard-codes `ElementOrder::P1` and ignores the field, so
     /// the `element_order = P2` run produces the SAME (P1) node count as the
     /// default run — the `p2 == promoted` / `p2 > p1` assertions fail until step 10
-    /// wires `extract_element_order` (and the promoted-node-set BC realization)
+    /// wires the `element_order` read (and the promoted-node-set BC realization)
     /// through.
     #[test]
     fn trampoline_honors_element_order_p2() {
@@ -4744,7 +9775,7 @@ mod tests {
                 ),
                 (
                     "reference_direction".to_string(),
-                    Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]),
+                    reify_test_support::values::direction_val(0.0, 0.0, 1.0),
                 ),
             ];
             if let Some(order) = order_field {
@@ -4836,13 +9867,32 @@ mod tests {
     // -- task ι: transient_response / displacement_at trampoline fixtures ------
 
     /// A `Vector3<Dimensionless>` runtime value — the per-node `Value::Vector(
-    /// [Real;3])` encoding `mode_shape_value` and `read_vec3` traffic in.
+    /// [Real;3])` encoding `build_mode` and `read_vec3` traffic in.
     fn vec3_value(v: [f64; 3]) -> Value {
         Value::Vector(vec![
             Value::Real(v[0]),
             Value::Real(v[1]),
             Value::Real(v[2]),
         ])
+    }
+
+    /// The SI magnitude of a numeric result value, read test-locally so the
+    /// assertions do not lean on a production reader.
+    fn si_of(value: &Value) -> f64 {
+        match value {
+            Value::Scalar { si_value, .. } => *si_value,
+            Value::Real(r) => *r,
+            Value::Int(n) => *n as f64,
+            other => panic!("expected a number, got {other:?}"),
+        }
+    }
+
+    /// [`si_of`] over every entry of a `Value::List`.
+    fn si_list(value: &Value) -> Vec<f64> {
+        match value {
+            Value::List(items) => items.iter().map(si_of).collect(),
+            other => panic!("expected a list, got {other:?}"),
+        }
     }
 
     /// A `Time` scalar (SI seconds), as the trampoline reads `t_start/t_end/dt`.
@@ -4853,28 +9903,18 @@ mod tests {
         }
     }
 
-    /// Build a synthetic `Mode` StructureInstance with a known frequency (Hz),
-    /// damping ratio, and full-DOF mode shape `phi_full` (length 3·n_nodes,
-    /// serialized via the production `mode_shape_value`). `participation_mass` is
-    /// a placeholder — the transient trampolines never read it.
+    /// Build a `Mode` with a known frequency (Hz), damping ratio, and full-DOF
+    /// mode shape `phi_full` (length 3·n_nodes), through the production
+    /// [`build_mode`] and [`nodal_shape`]. `participation_mass` may be any
+    /// well-formed Real: the transient readers decode it but do not use its
+    /// value.
     fn mode_struct(frequency_hz: f64, damping_ratio: f64, phi_full: &[f64]) -> Value {
-        struct_instance(
-            "Mode",
-            vec![
-                // Faithful to the producer: `Mode.frequency : Frequency`
-                // emits a dimensioned Scalar (task 4548), not a bare Real.
-                (
-                    "frequency".to_string(),
-                    Value::Scalar {
-                        si_value: frequency_hz,
-                        dimension: DimensionVector::FREQUENCY,
-                    },
-                ),
-                ("shape".to_string(), mode_shape_value(phi_full)),
-                ("participation_mass".to_string(), Value::Real(0.0)),
-                ("damping_ratio".to_string(), Value::Real(damping_ratio)),
-            ],
-        )
+        build_mode(ModeParts {
+            frequency_hz,
+            shape: Some(nodal_shape(phi_full)),
+            participation_mass: Some(0.0),
+            damping_ratio,
+        })
     }
 
     /// Build a synthetic `ModalResult` carrying the given `modes` — the only field
@@ -4899,7 +9939,10 @@ mod tests {
             "StepForce",
             vec![
                 ("at".to_string(), Value::String(at.to_string())),
-                ("direction".to_string(), vec3_value(dir)),
+                (
+                    "direction".to_string(),
+                    reify_test_support::values::direction_val(dir[0], dir[1], dir[2]),
+                ),
                 (
                     "magnitude".to_string(),
                     Value::Scalar {
@@ -5026,7 +10069,7 @@ mod tests {
                     "t_samples length must equal the grid count"
                 );
                 assert!(
-                    ts.iter().all(|v| read_scalar_si(v).is_finite()),
+                    ts.iter().all(|v| si_of(v).is_finite()),
                     "every t_sample must be finite",
                 );
             }
@@ -5050,7 +10093,7 @@ mod tests {
                                 "mode_coords[{i}] inner length must equal n_times",
                             );
                             assert!(
-                                series.iter().all(|v| read_scalar_si(v).is_finite()),
+                                series.iter().all(|v| si_of(v).is_finite()),
                                 "mode_coords[{i}] must be all finite",
                             );
                         }
@@ -5089,18 +10132,9 @@ mod tests {
     /// (bypassing the `.ri` ctor's `sources.count > 0` constraint, which would
     /// otherwise reject it at construction). Even with a well-formed 2-mode
     /// ModalResult and a valid (non-empty) time grid, an empty forcing carries no
-    /// load to project, so the trampoline must short-circuit to a *flagged*
-    /// degenerate result rather than silently integrate a zero forcing.
-    ///
-    /// Assert the returned `Completed` outcome carries:
-    ///   - an `Error`-severity diagnostic whose message contains
-    ///     `"E_TransientForcingMissing"`, and
-    ///   - a degenerate `DisplacementTimeHistory` with empty `t_samples` and
-    ///     empty `mode_coords` (no transient was integrated).
-    ///
-    /// RED: step-12 integrates the zero forcing over the valid grid and returns a
-    /// non-empty, un-flagged history (n_times `t_samples`, n_modes `mode_coords`),
-    /// so both the diagnostic and the emptiness assertions fail.
+    /// load to project, so the trampoline must FAIL with an `Error`-severity
+    /// `E_TransientForcingMissing` diagnostic rather than silently integrate a
+    /// zero forcing.
     #[test]
     fn transient_response_empty_forcing_emits_forcing_missing() {
         // A well-formed 2-mode ModalResult — only the forcing is degenerate, so the
@@ -5136,47 +10170,7 @@ mod tests {
             None,
             &CancellationHandle::new(),
         );
-        let ComputeOutcome::Completed {
-            result,
-            diagnostics,
-            ..
-        } = outcome
-        else {
-            panic!("expected a Completed outcome");
-        };
-
-        // (a) an Error diagnostic identifies the missing-forcing condition.
-        let has_err = diagnostics.iter().any(|d| {
-            d.severity == Severity::Error && d.message.contains("E_TransientForcingMissing")
-        });
-        assert!(
-            has_err,
-            "expected an Error containing \"E_TransientForcingMissing\"; got {diagnostics:?}",
-        );
-
-        // (b) the result is a degenerate DisplacementTimeHistory: empty t_samples
-        //     and empty mode_coords (no transient was integrated).
-        let data = match &result {
-            Value::StructureInstance(d) => d,
-            other => panic!("expected a DisplacementTimeHistory StructureInstance; got {other:?}"),
-        };
-        assert_eq!(data.type_name, "DisplacementTimeHistory");
-        match data.fields.get("t_samples") {
-            Some(Value::List(ts)) => assert!(
-                ts.is_empty(),
-                "degenerate t_samples must be empty; got {} samples",
-                ts.len(),
-            ),
-            other => panic!("t_samples must be a Value::List; got {other:?}"),
-        }
-        match data.fields.get("mode_coords") {
-            Some(Value::List(mc)) => assert!(
-                mc.is_empty(),
-                "degenerate mode_coords must be empty; got {} modes",
-                mc.len(),
-            ),
-            other => panic!("mode_coords must be a Value::List; got {other:?}"),
-        }
+        assert_failed_with_error(outcome, "E_TransientForcingMissing");
     }
 
     /// Amendment (reviewer suggestion 3): a degenerate transient time grid
@@ -5184,10 +10178,9 @@ mod tests {
     ///
     /// With a well-formed 2-mode ModalResult and a non-empty forcing (so the
     /// empty-forcing guard does not fire first), a malformed `(t_start, t_end,
-    /// dt)` must short-circuit to a *flagged* degenerate history: an `Error`
-    /// diagnostic containing `"E_TransientTimeGridDegenerate"` plus an empty
-    /// `DisplacementTimeHistory` — so swapped endpoints / `dt = 0` are observable
-    /// rather than silently masked as an empty result.
+    /// dt)` must FAIL the solve with an `Error` diagnostic starting
+    /// `"E_TransientTimeGridDegenerate"` — so swapped endpoints / `dt = 0` are
+    /// observable rather than silently masked as an empty result.
     #[test]
     fn transient_response_degenerate_grid_is_flagged() {
         let mode0 = mode_struct(40.0, 0.01, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0]);
@@ -5217,155 +10210,357 @@ mod tests {
                 None,
                 &CancellationHandle::new(),
             );
-            let ComputeOutcome::Completed {
-                result,
-                diagnostics,
-                ..
-            } = outcome
-            else {
-                panic!("expected a Completed outcome");
-            };
-            assert!(
-                diagnostics.iter().any(|d| {
-                    d.severity == Severity::Error
-                        && d.message.contains("E_TransientTimeGridDegenerate")
-                }),
-                "degenerate grid ({t_start}, {t_end}, {dt}) must emit an Error \
-                 containing \"E_TransientTimeGridDegenerate\"; got {diagnostics:?}",
-            );
-            let data = match &result {
-                Value::StructureInstance(d) => d,
-                other => panic!("expected a DisplacementTimeHistory; got {other:?}"),
-            };
-            match data.fields.get("t_samples") {
-                Some(Value::List(ts)) => {
-                    assert!(ts.is_empty(), "degenerate grid must yield empty t_samples")
-                }
-                other => panic!("t_samples must be a Value::List; got {other:?}"),
-            }
+            assert_failed_with_error(outcome, "E_TransientTimeGridDegenerate");
         }
     }
 
-    /// Task 4131: a missing / degenerate `modal_result` input — either `Value::Undef`
-    /// (upstream modal analysis failed) or a well-formed `ModalResult` struct with an
-    /// empty `modes` list — is FLAGGED, not silent.
+    /// Task 4131: an Undef `modal_result` input is FLAGGED, not silent.
     ///
-    /// With a valid non-empty forcing and a valid non-empty time grid (so neither the
-    /// empty-forcing nor the degenerate-grid guard can fire), a degenerate
-    /// `modal_result` must short-circuit to a *flagged* degenerate history: an `Error`
-    /// diagnostic containing `"E_TransientModalResultMissing"` plus an empty
-    /// `DisplacementTimeHistory` — so a silently zero-displacement result is never
-    /// fabricated by summing over zero modes.
-    ///
-    /// Both degenerate shapes route through the same
-    /// `modal_result_modes(&modal_result).is_empty()` branch.
-    ///
-    /// RED: the current trampoline loops over zero modes and returns an un-flagged
-    /// empty history with NO diagnostic, so assertion (a) fails.
+    /// With a valid non-empty forcing and a valid non-empty time grid (so neither
+    /// the empty-forcing nor the degenerate-grid guard can fire), an Undef
+    /// `modal_result` must FAIL the solve with an `E_TransientModalResultMissing`
+    /// Error — so a silently zero-displacement result is never fabricated by
+    /// summing over zero modes.
     #[test]
     fn transient_response_missing_modal_result_emits_modal_result_missing() {
-        // Non-empty forcing — the empty-forcing guard must NOT fire.
-        let forcing = forcing_history(vec![step_force("tip", [0.0, 0.0, 1.0], 10.0, 0.0)]);
-        // Valid non-empty grid — the degenerate-grid guard must NOT fire.
+        let value_inputs = vec![
+            Value::Undef,
+            forcing_history(vec![step_force("tip", [0.0, 0.0, 1.0], 10.0, 0.0)]),
+            time_scalar(0.0),
+            time_scalar(0.1),
+            time_scalar(0.005),
+        ];
+        let outcome = solve_transient_response_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        assert_failed_with_error(outcome, "E_TransientModalResultMissing");
+    }
+
+    /// Run the transient trampoline on `modal_result` with a valid forcing and
+    /// a valid non-empty time grid, so neither the empty-forcing nor the
+    /// degenerate-grid guard can fire.
+    fn run_transient_with_valid_forcing_and_grid(modal_result: Value) -> ComputeOutcome {
         let (t_start, t_end, dt) = (0.0_f64, 0.1_f64, 0.005_f64);
         assert!(
             uniform_time_grid(t_start, t_end, dt).len() > 1,
-            "fixture grid must be non-empty so neither the empty-forcing nor the \
-             degenerate-grid guard masks the missing-modal-result guard",
+            "fixture grid must be non-empty so the degenerate-grid guard cannot fire",
         );
+        let value_inputs = vec![
+            modal_result,
+            forcing_history(vec![step_force("tip", [0.0, 0.0, 1.0], 10.0, 0.0)]),
+            time_scalar(t_start),
+            time_scalar(t_end),
+            time_scalar(dt),
+        ];
+        solve_transient_response_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
 
-        // Four degenerate modal_result shapes: Undef (upstream node errored),
-        // a well-formed ModalResult with an empty `modes` list, a ModalResult
-        // whose `modes` field is absent, and a non-ModalResult struct. All four
-        // route through the same `modal_result_modes(&modal_result).is_empty()`
-        // branch and must emit the same E_TransientModalResultMissing diagnostic.
-        let modal_result_no_modes_field = struct_instance(
-            "ModalResult",
-            vec![("part".to_string(), Value::String(String::new()))],
-        );
-        let non_modal_result_struct = struct_instance(
-            "SomeOtherStruct",
-            vec![("modes".to_string(), Value::List(vec![]))],
-        );
-        for (label, modal_result) in [
-            ("Value::Undef", Value::Undef),
+    /// A defined `modal_result` with no modes to superpose is malformed input,
+    /// never an empty or all-zero history: an empty `modes` list, an absent
+    /// `modes` field, a `modes` that is not a list, and a non-structure value
+    /// each fail with exactly one `ComputeInputMalformed` Error naming the path
+    /// and the decoder arm's own reason.
+    #[test]
+    fn transient_response_refuses_a_modal_result_without_modes_as_malformed() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        for (modal_result, path, reason) in [
             (
-                "modal_result_with_modes(vec![])",
                 modal_result_with_modes(vec![]),
+                "ModalResult.modes",
+                "expected at least one Mode",
             ),
             (
-                "ModalResult without modes field",
-                modal_result_no_modes_field,
+                struct_instance(
+                    "ModalResult",
+                    vec![("part".to_string(), Value::String(String::new()))],
+                ),
+                "ModalResult.modes",
+                "missing",
             ),
-            ("non-ModalResult struct", non_modal_result_struct),
+            (
+                struct_instance("ModalResult", vec![("modes".to_string(), Value::Real(1.0))]),
+                "ModalResult.modes",
+                "expected a list of Mode",
+            ),
+            (Value::Real(1.0), "ModalResult", "expected a structure"),
         ] {
-            let value_inputs = vec![
-                modal_result,
-                forcing.clone(),
-                time_scalar(t_start),
-                time_scalar(t_end),
-                time_scalar(dt),
-            ];
-            let outcome = solve_transient_response_trampoline(
-                &value_inputs,
-                &[],
-                &Value::Undef,
-                None,
-                &CancellationHandle::new(),
+            let outcome = run_transient_with_valid_forcing_and_grid(modal_result);
+            let diagnostic = assert_one_coded_error(
+                &outcome,
+                reify_core::DiagnosticCode::ComputeInputMalformed,
+                path,
             );
-            let ComputeOutcome::Completed {
-                result,
-                diagnostics,
-                ..
-            } = outcome
-            else {
-                panic!("[{label}] expected a Completed outcome");
-            };
-
-            // (a) an Error diagnostic identifies the missing-modal-result condition.
-            let has_err = diagnostics.iter().any(|d| {
-                d.severity == Severity::Error && d.message.contains("E_TransientModalResultMissing")
-            });
             assert!(
-                has_err,
-                "[{label}] expected an Error containing \"E_TransientModalResultMissing\"; \
-                 got {diagnostics:?}",
+                diagnostic.message.contains(reason),
+                "the message must give the reason {reason:?}: {:?}",
+                diagnostic.message
+            );
+        }
+    }
+
+    /// An Undef `modes` is unresolved, not malformed: the solve fails quietly,
+    /// Undef in, Undef out.
+    #[test]
+    fn transient_response_fails_an_unresolved_modes_quietly() {
+        let modal_result =
+            struct_instance("ModalResult", vec![("modes".to_string(), Value::Undef)]);
+        match run_transient_with_valid_forcing_and_grid(modal_result) {
+            ComputeOutcome::Failed {
+                diagnostics,
+                structured_detail,
+            } => {
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                assert!(structured_detail.is_empty());
+            }
+            other => panic!("an Undef ModalResult.modes must fail quietly, got {other:?}"),
+        }
+    }
+
+    /// `displacement_at` over `history` at the fundamental antinode along ẑ.
+    fn displacement_at_tip(history: Value) -> ComputeOutcome {
+        displacement_at_trampoline(
+            &[history, Value::String("tip".to_string()), tip_direction()],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// ζ #8693: `displacement_at` refuses a present but malformed `ModalResult`
+    /// through the decode `transient_response` uses, instead of reading it as
+    /// zero modes into an all-zero series.
+    #[test]
+    fn displacement_at_refuses_a_modal_result_without_modes_as_malformed() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let history = displacement_history(modal_result_with_modes(vec![]), &[0.0], &[]);
+        assert_one_coded_error(
+            &displacement_at_tip(history),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "ModalResult.modes",
+        );
+    }
+
+    /// ζ #8693: a `Mode.shape` that is defined but not a list is malformed, not
+    /// read as an empty shape.
+    #[test]
+    fn displacement_at_refuses_a_non_list_mode_shape_as_malformed() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let Value::StructureInstance(mut mode) = mode_struct(10.0, 0.01, &[0.0, 0.0, 1.0]) else {
+            unreachable!("mode_struct builds a Mode instance")
+        };
+        mode.fields.insert("shape".to_string(), Value::Real(1.0));
+        let history = displacement_history(
+            modal_result_with_modes(vec![Value::StructureInstance(mode)]),
+            &[0.0, 0.1],
+            &[vec![1.0, 2.0]],
+        );
+        assert_one_coded_error(
+            &displacement_at_tip(history),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "Mode.shape",
+        );
+    }
+
+    /// ζ #8693: a history whose `modal_result` is present but `Undef` (an
+    /// upstream modal solve that failed) is unresolved, so `displacement_at`
+    /// fails quietly, with no diagnostic of its own, instead of completing as
+    /// an all-zero series.
+    #[test]
+    fn displacement_at_over_an_undef_modal_result_fails_quietly() {
+        let history = displacement_history(Value::Undef, &[0.0, 0.1], &[vec![1.0, 2.0]]);
+        let outcome = displacement_at_tip(history);
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("expected a Failed outcome, got {outcome:?}");
+        };
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    /// A mechanism-shaped `ModalResult`: two lumped modes with no per-node
+    /// shape and no participation mass, as `run_mechanism_modal` builds it.
+    fn mechanism_shaped_modal_result() -> Value {
+        let lumped = |frequency_hz| ModeParts {
+            frequency_hz,
+            shape: None,
+            participation_mass: None,
+            damping_ratio: 0.0,
+        };
+        build_modal_result(ModalResultParts {
+            modes: vec![lumped(5.0), lumped(40.0)],
+            boundary_conditions: Value::Undef,
+            damping: Value::Undef,
+            mass_matrix_norm: 2.1,
+            stiffness_matrix_norm: 5.1e4,
+        })
+    }
+
+    /// Characterization (ζ #8693, "transient_response results unchanged"): a
+    /// mechanism-shaped `ModalResult` has no shapes to project the forcing onto,
+    /// so the transient completes with every modal coordinate zero. That silent
+    /// zero is a known gap: #11357 owns refusing it or warning on it.
+    #[test]
+    fn transient_response_over_a_mechanism_shaped_modal_result_is_all_zero() {
+        let outcome = run_transient_with_valid_forcing_and_grid(mechanism_shaped_modal_result());
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let Some(Value::List(mode_coords)) = super::field_ref(&result, "mode_coords") else {
+            panic!("DisplacementTimeHistory.mode_coords must be a List; got {result:?}");
+        };
+        assert_eq!(mode_coords.len(), 2, "one series per lumped mode");
+        for (i, series) in mode_coords.iter().enumerate() {
+            let coords = si_list(series);
+            assert!(!coords.is_empty(), "mode {i}: an empty series is vacuous");
+            assert!(
+                coords.iter().all(|&c| c == 0.0),
+                "mode {i}: no shape means no forcing projection; got {coords:?}"
+            );
+        }
+    }
+
+    /// Characterization (ζ #8693): `displacement_at` over a history echoing a
+    /// mechanism-shaped `ModalResult` completes with an all-zero series. That
+    /// silent zero is a known gap: #11357 owns refusing it or warning on it.
+    #[test]
+    fn displacement_at_over_a_mechanism_shaped_modal_result_is_all_zero() {
+        let history = displacement_history(
+            mechanism_shaped_modal_result(),
+            &[0.0, 0.1, 0.2],
+            &[vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]],
+        );
+        let outcome = displacement_at_tip(history);
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let series = si_list(&result);
+        assert_eq!(series.len(), 3, "one entry per timestep");
+        assert!(series.iter().all(|&u| u == 0.0), "{series:?}");
+    }
+
+    /// The 2-mode, 3-node `displacement_at` reconstruction fixture, shared by
+    /// `displacement_at_reconstructs_phi_projected_series` and
+    /// `displacement_at_series_entries_are_length_dimensioned`.
+    ///
+    /// Extracted so the mode shapes, the modal-coordinate series and the
+    /// hand-derived projection coefficients exist exactly ONCE. As two
+    /// copy-pasted fixtures they could be retuned in one test and not the other,
+    /// leaving the second asserting stale magnitudes while its own docs claimed
+    /// to re-verify "the same closed-form Φ-projection" as the first.
+    ///
+    /// Node layout: `MODE0_SHAPE` / `MODE1_SHAPE` are full-DOF flat xyz triples
+    /// (3·n_nodes = 9 ⇒ 3 nodes). Node 2 carries the largest ‖Φ₀‖ and is
+    /// therefore the fundamental antinode a NON-numeric location resolves to;
+    /// node 1 is a distinct, lower-deflection node. So querying "1" and "tip"
+    /// resolves to different nodes and must yield different series.
+    struct TwoModeTipFixture {
+        /// The `DisplacementTimeHistory` to feed `displacement_at_trampoline`.
+        history: Value,
+        /// ξ₀(tⱼ) — mode-0 modal coordinates, one entry per timestep.
+        mc0: Vec<f64>,
+        /// ξ₁(tⱼ) — mode-1 modal coordinates, one entry per timestep.
+        mc1: Vec<f64>,
+        /// Timestep count (= `t_samples.len()` = each `mcᵢ.len()`).
+        n_times: usize,
+    }
+
+    /// [`TwoModeTipFixture::DIR`] as the `Direction` `displacement_at` reads.
+    fn tip_direction() -> Value {
+        let [x, y, z] = TwoModeTipFixture::DIR;
+        reify_test_support::values::direction_val(x, y, z)
+    }
+
+    impl TwoModeTipFixture {
+        /// Full-DOF mode shapes: flat xyz per node, 3 nodes each.
+        const MODE0_SHAPE: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0];
+        const MODE1_SHAPE: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, -0.7, 0.0, 0.0, 0.4];
+
+        /// The query direction ẑ — the bending axis.
+        const DIR: [f64; 3] = [0.0, 0.0, 1.0];
+
+        /// Projection coefficients (Φ₀[node]·ẑ, Φ₁[node]·ẑ) at node 1 — the
+        /// explicit numeric-index case.
+        const NODE1_COEFFS: (f64, f64) = (0.5, -0.7);
+        /// The same at node 2, the fundamental antinode a non-numeric location
+        /// resolves to.
+        const ANTINODE_COEFFS: (f64, f64) = (1.0, 0.4);
+
+        /// The z component of a full-DOF flat-xyz `shape` at `node`.
+        fn z_at(shape: &[f64; 9], node: usize) -> f64 {
+            shape[node * 3 + 2]
+        }
+
+        fn new() -> Self {
+            let mode0 = mode_struct(40.0, 0.01, &Self::MODE0_SHAPE);
+            let mode1 = mode_struct(250.0, 0.02, &Self::MODE1_SHAPE);
+            let modal_result = modal_result_with_modes(vec![mode0, mode1]);
+
+            let mc0 = vec![1.0, 2.0, 3.0, 4.0];
+            let mc1 = vec![0.1, 0.2, 0.3, 0.4];
+            let t_samples_s = [0.0, 0.01, 0.02, 0.03];
+            let history =
+                displacement_history(modal_result, &t_samples_s, &[mc0.clone(), mc1.clone()]);
+
+            // The coefficients above are hand-derived from the shape arrays; pin
+            // that derivation here so retuning a shape cannot silently leave the
+            // coefficients — and with them BOTH tests' expectations — describing
+            // the old fixture. `direction` is ẑ, so the projection Φᵢ[node]·ẑ is
+            // exactly each shape's z component at that node.
+            assert_eq!(
+                Self::NODE1_COEFFS,
+                (
+                    Self::z_at(&Self::MODE0_SHAPE, 1),
+                    Self::z_at(&Self::MODE1_SHAPE, 1)
+                ),
+                "NODE1_COEFFS must stay the z components of each mode shape at node 1"
+            );
+            assert_eq!(
+                Self::ANTINODE_COEFFS,
+                (
+                    Self::z_at(&Self::MODE0_SHAPE, 2),
+                    Self::z_at(&Self::MODE1_SHAPE, 2)
+                ),
+                "ANTINODE_COEFFS must stay the z components of each mode shape at node 2"
             );
 
-            // (b) the result is a degenerate DisplacementTimeHistory: empty t_samples
-            //     and empty mode_coords (no transient was integrated).
-            let data = match &result {
-                Value::StructureInstance(d) => d,
-                other => panic!(
-                    "[{label}] expected a DisplacementTimeHistory StructureInstance; \
-                     got {other:?}"
-                ),
-            };
-            assert_eq!(data.type_name, "DisplacementTimeHistory");
-            match data.fields.get("t_samples") {
-                Some(Value::List(ts)) => assert!(
-                    ts.is_empty(),
-                    "[{label}] degenerate t_samples must be empty; got {} samples",
-                    ts.len(),
-                ),
-                other => panic!("[{label}] t_samples must be a Value::List; got {other:?}"),
+            // Node 2 must genuinely be the fundamental antinode (max ‖Φ₀‖), or
+            // the "tip" cases below would silently resolve elsewhere.
+            let phi0_z = |node| Self::z_at(&Self::MODE0_SHAPE, node).abs();
+            assert!(
+                phi0_z(2) > phi0_z(0) && phi0_z(2) > phi0_z(1),
+                "node 2 must be the strict max-‖Φ₀‖ antinode"
+            );
+
+            Self {
+                history,
+                mc0,
+                mc1,
+                n_times: t_samples_s.len(),
             }
-            match data.fields.get("mode_coords") {
-                Some(Value::List(mc)) => assert!(
-                    mc.is_empty(),
-                    "[{label}] degenerate mode_coords must be empty; got {} modes",
-                    mc.len(),
-                ),
-                other => {
-                    panic!("[{label}] mode_coords must be a Value::List; got {other:?}")
-                }
-            }
+        }
+
+        /// The closed-form expectation u[j] = c0·mc0[j] + c1·mc1[j] — the same
+        /// mode-order summation `reconstruct_series` performs, over the same
+        /// coordinates, in the same order.
+        fn expected_series(&self, (c0, c1): (f64, f64)) -> Vec<f64> {
+            (0..self.n_times)
+                .map(|j| c0 * self.mc0[j] + c1 * self.mc1[j])
+                .collect()
         }
     }
 
     /// step-15 (RED → GREEN in step-16): `displacement_at` reconstructs the exact
     /// Φ-projected single-location series u(tⱼ) = Σᵢ (Φᵢ[node]·dir)·mode_coords[i][j],
-    /// returning a non-Undef `List<Real>` (PRD §5.2) — covering the task's
+    /// returning a non-Undef `List<Length>` (PRD §5.2) — covering the task's
     /// "displacement_at returns the Φ-projected time history, not Undef" premise.
     ///
     /// A 2-mode DisplacementTimeHistory with known per-node Φ shapes and known
@@ -5373,7 +10568,7 @@ mod tests {
     ///   - a NUMERIC "1" → explicit node index 1, and
     ///   - a NON-NUMERIC "tip" → the fundamental antinode (node 2, max ‖Φ₀‖).
     ///
-    /// Each returns a finite `List<Real>` of length n_times equal to the
+    /// Each returns a finite `List<Length>` of length n_times equal to the
     /// closed-form reconstruction. The two cases resolve to DIFFERENT nodes
     /// (1 vs 2) and so yield different series — proving the resolver discriminates
     /// explicit-index from antinode.
@@ -5381,27 +10576,16 @@ mod tests {
     /// RED: the step-10 stub returns an empty list (length 0, not n_times).
     #[test]
     fn displacement_at_reconstructs_phi_projected_series() {
-        // node 2 is the fundamental antinode (max ‖Φ₀‖); node 1 is a distinct,
-        // lower-deflection node, so "1" and "tip" must give different series.
-        let mode0 = mode_struct(40.0, 0.01, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0]);
-        let mode1 = mode_struct(250.0, 0.02, &[0.0, 0.0, 0.0, 0.0, 0.0, -0.7, 0.0, 0.0, 0.4]);
-        let modal_result = modal_result_with_modes(vec![mode0, mode1]);
+        let fx = TwoModeTipFixture::new();
+        let n_times = fx.n_times;
 
-        let mc0 = vec![1.0, 2.0, 3.0, 4.0];
-        let mc1 = vec![0.1, 0.2, 0.3, 0.4];
-        let mode_coords = vec![mc0.clone(), mc1.clone()];
-        let t_samples_s = [0.0, 0.01, 0.02, 0.03];
-        let n_times = t_samples_s.len();
-        let history = displacement_history(modal_result, &t_samples_s, &mode_coords);
-
-        let dir = [0.0, 0.0, 1.0];
-
-        // Invoke the trampoline for `location` and return the List<Real> as Vec<f64>.
+        // Invoke the trampoline for `location` and return the List<Length> as
+        // Vec<f64> of SI metres.
         let query = |location: &str| -> Vec<f64> {
             let value_inputs = vec![
-                history.clone(),
+                fx.history.clone(),
                 Value::String(location.to_string()),
-                vec3_value(dir),
+                tip_direction(),
             ];
             let outcome = displacement_at_trampoline(
                 &value_inputs,
@@ -5430,26 +10614,18 @@ mod tests {
                     );
                     assert_eq!(items.len(), n_times, "series length must equal n_times");
                     assert!(
-                        items.iter().map(read_scalar_si).all(f64::is_finite),
+                        items.iter().map(si_of).all(f64::is_finite),
                         "every reconstructed sample must be finite",
                     );
-                    items.iter().map(read_scalar_si).collect()
+                    items.iter().map(si_of).collect()
                 }
-                other => panic!("displacement_at must return a Value::List(Real); got {other:?}"),
+                other => panic!("displacement_at must return a Value::List; got {other:?}"),
             }
-        };
-
-        // Closed-form expectation u[j] = c0·mc0[j] + c1·mc1[j] (same mode-order
-        // summation as `reconstruct_series`).
-        let expect = |c0: f64, c1: f64| -> Vec<f64> {
-            (0..n_times)
-                .map(|j| c0 * mc0[j] + c1 * mc1[j])
-                .collect::<Vec<_>>()
         };
 
         // Case A — numeric "1" → node 1: c0 = Φ₀[1]·ẑ = 0.5, c1 = Φ₁[1]·ẑ = -0.7.
         let got_node1 = query("1");
-        let want_node1 = expect(0.5, -0.7);
+        let want_node1 = fx.expected_series(TwoModeTipFixture::NODE1_COEFFS);
         for (j, (g, w)) in got_node1.iter().zip(want_node1.iter()).enumerate() {
             assert!(
                 (g - w).abs() < 1e-12,
@@ -5460,7 +10636,7 @@ mod tests {
         // Case B — non-numeric "tip" → antinode node 2: c0 = Φ₀[2]·ẑ = 1.0,
         // c1 = Φ₁[2]·ẑ = 0.4.
         let got_tip = query("tip");
-        let want_tip = expect(1.0, 0.4);
+        let want_tip = fx.expected_series(TwoModeTipFixture::ANTINODE_COEFFS);
         for (j, (g, w)) in got_tip.iter().zip(want_tip.iter()).enumerate() {
             assert!(
                 (g - w).abs() < 1e-12,
@@ -5473,6 +10649,94 @@ mod tests {
             got_node1, got_tip,
             "numeric index and antinode must resolve distinctly"
         );
+    }
+
+    /// Every entry of the emitted series must be a LENGTH-dimensioned
+    /// `Value::Scalar`, not a bare `Value::Real` (#6094) — the runtime half of
+    /// the `-> List<Length>` declaration whose derivation lives at
+    /// `reify-compiler/stdlib/modal_analysis.ri` :: `displacement_at`.
+    ///
+    /// Why this cannot be folded into the compile-side pin
+    /// (`reify-compiler/tests/harness_mechanics/modal_analysis_stdlib_compile.rs`): the `.ri`
+    /// declared return type and the trampoline's emitted `Value` are checked
+    /// NOWHERE against each other. `ComputeNodeData` carries no type slot,
+    /// `ComputeOutcome::Completed` carries an untyped `Value`, and no
+    /// `FnReturnTypeMismatch` diagnostic exists — return types are deliberately
+    /// NOT a dimensional checksum (docs/prds/v0_6/units-physical-constants.md).
+    /// So retyping the declaration to `List<Length>` provably cannot green this
+    /// test, and vice versa; the two halves must be pinned independently or one
+    /// silently drifts, which is how the original `List<Real>`/`Value::Real`
+    /// pair arose.
+    ///
+    /// The magnitudes are re-asserted against the same closed-form Φ-projection
+    /// as the neighbouring `displacement_at_reconstructs_phi_projected_series`,
+    /// so the dimension change is proven not to have perturbed the values: SI
+    /// base unit for LENGTH is metres and `reconstruct_series` already produces
+    /// metres, making this a pure re-wrap with no numeric conversion. "The same"
+    /// is literal, not a claim: both tests read `TwoModeTipFixture`, so neither
+    /// can be retuned without the other following.
+    #[test]
+    fn displacement_at_series_entries_are_length_dimensioned() {
+        let fx = TwoModeTipFixture::new();
+
+        // Non-numeric "tip" → antinode node 2: c0 = Φ₀[2]·ẑ = 1.0, c1 = Φ₁[2]·ẑ = 0.4.
+        let value_inputs = vec![
+            fx.history.clone(),
+            Value::String("tip".to_string()),
+            tip_direction(),
+        ];
+        let outcome = displacement_at_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome");
+        };
+
+        let Value::List(items) = result else {
+            panic!("displacement_at must return a Value::List; got {result:?}");
+        };
+
+        // Non-vacuity guard: an empty list would make the per-entry loop below
+        // pass trivially.
+        assert!(
+            !items.is_empty(),
+            "displacement_at must not return an empty list"
+        );
+        assert_eq!(items.len(), fx.n_times, "series length must equal n_times");
+
+        // u[j] = c0·mc0[j] + c1·mc1[j] — the same summation `reconstruct_series`
+        // does, read off the SHARED fixture so it cannot drift from the sibling
+        // test's expectation.
+        let want = fx.expected_series(TwoModeTipFixture::ANTINODE_COEFFS);
+
+        for (j, item) in items.iter().enumerate() {
+            let Value::Scalar {
+                si_value,
+                dimension,
+            } = item
+            else {
+                panic!(
+                    "series[{j}] must be a Length-dimensioned Value::Scalar, not a bare \
+                     Real (#6094; derivation at stdlib/modal_analysis.ri :: \
+                     displacement_at); got {item:?}"
+                );
+            };
+            assert_eq!(
+                *dimension,
+                DimensionVector::LENGTH,
+                "series[{j}] must carry the LENGTH dimension; got {dimension:?}"
+            );
+            assert!(
+                (si_value - want[j]).abs() < 1e-12,
+                "series[{j}] magnitude must be unperturbed by the re-wrap: got \
+                 {si_value} m, want {} m",
+                want[j]
+            );
+        }
     }
 
     /// Amendment (reviewer suggestion 4): pin the out-of-range numeric-index
@@ -5541,10 +10805,546 @@ mod tests {
         };
         match result {
             Value::StructureInstance(d) => match d.fields.get("mode_coords") {
-                Some(Value::List(series)) => series.iter().map(read_real_list).collect(),
+                Some(Value::List(series)) => series.iter().map(si_list).collect(),
                 other => panic!("mode_coords must be a Value::List; got {other:?}"),
             },
             other => panic!("expected a DisplacementTimeHistory StructureInstance; got {other:?}"),
+        }
+    }
+
+    // ── S15 α (task 8674): transient_response / displacement_at decode their numbers ──
+
+    fn length_value(si: f64) -> Value {
+        Value::Scalar {
+            si_value: si,
+            dimension: DimensionVector::LENGTH,
+        }
+    }
+
+    /// `value`, a StructureInstance, with field `key` set to `field`, or
+    /// removed when `field` is `None`.
+    fn with_field(value: Value, key: &str, field: Option<Value>) -> Value {
+        let Value::StructureInstance(mut data) = value else {
+            panic!("with_field edits a StructureInstance");
+        };
+        match field {
+            Some(field) => data.fields.insert(key.to_string(), field),
+            None => data.fields.remove(&key.to_string()),
+        }
+        Value::StructureInstance(data)
+    }
+
+    /// The two-mode tip transient's well-formed inputs, with mode 0 passed
+    /// through `edit_mode0`.
+    fn tip_transient_inputs(edit_mode0: impl FnOnce(Value) -> Value) -> Vec<Value> {
+        let mode0 = mode_struct(40.0, 0.01, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0]);
+        let mode1 = mode_struct(250.0, 0.02, &[0.0, 0.0, 0.0, 0.0, 0.0, -0.7, 0.0, 0.0, 0.4]);
+        transient_inputs(
+            modal_result_with_modes(vec![edit_mode0(mode0), mode1]),
+            forcing_history(vec![step_force("tip", [0.0, 0.0, 1.0], 10.0, 0.0)]),
+            0.0,
+            0.1,
+            0.005,
+        )
+    }
+
+    fn run_transient(inputs: &[Value]) -> ComputeOutcome {
+        solve_transient_response_trampoline(
+            inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    fn run_displacement_at(inputs: &[Value]) -> ComputeOutcome {
+        displacement_at_trampoline(inputs, &[], &Value::Undef, None, &CancellationHandle::new())
+    }
+
+    fn assert_fails_quietly(outcome: &ComputeOutcome, what: &str) {
+        match outcome {
+            ComputeOutcome::Failed {
+                diagnostics,
+                structured_detail,
+            } => {
+                assert!(diagnostics.is_empty(), "{what}: {diagnostics:?}");
+                assert!(structured_detail.is_empty(), "{what}");
+            }
+            other => panic!("{what} must fail quietly, got {other:?}"),
+        }
+    }
+
+    /// `t_start`, `t_end` and `dt` read through `time_spec`: a Length is
+    /// rejected naming the arg, and an unresolved `dt` fails quietly rather
+    /// than reading as 0 s.
+    #[test]
+    fn transient_response_reads_its_time_parameters_as_times() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        for (index, arg) in [(2, "t_start"), (3, "t_end"), (4, "dt")] {
+            let mut inputs = tip_transient_inputs(|mode| mode);
+            inputs[index] = length_value(0.01);
+            assert_one_coded_error(
+                &run_transient(&inputs),
+                reify_core::DiagnosticCode::DimensionedArgRejected,
+                &format!("transient_response: {arg} argument expects Time"),
+            );
+        }
+        let mut inputs = tip_transient_inputs(|mode| mode);
+        inputs[4] = Value::Undef;
+        assert_fails_quietly(&run_transient(&inputs), "an Undef dt");
+    }
+
+    /// Each `Mode` of the echoed ModalResult reads through its declared
+    /// types: `frequency : Frequency`, `shape : List<Vector3<Real>>`,
+    /// `damping_ratio : Real`.
+    #[test]
+    fn transient_response_reads_each_mode_through_its_declared_types() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode::{ComputeInputMalformed, DimensionedArgRejected};
+
+        let frequency = run_transient(&tip_transient_inputs(|mode| {
+            with_field(mode, "frequency", Some(length_value(40.0)))
+        }));
+        assert_one_coded_error(
+            &frequency,
+            DimensionedArgRejected,
+            "transient_response: Mode.frequency argument expects Frequency",
+        );
+
+        let length_shape = Value::List(vec![
+            vec3_value([0.0; 3]),
+            vec3_value([0.0, 0.0, 0.5]),
+            Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), length_value(1.0)]),
+        ]);
+        let shape = run_transient(&tip_transient_inputs(|mode| {
+            with_field(mode, "shape", Some(length_shape))
+        }));
+        assert_one_coded_error(
+            &shape,
+            DimensionedArgRejected,
+            "transient_response: Mode.shape argument expects Real",
+        );
+
+        let no_damping_ratio = run_transient(&tip_transient_inputs(|mode| {
+            with_field(mode, "damping_ratio", None)
+        }));
+        assert_one_coded_error(
+            &no_damping_ratio,
+            ComputeInputMalformed,
+            "Mode.damping_ratio",
+        );
+    }
+
+    /// `displacement_at` reads its direction as a `Direction` (a raw vector is
+    /// refused, an absent one is malformed and an unresolved one quiet) and
+    /// each stored modal coordinate as a dimensionless number.
+    #[test]
+    fn displacement_at_reads_a_direction_and_dimensionless_coordinates() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, assert_quiet_failure,
+        };
+        use reify_core::DiagnosticCode::{ComputeInputMalformed, DimensionedArgRejected};
+        let fx = TwoModeTipFixture::new();
+        let tip = Value::String("tip".to_string());
+
+        let vector_direction = vec3_value(TwoModeTipFixture::DIR);
+        let refused = run_displacement_at(&[fx.history.clone(), tip.clone(), vector_direction]);
+        let diagnostic = assert_one_coded_error(
+            &refused,
+            ComputeInputMalformed,
+            "displacement_at: direction",
+        );
+        assert!(
+            diagnostic.message.ends_with(DIRECTION_MIGRATION_HINT),
+            "a Vector3 direction must carry the dir(...) fix hint: {:?}",
+            diagnostic.message
+        );
+
+        assert_quiet_failure(&run_displacement_at(&[
+            fx.history.clone(),
+            tip.clone(),
+            Value::Undef,
+        ]));
+
+        assert_one_coded_error(
+            &run_displacement_at(&[fx.history.clone(), tip.clone()]),
+            ComputeInputMalformed,
+            "displacement_at: direction",
+        );
+
+        let length_coords = Value::List(vec![
+            Value::List(vec![Value::Real(1.0), length_value(2.0)]),
+            Value::List(vec![Value::Real(0.1), Value::Real(0.2)]),
+        ]);
+        let history = with_field(fx.history.clone(), "mode_coords", Some(length_coords));
+        assert_one_coded_error(
+            &run_displacement_at(&[history, tip, tip_direction()]),
+            DimensionedArgRejected,
+            "displacement_at: DisplacementTimeHistory.mode_coords argument expects Real",
+        );
+    }
+
+    // ── S15 α (task 8674): forcing sources decode through their declared types ──
+
+    fn dimensioned(si_value: f64, dimension: DimensionVector) -> Value {
+        Value::Scalar {
+            si_value,
+            dimension,
+        }
+    }
+
+    /// A `type_name` forcing source at the tip along ẑ, carrying `fields`.
+    fn tip_source(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
+        let mut all = vec![
+            ("at".to_string(), Value::String("tip".to_string())),
+            (
+                "direction".to_string(),
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+            ),
+        ];
+        all.extend(fields.into_iter().map(|(key, v)| (key.to_string(), v)));
+        struct_instance(type_name, all)
+    }
+
+    /// One well-formed source of each ForcingFunction conformer, in the order
+    /// StepForce, HarmonicForce, ImpulseForce, SampledForce.
+    fn every_forcing_kind() -> Vec<Value> {
+        let force = |n| dimensioned(n, DimensionVector::FORCE);
+        vec![
+            tip_source(
+                "StepForce",
+                vec![("magnitude", force(10.0)), ("start_time", time_scalar(0.0))],
+            ),
+            tip_source(
+                "HarmonicForce",
+                vec![
+                    ("amplitude", force(5.0)),
+                    ("frequency", dimensioned(30.0, DimensionVector::FREQUENCY)),
+                    ("phase", dimensioned(0.0, DimensionVector::ANGLE)),
+                ],
+            ),
+            tip_source(
+                "ImpulseForce",
+                vec![
+                    ("impulse", dimensioned(0.1, DimensionVector::IMPULSE)),
+                    ("time", time_scalar(0.02)),
+                ],
+            ),
+            tip_source(
+                "SampledForce",
+                vec![
+                    (
+                        "time_samples",
+                        Value::List(vec![time_scalar(0.0), time_scalar(0.05), time_scalar(0.1)]),
+                    ),
+                    (
+                        "force_samples",
+                        Value::List(vec![force(0.0), force(3.0), force(0.0)]),
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    fn run_transient_with_sources(sources: Vec<Value>) -> ComputeOutcome {
+        let mut inputs = tip_transient_inputs(|mode| mode);
+        inputs[1] = forcing_history(sources);
+        run_transient(&inputs)
+    }
+
+    /// [`every_forcing_kind`] with the source at `index` passed through `edit`.
+    fn run_with_edited_source(index: usize, edit: impl FnOnce(Value) -> Value) -> ComputeOutcome {
+        let mut sources = every_forcing_kind();
+        let source = sources.remove(index);
+        sources.insert(index, edit(source));
+        run_transient_with_sources(sources)
+    }
+
+    /// Each forcing field reads through the spec its declaration names, and a
+    /// field the spec refuses fails the solve naming `<Type>.<field>`.
+    #[test]
+    fn transient_response_reads_each_forcing_field_through_its_declared_type() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode::{ComputeInputMalformed, DimensionedArgRejected};
+
+        let baseline = run_transient_with_sources(every_forcing_kind());
+        assert!(
+            matches!(&baseline, ComputeOutcome::Completed { diagnostics, .. } if diagnostics.is_empty()),
+            "every well-formed forcing kind must Complete cleanly, got {baseline:?}"
+        );
+
+        let length = dimensioned(1.0, DimensionVector::LENGTH);
+        let refusals = [
+            (
+                0,
+                "magnitude",
+                length.clone(),
+                "StepForce.magnitude argument expects Force",
+            ),
+            (
+                1,
+                "phase",
+                Value::Real(0.5),
+                "HarmonicForce.phase argument expects Angle",
+            ),
+            (
+                2,
+                "impulse",
+                dimensioned(0.1, DimensionVector::FORCE),
+                "ImpulseForce.impulse argument expects Impulse",
+            ),
+            (
+                3,
+                "force_samples",
+                Value::List(vec![
+                    dimensioned(0.0, DimensionVector::FORCE),
+                    length.clone(),
+                ]),
+                "SampledForce.force_samples argument expects Force",
+            ),
+        ];
+        for (index, key, refused, path) in refusals {
+            assert_one_coded_error(
+                &run_with_edited_source(index, |source| with_field(source, key, Some(refused))),
+                DimensionedArgRejected,
+                &format!("transient_response: {path}"),
+            );
+        }
+
+        assert_one_coded_error(
+            &run_with_edited_source(0, |source| with_field(source, "magnitude", None)),
+            ComputeInputMalformed,
+            "StepForce.magnitude",
+        );
+    }
+
+    /// One refusal rule: a value its spec refuses is coded alike whether it
+    /// sits in a scalar field or a list entry. A forcing source's one vector,
+    /// its `direction`, is a `Direction`, read by no spec; the vector-component
+    /// leg of this rule is `Mode.shape`'s, in
+    /// `transient_response_reads_each_mode_through_its_declared_types`.
+    #[test]
+    fn transient_response_codes_one_refusal_alike_at_a_field_and_an_entry() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let force = |n| dimensioned(n, DimensionVector::FORCE);
+        let refusals = [
+            (
+                0,
+                "magnitude",
+                Value::Real(1.0),
+                "StepForce.magnitude argument expects Force",
+            ),
+            (
+                3,
+                "force_samples",
+                Value::List(vec![force(0.0), Value::Real(3.0), force(0.0)]),
+                "SampledForce.force_samples argument expects Force",
+            ),
+        ];
+        for (index, key, refused, path) in refusals {
+            assert_one_coded_error(
+                &run_with_edited_source(index, |source| with_field(source, key, Some(refused))),
+                reify_core::DiagnosticCode::DimensionedArgRejected,
+                &format!("transient_response: {path}"),
+            );
+        }
+    }
+
+    /// C3: a forcing source's `direction` is a `Direction`, so a raw vector
+    /// there fails the solve naming the field, with the `dir(...)` fix hint.
+    /// The direction is read once for every kind, so one kind discriminates.
+    #[test]
+    fn transient_response_refuses_a_forcing_direction_that_is_not_a_direction() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let refused = run_with_edited_source(0, |source| {
+            with_field(source, "direction", Some(vec3_value([0.0, 0.0, 1.0])))
+        });
+        let diagnostic = assert_one_coded_error(
+            &refused,
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "StepForce.direction",
+        );
+        assert!(
+            diagnostic.message.ends_with(DIRECTION_MIGRATION_HINT),
+            "a Vector3 direction must carry the dir(...) fix hint: {:?}",
+            diagnostic.message
+        );
+    }
+
+    /// A conformer the trampoline has no sampler for fails the solve naming
+    /// its type, instead of contributing a silent zero force.
+    #[test]
+    fn transient_response_refuses_an_unsupported_forcing_kind() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let my_force = tip_source("MyForce", vec![("magnitude", Value::Real(1.0))]);
+        assert_one_coded_error(
+            &run_with_edited_source(0, |_| my_force),
+            reify_core::DiagnosticCode::FeaLoadKindUnsupported,
+            "MyForce",
+        );
+    }
+
+    // ── S15 α (task 8674): damping and reference_direction decode ──
+
+    /// A free-vibration solve of the [`modal_inputs`] beam with `material` and,
+    /// when given, `damping` as `ModalOptions.damping`.
+    fn run_free_vibration_damped(material: Value, damping: Option<Value>) -> ComputeOutcome {
+        let mut inputs = modal_inputs(0.5, 0.05, 0.05, STEEL_DENSITY, 2, None);
+        inputs[0] = material;
+        if let Some(damping) = damping {
+            inputs[4] = with_field(inputs[4].clone(), "damping", Some(damping));
+        }
+        solve_modal_analysis_trampoline(
+            &inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    fn material_damping() -> Option<Value> {
+        Some(struct_instance("MaterialDamping", vec![]))
+    }
+
+    /// One refusal rule (esc-5791-3): a loss factor the dimensionless spec
+    /// refuses is a refused input naming `Damped.loss_factor`, not a material
+    /// that does not conform to `Damped`.
+    #[test]
+    fn material_damping_refuses_a_loss_factor_the_spec_refuses() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        for refused in [
+            dimensioned(0.02, DimensionVector::PRESSURE),
+            Value::String("0.02".to_string()),
+        ] {
+            let material = with_field(damped_material(0.0006), "loss_factor", Some(refused));
+            assert_one_coded_error(
+                &run_free_vibration_damped(material, material_damping()),
+                reify_core::DiagnosticCode::DimensionedArgRejected,
+                "modal_analysis: Damped.loss_factor argument expects Real",
+            );
+        }
+    }
+
+    /// An absent loss factor, and an accepted but negative or non-finite one,
+    /// still mean the material carries no usable η.
+    #[test]
+    fn material_damping_still_reports_an_unusable_loss_factor_as_not_damped() {
+        for material in [
+            material_with_density(Some(STEEL_DENSITY)),
+            damped_material(-0.5),
+            damped_material(f64::NAN),
+        ] {
+            assert_failed_with_error(
+                run_free_vibration_damped(material, material_damping()),
+                "E_ModalDampingMaterialNotDamped",
+            );
+        }
+    }
+
+    /// The Rayleigh coefficients read through their declared specs, under the
+    /// transitional bare rule: a wrong dimension is refused by both producers
+    /// that classify the descriptor, and a missing coefficient is malformed.
+    #[test]
+    fn rayleigh_coefficients_decode_in_both_modal_producers() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode::{ComputeInputMalformed, DimensionedArgRejected};
+        let length_alpha = with_field(
+            rayleigh_damping(0.5, 1e-6),
+            "alpha",
+            Some(length_value(0.5)),
+        );
+
+        assert_one_coded_error(
+            &run_free_vibration_damped(
+                material_with_density(Some(STEEL_DENSITY)),
+                Some(length_alpha.clone()),
+            ),
+            DimensionedArgRejected,
+            "modal_analysis: RayleighDamping.alpha argument expects Frequency",
+        );
+
+        let mechanism = solve_mechanism_modal_trampoline(
+            &[
+                one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0)),
+                modal_options(vec![("damping".to_string(), length_alpha)]),
+            ],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        assert_one_coded_error(
+            &mechanism,
+            DimensionedArgRejected,
+            "mechanism_modal_analysis: RayleighDamping.alpha argument expects Frequency",
+        );
+
+        let no_beta = with_field(rayleigh_damping(0.5, 1e-6), "beta", None);
+        assert_one_coded_error(
+            &run_free_vibration_damped(material_with_density(Some(STEEL_DENSITY)), Some(no_beta)),
+            ComputeInputMalformed,
+            "RayleighDamping.beta",
+        );
+    }
+
+    /// `ModalOptions.reference_direction` is a `Direction`: a raw vector is
+    /// refused with the `dir(...)` fix hint, and an absent one is malformed,
+    /// never the +Z bending axis.
+    #[test]
+    fn free_vibration_refuses_a_reference_direction_that_is_not_a_direction() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use reify_core::DiagnosticCode::ComputeInputMalformed;
+        let run_with_reference_direction = |direction: Option<Value>| {
+            let mut inputs = modal_inputs(0.5, 0.05, 0.05, STEEL_DENSITY, 2, None);
+            inputs[4] = with_field(inputs[4].clone(), "reference_direction", direction);
+            solve_modal_analysis_trampoline(
+                &inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
+        };
+
+        let refused = run_with_reference_direction(Some(vec3_value([0.0, 0.0, 1.0])));
+        let diagnostic = assert_one_coded_error(
+            &refused,
+            ComputeInputMalformed,
+            "modal_analysis: ModalOptions.reference_direction",
+        );
+        assert!(
+            diagnostic.message.ends_with(DIRECTION_MIGRATION_HINT),
+            "a Vector3 reference_direction must carry the dir(...) fix hint: {:?}",
+            diagnostic.message
+        );
+
+        assert_one_coded_error(
+            &run_with_reference_direction(None),
+            ComputeInputMalformed,
+            "ModalOptions.reference_direction: missing",
+        );
+    }
+
+    /// B6, loads stay quiet: an unresolved forcing field contributes no force
+    /// and no diagnostic, exactly as if the source were absent.
+    #[test]
+    fn an_unresolved_forcing_field_contributes_no_force_quietly() {
+        let without = run_transient_with_sources(every_forcing_kind().split_off(1));
+        for key in ["magnitude", "direction"] {
+            let mut with_undef = every_forcing_kind();
+            with_undef[0] = with_field(with_undef[0].clone(), key, Some(Value::Undef));
+            let quiet = run_transient_with_sources(with_undef);
+            let ComputeOutcome::Completed { diagnostics, .. } = &quiet else {
+                panic!("an Undef StepForce.{key} must Complete, got {quiet:?}");
+            };
+            assert!(diagnostics.is_empty(), "StepForce.{key}: {diagnostics:?}");
+            assert_eq!(
+                mode_coords_from_outcome(&quiet),
+                mode_coords_from_outcome(&without),
+                "StepForce.{key}"
+            );
         }
     }
 
@@ -5790,9 +11590,9 @@ mod tests {
         // ── shared positive-density material ────────────────────────────────
         let material = material_with_density(Some(7850.0));
 
-        // (1) Modal path: extract_density_or_degenerate reads the density
+        // (1) Modal path: require_mass_density reads the density
         //     directly from the material Value.
-        let modal_rho = match extract_density_or_degenerate(&material) {
+        let modal_rho = match require_mass_density(&material) {
             Ok(rho) => rho,
             Err(_) => panic!("positive density must pass the modal guard"),
         };
@@ -5839,8 +11639,8 @@ mod tests {
 
         // (4) Modal STRICT tail: missing density → E_ModalNoMassMatrix, never water.
         let missing_material = material_with_density(None);
-        match extract_density_or_degenerate(&missing_material) {
-            Err(outcome) => assert_no_mass_degenerate(outcome),
+        match require_mass_density(&missing_material) {
+            Err(outcome) => assert_no_mass_failure(outcome),
             Ok(d) => panic!("missing density must short-circuit; got Ok({d})"),
         }
 
@@ -5864,79 +11664,6 @@ mod tests {
             "dynamics no-density tail must emit E_DynamicsNoDensity Error (task 4498); \
              got {water_diags:?}",
         );
-    }
-
-    // ── Part-field echo migration (step-5 RED / step-6 GREEN) ────────────────
-
-    #[test]
-    fn echo_part_field_is_part_instance() {
-        // placeholder_part() must return a zero-field opaque Part StructureInstance.
-        // The two non-degenerate runtime paths (run_modal_analysis, run_transient_response)
-        // call placeholder_part() directly, so a regression there would also break
-        // this assertion via the shared helper — no separate integration test needed.
-        let part_val = placeholder_part();
-        match &part_val {
-            Value::StructureInstance(si) => {
-                assert_eq!(
-                    si.type_name, "Part",
-                    "placeholder_part type_name must be Part"
-                );
-                assert!(
-                    si.fields.is_empty(),
-                    "placeholder_part must be zero-field; got {:?}",
-                    si.fields
-                );
-            }
-            other => panic!("placeholder_part() must be StructureInstance; got {other:?}"),
-        }
-
-        // degenerate_modal_result().fields["part"] must be a Part StructureInstance.
-        let modal_result = degenerate_modal_result();
-        match &modal_result {
-            Value::StructureInstance(si) => {
-                let part = si
-                    .fields
-                    .get("part")
-                    .expect("degenerate_modal_result must have a 'part' field");
-                match part {
-                    Value::StructureInstance(p) => {
-                        assert_eq!(p.type_name, "Part");
-                        assert!(p.fields.is_empty());
-                    }
-                    other => {
-                        panic!(
-                            "degenerate_modal_result.part must be Part StructureInstance; got {other:?}"
-                        )
-                    }
-                }
-            }
-            other => panic!("degenerate_modal_result() must be StructureInstance; got {other:?}"),
-        }
-
-        // degenerate_displacement_history().fields["part"] must also be Part.
-        let dth = degenerate_displacement_history();
-        match &dth {
-            Value::StructureInstance(si) => {
-                let part = si
-                    .fields
-                    .get("part")
-                    .expect("degenerate_displacement_history must have a 'part' field");
-                match part {
-                    Value::StructureInstance(p) => {
-                        assert_eq!(p.type_name, "Part");
-                        assert!(p.fields.is_empty());
-                    }
-                    other => {
-                        panic!(
-                            "degenerate_displacement_history.part must be Part StructureInstance; got {other:?}"
-                        )
-                    }
-                }
-            }
-            other => {
-                panic!("degenerate_displacement_history() must be StructureInstance; got {other:?}")
-            }
-        }
     }
 
     // ── Mechanism-modal M/K assembly tests (task 4271 steps 3–4) ────────────
@@ -6258,7 +11985,7 @@ mod tests {
         mech.insert(Value::String("next_id".to_string()), Value::Int(43));
         let mech_val = Value::Map(mech);
 
-        let options = struct_instance("ModalOptions", vec![]);
+        let options = modal_options(vec![]);
         let value_inputs = vec![mech_val, options];
         let outcome = solve_mechanism_modal_trampoline(
             &value_inputs,
@@ -6268,19 +11995,11 @@ mod tests {
             &CancellationHandle::new(),
         );
 
-        let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
-            panic!("expected Completed outcome");
-        };
-
-        // Must emit at least one Error diagnostic.
+        let diagnostics = assert_failed_with_error(outcome, "E_MechanismModalNoMass");
         let error_diags: Vec<_> = diagnostics
             .iter()
             .filter(|d| d.severity == reify_core::Severity::Error)
             .collect();
-        assert!(
-            !error_diags.is_empty(),
-            "must emit ≥1 Error diagnostic; got {diagnostics:?}",
-        );
 
         // The error message must contain the body list index (0) and the id (42).
         let combined: String = error_diags.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join(" ");
@@ -6294,15 +12013,15 @@ mod tests {
         );
     }
 
-    /// Degenerate path: `solve_mechanism_modal_trampoline` returns a Completed
-    /// outcome with an empty modes list and at least one Error-severity diagnostic
-    /// when the mechanism has no spanning-tree bodies.
+    /// `solve_mechanism_modal_trampoline` fails with the generic
+    /// `E_MechanismModalNoMass` Error when the mechanism has no spanning-tree
+    /// bodies.
     ///
     /// This pins the `E_MechanismModalNoMass` error path added in step-6 so that
-    /// a regression that, e.g., stops emitting the Error diagnostic or returns a
-    /// non-empty modes list on an empty-body mechanism is caught immediately.
+    /// a regression that, e.g., stops emitting the Error diagnostic or completes
+    /// an empty-body mechanism is caught immediately.
     #[test]
-    fn mechanism_modal_degenerate_empty_bodies_returns_error_diagnostic() {
+    fn mechanism_modal_with_no_bodies_fails_with_an_error() {
         use std::collections::BTreeMap;
 
         // Mechanism with an empty bodies list → assemble_mechanism_km returns None.
@@ -6326,7 +12045,7 @@ mod tests {
         mech.insert(Value::String("next_id".to_string()), Value::Int(0));
         let mech_val = Value::Map(mech);
 
-        let options = struct_instance("ModalOptions", vec![]);
+        let options = modal_options(vec![]);
         let value_inputs = vec![mech_val, options];
         let outcome = solve_mechanism_modal_trampoline(
             &value_inputs,
@@ -6336,41 +12055,12 @@ mod tests {
             &CancellationHandle::new(),
         );
 
-        let ComputeOutcome::Completed { result, diagnostics, .. } = outcome else {
-            panic!("degenerate path must return Completed; got non-Completed outcome");
-        };
-
-        // Must emit at least one Error diagnostic.
-        assert!(
-            diagnostics.iter().any(|d| d.severity == reify_core::Severity::Error),
-            "degenerate path must emit ≥1 Error diagnostic; got {diagnostics:?}",
-        );
-
-        // Result must be a ModalResult StructureInstance with an empty modes list.
-        let data = match &result {
-            Value::StructureInstance(d) => d,
-            other => panic!(
-                "degenerate result must be a ModalResult StructureInstance; got {other:?}"
-            ),
-        };
-        assert_eq!(
-            data.type_name, "ModalResult",
-            "degenerate result type_name must be ModalResult; got {:?}",
-            data.type_name
-        );
-        let modes = match data.fields.get("modes") {
-            Some(Value::List(m)) => m,
-            other => panic!("modes field must be a List; got {other:?}"),
-        };
-        assert!(
-            modes.is_empty(),
-            "degenerate path must return an empty modes list; got {modes:?}",
-        );
+        assert_failed_with_error(outcome, "E_MechanismModalNoMass");
     }
 
-    /// Degenerate path: `solve_mechanism_modal_trampoline` returns a Completed
-    /// outcome with an empty modes list and a distinct `E_MechanismModalClosedChain`
-    /// Error diagnostic when the mechanism has non-empty `loop_closures`.
+    /// `solve_mechanism_modal_trampoline` fails with a distinct
+    /// `E_MechanismModalClosedChain` Error when the mechanism has non-empty
+    /// `loop_closures`.
     ///
     /// Pins the amendment from the code review (suggestion 2): the closed-chain
     /// error must be distinguishable from the "no spanning-tree bodies / no mass"
@@ -6397,7 +12087,7 @@ mod tests {
         mech.insert(Value::String("next_id".to_string()), Value::Int(0));
         let mech_val = Value::Map(mech);
 
-        let options = struct_instance("ModalOptions", vec![]);
+        let options = modal_options(vec![]);
         let value_inputs = vec![mech_val, options];
         let outcome = solve_mechanism_modal_trampoline(
             &value_inputs,
@@ -6407,39 +12097,13 @@ mod tests {
             &CancellationHandle::new(),
         );
 
-        let ComputeOutcome::Completed { result, diagnostics, .. } = outcome else {
-            panic!("closed-chain path must return Completed; got non-Completed outcome");
-        };
-
         // Must emit exactly the closed-chain error, not the no-mass error.
-        assert!(
-            diagnostics.iter().any(|d| {
-                d.severity == reify_core::Severity::Error
-                    && d.message.contains("E_MechanismModalClosedChain")
-            }),
-            "closed-chain must emit E_MechanismModalClosedChain Error diagnostic; \
-             got {diagnostics:?}",
-        );
+        let diagnostics = assert_failed_with_error(outcome, "E_MechanismModalClosedChain");
         assert!(
             !diagnostics.iter().any(|d| d.message.contains("E_MechanismModalNoMass")),
             "closed-chain must NOT emit E_MechanismModalNoMass (wrong attribution); \
              got {diagnostics:?}",
         );
-
-        // Result must still be a degenerate ModalResult with an empty modes list.
-        let data = match &result {
-            Value::StructureInstance(d) => d,
-            other => panic!(
-                "closed-chain degenerate result must be ModalResult StructureInstance; \
-                 got {other:?}"
-            ),
-        };
-        assert_eq!(data.type_name, "ModalResult");
-        let modes = match data.fields.get("modes") {
-            Some(Value::List(m)) => m,
-            other => panic!("modes field must be a List; got {other:?}"),
-        };
-        assert!(modes.is_empty(), "degenerate result must have empty modes; got {modes:?}");
     }
 
     // ── Mechanism-modal first-mode frequency tests (task 4271 steps 5–6) ────
@@ -6500,7 +12164,7 @@ mod tests {
     #[test]
     fn mechanism_modal_first_mode_frequency() {
         use std::f64::consts::PI;
-        let options = struct_instance("ModalOptions", vec![]);
+        let options = modal_options(vec![]);
 
         // ── Case A: single body, n_dof=1 → anchor-pad path ──────────────────
         {
@@ -6658,7 +12322,7 @@ mod tests {
     /// Prior to the amendment, this path only had 6 fields with no `topology` key.
     #[test]
     fn mechanism_modal_result_always_carries_topology_field() {
-        let options = struct_instance("ModalOptions", vec![]);
+        let options = modal_options(vec![]);
         let mech = one_body_mechanism(
             mass_props_solid(0.5),
             flexure_joint(1_000.0),
@@ -6693,6 +12357,767 @@ mod tests {
             Some(&Value::Undef),
             "mechanism_modal path must emit Value::Undef topology (no attributed mesh)"
         );
+    }
+
+    /// Task #6875 step-3 (RED → GREEN in step-4): the mechanism-modal producer
+    /// honors `ModalOptions.damping` per mode AND echoes the descriptor itself
+    /// back on `ModalResult.damping`, exactly as the FEA path does.
+    ///
+    /// The echo is a distinct behaviour from the per-mode ζ landed in step-2:
+    /// step-2 only touched `Mode.damping_ratio`, so this test is still RED on
+    /// its `damping` assertions until step-4 replaces the hardcoded
+    /// `("damping", Value::Undef)` in the step-(6) result_fields map.
+    ///
+    /// Case A pins that ζ is genuinely *per mode* (a two-body mechanism whose
+    /// modes have different ω must get different ζ), so a single hoisted
+    /// constant cannot pass. Cases B and C pin the two silent-undamped
+    /// classifications, including the absent-descriptor path that keeps
+    /// `printer_z_compliant_mount.ri` bit-identical.
+    #[test]
+    fn mechanism_modal_echoes_damping_descriptor_and_per_mode_zeta() {
+        use std::f64::consts::PI;
+
+        /// Drive the trampoline and unwrap to the `ModalResult` fields, asserting
+        /// a Completed outcome with no Error diagnostics.
+        fn run(mech: Value, options: Value) -> (Box<StructureInstanceData>, Vec<Diagnostic>) {
+            let value_inputs = vec![mech, options];
+            let outcome = solve_mechanism_modal_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            let ComputeOutcome::Completed {
+                result,
+                diagnostics,
+                ..
+            } = outcome
+            else {
+                panic!("expected Completed outcome");
+            };
+            assert!(
+                !diagnostics.iter().any(|d| d.severity == Severity::Error),
+                "must not produce Error diagnostics; got {diagnostics:?}",
+            );
+            match result {
+                Value::StructureInstance(d) => {
+                    assert_eq!(d.type_name, "ModalResult");
+                    (d, diagnostics)
+                }
+                other => panic!("expected ModalResult StructureInstance, got {other:?}"),
+            }
+        }
+
+        /// Read the `modes` list off a ModalResult.
+        fn modes_of(data: &StructureInstanceData) -> &Vec<Value> {
+            match data.fields.get("modes") {
+                Some(Value::List(m)) => m,
+                other => panic!("modes must be a List; got {other:?}"),
+            }
+        }
+
+        /// Read `(frequency_hz, damping_ratio)` off a `Mode`, asserting the
+        /// frequency is a dimensioned `Scalar<Frequency>` and ζ is a `Real`.
+        fn mode_f_and_zeta(mode: &Value, i: usize) -> (f64, f64) {
+            let m = match mode {
+                Value::StructureInstance(d) => d,
+                other => panic!("modes[{i}] must be a Mode StructureInstance; got {other:?}"),
+            };
+            assert_eq!(m.type_name, "Mode");
+            let f = match m.fields.get("frequency") {
+                Some(Value::Scalar {
+                    si_value,
+                    dimension,
+                }) if *dimension == DimensionVector::FREQUENCY => *si_value,
+                other => panic!("mode {i} frequency must be Scalar<Frequency>; got {other:?}"),
+            };
+            let zeta = match m.fields.get("damping_ratio") {
+                Some(Value::Real(z)) => *z,
+                other => panic!("mode {i} damping_ratio must be Real; got {other:?}"),
+            };
+            (f, zeta)
+        }
+
+        // ── Case A: damped, two bodies (direct n_dof = 2 solve, no anchor pad) ─
+        // k0/m0 = 500 and k1/m1 = 500_000 — two decades apart in ω, so a
+        // per-mode ζ is unmistakably distinguishable from a hoisted constant.
+        // (α, β) reuse the FEA-path fixture's shape: a nonzero α so the
+        // stiffness-proportional and mass-proportional terms both contribute.
+        {
+            let alpha = 0.5_f64;
+            let beta = 1e-4_f64;
+            let mech = two_body_mechanism(
+                mass_props_solid(2.0),
+                flexure_joint(1_000.0),
+                mass_props_solid(0.1),
+                flexure_joint(50_000.0),
+            );
+            let options =
+                modal_options(vec![("damping".to_string(), rayleigh_damping(alpha, beta))]);
+            let (data, _diags) = run(mech, options);
+
+            let modes = modes_of(&data);
+            assert!(
+                modes.len() >= 2,
+                "Case A: 2-DOF solve must return ≥ 2 modes"
+            );
+
+            let mut zetas: Vec<f64> = Vec::new();
+            for (i, mode) in modes.iter().enumerate() {
+                let (f, zeta) = mode_f_and_zeta(mode, i);
+                assert!(
+                    f.is_finite() && f > 0.0,
+                    "Case A: mode {i} frequency {f} must be finite > 0"
+                );
+                // The identity, recomputed from the SAME f64 the producer wrote
+                // into Mode.frequency — both sides evaluate the same expression
+                // on the same bits, so only fp associativity can separate them.
+                // 1e-12 is the band the landed FEA-path assertion
+                // (`trampoline_shapes_modal_result_with_rayleigh_damping`) uses;
+                // no new threshold is introduced here.
+                let omega = 2.0 * PI * f;
+                let expected = rayleigh_damping_ratio(alpha, beta, omega);
+                assert!(
+                    expected > 0.0,
+                    "Case A: fixture (α, β) must give nonzero ζ (≠ NoDamping)"
+                );
+                assert!(
+                    (zeta - expected).abs() < 1e-12,
+                    "Case A: mode {i} damping_ratio {zeta} != Rayleigh {expected} \
+                     (α={alpha}, β={beta}, ω={omega})",
+                );
+                zetas.push(zeta);
+            }
+
+            // Per-mode, not a hoisted constant: the two modes have different ω
+            // and therefore must have different ζ.
+            assert!(
+                (zetas[0] - zetas[1]).abs() > 0.0,
+                "Case A: modes at different ω must have different ζ; a single \
+                 hoisted constant would give {zetas:?}",
+            );
+
+            // ── THE STEP-3 RED ────────────────────────────────────────────────
+            // ModalResult.damping must echo the caller's descriptor verbatim,
+            // as `run_modal_analysis` does. RED while the
+            // mechanism producer hardcodes Value::Undef.
+            assert_eq!(
+                data.fields.get("damping"),
+                Some(&rayleigh_damping(alpha, beta)),
+                "Case A: ModalResult.damping must echo the caller's \
+                 RayleighDamping descriptor, not Value::Undef; got {:?}",
+                data.fields.get("damping"),
+            );
+        }
+
+        // ── Case B: explicit `NoDamping` — undamped, but still echoed ─────────
+        {
+            let no_damping = struct_instance("NoDamping", vec![]);
+            let mech = one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0));
+            let options = modal_options(vec![("damping".to_string(), no_damping.clone())]);
+            let (data, _diags) = run(mech, options);
+
+            let modes = modes_of(&data);
+            assert!(!modes.is_empty(), "Case B: must return ≥ 1 mode");
+            for (i, mode) in modes.iter().enumerate() {
+                let (_f, zeta) = mode_f_and_zeta(mode, i);
+                assert_eq!(
+                    zeta, 0.0,
+                    "Case B: NoDamping must give exactly ζ = 0 for mode {i}"
+                );
+            }
+            assert_eq!(
+                data.fields.get("damping"),
+                Some(&no_damping),
+                "Case B: ModalResult.damping must echo the NoDamping instance, \
+                 not Value::Undef; got {:?}",
+                data.fields.get("damping"),
+            );
+        }
+
+        // ── Case C: absent descriptor — the `ModalOptions()` default ──────────
+        // This is what `examples/flexures/printer_z_compliant_mount.ri` passes,
+        // and it must stay bit-identical to the pre-#6875 output: ζ = 0 and a
+        // `Value::Undef` damping echo (an absent field echoes as Undef).
+        {
+            let mech = one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0));
+            let options = modal_options(vec![]);
+            let (data, _diags) = run(mech, options);
+
+            let modes = modes_of(&data);
+            assert!(!modes.is_empty(), "Case C: must return ≥ 1 mode");
+            for (i, mode) in modes.iter().enumerate() {
+                let (_f, zeta) = mode_f_and_zeta(mode, i);
+                assert_eq!(
+                    zeta, 0.0,
+                    "Case C: an absent damping descriptor must give exactly \
+                     ζ = 0 for mode {i}"
+                );
+            }
+            assert_eq!(
+                data.fields.get("damping"),
+                Some(&Value::Undef),
+                "Case C: an absent damping descriptor must echo Value::Undef \
+                 (an absent field's echo) — this is the bit-identical-output \
+                 guarantee for printer_z_compliant_mount.ri"
+            );
+        }
+    }
+
+    /// Drive the mechanism-modal trampoline to a `Completed` outcome with no
+    /// `Error` diagnostic and unwrap the `ModalResult` it built.
+    fn solved_mechanism_modal_result(mech: Value, options: Value) -> Box<StructureInstanceData> {
+        let outcome = solve_mechanism_modal_trampoline(
+            &[mech, options],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected Completed outcome");
+        };
+        assert!(
+            !diagnostics.iter().any(|d| d.severity == Severity::Error),
+            "must not produce Error diagnostics; got {diagnostics:?}",
+        );
+        match result {
+            Value::StructureInstance(d) if d.type_name == "ModalResult" => d,
+            other => panic!("expected a ModalResult StructureInstance, got {other:?}"),
+        }
+    }
+
+    /// PRD §4 C4 / §5 T9 (ζ #8693): the mechanism producer writes exactly the
+    /// fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
+    #[test]
+    fn mechanism_modal_result_writes_exactly_the_declared_fields() {
+        let mech = two_body_mechanism(
+            mass_props_solid(2.0),
+            flexure_joint(1_000.0),
+            mass_props_solid(0.1),
+            flexure_joint(50_000.0),
+        );
+        let data = solved_mechanism_modal_result(mech, modal_options(vec![]));
+        assert_modal_result_parity(&Value::StructureInstance(data));
+    }
+
+    /// Task #7012: the fields the lumped generalized-coordinate model cannot
+    /// define — `Mode.shape`, `Mode.participation_mass` and
+    /// `ModalResult.boundary_conditions` — are honest `Value::Undef`, while
+    /// the solved `frequency` / `damping_ratio` stay populated. The caller
+    /// supplies a non-empty support list and a non-default
+    /// `reference_direction`, the two inputs this path does not apply, so
+    /// neither the old `[]` / `0.0` fakes nor an echo of the caller's list can
+    /// pass.
+    #[test]
+    fn mechanism_modal_lumped_undefined_fields_are_honest_undef() {
+        let mech = two_body_mechanism(
+            mass_props_solid(2.0),
+            flexure_joint(1_000.0),
+            mass_props_solid(0.1),
+            flexure_joint(50_000.0),
+        );
+        let options = modal_options(vec![
+            (
+                "boundary_conditions".to_string(),
+                Value::List(vec![fixed_support("x_min")]),
+            ),
+            (
+                "reference_direction".to_string(),
+                reify_test_support::values::direction_val(1.0, 0.0, 0.0),
+            ),
+        ]);
+        let data = solved_mechanism_modal_result(mech, options);
+
+        let modes = match data.fields.get("modes") {
+            Some(Value::List(m)) => m,
+            other => panic!("modes must be a List; got {other:?}"),
+        };
+        assert_eq!(
+            modes.len(),
+            2,
+            "the n_dof = 2 solve must return both modes, or the per-mode Undef \
+             checks below are vacuous"
+        );
+        for (i, mode) in modes.iter().enumerate() {
+            let fields = match mode {
+                Value::StructureInstance(d) if d.type_name == "Mode" => &d.fields,
+                other => panic!("modes[{i}] must be a Mode; got {other:?}"),
+            };
+            assert!(
+                matches!(
+                    fields.get("frequency"),
+                    Some(Value::Scalar { si_value, dimension })
+                        if *dimension == DimensionVector::FREQUENCY
+                            && si_value.is_finite()
+                            && *si_value > 0.0
+                ),
+                "mode {i} frequency must stay a finite, positive Scalar<Frequency>; \
+                 got {:?}",
+                fields.get("frequency"),
+            );
+            assert!(
+                matches!(fields.get("damping_ratio"), Some(Value::Real(_))),
+                "mode {i} damping_ratio must stay a populated Real; got {:?}",
+                fields.get("damping_ratio"),
+            );
+            assert_eq!(
+                fields.get("shape"),
+                Some(&Value::Undef),
+                "mode {i} shape: the lumped model has no per-node displacement field"
+            );
+            assert_eq!(
+                fields.get("participation_mass"),
+                Some(&Value::Undef),
+                "mode {i} participation_mass: the lumped DOFs carry no direction to \
+                 project onto reference_direction"
+            );
+        }
+        assert_eq!(
+            data.fields.get("boundary_conditions"),
+            Some(&Value::Undef),
+            "ModalResult.boundary_conditions: the lumped solve applies no Support, \
+             so neither `[]` nor an echo of the caller's list is honest"
+        );
+    }
+
+    /// Task #7012: `ModalResult.mass_matrix_norm` / `stiffness_matrix_norm`
+    /// are the Frobenius norms of the PHYSICAL lumped M and K, excluding the
+    /// n_dof = 1 anchor DOF. Both matrices are diagonal and
+    /// ‖diag(d)‖_F = √(Σ d_i²) exactly, so each expectation is that closed
+    /// form and the 1e-12 relative band only absorbs fp associativity.
+    #[test]
+    fn mechanism_modal_reports_lumped_matrix_norms() {
+        fn norms(mech: Value) -> (f64, f64) {
+            let data = solved_mechanism_modal_result(mech, modal_options(vec![]));
+            let real = |name: &str| match data.fields.get(name) {
+                Some(Value::Real(v)) => *v,
+                other => panic!("{name} must be a Real; got {other:?}"),
+            };
+            (real("mass_matrix_norm"), real("stiffness_matrix_norm"))
+        }
+        fn assert_rel_close(label: &str, got: f64, expected: f64) {
+            let rel = (got - expected).abs() / expected;
+            assert!(
+                rel <= 1e-12,
+                "{label}: got {got}, expected {expected} (relative error {rel:.3e})"
+            );
+        }
+
+        // Case A — n_dof = 1, the anchor-pad path. The padded pencil's norms
+        // would be √(0.5² + 1²) ≈ 1.118 and ≈ 2e11 (λ_anchor = max(k/m, 1)·1e8).
+        let (mass_norm, stiffness_norm) = norms(one_body_mechanism(
+            mass_props_solid(0.5),
+            flexure_joint(1_000.0),
+        ));
+        assert_rel_close("Case A mass_matrix_norm", mass_norm, 0.5);
+        assert_rel_close("Case A stiffness_matrix_norm", stiffness_norm, 1_000.0);
+
+        // Case B — n_dof = 2, the direct solve.
+        let (mass_norm, stiffness_norm) = norms(two_body_mechanism(
+            mass_props_solid(2.0),
+            flexure_joint(1_000.0),
+            mass_props_solid(0.1),
+            flexure_joint(50_000.0),
+        ));
+        assert_rel_close(
+            "Case B mass_matrix_norm",
+            mass_norm,
+            (2.0_f64 * 2.0 + 0.1 * 0.1).sqrt(),
+        );
+        assert_rel_close(
+            "Case B stiffness_matrix_norm",
+            stiffness_norm,
+            (1_000.0_f64 * 1_000.0 + 50_000.0 * 50_000.0).sqrt(),
+        );
+
+        // Case C — a rigid joint stores no K entry, so ‖K‖ = 0 is measured,
+        // not a fake; ‖M‖ keeps the case from passing on an all-zero result.
+        let (mass_norm, stiffness_norm) =
+            norms(one_body_mechanism(mass_props_solid(0.5), rigid_joint()));
+        assert_rel_close("Case C mass_matrix_norm", mass_norm, 0.5);
+        assert_eq!(
+            stiffness_norm, 0.0,
+            "Case C: a rigid joint contributes no stiffness, so ‖K‖ must be exactly 0"
+        );
+    }
+
+    /// Task #6875 step-5 (RED → GREEN in step-6): an unrecognised
+    /// `DampingDescriptor` refinement must be reported, never silently zeroed.
+    ///
+    /// The original `(α, β)`-only read discriminated on the runtime `type_name`
+    /// and returned `(0.0, 0.0)` for *anything* that is not `RayleighDamping` —
+    /// correct for `NoDamping` (genuinely undamped) but silently wrong for a
+    /// descriptor the trampoline simply does not implement. Routing the
+    /// mechanism path through that lossy view alone would reproduce the
+    /// INV-SF-3 silent-failure shape one descriptor later, so the seam was
+    /// split: the damping classification carries an explicit `Unsupported(type_name)`
+    /// classification that the producer turns into a coded warning. (The lossy
+    /// view itself, `extract_damping`, was deleted by the #6878 amendment pass
+    /// once no production caller remained.)
+    ///
+    /// Case B is what makes the warning a signal rather than noise: the
+    /// supported descriptors must stay completely silent. Case D covers the
+    /// `DampingKind::Material` arm, which is UNDEFINED rather than merely
+    /// unimplemented on this path and must not partially apply its `extra`
+    /// companion.
+    ///
+    /// FIXTURE RETARGETED, task #6878. This test originally used the literal
+    /// `"MaterialDamping"` as its stand-in for an unimplemented descriptor,
+    /// because the damped-modal-bonded-heterogeneous capability manifest
+    /// (`docs/prds/v0_6/`, §β) named it as the next one to land. #6878 LANDED
+    /// it: the damping classification now has a `MaterialDamping` arm, so that literal
+    /// would classify as `Material` and this test would go red on Case A and
+    /// Case C — not because the fallthrough broke, but because the fixture
+    /// stopped being a fallthrough. The type_name is therefore now
+    /// `"HystereticDamping"`, which stays genuinely unimplemented. Every
+    /// assertion and the test's purpose are unchanged: it pins the
+    /// `Unsupported` fallthrough and the `W_MechanismModalUnsupportedDamping`
+    /// warning, and both survive #6878 intact (the mechanism path's
+    /// `Material` arm deliberately keeps emitting that same warning — see
+    /// [`run_mechanism_modal`]). A future task that implements
+    /// `HystereticDamping` must retarget this fixture again, not delete it.
+    #[test]
+    fn mechanism_modal_warns_on_unsupported_damping_descriptor() {
+        /// Drive the trampoline, asserting a Completed outcome, and return the
+        /// `ModalResult` fields plus the diagnostics.
+        fn run(mech: Value, options: Value) -> (Box<StructureInstanceData>, Vec<Diagnostic>) {
+            let value_inputs = vec![mech, options];
+            let outcome = solve_mechanism_modal_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            let ComputeOutcome::Completed {
+                result,
+                diagnostics,
+                ..
+            } = outcome
+            else {
+                panic!("expected Completed outcome");
+            };
+            match result {
+                Value::StructureInstance(d) => (d, diagnostics),
+                other => panic!("expected ModalResult StructureInstance, got {other:?}"),
+            }
+        }
+
+        const CODE: &str = "W_MechanismModalUnsupportedDamping";
+
+        // ── Case A: a descriptor this trampoline does not implement ──────────
+        {
+            let unsupported = struct_instance(
+                "HystereticDamping",
+                vec![("loss_factor".to_string(), Value::Real(0.02))],
+            );
+            let options = modal_options(vec![("damping".to_string(), unsupported.clone())]);
+            let mech = one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0));
+            let (data, diagnostics) = run(mech, options);
+
+            // A merely-unsupported descriptor must not abort the solve — the
+            // frequencies are still correct, only the damping intent is dropped.
+            assert!(
+                !diagnostics.iter().any(|d| d.severity == Severity::Error),
+                "Case A: an unsupported descriptor must not produce an Error; \
+                 got {diagnostics:?}",
+            );
+
+            let coded: Vec<&Diagnostic> = diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Warning && d.message.contains(CODE))
+                .collect();
+            assert_eq!(
+                coded.len(),
+                1,
+                "Case A: expected exactly one {CODE} Warning; got {diagnostics:?}",
+            );
+
+            // The author must be able to locate the dropped intent, so the
+            // offending descriptor's runtime type name appears in the message
+            // (mirroring the body-index naming in W_MechanismModalRotationalDOF).
+            assert!(
+                coded[0].message.contains("HystereticDamping"),
+                "Case A: the warning must name the offending descriptor type so \
+                 the author can locate the dropped intent; got: {}",
+                coded[0].message,
+            );
+
+            // The degrade must stay honest downstream: ζ really is 0 (we did not
+            // apply the descriptor), and the descriptor is echoed back verbatim
+            // rather than swallowed.
+            let modes = match data.fields.get("modes") {
+                Some(Value::List(m)) => m,
+                other => panic!("Case A: modes must be a List; got {other:?}"),
+            };
+            assert!(!modes.is_empty(), "Case A: must return ≥ 1 mode");
+            for (i, mode) in modes.iter().enumerate() {
+                let m = match mode {
+                    Value::StructureInstance(d) => d,
+                    other => panic!("Case A: modes[{i}] must be a Mode; got {other:?}"),
+                };
+                assert_eq!(
+                    m.fields.get("damping_ratio"),
+                    Some(&Value::Real(0.0)),
+                    "Case A: an unsupported descriptor must report ζ = 0 for \
+                     mode {i} — the warning is what makes that honest",
+                );
+            }
+            assert_eq!(
+                data.fields.get("damping"),
+                Some(&unsupported),
+                "Case A: ModalResult.damping must echo the unsupported \
+                 descriptor verbatim — it is reported back, never swallowed"
+            );
+        }
+
+        // ── Case B: the supported set must stay SILENT ───────────────────────
+        // Without this, the warning would be noise rather than signal.
+        {
+            let supported = [
+                (
+                    "RayleighDamping",
+                    modal_options(vec![("damping".to_string(), rayleigh_damping(0.0, 1e-4))]),
+                ),
+                (
+                    "NoDamping",
+                    modal_options(vec![(
+                        "damping".to_string(),
+                        struct_instance("NoDamping", vec![]),
+                    )]),
+                ),
+                ("absent", modal_options(vec![])),
+            ];
+            for (label, options) in supported {
+                let mech = one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0));
+                let (_data, diagnostics) = run(mech, options);
+                assert!(
+                    !diagnostics.iter().any(|d| d.message.contains(CODE)),
+                    "Case B/{label}: a supported damping descriptor must emit no \
+                     {CODE} diagnostic; got {diagnostics:?}",
+                );
+            }
+        }
+
+        // ── Case C: the classifier seam's own contract ───────────────────────
+        // `classify_descriptor` is the single extension point both producers
+        // inherit; pin its four classifications directly so a future descriptor
+        // arm has one obvious place to land.
+        {
+            assert!(
+                matches!(
+                    classified(&modal_options(vec![(
+                        "damping".to_string(),
+                        rayleigh_damping(0.5, 1e-6),
+                    )])),
+                    DampingKind::Rayleigh { alpha, beta } if alpha == 0.5 && beta == 1e-6
+                ),
+                "Case C: a RayleighDamping descriptor must classify as \
+                 Rayleigh carrying its (α, β)"
+            );
+            assert!(
+                matches!(
+                    classified(&modal_options(vec![(
+                        "damping".to_string(),
+                        struct_instance("NoDamping", vec![]),
+                    )])),
+                    DampingKind::NoDamping
+                ),
+                "Case C: an explicit NoDamping marker must classify distinctly \
+                 from an absent field — both are silent, but they are different \
+                 author intents"
+            );
+            assert!(
+                matches!(
+                    classified(&modal_options(vec![])),
+                    DampingKind::Absent
+                ),
+                "Case C: a missing damping field must classify as Absent"
+            );
+            assert!(
+                matches!(
+                    classified(&modal_options(vec![("damping".to_string(), Value::Undef)])),
+                    DampingKind::Absent
+                ),
+                "Case C: an Undef damping field must classify as Absent, not \
+                 Unsupported"
+            );
+            match classified(&modal_options(vec![(
+                "damping".to_string(),
+                struct_instance(
+                    "HystereticDamping",
+                    vec![("loss_factor".to_string(), Value::Real(0.02))],
+                ),
+            )])) {
+                DampingKind::Unsupported(type_name) => assert_eq!(
+                    type_name, "HystereticDamping",
+                    "Case C: Unsupported must carry the offending runtime \
+                     type_name so the producer can name it in a diagnostic"
+                ),
+                other => panic!(
+                    "Case C: an unimplemented DampingDescriptor refinement must \
+                     classify as Unsupported, got {other:?}"
+                ),
+            }
+
+            // The FEA seam must be bit-for-bit unchanged — asserted at the
+            // PRODUCTION altitude. This block previously pinned the test-only
+            // `extract_damping` view; the #6878 amendment pass deleted that
+            // helper (a `#[cfg(test)]` fn is compiled out of the shipped build,
+            // so a "seam unchanged" claim written against it is a claim about
+            // test-only code). `plan_modal_damping` is what `run_modal_analysis`
+            // actually consumes, so the same four inputs are re-asserted there:
+            // every pre-#6878 descriptor must plan to ζ_material = 0 with
+            // exactly the (α, β) the classifier carried, and silently.
+            //
+            // The material argument is passed as `Value::Undef` on purpose: none
+            // of these four descriptors reads it, so this also pins that a
+            // non-`MaterialDamping` solve never rejects on the material.
+            let plan_of = |options: Value| {
+                let damping = classified(&options);
+                match plan_modal_damping(&damping, &Value::Undef) {
+                    Ok((plan, diagnostics)) => {
+                        assert!(
+                            diagnostics.is_empty(),
+                            "Case C: a pre-#6878 descriptor must plan silently; \
+                             got {diagnostics:?}"
+                        );
+                        plan
+                    }
+                    Err(_) => panic!(
+                        "Case C: a pre-#6878 descriptor must never be rejected, \
+                         whatever the material"
+                    ),
+                }
+            };
+            assert_eq!(
+                plan_of(modal_options(vec![(
+                    "damping".to_string(),
+                    rayleigh_damping(0.5, 1e-6),
+                )])),
+                ModalDampingPlan {
+                    zeta_material: 0.0,
+                    alpha: 0.5,
+                    beta: 1e-6,
+                },
+                "Case C: RayleighDamping must still plan to its (α, β) with no \
+                 material term"
+            );
+            assert_eq!(
+                plan_of(modal_options(vec![(
+                    "damping".to_string(),
+                    struct_instance("NoDamping", vec![]),
+                )])),
+                UNDAMPED_PLAN,
+                "Case C: NoDamping must still plan to the undamped triple"
+            );
+            assert_eq!(
+                plan_of(modal_options(vec![])),
+                UNDAMPED_PLAN,
+                "Case C: an absent damping field must still plan to the \
+                 undamped triple"
+            );
+            assert_eq!(
+                plan_of(modal_options(vec![("damping".to_string(), Value::Undef)])),
+                UNDAMPED_PLAN,
+                "Case C: an Undef damping field must still plan to the \
+                 undamped triple"
+            );
+        }
+
+        // ── Case D: `MaterialDamping` on the mechanism path ──────────────────
+        // Added in the #6878 amendment pass. Case A's fixture was retargeted
+        // off the literal "MaterialDamping" (see the doc comment above), which
+        // removed the only value in the repo that reached
+        // `run_mechanism_modal`'s `DampingKind::Material` arm — leaving that
+        // arm's warning body and its `(0.0, 0.0)` return untested, on the very
+        // producer whose loud-degrade contract this test exists to pin.
+        //
+        // The declared `extra` companion is a RayleighDamping the mechanism path
+        // could evaluate perfectly well. Not applying it is the arm's stated
+        // contract: reporting PART of a declared additive total while looking
+        // like a successful solve is a strictly worse silent-failure shape than
+        // reporting 0 under a loud warning. Clause (iii) is what pins that
+        // choice — it would fail if a future edit "helpfully" honoured `extra`.
+        {
+            let material_damping = struct_instance(
+                "MaterialDamping",
+                vec![("extra".to_string(), rayleigh_damping(0.0, 1e-4))],
+            );
+            let options = modal_options(vec![("damping".to_string(), material_damping.clone())]);
+            let mech = one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0));
+            let (data, diagnostics) = run(mech, options);
+
+            // (i) A descriptor that is UNDEFINED here — a lumped model has no
+            // elements and so no modal strain energy to weight — still must not
+            // abort the solve. The frequencies are unaffected by damping.
+            assert!(
+                !diagnostics.iter().any(|d| d.severity == Severity::Error),
+                "Case D: MaterialDamping must degrade with a Warning, not an \
+                 Error — the eigensolve itself is unaffected; got {diagnostics:?}",
+            );
+
+            // (ii) EXACTLY ONE coded Warning, naming the descriptor. Same code
+            // as Case A: from the author's seat both are "this path does not
+            // implement your descriptor", so they are deliberately one family
+            // rather than two codes to learn.
+            let coded: Vec<&Diagnostic> = diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Warning && d.message.contains(CODE))
+                .collect();
+            assert_eq!(
+                coded.len(),
+                1,
+                "Case D: expected exactly one {CODE} Warning; got {diagnostics:?}",
+            );
+            assert!(
+                coded[0].message.contains("MaterialDamping"),
+                "Case D: the warning must name the offending descriptor type; \
+                 got: {}",
+                coded[0].message,
+            );
+
+            // (iii) THE CONTRACT: the declared `extra` companion is deliberately
+            // NOT partially applied. Every ζ is exactly 0, not the β·ω/2 the
+            // companion alone would give.
+            let modes = match data.fields.get("modes") {
+                Some(Value::List(m)) => m,
+                other => panic!("Case D: modes must be a List; got {other:?}"),
+            };
+            assert!(!modes.is_empty(), "Case D: must return ≥ 1 mode");
+            for (i, mode) in modes.iter().enumerate() {
+                let m = match mode {
+                    Value::StructureInstance(d) => d,
+                    other => panic!("Case D: modes[{i}] must be a Mode; got {other:?}"),
+                };
+                assert_eq!(
+                    m.fields.get("damping_ratio"),
+                    Some(&Value::Real(0.0)),
+                    "Case D: mode {i} must report ζ = 0 EXACTLY. The declared \
+                     `extra: RayleighDamping(β = 1e-4)` is honourable on this \
+                     path in isolation, so a nonzero ζ here means the arm \
+                     partially applied a declared additive total — reporting \
+                     half an intent under the guise of a successful solve.",
+                );
+            }
+
+            // (iv) The descriptor is echoed back verbatim, never swallowed —
+            // the warning tells the author it was dropped, and the echo lets
+            // them confirm what the solver actually saw.
+            assert_eq!(
+                data.fields.get("damping"),
+                Some(&material_damping),
+                "Case D: ModalResult.damping must echo the MaterialDamping \
+                 descriptor verbatim, including its `extra` companion"
+            );
+        }
     }
 
     /// step-1 (RED → GREEN in step-2): `frequency_ascending_order` returns the
@@ -6741,10 +13166,6 @@ mod tests {
     #[test]
     fn frequency_ascending_order_skips_resort_and_warns_on_non_finite() {
         use reify_test_support::warn_capturing_subscriber;
-
-        // Inoculate against tracing's per-callsite Interest cache — see
-        // `prime_tracing_callsite_cache` in reify-test-support for why.
-        reify_test_support::prime_tracing_callsite_cache();
 
         let (subscriber, capture) = warn_capturing_subscriber();
 

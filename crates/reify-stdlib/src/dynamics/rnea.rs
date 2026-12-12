@@ -89,7 +89,8 @@ pub struct RneaLink {
     pub mass: f64,
     /// Center of mass expressed in the body frame (m).
     pub com: [f64; 3],
-    /// Rotational inertia tensor about the COM in body axes (kg·m²).
+    /// Rotational inertia tensor about the COM in body axes (kg·m²/rad²;
+    /// rad = 1 at this f64 boundary).
     /// Assembled into a `SpatialInertia6` internally (parallel-axis handled by
     /// `SpatialInertia6::from_mass_com_inertia`; PRD §12 Q3).
     pub inertia_about_com: [[f64; 3]; 3],

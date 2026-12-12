@@ -8,7 +8,7 @@
 // and multi-case delegation (solve_load_cases → solve_elastic_static_trampoline)
 // paths are exercised here.
 
-use reify_core::{DimensionVector, Severity, ValueCellId};
+use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{FieldSourceKind, Value};
 use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
 
@@ -28,8 +28,10 @@ structure def PressureMultiCaseFixture {
     let b = box(1000mm, 100mm, 100mm)
     let lc1 = LoadCase(
         name:     "pressure_case",
-        loads:    [PressureLoad(magnitude: 1.0e6, face: face(b, "x_max"), direction: "normal")],
-        supports: [FixedSupport(target: "root")],
+        loads:    [PressureLoad(
+            magnitude: 1.0e6Pa, face: face(b, "x_max"), direction: PressureDirection.Normal
+        )],
+        supports: [FixedSupport(target: face(b, "root"))],
     )
     let result = solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1], ElasticOptions())
 }
@@ -232,5 +234,230 @@ fn e2e_pressure_flows_through_multi_case() {
         si_value.is_finite() && si_value > 0.0,
         "pressure_case max_von_mises must be finite > 0 (PressureLoad must flow \
          through multi_case delegation), got: {si_value}"
+    );
+}
+
+// ── #7875: an inline PressureLoad reaches the solve ───────────────────────────
+//
+// The same beam and load as `examples/fea_pressure_smoke.ri`, once with the
+// PressureLoad (and its nested `face(..)` selector) inline in the
+// `solve_elastic_static` call and once let-bound. Both must hand the solver the
+// identical load, so the results must be bit-identical.
+
+const INLINE_PRESSURE_SOURCE: &str = r#"
+structure def InlinePressureBeam {
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+    let material = Steel_AISI_1045()
+    let mount = FixedSupport(target: face(body, "root"))
+    let body = box(length, width, height)
+    let result = solve_elastic_static(
+        material, length, width, height,
+        [PressureLoad(
+            magnitude: 1.0e6Pa, face: face(body, "x_max"), direction: PressureDirection.Normal
+        )],
+        [mount], ElasticOptions()
+    )
+}
+"#;
+
+const LET_BOUND_PRESSURE_SOURCE: &str = r#"
+structure def LetBoundPressureBeam {
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+    let material = Steel_AISI_1045()
+    let mount = FixedSupport(target: face(body, "root"))
+    let body = box(length, width, height)
+    let pressure = PressureLoad(
+        magnitude: 1.0e6Pa, face: face(body, "x_max"), direction: PressureDirection.Normal
+    )
+    let result = solve_elastic_static(
+        material, length, width, height, [pressure], [mount], ElasticOptions()
+    )
+}
+"#;
+
+/// Eval `source`; return every eval diagnostic and `<entity>.result`.
+fn eval_solve_result(source: &str, entity: &str) -> (Vec<Diagnostic>, Value) {
+    let compiled = parse_and_compile_with_stdlib(source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let mut eval_result = engine.eval(&compiled);
+    let result = eval_result
+        .values
+        .get(&ValueCellId::new(entity, "result"))
+        .cloned()
+        .unwrap_or_else(|| panic!("cell {entity}.result not found in eval result"));
+    (std::mem::take(&mut eval_result.diagnostics), result)
+}
+
+#[test]
+fn e2e_inline_pressure_load_in_solve_call_is_applied() {
+    let (inline_diagnostics, inline) =
+        eval_solve_result(INLINE_PRESSURE_SOURCE, "InlinePressureBeam");
+    let (_, let_bound) = eval_solve_result(LET_BOUND_PRESSURE_SOURCE, "LetBoundPressureBeam");
+
+    assert!(
+        !inline_diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::FeaNoLoads)),
+        "the inline PressureLoad must reach the solver; diagnostics: {inline_diagnostics:?}"
+    );
+    assert_eq!(extract_field(&inline, "converged"), Some(Value::Bool(true)));
+
+    let inline_mvm = extract_field(&inline, "max_von_mises");
+    assert!(
+        matches!(inline_mvm, Some(Value::Scalar { .. })),
+        "inline max_von_mises must be a Scalar, got: {inline_mvm:?}"
+    );
+    assert_eq!(
+        inline_mvm,
+        extract_field(&let_bound, "max_von_mises"),
+        "identical load and inputs into the deterministic solver must give bit-identical stress"
+    );
+
+    let disp_data = extract_sampled_field_data(&inline, "displacement");
+    assert!(
+        disp_data.iter().any(|v| v.is_finite() && v.abs() > 1e-30),
+        "inline displacement must have a finite non-zero sample (all-zero means no load)"
+    );
+}
+
+// ── S15 γ #8683: the pressure-load decode's coded signal (T7) ─────────────────
+//
+// T6, a String direction outside the supported set, is a check-time
+// ArgTypeMismatch since κ #9649: `cli_eval_pressure_load_decode.rs` and
+// reify-eval's `pressure_load.rs` pin it.
+
+/// T7: a `PressureLoad` on a face the synthetic box does not have.
+fn pressure_face_unresolved_source() -> &'static str {
+    include_str!("../../../tests/prd-gate/fixtures/s15_pressure_face_unresolved.ri")
+}
+
+/// Eval `source`; return every eval diagnostic and `<entity>.result`, if any.
+fn eval_diagnostics_and_result(source: &str, entity: &str) -> (Vec<Diagnostic>, Option<Value>) {
+    let compiled = parse_and_compile_with_stdlib(source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let mut eval_result = engine.eval(&compiled);
+    let result = eval_result
+        .values
+        .get(&ValueCellId::new(entity, "result"))
+        .cloned();
+    (std::mem::take(&mut eval_result.diagnostics), result)
+}
+
+#[test]
+fn a_pressure_face_the_box_lacks_warns_once_and_the_solve_completes() {
+    let (diagnostics, result) = eval_diagnostics_and_result(
+        pressure_face_unresolved_source(),
+        "S15PressureFaceUnresolved",
+    );
+    assert!(
+        !diagnostics.iter().any(|d| d.severity == Severity::Error),
+        "an unresolved pressure face is a Warning, not an Error: {diagnostics:?}"
+    );
+    let warnings: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaPressureFaceUnresolved))
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        panic!("expected exactly one FeaPressureFaceUnresolved, got {diagnostics:?}");
+    };
+    assert_eq!(warning.severity, Severity::Warning, "{warning:?}");
+    assert!(
+        warning.message.contains("PressureLoad.face"),
+        "the Warning must name PressureLoad.face: {:?}",
+        warning.message
+    );
+    let result = result.expect("the solve still produces a result");
+    assert_eq!(extract_field(&result, "converged"), Some(Value::Bool(true)));
+}
+
+// ── κ #9649: Fixed pressure directions against Normal on the box (D9′) ────────
+
+/// The beam of `INLINE_PRESSURE_SOURCE`, 1 MPa on x_max along `DIRECTION`.
+/// `inward_x` makes `dir(inward_x, 0, 0)` a runtime payload that normalises to
+/// exactly the inward normal. `deterministic: true` makes the bit-identity
+/// comparisons below a property of the solver, not of this mesh staying below
+/// the parallel-path size.
+const BOX_PRESSURE_SOURCE: &str = r#"
+structure def BoxPressure {
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+    param inward_x : Real = -1.0
+    let material = Steel_AISI_1045()
+    let mount = FixedSupport(target: face(body, "root"))
+    let body = box(length, width, height)
+    let pressure = PressureLoad(magnitude: 1.0e6Pa, face: face(body, "x_max"), direction: DIRECTION)
+    let result = solve_elastic_static(
+        material, length, width, height, [pressure], [mount],
+        ElasticOptions(deterministic: true)
+    )
+}
+"#;
+
+/// The solve of `BOX_PRESSURE_SOURCE` with `direction`, after checking it
+/// raised no Error.
+fn solve_box_pressure(direction: &str) -> Value {
+    let (diagnostics, result) = eval_solve_result(
+        &BOX_PRESSURE_SOURCE.replace("DIRECTION", direction),
+        "BoxPressure",
+    );
+    let errors: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{direction}: {errors:?}");
+    result
+}
+
+fn bits(data: &[f64]) -> Vec<u64> {
+    data.iter().map(|x| x.to_bits()).collect()
+}
+
+fn max_von_mises_bits(result: &Value) -> u64 {
+    match extract_field(result, "max_von_mises") {
+        Some(Value::Scalar { si_value, .. }) => si_value.to_bits(),
+        other => panic!("max_von_mises must be a Scalar, got {other:?}"),
+    }
+}
+
+/// D9′: `Fixed { dir }` is traction `magnitude * dir` in global coordinates.
+/// The inward normal is Normal bit for bit; the outward normal pulls
+/// (K u = f is linear, so its displacement opposes Normal's); a dir in the
+/// face plane shears the free end along `dir`.
+#[test]
+fn fixed_pressure_directions_against_normal_on_a_box() {
+    let normal = solve_box_pressure("PressureDirection.Normal");
+    let inward = solve_box_pressure("Fixed { dir: dir(inward_x, 0, 0) }");
+    let outward = solve_box_pressure("Fixed { dir: dir(1, 0, 0) }");
+    let shear = solve_box_pressure("Fixed { dir: dir(0, 0, -1) }");
+
+    let normal_u = extract_sampled_field_data(&normal, "displacement");
+    assert_eq!(
+        bits(&extract_sampled_field_data(&inward, "displacement")),
+        bits(&normal_u),
+        "Fixed along the inward normal must be Normal, bit for bit"
+    );
+    assert_eq!(max_von_mises_bits(&inward), max_von_mises_bits(&normal));
+
+    let outward_u = extract_sampled_field_data(&outward, "displacement");
+    let dot: f64 = outward_u.iter().zip(&normal_u).map(|(a, b)| a * b).sum();
+    assert!(
+        dot < 0.0,
+        "an outward dir must pull against Normal: dot = {dot}"
+    );
+
+    let shear_uz: f64 = extract_sampled_field_data(&shear, "displacement")
+        .chunks_exact(3)
+        .map(|u| u[2])
+        .sum();
+    assert!(
+        shear_uz < 0.0,
+        "a -z traction on x_max must deflect the beam along -z, not vanish: Σuz = {shear_uz}"
     );
 }

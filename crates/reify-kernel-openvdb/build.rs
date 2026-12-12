@@ -4,34 +4,14 @@ use std::path::PathBuf;
 use reify_build_utils::{LibLoc, NativeDep};
 
 fn main() {
-    // Declare has_openvdb as a known cfg so rustc doesn't warn about it.
-    println!("cargo::rustc-check-cfg=cfg(has_openvdb)");
-
-    // Rerun if the detection inputs change.
-    println!("cargo:rerun-if-env-changed=OPENVDB_INCLUDE_DIR");
-    println!("cargo:rerun-if-env-changed=OPENVDB_LIB_DIR");
     println!("cargo:rerun-if-changed=cpp/openvdb_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/openvdb_wrapper.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
 
-    let LibLoc { include_dir, lib_dir } = match reify_build_utils::find(NativeDep::OpenVdb) {
-        Some(loc) => loc,
-        None => {
-            // OpenVDB not found — emit a warning and exit gracefully.
-            // The crate compiles in stub-only mode without has_openvdb.
-            println!(
-                "cargo:warning=OpenVDB libraries not found. \
-                 Building without OpenVDB support (stub kernel only). \
-                 Set OPENVDB_INCLUDE_DIR / OPENVDB_LIB_DIR or install \
-                 libopenvdb-dev (or run setup-dev.sh to install the \
-                 conda-forge env at /opt/reify-deps)."
-            );
-            return;
-        }
-    };
-
-    // OpenVDB found — enable the has_openvdb cfg flag.
-    println!("cargo:rustc-cfg=has_openvdb");
+    let LibLoc {
+        include_dir,
+        lib_dir,
+    } = reify_build_utils::require(NativeDep::OpenVdb);
 
     // Build the cxx bridge + C++ wrapper.
     //

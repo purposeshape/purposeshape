@@ -262,30 +262,30 @@ fn escape_decoding_unknown_escape_lenient_integration() {
 }
 
 /// When an interpolated string contains a malformed empty hole `{}`, the
-/// `check_and_lower!` guard at the `let_declaration` level fires (the MISSING
-/// node inside `interpolation` propagates `has_error()` up to the let) and
-/// emits a diagnostic before `lower_interpolated_string` is ever called.
+/// `let_declaration`'s leaf guard `lower_guarded` refuses the let (the MISSING
+/// node inside `interpolation` propagates `has_error()` up to the let) after
+/// lowering it, so `lower_interpolated_string`'s own hole diagnostic speaks.
 ///
 /// This test pins the *observable* public-API behaviour: at least one error is
 /// produced, and the let member is absent from the declaration list.  The unit
 /// test `lower_interpolated_string_malformed_hole_produces_diagnostic` in
-/// `ts_parser.rs` (which calls `lower_interpolated_string` directly, bypassing
-/// `check_and_lower!`) verifies the function-level robustness fix.
+/// `ts_parser.rs` (which calls `lower_interpolated_string` directly, outside
+/// the let's guard) verifies the function-level robustness fix.
 #[test]
 fn malformed_empty_hole_produces_error_at_member_level() {
     // "x {} y" — empty `{}` is a parse error (grammar requires $._expression).
     let source = r#"structure S { let v = "x {} y" }"#;
     let (members, errors) = parse_members(source);
-    // check_and_lower! on the let_declaration fires and emits at least one error.
+    // The let_declaration's leaf guard refuses the faulty let; at least one error.
     assert!(
         !errors.is_empty(),
         "expected at least one diagnostic for empty-hole input, got none"
     );
-    // The let member is absent because check_and_lower! returned None.
+    // The let member is absent because its leaf guard returned None.
     // (This is the correct behaviour — the member has a syntax error.)
     assert!(
         members.is_empty(),
-        "expected no members (check_and_lower! should have aborted the let), got: {:?}",
+        "expected no members (the let's leaf guard should have refused it), got: {:?}",
         members
     );
 }

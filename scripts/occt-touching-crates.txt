@@ -32,3 +32,4 @@ reify-kernel-conformance
 reify-eval
 reify-cli
 reify-config
+reify-step-import

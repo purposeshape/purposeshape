@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # scripts/lib_test_semaphore.sh — N-slot counting semaphore for the TEST-EXECUTION phase.
 #
-# Designed to be sourced by callers (e.g. verify.sh/β) that need to hold a
-# test-run slot across multiple passes, AND directly executable as a wrapper
-# (the main-guard at the end enables `./scripts/lib_test_semaphore.sh cmd...`).
+# The verify executor holds its test-run slot through the --hold arm below
+# (scripts/reify_verify/holder.py::HOLDER).  Run directly,
+# `./scripts/lib_test_semaphore.sh cmd...` wraps a single command (the
+# main-guard at the end).  The functions are also sourceable, for a caller
+# that holds the slot itself.
 #
 # FUNCTIONS (defined when sourced):
-#   test_semaphore_acquire  — open+flock a slot on FD 9; return 0 on success,
+#   test_semaphore_acquire [--admission-exempt 0|1]
+#                           — open+flock a slot on FD 9; return 0 on success,
 #                             75 (EX_TEMPFAIL) on deadline, 64 on bad args.
+#                             The exemption decision: an explicit
+#                             --admission-exempt wins (1 bypasses, 0 acquires
+#                             whatever the role); absent, DF_VERIFY_ROLE=merge
+#                             bypasses.  The bypass line names the role.
 #                             All functions return (never exit) so a sourcing
 #                             shell decides what to do on failure.
 #   test_semaphore_release  — close FD 9 (no-op if not held).
@@ -51,7 +58,7 @@
 #   REIFY_CLOCK_HEARTBEAT_SECS        interval between @@REIFY_CLOCK_HEARTBEAT@@ emissions
 #                                     (default 30s; set to a small value in tests)
 #
-# β-side contract (when verify.sh holds the slot across multiple passes):
+# Sourcing caller's contract (holding the slot across multiple passes):
 #   source this lib, call test_semaphore_acquire or test_semaphore_run.
 #   When holding the slot across passes via acquire/release, each pass MUST
 #   run with FD 9 closed: `<cmd> 9<&-`. test_semaphore_run already does this.
@@ -61,6 +68,14 @@
 #   REIFY_TEST_SEMAPHORE_LOCK=/tmp/my.lock \
 #   REIFY_TEST_SEMAPHORE_CONCURRENCY=2      \
 #     ./scripts/lib_test_semaphore.sh cargo nextest run ...
+#
+# Holder arm (the Python executor's slot holder, S18 ε #9101):
+#   ./scripts/lib_test_semaphore.sh --hold [--admission-exempt 0|1]
+#   Acquires through test_semaphore_acquire (the flag passes through), then
+#   writes exactly one `held` line to stdout and blocks reading stdin.  EOF on
+#   stdin releases the slot and exits 0.  A failed acquire exits with the
+#   lib's code (75/64/1) and writes nothing to stdout.  An unknown option or a
+#   missing or bad value exits 64 with a Usage line on stderr.
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_LIB_TEST_SEMAPHORE_SH_SOURCED:-}" = "1" ]; then
@@ -70,8 +85,10 @@ _REIFY_LIB_TEST_SEMAPHORE_SH_SOURCED=1
 
 # Source the shared slot-acquire core (mechanism-only; contains slot_acquire
 # and slot_emit_event).  CWD-independent via BASH_SOURCE resolution so this
-# works whether sourced by verify.sh (from REPO_ROOT) or run directly.
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib_slot_acquire.sh"
+# works whether sourced or run directly, from any CWD.
+_TEST_SEMAPHORE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -f "$_TEST_SEMAPHORE_LIB_DIR/lib_slot_acquire.sh" ] || { echo "lib_test_semaphore.sh: ERROR — scripts/lib_slot_acquire.sh not found next to lib_test_semaphore.sh" >&2; return 1 2>/dev/null || exit 1; }
+source "$_TEST_SEMAPHORE_LIB_DIR/lib_slot_acquire.sh"
 
 # Internal flag: set to 1 when a slot is successfully acquired.
 _REIFY_TEST_SEMAPHORE_HELD=0
@@ -99,15 +116,32 @@ _test_semaphore_default_lock() {
 #   _REIFY_TEST_SEMAPHORE_HELD=0 so test_semaphore_release is a safe no-op.
 # ---------------------------------------------------------------------------
 test_semaphore_acquire() {
+    # (0) The exemption: an explicit --admission-exempt wins; absent, the role decides.
+    local _exempt
+    if [ "$#" -eq 0 ]; then
+        if [ "${DF_VERIFY_ROLE:-task}" = "merge" ]; then _exempt=1; else _exempt=0; fi
+    elif [ "$#" -eq 2 ] && [ "$1" = "--admission-exempt" ]; then
+        case "$2" in
+            0|1) _exempt="$2" ;;
+            *)
+                echo "lib_test_semaphore.sh: ERROR — invalid --admission-exempt '${2}' (want 0|1)" >&2
+                return 64
+                ;;
+        esac
+    else
+        echo "lib_test_semaphore.sh: ERROR — usage: test_semaphore_acquire [--admission-exempt 0|1]" >&2
+        return 64
+    fi
+
     # (1) DISABLE bypass — total bypass: no slot acquired, no wait.
     if [ "${REIFY_TEST_SEMAPHORE_DISABLE:-}" = "1" ]; then
         echo "lib_test_semaphore.sh: disabled (REIFY_TEST_SEMAPHORE_DISABLE=1) — no slot acquired" >&2
         return 0
     fi
 
-    # (2) Merge bypass — skip acquisition; mirrors psi_gate() in verify.sh:161-165.
-    if [ "${DF_VERIFY_ROLE:-task}" = "merge" ]; then
-        echo "lib_test_semaphore.sh: bypass (role=merge) — no slot acquired" >&2
+    # (2) Exempt bypass — skip acquisition; mirrors cpu_admit's exemption in cpu-admit.sh.
+    if [ "$_exempt" = "1" ]; then
+        echo "lib_test_semaphore.sh: bypass (role=${DF_VERIFY_ROLE:-task}) — no slot acquired" >&2
         return 0
     fi
 
@@ -148,7 +182,7 @@ test_semaphore_acquire() {
     fi
 
     # Preflight: flock is required for slot acquisition.  The main-guard also
-    # checks this for direct-exec usage, but the sourced path (verify.sh/β) must
+    # checks this for direct-exec usage, but the sourced path must
     # fail fast here too — without this check a missing flock causes every
     # `flock -xn 9` to return 127 (treated as "slot busy"), spinning until
     # REIFY_TEST_SEMAPHORE_WAIT (default 1800s) elapses with no diagnostic.
@@ -241,6 +275,31 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     if [ "$#" -eq 0 ]; then
         echo "Usage: $(basename "$0") CMD [ARGS...]" >&2
         exit 64
+    fi
+
+    if [ "$1" = "--hold" ]; then
+        shift
+        _hold_usage="Usage: $(basename "$0") --hold [--admission-exempt 0|1]"
+        if [ "$#" -ne 0 ]; then
+            if [ "$#" -ne 2 ] || [ "$1" != "--admission-exempt" ]; then
+                echo "$_hold_usage" >&2
+                exit 64
+            fi
+            case "$2" in
+                0|1) ;;
+                *) echo "$_hold_usage" >&2; exit 64 ;;
+            esac
+        fi
+        _hold_rc=0
+        test_semaphore_acquire "$@" || _hold_rc=$?
+        if [ "$_hold_rc" -ne 0 ]; then
+            exit "$_hold_rc"
+        fi
+        trap test_semaphore_release EXIT
+        printf 'held\n'
+        read -r _ || true
+        test_semaphore_release
+        exit 0
     fi
 
     test_semaphore_run "$@"

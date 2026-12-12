@@ -37,16 +37,16 @@ fn get_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 /// stdlib builtins.
 ///
 /// Bindings:
-///   `j_a`   = `prismatic(vec3(1,0,0), 0mm..1000mm)`
-///   `j_b`   = `revolute(vec3(0,0,1), 0rad..3.14rad)`
+///   `j_a`   = `prismatic(dir(1,0,0), 0mm..1000mm)`
+///   `j_b`   = `revolute(dir(0,0,1), 0rad..3.14rad)`
 ///   `m0`    = `mechanism()` — empty Mechanism Map
 ///   `m1`    = `body(m0, "solid_a", j_a)` — append body 0 at j_a (parent=world)
 ///   `m2`    = `body(m1, "solid_b", j_b, j_a)` — append body 1 at j_b (parent=j_a)
 ///   `id_a`  = `body_id_of(m2, "solid_a")` — must be Int(0)
 const HAPPY_SOURCE: &str = r#"
 structure def Kinematic {
-    let j_a = prismatic(vec3(1, 0, 0), 0mm .. 1000mm)
-    let j_b = revolute(vec3(0, 0, 1), 0rad .. 3.14rad)
+    let j_a = prismatic(dir(1, 0, 0), 0mm .. 1000mm)
+    let j_b = revolute(dir(0, 0, 1), 0rad .. 3.14rad)
     let m0  = mechanism()
     let m1  = body(m0, "solid_a", j_a)
     let m2  = body(m1, "solid_b", j_b, j_a)
@@ -111,17 +111,17 @@ fn mechanism_builder_happy_path_e2e() {
 /// the Mechanism Map carries a `loop_closures` entry instead of an error.
 ///
 /// Bindings:
-///   `j_a` = `prismatic(vec3(1,0,0), 0mm..1000mm)` — X-axis translation
-///   `j_b` = `prismatic(vec3(0,1,0), 0mm..1000mm)` — Y-axis translation
-///   `j_x` = `revolute(vec3(0,0,1), 0rad..3.14rad)` — Z-axis rotation
+///   `j_a` = `prismatic(dir(1,0,0), 0mm..1000mm)` — X-axis translation
+///   `j_b` = `prismatic(dir(0,1,0), 0mm..1000mm)` — Y-axis translation
+///   `j_x` = `revolute(dir(0,0,1), 0rad..3.14rad)` — Z-axis rotation
 ///   `m0`  = `mechanism()`
 ///   `m1`  = `body(m0, "solid_a", j_x, j_a)` — records j_x → j_a
 ///   `m2`  = `body(m1, "solid_b", j_x, j_b)` — closing edge: j_x already → j_a
 const CLOSED_CHAIN_SOURCE: &str = r#"
 structure def Kinematic {
-    let j_a = prismatic(vec3(1, 0, 0), 0mm .. 1000mm)
-    let j_b = prismatic(vec3(0, 1, 0), 0mm .. 1000mm)
-    let j_x = revolute(vec3(0, 0, 1), 0rad .. 3.14rad)
+    let j_a = prismatic(dir(1, 0, 0), 0mm .. 1000mm)
+    let j_b = prismatic(dir(0, 1, 0), 0mm .. 1000mm)
+    let j_x = revolute(dir(0, 0, 1), 0rad .. 3.14rad)
     let m0  = mechanism()
     let m1  = body(m0, "solid_a", j_x, j_a)
     let m2  = body(m1, "solid_b", j_x, j_b)
@@ -200,9 +200,16 @@ fn mechanism_builder_closed_chain_records_loop_closure_e2e() {
         "loop_closure entry kind should be 'loop_closure'"
     );
 
-    // Pin path_a = [world, j_a, j_x] and path_b = [world, j_b, j_x] using
-    // the actual joint Values resolved from the eval result. Mirrors the
+    // Pin path_a = [world, j_a, j_x] and path_b = [world, j_b] using the
+    // actual joint Values resolved from the eval result. Mirrors the
     // unit-test path-pinning idiom in mechanism.rs::tests.
+    //
+    // The two paths are deliberately ASYMMETRIC: the closing joint j_x is
+    // composed on path_a only (task 7186 defect A). Appending it to both
+    // sides made the residual log(inv(T_a) . T_b) = log(inv(A).inv(X).Y.A),
+    // which CONJUGATES the closure into the closing joint's base frame
+    // instead of cancelling. This is the e2e twin of
+    // mechanism.rs::parent_conflict_path_b_omits_closing_joint.
     let j_a = get_value(v, "j_a");
     let j_b = get_value(v, "j_b");
     let j_x = get_value(v, "j_x");
@@ -230,7 +237,8 @@ fn mechanism_builder_closed_chain_records_loop_closure_e2e() {
     );
     assert_eq!(
         path_b,
-        &vec![world, j_b.clone(), j_x.clone()],
-        "loop_closure path_b should be [world, j_b, j_x]"
+        &vec![world, j_b.clone()],
+        "loop_closure path_b should be [world, j_b] — the closing joint j_x \
+         is composed on path_a only (task 7186 defect A)"
     );
 }

@@ -1,0 +1,30 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod angle_crossings_diagnostics_smoke;
+mod arity_gate_probe;
+mod call_arity_gate;
+mod call_scan;
+mod callable_registries;
+mod chunk_cite_gate;
+mod chunk_io;
+mod chunk_markdown;
+mod chunk_prose;
+mod construction_boundary_chunk_smoke;
+mod doc_forms;
+mod enums_chunk_option_smoke;
+mod fence_builtin_shadowing_gate;
+mod fence_gate;
+mod functions_chunk_overloading_smoke;
+mod geometry_chunk_smoke;
+mod measurement_chunk_smoke;
+mod module_compile;
+mod oracle_xref_smoke;
+mod prose_idiom_gate;
+mod schematic_listing_gate;
+mod signature_fixtures;
+mod solving_chunk_smoke;
+mod stdlib_chunk_geometry_ops_smoke;
+mod topology_chunk_smoke;
+mod unfenced_signature_gate;
+mod units_chunk_smoke;
+mod written_calls;

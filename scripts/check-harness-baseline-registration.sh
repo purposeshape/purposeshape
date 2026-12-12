@@ -36,6 +36,20 @@
 #   stdin             if no args, newline-separated repo-relative paths
 #   --from-git        self-derive the added-file set from git (see step-6)
 #
+# TRAP — NEVER invoke with NO arguments from an agent/CI shell (task #7313). A
+# no-arg call falls through to the stdin form, which fails two ways:
+#   - stdin is a socket/pipe that never reaches EOF (a backgrounded agent-harness
+#     shell): the script HANGS indefinitely in the `read` loop.
+#   - stdin is `< /dev/null` (or an empty pipe): zero candidates are read, so it
+#     prints `PASS` / `SUMMARY added=0 violations=0` and exits 0 — byte-identical
+#     to a real clean pass, though NOTHING was checked.
+# `added=0` is therefore NOT evidence of a check unless the diff truly adds no
+# files. The trustworthy forms are `--from-git` (what scripts/verify.sh runs) or
+# explicit positional paths of files that exist in the tree; pair either with a
+# control that should FAIL. The empty-stdin green is pinned by
+# tests/infra/test_harness_baseline_registration_gate.sh: rc 0 and the SUMMARY
+# line (Section J), silent stderr (Section P2).
+#
 # OUTPUT — TWO STREAMS, deliberately separated:
 #   STDOUT (structured verdict grammar, rule-(c) style — machine-parseable,
 #   a byte-for-byte contract pinned by tests/infra/test_harness_baseline_registration_gate.sh):
@@ -83,9 +97,10 @@ _emit() {
 # stays unambiguous.
 _hint() {
     printf '[hint] %s\n' \
-        'remedy: consolidate the new test into crates/<c>/tests/harness_<subsystem>/<file>.rs,' \
-        'declared via a #[path] attribute (#[path = "harness_<subsystem>/<file>.rs"] mod <file>;)' \
-        'from a harness_<subsystem>.rs root (see crates/reify-eval/tests/harness_geometry.rs).' \
+        'remedy: consolidate the new test into crates/<c>/tests/harness_<topic>/<file>.rs,' \
+        'declared by a bare `mod <file>;` in that unit'"'"'s harness_<topic>/main.rs root' \
+        '(see crates/reify-cli/tests/harness_cli/main.rs; placement rules:' \
+        'docs/contributor/harness-layout-contract.md).' \
         'Grandfathering a harness-layout-baseline.manifest row is SUPERSEDED (Leo 2026-07-22,' \
         'esc-5056-11: "actually start using the ratchet") — the manifest is a shrinking ratchet,' \
         'not an allow-list to grow.' >&2

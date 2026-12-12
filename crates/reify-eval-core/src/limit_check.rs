@@ -1,0 +1,139 @@
+//! The limits a snapshot sets, applied to its paths (contract 7.6). A limit
+//! is checked when a path is first answered in a snapshot, against that
+//! snapshot's settings, whether or not a result is in the store: what it
+//! finds is a fact about the path, so it is given in the snapshot's index
+//! only and never filed in the store. When one of these settings changes,
+//! the core treats as changed every path whose check now comes out
+//! differently: a new snapshot whose settings differ from those of the
+//! snapshot it was edited from inherits, and each inherited path whose
+//! check may come out otherwise is answered afresh (`changed_by_settings`).
+
+use crate::content::Content;
+use crate::failure::Failure;
+use crate::index::{Entry, Index};
+use crate::kinds::Kinds;
+use crate::limits::Limits;
+use crate::outcome::Outcome;
+use crate::path_table::{PathId, PathTable};
+
+/// The failure of a node `depth` steps below its root, if that is deeper
+/// than the depth setting allows. It is asked only of a path that resolves
+/// to a declaration: one that resolves to absent, or to its parent's
+/// failure, answers that whatever its depth (contract 4.3, 7.4).
+pub(crate) fn depth(depth: usize, limits: &Limits) -> Option<Failure> {
+    let limit = limits.depth()?;
+    let depth = u64::try_from(depth).expect("a path's depth fits in a u64");
+    (depth > limit).then_some(Failure::TooDeep { limit })
+}
+
+/// `entry`, a node's final answer in a snapshot, or, where it declares more
+/// children than the children setting allows, that failure with the node's
+/// declaration. Both sorts of child count (contract 7.6): the steps the run
+/// that produced it declared, and the steps its value declares, a step
+/// declared both ways once; they are counted only up to one past the
+/// setting. A failure, an absent answer, or a value no body produced (by
+/// its own run, or by the run a lookup found) comes back unchanged.
+pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
+    let Some(limit) = limits.children_per_node() else {
+        return entry;
+    };
+    if !declares_more_than(&entry, limit, kinds) {
+        return entry;
+    }
+    let failure = Failure::TooManyChildren { limit };
+    Entry {
+        content: Content::of_failure(&failure),
+        outcome: Outcome::Failure(failure),
+        ..entry
+    }
+}
+
+/// The entries `inherited`, a new snapshot's index, took over from the
+/// snapshot it was edited from, whose settings were `from`, that may come
+/// out otherwise under its own settings (`comes_out_otherwise`), by path;
+/// and how many entries it looked at. With equal settings it looks at
+/// none: every check comes out as it did.
+pub(crate) fn changed_by_settings(
+    inherited: &Index,
+    from: &Limits,
+    paths: &PathTable,
+    kinds: &Kinds,
+) -> (Vec<PathId>, u64) {
+    let to = inherited.limits();
+    if from == to {
+        return (Vec::new(), 0);
+    }
+    let mut looked = 0;
+    let mut changed = Vec::new();
+    for (path, entry) in inherited.unconfirmed_entries() {
+        looked += 1;
+        if comes_out_otherwise(paths.depth(path), entry, from, to, kinds) {
+            changed.push(path);
+        }
+    }
+    (changed, looked)
+}
+
+/// Whether `entry`, a node's answer `depth` steps below its root under the
+/// settings `from`, may come out otherwise under the settings `to`. A
+/// limit failure carries the limit it met, so under another setting the
+/// check at its path comes out otherwise; one passed down from a parent is
+/// counted too, and is only answered afresh. A declaration the new depth
+/// setting makes too deep, and a value that declares more children than
+/// the new children setting allows, now fail. A node that opened a view
+/// is counted whenever a setting changes: the nodes answered in its views
+/// were checked against the settings, which its views read as snapshot
+/// inputs (contract 3.1, 4.4, 6).
+fn comes_out_otherwise(
+    depth_of: usize,
+    entry: &Entry,
+    from: &Limits,
+    to: &Limits,
+    kinds: &Kinds,
+) -> bool {
+    let depth_changed = from.depth() != to.depth();
+    let children_changed = from.children_per_node() != to.children_per_node();
+    let too_deep = || matches!(entry.outcome, Outcome::Failure(Failure::TooDeep { .. }));
+    let deep_now = || entry.declaration.is_some() && depth(depth_of, to).is_some();
+    let too_many = || {
+        matches!(
+            entry.outcome,
+            Outcome::Failure(Failure::TooManyChildren { .. })
+        )
+    };
+    let many_now = || {
+        to.children_per_node()
+            .is_some_and(|limit| declares_more_than(entry, limit, kinds))
+    };
+    (depth_changed && (too_deep() || deep_now()))
+        || (children_changed && (too_many() || many_now()))
+        || ((depth_changed || children_changed) && entry.opened_view())
+}
+
+/// Whether `entry`, whose value a body of the entry's kind produced,
+/// declares more than `limit` distinct children, by its run or its value.
+/// A kind's steps are distinct, so a step of the value's is counted unless
+/// the run declared it too. A supposed value not of the kind's `Out`
+/// declares none.
+fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> bool {
+    let (Outcome::Value(value), Some(declaration)) = (&entry.outcome, &entry.declaration) else {
+        return false;
+    };
+    let Ok(first_past) = usize::try_from(limit) else {
+        return false;
+    };
+    let kind = kinds
+        .get(declaration.kind())
+        .expect("a node with a declaration has a kind the core was built with");
+    if !kind.is_out(&**value) {
+        return false;
+    }
+    let by_run = &entry.children_declared;
+    let Some(past_the_run) = first_past.checked_sub(by_run.len()) else {
+        return true;
+    };
+    kind.steps(&**value)
+        .filter(|step| !by_run.contains(step))
+        .nth(past_the_run)
+        .is_some()
+}

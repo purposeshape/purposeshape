@@ -1,0 +1,25 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod fdm_as_printed_stdlib_compile;
+mod fdm_correlations_stdlib_compile;
+mod fdm_stdlib_compile;
+mod geometry_arg_count_span_tests;
+mod geometry_centered_primitives_tests;
+mod geometry_let_value_cell_lowering;
+mod geometry_profile_precondition_tests;
+mod geometry_query_inline_arg_tests;
+mod geometry_traits_inference_tests;
+mod geometry_traits_sibling_chase_tests;
+mod geometry_traits_sweep_inference_tests;
+mod geometry_traits_tests;
+mod geometry_traits_user_asserted_tests;
+mod solver_elastic_static_stdlib_compile;
+mod solver_elastic_tests;
+mod solver_hint_payload_tests;
+mod solver_hint_tests;
+mod structural_physical_spec_shape;
+mod structural_physical_tests;
+mod structural_query_compile_tests;
+mod structural_query_filter_compile_tests;
+mod surface_finish_cost_tests;
+mod surface_finish_stdlib_compile;

@@ -1,5 +1,16 @@
 use super::*;
 use crate::compile_builder::hash::hash_pragma;
+use crate::compile_builder::sketch_unsupported;
+use crate::geometry_query_hoist::{
+    DesugaredMembers, InstantiationHoists, desugar_inline_geometry_query_args,
+    label_unhoisted_queries_at_instantiation,
+};
+use crate::member_cell_decls::{
+    build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
+    fixup_option_none_for_param, priv_flag_to_visibility, reject_keyed_value_position,
+    resolve_auto_let_cell_type,
+};
+use crate::rejected_param_defaults::RejectedParamDefaults;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
@@ -64,69 +75,129 @@ impl<'a> From<&'a reify_ast::OccurrenceDef> for EntityDefRef<'a> {
 
 /// Substitute constraint parameter references in an AST expression.
 ///
-/// Recursively walks `expr` and replaces every `ExprKind::Ident(name)` where
-/// `name` is a key in `bindings` with the corresponding bound expression.
-/// Lambda and quantifier bodies respect lexical shadowing — when a binder
-/// introduces a name that overlaps a constraint param, the inner name takes
-/// precedence and substitution is suppressed for that name inside the body.
-/// Match arms recurse into the body with the full set of bindings — arm
-/// patterns are structural (enum variants, literals) and do not introduce
-/// shadowing. If pattern bindings are introduced in the future (e.g.
-/// `x @ Pattern` or destructuring), arm-level shadowing suppression must be
-/// added here. Conditional branches (`if/then/else`) are traversed
-/// transparently; substitution applies to condition, then-branch, and
-/// else-branch alike.
+/// Every FREE use of a name in `bindings` becomes a clone of the bound
+/// expression, which keeps that expression's own span. Which uses are free is
+/// [`substitute_free_idents`]' single rule set.
 pub(crate) fn substitute_expr(
     expr: &reify_ast::Expr,
     bindings: &HashMap<String, reify_ast::Expr>,
 ) -> reify_ast::Expr {
-    use reify_ast::{Expr, ExprKind, MatchArm};
-    let span = expr.span;
-    let new_kind = match &expr.kind {
-        // Leaf variants — no sub-expressions to recurse into.
-        ExprKind::NumberLiteral { value, is_real } => ExprKind::NumberLiteral {
-            value: *value,
-            is_real: *is_real,
-        },
-        ExprKind::QuantityLiteral { value, unit } => ExprKind::QuantityLiteral {
-            value: *value,
-            unit: unit.clone(),
-        },
-        ExprKind::StringLiteral(s) => ExprKind::StringLiteral(s.clone()),
-        ExprKind::BoolLiteral(b) => ExprKind::BoolLiteral(*b),
-        ExprKind::Auto { free, params } => ExprKind::Auto {
-            free: *free,
-            // `params` hold full value expressions (`seed = self.frame`,
-            // `x = 5mm`, …) that may reference bindings, so substitute into
-            // each — mirroring the MapLiteral / FunctionCall recursion above.
-            params: params
-                .iter()
-                .map(|(n, v)| (n.clone(), substitute_expr(v, bindings)))
-                .collect(),
-        },
-        ExprKind::Undef => ExprKind::Undef,
-        ExprKind::EnumAccess { type_name, variant } => ExprKind::EnumAccess {
-            type_name: type_name.clone(),
-            variant: variant.clone(),
-        },
+    substitute_free_idents(expr, &|name, _use_span| bindings.get(name).cloned())
+}
 
-        // Identifier — the substitution point.
+/// Clone `expr`, replacing every FREE use of an identifier for which
+/// `replace(name, use_span)` returns `Some`.
+///
+/// The one statement of which uses a binder captures, so every AST-level
+/// substitution shares the same scoping rules:
+///   * a `Lambda`'s params scope over its body;
+///   * a `Quantifier`'s variable scopes over its predicate ONLY — the
+///     collection is compiled in the enclosing scope;
+///   * a `Match` arm's `VariantBind` local binders scope over that arm's body
+///     ONLY — the discriminant and sibling arms sit outside it.
+///
+/// Those are the complete set of name-binding `ExprKind` forms. `Auto { params }`
+/// is not one: its `name = value` entries are call arguments evaluated in the
+/// enclosing scope. Every node other than a replaced use keeps its span.
+pub(crate) fn substitute_free_idents(
+    expr: &reify_ast::Expr,
+    replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
+) -> reify_ast::Expr {
+    rewrite_free_idents(expr, replace, &[])
+}
+
+/// [`substitute_free_idents`]' recursion; `bound` holds the names the enclosing
+/// binders have captured at this point.
+fn rewrite_free_idents<'e>(
+    expr: &'e reify_ast::Expr,
+    replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
+    bound: &[&'e str],
+) -> reify_ast::Expr {
+    use reify_ast::{Expr, ExprKind, MatchArm, MatchPattern, StringPart};
+
+    let sub = |e: &'e Expr| rewrite_free_idents(e, replace, bound);
+    let sub_box = |e: &'e Expr| Box::new(sub(e));
+    let sub_vec = |es: &'e [Expr]| -> Vec<Expr> { es.iter().map(sub).collect() };
+    let sub_under = |binders: &mut dyn Iterator<Item = &'e str>, e: &'e Expr| {
+        let inner: Vec<&'e str> = bound.iter().copied().chain(binders).collect();
+        rewrite_free_idents(e, replace, &inner)
+    };
+
+    let kind = match &expr.kind {
+        // ── the substitution site ────────────────────────────────────────
         ExprKind::Ident(name) => {
-            if let Some(replacement) = bindings.get(name) {
-                return replacement.clone();
+            if !bound.contains(&name.as_str())
+                && let Some(replacement) = replace(name, expr.span)
+            {
+                return replacement;
             }
             ExprKind::Ident(name.clone())
         }
 
-        // Compound variants — recurse into sub-expressions.
+        // ── binders ──────────────────────────────────────────────────────
+        ExprKind::Lambda { params, body } => ExprKind::Lambda {
+            params: params.clone(),
+            body: Box::new(sub_under(&mut params.iter().map(|p| p.name.as_str()), body)),
+        },
+        ExprKind::Quantifier {
+            kind,
+            variable,
+            variable_span,
+            collection,
+            predicate,
+        } => ExprKind::Quantifier {
+            kind: *kind,
+            variable: variable.clone(),
+            variable_span: *variable_span,
+            collection: sub_box(collection),
+            predicate: Box::new(sub_under(
+                &mut std::iter::once(variable.as_str()),
+                predicate,
+            )),
+        },
+        ExprKind::Match { discriminant, arms } => ExprKind::Match {
+            discriminant: sub_box(discriminant),
+            arms: arms
+                .iter()
+                .map(|arm| {
+                    let mut arm_binders = arm
+                        .patterns
+                        .iter()
+                        .flat_map(|p| match p {
+                            MatchPattern::VariantBind { binders, .. } => binders.as_slice(),
+                            MatchPattern::Wildcard | MatchPattern::Variant(_) => &[],
+                        })
+                        .map(|(_, local)| local.as_str());
+                    MatchArm {
+                        patterns: arm.patterns.clone(),
+                        body: sub_under(&mut arm_binders, &arm.body),
+                        span: arm.span,
+                    }
+                })
+                .collect(),
+        },
+
+        // ── leaves ───────────────────────────────────────────────────────
+        ExprKind::NumberLiteral { .. }
+        | ExprKind::QuantityLiteral { .. }
+        | ExprKind::StringLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::EnumAccess { .. }
+        | ExprKind::Undef => expr.kind.clone(),
+
+        // ── structural recursion ─────────────────────────────────────────
+        ExprKind::Auto { free, params } => ExprKind::Auto {
+            free: *free,
+            params: params.iter().map(|(n, v)| (n.clone(), sub(v))).collect(),
+        },
         ExprKind::BinOp { op, left, right } => ExprKind::BinOp {
             op: op.clone(),
-            left: Box::new(substitute_expr(left, bindings)),
-            right: Box::new(substitute_expr(right, bindings)),
+            left: sub_box(left),
+            right: sub_box(right),
         },
         ExprKind::UnOp { op, operand } => ExprKind::UnOp {
             op: op.clone(),
-            operand: Box::new(substitute_expr(operand, bindings)),
+            operand: sub_box(operand),
         },
         ExprKind::FunctionCall {
             name,
@@ -134,11 +205,11 @@ pub(crate) fn substitute_expr(
             arg_names,
         } => ExprKind::FunctionCall {
             name: name.clone(),
-            args: args.iter().map(|a| substitute_expr(a, bindings)).collect(),
+            args: sub_vec(args),
             arg_names: arg_names.clone(),
         },
         ExprKind::MemberAccess { object, member } => ExprKind::MemberAccess {
-            object: Box::new(substitute_expr(object, bindings)),
+            object: sub_box(object),
             member: member.clone(),
         },
         ExprKind::Conditional {
@@ -146,83 +217,27 @@ pub(crate) fn substitute_expr(
             then_branch,
             else_branch,
         } => ExprKind::Conditional {
-            condition: Box::new(substitute_expr(condition, bindings)),
-            then_branch: Box::new(substitute_expr(then_branch, bindings)),
-            else_branch: Box::new(substitute_expr(else_branch, bindings)),
+            condition: sub_box(condition),
+            then_branch: sub_box(then_branch),
+            else_branch: sub_box(else_branch),
         },
-        ExprKind::ListLiteral(items) => {
-            ExprKind::ListLiteral(items.iter().map(|i| substitute_expr(i, bindings)).collect())
+        ExprKind::ListLiteral(items) => ExprKind::ListLiteral(sub_vec(items)),
+        ExprKind::SetLiteral(items) => ExprKind::SetLiteral(sub_vec(items)),
+        ExprKind::MapLiteral(pairs) => {
+            ExprKind::MapLiteral(pairs.iter().map(|(k, v)| (sub(k), sub(v))).collect())
         }
-        ExprKind::SetLiteral(items) => {
-            ExprKind::SetLiteral(items.iter().map(|i| substitute_expr(i, bindings)).collect())
-        }
-        ExprKind::MapLiteral(pairs) => ExprKind::MapLiteral(
-            pairs
-                .iter()
-                .map(|(k, v)| (substitute_expr(k, bindings), substitute_expr(v, bindings)))
-                .collect(),
-        ),
         ExprKind::IndexAccess { object, index } => ExprKind::IndexAccess {
-            object: Box::new(substitute_expr(object, bindings)),
-            index: Box::new(substitute_expr(index, bindings)),
+            object: sub_box(object),
+            index: sub_box(index),
         },
-        ExprKind::Match { discriminant, arms } => ExprKind::Match {
-            discriminant: Box::new(substitute_expr(discriminant, bindings)),
-            arms: arms
-                .iter()
-                .map(|arm| MatchArm {
-                    patterns: arm.patterns.clone(),
-                    body: substitute_expr(&arm.body, bindings),
-                    span: arm.span,
-                })
-                .collect(),
-        },
-        // Lambda — remove params that shadow constraint param names to respect scoping.
-        ExprKind::Lambda { params, body } => {
-            let shadowed: std::collections::HashSet<&str> =
-                params.iter().map(|p| p.name.as_str()).collect();
-            let inner_bindings: HashMap<String, Expr> = bindings
-                .iter()
-                .filter(|(k, _)| !shadowed.contains(k.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            ExprKind::Lambda {
-                params: params.clone(),
-                body: Box::new(substitute_expr(body, &inner_bindings)),
-            }
-        }
-        // Quantifier — the bound variable shadows constraint params in the predicate.
-        ExprKind::Quantifier {
-            kind,
-            variable,
-            variable_span,
-            collection,
-            predicate,
-        } => {
-            // The collection expression is evaluated in the outer scope.
-            let sub_collection = substitute_expr(collection, bindings);
-            // The predicate is evaluated with the variable shadowing any same-named binding.
-            let inner_bindings: HashMap<String, Expr> = bindings
-                .iter()
-                .filter(|(k, _)| k.as_str() != variable.as_str())
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            ExprKind::Quantifier {
-                kind: *kind,
-                variable: variable.clone(),
-                variable_span: *variable_span,
-                collection: Box::new(sub_collection),
-                predicate: Box::new(substitute_expr(predicate, &inner_bindings)),
-            }
-        }
         ExprKind::AdHocSelector {
             base,
             selector,
             args,
         } => ExprKind::AdHocSelector {
-            base: Box::new(substitute_expr(base, bindings)),
+            base: sub_box(base),
             selector: selector.clone(),
-            args: args.iter().map(|a| substitute_expr(a, bindings)).collect(),
+            args: sub_vec(args),
         },
         ExprKind::Range {
             lower,
@@ -230,23 +245,19 @@ pub(crate) fn substitute_expr(
             lower_inclusive,
             upper_inclusive,
         } => ExprKind::Range {
-            lower: lower
-                .as_ref()
-                .map(|e| Box::new(substitute_expr(e, bindings))),
-            upper: upper
-                .as_ref()
-                .map(|e| Box::new(substitute_expr(e, bindings))),
+            lower: lower.as_deref().map(sub_box),
+            upper: upper.as_deref().map(sub_box),
             lower_inclusive: *lower_inclusive,
             upper_inclusive: *upper_inclusive,
         },
         ExprKind::QualifiedAccess { qualifier, member } => ExprKind::QualifiedAccess {
-            qualifier: Box::new(substitute_expr(qualifier, bindings)),
+            qualifier: sub_box(qualifier),
             member: member.clone(),
         },
         ExprKind::InstanceQualifiedAccess { object, qualified } => {
             ExprKind::InstanceQualifiedAccess {
-                object: Box::new(substitute_expr(object, bindings)),
-                qualified: Box::new(substitute_expr(qualified, bindings)),
+                object: sub_box(object),
+                qualified: sub_box(qualified),
             }
         }
         ExprKind::TraitMethodCall {
@@ -255,10 +266,10 @@ pub(crate) fn substitute_expr(
             method,
             args,
         } => ExprKind::TraitMethodCall {
-            object: Box::new(substitute_expr(object, bindings)),
+            object: sub_box(object),
             trait_name: trait_name.clone(),
             method: method.clone(),
-            args: args.iter().map(|a| substitute_expr(a, bindings)).collect(),
+            args: sub_vec(args),
         },
         ExprKind::TraitStaticCall {
             trait_name,
@@ -267,30 +278,26 @@ pub(crate) fn substitute_expr(
         } => ExprKind::TraitStaticCall {
             trait_name: trait_name.clone(),
             method: method.clone(),
-            args: args.iter().map(|a| substitute_expr(a, bindings)).collect(),
+            args: sub_vec(args),
         },
         ExprKind::VariantConstruct { name, fields } => ExprKind::VariantConstruct {
             name: name.clone(),
-            fields: fields
-                .iter()
-                .map(|(f, v)| (f.clone(), substitute_expr(v, bindings)))
-                .collect(),
+            fields: fields.iter().map(|(f, v)| (f.clone(), sub(v))).collect(),
         },
         ExprKind::InterpolatedString(parts) => ExprKind::InterpolatedString(
             parts
                 .iter()
-                .map(|p| match p {
-                    reify_ast::StringPart::Literal(s) => reify_ast::StringPart::Literal(s.clone()),
-                    reify_ast::StringPart::Hole(e) => {
-                        reify_ast::StringPart::Hole(Box::new(substitute_expr(e, bindings)))
-                    }
+                .map(|part| match part {
+                    StringPart::Literal(text) => StringPart::Literal(text.clone()),
+                    StringPart::Hole(e) => StringPart::Hole(sub_box(e)),
                 })
                 .collect(),
         ),
     };
+
     Expr {
-        kind: new_kind,
-        span,
+        kind,
+        span: expr.span,
     }
 }
 
@@ -381,29 +388,14 @@ fn emit_outside_match_collision(
     collisions.insert(name.to_string());
 }
 
-/// Returns `true` if the expression is a bare numeric literal **or** a negated numeric
-/// literal (e.g. `-5.0`, which the compiler lowers to `UnOp { Neg, Literal(5.0) }`).
-///
-/// Used by `check_param_default_type` to recognise the numeric-default idiom for
-/// dimensioned Scalar params (`param x : Length = 5.0`, `= -5.0`, `= 0`, etc.) while
-/// still letting compound expressions (e.g. `1.0/1m`) fall through to `type_compatible`.
-fn is_numeric_literal_expr(expr: &CompiledExpr) -> bool {
-    match &expr.kind {
-        CompiledExprKind::Literal(Value::Int(_) | Value::Real(_)) => true,
-        CompiledExprKind::UnOp {
-            op: UnOp::Neg,
-            operand,
-        } => {
-            matches!(
-                operand.kind,
-                CompiledExprKind::Literal(Value::Int(_) | Value::Real(_))
-            )
-        }
-        _ => false,
-    }
-}
-
 /// Cross-check a structure `param`'s declared type against its initializer's inferred type.
+///
+/// An explicitly annotated `Int` / `Scalar` param default must be `type_compatible`
+/// with the annotation, with no literal exemption: `param t : Length = 1.0` is
+/// rejected like any dimensionless initializer (reversal history: PRD
+/// dimensioned-construction-strictness §0.3). The conformance param-default entry
+/// defers to this check: a `true` verdict means the caller records the cell in a
+/// [`RejectedParamDefaults`], which that entry skips.
 ///
 /// Mirrors the analogous trait-let cross-check at `conformance/checker.rs:1813-1824`.
 /// Uses `type_compatible` (bidirectional; Int→Real widening; `Type::Error` anti-cascade)
@@ -411,8 +403,7 @@ fn is_numeric_literal_expr(expr: &CompiledExpr) -> bool {
 /// to avoid false positives on geometry/trait/structure-ref params.
 ///
 /// Called at the two authoritative param-with-default sites (top-level structure-param
-/// arm and port-member param arm).  NOT called at the ctor-lowering mirror pass
-/// (~entity.rs:4129-4161) which writes into `throwaway_diags` by design.
+/// arm and port-member param arm).
 ///
 /// `has_explicit_type` must be `param.type_expr.is_some()` at the call site.
 /// For an untyped param the compiler assigns a dimensionless-scalar inference
@@ -423,6 +414,7 @@ fn is_numeric_literal_expr(expr: &CompiledExpr) -> bool {
 /// declared-vs-initializer contract exists ONLY when the user actually wrote a
 /// type annotation; for an untyped param the cell type IS conceptually the
 /// initializer's type so there is nothing to validate.
+#[must_use]
 fn check_param_default_type(
     name: &str,
     declared: &Type,
@@ -430,17 +422,17 @@ fn check_param_default_type(
     default_expr: Option<&CompiledExpr>,
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
-) {
+) -> bool {
     // Gate: only cross-check when the user wrote an explicit `: Type` annotation.
     // For untyped params declared is only a dimensionless-scalar inference fallback
     // (not a user contract), so checking it would produce false positives.
     if !has_explicit_type {
-        return;
+        return false;
     }
     // Anti-cascade: if the declared type failed to resolve, a root-cause
     // diagnostic was already emitted; skip to avoid a confusing secondary one.
     if declared.is_error() {
-        return;
+        return false;
     }
     // Restrict to scalar-comparable types only.
     // Complex declared types (Geometry, TraitObject, Vector, Tensor, StructureRef,
@@ -450,53 +442,28 @@ fn check_param_default_type(
     // dimensionless `Type::Scalar { dimension }`, so it is already covered by the
     // `Type::Scalar { .. }` arm (there is no separate `Type::Real` variant).
     if !matches!(declared, Type::Int | Type::Scalar { .. }) {
-        return;
+        return false;
     }
     // No initializer — nothing to check.
     let Some(default) = default_expr else {
-        return;
+        return false;
     };
-    // `param x : Length = 1`, `= 0.5`, or `= -5.0` — whole-number, fractional, or
-    // negated numeric literal idiom.  A *numeric literal* (or negated literal) that is
-    // either an `Int` or a dimensionless scalar (a bare `Real`-typed literal, which under
-    // the real-dimensionless unification IS a dimensionless `Type::Scalar`) is accepted
-    // for any dimensioned Scalar param.
-    // This mirrors the Int→dimensionless-scalar widening that type_compatible already
-    // provides, extended one dimension further (any dimensionless literal accepted for
-    // a dimensioned Scalar):
-    //   - `param x : Length = 0`    → Int literal, accepted (whole-number idiom).
-    //   - `param x : Length = 0.5`  → dimensionless literal, accepted (fractional idiom).
-    //   - `param x : Length = -5.0` → negated literal (`UnOp::Neg` + `Literal`), accepted.
-    // Rejecting `= 0.5` while accepting `= 0` would be a surprising footgun since
-    // users routinely write fractional dimensionless defaults for dimensioned params.
-    //
-    // The guard is intentionally restricted to literal nodes (bare or negated; see
-    // `is_numeric_literal_expr`) so that compound expressions whose result_type happens
-    // to be dimensionless (e.g. `ratio * 2.0`, a BinOp Mul that infers dimensionless
-    // Scalar) still fall through to `type_compatible` and are correctly flagged.
-    // Note: `1.0/1m` is a BinOp Div that correctly infers `Scalar[1/m]` — it is not
-    // a literal and is flagged regardless of this guard.
-    if matches!(declared, Type::Scalar { .. })
-        && is_numeric_literal_expr(default)
-        && (matches!(default.result_type, Type::Int)
-            || matches!(&default.result_type, Type::Scalar { dimension } if dimension.is_dimensionless()))
-    {
-        return;
+    if type_compatible(declared, &default.result_type) {
+        return false;
     }
-    if !type_compatible(declared, &default.result_type) {
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "parameter '{}' declared `{}` but its initializer evaluates to `{}`; \
-                 declared type and initializer dimension must agree",
-                name, declared, default.result_type
-            ))
-            .with_code(DiagnosticCode::ParamDefaultTypeMismatch)
-            .with_label(DiagnosticLabel::new(
-                span,
-                "initializer dimension does not match declared type",
-            )),
-        );
-    }
+    diagnostics.push(
+        Diagnostic::error(format!(
+            "parameter '{}' declared `{}` but its initializer evaluates to `{}`; \
+             declared type and initializer dimension must agree",
+            name, declared, default.result_type
+        ))
+        .with_code(DiagnosticCode::ParamDefaultTypeMismatch)
+        .with_label(DiagnosticLabel::new(
+            span,
+            "initializer dimension does not match declared type",
+        )),
+    );
+    true
 }
 
 /// Cross-check a structure `let` binding's declared type against its initializer's
@@ -510,15 +477,14 @@ fn check_param_default_type(
 /// - `declared` is `Type::Int` or `Type::Scalar { .. }` (scalar-comparable restriction)
 /// - `declared` is NOT `Type::Error` (anti-cascade)
 /// - `rhs_is_collection_literal` is false (β owns the literal path)
-/// - RHS is NOT a numeric literal for a dimensioned Scalar (numeric-idiom guard)
-/// - `type_compatible(declared, &rhs.result_type)` returns false
+/// - `type_compatible(declared, &rhs.result_type)` returns false, with no literal
+///   exemption (PRD dimensioned-construction-strictness §0.3)
 ///
 /// Called at the two unchecked structure let sites:
 /// 1. structure-body let (entity.rs ~1916, after `fixup_option_none_for_let`)
 /// 2. port-member let (entity.rs ~2810, after `fixup_option_none_for_let`)
 ///
-/// NOT called at the skeleton/ctor-lowering let (`throwaway_diags`) or at
-/// trait-default-injected lets (those use `TypeMismatchForTraitMember`).
+/// NOT called at trait-default-injected lets (those use `TypeMismatchForTraitMember`).
 ///
 /// Engaged only when the let annotation resolves successfully (`expected_ty = Some`),
 /// so unresolved annotations (`let a : Bogus = 5`) remain silently tolerated.
@@ -555,18 +521,6 @@ fn check_let_annotation_type(
     if !matches!(declared, Type::Int | Type::Scalar { .. }) {
         return;
     }
-    // Numeric-literal idiom guard (mirrors check_param_default_type exactly):
-    // `let x : Length = 5`, `= 0.5`, or `= -5.0` — a bare/negated numeric literal
-    // that is an Int or a dimensionless scalar is accepted for any dimensioned Scalar
-    // declared type. Compound expressions (e.g. `ratio * 2.0`) are NOT literals and
-    // fall through to `type_compatible`.
-    if matches!(declared, Type::Scalar { .. })
-        && is_numeric_literal_expr(rhs)
-        && (matches!(rhs.result_type, Type::Int)
-            || matches!(&rhs.result_type, Type::Scalar { dimension } if dimension.is_dimensionless()))
-    {
-        return;
-    }
     if !type_compatible(declared, &rhs.result_type) {
         diagnostics.push(
             Diagnostic::error(format!(
@@ -596,47 +550,6 @@ fn expr_is_collection_literal(kind: &reify_ast::ExprKind) -> bool {
             | reify_ast::ExprKind::SetLiteral(_)
             | reify_ast::ExprKind::MapLiteral(_)
     )
-}
-
-/// Reject `Keyed<T>` in a value/param position (β escalation esc-3930-295, task 3931 γ).
-///
-/// `Keyed<T>` is a *sub-only* collection kind: it has no `Value::Keyed` form and is
-/// elaborated as one child entity per author-assigned key via a `SubComponentDecl`.
-/// Using it as the type of a `param`/`let` value cell is meaningless. If the resolved
-/// `cell_type` is `Type::Keyed(_)`, emit a clear compile-time Error at cell construction
-/// and poison the type to `Type::Error` (anti-cascade) so no Keyed value cell ever
-/// reaches the eval graph. This upgrades the eval-layer
-/// `is_representable_cell_type(Type::Keyed) == false` backstop (engine_eval.rs,
-/// `is_representable_cell_type_rejects_keyed`) to an actionable diagnostic.
-///
-/// The low-level type *resolver* stays position-blind by design — the guard is layered
-/// above it at this cell-construction site (see type_resolution.rs anchor test
-/// `resolve_parameterized_keyed_is_position_blind_value_guard_deferred`). Subs lower to
-/// `SubComponentDecl` (not value cells), so this cannot misfire on `sub x : Keyed<T>`.
-///
-/// Returns `true` and mutates `cell_type` to `Type::Error` when it fired.
-fn reject_keyed_value_position(
-    cell_type: &mut Type,
-    name: &str,
-    span: SourceSpan,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> bool {
-    if matches!(cell_type, Type::Keyed(_)) {
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "`Keyed<T>` is a sub-only collection kind; it cannot be used as the type \
-                 of value `{name}` — declare it as `sub {name} : Keyed<T>` instead"
-            ))
-            .with_label(DiagnosticLabel::new(
-                span,
-                "Keyed<T> in a value/param position",
-            )),
-        );
-        *cell_type = Type::Error;
-        true
-    } else {
-        false
-    }
 }
 
 /// Detect the E_OBJECTIVE_CONFLICT case (PRD §3.3/§6.3, task 4010).
@@ -851,22 +764,6 @@ fn dimension_display_name(dim: DimensionVector) -> String {
     }
 }
 
-/// Maps a param's `is_priv` flag to the compiled cell's `Visibility`:
-/// `priv param` → `Visibility::Private` (hidden from external dot-access,
-/// task #3978 δ); otherwise `Visibility::Public`. Shared by every
-/// `ValueCellDecl` construction site that lowers a param's visibility —
-/// top-level structure-param, port-member, guarded-block (`guards.rs`), and
-/// the structure-def skeleton pass — so the mapping can't drift between
-/// sites. `pub(crate)` so `guards.rs` can call it unqualified via the
-/// `pub(crate) use entity::*;` re-export in `lib.rs`.
-pub(crate) fn priv_flag_to_visibility(is_priv: bool) -> Visibility {
-    if is_priv {
-        Visibility::Private
-    } else {
-        Visibility::Public
-    }
-}
-
 /// # Shadowing
 ///
 /// `CompilationScope::register` (`scope.rs`) uses `HashMap::insert`, so a
@@ -884,7 +781,7 @@ pub(crate) fn compile_entity(
     structure: &EntityDefRef<'_>,
     entity_kind: EntityKind,
     enum_defs: &[reify_ir::EnumDef],
-    functions: &[CompiledFunction],
+    calls: crate::call_table::CallTable<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
@@ -905,188 +802,105 @@ pub(crate) fn compile_entity(
     pending_connect_auto_params: &mut Vec<PendingConnectAutoParam>,
     diagnostics: &mut Vec<Diagnostic>,
     compiled_templates: &[TopologyTemplate],
-    prelude_template_registry: &HashMap<String, &TopologyTemplate>,
-) -> TopologyTemplate {
+    // task 5867: the prelude-derived lookup tables. `prelude.ctor` is
+    // Structure-filtered and drives constructor lowering; `prelude.sub_target`
+    // is unfiltered and is read ONLY via `resolve_sub_target_template`, which
+    // also applies the `prelude.local_entity_names` shadowing guard. They
+    // travel bundled so the two same-typed maps cannot be transposed here; see
+    // `types::PreludeRegistries` for the full contract.
+    prelude: &PreludeRegistries<'_, '_>,
+) -> (TopologyTemplate, RejectedParamDefaults) {
+    let functions = calls.functions;
+    // task 5345: desugar inline geometry-query arguments into synthetic geometry
+    // lets BEFORE any `structure.members` walk (pass-1 registration, realization
+    // emission, value-cell compilation all read the shadowed list). Needs
+    // `functions` for `is_geometry_let`'s user-defined-geometry-fn guard, so it
+    // runs here — not the borrow-only `EntityDefRef` `From` impls. The common
+    // path (no inline geometry-query arg) clones no member: `desugar_…` returns
+    // `None`, and `structure` is left borrowing the caller.
+    //
+    // task 10037: a constraint-def instantiation's predicates are handed to the
+    // desugar already instantiated, by the same `instantiate_constraint_predicates`
+    // its expansion uses, so the rewrites the desugar records in
+    // `instantiation_hoists` are keyed by exactly what the expansion looks up.
+    // An instantiation that will not expand (unknown def, unbound required
+    // param) is not instantiated, so it hoists nothing and adds no cascading
+    // `unresolved name` noise to its own diagnostic.
+    let instantiate = |inst: &reify_ast::ConstraintInstDecl| {
+        let def = *constraint_def_registry.get(&inst.name)?;
+        unbound_required_params(def, &inst.args)
+            .next()
+            .is_none()
+            .then(|| instantiate_constraint_predicates(def, &inst.args))
+    };
+    // `query_only_names` is the EXACT set of synthetic `__geoq_<N>` names minted
+    // above; empty on the common (no-hoist) path. Realization lowering consults
+    // it to set `RealizationDecl::is_query_only` — see that field's docs for why
+    // a query-only realization must not displace real product geometry.
+    let (desugared_members, query_only_names, instantiation_hoists) =
+        match desugar_inline_geometry_query_args(structure.members, functions, &instantiate) {
+            Some(DesugaredMembers {
+                members,
+                query_only_names,
+                instantiation_hoists,
+            }) => (Some(members), query_only_names, instantiation_hoists),
+            None => (None, HashSet::new(), InstantiationHoists::default()),
+        };
+    let desugared_entity = desugared_members.as_ref().map(|members| EntityDefRef {
+        name: structure.name,
+        doc: structure.doc.clone(),
+        is_pub: structure.is_pub,
+        type_params: structure.type_params,
+        trait_bounds: structure.trait_bounds,
+        members: members.as_slice(),
+        annotations: structure.annotations,
+        pragmas: structure.pragmas,
+        span: structure.span,
+    });
+    let structure: &EntityDefRef = match desugared_entity.as_ref() {
+        Some(e) => e,
+        None => structure,
+    };
+
     let entity_name = structure.name;
-    // task 3540 (SIR-α): make `structure def` templates reachable at the
-    // expression-lowering site so `Foo()` can lower to a
-    // `StructureInstanceCtor` (esc-3540-177 RULING 1). Composition: prelude
-    // structure-defs first, then local already-compiled structure-defs
-    // (later entries shadow earlier — local definitions shadow prelude,
-    // matching Reify scoping). Declared BEFORE `scope` so it outlives the
-    // scope's borrow (drop order is reverse-declaration).
-    let entity_template_registry: HashMap<String, &TopologyTemplate> = prelude_template_registry
-        .iter()
-        .map(|(k, v)| (k.clone(), *v))
-        .chain(
-            compiled_templates
-                .iter()
-                .filter(|t| t.entity_kind == EntityKind::Structure)
-                .map(|t| (t.name.clone(), t)),
-        )
-        .collect();
+    // task 3540 (SIR-α): the ctor view `Foo()` lowers against
+    // (esc-3540-177 RULING 1), by the rule fn bodies use too:
+    // `name_env::overlay_local_templates`. Declared BEFORE `scope` so it
+    // outlives the scope's borrow (drop order is reverse-declaration).
+    let entity_template_registry: HashMap<String, &TopologyTemplate> =
+        crate::name_env::overlay_local_templates(prelude.ctor, compiled_templates);
     let mut scope = CompilationScope::new(entity_name);
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;
     scope.set_template_registry(&entity_template_registry);
+    scope.mark_pending_stubs(calls);
 
-    // Collect the set of trait names actually referenced by this structure's
-    // type-param bounds.  Only these traits need a (member_name → Type) map;
-    // the full trait_registry may be large and building a HashMap per trait for
-    // every entity would be avoidable allocation.
+    // The trait contracts of the module's scope: the trait member index for
+    // qualified access, the instance assoc-fn dispatch candidates, and
+    // type_param_bounds with the bound traits' member types for TypeParam
+    // member-access type resolution (task 4596). Only the traits this
+    // structure's type-param bounds reference need a (member_name → Type) map.
     let bound_trait_names: HashSet<&str> = structure
         .type_params
         .iter()
         .flat_map(|tp| tp.bounds.iter().map(|b| b.as_str()))
         .collect();
-
-    // Populate trait member index for qualified access resolution,
-    // and trait_member_types for TypeParam member-access type resolution (task 4596).
-    for (trait_name, compiled_trait) in trait_registry {
-        let mut members: HashSet<String> = compiled_trait
-            .required_members
+    let contracts = crate::trait_contracts::TraitContracts::build(
+        trait_registry,
+        crate::trait_contracts::ResolutionNames {
+            aliases: alias_registry,
+            structures: structure_names,
+            traits: trait_names,
+        },
+        |trait_name| bound_trait_names.contains(trait_name),
+    );
+    contracts.apply(
+        &mut scope,
+        structure
+            .type_params
             .iter()
-            .map(|m| m.name.clone())
-            .collect();
-        for default in &compiled_trait.defaults {
-            if let Some(n) = &default.name {
-                members.insert(n.clone());
-            }
-        }
-        scope.trait_members.insert(trait_name.clone(), members);
-
-        // Populate trait_assoc_fn_overloads: (trait, method) → Vec<CompiledAssocFnSig>
-        // so the `obj.(Trait::fn)(…)` dispatch arm (expr.rs, ε #3943) can resolve
-        // the correct overload by arg types and type the lowered call from the
-        // RESOLVED sig's return type — registration-order independent (the
-        // per-conformer CompiledFunction is injected into ctx.functions only by
-        // the post-entity pass).
-        //
-        // Required (bodyless) fns carry an already-resolved `CompiledAssocFnSig`
-        // (non-self params + return_type). Default-providing fns carry a raw
-        // `FnDef` whose params and return type are re-resolved here against a
-        // throwaway diagnostics sink (the trait fn was already compiled in
-        // `phase_traits`; re-reporting errors would double-diagnose).
-        //
-        // Accumulates ALL overloads into per-method Vecs (replaces the old
-        // name-keyed `assoc_fn_returns: HashMap<String, Type>` which was
-        // last-write-wins). Required fns and defaults with the same name push
-        // independently; the dispatch arm resolves by arity + param types.
-        let mut assoc_fn_overloads: HashMap<String, Vec<CompiledAssocFnSig>> = HashMap::new();
-        for req in &compiled_trait.required_members {
-            if let RequirementKind::Fn(sig) = &req.kind
-                && sig.has_self
-            {
-                assoc_fn_overloads
-                    .entry(sig.name.clone())
-                    .or_default()
-                    .push(sig.clone());
-            }
-        }
-        for default in &compiled_trait.defaults {
-            if let DefaultKind::Fn(fn_def) = &default.kind
-                && fn_def.params.iter().any(|p| p.is_self)
-            {
-                // Thread BOTH the fn's own type-params AND the trait's own
-                // type-params into the kinded resolution. A default fn whose
-                // declared return type references a TRAIT-level type-parameter
-                // (rather than a fn-level one) would otherwise resolve via
-                // `unwrap_or(Type::Error)` to `Type::Error` — silently mistyping
-                // the `obj.(Trait::fn)()` call site. Including the trait's params
-                // keeps such a return type a resolvable `Type::TypeParam`, matching
-                // how phase_traits resolved the fn's body. Required (bodyless) fns
-                // avoid this by reusing the already-resolved `sig.return_type`
-                // above; the default branch is the only one that re-resolves from
-                // the raw FnDef, so the trait params must be re-supplied here
-                // (reviewer amendment, correctness).
-                let fn_type_params: HashSet<String> = fn_def
-                    .type_params
-                    .iter()
-                    .map(|tp| tp.name.clone())
-                    .chain(compiled_trait.type_params.iter().map(|tp| tp.name.clone()))
-                    .collect();
-                let fn_dim_params: HashSet<String> = fn_def
-                    .type_params
-                    .iter()
-                    .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
-                    .map(|tp| tp.name.clone())
-                    .chain(
-                        compiled_trait
-                            .type_params
-                            .iter()
-                            .filter(|tp| tp.bounds.iter().any(|b| b.trait_ref.name == "Dimension"))
-                            .map(|tp| tp.name.clone()),
-                    )
-                    .collect();
-                let return_type = match &fn_def.return_type {
-                    Some(te) => resolve_type_expr_with_aliases_kinded(
-                        te,
-                        &fn_type_params,
-                        &fn_dim_params,
-                        alias_registry,
-                        &mut Vec::new(),
-                        structure_names,
-                        trait_names,
-                    )
-                    .unwrap_or(Type::Error),
-                    None => Type::dimensionless_scalar(),
-                };
-                // Resolve non-self param types for overload matching.
-                let params: Vec<Type> = fn_def
-                    .params
-                    .iter()
-                    .filter(|p| !p.is_self)
-                    .map(|p| {
-                        resolve_type_expr_with_aliases_kinded(
-                            &p.type_expr,
-                            &fn_type_params,
-                            &fn_dim_params,
-                            alias_registry,
-                            &mut Vec::new(),
-                            structure_names,
-                            trait_names,
-                        )
-                        .unwrap_or(Type::Error)
-                    })
-                    .collect();
-                assoc_fn_overloads
-                    .entry(fn_def.name.clone())
-                    .or_default()
-                    .push(CompiledAssocFnSig {
-                        name: fn_def.name.clone(),
-                        has_self: true,
-                        params,
-                        return_type,
-                    });
-            }
-        }
-        if !assoc_fn_overloads.is_empty() {
-            scope
-                .trait_assoc_fn_overloads
-                .insert(trait_name.clone(), assoc_fn_overloads);
-        }
-
-        // Build the (member_name → Type) map only for traits that appear in
-        // some type-param bound on this structure — avoids cloning every trait's
-        // value-bearing member types when they will never be queried.
-        if bound_trait_names.contains(trait_name.as_str()) {
-            let member_types: HashMap<String, Type> = compiled_trait
-                .value_bearing_members()
-                .map(|(name, ty)| (name.to_owned(), ty.clone()))
-                .collect();
-            scope
-                .trait_member_types
-                .insert(trait_name.clone(), member_types);
-        }
-    }
-
-    // Populate type_param_bounds so the TypeParam member-access branch (task 4596)
-    // can look up which bound traits a type-param carries.
-    for tp in structure.type_params.iter() {
-        scope
-            .type_param_bounds
-            .insert(tp.name.clone(), tp.bounds.clone());
-    }
+            .map(|tp| (tp.name.clone(), tp.bounds.clone())),
+    );
 
     let mut value_cells = Vec::new();
     let mut constraints = Vec::new();
@@ -1181,6 +995,26 @@ pub(crate) fn compile_entity(
     // is_selector_expr's Ident arm. Threaded into every is_geometry_let call
     // and into register_guarded_names. (task 4527)
     let mut known_selector_lets: HashSet<&str> = HashSet::new();
+    // Parallel to `known_geometry_lets`: tracks which let names are geometry-LIST
+    // lets — `[<geom>, ...]` or `generate(<int literal>, |i| <geom>)`. Each such
+    // let lowers to N sibling `RealizationDecl`s (one per element) that eval
+    // regroups into a single `Value::List` cell. Disjoint from
+    // `known_geometry_lets` by construction: `classify_geometry_list_let` only
+    // accepts shapes that `is_geometry_let` rejects, and the Let arm tries
+    // geometry-let FIRST. (task #5385)
+    //
+    // MEMBERSHIP ONLY — deliberately not a name→count map (review esc-5385-6).
+    // The element COUNT has exactly one source of truth,
+    // `scope.geometry_list_elements[name].len()`, which is what both the
+    // `"{list}#{k}"` name minting and the realization-emission loop below read.
+    // A second count here could drift from the elements actually emitted and
+    // silently desynchronise `geometry_realization_names` from `named_steps`.
+    let mut known_geometry_list_lets: HashSet<&str> = HashSet::new();
+    // Lets that plainly intend geometry-in-a-collection but cannot be statically
+    // unrolled (non-literal `generate` count, mixed-kind list literal). The Error
+    // is emitted once, here in pass 1; the name is recorded so pass 2 and the
+    // realization-emission loop both skip it and no cascade follows. (task #5385)
+    let mut rejected_geometry_list_lets: HashSet<&str> = HashSet::new();
     // Tracks cluster logical names already registered in this pre-pass so that a
     // second MatchArmDeclGroup with the same logical name is skipped wholesale.
     // Mirrors the dup-cluster check in compile_match_arm_decl_group (entity.rs:2038)
@@ -1300,17 +1134,14 @@ pub(crate) fn compile_entity(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Install the module's enum names as the ambient fallback set for type
-    // resolution of this structure's members (task 2998), so an enum may appear as
-    // an inner type arg of a parameterized builtin in a `param` type — e.g.
+    // Install the enums the module may name as the ambient fallback for type
+    // resolution of this structure's members (task 2998), so an enum may appear as an inner
+    // type arg of a parameterized builtin in a `param` type — e.g.
     // `target_quantity_of_interest : Option<QoIDescriptor>` in std.solver.elastic.
-    // Bare enum params (e.g. `element_order : ElementOrder`) already resolve via
-    // the `resolve_enum_type` None-path fallback below; this scope additionally
-    // covers the nested-in-builtin case the generic resolver cannot otherwise see.
+    // Bare enum params (e.g. `element_order : ElementOrder`) resolve through the
+    // same scope, which also holds a bare generic enum to R2(b)/R3.
     // Dropped at end of this function.
-    let _enum_scope = crate::type_resolution::EnumNameScope::new(
-        enum_defs.iter().map(|e| e.name.clone()).collect(),
-    );
+    let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
 
     for member in structure.members {
         match member {
@@ -1479,6 +1310,69 @@ pub(crate) fn compile_entity(
                     scope.has_geometry = true;
                     scope.register(&let_decl.name, Type::Geometry);
                     known_geometry_lets.insert(let_decl.name.as_str());
+                } else if let Some(shape) = classify_geometry_list_let(
+                    &let_decl.value,
+                    functions,
+                    &known_geometry_lets,
+                    &known_selector_lets,
+                ) {
+                    // Geometry-LIST let (task #5385). Classified AFTER the
+                    // geometry-let branch so the two stay disjoint, and
+                    // registered as `List<Geometry>` rather than the
+                    // `List<Real>` the ordinary list-helper return-type ladder
+                    // would infer from the (deliberately mis-typed) geometry
+                    // constructor call in the body.
+                    scope.has_geometry = true;
+                    scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
+                    // Unroll ONCE, here, and cache the elements on the scope.
+                    // Three consumers read them — the realization-emission
+                    // loop, `expr.rs`'s `.count` fold, and `union_all`'s list
+                    // expansion — so expanding once keeps them in lockstep AND
+                    // fires the element-cap diagnostic exactly once.
+                    //
+                    // Pass 1 is the right home because the value-cell pass that
+                    // compiles `<list>.count` runs BEFORE the emission loop.
+                    match expand_geometry_list_elements(
+                        &let_decl.value,
+                        &shape,
+                        let_decl.span,
+                        diagnostics,
+                    ) {
+                        Some(elements) => {
+                            scope
+                                .geometry_list_elements
+                                .insert(let_decl.name.clone(), std::rc::Rc::new(elements));
+                            known_geometry_list_lets.insert(let_decl.name.as_str());
+                        }
+                        None => {
+                            // Over the element cap — the Error is already
+                            // reported. Route the let out entirely so nothing
+                            // is half-lowered (a cell promising elements no
+                            // realization will ever produce).
+                            rejected_geometry_list_lets.insert(let_decl.name.as_str());
+                            scope.geometry_list_rejected.insert(let_decl.name.clone());
+                        }
+                    }
+                } else if diagnose_unsupported_geometry_list(
+                    &let_decl.value,
+                    functions,
+                    &known_geometry_lets,
+                    &known_selector_lets,
+                    diagnostics,
+                ) {
+                    // The Error is already reported. Register the name at its
+                    // evident intended type so downstream references type-check
+                    // rather than cascade a second, unrelated diagnostic.
+                    //
+                    // The type registration alone is NOT enough for the
+                    // boolean folds: `resolve_geometry_list_arg` would find
+                    // `List<…>` with no cached elements and report "not a
+                    // geometry list", pointing at the fold instead of at the
+                    // real defect. `geometry_list_rejected` is what actually
+                    // makes the claim above true (review esc-5385-3).
+                    scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
+                    rejected_geometry_list_lets.insert(let_decl.name.as_str());
+                    scope.geometry_list_rejected.insert(let_decl.name.clone());
                 } else {
                     // We'll register with a placeholder type; the actual type will
                     // be determined when we compile the expression. For now, use Real.
@@ -1599,6 +1493,7 @@ pub(crate) fn compile_entity(
                     match_arm_cluster_logical_names.insert(logical_name.to_string(), m.span);
                 }
 
+                let mut arm_children = Vec::with_capacity(m.arms.len());
                 for arm in &m.arms {
                     match &*arm.member {
                         reify_ast::MemberDecl::Sub(sub) => {
@@ -1614,9 +1509,17 @@ pub(crate) fn compile_entity(
                             // (task 2373) is now handled inside compile_match_arm_decl_group,
                             // atomically with register_match_arm_group — moved from here in task 2872
                             // to close the orphan-entry bug on any early-return rejection path.
-                            if let Some(child_tmpl) =
-                                find_template(compiled_templates, &sub.structure_name)
-                            {
+                            // task 5867: module-first, prelude-fallback — same
+                            // rule as the plain-`Sub` pre-pass below. A bare
+                            // `find_template` here is module-only, so an arm sub
+                            // targeting a prelude template (`A => sub s :
+                            // DisplayStyle`) left every map below unpopulated.
+                            let child_tmpl = resolve_sub_target_template(
+                                compiled_templates,
+                                prelude,
+                                &sub.structure_name,
+                            );
+                            if let Some(child_tmpl) = child_tmpl {
                                 scope.sub_structure_traits.insert(
                                     sub.structure_name.clone(),
                                     child_tmpl.trait_bounds.clone(),
@@ -1625,7 +1528,7 @@ pub(crate) fn compile_entity(
                                 // keys for the task 3941 ζ dispatch conformance gate.
                                 scope.sub_assoc_fn_keys.insert(
                                     sub.structure_name.clone(),
-                                    assoc_fn_key_set_from_template(child_tmpl),
+                                    crate::trait_contracts::assoc_fn_keys(child_tmpl),
                                 );
                                 scope.sub_member_types.insert(
                                     sub.name.clone(),
@@ -1637,8 +1540,10 @@ pub(crate) fn compile_entity(
                                     realization_name_set_from_template(child_tmpl),
                                 );
                             }
+                            arm_children.push(child_tmpl);
                         }
                         other => {
+                            arm_children.push(None);
                             // suggestion 6: only 'sub' arms are supported in task 2372.
                             // Param/Let arms are explicitly rejected here so they are never
                             // inserted into scope.names — preserving the cluster-isolation
@@ -1660,6 +1565,23 @@ pub(crate) fn compile_entity(
                                 )),
                             );
                         }
+                    }
+                }
+
+                // The maps read to REJECT a dotted connect endpoint — direction
+                // (#7175) and existence (#7880) — are folded over every arm's
+                // child rather than last-write-wins like the per-arm maps above:
+                // no single arm can answer for the cluster. A `None` arm (child
+                // unresolvable, or not a `sub`) reads as "not resolvable here".
+                if let Some(logical_name) = maybe_logical_name {
+                    scope.sub_port_directions.insert(
+                        logical_name.to_string(),
+                        cluster_port_directions(&arm_children),
+                    );
+                    if let Some(names) = cluster_declared_member_names(&arm_children) {
+                        scope
+                            .sub_declared_member_names
+                            .insert(logical_name.to_string(), names);
                     }
                 }
             }
@@ -1750,10 +1672,19 @@ pub(crate) fn compile_entity(
                     .sub_component_types
                     .insert(sub.name.clone(), effective_structure_name.clone());
                 // Single lookup: handle deprecation, sub_structure_traits, and
-                // sub_member_types in one pass over compiled_templates.
-                if let Some(child_tmpl) =
-                    find_template(compiled_templates, &effective_structure_name)
-                {
+                // sub_member_types in one pass over the sub-target templates.
+                //
+                // task 5867: module-first, prelude-fallback. A bare
+                // `find_template` here is module-only, so for a prelude-typed
+                // sub (`sub tol = DimensionalTolerance(…)`) none of the maps
+                // below were populated while `sub_component_types` above always
+                // was — the "forward-declared" shape that makes a relaying
+                // `let` lower to a `RealizationDecl` instead of a value cell.
+                if let Some(child_tmpl) = resolve_sub_target_template(
+                    compiled_templates,
+                    prelude,
+                    &effective_structure_name,
+                ) {
                     // Deprecation check: warn if the referenced structure is @deprecated.
                     if let Some(msg) = deprecation_message(&child_tmpl.annotations) {
                         emit_deprecation_warning(
@@ -1778,7 +1709,7 @@ pub(crate) fn compile_entity(
                     // (StructureRef name == the element structure for `coll["k"]`).
                     scope.sub_assoc_fn_keys.insert(
                         effective_structure_name.clone(),
-                        assoc_fn_key_set_from_template(child_tmpl),
+                        crate::trait_contracts::assoc_fn_keys(child_tmpl),
                     );
                     // Populate sub_member_types for self.sub.member resolution.
                     // After GHR-γ (task 3605): geometry-typed params now appear in
@@ -1788,6 +1719,19 @@ pub(crate) fn compile_entity(
                     scope
                         .sub_member_types
                         .insert(sub.name.clone(), member_type_map_from_template(child_tmpl));
+                    // Populate sub_port_directions so a dotted connect endpoint
+                    // (`e1.p`) can be direction-checked against the child's own
+                    // declaration (task #7175). Keyed on the SUB name, like
+                    // sub_member_types — connect.rs resolves from the endpoint's
+                    // base segment, which is the sub name, not the structure name.
+                    scope.sub_port_directions.insert(
+                        sub.name.clone(),
+                        port_direction_map_from_template(child_tmpl),
+                    );
+                    scope.sub_declared_member_names.insert(
+                        sub.name.clone(),
+                        declared_member_names_from_template(child_tmpl),
+                    );
                     // Populate sub_realization_names for cross-sub geometry diagnostic.
                     scope.sub_realization_names.insert(
                         sub.name.clone(),
@@ -1805,17 +1749,24 @@ pub(crate) fn compile_entity(
                                 Vec::with_capacity(group.arms.len());
                             for arm in &group.arms {
                                 if let Type::StructureRef(arm_struct) = &arm.arm_type {
+                                    // task 5867: module-first, prelude-fallback,
+                                    // so an arm type defined in the prelude does
+                                    // not yield an empty member map here.
                                     let arm_members: BTreeMap<String, Type> =
-                                        find_template(compiled_templates, arm_struct)
-                                            .map(|t| {
-                                                t.value_cells
-                                                    .iter()
-                                                    .map(|vc| {
-                                                        (vc.id.member.clone(), vc.cell_type.clone())
-                                                    })
-                                                    .collect()
-                                            })
-                                            .unwrap_or_default();
+                                        resolve_sub_target_template(
+                                            compiled_templates,
+                                            prelude,
+                                            arm_struct,
+                                        )
+                                        .map(|t| {
+                                            t.value_cells
+                                                .iter()
+                                                .map(|vc| {
+                                                    (vc.id.member.clone(), vc.cell_type.clone())
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
                                     per_arm.push((arm_struct.clone(), arm_members));
                                 } else {
                                     // Non-StructureRef arm types are not produced in v0.1;
@@ -1916,6 +1867,7 @@ pub(crate) fn compile_entity(
         check_trait_conformance(
             structure,
             trait_registry,
+            prelude.trait_home_enums,
             structure_names,
             trait_names,
             &mut scope,
@@ -1923,7 +1875,7 @@ pub(crate) fn compile_entity(
             &mut constraints,
             &mut constraint_index,
             enum_defs,
-            functions,
+            calls,
             alias_registry,
             // task 4497: the real file-level ambient-default table threaded from
             // entities_phase. Top-level structures resolve at file scope (DD6 →
@@ -2037,6 +1989,7 @@ pub(crate) fn compile_entity(
     // merged order is true source order — the "newest member" (last) is the most
     // recently declared, which ζ's conflict attribution flags as primary.
     let mut relations: Vec<CompiledExpr> = Vec::new();
+    let mut rejected_param_defaults = RejectedParamDefaults::default();
     for member in structure.members {
         match member {
             // Member-level `relate {}` enforcement (E_RELATE_EXPECTS_RELATION,
@@ -2044,6 +1997,14 @@ pub(crate) fn compile_entity(
             // `sub … at … where {}` twin runs the SAME check in the
             // `MemberDecl::Sub` arm below. ζ (task 4386) threads the compiled
             // relations onto `TopologyTemplate.relations` for the relate-solve.
+            // A member-level `sketch { … }` block: rejected loudly, once per
+            // block, until constrained-2d-sketch γ — see `sketch_unsupported`.
+            reify_ast::MemberDecl::Sketch(sketch) => {
+                diagnostics.push(sketch_unsupported::diagnostic(sketch.span));
+            }
+            // Refused once per line, wherever it is written, by
+            // `compile_builder::purpose_application`.
+            reify_ast::MemberDecl::PurposeApplication(_) => {}
             reify_ast::MemberDecl::Relate(relate) => {
                 relations.extend(check_relate_relations(
                     &relate.relations,
@@ -2086,6 +2047,7 @@ pub(crate) fn compile_entity(
                 validate_solver_hint_collections(&solver_hints, &scope, functions, diagnostics);
 
                 let visibility = priv_flag_to_visibility(param.is_priv);
+                let mut default_rejected = false;
                 let decl = build_param_value_cell_decl(
                     id,
                     auto_free,
@@ -2118,7 +2080,7 @@ pub(crate) fn compile_entity(
                         // Site 1: top-level structure-param declared-vs-initializer check.
                         // Pass `param.type_expr.is_some()` to suppress the check for
                         // untyped params whose cell_type is only a dimensionless-scalar fallback.
-                        check_param_default_type(
+                        default_rejected = check_param_default_type(
                             &param.name,
                             ct,
                             param.type_expr.is_some(),
@@ -2130,6 +2092,9 @@ pub(crate) fn compile_entity(
                         default_expr
                     },
                 );
+                if default_rejected {
+                    rejected_param_defaults.record(&decl);
+                }
 
                 if let Some(wc) = &param.where_clause {
                     compile_per_decl_guard(
@@ -2174,6 +2139,60 @@ pub(crate) fn compile_entity(
                 // geometry lets from its own guarded-member compilation, unchanged by
                 // this task — a guarded geometry let has no backing realization to
                 // mint against).
+                // A geometry-list let that pass 1 REJECTED emits neither a
+                // value cell nor realizations: its Error is already on the
+                // diagnostics list, and lowering half of it would only add
+                // downstream noise. (task #5385)
+                if rejected_geometry_list_lets.contains(let_decl.name.as_str()) {
+                    continue;
+                }
+
+                // Geometry-LIST let (task #5385): emits a `List<Geometry>`
+                // value cell here, alongside the N sibling `RealizationDecl`s
+                // the emission loop below produces. Exactly the geometry-let
+                // pair-shape above, one level up: the cell's Value is
+                // authoritative only AFTER `post_process_geometry_handle_cells`
+                // regroups those realizations' handles back into a list.
+                //
+                // `cell_type` is set EXPLICITLY, for the same reason the
+                // geometry-let arm sets `Type::Geometry` explicitly — the
+                // general expression compiler types geometry-function calls as
+                // dimensionless scalars, so the inferred type here would be
+                // `List<Real>`. Pass 1 already registered the name as
+                // `List<Geometry>` in scope; do NOT re-register it.
+                if known_geometry_list_lets.contains(let_decl.name.as_str()) {
+                    let id = ValueCellId::new(entity_name, &let_decl.name);
+
+                    let lowered_annotations = lower_annotations(&let_decl.annotations, diagnostics);
+                    validate_annotations(&lowered_annotations, "let", diagnostics);
+                    let solver_hints = extract_solver_hints(&lowered_annotations, diagnostics);
+                    validate_solver_hint_collections(&solver_hints, &scope, functions, diagnostics);
+
+                    let list_geometry = Type::List(Box::new(Type::Geometry));
+                    let compiled_expr = compile_expr_with_expected(
+                        &let_decl.value,
+                        &scope,
+                        enum_defs,
+                        functions,
+                        diagnostics,
+                        Some(&list_geometry),
+                    );
+
+                    value_cells.push(ValueCellDecl {
+                        id,
+                        kind: ValueCellKind::Let,
+                        // Internal-only, matching the geometry-let arm below.
+                        visibility: Visibility::Private,
+                        is_aux: let_decl.is_aux,
+                        cell_type: list_geometry,
+                        default_expr: Some(compiled_expr),
+                        solver_hints,
+                        span: let_decl.span,
+                    });
+
+                    continue;
+                }
+
                 if is_geometry_let(
                     &let_decl.value,
                     functions,
@@ -2218,74 +2237,30 @@ pub(crate) fn compile_entity(
                 // reusing the same M3 resolution path as `param m : Length = auto` (§4.4 invariant).
                 // An untyped `let m = auto` is rejected: a solver cell needs a declared type.
                 if let Some(free) = extract_auto_free(&let_decl.value) {
-                    let mut cell_type = match &let_decl.type_expr {
-                        None => {
-                            diagnostics.push(
-                                Diagnostic::error(
-                                    "auto let binding requires a type annotation: \
-                                     use `let <name> : <Type> = auto`",
-                                )
-                                .with_label(DiagnosticLabel::new(
-                                    let_decl.span,
-                                    "missing type annotation for auto let",
-                                )),
-                            );
-                            continue;
-                        }
-                        Some(type_expr) => {
-                            match resolve_type_expr_with_aliases(
-                                type_expr,
-                                &type_param_names,
-                                alias_registry,
-                                diagnostics,
-                                structure_names,
-                                trait_names,
-                            ) {
-                                Some(t) => t,
-                                None => continue, // error already emitted by resolver
-                            }
-                        }
-                    };
-
-                    // Reject `Keyed<T>` in a let value position (esc-3930-295, task 3931 γ):
-                    // poisoned to `Type::Error` so no Keyed value cell reaches the eval graph.
-                    reject_keyed_value_position(
-                        &mut cell_type,
+                    let Some(cell_type) = resolve_auto_let_cell_type(
                         &let_decl.name,
+                        let_decl.type_expr.as_ref(),
                         let_decl.span,
+                        &type_param_names,
+                        alias_registry,
+                        structure_names,
+                        trait_names,
                         diagnostics,
-                    );
-
-                    let id = ValueCellId::new(entity_name, &let_decl.name);
-                    let visibility = if let_decl.is_pub {
-                        Visibility::Public
-                    } else {
-                        Visibility::Private
+                    ) else {
+                        continue;
                     };
-
-                    let lowered_annotations = lower_annotations(&let_decl.annotations, diagnostics);
-                    validate_annotations(&lowered_annotations, "let", diagnostics);
-                    crate::annotations::display::validate_display_dimension(
-                        &lowered_annotations,
-                        &cell_type,
+                    let decl = build_auto_let_value_cell_decl(
+                        entity_name,
+                        let_decl,
+                        free,
+                        cell_type,
+                        &scope,
+                        functions,
                         diagnostics,
                     );
-                    let solver_hints = extract_solver_hints(&lowered_annotations, diagnostics);
-                    validate_solver_hint_collections(&solver_hints, &scope, functions, diagnostics);
 
                     // Register in scope so subsequent constraints referencing this name type-check.
-                    scope.register(&let_decl.name, cell_type.clone());
-
-                    let decl = ValueCellDecl {
-                        id,
-                        kind: ValueCellKind::Auto { free },
-                        visibility,
-                        is_aux: let_decl.is_aux,
-                        cell_type,
-                        default_expr: None,
-                        solver_hints,
-                        span: let_decl.span,
-                    };
+                    scope.register(&let_decl.name, decl.cell_type.clone());
 
                     if let Some(wc) = &let_decl.where_clause {
                         compile_per_decl_guard(
@@ -3400,6 +3375,7 @@ pub(crate) fn compile_entity(
                             // so thread `param.is_priv` through instead of hardcoding
                             // Public — mirrors Site 1 (#5161).
                             let visibility = priv_flag_to_visibility(param.is_priv);
+                            let mut default_rejected = false;
                             let decl = build_param_value_cell_decl(
                                 id,
                                 auto_free,
@@ -3427,7 +3403,7 @@ pub(crate) fn compile_entity(
                                     // Site 2: port-member param declared-vs-initializer check.
                                     // Pass `param.type_expr.is_some()` to suppress the check for
                                     // untyped params whose cell_type is only a dimensionless-scalar fallback.
-                                    check_param_default_type(
+                                    default_rejected = check_param_default_type(
                                         &param.name,
                                         ct,
                                         param.type_expr.is_some(),
@@ -3439,6 +3415,9 @@ pub(crate) fn compile_entity(
                                     default_expr
                                 },
                             );
+                            if default_rejected {
+                                rejected_param_defaults.record(&decl);
+                            }
                             port_members.push(decl);
                         }
                         reify_ast::MemberDecl::Let(let_decl) => {
@@ -3612,8 +3591,8 @@ pub(crate) fn compile_entity(
                     functions,
                     trait_registry,
                 };
-                // Desugar chain into pairwise Forward connections
-                for pair in chain_decl.elements.windows(2) {
+                // Desugar chain into pairwise Forward connections.
+                for (source, dest) in chain_hops(&ctx, &chain_decl.elements, diagnostics) {
                     let mut acc = ConnectAccumulator {
                         constraints: &mut constraints,
                         constraint_index: &mut constraint_index,
@@ -3626,9 +3605,9 @@ pub(crate) fn compile_entity(
                     compile_connection(
                         &ctx,
                         &ConnectInput {
-                            left_expr: &pair[0],
+                            left_expr: &source,
                             operator: reify_ast::ConnectOp::Forward,
-                            right_expr: &pair[1],
+                            right_expr: &dest,
                             connector_type: None,
                             params: &[],
                             port_mappings: &[],
@@ -3654,6 +3633,7 @@ pub(crate) fn compile_entity(
                     ci,
                     entity_name,
                     constraint_def_registry,
+                    &instantiation_hoists,
                     &mut scope,
                     enum_defs,
                     functions,
@@ -3700,6 +3680,7 @@ pub(crate) fn compile_entity(
                     &type_param_names,
                     &clusters_with_outside_collision,
                     compiled_templates,
+                    prelude,
                 );
             }
         }
@@ -3822,6 +3803,35 @@ pub(crate) fn compile_entity(
         }
     };
 
+    // Sibling of `geometry_realization_member_name` for geometry-LIST lets
+    // (task #5385), which lower to N realizations rather than one — hence a
+    // `Vec` rather than an `Option`. Same lockstep obligation: the emission
+    // loop below MUST mint exactly these names, or `geometry_realization_names`
+    // and eval's `named_steps` drift apart.
+    //
+    // Both sides therefore read ONE count — `scope.geometry_list_elements[name]`,
+    // the elements pass 1 unrolled — rather than a separately-stored length that
+    // could drift from them (review esc-5385-6). Computed eagerly into a Vec so
+    // the immutable borrow of `scope` ends before the insertion loop below takes
+    // it mutably.
+    //
+    // The synthetic `"{list}#{k}"` names cannot collide with a user identifier
+    // (`#` is not an identifier character) and cannot be written in source, so
+    // they never resolve a `GeomRef::Sub`. They are registered anyway so this
+    // set stays exactly the set of names with `named_steps` entries at eval.
+    let geometry_list_realization_member_names: Vec<String> = structure
+        .members
+        .iter()
+        .filter_map(|member| match member {
+            reify_ast::MemberDecl::Let(let_decl) => scope
+                .geometry_list_elements
+                .get(let_decl.name.as_str())
+                .map(|elements| (let_decl.name.clone(), elements.len())),
+            _ => None,
+        })
+        .flat_map(|(name, len)| (0..len).map(move |k| format!("{name}#{k}")))
+        .collect();
+
     // Populate geometry_realization_names via the shared helper before the
     // emission loop so forward references (a later member's arg naming an
     // earlier sibling) are already in scope when their compilation runs.
@@ -3829,6 +3839,9 @@ pub(crate) fn compile_entity(
         if let Some(name) = geometry_realization_member_name(member) {
             scope.geometry_realization_names.insert(name);
         }
+    }
+    for name in geometry_list_realization_member_names {
+        scope.geometry_realization_names.insert(name);
     }
 
     let mut realizations = Vec::new();
@@ -3840,6 +3853,81 @@ pub(crate) fn compile_entity(
     // that will have `named_steps[name]` entries at eval time.
     for member in structure.members {
         match member {
+            // Geometry-LIST let (task #5385): statically unroll the initializer
+            // and emit ONE realization per element, named `"{list}#{k}"` and
+            // tagged with its `GeometryListBinding` so eval can regroup the
+            // handles into a single `Value::List` cell. Placed before the
+            // single-geometry arm to mirror the pass-1 classification order;
+            // the two predicates are disjoint either way.
+            reify_ast::MemberDecl::Let(let_decl)
+                if known_geometry_list_lets.contains(let_decl.name.as_str()) =>
+            {
+                // Elements were unrolled once in pass 1 and cached on the
+                // scope; cloned here only to release the `&scope` borrow that
+                // `compile_geometry_call` needs mutably-adjacent below.
+                let elements = scope
+                    .geometry_list_elements
+                    .get(let_decl.name.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                for (k, element) in elements.iter().enumerate() {
+                    if let Some(ops) = compile_geometry_call(
+                        element,
+                        &scope,
+                        enum_defs,
+                        functions,
+                        diagnostics,
+                        0,
+                        &geometry_lets,
+                        &mut HashSet::new(),
+                        // Task #5665's sink, threaded exactly as the two
+                        // sibling arms below thread it: this arm walks
+                        // `structure.members`, so a geometry-LIST let here is
+                        // always TOP-LEVEL and its elements' synthesized
+                        // predicates belong on the entity's flat `constraints`,
+                        // never in a `where`/`else` arm.
+                        //
+                        // The elements also re-compile inside a
+                        // `union_all(<list>)` fold (geometry_boolean.rs), which
+                        // is handed a sink over this SAME vec. That is the exact
+                        // shape `GeometryConstraintSink::push` deduplicates on —
+                        // `(arm vec, span, content_hash)` — so one source
+                        // element still synthesizes one constraint.
+                        &mut GeometryConstraintSink::new(
+                            entity_name,
+                            &mut constraints,
+                            &mut constraint_index,
+                        ),
+                    ) {
+                        realizations.push(RealizationDecl {
+                            id: RealizationNodeId::new(entity_name, realization_index),
+                            name: Some(format!("{}#{}", let_decl.name, k)),
+                            is_aux: let_decl.is_aux,
+                            // Never the hoist's scaffolding, unlike the sibling
+                            // single-geometry arm below which must consult
+                            // `query_only_names`: `is_hoistable_query_call`
+                            // mints a `__geoq_<N>` let only when its argument
+                            // satisfies `is_geometry_let`, and the geometry-list
+                            // classifier is DISJOINT from that predicate
+                            // (geometry_list.rs, `bare_geometry_call_is_not_a_list_let`).
+                            is_query_only: false,
+                            list_binding: Some(GeometryListBinding {
+                                list_name: let_decl.name.clone(),
+                                index: k,
+                                // The COMPILE-TIME count, not the emitted
+                                // count: the `if let Some(ops)` above drops an
+                                // element silently, and eval's all-or-nothing
+                                // check must notice that rather than accept a
+                                // complete-looking shorter list.
+                                len: elements.len(),
+                            }),
+                            operations: ops,
+                            span: let_decl.span,
+                        });
+                        realization_index += 1;
+                    }
+                }
+            }
             reify_ast::MemberDecl::Let(let_decl)
                 if is_geometry_let(
                     &let_decl.value,
@@ -3857,11 +3945,22 @@ pub(crate) fn compile_entity(
                     0,
                     &geometry_lets,
                     &mut HashSet::new(),
+                    &mut GeometryConstraintSink::new(
+                        entity_name,
+                        &mut constraints,
+                        &mut constraint_index,
+                    ),
                 ) {
                     realizations.push(RealizationDecl {
                         id: RealizationNodeId::new(entity_name, realization_index),
                         name: Some(let_decl.name.clone()),
                         is_aux: let_decl.is_aux,
+                        // task 5345: a hoisted `__geoq_<N>` arg is measurement
+                        // scaffolding, not a body. Keyed off the desugarer's
+                        // exact minted-name set, so a user-authored member that
+                        // happens to share the prefix stays product geometry.
+                        is_query_only: query_only_names.contains(&let_decl.name),
+                        list_binding: None,
                         operations: ops,
                         span: let_decl.span,
                     });
@@ -3883,6 +3982,11 @@ pub(crate) fn compile_entity(
                         0,
                         &geometry_lets,
                         &mut HashSet::new(),
+                        &mut GeometryConstraintSink::new(
+                            entity_name,
+                            &mut constraints,
+                            &mut constraint_index,
+                        ),
                     )
                 {
                     realizations.push(RealizationDecl {
@@ -3890,6 +3994,9 @@ pub(crate) fn compile_entity(
                         name: Some(param.name.clone()),
                         // Solid-typed params carry no `aux` modifier in the grammar.
                         is_aux: false,
+                        // The hoist only ever mints `Let` members, never params.
+                        is_query_only: false,
+                        list_binding: None,
                         operations: ops,
                         span: param.span,
                     });
@@ -3914,9 +4021,17 @@ pub(crate) fn compile_entity(
                     realizations: &mut realizations,
                     realization_index: &mut realization_index,
                     diagnostics,
+                    constraints: &mut constraints,
+                    next_constraint_index: &mut constraint_index,
+                    guarded_groups: &mut guarded_groups,
                 };
-                emit_guarded_geometry_realizations(&g.members, &deps, &mut sink);
-                emit_guarded_geometry_realizations(&g.else_members, &deps, &mut sink);
+                emit_guarded_geometry_realizations(&g.members, &deps, &mut sink, GuardArm::Where);
+                emit_guarded_geometry_realizations(
+                    &g.else_members,
+                    &deps,
+                    &mut sink,
+                    GuardArm::Else,
+                );
             }
             _ => {}
         }
@@ -4296,7 +4411,11 @@ pub(crate) fn compile_entity(
         Some(obj_set)
     };
 
-    TopologyTemplate {
+    debug_assert!(
+        parents_precede_nested(&guarded_groups),
+        "guarded_groups of `{entity_name}` must list every group before the groups nested in it"
+    );
+    let template = TopologyTemplate {
         name: entity_name.to_string(),
         doc: structure.doc.clone(),
         entity_kind,
@@ -4339,7 +4458,8 @@ pub(crate) fn compile_entity(
         // is keyed by (trait_name, type_name) with the structure-provided or
         // trait-default resolved Type.
         assoc_types: structure_assoc_types,
-    }
+    };
+    (template, rejected_param_defaults)
 }
 
 /// Build the `member_name → Type` map for a child `TopologyTemplate`.
@@ -4410,23 +4530,103 @@ fn realization_name_set_from_template(tmpl: &TopologyTemplate) -> BTreeSet<Strin
         .collect()
 }
 
-/// Collect the `(declaring_trait, fn_name)` keys of a conformer template's
-/// instance associated functions — the exact set the post-entity registration
-/// pass emits a per-conformer symbol for (task 3941 ζ).
+/// Build the `port_name → declared direction` map for a child `TopologyTemplate`.
 ///
 /// Mirrors `member_type_map_from_template` / `realization_name_set_from_template`:
 /// a category-specific projection of the child template, copied into the parent's
-/// `CompilationScope` during the Sub pre-pass so the `TraitMethodCall` dispatch arm
-/// can verify the receiver's conformer genuinely provides the called assoc fn
-/// before lowering to its symbol (otherwise a non-conformance lowers to an
-/// unregistered symbol → silent `Value::Undef`). Keyed by `CompiledAssocFn.trait_name`
-/// (the declaring trait, resolved across refinement chains by the conformance
-/// checker), so refinement-inherited calls validate correctly.
-fn assoc_fn_key_set_from_template(tmpl: &TopologyTemplate) -> HashSet<(String, String)> {
-    tmpl.assoc_fns
+/// `CompilationScope` during the Sub pre-pass. This one exists so `connect.rs` can
+/// direction-check a DOTTED connect endpoint (`e1.p`), which is invisible to the
+/// own-entity port list it would otherwise consult (task #7175).
+///
+/// Only declared ports are projected. A sub member that is not a port is simply
+/// absent, which the map's absence contract reads as "not resolvable", not as a
+/// default direction — see `CompilationScope::sub_port_directions`.
+fn port_direction_map_from_template(
+    tmpl: &TopologyTemplate,
+) -> BTreeMap<String, reify_core::PortDirection> {
+    tmpl.ports
         .iter()
-        .map(|af| (af.trait_name.clone(), af.fn_name.clone()))
+        .map(|p| (p.name.clone(), p.direction))
         .collect()
+}
+
+/// Collect every member name a child `TopologyTemplate` declares — ports,
+/// value cells (params and lets), `where`-guarded members, named realizations,
+/// subs and match-arm clusters — for `CompilationScope::sub_declared_member_names`.
+///
+/// A sibling of `port_direction_map_from_template` /
+/// `member_type_map_from_template`, but read to REJECT a dotted connect endpoint
+/// (#7880), so it errs wide: over-inclusion only keeps a silent pass silent,
+/// while under-inclusion is a false "undefined port" error. Fns and associated
+/// types are deliberately excluded: they are not value-bearing members a connect
+/// endpoint can denote.
+fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
+    let guarded_cells = tmpl
+        .guarded_groups
+        .iter()
+        .flat_map(|g| g.members.iter().chain(&g.else_members));
+    tmpl.ports
+        .iter()
+        .map(|p| p.name.as_str())
+        .chain(
+            tmpl.value_cells
+                .iter()
+                .chain(guarded_cells)
+                .map(|vc| vc.id.member.as_str()),
+        )
+        .chain(tmpl.realizations.iter().filter_map(|r| r.name.as_deref()))
+        .chain(tmpl.sub_components.iter().map(|s| s.name.as_str()))
+        .chain(tmpl.match_arm_groups.iter().map(|g| g.name.as_str()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A match-arm cluster's `sub_port_directions` entry, given each arm's child
+/// template (`None` for an arm whose child did not resolve): only what every
+/// arm agrees on.
+///
+/// All arms of a cluster declare the same sub NAME, so they share one entry.
+/// The per-arm maps at the same site take the last arm's answer (see
+/// `CompilationScope::match_arm_group_arm_member_types` for why that is
+/// tolerable for member TYPES, which are read to RESOLVE names). A direction is
+/// read to REJECT source, so last-write-wins would turn a connect that is legal
+/// under the selected arm into a hard error whenever the arms disagree.
+///
+/// The entry is therefore the INTERSECTION over arms: a port survives only while
+/// every arm declares it with the SAME direction, and a `None` arm empties the
+/// entry outright. Anything dropped falls back to the absence contract on
+/// `sub_port_directions` — "not resolvable here", hence unchecked — never to a
+/// default direction.
+fn cluster_port_directions(
+    arm_children: &[Option<&TopologyTemplate>],
+) -> BTreeMap<String, reify_core::PortDirection> {
+    arm_children
+        .iter()
+        .map(|child| child.map_or_else(BTreeMap::new, port_direction_map_from_template))
+        .reduce(|mut agreed, arm| {
+            agreed.retain(|port, dir| arm.get(port) == Some(dir));
+            agreed
+        })
+        .unwrap_or_default()
+}
+
+/// The member names a match-arm cluster declares, given each arm's child
+/// template: the UNION over its arms, or `None` when any arm's child is
+/// unresolvable.
+///
+/// The mirror image of `cluster_port_directions`' INTERSECTION: both maps are
+/// read to REJECT source, so each fold keeps only what EVERY arm agrees is
+/// wrong — a contested direction is dropped (unchecked), and a name any arm
+/// declares is kept (not undeclared).
+fn cluster_declared_member_names(
+    arm_children: &[Option<&TopologyTemplate>],
+) -> Option<BTreeSet<String>> {
+    arm_children
+        .iter()
+        .try_fold(BTreeSet::new(), |mut names, child| {
+            names.extend(declared_member_names_from_template((*child)?));
+            Some(names)
+        })
 }
 
 /// Compile a `MatchArmDeclGroupDecl` into a `GuardedDeclGroup` cluster (task 2372).
@@ -4462,51 +4662,17 @@ fn compile_match_arm_decl_group(
     type_param_names: &HashSet<String>,
     clusters_with_outside_collision: &HashSet<String>,
     compiled_templates: &[TopologyTemplate],
+    // task 5867: the prelude-derived lookup tables; paired with
+    // `compiled_templates` in every `resolve_sub_target_template` call.
+    prelude: &PreludeRegistries<'_, '_>,
 ) {
-    // Resolve the discriminant's enum type.  Only simple `Ident` discriminants
-    // are supported in this task; complex expressions are deferred to task 2373.
-    let (discriminant_cell_id, enum_type_name) = match &m.discriminant.kind {
-        reify_ast::ExprKind::Ident(name) => match scope.resolve(name) {
-            Some((cell_id, Type::Enum(enum_name))) => (cell_id.clone(), enum_name.clone()),
-            Some((_, other_ty)) => {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "match-arm discriminant '{}' has type {}, expected an enum",
-                        name, other_ty
-                    ))
-                    .with_label(DiagnosticLabel::new(
-                        m.discriminant.span,
-                        "discriminant must be an enum-typed param or let",
-                    )),
-                );
-                return;
-            }
-            None => {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "match-arm discriminant '{}' not found in scope",
-                        name
-                    ))
-                    .with_label(DiagnosticLabel::new(
-                        m.discriminant.span,
-                        "unresolved identifier",
-                    )),
-                );
-                return;
-            }
-        },
-        _ => {
-            diagnostics.push(
-                Diagnostic::error(
-                    "match-arm discriminant must be a simple identifier in this version",
-                )
-                .with_label(DiagnosticLabel::new(
-                    m.discriminant.span,
-                    "only identifier discriminants are supported (task 2373 extends this)",
-                )),
-            );
-            return;
-        }
+    let Some(MatchArmDiscriminant {
+        cell_id: discriminant_cell_id,
+        enum_name: enum_type_name,
+        ty: discriminant_ty,
+    }) = resolve_match_arm_discriminant(&m.discriminant, scope, enum_defs, diagnostics)
+    else {
+        return;
     };
 
     // Extract the shared logical name from the first arm's member.
@@ -4582,8 +4748,7 @@ fn compile_match_arm_decl_group(
         return;
     }
 
-    let discriminant_ref =
-        CompiledExpr::value_ref(discriminant_cell_id, Type::Enum(enum_type_name.clone()));
+    let discriminant_ref = CompiledExpr::value_ref(discriminant_cell_id, discriminant_ty);
 
     // Validate every arm's pattern against the discriminant enum's variants
     // before compiling guards. A typo like `Hexx` would otherwise compile to a
@@ -4844,14 +5009,18 @@ fn compile_match_arm_decl_group(
             });
 
             // Collect per-arm member types for match_arm_group_arm_member_types.
-            // Always push an entry (empty BTreeMap when find_template fails) so the
+            // Always push an entry (empty BTreeMap on a lookup miss) so the
             // per-arm Vec length always equals the cluster's Sub-arm count — preserving
             // the invariant that review suggestion 1 established in the pre-pass.
             // (task 2872: moved here from the pre-pass so insertion is atomic with
             // register_match_arm_group; see the if !group_arms.is_empty() block below.)
-            let arm_member_types = find_template(compiled_templates, &sub.structure_name)
-                .map(member_type_map_from_template)
-                .unwrap_or_default();
+            //
+            // task 5867 widened the LOOKUP to module-first/prelude-fallback; the
+            // always-push discipline above is unchanged.
+            let arm_member_types =
+                resolve_sub_target_template(compiled_templates, prelude, &sub.structure_name)
+                    .map(member_type_map_from_template)
+                    .unwrap_or_default();
             per_arm_member_maps.push((sub.structure_name.clone(), arm_member_types));
         }
 
@@ -4895,6 +5064,82 @@ fn compile_match_arm_decl_group(
         scope
             .match_arm_group_arm_member_types
             .insert(logical_name.clone(), per_arm_member_maps);
+    }
+}
+
+/// The enum a decl-form `match` dispatches on: the discriminant cell, the base
+/// enum's name, and the cell's own declared type (a bare `Type::Enum`, or a
+/// `Type::Applied` that keeps a generic enum's type args).
+struct MatchArmDiscriminant {
+    cell_id: ValueCellId,
+    enum_name: String,
+    ty: Type,
+}
+
+/// Resolve a decl-form `match` discriminant to the enum it dispatches on, or
+/// push a diagnostic and return `None`.  Only simple `Ident` discriminants are
+/// supported; any other expression is rejected below.
+///
+/// Enum identity comes from [`base_enum_name`], the crate's single bare-vs-applied
+/// enum oracle (type_compat.rs): an annotated generic-enum param (`Type::Applied`)
+/// is accepted, a generic STRUCTURE's `Type::Applied` — spelled the same way — is
+/// not.  Task #6020 plans one discriminant-to-`EnumDef` resolver,
+/// `match_discriminant_enum` in expr.rs, shared with the expression-form match;
+/// this helper should route through it once it lands.
+fn resolve_match_arm_discriminant(
+    discriminant: &reify_ast::Expr,
+    scope: &CompilationScope,
+    enum_defs: &[reify_ir::EnumDef],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<MatchArmDiscriminant> {
+    match &discriminant.kind {
+        reify_ast::ExprKind::Ident(name) => match scope.resolve(name) {
+            Some((cell_id, ty)) => match base_enum_name(ty, enum_defs) {
+                Some(enum_name) => Some(MatchArmDiscriminant {
+                    cell_id: cell_id.clone(),
+                    enum_name: enum_name.to_string(),
+                    ty: ty.clone(),
+                }),
+                None => {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "match-arm discriminant '{}' has type {}, expected an enum",
+                            name, ty
+                        ))
+                        .with_label(DiagnosticLabel::new(
+                            discriminant.span,
+                            "discriminant must be an enum-typed param or let",
+                        )),
+                    );
+                    None
+                }
+            },
+            None => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "match-arm discriminant '{}' not found in scope",
+                        name
+                    ))
+                    .with_label(DiagnosticLabel::new(
+                        discriminant.span,
+                        "unresolved identifier",
+                    )),
+                );
+                None
+            }
+        },
+        _ => {
+            diagnostics.push(
+                Diagnostic::error(
+                    "match-arm discriminant must be a simple identifier in this version",
+                )
+                .with_label(DiagnosticLabel::new(
+                    discriminant.span,
+                    "only identifier discriminants are supported",
+                )),
+            );
+            None
+        }
     }
 }
 
@@ -5067,7 +5312,7 @@ fn build_arm_guard_expr(
     for variant in patterns {
         let variant_literal = CompiledExpr::literal(
             Value::enum_unit(enum_type_name.to_string(), variant.clone()),
-            Type::Enum(enum_type_name.to_string()),
+            discriminant_ref.result_type.clone(),
         );
         let eq = CompiledExpr::binop(
             BinOp::Eq,
@@ -5303,6 +5548,32 @@ struct GeometryRealizationSink<'a> {
     realizations: &'a mut Vec<RealizationDecl>,
     realization_index: &'a mut u32,
     diagnostics: &'a mut Vec<Diagnostic>,
+    /// Compiler-synthesized constraints emitted by the geometry lowering
+    /// (see `GeometryConstraintSink`), plus the shared per-entity constraint
+    /// counter that names them. Carried here rather than as extra parameters
+    /// for the same reason as the other fields: one bundle of mutable outputs
+    /// with a lifetime independent of the read-only `GeometryRealizationDeps`.
+    constraints: &'a mut Vec<CompiledConstraint>,
+    next_constraint_index: &'a mut u32,
+    /// The entity's guarded groups, so a guarded geometry param's synthesized
+    /// constraint can be filed into its OWN arm rather than onto the flat
+    /// `constraints` list above. Borrowed mutably here and not through
+    /// `GeometryRealizationDeps`: every `guarded_groups` mutation site
+    /// precedes the third-pass loop this sink is built in, and `deps` borrows
+    /// only `scope` / `enum_defs` / `functions` / `known_geometry_lets` /
+    /// `geometry_lets`, so the two borrows are disjoint.
+    guarded_groups: &'a mut Vec<CompiledGuardedGroup>,
+}
+
+/// Which arm of a `where`/`else` group a member was declared in.
+///
+/// Only the POLARITY travels with the recursion — the guard CELL is looked up
+/// per-member via `CompilationScope::resolve_guard`, which already yields the
+/// innermost group a member belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GuardArm {
+    Where,
+    Else,
 }
 
 /// Recursively emit `RealizationDecl`s for Solid-typed geometry params inside
@@ -5315,16 +5586,84 @@ struct GeometryRealizationSink<'a> {
 /// Intentionally does NOT handle Lets — guarded geometry lets do not emit
 /// realizations (that is a separate, unimplemented feature; see the existing
 /// comment in the GuardedGroup arm of the third-pass loop).
+///
+/// # Arm-routing contract
+///
+/// A constraint the geometry lowering synthesizes for a guarded param (see
+/// `GeometryConstraintSink`) is filed into the arm that DECLARES the geometry —
+/// `constraints` for a `where` member, `else_constraints` for an `else` one —
+/// never onto the entity's flat `TopologyTemplate::constraints`. The two arms
+/// are mutually exclusive, so a flat filing would enforce a predicate over
+/// geometry that was never lowered.
+///
+/// `arm` carries only the POLARITY, and it is re-derived at each nesting level.
+/// The guard CELL comes from the per-member `CompilationScope::resolve_guard`
+/// lookup, which already yields the innermost group a member was registered
+/// under, so an inner `else` member reached from an outer `where` lands in the
+/// INNER group's `else_constraints`. When no guard cell resolves, the constraint
+/// falls back to the flat list rather than being dropped.
+///
+/// The consequence at runtime: `collect_active_constraints` (reify-eval's
+/// `engine_constraints.rs`) gates each group's two vecs on the group's
+/// `guard_value_cell`, so a guarded predicate is **never collected while its arm
+/// is inactive** — it does not merely evaluate true, it is not checked at all.
+///
+/// # Two pre-existing properties this deliberately matches
+///
+/// Both are true of EVERY guarded constraint in the language today, not
+/// introduced here, and are filed as follow-up work rather than absorbed
+/// silently:
+///
+/// 1. **A guarded constraint is not solver-bounded.**
+///    `filter_constraints_reading_autos` (reify-eval `engine_eval.rs`) is called
+///    only with `&template.constraints`, and `detect_underdetermined` reads that
+///    same flat vec. So an `auto` `corner_r` constrained ONLY inside a guard is
+///    checked but neither solver-bounded nor counted as determined — which is
+///    also why such a cell may now additionally draw `W_UNDERDETERMINED`.
+/// 2. **A nested else-arm over-approximates.** Its constraint activates whenever
+///    its `guard_value_cell` is false, and that includes "the outer guard was
+///    false, so this group was never reached" — `collect_active_constraints`
+///    keys on the cell alone. A hand-written nested `where`/`else` constraint
+///    over-approximates identically.
 fn emit_guarded_geometry_realizations(
     members: &[reify_ast::MemberDecl],
     deps: &GeometryRealizationDeps<'_>,
     sink: &mut GeometryRealizationSink<'_>,
+    arm: GuardArm,
 ) {
     for m in members {
         match m {
             reify_ast::MemberDecl::Param(param)
                 if deps.known_geometry_lets.contains(param.name.as_str()) =>
             {
+                // Resolve the constraint vec BEFORE lowering: a synthesized
+                // predicate over guarded geometry belongs to the arm that
+                // declares it, not to the entity's unconditional list.
+                //
+                // `sink.diagnostics`, `sink.guarded_groups` and
+                // `sink.next_constraint_index` are three DISJOINT fields of
+                // `*sink`, so the borrow checker accepts all three being
+                // borrowed across the `compile_geometry_call` below;
+                // `sink.realizations.push` happens afterwards, outside it.
+                let target_constraints =
+                    match deps.scope.resolve_guard(&param.name).and_then(|cell| {
+                        let cell = cell.clone();
+                        sink.guarded_groups
+                            .iter_mut()
+                            .find(|g| g.guard_value_cell == cell)
+                    }) {
+                        Some(group) => match arm {
+                            GuardArm::Where => &mut group.constraints,
+                            GuardArm::Else => &mut group.else_constraints,
+                        },
+                        // No guard cell resolved — fall back to the entity's
+                        // flat list rather than dropping the constraint. A
+                        // silent drop is exactly the bug class #5665 exists to
+                        // remove, so an unforeseen member shape must degrade to
+                        // "checked unconditionally", never to "not checked at
+                        // all".
+                        None => &mut *sink.constraints,
+                    };
                 if let Some(default_expr) = &param.default
                     && let Some(ops) = compile_geometry_call(
                         default_expr,
@@ -5335,6 +5674,11 @@ fn emit_guarded_geometry_realizations(
                         0,
                         deps.geometry_lets,
                         &mut HashSet::new(),
+                        &mut GeometryConstraintSink::new(
+                            deps.entity_name,
+                            target_constraints,
+                            sink.next_constraint_index,
+                        ),
                     )
                 {
                     sink.realizations.push(RealizationDecl {
@@ -5342,6 +5686,9 @@ fn emit_guarded_geometry_realizations(
                         name: Some(param.name.clone()),
                         // Guarded Solid-typed params carry no `aux` modifier.
                         is_aux: false,
+                        // The hoist mints its lets at the top level, never in a group.
+                        is_query_only: false,
+                        list_binding: None,
                         operations: ops,
                         span: param.span,
                     });
@@ -5349,8 +5696,14 @@ fn emit_guarded_geometry_realizations(
                 }
             }
             reify_ast::MemberDecl::GuardedGroup(g) => {
-                emit_guarded_geometry_realizations(&g.members, deps, sink);
-                emit_guarded_geometry_realizations(&g.else_members, deps, sink);
+                // Re-derive the polarity at each level rather than inheriting
+                // it: an inner `else` member reached from an outer `where`
+                // belongs to the INNER group's `else_constraints`. Only the
+                // polarity needs threading — the guard CELL comes from the
+                // per-member `resolve_guard` lookup above, which already yields
+                // the innermost group a member was registered under.
+                emit_guarded_geometry_realizations(&g.members, deps, sink, GuardArm::Where);
+                emit_guarded_geometry_realizations(&g.else_members, deps, sink, GuardArm::Else);
             }
             _ => {}
         }
@@ -5497,130 +5850,6 @@ pub(crate) fn trait_satisfies(
 }
 
 // ---------------------------------------------------------------------------
-// OptionNone fixup helpers (shared with guards.rs via `pub(crate) use entity::*`)
-// ---------------------------------------------------------------------------
-
-/// Fix up a compiled default expression for a param member.
-///
-/// When the expression is `none` and the declared param type is `Option<T>`,
-/// the parser produces a fallback `Option<Real>` type. This helper overrides
-/// that type with the correct `Option<T>` declared by the annotation.
-///
-/// Used in three places: top-level entity params (entity.rs), port member
-/// params (entity.rs), and guarded member params (guards.rs).
-pub(crate) fn fixup_option_none_for_param(compiled: &mut CompiledExpr, cell_type: &Type) {
-    if matches!(&compiled.kind, CompiledExprKind::OptionNone)
-        && matches!(cell_type, Type::Option(_))
-    {
-        *compiled = CompiledExpr::option_none(cell_type.clone());
-    }
-}
-
-/// Fix up a compiled value expression for a let member.
-///
-/// When the expression is `none` and the let has a typed annotation like
-/// `Option<T>`, the parser produces a fallback `Option<Real>` type. This
-/// helper resolves the annotation and overrides the type with the correct
-/// `Option<T>`.
-///
-/// Used in three places: top-level entity lets (entity.rs), port member
-/// lets (entity.rs), and guarded member lets (guards.rs).
-pub(crate) fn fixup_option_none_for_let(
-    compiled_expr: &mut CompiledExpr,
-    type_expr: Option<&reify_ast::TypeExpr>,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    if matches!(&compiled_expr.kind, CompiledExprKind::OptionNone)
-        && let Some(te) = type_expr
-        && let Some(resolved) = resolve_type_expr_with_aliases(
-            te,
-            type_param_names,
-            alias_registry,
-            diagnostics,
-            structure_names,
-            trait_names,
-        )
-        && matches!(&resolved, Type::Option(_))
-    {
-        *compiled_expr = CompiledExpr::option_none(resolved);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Param value-cell decl construction (shared auto_free/param decl-building
-// block, task ζ #5058, PRD compiler-type-hygiene.md §2 dup (e) / §3 decision
-// 10). Single home for the `ValueCellDecl` construction previously
-// copy-pasted at three sites: top-level structure params (entity.rs),
-// port-member params (entity.rs), and guarded-member params (guards.rs,
-// reached via `pub(crate) use entity::*`).
-// ---------------------------------------------------------------------------
-
-/// Build the `ValueCellDecl` for a `param` member, shared by all three
-/// param-decl sites (top-level structure params, port-member params, and
-/// guarded-member params).
-///
-/// Fixes the fields identical across all three sites (`is_aux: false`, the
-/// `Auto`-vs-`Param` branch shape keyed on `auto_free`) and parameterizes the
-/// three axes that differ (`visibility`, `solver_hints`, and default-value
-/// compilation via `compile_default`).
-///
-/// On the auto branch (`auto_free = Some(free)`) `compile_default` is NOT
-/// invoked — `default_expr` is unconditionally `None` — matching the
-/// original duplicated code at all three sites, none of which ever compiled
-/// a default expression for an auto param. On the non-auto branch
-/// (`auto_free = None`), `compile_default` is invoked exactly once with a
-/// `&Type` view of `cell_type` (passed by reference so the caller's
-/// compile/fixup/type-check logic can use it before `cell_type` is moved
-/// into the returned decl) and its return value becomes `default_expr`
-/// verbatim.
-///
-/// `compile_default` encapsulates each call site's own compile-expr variant
-/// (`compile_expr_with_expected` at the two entity.rs sites vs.
-/// `compile_expr_guarded` at the guards.rs site), the `fixup_option_none_for_param`
-/// call, and — at the two entity.rs sites only — the `check_param_default_type`
-/// cross-check. `guards.rs`'s guarded param never calls `check_param_default_type`
-/// today, so keeping that check inside the closure (rather than hoisting it into
-/// this helper) preserves each site's exact diagnostic surface.
-pub(crate) fn build_param_value_cell_decl(
-    id: ValueCellId,
-    auto_free: Option<bool>,
-    cell_type: Type,
-    visibility: Visibility,
-    solver_hints: Vec<SolverHint>,
-    span: SourceSpan,
-    compile_default: impl FnOnce(&Type) -> Option<CompiledExpr>,
-) -> ValueCellDecl {
-    if let Some(free) = auto_free {
-        ValueCellDecl {
-            id,
-            kind: ValueCellKind::Auto { free },
-            visibility,
-            is_aux: false,
-            cell_type,
-            default_expr: None,
-            solver_hints,
-            span,
-        }
-    } else {
-        let default_expr = compile_default(&cell_type);
-        ValueCellDecl {
-            id,
-            kind: ValueCellKind::Param,
-            visibility,
-            is_aux: false,
-            cell_type,
-            default_expr,
-            solver_hints,
-            span,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Constraint-instantiation expansion (shared by `MemberDecl::ConstraintInst`
 // and the `forall` `ConstraintBody::Instantiation` branch in
 // `forall_elaborate.rs`)
@@ -5635,11 +5864,16 @@ pub(crate) fn build_param_value_cell_decl(
 ///     emit a single error diagnostic and return.
 ///   * Validate named-argument set against the def's params (unknown args,
 ///     missing required args). Validation errors short-circuit emission.
+///   * Type-check each explicit arg (`constraint_arg_type_conforms`); a
+///     rejection also short-circuits emission.
 ///   * Allocate one shared `inst_idx` for this instantiation by bumping the
 ///     `constraint_inst_counts` entry for `ci.name`, so all predicates from
 ///     this call share the same inst_idx and differ only by `pred_idx`.
-///   * Per predicate: substitute params with the named args, compile the
-///     resulting expression, build a `CompiledConstraint` whose label
+///   * Per predicate: substitute params with the named args
+///     ([`instantiate_constraint_predicates`]), take the desugar's hoisted
+///     rewrite of those predicates from `hoists` when it has one (task 10037),
+///     compile the result, labelling any inline query it refuses at this
+///     instantiation, build a `CompiledConstraint` whose label
 ///     follows the format `<name>#<inst_idx>[<pred_idx>]`, and either push
 ///     it onto `constraints` directly or route it through
 ///     `compile_per_decl_constraint_guard` if `ci.where_clause.is_some()`.
@@ -5650,11 +5884,16 @@ pub(crate) fn build_param_value_cell_decl(
 /// inst-idx provenance and the forall element index. Non-forall callers
 /// pass `None` to preserve the original `<name>#<inst_idx>[<pred_idx>]`
 /// label format unchanged.
+///
+/// `hoists` is the entity's [`InstantiationHoists`] table. The forall
+/// instantiation branch passes an empty one: a forall body is binder-scoped,
+/// so its inline queries are never hoisted.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn expand_constraint_inst(
     ci: &reify_ast::ConstraintInstDecl,
     entity_name: &str,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
+    hoists: &InstantiationHoists,
     scope: &mut CompilationScope,
     enum_defs: &[reify_ir::EnumDef],
     functions: &[CompiledFunction],
@@ -5682,13 +5921,6 @@ pub(crate) fn expand_constraint_inst(
         }
     };
 
-    // Build name → Expr bindings map from the named args.
-    let arg_map: HashMap<String, reify_ast::Expr> = ci
-        .args
-        .iter()
-        .map(|(name, expr)| (name.clone(), expr.clone()))
-        .collect();
-
     // Validate: check for unknown argument names.
     let param_names: HashSet<&str> = def.params.iter().map(|p| p.name.as_str()).collect();
     for (arg_name, _) in &ci.args {
@@ -5708,38 +5940,22 @@ pub(crate) fn expand_constraint_inst(
 
     // Validate: check for missing required arguments.
     let mut has_validation_error = false;
-    for param in &def.params {
-        if !arg_map.contains_key(&param.name) && param.default.is_none() {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "missing argument '{}' in constraint instantiation of '{}'",
-                    param.name, ci.name
-                ))
-                .with_label(DiagnosticLabel::new(
-                    ci.span,
-                    format!("argument '{}' is required", param.name),
-                )),
-            );
-            has_validation_error = true;
-        }
+    for param in unbound_required_params(def, &ci.args) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "missing argument '{}' in constraint instantiation of '{}'",
+                param.name, ci.name
+            ))
+            .with_label(DiagnosticLabel::new(
+                ci.span,
+                format!("argument '{}' is required", param.name),
+            )),
+        );
+        has_validation_error = true;
     }
     if has_validation_error {
         return;
     }
-
-    // Allocate this instantiation's inst_idx before the per-predicate loop
-    // so all predicates from one `constraint MinWall(...)` share the same
-    // inst_idx — predicates differ only by pred_idx. Uses a get_mut/insert
-    // split to avoid cloning `ci.name` on the common case where the entry
-    // already exists.
-    let inst_idx = if let Some(entry) = constraint_inst_counts.get_mut(&ci.name) {
-        let idx = *entry;
-        *entry += 1;
-        idx
-    } else {
-        constraint_inst_counts.insert(ci.name.clone(), 1);
-        0
-    };
 
     // η/4480: capture the EXPLICIT call-site argument bindings, attached to
     // every CompiledConstraint emitted for this instantiation. The presence of
@@ -5764,101 +5980,89 @@ pub(crate) fn expand_constraint_inst(
     // `Conforms(actual: undefined_ref)` is silently swallowed and only surfaces
     // later as an opaque Indeterminate from the conformance pass instead of a
     // compile-time error. `substitute_expr` itself is the "is it referenced?"
-    // oracle, so the notion of reference (including lambda/quantifier shadowing)
+    // oracle, so the notion of reference (including every binder's shadowing)
     // can never drift from the substitution path used just below.
     let mut arg_bindings: Vec<(String, CompiledExpr)> = Vec::with_capacity(ci.args.len());
-    {
-        let mut throwaway_diag_sink = Vec::new();
-        for (name, expr) in &ci.args {
-            // Probe map for this single param — depends only on the param name,
-            // so it is built once per arg (not once per arg×predicate).
-            let mut probe = HashMap::new();
-            probe.insert(
-                name.clone(),
-                reify_ast::Expr {
-                    kind: reify_ast::ExprKind::Undef,
-                    span: expr.span,
-                },
-            );
-            // If substituting this param changes a predicate, the param's arg
-            // expr is inlined into that predicate and compiled (with real
-            // diagnostics) below — so route this binding compile to the
-            // throwaway sink. Otherwise it is compiled ONLY here.
-            let referenced_by_predicate = def
-                .predicates
-                .iter()
-                .any(|predicate| substitute_expr(predicate, &probe) != *predicate);
-            let compiled = if referenced_by_predicate {
-                compile_expr(expr, scope, enum_defs, functions, &mut throwaway_diag_sink)
-            } else {
-                compile_expr(expr, scope, enum_defs, functions, diagnostics)
-            };
-            arg_bindings.push((name.clone(), compiled));
-        }
+    let mut throwaway_diag_sink = Vec::new();
+    for (name, expr) in &ci.args {
+        // Probe map for this single param — depends only on the param name,
+        // so it is built once per arg (not once per arg×predicate).
+        let mut probe = HashMap::new();
+        probe.insert(
+            name.clone(),
+            reify_ast::Expr {
+                kind: reify_ast::ExprKind::Undef,
+                span: expr.span,
+            },
+        );
+        // If substituting this param changes a predicate, the param's arg
+        // expr is inlined into that predicate and compiled (with real
+        // diagnostics) below — so route this binding compile to the
+        // throwaway sink. Otherwise it is compiled ONLY here.
+        let referenced_by_predicate = def
+            .predicates
+            .iter()
+            .any(|predicate| substitute_expr(predicate, &probe) != *predicate);
+        let compiled = if referenced_by_predicate {
+            compile_expr(expr, scope, enum_defs, functions, &mut throwaway_diag_sink)
+        } else {
+            compile_expr(expr, scope, enum_defs, functions, diagnostics)
+        };
+        arg_bindings.push((name.clone(), compiled));
     }
 
     // Task 4546: param-level argument type conformance check.
     //
-    // Run AFTER the arg_bindings block (which compiles all explicit args into
+    // Run AFTER the arg_bindings loop (which compiles all explicit args into
     // CompiledExprs with result_type) and BEFORE the per-predicate loop (which
     // std::mem::take's arg_bindings). This is the earliest point where both the
     // compiled arg types AND the declared param types (now stored on
     // CompiledConstraintParam.ty) are available simultaneously.
     //
-    // Uses `constraint_arg_type_conforms` (type_compat.rs) which applies a
-    // narrow cross-category check: rejects Bool/String/Enum vs numeric mismatches
-    // while tolerating Int-for-Length and other numeric-for-dimensioned cases
-    // (dimensional strictness within predicates is task 4490's responsibility).
-    //
-    // Note: for comparison-predicate cases (e.g. `w > 0mm` with `w: true`),
-    // task 4490's emit_comparison_operand_diagnostics also fires for the
-    // substituted predicate. Both diagnostics are accepted (they fire at
-    // distinct seams — binding site vs. predicate body).
-    {
-        // Build a name→arg-expr-span map so the diagnostic label can point at
-        // the argument expression, not the whole constraint instantiation.
-        let arg_spans: HashMap<&str, SourceSpan> = ci
-            .args
-            .iter()
-            .map(|(name, expr)| (name.as_str(), expr.span))
-            .collect();
-        for (arg_name, compiled_arg) in &arg_bindings {
-            // Look up the matching declared param.
-            // Unknown arg names are already diagnosed by the validation above;
-            // skip names that have no matching param to avoid double-reporting.
-            let Some(param) = def.params.iter().find(|p| p.name == *arg_name) else {
-                continue;
-            };
-            // Skip params with no resolved type (unannotated or resolution failed).
-            let Some(ref param_ty) = param.ty else {
-                continue;
-            };
-            if !constraint_arg_type_conforms(param_ty, &compiled_arg.result_type) {
-                let arg_span = arg_spans.get(arg_name.as_str()).copied().unwrap_or(ci.span);
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "type mismatch: argument '{}' for constraint '{}' \
-                         has type {} but parameter expects {}",
-                        arg_name, ci.name, compiled_arg.result_type, param_ty,
-                    ))
-                    .with_code(DiagnosticCode::ConstraintArgTypeMismatch)
-                    .with_label(DiagnosticLabel::new(
-                        arg_span,
-                        format!("expected {}, got {}", param_ty, compiled_arg.result_type),
-                    )),
-                );
-            }
+    // A rejected binding short-circuits emission like a missing argument, so the
+    // mistake is reported once, at the argument, instead of again from inside the
+    // def body. Predicate compilation and the guard group will no longer run, so
+    // the diagnostics they were going to report are reported here instead: the
+    // throwaway sink is flushed and the `where` condition is compiled for its
+    // diagnostics alone. Pinned by
+    // crates/reify-compiler/tests/harness_statement_semantics/constraint_arg_conformance_tests.rs's
+    // rejected_constraint_arg_is_reported_once_at_the_binding_site and its two
+    // does_not_swallow siblings.
+    if emit_constraint_arg_type_mismatches(ci, def, &arg_bindings, diagnostics) {
+        diagnostics.append(&mut throwaway_diag_sink);
+        if let Some(wc) = &ci.where_clause {
+            compile_expr(&wc.condition, scope, enum_defs, functions, diagnostics);
         }
+        return;
     }
+
+    // Allocate this instantiation's inst_idx before the per-predicate loop
+    // so all predicates from one `constraint MinWall(...)` share the same
+    // inst_idx — predicates differ only by pred_idx. Uses a get_mut/insert
+    // split to avoid cloning `ci.name` on the common case where the entry
+    // already exists.
+    let inst_idx = if let Some(entry) = constraint_inst_counts.get_mut(&ci.name) {
+        let idx = *entry;
+        *entry += 1;
+        idx
+    } else {
+        constraint_inst_counts.insert(ci.name.clone(), 1);
+        0
+    };
 
     // For each predicate in the constraint def, substitute params with args
     // and compile the resulting expression in the calling entity's scope.
     // `annotations_optimized_target` was cached at def-compile time; clone it
     // directly per predicate rather than creating an extra intermediate clone.
-    let num_predicates = def.predicates.len();
-    for (pred_idx, predicate) in def.predicates.iter().enumerate() {
-        let substituted = substitute_expr(predicate, &arg_map);
-        let compiled_expr = compile_expr(&substituted, scope, enum_defs, functions, diagnostics);
+    let instantiated = instantiate_constraint_predicates(def, &ci.args);
+    let predicates = hoists
+        .rewritten(&instantiated)
+        .unwrap_or(instantiated.as_slice());
+    let num_predicates = predicates.len();
+    for (pred_idx, predicate) in predicates.iter().enumerate() {
+        let first_fresh = diagnostics.len();
+        let compiled_expr = compile_expr(predicate, scope, enum_defs, functions, diagnostics);
+        label_unhoisted_queries_at_instantiation(&mut diagnostics[first_fresh..], ci.span);
 
         let id = ConstraintNodeId::new(entity_name, *constraint_index);
         let base_label = format!("{}#{}[{}]", ci.name, inst_idx, pred_idx);
@@ -5905,523 +6109,86 @@ pub(crate) fn expand_constraint_inst(
     }
 }
 
-/// Lower a nested `priv`-aware `Param` (declared inside a `port { }` block or a
-/// block-form `where { }` guarded group) to a lightweight skeleton value cell.
-///
-/// [`build_structure_def_skeleton`] populates the transient template's `ports`
-/// and `guarded_groups` with just enough shape for the function-body priv gate
-/// to fire (`template_member_is_priv` / `port_member_is_priv` in `expr.rs`),
-/// which read only `id.member`, `kind == Param`, and `visibility`. `cell_type`
-/// gets the same resolved-or-dimensionless fallback as the top-level param loop;
-/// `default_expr` is omitted — the gate never evaluates these nested defaults
-/// during fn-body member access. `member_name` is the composite `"<port>.<param>"`
-/// for a port member (matching `port_member_is_priv`'s composite lookup) and the
-/// bare param name for a guarded-block member (matching `template_member_is_priv`'s
-/// `guarded_groups` scan).
-#[allow(clippy::too_many_arguments)]
-fn skeleton_nested_param_cell(
-    entity_name: &str,
-    member_name: &str,
-    param: &reify_ast::ParamDecl,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> ValueCellDecl {
-    let cell_type = param
-        .type_expr
-        .as_ref()
-        .and_then(|te| {
-            resolve_type_expr_with_aliases(
-                te,
-                type_param_names,
-                alias_registry,
-                diagnostics,
-                structure_names,
-                trait_names,
-            )
-        })
-        .unwrap_or(Type::dimensionless_scalar());
-    ValueCellDecl {
-        id: ValueCellId::new(entity_name, member_name),
-        kind: ValueCellKind::Param,
-        visibility: priv_flag_to_visibility(param.is_priv),
-        is_aux: false,
-        cell_type,
-        default_expr: None,
-        solver_hints: vec![],
-        span: param.span,
-    }
+/// `def`'s predicates with the named arguments `args` substituted for its
+/// params ([`substitute_expr`]); a param `args` does not name is left as
+/// written. The one instantiation [`expand_constraint_inst`], the inline
+/// geometry-query desugar's `instantiate` callback and the second output's
+/// applied constraint definitions use, so the desugar's
+/// [`InstantiationHoists`] keys are exactly what the expansion looks up.
+#[doc(hidden)]
+pub fn instantiate_constraint_predicates(
+    def: &CompiledConstraintDef,
+    args: &[(String, reify_ast::Expr)],
+) -> Vec<reify_ast::Expr> {
+    let arg_map: HashMap<String, reify_ast::Expr> = args
+        .iter()
+        .map(|(name, expr)| (name.clone(), expr.clone()))
+        .collect();
+    def.predicates
+        .iter()
+        .map(|predicate| substitute_expr(predicate, &arg_map))
+        .collect()
 }
 
-/// Build a skeleton [`TopologyTemplate`] for a `structure_def` that appears in
-/// the same module as a compiled function.
-///
-/// The skeleton is transient — it is never stored in the [`CompiledModule`].
-/// Its sole purpose is to make `Foo()` ctor expressions inside same-module
-/// fn bodies lower to [`CompiledExprKind::StructureInstanceCtor`] via the
-/// `prelude_template_registry` path in [`crate::functions::compile_function`].
-///
-/// Only three things are consumed by the
-/// [`CompiledExprKind::StructureInstanceCtor`] lowering site
-/// (`expr.rs:1070-1103`):
-///
-/// * `entity_kind == EntityKind::Structure`
-/// * the `Param`-kind `value_cells` (member name + `default_expr`)
-/// * `template.version()` (from annotations)
-///
-/// All other fields are empty / zero — `content_hash` is 0, no constraints,
-/// sub-components, ports, etc.
-///
-/// Default expressions are compiled in a **neutral scope** (no sibling params
-/// registered) with the unit registry set so quantity literals like `0Pa`
-/// resolve.  [`fixup_option_none_for_param`] is applied so `Option<T> = none`
-/// defaults match the authoritative template shape.  Diagnostics from skeleton
-/// compilation are discarded into a throwaway buffer —
-/// `entities_phase::phase_entities` later re-compiles the same `structure_def`s
-/// and emits the authoritative diagnostics, avoiding double-emission and
-/// spurious neutral-scope errors.
-///
-/// **Limitation — silent-divergence hazard** (accepted per task 3895 design
-/// decision #3): a param default that references a sibling param or a
-/// same-module function will not resolve in the neutral scope; `compile_expr`
-/// returns a poison expression and its diagnostic is swallowed by the throwaway
-/// buffer.  That poison default is then baked verbatim into the
-/// `StructureInstanceCtor.defaults` map at the fn-body lowering site in
-/// `expr.rs`.  `phase_entities` re-compiles the same `structure_def`
-/// authoritatively (siblings resolve there), but it emits NO diagnostic for the
-/// fn-body ctor.  Net result: a same-module fn body calling `Foo()` that relies
-/// on such a default silently evaluates the poison value at runtime, while
-/// direct entity instantiation of `Foo` gets the correct default — a
-/// diagnostic-free divergence.  A follow-up task should either detect skeleton
-/// poison defaults and emit a diagnostic at the ctor call site, or omit the
-/// default from the skeleton so the existing "missing default" path reports it.
-/// Acceptable for now because `std/flexures` and the acceptance test
-/// (`same_module_structure_ctor_compile.rs`) use only literal defaults.
-pub(crate) fn build_structure_def_skeleton(
-    structure: &reify_ast::StructureDef,
-    enum_defs: &[reify_ir::EnumDef],
-    functions: &[CompiledFunction],
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
-    unit_registry: &UnitRegistry,
-) -> TopologyTemplate {
-    // Throwaway diagnostics — phase_entities re-compiles authoritatively.
-    let mut throwaway_diags: Vec<Diagnostic> = Vec::new();
+/// The params of `def` with no default that the named arguments `args` bind
+/// nothing to. Any one of them stops the instantiation from expanding.
+#[doc(hidden)]
+pub fn unbound_required_params<'d>(
+    def: &'d CompiledConstraintDef,
+    args: &[(String, reify_ast::Expr)],
+) -> impl Iterator<Item = &'d CompiledConstraintParam> {
+    def.params.iter().filter(|param| {
+        param.default.is_none() && !args.iter().any(|(name, _)| *name == param.name)
+    })
+}
 
-    // `alias_registry` is read-only during skeleton resolution — all mutations
-    // (register/seed) happen before `build_structure_def_skeleton` is called.
-    // Use the registry directly (no clone needed).
-
-    // Compilation scope: unit registry set so quantity literals resolve.
-    // Params are registered incrementally in the first pass (see first-pass
-    // loop below), so that Let members compiled in the second pass can resolve
-    // sibling-param references without producing poison exprs.
-    //
-    // NOTE: `set_template_registry` is intentionally NOT called here.  The
-    // skeleton runs in `phase_functions`, before the full template registry is
-    // available (templates are built IN this same phase from the skeletons).
-    // As a consequence, a derived let whose RHS constructs another structure
-    // (e.g. `let h = InnerStruct(...)`) will compile to a generic FunctionCall
-    // rather than a StructureInstanceCtor, and will therefore NOT carry
-    // InnerStruct's own lets — introducing a narrow sub-consistency gap for
-    // nested-ctor-in-let cases on the fn-returned path.  The current test suite
-    // only exercises scalar / geometry derived lets in fn-returned structs
-    // (make_dt / make_g / make_h) so this gap is latent but untested.
-    // Future fix: pass the partially-built registry once all skeletons have been
-    // collected (a two-sub-pass split of phase_functions).  Until then, the
-    // limitation is documented here so a future regression is visible.
-    let mut scope = CompilationScope::new(&structure.name);
-    scope.set_unit_registry(unit_registry);
-
-    // Type params from the structure declaration (needed by resolve_type_expr_with_aliases).
-    let type_param_names: HashSet<String> = structure
-        .type_params
+/// Emit one `ConstraintArgTypeMismatch` per explicit arg whose compiled type
+/// does not conform (`constraint_arg_type_conforms`) to its declared param
+/// type; returns whether any was emitted.
+fn emit_constraint_arg_type_mismatches(
+    ci: &reify_ast::ConstraintInstDecl,
+    def: &CompiledConstraintDef,
+    arg_bindings: &[(String, CompiledExpr)],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    // Build a name→arg-expr-span map so the diagnostic label can point at
+    // the argument expression, not the whole constraint instantiation.
+    let arg_spans: HashMap<&str, SourceSpan> = ci
+        .args
         .iter()
-        .map(|tp| tp.name.clone())
+        .map(|(name, expr)| (name.as_str(), expr.span))
         .collect();
-
-    let visibility = if structure.is_pub {
-        Visibility::Public
-    } else {
-        Visibility::Private
-    };
-
-    // Lower annotations so template.version() reflects @version(N) correctly.
-    let annotations = lower_annotations(&structure.annotations, &mut throwaway_diags);
-
-    // Build value_cells for Param members; register each in scope so that Let
-    // members compiled in the second pass below can resolve sibling params
-    // without producing poison exprs (task-4342: skeleton now carries Let cells).
-    let mut value_cells: Vec<ValueCellDecl> = Vec::new();
-
-    // Mirror the authoritative path's incremental geometry-let classification
-    // (entity.rs:623, 853-856).  `known_geometry_lets` tracks names that resolve
-    // to geometry — either a direct geometry function call, or an Ident/branch
-    // alias to an already-known geometry let or geometry param.  `is_geometry_let`
-    // consults this set for its Ident/Conditional/Match branches (geometry.rs),
-    // so it MUST be populated incrementally as the walk proceeds — otherwise an
-    // aliased geometry let (e.g. `let base = box(w,w,w); let shifted = base`) is
-    // skipped on the authoritative/sub path but NOT here, leaking a spurious
-    // Undef `shifted` field into the ctor `lets` and breaking the cross-path
-    // consistency this task exists to guarantee.  Geometry params are seeded in
-    // the first pass below (authoritative: entity.rs:822-831); geometry lets are
-    // accumulated in the second pass.
-    let mut known_geometry_lets: HashSet<&str> = HashSet::new();
-    // Parallel selector-let accumulator — mirrors the authoritative pre-pass
-    // (entity.rs:~631). Populated in the Let arm's else branch when
-    // is_selector_expr is true, enabling all-ident selector compositions to
-    // route correctly. (task 4527)
-    let mut known_selector_lets: HashSet<&str> = HashSet::new();
-
-    for member in &structure.members {
-        if let reify_ast::MemberDecl::Param(param) = member {
-            // Resolve cell_type; fall back to Real on None / unresolvable.
-            // cell_type is needed only by fixup_option_none_for_param to
-            // detect Type::Option; the ctor lowering itself does not use it.
-            //
-            // Intentionally keeps `dimensionless_scalar()` (not `Type::Error`) for the
-            // unresolvable fallback: this is the ctor-lowering MIRROR pass that writes
-            // into `throwaway_diags` and is never checked authoritative (see the pass
-            // docstring at ~:402-403). The fallback feeds only `fixup_option_none_for_param`'s
-            // `Type::Option` detection, where `Error` vs `dimensionless_scalar()` is
-            // indifferent — but silently changing it could perturb Option detection if
-            // `fixup_option_none_for_param` ever tightens its Error-passthrough contract.
-            // The authoritative registration fallbacks were migrated to `Type::Error` in
-            // the pass-1 block above (task #4645); this mirror-pass line is a deliberate
-            // exception, not an accidental miss.
-            let cell_type = param
-                .type_expr
-                .as_ref()
-                .and_then(|te| {
-                    resolve_type_expr_with_aliases(
-                        te,
-                        &type_param_names,
-                        alias_registry,
-                        &mut throwaway_diags,
-                        structure_names,
-                        trait_names,
-                    )
-                })
-                .unwrap_or(Type::dimensionless_scalar());
-
-            let default_expr = param.default.as_ref().map(|expr| {
-                let mut compiled =
-                    compile_expr(expr, &scope, enum_defs, functions, &mut throwaway_diags);
-                fixup_option_none_for_param(&mut compiled, &cell_type);
-                compiled
-            });
-
-            let id = ValueCellId::new(&structure.name, &param.name);
-            // Seed `known_geometry_lets` with geometry-typed params whose default
-            // is a geometry expression, so a later let aliasing this param (e.g.
-            // `let shifted = base_solid`) is classified as geometry and routed out
-            // of value_cells.  Mirrors the authoritative path (entity.rs:822-831).
-            if cell_type == Type::Geometry
-                && param
-                    .default
-                    .as_ref()
-                    .map(|e| {
-                        is_geometry_let(e, functions, &known_geometry_lets, &known_selector_lets)
-                    })
-                    .unwrap_or(false)
-            {
-                known_geometry_lets.insert(param.name.as_str());
-            }
-            // Register in scope so subsequent Let exprs can reference this param.
-            scope.register(&param.name, cell_type.clone());
-            value_cells.push(ValueCellDecl {
-                id,
-                kind: ValueCellKind::Param,
-                // The skeleton template is the one consulted during function-body
-                // member access (functions_phase merged_registry), so this
-                // TOP-LEVEL param site MUST mirror the authoritative compile_entity
-                // param site (via priv_flag_to_visibility) or a `priv` member leaks
-                // through a function body. Nested `priv` members are carried the
-                // same way by the skeleton's `ports`/`guarded_groups` passes below,
-                // so they are priv-gated on function-body access too (`m.g`;
-                // `m.secret.main` paired with the expr.rs receiver-resolution branch).
-                visibility: priv_flag_to_visibility(param.is_priv),
-                is_aux: false,
-                cell_type,
-                default_expr,
-                solver_hints: vec![],
-                span: param.span,
-            });
-        }
-    }
-
-    // Second pass: compile Let members against the scope that now has all params
-    // registered.  Two let categories are ROUTED OUT (excluded from value_cells),
-    // matching the authoritative path's routing:
-    //
-    //   1. Geometry-typed lets — skipped as on the authoritative path (is_geometry_let).
-    //   2. Per-decl GUARDED lets (where_clause.is_some()) — routed out here to match
-    //      the authoritative path (entity.rs:1457-1472), which diverts guarded lets into
-    //      guarded_groups and never into value_cells.  If a guarded let were included in
-    //      value_cells here, the ctor-lets collection at expr.rs:1425-1440 would harvest
-    //      it and `materialize_template_lets` would evaluate it eagerly, bypassing its
-    //      guard — while the same structure reached via sub or entity-scope ctor-in-let
-    //      (authoritative template) would NOT evaluate it.  That asymmetry breaks the
-    //      sub-consistency property this task exists to guarantee.  Excluding it here
-    //      (one `continue`) makes the skeleton's value_cells contents — and therefore the
-    //      ctor `lets` — identical across all arrival paths.  The skeleton is transient
-    //      and guarded_groups is vec![] anyway; guarded lets simply do not participate
-    //      in eager materialization on the fn-returned path.
-    //
-    // Solver-hints/annotation lowering and per-decl guard machinery
-    // (compile_per_decl_guard / guarded_groups population) are intentionally NOT
-    // replicated here — they require the full diagnostic machinery (alias registry,
-    // structure_names, trait_names) and are compiler-internal; the skeleton is transient
-    // and never participates in constraint solving.
-    //
-    // Amendment (task-4342 suggestion 1):
-    //   • `fixup_option_none_for_let` is called so that `let x: Option<T> = none`
-    //     gets the correct typed-none expr on both skeleton and authoritative paths.
-    //   • Visibility respects `let_decl.is_pub` (authoritative: entity.rs:1434) so
-    //     downstream callers (e.g. the ctor-lets lowering filter at expr.rs:1413) see
-    //     identical metadata on both paths.
-    for member in &structure.members {
-        if let reify_ast::MemberDecl::Let(let_decl) = member {
-            if is_geometry_let(
-                &let_decl.value,
-                functions,
-                &known_geometry_lets,
-                &known_selector_lets,
-            ) {
-                // Accumulate this geometry let's name so subsequent lets that
-                // alias it (Ident/branch references) are also classified as
-                // geometry — matching the authoritative path (entity.rs:853-856).
-                known_geometry_lets.insert(let_decl.name.as_str());
-                continue;
-            }
-            // Track selector lets BEFORE the where_clause guard — mirrors the authoritative
-            // pre-pass (entity.rs:857-875) which populates known_selector_lets regardless
-            // of where_clause.  Without this, a per-decl-guarded selector let followed by
-            // a non-guarded all-ident composition (`let u = union(s, other)` where `s`
-            // has a where_clause) would have `u` mis-classified as CSG on this skeleton
-            // pass even though the authoritative pass correctly routes it to the selector
-            // path.  Mirrors the `known_geometry_lets` population above (which also
-            // precedes the where_clause continue). (task 4527 amendment)
-            if is_selector_expr(&let_decl.value, functions, &known_selector_lets) {
-                known_selector_lets.insert(let_decl.name.as_str());
-            }
-            // Per-decl guarded lets belong in guarded_groups on the authoritative path;
-            // exclude them here so value_cells (and thus ctor `lets`) are path-consistent.
-            //
-            // SUB-CONSISTENCY GAP (accepted, out-of-scope for task-4342):
-            // A guarded member (e.g. `let active_limit = nominal - dev where active`) is
-            // present in the authoritative template's `guarded_groups` and is materialised
-            // via `elaborate_child_lets_only` on the `sub` path when its guard evaluates to
-            // true.  On the ctor / fn-returned / param-held paths the member is simply
-            // absent from `ctor.lets`, so `instance.active_limit` yields Undef regardless
-            // of the guard condition.  This is intentional for task-4342 — the eager
-            // materialisation strategy does not carry the guard expression, so evaluating it
-            // conditionally would require a different IR representation.  A follow-up task
-            // should either (a) extend the `lets` vec to carry `(name, expr, Option<guard>)`
-            // and conditionally evaluate guarded lets in `materialize_template_lets`, or
-            // (b) accept the gap and document it as "guarded members are sub-only".
-            if let_decl.where_clause.is_some() {
-                continue;
-            }
-            let mut compiled_expr = compile_expr(
-                &let_decl.value,
-                &scope,
-                enum_defs,
-                functions,
-                &mut throwaway_diags,
+    let mut any_emitted = false;
+    for (arg_name, compiled_arg) in arg_bindings {
+        // Look up the matching declared param.
+        // Unknown arg names are already diagnosed by `expand_constraint_inst`'s
+        // validation; skip names that have no matching param to avoid
+        // double-reporting.
+        let Some(param) = def.params.iter().find(|p| p.name == *arg_name) else {
+            continue;
+        };
+        // Skip params with no resolved type (unannotated or resolution failed).
+        let Some(ref param_ty) = param.ty else {
+            continue;
+        };
+        if !constraint_arg_type_conforms(param_ty, &compiled_arg.result_type) {
+            let arg_span = arg_spans.get(arg_name.as_str()).copied().unwrap_or(ci.span);
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "type mismatch: argument '{}' for constraint '{}' \
+                     has type {} but parameter expects {}",
+                    arg_name, ci.name, compiled_arg.result_type, param_ty,
+                ))
+                .with_code(DiagnosticCode::ConstraintArgTypeMismatch)
+                .with_label(DiagnosticLabel::new(
+                    arg_span,
+                    format!("expected {}, got {}", param_ty, compiled_arg.result_type),
+                )),
             );
-            // Mirror the authoritative path's fixup so `Option<T>` typed lets get the
-            // correct none type, not the parser's `Option<Real>` fallback.
-            fixup_option_none_for_let(
-                &mut compiled_expr,
-                let_decl.type_expr.as_ref(),
-                &type_param_names,
-                alias_registry,
-                structure_names,
-                trait_names,
-                &mut throwaway_diags,
-            );
-            let cell_type = compiled_expr.result_type.clone();
-            let id = ValueCellId::new(&structure.name, &let_decl.name);
-            // Register in scope so later lets can reference earlier lets.
-            scope.register(&let_decl.name, cell_type.clone());
-            // Respect is_pub, matching the authoritative path (entity.rs:1434).
-            let let_visibility = if let_decl.is_pub {
-                Visibility::Public
-            } else {
-                Visibility::Private
-            };
-            value_cells.push(ValueCellDecl {
-                id,
-                kind: ValueCellKind::Let,
-                visibility: let_visibility,
-                is_aux: let_decl.is_aux,
-                cell_type,
-                default_expr: Some(compiled_expr),
-                solver_hints: vec![],
-                span: let_decl.span,
-            });
+            any_emitted = true;
         }
     }
-
-    // ── Lightweight port-member population (function-body priv gate) ──
-    // Mirror the guarded-block population below, for `port { }` members: a fn body
-    // reading a `priv` port member (`m.secret.main`) is priv-gated via the expr.rs
-    // `<sub>.<port>.<member>` branch, which calls `port_member_is_priv` on the
-    // receiver structure's template. That helper matches the composite
-    // `"<port>.<member>"` ValueCellId the authoritative port-member compilation
-    // uses (entity.rs port arm), so build the skeleton members with the SAME
-    // composite name. Only the priv-gate-relevant fields are set; direction /
-    // type_name / constraints / frame_expr get defaults (the gate never reads
-    // them). Unlike the guarded case, ports also need the expr.rs receiver-
-    // resolution change to fire for fn-body receivers. One-level nesting only.
-    let mut ports: Vec<CompiledPort> = Vec::new();
-    for member in &structure.members {
-        if let reify_ast::MemberDecl::Port(port_decl) = member {
-            let mut members: Vec<ValueCellDecl> = Vec::new();
-            for pm in &port_decl.members {
-                if let reify_ast::MemberDecl::Param(param) = pm {
-                    members.push(skeleton_nested_param_cell(
-                        &structure.name,
-                        &format!("{}.{}", port_decl.name, param.name),
-                        param,
-                        &type_param_names,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
-                        &mut throwaway_diags,
-                    ));
-                }
-            }
-            ports.push(CompiledPort {
-                name: port_decl.name.clone(),
-                direction: port_decl
-                    .direction
-                    .unwrap_or(reify_core::PortDirection::Bidi),
-                type_name: port_decl.type_name.clone(),
-                members,
-                constraints: vec![],
-                frame_expr: None,
-                is_priv: port_decl.is_priv,
-            });
-        }
-    }
-
-    // ── Lightweight guarded-block member population (function-body priv gate) ──
-    // The skeleton is the template consulted while type-checking function BODIES
-    // (phase_functions merged_registry). Populate `guarded_groups` with each
-    // block-form `where { }` group's `priv`-aware members so a fn body reading a
-    // `priv` guarded member (`m.g`) is priv-gated: the SIR-α StructureRef
-    // member-access block's E_PRIV gate (`template_member_is_priv`, expr.rs) scans
-    // `guarded_groups[].members` and is deliberately ordered BEFORE the
-    // member-not-found check — so populating this vec is sufficient, with no
-    // expr.rs change for the guarded case. Only the priv-gate-relevant fields are
-    // built (see `skeleton_nested_param_cell`); the authoritative guard compilation
-    // (guards.rs) — which needs the alias registry / trait names / diagnostic
-    // machinery that phase_functions runs without — is intentionally NOT invoked.
-    // One-level nesting only: guards-in-guards (and ports-in-guards) stay a
-    // documented lightweight-skeleton limitation, covering the test fixtures and
-    // task #5171's external coverage (all one level deep).
-    let mut guarded_groups: Vec<CompiledGuardedGroup> = Vec::new();
-    for member in &structure.members {
-        if let reify_ast::MemberDecl::GuardedGroup(group) = member {
-            let mut members: Vec<ValueCellDecl> = Vec::new();
-            for gm in &group.members {
-                if let reify_ast::MemberDecl::Param(param) = gm {
-                    members.push(skeleton_nested_param_cell(
-                        &structure.name,
-                        &param.name,
-                        param,
-                        &type_param_names,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
-                        &mut throwaway_diags,
-                    ));
-                }
-            }
-            // `else_members` is carried for shape-parity with the authoritative
-            // CompiledGuardedGroup (which populates them too); it is NOT read by
-            // the priv gate. `template_member_is_priv` (expr.rs) scans only
-            // `members`, never `else_members` — so a `priv param` declared in a
-            // `where cond { } else { … }` else-branch is NOT fn-body priv-gated,
-            // exactly as it is NOT gated on the external-access path (the
-            // real-template gate ignores `else_members` too). Closing that
-            // symmetric gap would span both the external and fn-body paths and is
-            // out of scope here.
-            let mut else_members: Vec<ValueCellDecl> = Vec::new();
-            for gm in &group.else_members {
-                if let reify_ast::MemberDecl::Param(param) = gm {
-                    else_members.push(skeleton_nested_param_cell(
-                        &structure.name,
-                        &param.name,
-                        param,
-                        &type_param_names,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
-                        &mut throwaway_diags,
-                    ));
-                }
-            }
-            guarded_groups.push(CompiledGuardedGroup {
-                // The priv gate reads only `members` / `else_members`; guard_expr,
-                // guard_value_cell, and constraints are throwaway placeholders
-                // (mirrors the idiomatic skeleton guard literal used elsewhere).
-                guard_expr: CompiledExpr::literal(Value::Bool(true), Type::Bool),
-                guard_value_cell: ValueCellId::new(&structure.name, "__skeleton_guard"),
-                members,
-                constraints: vec![],
-                else_members,
-                else_constraints: vec![],
-                parent_guard: None,
-            });
-        }
-    }
-
-    TopologyTemplate {
-        name: structure.name.to_string(),
-        doc: structure.doc.clone(),
-        entity_kind: EntityKind::Structure,
-        visibility,
-        // Skeleton does not carry type_params or trait_bounds —
-        // the ctor lowering path does not read them.
-        type_params: vec![],
-        trait_bounds: vec![],
-        value_cells,
-        constraints: vec![],
-        realizations: vec![],
-        sub_components: vec![],
-        relations: vec![],
-        // Port members ARE carried (see the port pass above), so a function body
-        // reading a `priv` port member (`m.secret.main`) is priv-gated. Ports are
-        // absent from `value_cells`, so `m.secret` never types as a `StructureRef`
-        // and the outer `.main` is caught only by the expr.rs `<sub>.<port>.<member>`
-        // AST-pattern branch — which this task also extends to resolve a fn-body
-        // `StructureRef` receiver, completing the port half of the gap.
-        ports,
-        connections: vec![],
-        // Guarded-block members ARE carried (see the population pass above), so a
-        // function body reading a `priv` guarded member (`m.g`) is priv-gated via
-        // the SIR-α `StructureRef` E_PRIV gate — closing the guarded half of the
-        // function-body gap left by task #5171's external-only enforcement.
-        guarded_groups,
-        structure_controlling: HashSet::new(),
-        objective: None,
-        meta: HashMap::new(),
-        // Skeleton is transient; content_hash=0 signals "not a real template".
-        content_hash: ContentHash(0),
-        is_recursive: false,
-        annotations,
-        pragmas: structure.pragmas.to_vec(),
-        match_arm_groups: vec![],
-        forall_templates: vec![],
-        assoc_fns: vec![],
-        assoc_types: vec![],
-    }
+    any_emitted
 }
 
 #[cfg(test)]
@@ -6699,6 +6466,76 @@ structure def Manifold {
         }
     }
 
+    /// A match arm's payload binder (`Circle { radius: r }`) rebinds `r` over
+    /// THAT arm's body, so `substitute_expr` must leave the arm-bound `r` alone —
+    /// while the discriminant and a binder-free sibling arm, which sit outside
+    /// the binder, still substitute. Constraint-param substitution used to rewrite
+    /// the arm-bound name; only the generate-unroll walker had this rule.
+    #[test]
+    fn substitute_expr_respects_a_match_arm_payload_binder() {
+        let source = "structure S {\n    let x = match f(r) { Circle { radius: r } => r * 2, _ => r * 3 }\n}";
+        let parsed = reify_syntax::parse(source, reify_core::ModulePath::single("test_subst"));
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
+        let expr = parsed
+            .declarations
+            .iter()
+            .find_map(|decl| match decl {
+                reify_ast::Declaration::Structure(s) => s.members.iter().find_map(|m| match m {
+                    reify_ast::MemberDecl::Let(l) if l.name == "x" => Some(l.value.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("`let x` must parse");
+
+        let mut bindings: HashMap<String, reify_ast::Expr> = HashMap::new();
+        bindings.insert(
+            "r".to_string(),
+            reify_ast::Expr {
+                kind: reify_ast::ExprKind::Ident("outer".to_string()),
+                span: SourceSpan::new(0, 0),
+            },
+        );
+        let result = substitute_expr(&expr, &bindings);
+
+        let ident_of = |e: &reify_ast::Expr| match &e.kind {
+            reify_ast::ExprKind::Ident(n) => n.clone(),
+            other => panic!("expected an Ident, got {other:?}"),
+        };
+        let left_operand = |e: &reify_ast::Expr| match &e.kind {
+            reify_ast::ExprKind::BinOp { left, .. } => ident_of(left),
+            other => panic!("expected an arm body `r * k`, got {other:?}"),
+        };
+        let reify_ast::ExprKind::Match { discriminant, arms } = &result.kind else {
+            panic!("expected the Match shape to survive, got {:?}", result.kind);
+        };
+        let reify_ast::ExprKind::FunctionCall { args, .. } = &discriminant.kind else {
+            panic!(
+                "expected the `f(r)` discriminant, got {:?}",
+                discriminant.kind
+            );
+        };
+        assert_eq!(
+            ident_of(&args[0]),
+            "outer",
+            "the discriminant is outside every binder"
+        );
+        assert_eq!(
+            left_operand(&arms[0].body),
+            "r",
+            "the arm-bound `r` must survive"
+        );
+        assert_eq!(
+            left_operand(&arms[1].body),
+            "outer",
+            "a binder-free arm still substitutes"
+        );
+    }
+
     /// entity.rs Tier-2 defensive `arm_member_type` wildcard arm (site :3672):
     /// a `MemberDecl::Constraint` (not Sub/Param/Let) in a match-arm member
     /// position must return `Type::Error` (poison sentinel), NOT a silent
@@ -6740,138 +6577,50 @@ structure def Manifold {
         );
     }
 
-    // ── build_param_value_cell_decl tests (task ζ #5058) ──
-    // Exercise the helper's contracts directly (see its doc comment above its
-    // definition for the full invariants). Full-pipeline diagnostic coverage
-    // (that check_param_default_type still fires at Sites 1/2 after routing
-    // through the helper) lives in param_default_type_mismatch_tests.rs.
-
-    /// Shared assertions for the fields that pass straight through
-    /// `build_param_value_cell_decl` from its inputs to the returned decl on
-    /// both branches (`id`, `span`, `visibility`, `is_aux`, `cell_type`,
-    /// `solver_hints`) — factored out so each test below only spells out the
-    /// contract unique to it (auto-vs-param `kind`/`default_expr` behavior,
-    /// `compile_default` invocation, or cell_type identity).
-    fn assert_param_decl_passthrough_fields(
-        decl: &ValueCellDecl,
-        id: &ValueCellId,
-        span: SourceSpan,
-        visibility: Visibility,
-        cell_type: &Type,
-        solver_hints: &[SolverHint],
-    ) {
-        assert_eq!(&decl.id, id);
-        assert_eq!(decl.span, span);
-        assert_eq!(decl.visibility, visibility);
-        assert!(!decl.is_aux);
-        assert_eq!(&decl.cell_type, cell_type);
-        assert_eq!(decl.solver_hints, solver_hints);
-    }
-
-    /// Auto branch (`auto_free = Some(free)`): `compile_default` must not be
-    /// invoked, and the decl must carry `Auto { free }`, `default_expr: None`,
-    /// and every other field verbatim from the inputs.
+    /// `check_param_default_type` reports a rejection exactly when it emits a
+    /// `ParamDefaultTypeMismatch`, which the conformance skip relies on.
     #[test]
-    fn build_param_value_cell_decl_auto_branch_skips_compile_default() {
-        for free in [true, false] {
-            let id = ValueCellId::new("TestEntity", "x");
-            let cell_type = Type::dimensionless_scalar();
-            let span = SourceSpan::new(3, 7);
-            let solver_hints = vec![SolverHint {
-                kind: SolverHintKind::PreferStock,
-                collection: "stock_lengths".to_string(),
-                span,
-            }];
-            let invoked = std::cell::Cell::new(false);
-
-            let decl = build_param_value_cell_decl(
-                id.clone(),
-                Some(free),
-                cell_type.clone(),
-                Visibility::Private,
-                solver_hints.clone(),
-                span,
-                |_ct: &Type| {
-                    invoked.set(true);
-                    None
-                },
+    fn check_param_default_type_reports_rejected_exactly_when_it_emits() {
+        let length = Type::Scalar {
+            dimension: DimensionVector::LENGTH,
+        };
+        let dimensionless = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
+        let length_valued = CompiledExpr::literal(Value::Real(1.0), length.clone());
+        for (declared, has_explicit_type, default, expected_count) in [
+            (&length, true, Some(&dimensionless), 1),
+            (&length, true, Some(&length_valued), 0),
+            (&length, false, Some(&dimensionless), 0),
+            (&Type::Error, true, Some(&dimensionless), 0),
+            (&Type::Geometry, true, Some(&dimensionless), 0),
+            (&length, true, None, 0),
+        ] {
+            let mut diagnostics: Vec<Diagnostic> = Vec::new();
+            let rejected = check_param_default_type(
+                "t",
+                declared,
+                has_explicit_type,
+                default,
+                SourceSpan::new(10, 40),
+                &mut diagnostics,
             );
-
-            assert!(
-                !invoked.get(),
-                "compile_default must not be invoked on the auto branch (free={free})"
+            let emitted = diagnostics
+                .iter()
+                .filter(|d| d.code == Some(DiagnosticCode::ParamDefaultTypeMismatch))
+                .count();
+            let row = format!(
+                "{declared:?}, explicit={has_explicit_type}, has_default={}",
+                default.is_some()
             );
-            assert_eq!(decl.kind, ValueCellKind::Auto { free });
-            assert!(decl.default_expr.is_none());
-            assert_param_decl_passthrough_fields(
-                &decl,
-                &id,
-                span,
-                Visibility::Private,
-                &cell_type,
-                &solver_hints,
-            );
-        }
-    }
-
-    /// Non-auto branch (`auto_free = None`): `compile_default` is invoked once
-    /// with `&cell_type`, and `default_expr` equals its return value;
-    /// `cell_type` and `solver_hints` flow through unchanged. `CompiledExpr`
-    /// has no `PartialEq`, so equality here is pinned via `content_hash`.
-    #[test]
-    fn build_param_value_cell_decl_param_branch_returns_compile_default_result() {
-        for yields_default in [true, false] {
-            let id = ValueCellId::new("TestEntity", "y");
-            // Non-dimensionless, so cell_type equality below isn't trivially
-            // satisfied by every dimensionless scalar comparing equal.
-            let cell_type = Type::length();
-            let span = SourceSpan::new(11, 19);
-            let solver_hints = vec![SolverHint {
-                kind: SolverHintKind::DiscreteSet,
-                collection: "y_values".to_string(),
-                span,
-            }];
-            let synthetic = CompiledExpr::literal(Value::Real(42.0), Type::dimensionless_scalar());
-            let expected_hash = synthetic.content_hash;
-
-            let decl = build_param_value_cell_decl(
-                id.clone(),
-                None,
-                cell_type.clone(),
-                Visibility::Public,
-                solver_hints.clone(),
-                span,
-                |ct: &Type| {
-                    assert_eq!(
-                        ct, &cell_type,
-                        "compile_default must receive cell_type by reference"
-                    );
-                    if yields_default {
-                        Some(synthetic)
-                    } else {
-                        None
-                    }
-                },
-            );
-
-            assert_eq!(decl.kind, ValueCellKind::Param);
+            assert_eq!(emitted, expected_count, "{row}: got {diagnostics:?}");
             assert_eq!(
-                &decl.cell_type, &cell_type,
-                "cell_type must flow through the helper unchanged"
+                diagnostics.len(),
+                expected_count,
+                "{row}: got {diagnostics:?}"
             );
             assert_eq!(
-                decl.solver_hints, solver_hints,
-                "solver_hints must flow through the helper unchanged on the non-auto branch \
-                 (not otherwise pinned end-to-end — every @solver_hint fixture decorates auto)"
-            );
-            assert_eq!(
-                decl.default_expr.map(|e| e.content_hash),
-                if yields_default {
-                    Some(expected_hash)
-                } else {
-                    None
-                },
-                "default_expr must equal whatever compile_default returned (yields_default={yields_default})"
+                rejected,
+                emitted == 1,
+                "{row}: verdict disagrees with diagnostics"
             );
         }
     }

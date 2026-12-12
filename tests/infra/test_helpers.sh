@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared test helpers for reify shell test files.
-# Provides assert() and test_summary() with PASS/FAIL counters.
+# Provides assert() and test_summary() with PASS/FAIL counters, plus the
+# infrastructure verdict: assert_infra_input() and test_summary_infra_unavailable().
 #
 # assert()'s output shape: "  PASS: <desc>" / "  FAIL: <desc>", where line 1 is
 # byte-identical (parsed by run_all.sh's cause_hint) and any line 2+ of a
@@ -9,13 +10,6 @@
 #
 # Usage:  source "$(dirname "${BASH_SOURCE[0]}")/test_helpers.sh"
 #   or:   source "$REPO_ROOT/tests/infra/test_helpers.sh"
-#
-# Note: tests/infra/test_tree_sitter_pipeline.sh intentionally uses its own richer
-# assert API (assert_cmd_success/assert_cmd_fails with output capture to temp
-# files, PASS_COUNT/FAIL_COUNT, colored terminal output, test auto-discovery
-# via declare -F, trap-based cleanup arrays) and is excluded from this shared
-# module. The pipeline's needs are architecturally different from the simple
-# boolean assert pattern provided here.
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_TEST_HELPERS_SH_SOURCED:-}" = "1" ]; then
@@ -31,8 +25,8 @@ FAIL=0
 # output in its on-FAIL dump below. WHY: dark-factory's slot-timeout/semaphore
 # classifier is `^[ \t]*`-anchored, so a multi-line $desc puts a child's captured
 # @@REIFY_SLOT_TIMEOUT@@ sentinel at COLUMN 0 and misclassifies the whole merge
-# verify as semaphore starvation (task 6353; the structural fix
-# tests/infra/test_slot_timeout_marker.sh Section E names). `  | ` is a
+# verify as semaphore starvation (task 6353; pinned by
+# tests/infra/test_test_helpers.sh 6353-a/6353-b). `  | ` is a
 # NON-whitespace prefix, which is what actually defeats that anchor --
 # indentation alone does NOT.
 #
@@ -110,6 +104,26 @@ test_summary() {
     if [ "$FAIL" -gt 0 ]; then
         exit 1
     fi
+}
+
+# Ends the member: an assertion that already FAILed wins (exit 1); otherwise the
+# verdict is infrastructure, exit 75. See tests/infra/README.md, "Cargo registry
+# inputs: a verdict never depends on the cache".
+test_summary_infra_unavailable() {
+    test_summary
+    echo "INFRASTRUCTURE: $1 — the remaining assertions did not run (exit 75, EX_TEMPFAIL: neither PASS nor FAIL)"
+    exit 75
+}
+
+# assert_infra_input <desc> <unavailable-rc> <cmd> [arg...]: rc 0 is a PASS, the
+# unavailable rc ends the member via test_summary_infra_unavailable, and any
+# other rc is a FAIL. <cmd> runs uncaptured so its stderr stays in the log.
+assert_infra_input() {
+    local desc=$1 unavailable=$2 rc=0
+    shift 2
+    "$@" || rc=$?
+    [ "$rc" -ne "$unavailable" ] || test_summary_infra_unavailable "$desc"
+    assert "$desc (rc $rc)" test "$rc" -eq 0
 }
 
 # ─────────────────────────────────────────────────────────────────────────────

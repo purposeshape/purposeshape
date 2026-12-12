@@ -300,6 +300,8 @@ rs
 scss
 service
 sh
+sql
+stderr
 step
 stl
 svg
@@ -308,6 +310,7 @@ timer
 tombstones
 toml
 ts
+tsv
 tsx
 txt
 typed
@@ -333,10 +336,11 @@ done <<< "$GUARD_OUT"
 # originating symptom: declaring tests/infra/run-all-classification.manifest in
 # a lock charter was REJECTed as a directory.
 #
-# The 12 reify-evidenced extensions below use REAL tracked paths (verified with
-# git ls-files --error-unmatch).  The other 10 are dark-factory-evidenced and
-# use literal path strings — valid inputs because C-P3 forbids any stat, the
-# same property Cycle 1 case E1 relies on.
+# 11 of the 12 reify-evidenced extensions below use REAL tracked paths
+# (verified with git ls-files --error-unmatch).  `.jq` lost reify's only
+# tracked file to task 9269, so it, like the 10 dark-factory-evidenced
+# extensions, uses a literal path string — valid inputs because C-P3 forbids
+# any stat, the same property Cycle 1 case E1 relies on.
 #
 # step-1: verify RED; step-2 GREEN by expanding _EXTS.
 # ---------------------------------------------------------------------------
@@ -352,7 +356,7 @@ for _ext_path in \
     "gui/src/editor/reify.grammar" \
     "gui/src-tauri/icons/icon.icns" \
     "gui/src-tauri/icons/icon.ico" \
-    "scripts/reify-audit-snapshot-filter.jq" \
+    "scripts/example-filter.jq" \
     "tests/infra/run-all-classification.manifest" \
     "tree-sitter-reify/.npmrc" \
     "deploy/systemd/reify-warm-lane-gc.timer" \
@@ -512,7 +516,8 @@ cargo-audit-orphans
 pre-commit
 pre-merge-commit
 project-checks
-reference-transaction"
+reference-transaction
+sccache"
 
 run_list_extensionless
 assert "--list-extensionless exits 0" test "$GUARD_RC" -eq 0
@@ -690,24 +695,37 @@ fi
 # complementary, not redundant: Cycle 4 owns the accidental-edit direction,
 # Cycle 10 owns the missing-entry direction.
 #
-# SUBSET, not equality, and measured to be binding here rather than merely
-# inherited from Cycle 9: the sweep finds 37 extensions while _EXTS carries 60,
-# and the 23-entry gap is legitimate because this is a SHARED α/γ vector —
-#   cc cjs csv cts cxx diff example example-systemd-config gitattributes
-#   gitmodules hh hpp jsonl jsx log mts python-version scss step stl svg
-#   template typed
-# have no reify file behind them today.  An equality assertion would be RED
-# permanently and would fight the shared nature of the list.  Over-coverage is
-# the safe direction — an entry with no reify file costs nothing, a missing
-# entry costs a rejected charter.
+# SUBSET, not equality, and binding here rather than merely inherited from
+# Cycle 9: _EXTS carries entries no tracked reify file uses, and that gap is
+# legitimate because this is a SHARED α/γ vector — some entries are evidenced
+# only by dark-factory's corpus, and some widenings land ahead of the reify file
+# that needs them.  An equality assertion would be RED permanently and would
+# fight the shared nature of the list.  Over-coverage is the safe direction — an
+# entry with no reify file costs nothing, a missing entry costs a rejected
+# charter.
+#
+# The gap is DERIVED, not stated, for the reason the backstop below gives for
+# not stating a path count: both sides move, so a stated count or name list is
+# stale by the next landing, as this paragraph's own once were.  To print
+# today's gap, run `LC_ALL=C comm -13` with this block's `_tracked_exts` sweep
+# as the first input and `--list-extensions` as the second.
 #
 # HONEST SCOPE LIMIT — this alarm would NOT have caught the `csv` drift that
 # motivated #6067, and must not be read as closing that gap.  reify tracks zero
 # .csv files (measured: `git ls-files '*.csv' | wc -l` -> 0); the evidence lived
 # in dark-factory's corpus (plans/evidence/scheduler-scoring-2026-08-06/*.csv).
 # Cycle 10 defends against reify-corpus-driven drift only — a NEW tracked reify
-# extension landing with no allowlist entry, i.e. the #5726 shape.  The
-# cross-source half (γ's skipped Tier-2 comparison, esc-6067-2) stays open.
+# extension landing with no allowlist entry, i.e. the #5726 shape.  At the time
+# #6067 was filed, the cross-source half (γ's Tier-2 comparison) was also open:
+# a path-resolution bug dropped that test at collection, so it skipped on every
+# run (esc-6067-2).  MEASURED 2026-08-27 (#6856): that half is no longer open —
+# dark-factory tasks 3843/4080 re-armed BOTH of γ's Tier-2 cross-source guards
+# on a layout-independent resolver, and fresh -rs plus injected-drift runs
+# confirm both the extension and extensionless comparisons now run and fire.
+# Cycle 10 here still only covers the reify-corpus direction; the
+# cross-source direction is covered from γ's side, not by this file — see the
+# "Cross-repo seam: γ" header note in scripts/lock-charter-guard.sh for the
+# current-state detail, deliberately not restated here.
 #
 # LAST-dot extraction is the filter rule.  The extension side, unlike the
 # extensionless side, can surface non-extension tokens, and the answer is not a
@@ -718,7 +736,7 @@ fi
 # a line pin rots as soon as anything is inserted above it — an earlier draft of
 # this very comment cited `:232` and was stale before it landed, because the
 # _EXTS header hunk it shipped alongside pushed the line down to 239.  Measured on
-# today's corpus: last-dot yields 36 clean real extensions and zero junk;
+# the corpus at #6068: last-dot yields 36 clean real extensions and zero junk;
 # first-dot yields 73 tokens, 38 of which still contain a dot, off the corpus's
 # dotted-basename family (split.structure-Board.md, split.enum-Grade.md,
 # foo.module.css, bar.e2e.test.ts, d.ts).  Faithfulness to the predicate is what
@@ -756,8 +774,8 @@ fi
 #     Cycle 9 above (α's _EXTLESS PLUS γ's EXTENSIONLESS_FILENAMES copies), and
 #     Cycle 9's own assertion will normally RED beside this one.
 #
-# Green on arrival (37 swept ⊂ the 60 pinned) — by construction, since a RED on
-# arrival would mean the allowlist was already broken.  Per G6 it was shown to
+# Green on arrival at #6068 (36 swept ⊂ the 59 pinned) — by construction, since
+# a RED on arrival would mean the allowlist was already broken.  Per G6 it was shown to
 # FIRE rather than assumed to: deleting `ri` from _EXTS in a scratch copy of the
 # guard (59 -> 58 entries) turns this block from 41 passed / 0 failed to
 # 38 passed / 3 failed — the block's two halves reporting the same drift from

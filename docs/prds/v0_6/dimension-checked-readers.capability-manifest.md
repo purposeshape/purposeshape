@@ -64,6 +64,17 @@ before-image in a header comment so the RED is re-checkable at dispatch (D4).
 | `dcr_dimension_rejection_channel_fires.ri` | rejection-mechanism binding | `reify eval` **exit 1** `E_StackupDimMismatch`; `reify check` prints it and **exits 0** |
 | `dcr_fn_force_param_already_rejects.ri` | ι **vacuity guard** | exit 1 on both `eval` and `check` — *already true* |
 
+> **AMENDMENT 2026-09-29 (Leo, esc-7372-3 follow-on).** The "Measured today" column is the
+> 2026-07-28 decompose record. Since #5306 made struct-ctor conformance a compile-time
+> `ArgTypeMismatch` Error, every fixture above that builds its wrong value through a ctor call
+> exits 1 at compile. That includes `dcr_solver_load_dropped_dimensioned.ri`, whose units-correct
+> `force: 1000N` fails against the still-`Real` `PointLoad.force` until γ2. So none of those files
+> can carry a `DimensionedArgRejected` signal from `.ri`. The PRD's §8 amendment re-scopes B1, B2,
+> B4 and B5 and the leaf signals to reader-level tests on hand-built values. It also moves γ1's
+> end-to-end `.ri` check to γ2. Each fixture's own POST-δ block holds the current measurement.
+> No `delivered_check` changes: every one is a source or fixture grep, and none asserts an exit
+> code.
+
 ---
 
 ## The four headline defects, measured end to end
@@ -91,13 +102,15 @@ Full evidence text and the `delivered_check` bodies are in the YAML twin; this i
 ### α — relocate `arg_acceptance` into `reify-ir` *(INTERMEDIATE)*
 - `reify-ir` is a reachable home for both crates — `Value` at `reify-ir/src/value.rs:993`,
   `StructureInstanceData` at `:1277`, `DiagnosticCode` already imported at `:6`;
-  `reify-stdlib` already deps `reify-ir`; `reify-eval/Cargo.toml:51` deps `reify-stdlib`. **PASS**
+  `reify-stdlib` already deps `reify-ir`; `reify-eval/Cargo.toml:51` deps `reify-stdlib`. **PASS** **[Amended 2026-12-10, #11702]**
+  delivered check `reify-ir-is-a-reachable-home-for-both-crates` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches.
 - **FALSIFIED:** the relocation is *not* verbatim — 13 `reify_ir::` self-paths, edition 2024,
   no `extern crate self`. Amendment A1. **PASS (resolved)**
 - **UNLISTED:** `accept_arg` has no `Value::Option` arm but every field β/η/ι gate is
   `Option<T>`; a naive adapter would regress all `yield_stress` reads. Amendment A2. **PASS (resolved)**
 - **FALSIFIED:** eight classifiers, not nine. **PASS (resolved)**
-- **FALSIFIED:** the eval exit gate is `main.rs:1661`, not `:1545` (compile-time). **PASS (resolved)**
+- **FALSIFIED:** the eval exit gate is `main.rs:1661`, not `:1545` (compile-time). **PASS (resolved)** **[Amended 2026-10-22, υ #8775 BLK-1]**
+  delivered check `eval-exit-gate-anchor-is-1661-not-1545` re-scoped from `crates/reify-cli/src/main.rs` to `crates/reify-cli/src`: the `cmd_*` units holding the `d.severity == Severity::Error` gates it matches moved to `crates/reify-cli/src/cmd/` (`cmd_eval` to `crates/reify-cli/src/cmd/eval.rs`).
 - **UNLISTED:** I5's specific `UndefCause` has no exercised path — both
   `push_op_contract_failure` call sites pass the generic code. Amendment A6. **PASS (resolved)**
 
@@ -108,7 +121,10 @@ paths (the correct host) · 7 `yield_stress` production readers confirmed. **all
 ### γ1 — one shared solver load reader
 Inversion measured end to end · **B1 as written is not expressible** (both result types
 deliberately frozen; re-specified onto `max_von_mises`) · buckling has no `type_name` guard,
-`panic!`s on a non-List, and carries a 1.0 N sentinel. **all PASS**
+`panic!`s on a non-List, and carries a 1.0 N sentinel. **all PASS** · *Amended 2026-09-29:* γ1
+reads B1 below the compiler: a hand-built 1000 N FORCE Scalar gives `max_von_mises`
+5139325.408614099 with iterations > 0. The end-to-end `.ri` check on the dimensioned fixture
+moves to γ2 (#6941).
 
 ### γ2 — retype the four load fields + migrate
 Retype target is existing grammar (probe-verified) · **PRD's blast-radius figures are
@@ -156,7 +172,8 @@ that half of the PRD's signal delivers nothing. Re-targeted onto the bare `eval_
 `envelope_critical_load`, which has no `.ri` declaration and no overload gate · the
 `shell_voxel_size` double miss is real with **zero corpus coverage** · **FALSIFIED:** no
 existing test needs retargeting (`…propagates_from_reference` stays green) · path correction:
-`crates/reify-eval/src/shell_extract_compute.rs`, not under `compute_targets/`. **all PASS**
+`crates/reify-eval/src/shell_extract_compute.rs`, not under `compute_targets/` · path correction
+(#8717): the two fea.rs checks now name `crates/reify-stdlib/src/fea/` after the D8 partition. **all PASS**
 
 ### κ — `min`/`max` + inverse trig
 All four wrong answers and all three controls measured · **UNLISTED:** `atan2` cross-dimension
@@ -183,7 +200,8 @@ an index entry, not a playbook · **FALSIFIED:** `thermal_conductivity` is *not*
 Every prerequisite upstream (9 edges) · B1 expressible after the re-specification ·
 **UNLISTED:** gate residency is **per-binary**, and sizing is load-bearing (a 20×20×800 mm
 column costs ~100 s debug; the committed B1 fixtures cost 0.33 s / 0.18 s) — tiny geometry is
-mandatory. **all PASS**
+mandatory. **all PASS** · *Amended 2026-09-29:* the dimensioned B1 fixture compiles only after
+γ2's retype. B2 is asserted at the reader on a hand-built bare value, never on a `.ri` exit code.
 
 ### ρ (#5799) / σ (#5800) / τ (#5801) — the three live cite targets, filed at decompose
 Each exists so an in-source `#NNNN` cite is never a forward reference and "no task yet owns it"
@@ -202,7 +220,7 @@ is impossible (INV-SF-5).
 | Gate | Verdict |
 |---|---|
 | **G1** consumer named | PASS — every mechanism names a `.ri`-author surface, a solver, the merge gate, or a sibling PRD. |
-| **G2** user-observable leaf | PASS — every leaf carries a `reify eval` exit-code + `DiagnosticCode`-identity signal with a measured before-image. α is the sole INTERMEDIATE, roped to π (C-as-integration-gate). |
+| **G2** user-observable leaf | PASS — every leaf carries a `reify eval` exit-code + `DiagnosticCode`-identity signal with a measured before-image. α is the sole INTERMEDIATE, roped to π (C-as-integration-gate). *Amended 2026-09-29:* where #5306's compile-time `ArgTypeMismatch` pre-empts a reader (B2, B4 and B5, and β/γ3/ε/ζ/η), the `DiagnosticCode`-identity half is asserted below the compiler instead. γ1 likewise reads B1's applied force below the compiler until γ2's retype. See the amendment under the fixture table. |
 | **G3** substrate verified | PASS — no novel grammar (all four retype targets probe-verified); 6 grammar probes at 0 ERROR nodes; every anchor re-read at HEAD. |
 | **G4** seam ownership | PASS — 3 real cross-PRD edges (λ #5810→#5752, γ2 #5798→#5627, μ #5811→#5403). `arg_acceptance` core frozen; ANGLE policy untouched; conformance untouched; `JointValue` left to #5412. |
 | **G5** B+H | PASS — §7 contract + §8 two-way boundary sketch present; π is the integration gate and names the table. |

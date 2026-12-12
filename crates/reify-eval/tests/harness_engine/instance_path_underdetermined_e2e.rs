@@ -1,9 +1,6 @@
 //! Task #5467 (PRD2 α, step-15(b)): `detect_underdetermined` must not
 //! false-positive on an INSTANCE-PATH-keyed auto.
 //!
-//! Registered from `harness_engine.rs` with an explicit `#[path]` — see the
-//! anti-re-accretion rationale there.
-//!
 //! # Why this is compiled from `.ri` source and not built with a builder
 //!
 //! The defect lives in a mismatch between TWO ID NAMESPACES: the compiler mints
@@ -285,7 +282,7 @@ fn eval_through_reify_check(src: &str, what: &str) -> EvalResult {
          being counted; got {errors:#?}",
     );
 
-    let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None);
+    let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
     engine.eval(&compiled)
 }
 

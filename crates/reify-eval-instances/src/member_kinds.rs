@@ -1,0 +1,117 @@
+//! The table of member kinds (PRD 5.4): which kind evaluates a member of
+//! each `MemberKind`. It is a snapshot input the root binds and passes down,
+//! so it is part of what every result below a root is stored under.
+//!
+//! `built()` holds the rows this crate builds: `sub`, to the instance kind,
+//! so one kind makes every instance, a root or a sub; an applied purpose,
+//! to the instance kind too, which makes the purpose instance over the
+//! purpose's table; `cell`, to the cell
+//! kind; `constraint` and an applied constraint definition, whose unit is
+//! its definition's predicates with its arguments substituted, to the
+//! constraint kind; `collection`, to the collection kind; a forall block,
+//! to the forall-block kind (the instance declares a block over a range or
+//! a list of values with the forall-values kind instead); and a count
+//! constraint, to the cell kind, since it gives its collection's count cell.
+//! Every other row is empty, the geometry rows included, and a member whose
+//! row is empty answers `no-kind-supplied`.
+//!
+//! The `solves` row is apart from the rows keyed by `MemberKind`, since
+//! `solves` is no member: it is the kind of every instance's `/solves`, the
+//! solve its unknowns read their decisions from. It is empty in `built()`,
+//! so `/solves` answers no-kind-supplied naming the solve (#10610); in
+//! tests, `with_test_solver` fills it with the test solver of decision D8.
+
+use reify_eval_core::{Hash128, KindId};
+use reify_eval_source::MemberKind;
+
+use crate::content::content_of;
+use crate::kind_ids;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MemberKinds {
+    rows: Vec<(MemberKind, KindId)>,
+    solves: Option<KindId>,
+}
+
+impl MemberKinds {
+    /// The rows this crate builds.
+    // G-allow: the table Host::load is given; the session layer (#10551) loads it in production, and the corpus runner does until then
+    pub fn built() -> Self {
+        Self {
+            rows: vec![
+                (MemberKind::Sub, kind_ids::INSTANCE),
+                (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
+                (MemberKind::Cell, kind_ids::CELL),
+                (MemberKind::Constraint, kind_ids::CONSTRAINT),
+                (
+                    MemberKind::AppliedConstraintDefinition,
+                    kind_ids::CONSTRAINT,
+                ),
+                (MemberKind::Collection, kind_ids::COLLECTION),
+                (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
+                (MemberKind::CountConstraint, kind_ids::CELL),
+            ],
+            solves: None,
+        }
+    }
+
+    /// No row filled: no member is evaluated.
+    // G-allow: the table's other public value beside built(), with no row filled; the corpus runner loads it to show the table is an input
+    pub fn empty() -> Self {
+        Self {
+            rows: Vec::new(),
+            solves: None,
+        }
+    }
+
+    /// This table with the row of `member` filled by `kind`, in place of
+    /// any it had.
+    #[cfg(test)]
+    pub(crate) fn with_row(mut self, member: MemberKind, kind: KindId) -> Self {
+        self.rows.retain(|(filled, _)| *filled != member);
+        self.rows.push((member, kind));
+        self
+    }
+
+    /// This table with its `solves` row filled by the test solver of
+    /// decision D8.
+    // G-allow: the corpus runner loads its entries with the test solver (decision D8)
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn with_test_solver(mut self) -> Self {
+        self.solves = Some(kind_ids::TEST_SOLVE);
+        self
+    }
+
+    /// The kind that evaluates a member of kind `member`; none where its
+    /// row is empty.
+    pub(crate) fn recipe(&self, member: MemberKind) -> Option<KindId> {
+        self.rows
+            .iter()
+            .find(|(kind, _)| *kind == member)
+            .map(|(_, recipe)| *recipe)
+    }
+
+    /// The kind of every instance's solve; none where its row is empty.
+    pub(crate) fn solves(&self) -> Option<KindId> {
+        self.solves
+    }
+
+    pub(crate) fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An applied constraint definition is one verdict, which the
+    /// constraint kind evaluates as it does a constraint written inline.
+    #[test]
+    fn built_maps_an_applied_constraint_definition_to_the_constraint_kind() {
+        assert_eq!(
+            MemberKinds::built().recipe(MemberKind::AppliedConstraintDefinition),
+            Some(kind_ids::CONSTRAINT)
+        );
+    }
+}

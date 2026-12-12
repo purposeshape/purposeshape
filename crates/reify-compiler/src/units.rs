@@ -37,6 +37,7 @@ pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
     "thicken",
     "thicken_asymmetric",
     "offset_solid",
+    "offset_surface",
     "offset_curve",
     "draft",
     "chamfer",
@@ -52,6 +53,7 @@ pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
     "sweep_guided",
     "extrude_symmetric",
     "extrude_infinite",
+    "extrude_infinite_symmetric",
     "translate",
     "rotate",
     "scale",
@@ -181,8 +183,8 @@ pub(crate) fn kinematic_query_result_type(name: &str) -> Option<reify_core::Type
 /// fn faces(solid: Solid) -> List<Geometry>
 /// fn edges_by_length(solid: Solid, range: Range<Length>) -> List<Geometry>
 /// fn faces_by_area(solid: Solid, range: Range<Area>) -> List<Geometry>
-/// fn faces_by_normal(solid: Solid, dir: Vec3, tol: Angle) -> List<Geometry>
-/// fn edges_parallel_to(solid: Solid, dir: Vec3, tol: Angle) -> List<Geometry>
+/// fn faces_by_normal(solid: Solid, dir: Direction, tol: Angle) -> List<Geometry>
+/// fn edges_parallel_to(solid: Solid, axis: Direction, tol: Angle) -> List<Geometry>
 /// fn edges_at_height(solid: Solid, h: Length, tol: Length) -> List<Geometry>
 /// fn adjacent_faces(solid: Solid, face: Geometry) -> List<Geometry>
 /// fn shared_edges(face1: Geometry, face2: Geometry) -> List<Geometry>
@@ -302,6 +304,13 @@ pub const GEOMETRY_TOPOLOGY_SELECTOR_NAMES: &[&str] = &[
     // FeatureId equality / mod_history membership (PRD §3 D2).
     "created_by_feature",
     "split_by_feature",
+    // Task 5202 — edge-class sugar `NAME(solid[, tol]) -> Selector(Edge)`,
+    // kernel-free leaf ctors like edges_perpendicular_to.
+    "top_edges",
+    "bottom_edges",
+    "vertical_edges",
+    "concave_edges",
+    "convex_edges",
 ];
 
 pub(crate) fn is_geometry_topology_selector(name: &str) -> bool {
@@ -407,6 +416,10 @@ pub fn topology_selector_result_type(name: &str) -> Option<reify_core::Type> {
         // List<Geometry> via the same ResolveSelector coercion node.
         "created_by_feature" => Type::Selector(reify_core::ty::SelectorKind::Face),
         "split_by_feature" => Type::Selector(reify_core::ty::SelectorKind::Face),
+        // Task 5202 — the edge-class sugar ctors are Edge-kind leaf selectors.
+        "top_edges" | "bottom_edges" | "vertical_edges" | "concave_edges" | "convex_edges" => {
+            Type::Selector(reify_core::ty::SelectorKind::Edge)
+        }
         "center_of_mass" => Type::point3(Type::length()),
         "moment_of_inertia" => Type::tensor(
             2,
@@ -417,6 +430,40 @@ pub fn topology_selector_result_type(name: &str) -> Option<reify_core::Type> {
         ),
         _ => return None,
     })
+}
+
+/// The complete set of **selector-composition** builtin names — the single
+/// source of truth for [`selector_composition_result_type`].
+///
+/// **Maintenance contract**: adding a name here REQUIRES a parallel arm in
+/// [`selector_composition_result_type`]. Pinned in BOTH directions, so the
+/// slice and the resolver cannot drift: the resolver *reads* this slice as its
+/// membership gate (forward — a name cannot reach the resolver without being
+/// here), and
+/// `unresolved_function::tests::resolver_only_family_slices_match_their_resolvers`
+/// iterates this slice directly — not a hand-maintained fixture — asserting
+/// every entry is claimed for two `Selector`-typed operands (reverse). Without
+/// the reverse test a stale entry could linger here after its resolver arm was
+/// removed, and `is_known_builtin` would keep vouching for a name the compiler
+/// no longer understands — suppressing the very `UnresolvedFunction` warning
+/// this module exists to emit.
+///
+/// **Deliberate overlap with [`GEOMETRY_FUNCTION_NAMES`]**: `union` and
+/// `difference` are ALSO CSG geometry functions. The collision is resolved by
+/// operand shape, not by name — `selector_composition_result_type` returns
+/// `None` when no operand is `Type::Selector(_)`, so the CSG forms fall
+/// through to the `is_geometry_function` arm. `intersect` is
+/// selector-composition-only (the CSG spelling is `intersection`).
+///
+/// Case-sensitive: Reify function names are snake_case.
+pub(crate) const SELECTOR_COMPOSITION_NAMES: &[&str] = &["union", "intersect", "difference"];
+
+/// Is `name` in the selector-composition vocabulary? Name-only classification
+/// — a `.contains` over [`SELECTOR_COMPOSITION_NAMES`]. Says nothing about
+/// whether a given CALL is a selector composition (that is operand-shaped);
+/// use [`selector_composition_result_type`] for that.
+pub(crate) fn is_selector_composition_name(name: &str) -> bool {
+    SELECTOR_COMPOSITION_NAMES.contains(&name)
 }
 
 /// Classify `union`/`intersect`/`difference` calls whose operands are
@@ -453,7 +500,7 @@ pub(crate) fn selector_composition_result_type(
     call_span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Type> {
-    if !matches!(name, "union" | "intersect" | "difference") {
+    if !is_selector_composition_name(name) {
         return None;
     }
 
@@ -591,13 +638,66 @@ pub(crate) fn affine_map_constructor_result_type(name: &str) -> Option<reify_cor
     }
 }
 
+/// The complete set of **construction-datum constructor** names — the single
+/// source of truth for [`datum_constructor_result_type`].
+///
+/// **Maintenance contract**: adding a name here REQUIRES a parallel arm in
+/// [`datum_constructor_result_type`]. Pinned in BOTH directions, so the slice
+/// and the resolver cannot drift: the resolver *reads* this slice as its
+/// membership gate (forward — a name can never be in the `match` without being
+/// here), and
+/// `unresolved_function::tests::resolver_only_family_slices_match_their_resolvers`
+/// iterates this slice directly — not a hand-maintained fixture — asserting
+/// every entry resolves to `Some` at arity 2 (reverse). Without the reverse
+/// test a stale entry could linger here after its resolver arm was removed, and
+/// `is_known_builtin` would keep vouching for a name the compiler no longer
+/// understands — suppressing the very `UnresolvedFunction` warning this module
+/// exists to emit.
+///
+/// **`offset` is arity-gated**, not arity-blind like its fourteen siblings:
+/// only the arity-2 `offset(Plane, Length) -> Plane` form is a construction
+/// datum (the arity-3 form is a γ relation in
+/// [`crate::relation_signatures::RELATION_FN_NAMES`]). It is a member of this
+/// slice — membership is a NAME fact — but membership alone does not imply
+/// the resolver claims a given call.
+/// `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`
+/// sweeps this slice and allowlists `offset` against `RELATION_FN_NAMES` for
+/// that reason; the slice itself keeps `offset`, because `is_known_builtin`
+/// asks a pure name question.
+///
+/// Case-sensitive: Reify function names are snake_case.
+pub const DATUM_CONSTRUCTOR_NAMES: &[&str] = &[
+    "midplane",
+    "plane_through",
+    "axis_through",
+    "frame_at",
+    "plane_xy",
+    "plane_xz",
+    "plane_yz",
+    "axis_x",
+    "axis_y",
+    "axis_z",
+    // BoundingBox constructor and its two accessors (task 6081's
+    // bounding-box vocabulary). Arity-blind like their siblings: the
+    // quantity slot is fixed at LENGTH by the 6081 ruling, so no argument
+    // needs inspecting to type them.
+    "bbox",
+    "bbox_size",
+    "bbox_center",
+    // Direction constructor (direction-typing β, docs/prds/v0_6/direction-typing.md C4).
+    "dir",
+    // Arity-gated: construction datum at arity 2 only (see above).
+    "offset",
+];
+
 /// Arg-aware result type for the construction-datum **constructor**
 /// free-functions recognised by the compiler (geometric-relations η, task
 /// 4387). A sibling resolver to the constructor families above
 /// ([`AFFINE_MAP_CONSTRUCTOR_NAMES`], [`TOLERANCING_MARKER_NAMES`]).
 ///
 /// These are pure kernel-free value-algebra constructors evaluated in
-/// `reify_stdlib::geometry::eval_geometry`:
+/// reify-stdlib's `eval_builtin` chain (`geometry::eval_geometry`;
+/// `direction::eval_direction` for `dir`):
 ///
 /// ```text
 /// fn midplane(a: Plane, b: Plane)                  -> Plane
@@ -607,6 +707,11 @@ pub(crate) fn affine_map_constructor_result_type(name: &str) -> Option<reify_cor
 /// fn frame_at(o: Point, x: Direction, z: Direction)-> Frame(3)
 /// fn plane_xy(δ: Length)                           -> Plane   (also plane_xz/plane_yz)
 /// fn axis_x(o: Point3)                             -> Axis    (also axis_y/axis_z)
+/// fn bbox(min: Point3<Length>, max: Point3<Length>)-> BoundingBox
+/// fn bbox_size(bb: BoundingBox)                    -> Vector3<Length>
+/// fn bbox_center(bb: BoundingBox)                  -> Point3<Length>
+/// fn dir(x, y, z)                                  -> Direction  (x, y, z: Int | Real | dimensionless Scalar)
+/// fn dir(v: Vector3<Dimensionless>)                -> Direction
 /// ```
 ///
 /// Each name resolves to its datum codomain:
@@ -616,6 +721,23 @@ pub(crate) fn affine_map_constructor_result_type(name: &str) -> Option<reify_cor
 /// - `axis_x` / `axis_y` / `axis_z`        → `Type::Axis`
 /// - `frame_at`                            → `Type::Frame(3)`
 /// - `offset`                              → `Type::Plane` ONLY at arity 2 (see below)
+/// - `bbox`                                → `Type::BoundingBox`
+/// - `bbox_size`                           → `Vector3<Length>`
+/// - `bbox_center`                         → `Point3<Length>`
+/// - `dir`                                 → `Type::Direction`
+///
+/// **BoundingBox is Length-valued (task 6081).** The three `bbox*` names are
+/// the BoundingBox constructor and its two accessors. Their quantity slot is
+/// fixed at LENGTH by the task-6081 ruling — a bounding box is spatial by
+/// construction — so unlike `point3`/`vec3` (whose quantity is
+/// argument-DEPENDENT and therefore lives in `math_signatures`) they fit this
+/// arity-blind table. The monomorphism is load-bearing in both directions:
+/// `reify_stdlib::geometry` rejects non-`Length` corners at `bbox` and emits
+/// `Length` components unconditionally from both accessors, so these rows
+/// agree with the runtime rather than over-claiming a quantity-polymorphic
+/// value. Before this task all three fell through to `expr.rs`'s SILENT
+/// first-arg fallback, which typed `bbox(p, p)` as its argument's
+/// `Point3<Length>` and both accessors as their `BoundingBox` argument.
 ///
 /// **Neighbour audit (task 5344).** The six axis-aligned constructors
 /// `plane_xy`/`plane_xz`/`plane_yz` and `axis_x`/`axis_y`/`axis_z` — which this
@@ -639,8 +761,9 @@ pub(crate) fn affine_map_constructor_result_type(name: &str) -> Option<reify_cor
 ///   that derives the quantity from the arguments — a different shape than this
 ///   arity-blind table. The four are twins in eval too (`construct_point_or_vector`
 ///   serves all of them, one bool apart), so keeping them together is what
-///   one-vocabulary-one-resolver requires. `math_typed_fn_names_are_disjoint_from_other_families`
-///   pins that THIS resolver returns `None` for every one of them.
+///   one-vocabulary-one-resolver requires.
+///   `math_construction_names_are_not_claimed_by_the_datum_resolver` pins that
+///   THIS resolver returns `None` for every one of them.
 ///
 /// Called from the `expr.rs` `NoUserFunctions` ladder before the first-arg
 /// fallback; resolving here replaces the wrong first-arg fallback type (e.g.
@@ -658,14 +781,15 @@ pub(crate) fn affine_map_constructor_result_type(name: &str) -> Option<reify_cor
 /// ladder places the relation arm BEFORE this one, so arity-3 `offset` claims
 /// `Relation` first and arity-2 `offset` falls through to here. This arg-aware
 /// shape (mirroring [`affine_map_algebra_result_type`]) exists solely for
-/// `offset`'s arity gate; the other four names are arity-blind.
+/// `offset`'s arity gate; every other name is arity-blind.
 ///
 /// **Arity validation deferred to eval (by design).** Apart from `offset`'s
 /// gate, these constructors do NOT check argument count here: a wrong-arity
 /// `axis_through(p)` or `frame_at(o)` still types as its codomain (`Axis` /
-/// `Frame(3)`), and the arity error surfaces at eval in
-/// `reify_stdlib::geometry::eval_geometry` (which returns `Value::Undef` on bad
-/// args). This mirrors the sibling affine-map constructor family, which is
+/// `Frame(3)`), and the arity error surfaces at eval, where the name's eval
+/// home (`reify_stdlib::geometry::eval_geometry`, or
+/// `reify_stdlib::direction::eval_direction` for `dir`) returns `Value::Undef`
+/// on bad args. This mirrors the sibling affine-map constructor family, which is
 /// likewise arity-blind at the type level. Pinned by
 /// `datum_constructor_tests::wrong_arity_constructor_still_types_as_codomain`.
 /// The six axis-aligned neighbours inherit that contract unchanged: a
@@ -676,10 +800,22 @@ pub(crate) fn datum_constructor_result_type(
     name: &str,
     args: &[reify_ir::CompiledExpr],
 ) -> Option<reify_core::Type> {
+    // `DATUM_CONSTRUCTOR_NAMES` is the vocabulary `is_known_builtin` reads; it
+    // is deliberately NOT consulted as a guard here. The arms below already
+    // encode membership exactly, and gating on the slice would make an arm
+    // added here without a slice entry silently DEAD — it would return `None`
+    // before its own arm was reached, ride the terminal fallback, and earn a
+    // spurious `UnresolvedFunction` warning. Unguarded, the same drift merely
+    // leaves the name invisible to the closed-world union, which is the far
+    // safer failure. The slice→resolver direction stays pinned by
+    // `resolver_only_family_slices_match_their_resolvers`.
     match name {
         "midplane" | "plane_through" => Some(reify_core::Type::Plane),
         "axis_through" => Some(reify_core::Type::Axis),
         "frame_at" => Some(reify_core::Type::Frame(3)),
+        // Arity-blind: arity and component kinds are judged at eval by
+        // `reify_stdlib::direction`'s classifier.
+        "dir" => Some(reify_core::Type::Direction),
         // Axis-aligned construction datums (task 5344 neighbour audit). Same
         // datum vocabulary, same codomains — `make_plane`/`make_axis` in
         // `reify_stdlib::geometry` are the eval side. Arity-blind by design like
@@ -690,6 +826,15 @@ pub(crate) fn datum_constructor_result_type(
         // only; arity-3 `offset(Plane, Plane, Length)` is γ's relation, claimed
         // by the earlier relation arm.
         "offset" if args.len() == 2 => Some(reify_core::Type::Plane),
+        // BoundingBox constructor + accessors (task 6081). Same vocabulary,
+        // same eval home (`reify_stdlib::geometry::eval_geometry`); arity-blind
+        // like every sibling except `offset`. The quantity slot is fixed at
+        // LENGTH by the task-6081 ruling — a bounding box is spatial by
+        // construction, and the eval side emits Length components
+        // unconditionally, so these monomorphic rows agree with the runtime.
+        "bbox" => Some(reify_core::Type::bounding_box()),
+        "bbox_size" => Some(reify_core::Type::vec3(reify_core::Type::length())),
+        "bbox_center" => Some(reify_core::Type::point3(reify_core::Type::length())),
         _ => None,
     }
 }
@@ -738,6 +883,49 @@ pub(crate) fn tolerancing_marker_result_type(name: &str) -> Option<reify_core::T
     }
 }
 
+/// The complete set of **AffineMap algebra** free-function names — the single
+/// source of truth for [`affine_map_algebra_result_type`].
+///
+/// **Maintenance contract**: adding a name here REQUIRES a parallel arm in
+/// [`affine_map_algebra_result_type`]. Pinned in BOTH directions, so the slice
+/// and the resolver cannot drift: the resolver *reads* this slice as its
+/// membership gate (forward), and
+/// `unresolved_function::tests::resolver_only_family_slices_match_their_resolvers`
+/// iterates this slice directly — not a hand-maintained fixture — asserting
+/// every entry resolves to `Some` for a PER-NAME well-shaped first argument
+/// (reverse). The per-name part matters: a single shared `AffineMap` fixture
+/// would silently under-test `affine_apply`, which gates on `Type::Point`.
+/// Without the reverse test a stale entry could linger here after its resolver
+/// arm was removed, and `is_known_builtin` would keep vouching for a name the
+/// compiler no longer understands.
+///
+/// **Two members are shadowed in the `expr.rs` ladder** and are listed here
+/// because this slice describes the RESOLVER, not the ladder:
+/// * `affine_apply` is also in [`GEOMETRY_FUNCTION_NAMES`], whose arm sits
+///   EARLIER, so the ladder never reaches this resolver for it.
+/// * `determinant` is also in [`crate::math_signatures::MATH_OPERATION_NAMES`],
+///   whose arm sits LATER — so a non-`AffineMap` first arg returns `None`
+///   here and is then claimed by the math arm (that is the matrix-determinant
+///   behaviour this resolver deliberately preserves).
+///
+/// Neither can therefore reach the terminal first-arg fallback.
+///
+/// Case-sensitive: Reify function names are snake_case.
+pub(crate) const AFFINE_ALGEBRA_NAMES: &[&str] = &[
+    "affine_compose",
+    "affine_inverse",
+    // First-arg-gated members — see the shadowing note above.
+    "determinant",
+    "affine_apply",
+];
+
+/// Is `name` in the AffineMap-algebra vocabulary? Name-only classification —
+/// a `.contains` over [`AFFINE_ALGEBRA_NAMES`]. Arg-blind; use
+/// [`affine_map_algebra_result_type`] when the first-arg gate matters.
+pub(crate) fn is_affine_map_algebra_name(name: &str) -> bool {
+    AFFINE_ALGEBRA_NAMES.contains(&name)
+}
+
 /// Return-type inference for the AffineMap **algebra** free-functions (task γ,
 /// PRD §4.3).  Separate from [`affine_map_constructor_result_type`] because
 /// (a) `affine_inverse` returns `Option<AffineMap(3)>` and `determinant`
@@ -746,22 +934,36 @@ pub(crate) fn tolerancing_marker_result_type(name: &str) -> Option<reify_core::T
 ///
 /// `first_arg_type` is used to disambiguate `determinant`: when the first arg
 /// is an `AffineMap(3)` the result is `Real`; when it is something else
-/// (e.g. a Matrix) we return `None` and let the caller fall through to the
-/// existing first-arg fallback, preserving the matrix-determinant behaviour.
+/// (e.g. a Matrix) we return `None` and let the caller fall through,
+/// preserving the matrix-determinant behaviour.
+///
+/// That fall-through does **not** reach the terminal first-arg fallback — as
+/// this comment asserted until task #5371 measured it. `determinant` is also
+/// in [`crate::math_signatures::MATH_OPERATION_NAMES`], whose ladder arm sits
+/// LATER and claims it, typing the matrix determinant dimensionally (`Q^N`) —
+/// strictly better than first-arg typing. The stale wording here is what made
+/// #5371's plan expect a reachable affine shape-mismatch path; see the
+/// shadowing note on [`AFFINE_ALGEBRA_NAMES`], which has it right, and the
+/// guard test `affine_algebra_names_never_reach_the_terminal_fallback`.
 ///
 /// Returns `None` for any name / arg-type combination not in scope here.
 pub(crate) fn affine_map_algebra_result_type(
     name: &str,
     first_arg_type: Option<&reify_core::Type>,
 ) -> Option<reify_core::Type> {
+    // `AFFINE_ALGEBRA_NAMES` is read by `is_known_builtin`, not consulted as a
+    // guard here — see `datum_constructor_result_type` for why gating on the
+    // slice inverts the failure mode for an unlisted arm.
     match name {
         "affine_compose" => Some(reify_core::Type::AffineMap(3)),
         "affine_inverse" => Some(reify_core::Type::Option(Box::new(
             reify_core::Type::AffineMap(3),
         ))),
         "determinant" => {
-            // Only override when the first arg is an AffineMap; otherwise fall
-            // through to the existing matrix-determinant first-arg fallback.
+            // Only override when the first arg is an AffineMap; otherwise
+            // fall through to the LATER math arm, which types the matrix
+            // determinant dimensionally (Q^N). NOT to the terminal first-arg
+            // fallback — this arm cannot reach it (#5371).
             if matches!(first_arg_type, Some(reify_core::Type::AffineMap(_))) {
                 Some(reify_core::Type::dimensionless_scalar())
             } else {
@@ -769,15 +971,19 @@ pub(crate) fn affine_map_algebra_result_type(
             }
         }
         // Re-homed §4.1 dimensional contract (task 3963): `affine_apply` on a
-        // `Point3<Q>` yields `Point3<Q>` unchanged — dimensionless linear *
-        // `Q` + `Q` translation = `Q`, so the result type is dimension-
-        // preserving. Only overrides when the first arg is a `Type::Point`;
-        // `None`/non-Point first args fall through to `None` (the delta/3962
-        // hook: `affine_apply` is a geometry op, so the surface call is
-        // intercepted by the geometry-op path before this typing function
-        // would ever see a non-Point/None first arg in practice).
+        // `Point3<Length>` yields `Point3<Length>` — dimensionless linear ·
+        // Length + Length translation = Length, because an AffineMap's
+        // translation carries Length (RULING #6089). A `Point3<Q≠Length>` is
+        // ill-dimensioned and is not claimed, nor is any non-Point/None first
+        // arg (the delta/3962 hook: `affine_apply` is a geometry op, so the
+        // surface call is intercepted by the geometry-op path before this
+        // typing function would see such an arg in practice).
         "affine_apply" => match first_arg_type {
-            Some(ty @ reify_core::Type::Point { .. }) => Some(ty.clone()),
+            Some(ty @ reify_core::Type::Point { n: 3, quantity })
+                if **quantity == reify_core::Type::length() =>
+            {
+                Some(ty.clone())
+            }
             _ => None,
         },
         _ => None,
@@ -803,7 +1009,7 @@ pub(crate) fn affine_map_algebra_result_type(
 /// fn contains(a: Geometry, b: Geometry) -> Bool
 /// fn intersects(a: Geometry, b: Geometry) -> Bool
 /// fn geo_equiv(a: Geometry, b: Geometry) -> Bool
-/// fn angle(a: Vec3, b: Vec3)            -> Scalar<Angle>
+/// fn angle(a: Direction, b: Direction)  -> Scalar<Angle>
 /// fn curvature(c: Curve, t: Real)       -> Scalar<Curvature>
 /// ```
 ///
@@ -814,7 +1020,8 @@ pub(crate) fn affine_map_algebra_result_type(
 /// query arms — a name living in both would silently win at the earlier
 /// arm). Pinned by both directions: the
 /// `is_geometry_query_rejects_other_family_names` test (other → not in
-/// geometry-query) AND the `geometry_query_names_are_disjoint_from_other_families`
+/// geometry-query) AND the
+/// `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`
 /// test (every entry of `GEOMETRY_QUERY_NAMES` is absent from the four
 /// sibling slices).
 ///
@@ -861,7 +1068,7 @@ pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
     "angle",
     "curvature",
     // KGQ-ζ (task 3615, Phase 6): at-point surface normal.
-    // normal(surface: Surface, point: Point3<Length>) -> Vector3<Dimensionless>
+    // normal(surface: Surface, point: Point3<Length>) -> Direction
     // GHR-α (task 3603) registered the original 12 Phase-1 names above and
     // omitted `normal` (it fell through the gap between the two PRDs). KGQ-ζ
     // absorbs the registration since 3603 is already done.
@@ -881,6 +1088,36 @@ pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
 
 pub(crate) fn is_geometry_query(name: &str) -> bool {
     GEOMETRY_QUERY_NAMES.contains(&name)
+}
+
+/// The **whole-handle** geometry-query names: the subset of
+/// [`GEOMETRY_QUERY_NAMES`] whose eval-time dispatch resolves arg[0] against a
+/// realized kernel handle in `named_steps`
+/// (`reify_eval::geometry_ops::resolve_geometry_handle_arg` +
+/// `dispatch_geometry_query_call`, gated by the eval `is_geometry_query_call`
+/// family — `volume`/`area`/`centroid`/`bounding_box` with exactly one arg).
+///
+/// This is the exact name-set targeted by the compile-time inline-arg hoist
+/// (task 5345): a 1-arg query `Q(<inline geometry call>)` sitting in a value
+/// cell is desugared into a synthetic geometry let so the query routes through
+/// the identical handle-dispatch path as the hand-written let-bound form.
+///
+/// **Deliberately excluded** (out of scope for the 1-arg inline-arg hoist):
+/// - the multi-arg queries `distance` / `contains` / `intersects` /
+///   `geo_equiv` / `angle` / `max_deviation` (two geometry/vector operands), and
+/// - the non-whole-handle 1-arg queries `length` / `perimeter` / `curvature` /
+///   `normal` / `feature` (topology-selector / at-point / projection queries
+///   that eval does NOT resolve via `resolve_geometry_handle_arg`).
+///
+/// **Parity contract**: this slice MUST equal the eval `is_geometry_query_call`
+/// name-set and remain a subset of [`GEOMETRY_QUERY_NAMES`]. Both directions
+/// are pinned by
+/// `tests/harness_geometry_solver/geometry_query_inline_arg_tests.rs`.
+pub const WHOLE_HANDLE_GEOMETRY_QUERY_NAMES: &[&str] =
+    &["volume", "area", "centroid", "bounding_box"];
+
+pub(crate) fn is_whole_handle_geometry_query(name: &str) -> bool {
+    WHOLE_HANDLE_GEOMETRY_QUERY_NAMES.contains(&name)
 }
 
 /// The complete set of stdlib **dynamics-query** helper names recognised by
@@ -906,8 +1143,7 @@ pub(crate) fn is_geometry_query(name: &str) -> bool {
 /// **Disjointness contract**: like the geometry families, this list MUST
 /// remain disjoint from all five geometry families so a name cannot satisfy
 /// two classification predicates. Pinned by
-/// `dynamics_query_names_are_disjoint_from_other_families` (and the converse
-/// extension to `geometry_query_names_are_disjoint_from_other_families`).
+/// `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`.
 ///
 /// **Result type**: every entry resolves to `Type::StructureRef("MassProperties")`,
 /// set up-front in `expr.rs::infer_type`'s `NoUserFunctions` ladder (the
@@ -940,8 +1176,7 @@ pub(crate) fn is_dynamics_query(name: &str) -> bool {
 ///
 /// **Disjointness contract**: every entry must be absent from every
 /// other classification family; pinned by
-/// `dynamics_constructor_names_are_disjoint_from_other_families` (and
-/// the converse asserts added to the sibling disjointness tests).
+/// `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`.
 ///
 /// Case-sensitive: Reify function names are snake_case.
 pub const DYNAMICS_CONSTRUCTOR_NAMES: &[&str] = &["mass_properties", "point_mass"];
@@ -971,14 +1206,14 @@ pub(crate) fn is_dynamics_constructor(name: &str) -> bool {
 ///
 /// **Wiring**: `is_fea_envelope_query` is checked in `expr.rs`'s
 /// `NoUserFunctions` ladder BEFORE the first-arg fallback, alongside the
-/// `is_dynamics_query` / `is_dynamics_constructor` / `is_analysis_typed_fn`
-/// arms. Eval dispatch is unchanged (name-dispatched FunctionCall stays).
+/// `is_dynamics_query` / `is_dynamics_constructor` arms and the
+/// builtin-signature-registry arm that replaced `is_analysis_typed_fn` /
+/// `is_parse_typed_fn` (task #6001 α).
+/// Eval dispatch is unchanged (name-dispatched FunctionCall stays).
 ///
 /// **Disjointness contract**: all three names MUST be absent from every
 /// sibling classification family; pinned by
-/// `fea_envelope_names_are_disjoint_from_other_families` (forward) and the
-/// converse `!FEA_ENVELOPE_NAMES.contains(name)` asserts in the sibling
-/// disjointness tests (reverse).
+/// `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`.
 ///
 /// Case-sensitive: Reify function names are snake_case.
 pub const FEA_ENVELOPE_NAMES: &[&str] = &[
@@ -1057,9 +1292,7 @@ pub(crate) fn fea_envelope_result_type(name: &str) -> Option<Type> {
 /// through whichever arm is dispatched first in `expr.rs`'s
 /// `NoUserFunctions` ladder. Pinned by both directions:
 /// `is_field_op_recognises_all_field_op_names` (membership) AND
-/// `field_op_names_are_disjoint_from_other_families` (forward) plus the
-/// `!FIELD_OP_NAMES.contains(name)` asserts in the six sibling
-/// disjointness tests (reverse).
+/// `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`.
 ///
 /// **Maintenance contract**: adding a name here REQUIRES a parallel arm in
 /// [`field_op_result_type`].  Pinned by
@@ -1310,11 +1543,7 @@ pub(crate) fn field_op_result_type(
 ///   [`geometry_query_arg_aware_result_type`] — task 4315)
 ///
 /// KGQ-ζ Phase 6 addition (task 3615):
-/// - `normal(surface, point)` → `Vector3<Dimensionless>` (`Type::vec3(Type::dimensionless_scalar())`)
-///   The quantity is `Type::dimensionless_scalar()` (dimensionless), NOT a `Scalar` dimension,
-///   matching the `Value::Vector(vec![Value::Real(_); 3])` shape that
-///   `dispatch_normal_vector3` constructs and that `Value.infer_type()` maps
-///   back to `Type::Vector { n: 3, quantity: Box::new(Type::dimensionless_scalar()) }`.
+/// - `normal(surface, point)` → `Direction`, a unit direction (direction-typing C4).
 ///
 /// Returns `None` for any other name (caller falls through to its default
 /// type-inference path). Mirrors the contract of the sibling
@@ -1346,11 +1575,8 @@ pub fn geometry_query_result_type(name: &str) -> Option<reify_core::Type> {
         "curvature" => Type::Scalar {
             dimension: DimensionVector::CURVATURE,
         },
-        // KGQ-ζ (task 3615, Phase 6): at-point surface normal.
-        // Returns a dimensionless unit vector — Value::Vector([Real,Real,Real]).
-        // Type::dimensionless_scalar() (not a Scalar dimension) is the quantity so that the
-        // dispatched Value::Vector(vec![Value::Real(_);3]).infer_type() == this.
-        "normal" => Type::vec3(Type::dimensionless_scalar()),
+        // KGQ-ζ (task 3615, Phase 6): at-point surface normal, a unit Direction.
+        "normal" => Type::Direction,
         // ζ / C4 (task 4479): max deviation between actual and nominal.
         // max_deviation(actual: Geometry, nominal: Geometry) -> Scalar<Length>
         // Mirrors the `distance` arm: 2-arg geometry query, Length result.
@@ -1557,13 +1783,14 @@ impl UnitRegistry {
         }
     }
 
-    /// Seed a prelude unit entry into the registry (overwrite semantics).
+    /// Seed a prelude unit entry into the registry.
     ///
     /// Used to pre-populate the registry with units from prelude modules
     /// before processing module-local declarations. Duplicate prelude entries
-    /// resolve by load order (last wins).
+    /// resolve first-wins, the `crate::name_env` rule: a later entry of an
+    /// already-seeded name is ignored.
     pub fn seed_prelude_unit(&mut self, entry: UnitEntry) {
-        self.entries.insert(entry.name.clone(), entry);
+        self.entries.entry(entry.name.clone()).or_insert(entry);
     }
 
     /// Look up a unit by name.
@@ -1580,41 +1807,59 @@ impl Default for UnitRegistry {
 
 // --- UnitExpr resolver (task 3803 / PRD §4.2) ---
 
-/// Error returned by [`resolve_unit_expr`] when a `UnitExpr` cannot be folded.
+/// Why a quantity literal's unit failed to resolve.
+///
+/// [`resolve_unit_expr`] returns it when a `UnitExpr` cannot be folded, and
+/// `expr.rs` builds an [`UnitResolveError::UnknownUnit`] directly for a bare
+/// literal such as `5xyz`; both render through the compiler's
+/// `unit_resolve_error_to_diagnostic`.
 ///
 /// All variants carry the *use-site* `span` that was threaded into the call —
 /// the `UnitExpr` AST nodes carry no spans of their own, and the §3.1
 /// contiguity invariant means the entire unit-expression is one source region.
 #[derive(Debug, PartialEq)]
 pub enum UnitResolveError {
-    /// No entry for this unit name in the registry.
+    /// The unit name is in neither the module's unit registry nor the builtin
+    /// unit table.
     UnknownUnit { name: String, span: SourceSpan },
     /// The unit has an additive offset (`UnitEntry.offset.is_some()`) and
     /// therefore cannot be used inside a compound expression.  Route bare
     /// affine literals (e.g. `20degC`) through the existing
     /// `lookup_unit_in_registry` / `unit_to_scalar` standalone path.
     AffineUnitInCompound { name: String, span: SourceSpan },
-    /// The exponent in a `Pow` node is outside the `i8` range accepted by
-    /// [`DimensionVector::pow`].  Realistic unit exponents are ≤ ±10; values
-    /// beyond `i8::MIN..=i8::MAX` (±127) are rejected rather than silently
-    /// wrapping or panicking.
-    ExponentOutOfRange { exponent: i32, span: SourceSpan },
+    /// The exponent in a `Pow` node fails [`reify_core::unit_exponent_in_range`]
+    /// (numerator and denominator each within `i8`), the one bound a unit
+    /// expression's exponent may carry, shared with the `.ri` emitter.
+    ExponentOutOfRange {
+        exponent: reify_core::Rational,
+        span: SourceSpan,
+    },
+    /// Folding the expression overflows a slot of the resulting
+    /// [`DimensionVector`] even though each written exponent is in range
+    /// (`m^127^127^127`, or `m^1/127*m^1/126*m^1/125` whose Length exponent
+    /// needs a denominator of 2000250).
+    DimensionOverflow { span: SourceSpan },
 }
 
 /// Convert a [`UnitResolveError`] into a user-facing [`Diagnostic`].
 ///
 /// Centralises diagnostic messaging for compound unit resolution failures so
 /// that both call sites (`expr.rs` and `type_resolution.rs`) emit consistent
-/// error messages, and a future fourth `UnitResolveError` variant is handled in
-/// exactly one place.
+/// error messages, and each `UnitResolveError` variant is handled in exactly
+/// one place. `expr.rs` also renders a bare quantity literal's unknown unit
+/// through here, so `5xyz` and `5xyz/m` report it identically.
 ///
 /// The span embedded in each error variant is used as the diagnostic label
 /// location — it equals the `expr.span` threaded into `resolve_unit_expr` at
 /// the call site, which covers the entire quantity literal source region.
+///
+/// Each arm carries its own [`DiagnosticCode`], so consumers filter unit
+/// resolution failures by code rather than by message text.
 pub(crate) fn unit_resolve_error_to_diagnostic(err: &UnitResolveError) -> Diagnostic {
     match err {
         UnitResolveError::UnknownUnit { name, span } => {
             Diagnostic::error(format!("unknown unit: {}", name))
+                .with_code(DiagnosticCode::UnknownUnit)
                 .with_label(DiagnosticLabel::new(*span, "unrecognized unit"))
         }
 
@@ -1622,13 +1867,53 @@ pub(crate) fn unit_resolve_error_to_diagnostic(err: &UnitResolveError) -> Diagno
             "affine (offset) unit '{}' cannot be used in a compound unit expression",
             name
         ))
+        .with_code(DiagnosticCode::AffineUnitInCompound)
         .with_label(DiagnosticLabel::new(*span, "affine unit in compound")),
 
         UnitResolveError::ExponentOutOfRange { exponent, span } => {
             Diagnostic::error(format!("unit exponent {} out of range", exponent))
+                .with_code(DiagnosticCode::UnitExponentOutOfRange)
                 .with_label(DiagnosticLabel::new(*span, "exponent out of range"))
         }
+
+        UnitResolveError::DimensionOverflow { span } => Diagnostic::error(
+            "the unit expression's combined dimension has an exponent out of range",
+        )
+        .with_code(DiagnosticCode::UnitDimensionOverflow)
+        .with_label(DiagnosticLabel::new(
+            *span,
+            "dimension exponent out of range",
+        )),
     }
+}
+
+/// One unit atom's SI conversion: `si_value = value * factor + offset.unwrap_or(0.0)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct UnitAtom {
+    pub(crate) factor: f64,
+    pub(crate) dimension: DimensionVector,
+    pub(crate) offset: Option<f64>,
+}
+
+/// Resolve one unit name the way a bare quantity literal does: the module's
+/// unit registry first, then the builtin unit table, which every module sees
+/// with no import (NS-V1). A compound unit's factors resolve by this same rule,
+/// so `7850kg/m^3` needs no unit module just as `2kg` needs none.
+pub(crate) fn lookup_unit_atom(registry: &UnitRegistry, name: &str) -> Option<UnitAtom> {
+    registry
+        .lookup(name)
+        .map(|entry| UnitAtom {
+            factor: entry.factor,
+            dimension: entry.dimension,
+            offset: entry.offset,
+        })
+        .or_else(|| {
+            reify_core::units::unit_symbol_to_si(name).map(|(factor, dimension)| UnitAtom {
+                factor,
+                dimension,
+                offset: None,
+            })
+        })
 }
 
 /// Fold a `UnitExpr` AST node against `registry`, returning the combined
@@ -1636,16 +1921,20 @@ pub(crate) fn unit_resolve_error_to_diagnostic(err: &UnitResolveError) -> Diagno
 ///
 /// # Parameters
 /// - `expr`     — the unit expression to evaluate (no spans stored in AST nodes)
-/// - `registry` — the registry to look up atom names in
+/// - `registry` — the registry to look up atom names in, before the builtin
+///   unit table (see [`lookup_unit_atom`])
 /// - `span`     — the use-site source span (stamped into any error)
 ///
 /// # Returns
 /// `Ok((factor, dimension))` where `si_value = numeric_value * factor`.
 ///
 /// # Errors
-/// - [`UnitResolveError::UnknownUnit`]          — atom name not in registry
+/// - [`UnitResolveError::UnknownUnit`]          — atom name neither in the
+///   registry nor a builtin unit
 /// - [`UnitResolveError::AffineUnitInCompound`] — affine unit in compound context
-/// - [`UnitResolveError::ExponentOutOfRange`]   — `Pow` exponent outside `i8` range
+/// - [`UnitResolveError::ExponentOutOfRange`]   — `Pow` exponent outside
+///   [`reify_core::unit_exponent_in_range`]
+/// - [`UnitResolveError::DimensionOverflow`]    — the folded dimension overflows
 ///
 /// # Standalone affine path
 /// Bare affine literals like `20degC` must be routed through
@@ -1657,41 +1946,56 @@ pub fn resolve_unit_expr(
     span: SourceSpan,
 ) -> Result<(f64, DimensionVector), UnitResolveError> {
     match expr {
-        reify_ast::UnitExpr::Unit(name) => match registry.lookup(name) {
+        reify_ast::UnitExpr::Unit(name) => match lookup_unit_atom(registry, name) {
             None => Err(UnitResolveError::UnknownUnit {
                 name: name.clone(),
                 span,
             }),
-            Some(entry) => {
-                if entry.offset.is_some() {
-                    return Err(UnitResolveError::AffineUnitInCompound {
-                        name: name.clone(),
-                        span,
-                    });
-                }
-                Ok((entry.factor, entry.dimension))
-            }
+            Some(UnitAtom {
+                offset: Some(_), ..
+            }) => Err(UnitResolveError::AffineUnitInCompound {
+                name: name.clone(),
+                span,
+            }),
+            Some(UnitAtom {
+                factor, dimension, ..
+            }) => Ok((factor, dimension)),
         },
         reify_ast::UnitExpr::Mul(a, b) => {
             let (fa, da) = resolve_unit_expr(a, registry, span)?;
             let (fb, db) = resolve_unit_expr(b, registry, span)?;
-            Ok((fa * fb, da.mul(&db)))
+            let dimension = da
+                .checked_mul(&db)
+                .ok_or(UnitResolveError::DimensionOverflow { span })?;
+            Ok((fa * fb, dimension))
         }
         reify_ast::UnitExpr::Div(a, b) => {
             let (fa, da) = resolve_unit_expr(a, registry, span)?;
             let (fb, db) = resolve_unit_expr(b, registry, span)?;
-            Ok((fa / fb, da.div(&db)))
+            let dimension = da
+                .checked_div(&db)
+                .ok_or(UnitResolveError::DimensionOverflow { span })?;
+            Ok((fa / fb, dimension))
         }
-        reify_ast::UnitExpr::Pow(a, n) => {
+        reify_ast::UnitExpr::Pow(a, exponent) => {
             let (fa, da) = resolve_unit_expr(a, registry, span)?;
-            // `f64::powi` takes i32 natively — no narrowing needed for the factor.
-            // `DimensionVector::pow` takes i8, so the exponent must be narrowed.
-            // Guard the conversion so an out-of-range exponent surfaces as a
-            // resolve error rather than a panic or silent wrap.  Realistic unit
-            // exponents are ≤ ±10 (per the UnitExpr::Pow doc-comment).
-            let n_i8 = i8::try_from(*n)
-                .map_err(|_| UnitResolveError::ExponentOutOfRange { exponent: *n, span })?;
-            Ok((fa.powi(*n), da.pow(n_i8)))
+            if !reify_core::unit_exponent_in_range(*exponent) {
+                return Err(UnitResolveError::ExponentOutOfRange {
+                    exponent: *exponent,
+                    span,
+                });
+            }
+            // `powi` keeps the integer path bit-identical to before #9236; a
+            // factor-1.0 atom folds to exactly 1.0 either way (`1.0.powf(y)`).
+            let factor = if exponent.den() == 1 {
+                fa.powi(i32::from(exponent.num()))
+            } else {
+                fa.powf(f64::from(exponent.num()) / f64::from(exponent.den()))
+            };
+            let dimension = da
+                .checked_pow_rational(*exponent)
+                .ok_or(UnitResolveError::DimensionOverflow { span })?;
+            Ok((factor, dimension))
         }
     }
 }
@@ -1701,53 +2005,7 @@ pub fn resolve_unit_expr(
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Math-linalg construction family (task 4179) — single source of truth in
-    // `crate::math_signatures`, imported here to pin disjointness from the five
-    // geometry families and the dynamics-query family (both directions).
-    use crate::math_signatures::MATH_CONSTRUCTION_NAMES;
-    // Math-linalg operation/function family (task 4182 δ) — sibling slice in
-    // `crate::math_signatures`, imported here to pin disjointness from the five
-    // geometry families, the dynamics-query family, AND the construction family.
-    use crate::math_signatures::MATH_OPERATION_NAMES;
-    // §1.2 trig/transcendental family (task 4352) — third math sibling slice in
-    // `crate::math_signatures`, imported here to pin disjointness from every
-    // other name family (both directions).
-    use crate::math_signatures::MATH_TRANSCENDENTAL_NAMES;
-    // §13 joint-constructor family (mechanism β, task 4311) — single source of
-    // truth in `crate::joint_signatures`, imported here to pin disjointness from
-    // all eight sibling families (regression-lock: catches any future colliding
-    // name added to EITHER the joint slice or a sibling slice).
-    use crate::joint_signatures::JOINT_TYPED_FN_NAMES;
-    // FEA stress-analysis reduction family (FEA-5, task 2884) — single source
-    // of truth in `crate::analysis_signatures`, imported here to pin
-    // disjointness from all sibling families.
-    use crate::analysis_signatures::ANALYSIS_FN_NAMES;
-    // Geometric-relation vocabulary (geometric-relations γ, task 4383) — single
-    // source of truth in `crate::relation_signatures`, imported here to pin the
-    // PURE relation family disjoint from every sibling family. The shared-verb
-    // names `angle`/`distance` are deliberately NOT in this slice (they stay in
-    // GEOMETRY_QUERY_NAMES and are arity-gated into relations in expr.rs).
-    use crate::relation_signatures::RELATION_FN_NAMES;
-    // Fallible string→quantity parse family (task #4535) — single source of
-    // truth in `crate::parse_signatures`, imported here to pin disjointness
-    // from every sibling family (amendment: reviewer suggestion #3 — this is
-    // the newest family, so its disjointness test below checks against ALL
-    // existing sibling slices, not just those that preceded it).
-    use crate::parse_signatures::PARSE_FN_NAMES;
-    // Orientation/transform/frame constructor family (task 5344) — single
-    // source of truth in `crate::orientation_signatures`, imported here to pin
-    // disjointness from every sibling family (regression-lock: catches any
-    // future colliding name added to EITHER slice).
     use crate::orientation_signatures::ORIENTATION_TYPED_FN_NAMES;
-
-    // Local fixtures for name families that have no pub single-source slice —
-    // they are hardcoded match arms in `affine_map_algebra_result_type` and
-    // `infer_list_helper_return_type`. Keep in sync with those functions.
-    // Hoisted to module level so both the operation and transcendental
-    // disjointness tests share a single copy, and a future addition to either
-    // family only requires one edit here.
-    const AFFINE_ALGEBRA_NAMES: &[&str] = &["affine_compose", "affine_inverse", "determinant"];
-    const LIST_HELPER_NAMES: &[&str] = &["single", "flat_map"];
 
     // --- Step 21: Verify new geometry function names are recognized ---
 
@@ -1807,6 +2065,18 @@ mod tests {
     fn compile_geometry_thicken_asymmetric_recognized() {
         assert!(is_geometry_function("thicken_asymmetric"));
         assert!(GEOMETRY_FUNCTION_NAMES.contains(&"thicken_asymmetric"));
+    }
+
+    /// `offset_surface` (θ, task 4192) offsets a face along its normal by a
+    /// scalar distance (Skin mode of `BRepOffsetAPI_MakeOffsetShape`, distinct
+    /// from `offset_solid`, which takes a solid, not a face), producing a fresh
+    /// Surface. It must be recognised as a geometry-handle producer so the
+    /// compiler dispatches it through `compile_geometry_call` / `compile_modify_op`.
+    /// RED until step-6 adds "offset_surface" to GEOMETRY_FUNCTION_NAMES.
+    #[test]
+    fn compile_geometry_offset_surface_recognized() {
+        assert!(is_geometry_function("offset_surface"));
+        assert!(GEOMETRY_FUNCTION_NAMES.contains(&"offset_surface"));
     }
 
     #[test]
@@ -2079,10 +2349,17 @@ mod tests {
         assert_eq!(topology_selector_result_type("is_watertight"), None);
         assert_eq!(topology_selector_result_type("interferes"), None);
         assert_eq!(topology_selector_result_type(""), None);
-        // Defensive: names that will be added by task 2699 but are not in scope
-        // for any other recognised family.
-        assert_eq!(topology_selector_result_type("single"), None);
-        assert_eq!(topology_selector_result_type("flat_map"), None);
+    }
+
+    #[test]
+    fn topology_selector_result_type_returns_none_for_list_helper_names() {
+        for &name in crate::list_helpers::LIST_HELPER_NAMES {
+            assert_eq!(
+                topology_selector_result_type(name),
+                None,
+                "list helper {name:?} must not be typed as a topology selector"
+            );
+        }
     }
 
     // --- Task 2699 topology-selector registry — table-driven coverage ---
@@ -2359,514 +2636,6 @@ mod tests {
         assert_eq!(geometry_query_result_type(""), None);
     }
 
-    /// Disjointness invariant — forward direction (each `GEOMETRY_QUERY_NAMES`
-    /// entry must NOT appear in any of the four sibling family slices).
-    /// Complements `is_geometry_query_rejects_other_family_names` (the inverse
-    /// direction); together they pin the doc-comment disjointness contract.
-    /// Without this, a name added to `GEOMETRY_QUERY_NAMES` that also lived in
-    /// e.g. `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` would silently route through
-    /// the topology-selector arm (dispatched first in `expr.rs::infer_type`)
-    /// and the geometry-query arm would be dead code.
-    #[test]
-    fn geometry_query_names_are_disjoint_from_other_families() {
-        for name in GEOMETRY_QUERY_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "GEOMETRY_QUERY_NAMES entry {name:?} must NOT also be in \
-                 FIELD_OP_NAMES (field-op family, task 4219)"
-            );
-        }
-    }
-
-    /// Disjointness invariant for the RBD-β dynamics-query family (task 3829).
-    /// Every `DYNAMICS_QUERY_NAMES` entry (`body_mass_props`) must be absent
-    /// from all five geometry families, so a name can satisfy at most one
-    /// classification predicate in `expr.rs::infer_type`'s `NoUserFunctions`
-    /// ladder. Sibling to `geometry_query_names_are_disjoint_from_other_families`
-    /// (extended above with the converse `DYNAMICS_QUERY_NAMES` assert) — the
-    /// pair pins disjointness in both directions.
-    #[test]
-    fn dynamics_query_names_are_disjoint_from_other_families() {
-        for name in DYNAMICS_QUERY_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "DYNAMICS_QUERY_NAMES entry {name:?} must NOT also be in \
-                 FIELD_OP_NAMES (field-op family, task 4219)"
-            );
-        }
-    }
-
-    /// Disjointness invariant for the math-linalg construction family (task
-    /// 4179). Every `MATH_CONSTRUCTION_NAMES` entry (`vec` / `matrix` / `diag`
-    /// / `identity` / `vec3` / `vec2` / `point3` / `point2`) must be absent from
-    /// all five geometry families AND the dynamics-query family, so a name can
-    /// satisfy at most one classification predicate in
-    /// `expr.rs::resolve_function_overload`'s `NoUserFunctions`
-    /// ladder. Forward sibling to `is_math_typed_fn_rejects_other_family_…`
-    /// (the predicate-level reverse direction lives in `math_signatures.rs`);
-    /// the converse asserts in the geometry / dynamics disjointness tests above
-    /// pin the other direction. Because the names are pinned disjoint from
-    /// every other family, the new arm's position in the ladder is unobservable.
-    ///
-    /// The loop also pins disjointness from [`datum_constructor_result_type`],
-    /// which is a RESOLVER rather than a name slice and so cannot be covered by
-    /// a `.contains` assert (same reason step-5's orientation lock spells out
-    /// `frame_at` by hand). This matters for the task-5344 `point3`/`point2`
-    /// additions: the datum vocabulary's own doc comment used to name-check
-    /// `point3` as a sibling it might one day claim, and claiming it in BOTH
-    /// places would silently make the ladder's arm order observable.
-    #[test]
-    fn math_typed_fn_names_are_disjoint_from_other_families() {
-        for name in MATH_CONSTRUCTION_NAMES {
-            // Resolver-level (not slice-level) disjointness — see doc comment.
-            // Probed at arities 1..=3 so `offset`'s arity-2 gate and the
-            // three-argument `point3`/`vec3` shapes are all covered.
-            for arity in 1..=3 {
-                let probe_args = vec![
-                    reify_ir::CompiledExpr::literal(
-                        reify_ir::Value::Undef,
-                        reify_core::Type::dimensionless_scalar(),
-                    );
-                    arity
-                ];
-                assert!(
-                    datum_constructor_result_type(name, &probe_args).is_none(),
-                    "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be claimed by \
-                     datum_constructor_result_type (construction-datum vocabulary) — \
-                     probed at arity {arity}; double-classification would make the \
-                     expr.rs ladder's arm order observable"
-                );
-            }
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ — \
-                 constructors and operations are disjoint slices)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 FIELD_OP_NAMES (field-op family, task 4219)"
-            );
-            assert!(
-                !MATH_TRANSCENDENTAL_NAMES.contains(name),
-                "MATH_CONSTRUCTION_NAMES entry {name:?} must NOT also be in \
-                 MATH_TRANSCENDENTAL_NAMES (§1.2 trig/transcendental family, task 4352 — \
-                 constructors and transcendentals are disjoint slices)"
-            );
-        }
-    }
-
-    /// Disjointness invariant for the math-linalg OPERATION family (task 4182
-    /// δ). Every `MATH_OPERATION_NAMES` entry (`sqrt` / `dot` / `determinant` /
-    /// `eigenvalues` / `complex` / …) must be absent from all five geometry
-    /// families, the dynamics-query family, AND the math-linalg CONSTRUCTION
-    /// family — so a name can satisfy at most one classification predicate in
-    /// `expr.rs::resolve_function_overload`'s `NoUserFunctions` ladder, and the
-    /// operation/construction split stays a partition (never overlapping
-    /// slices). Sibling to `math_typed_fn_names_are_disjoint_from_other_families`
-    /// (which pins the construction family); the converse asserts added to the
-    /// geometry / dynamics / construction disjointness tests above pin the other
-    /// direction.
-    ///
-    /// Also pins disjointness from the two EARLIER arms in the same
-    /// `NoUserFunctions` ladder that this six-family set didn't cover (amendment:
-    /// reviewer test_coverage): the affine constructor/algebra families
-    /// (`AFFINE_MAP_CONSTRUCTOR_NAMES` + `affine_map_algebra_result_type`'s arms)
-    /// and the list-helper family (`infer_list_helper_return_type`'s arms). A
-    /// math op sharing a name with an earlier arm would be silently shadowed and
-    /// produce a wrong cell type with no failing test. `determinant` is the one
-    /// DELIBERATE overlap with affine-algebra — the affine arm fires only for an
-    /// `AffineMap` first arg and otherwise falls through to the math arm (arg-type
-    /// disambiguated), so it is the documented exception.
-    #[test]
-    fn math_operation_fn_names_are_disjoint_from_other_families() {
-        // AFFINE_ALGEBRA_NAMES / LIST_HELPER_NAMES are hoisted to module level
-        // (shared with `math_transcendental_fn_names_are_disjoint_from_other_families`).
-        for name in MATH_OPERATION_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179 — \
-                 operations and constructors are disjoint slices)"
-            );
-            // Affine constructor family — an EARLIER arm in expr.rs's
-            // NoUserFunctions ladder; a same-named math op would be shadowed.
-            assert!(
-                !AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 AFFINE_MAP_CONSTRUCTOR_NAMES (affine constructor family — earlier \
-                 arm in the NoUserFunctions ladder would shadow it)"
-            );
-            // Affine ALGEBRA free-fns — also an earlier arm. `determinant` is the
-            // ONE intentional overlap (arg-type disambiguated: the affine arm
-            // fires only for an AffineMap first arg, else falls through to the
-            // math arm), so it is the documented exception; every other
-            // affine-algebra name would UNCONDITIONALLY shadow a same-named math op.
-            assert!(
-                !AFFINE_ALGEBRA_NAMES.contains(name) || *name == "determinant",
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be an affine-algebra \
-                 free-fn (except the intentional, arg-type-disambiguated `determinant` \
-                 overlap)"
-            );
-            // List-helper family — also an earlier ladder arm; a collision would
-            // shadow the math arm.
-            assert!(
-                !LIST_HELPER_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be a list-helper \
-                 (`single` / `flat_map` — earlier arm in the NoUserFunctions ladder \
-                 would shadow it)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 FIELD_OP_NAMES (field-op family, task 4219)"
-            );
-            assert!(
-                !MATH_TRANSCENDENTAL_NAMES.contains(name),
-                "MATH_OPERATION_NAMES entry {name:?} must NOT also be in \
-                 MATH_TRANSCENDENTAL_NAMES (§1.2 trig/transcendental family, task 4352 — \
-                 operations and transcendentals are disjoint slices)"
-            );
-        }
-    }
-
-    /// Disjointness invariant for the §1.2 trig/transcendental family (task
-    /// 4352). Every `MATH_TRANSCENDENTAL_NAMES` entry (`sin` / `cos` / `asin` /
-    /// `exp` / `log` / …) must be absent from every other name family — the five
-    /// geometry families, the dynamics-query family, the two other math families
-    /// (construction + operation), the joint / dynamics-constructor / analysis /
-    /// field-op / relation families, and the affine constructor / algebra /
-    /// list-helper ladder arms — so a name satisfies at most one classification
-    /// predicate in `expr.rs::resolve_function_overload`'s `NoUserFunctions`
-    /// ladder, and the transcendental/operation/construction split stays a
-    /// partition. This forward sweep is the substantive guard (it catches a
-    /// colliding name added to EITHER side); the converse asserts in the two
-    /// math-sibling tests pin the math partition's documented both-ways story.
-    /// Mirrors `math_operation_fn_names_are_disjoint_from_other_families`.
-    #[test]
-    fn math_transcendental_fn_names_are_disjoint_from_other_families() {
-        for name in MATH_TRANSCENDENTAL_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !JOINT_TYPED_FN_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 JOINT_TYPED_FN_NAMES (§13 joint family, task 4311)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 FIELD_OP_NAMES (field-op family, task 4219)"
-            );
-            assert!(
-                !RELATION_FN_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 RELATION_FN_NAMES (geometric-relation family, task 4383)"
-            );
-            assert!(
-                !AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be in \
-                 AFFINE_MAP_CONSTRUCTOR_NAMES (affine constructor family — earlier \
-                 arm in the NoUserFunctions ladder would shadow it)"
-            );
-            assert!(
-                !AFFINE_ALGEBRA_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be an \
-                 affine-algebra free-fn (earlier arm would shadow it; unlike \
-                 `determinant`, no trig name has an intentional affine-algebra overlap)"
-            );
-            assert!(
-                !LIST_HELPER_NAMES.contains(name),
-                "MATH_TRANSCENDENTAL_NAMES entry {name:?} must NOT also be a \
-                 list-helper (`single` / `flat_map` — earlier arm would shadow it)"
-            );
-        }
-    }
-
     /// Maintenance invariant — iterates `GEOMETRY_QUERY_NAMES` *directly*
     /// (not a hand-maintained fixture vec) and asserts every entry has a
     /// corresponding result-type arm in `geometry_query_result_type`. Without
@@ -2902,21 +2671,14 @@ mod tests {
         );
     }
 
-    /// `geometry_query_result_type("normal")` must return
-    /// `Some(Type::vec3(Type::dimensionless_scalar()))` — a dimensionless 3D vector, i.e.
-    /// `Type::Vector { n: 3, quantity: Box::new(Type::dimensionless_scalar()) }`.
-    ///
-    /// This is the exact type that `Value::Vector(vec![Value::Real(_); 3]).infer_type()`
-    /// produces (verified: value.rs `try_infer_type` for Vector sets quantity =
-    /// first component's `try_infer_type()`, and `Value::Real → Type::dimensionless_scalar()`).
+    /// `geometry_query_result_type("normal")` is `Some(Type::Direction)`: the
+    /// at-point surface normal is a unit Direction (direction-typing θ-b, C4).
     #[test]
-    fn geometry_query_result_type_for_normal_is_vec3_real() {
+    fn geometry_query_result_type_for_normal_is_direction() {
         use reify_core::Type;
         assert_eq!(
             geometry_query_result_type("normal"),
-            Some(Type::vec3(Type::dimensionless_scalar())),
-            "geometry_query_result_type(\"normal\") must be Some(Type::vec3(Type::dimensionless_scalar())) \
-             after KGQ-ζ step-4 registration"
+            Some(Type::Direction)
         );
     }
 
@@ -3094,8 +2856,10 @@ mod tests {
         let reg = make_resolver_registry();
         let use_span = SourceSpan::new(60, 64);
         // mm^2 = Pow(Unit("mm"), 2)
-        let expr =
-            reify_ast::UnitExpr::Pow(Box::new(reify_ast::UnitExpr::Unit("mm".to_string())), 2);
+        let expr = reify_ast::UnitExpr::Pow(
+            Box::new(reify_ast::UnitExpr::Unit("mm".to_string())),
+            reify_core::Rational::new(2, 1),
+        );
         let (factor, dim) =
             resolve_unit_expr(&expr, &reg, use_span).expect("mm^2 must resolve successfully");
         // 0.001.powi(2) = 1e-6
@@ -3112,8 +2876,10 @@ mod tests {
         let reg = make_resolver_registry();
         let use_span = SourceSpan::new(70, 74);
         // s^-2 = Pow(Unit("s"), -2)
-        let expr =
-            reify_ast::UnitExpr::Pow(Box::new(reify_ast::UnitExpr::Unit("s".to_string())), -2);
+        let expr = reify_ast::UnitExpr::Pow(
+            Box::new(reify_ast::UnitExpr::Unit("s".to_string())),
+            reify_core::Rational::new(-2, 1),
+        );
         let (factor, dim) =
             resolve_unit_expr(&expr, &reg, use_span).expect("s^-2 must resolve successfully");
         assert!(
@@ -3130,8 +2896,10 @@ mod tests {
         let reg = make_resolver_registry();
         let use_span = SourceSpan::new(80, 83);
         // m^0 = Pow(Unit("m"), 0)
-        let expr =
-            reify_ast::UnitExpr::Pow(Box::new(reify_ast::UnitExpr::Unit("m".to_string())), 0);
+        let expr = reify_ast::UnitExpr::Pow(
+            Box::new(reify_ast::UnitExpr::Unit("m".to_string())),
+            reify_core::Rational::ZERO,
+        );
         let (factor, dim) =
             resolve_unit_expr(&expr, &reg, use_span).expect("m^0 must resolve successfully");
         assert!(
@@ -3155,7 +2923,7 @@ mod tests {
             Box::new(reify_ast::UnitExpr::Unit("kg".to_string())),
             Box::new(reify_ast::UnitExpr::Pow(
                 Box::new(reify_ast::UnitExpr::Unit("m".to_string())),
-                3,
+                reify_core::Rational::new(3, 1),
             )),
         );
         let (factor, dim) =
@@ -3169,6 +2937,134 @@ mod tests {
             dim,
             DimensionVector::MASS_DENSITY,
             "kg/m^3: dimension must be MASS_DENSITY"
+        );
+    }
+
+    // --- Task #9236: rational exponents fold through the Pow arm ---
+
+    /// `Pow(Unit(name), num/den)`.
+    fn rational_pow(name: &str, num: i16, den: i16) -> reify_ast::UnitExpr {
+        reify_ast::UnitExpr::Pow(
+            Box::new(reify_ast::UnitExpr::Unit(name.to_string())),
+            reify_core::Rational::new(num, den),
+        )
+    }
+
+    #[test]
+    fn resolve_unit_expr_pow_half_of_m_is_root_length_at_factor_exactly_one() {
+        use reify_core::{DimensionVector, SourceSpan};
+        let reg = make_resolver_registry();
+        let (factor, dim) =
+            resolve_unit_expr(&rational_pow("m", 1, 2), &reg, SourceSpan::new(0, 6))
+                .expect("m^1/2 must resolve");
+        assert_eq!(
+            factor.to_bits(),
+            1.0f64.to_bits(),
+            "m^1/2: a factor-1.0 atom must fold to exactly 1.0, got {factor}"
+        );
+        assert_eq!(dim, DimensionVector::LENGTH.root(2));
+    }
+
+    #[test]
+    fn resolve_unit_expr_pow_half_of_mm_takes_the_real_square_root_of_the_factor() {
+        use reify_core::SourceSpan;
+        let reg = make_resolver_registry();
+        let (factor, _) = resolve_unit_expr(&rational_pow("mm", 1, 2), &reg, SourceSpan::new(0, 7))
+            .expect("mm^1/2 must resolve");
+        // A value check, not a bit-for-bit one: a libm `pow` and a correctly rounded
+        // `sqrt` may differ by an ULP (~2e-16 relative here), so allow 1e-15.
+        let expected = 0.001f64.sqrt();
+        let rel_err = ((factor - expected) / expected).abs();
+        assert!(
+            rel_err < 1e-15,
+            "mm^1/2: factor must be sqrt(1e-3) = {expected} within 1e-15 relative, \
+             got {factor} (rel err {rel_err:e})"
+        );
+    }
+
+    #[test]
+    fn resolve_unit_expr_mpa_times_root_m_is_fracture_toughness() {
+        use reify_core::{ContentHash, DimensionVector, SourceSpan};
+        let mut reg = make_resolver_registry();
+        reg.register(UnitEntry {
+            name: "MPa".to_string(),
+            dimension: DimensionVector::PRESSURE,
+            factor: 1e6,
+            offset: None,
+            is_pub: true,
+            span: SourceSpan::empty(0),
+            content_hash: ContentHash::of_str("MPa"),
+            source_module: None,
+        })
+        .unwrap();
+        let expr = reify_ast::UnitExpr::Mul(
+            Box::new(reify_ast::UnitExpr::Unit("MPa".to_string())),
+            Box::new(rational_pow("m", 1, 2)),
+        );
+        let (factor, dim) =
+            resolve_unit_expr(&expr, &reg, SourceSpan::new(0, 9)).expect("MPa*m^1/2 must resolve");
+        assert_eq!(factor, 1e6, "MPa*m^1/2: factor must be 1e6");
+        assert_eq!(dim, DimensionVector::FRACTURE_TOUGHNESS);
+    }
+
+    /// Each written exponent is in range, but the folded Length exponent is
+    /// 127^3: an error, never a debug panic or a release wrap.
+    #[test]
+    fn resolve_unit_expr_nested_pow_that_overflows_the_dimension_is_an_error() {
+        use reify_core::{Rational, SourceSpan};
+        let reg = make_resolver_registry();
+        let pow = |base: reify_ast::UnitExpr, num: i16, den: i16| {
+            reify_ast::UnitExpr::Pow(Box::new(base), Rational::new(num, den))
+        };
+        for (num, den) in [(127, 1), (1, 127)] {
+            let expr = pow(pow(rational_pow("m", num, den), num, den), num, den);
+            let err = resolve_unit_expr(&expr, &reg, SourceSpan::new(0, 12))
+                .expect_err("a dimension exponent beyond i16 must be refused");
+            assert!(
+                matches!(err, UnitResolveError::DimensionOverflow { .. }),
+                "m^{num}/{den} cubed: expected DimensionOverflow, got {err:?}"
+            );
+        }
+    }
+
+    /// `m^1/127*m^1/126*m^1/125` (and the `/` spelling) sums to a Length
+    /// exponent whose denominator is 2000250: an error, never a panic or wrap.
+    #[test]
+    fn resolve_unit_expr_product_that_overflows_the_dimension_is_an_error() {
+        use reify_core::SourceSpan;
+        let reg = make_resolver_registry();
+        type Combine =
+            fn(Box<reify_ast::UnitExpr>, Box<reify_ast::UnitExpr>) -> reify_ast::UnitExpr;
+        for combine in [
+            reify_ast::UnitExpr::Mul as Combine,
+            reify_ast::UnitExpr::Div,
+        ] {
+            let expr = combine(
+                Box::new(combine(
+                    Box::new(rational_pow("m", 1, 127)),
+                    Box::new(rational_pow("m", 1, 126)),
+                )),
+                Box::new(rational_pow("m", 1, 125)),
+            );
+            let err = resolve_unit_expr(&expr, &reg, SourceSpan::new(0, 20))
+                .expect_err("a dimension exponent beyond i16 must be refused");
+            assert!(
+                matches!(err, UnitResolveError::DimensionOverflow { .. }),
+                "expected DimensionOverflow, got {err:?}"
+            );
+        }
+    }
+
+    /// The denominator is bounded too: `reify_core::unit_exponent_in_range`.
+    #[test]
+    fn resolve_unit_expr_pow_denominator_outside_i8_is_out_of_range() {
+        use reify_core::SourceSpan;
+        let reg = make_resolver_registry();
+        let err = resolve_unit_expr(&rational_pow("m", 1, 200), &reg, SourceSpan::new(0, 8))
+            .expect_err("m^1/200 must be rejected");
+        assert!(
+            matches!(err, UnitResolveError::ExponentOutOfRange { .. }),
+            "expected ExponentOutOfRange, got {err:?}"
         );
     }
 
@@ -3366,46 +3262,6 @@ mod tests {
         assert_eq!(tolerancing_marker_result_type("nominal_diameter"), None);
     }
 
-    /// The marker family must be disjoint from the sibling builtin-name
-    /// families so a name cannot satisfy two classification predicates in the
-    /// `expr.rs` `NoUserFunctions` ladder (the same invariant the sibling
-    /// `*_are_disjoint_from_other_families` tests pin).
-    #[test]
-    fn tolerancing_marker_names_are_disjoint_from_other_families() {
-        for &name in TOLERANCING_MARKER_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !is_orientation_typed_fn(name),
-                "{name} in ORIENTATION_TYPED_FN_NAMES"
-            );
-            assert!(
-                !is_geometry_function(name),
-                "{name} in GEOMETRY_FUNCTION_NAMES"
-            );
-            assert!(!is_geometry_query(name), "{name} in GEOMETRY_QUERY_NAMES");
-            assert!(
-                !is_geometry_query_helper(name),
-                "{name} in GEOMETRY_QUERY_HELPER_NAMES"
-            );
-            assert!(
-                !is_geometry_topology_selector(name),
-                "{name} in GEOMETRY_TOPOLOGY_SELECTOR_NAMES"
-            );
-            assert!(!is_dynamics_query(name), "{name} in DYNAMICS_QUERY_NAMES");
-            assert!(
-                !is_dynamics_constructor(name),
-                "{name} in DYNAMICS_CONSTRUCTOR_NAMES"
-            );
-            assert!(
-                !is_affine_map_constructor(name),
-                "{name} in AFFINE_MAP_CONSTRUCTOR_NAMES"
-            );
-            assert!(!is_field_op(name), "{name} in FIELD_OP_NAMES");
-        }
-    }
-
     #[test]
     fn affine_map_constructor_result_type_returns_none_for_unknown() {
         assert_eq!(affine_map_constructor_result_type("box"), None);
@@ -3502,6 +3358,28 @@ mod tests {
         assert_eq!(affine_map_algebra_result_type("affine_apply", None), None);
     }
 
+    #[test]
+    fn algebra_affine_apply_claims_only_point3_length() {
+        for (label, quantity) in [
+            ("Angle", reify_core::Type::angle()),
+            ("dimensionless", reify_core::Type::dimensionless_scalar()),
+            (
+                "Mass",
+                reify_core::Type::Scalar {
+                    dimension: reify_core::DimensionVector::MASS,
+                },
+            ),
+        ] {
+            let point = reify_core::Type::point3(quantity);
+            assert_eq!(
+                affine_map_algebra_result_type("affine_apply", Some(&point)),
+                None,
+                "Point3<{label}>: RULING #6089 — an AffineMap's translation is Length, so \
+                 `linear·Q + Length` is ill-dimensioned unless Q is Length and must not be claimed"
+            );
+        }
+    }
+
     // --- 2-D profile face producers (task-4160) ---
     // RED until step-6 adds "rectangle" and "circle" to GEOMETRY_FUNCTION_NAMES.
 
@@ -3538,7 +3416,8 @@ mod tests {
     // (GEOMETRY_TOPOLOGY_SELECTOR_NAMES), NOT GEOMETRY_FUNCTION_NAMES, because
     // it returns List<Solid> (multi-output). Family-disjointness invariant: once
     // "split" is added to GEOMETRY_TOPOLOGY_SELECTOR_NAMES, the existing
-    // disjointness test `geometry_query_names_are_disjoint_from_other_families`
+    // disjointness test
+    // `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`
     // continues to pass because "split" is absent from all other families.
 
     #[test]
@@ -3747,169 +3626,6 @@ mod tests {
                 topology_selector_result_type(name),
                 Some(Type::Selector(SelectorKind::Edge)),
                 "topology_selector_result_type(\"{name}\") must be Some(Selector(Edge))"
-            );
-        }
-    }
-
-    /// Disjointness regression-lock for the §13 joint-constructor family
-    /// (mechanism β, task 4311). Every `JOINT_TYPED_FN_NAMES` entry must be
-    /// absent from all eight sibling slices so a name satisfies at most one
-    /// classification predicate in `expr.rs::resolve_function_overload`'s
-    /// `NoUserFunctions` ladder.
-    ///
-    /// This test is GREEN on arrival — the 17 joint names are inherently
-    /// disjoint from the existing families. It acts as a regression lock:
-    /// adding a colliding name to EITHER the joint slice OR a sibling slice
-    /// triggers a failure, catching the bug at test time rather than at
-    /// production call-time.
-    ///
-    /// Mirrors `math_typed_fn_names_are_disjoint_from_other_families` and
-    /// `dynamics_query_names_are_disjoint_from_other_families`.
-    #[test]
-    fn joint_typed_fn_names_are_disjoint_from_other_families() {
-        for name in JOINT_TYPED_FN_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (geometry-constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "JOINT_TYPED_FN_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-        }
-    }
-
-    /// Disjointness regression-lock for the FEA stress-analysis reduction
-    /// family (FEA-5, task 2884). Every `ANALYSIS_FN_NAMES` entry must be
-    /// absent from all sibling family slices so a name satisfies at most one
-    /// classification predicate in `expr.rs::resolve_function_overload`'s
-    /// `NoUserFunctions` ladder.
-    ///
-    /// The 5 analysis names are domain-specific and trivially disjoint — this
-    /// is a regression lock, not a behavioural change. Mirrors
-    /// `joint_typed_fn_names_are_disjoint_from_other_families`.
-    #[test]
-    fn analysis_fn_names_are_disjoint_from_other_families() {
-        for name in ANALYSIS_FN_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (geometry-constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !JOINT_TYPED_FN_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 JOINT_TYPED_FN_NAMES (joint-constructor family, task 4311)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "ANALYSIS_FN_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
             );
         }
     }
@@ -4181,83 +3897,6 @@ mod tests {
         );
     }
 
-    /// Task 4278 step-9 (RED). Disjointness invariant for the dynamics-constructor
-    /// family. Every `DYNAMICS_CONSTRUCTOR_NAMES` entry (`point_mass` /
-    /// `mass_properties`) must be absent from all sibling classification families so
-    /// a name can satisfy at most one predicate in `expr.rs::infer_type`'s
-    /// `NoUserFunctions` ladder. Sibling to
-    /// `dynamics_query_names_are_disjoint_from_other_families` (units.rs).
-    /// RED until step-10 adds `DYNAMICS_CONSTRUCTOR_NAMES`.
-    #[test]
-    fn dynamics_constructor_names_are_disjoint_from_other_families() {
-        for name in DYNAMICS_CONSTRUCTOR_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (geometry-constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family — separate slice)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !JOINT_TYPED_FN_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 JOINT_TYPED_FN_NAMES (joint-constructor family, mechanism β task 4311)"
-            );
-            assert!(
-                !AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 AFFINE_MAP_CONSTRUCTOR_NAMES (affine-map constructor family)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "DYNAMICS_CONSTRUCTOR_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Task #4629 W2 — FEA envelope builtins: compiler return-type wiring
     // -----------------------------------------------------------------------
@@ -4357,76 +3996,6 @@ mod tests {
         );
     }
 
-    /// Disjointness invariant — every `FEA_ENVELOPE_NAMES` entry must be absent
-    /// from all sibling classification families so it routes exclusively through
-    /// the `fea_envelope_result_type` arm in `expr.rs`'s `NoUserFunctions` ladder.
-    #[test]
-    fn fea_envelope_names_are_disjoint_from_other_families() {
-        for name in FEA_ENVELOPE_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in GEOMETRY_FUNCTION_NAMES"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in GEOMETRY_QUERY_HELPER_NAMES"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in GEOMETRY_KINEMATIC_QUERY_NAMES"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in GEOMETRY_TOPOLOGY_SELECTOR_NAMES"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in GEOMETRY_QUERY_NAMES"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in DYNAMICS_QUERY_NAMES"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in DYNAMICS_CONSTRUCTOR_NAMES"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in MATH_CONSTRUCTION_NAMES"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in MATH_OPERATION_NAMES"
-            );
-            assert!(
-                !JOINT_TYPED_FN_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in JOINT_TYPED_FN_NAMES"
-            );
-            assert!(
-                !AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in AFFINE_MAP_CONSTRUCTOR_NAMES"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in ANALYSIS_FN_NAMES"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "FEA_ENVELOPE_NAMES entry {name:?} must NOT also be in FIELD_OP_NAMES"
-            );
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Task 4219 — std.fields α: field-op compiler signatures
     // -----------------------------------------------------------------------
@@ -4465,209 +4034,6 @@ mod tests {
         assert!(!is_field_op("vec"), "must reject math-linalg 'vec'");
         assert!(!is_field_op(""), "must reject empty name");
         assert!(!is_field_op("SAMPLE"), "must be case-sensitive");
-    }
-
-    /// Disjointness invariant — forward direction (each `FIELD_OP_NAMES`
-    /// entry must NOT appear in any of the six sibling family slices).
-    /// Without this, a field-op name added that also lived in e.g.
-    /// `GEOMETRY_QUERY_NAMES` would silently route through the
-    /// geometry-query arm (dispatched earlier in the ladder) and the
-    /// field-op arm would be dead code.
-    ///
-    /// RED until `FIELD_OP_NAMES` is defined in `units.rs`.
-    #[test]
-    fn field_op_names_are_disjoint_from_other_families() {
-        // List-helper free-fn names (`infer_list_helper_return_type`'s match
-        // arms) have no public single-source slice — they are hardcoded match
-        // arms — so this local fixture mirrors them (amendment: reviewer
-        // suggestion S3). The list-helper arm sits EARLIER in expr.rs's
-        // NoUserFunctions ladder, so a field-op name colliding with one would
-        // be silently shadowed and the field-op arm would become dead code.
-        const LIST_HELPER_NAMES: &[&str] = &["single", "flat_map"];
-
-        for name in FIELD_OP_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 AFFINE_MAP_CONSTRUCTOR_NAMES (affine constructor family — earlier \
-                 arm in the NoUserFunctions ladder would shadow it)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            // List-helper family — an EARLIER ladder arm; a collision would
-            // shadow the field-op arm (reviewer suggestion S3).
-            assert!(
-                !LIST_HELPER_NAMES.contains(name),
-                "FIELD_OP_NAMES entry {name:?} must NOT also be a list-helper \
-                 (`single` / `flat_map` — earlier arm in the NoUserFunctions \
-                 ladder would shadow it)"
-            );
-        }
-    }
-
-    /// Disjointness regression-lock for the geometric-relation vocabulary
-    /// (geometric-relations γ, task 4383). Every entry of `RELATION_FN_NAMES`
-    /// (the PURE relation family) must be absent from all sibling family slices
-    /// so a name satisfies at most one classification predicate in
-    /// `expr.rs::resolve_function_overload`'s `NoUserFunctions` ladder.
-    ///
-    /// The shared-verb names `angle`/`distance` are deliberately NOT in
-    /// `RELATION_FN_NAMES`: they stay in `GEOMETRY_QUERY_NAMES` (the arity-2
-    /// DERIVE form) and are claimed as relations only at arity 3 by the arg-aware
-    /// `relation_signatures::relation_fn_result_type` arm placed BEFORE the
-    /// geometry-query arm. Pinning the pure family disjoint keeps that single
-    /// arity gate the SOLE point where a relation name overlaps a sibling family.
-    ///
-    /// The 9 relation names are inherently disjoint from the existing families,
-    /// so this is GREEN on arrival — a regression lock that fails if a colliding
-    /// name is later added to EITHER the relation slice or a sibling slice.
-    /// Mirrors `field_op_names_are_disjoint_from_other_families`.
-    #[test]
-    fn relation_fn_names_are_disjoint_from_other_families() {
-        for name in RELATION_FN_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (geometry-constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family — the home of the \
-                 arity-2 angle/distance DERIVE forms)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 AFFINE_MAP_CONSTRUCTOR_NAMES (affine constructor family)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            assert!(
-                !JOINT_TYPED_FN_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 JOINT_TYPED_FN_NAMES (joint-constructor family, task 4311)"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "RELATION_FN_NAMES entry {name:?} must NOT also be in \
-                 FIELD_OP_NAMES (field-op family)"
-            );
-        }
     }
 
     /// Per PRD §5.1: `field_op_result_type` must resolve each field-op name
@@ -5189,266 +4555,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn edge_class_sugar_registers_as_topology_selectors_with_edge_result_type() {
+        use reify_core::Type;
+        for name in [
+            "top_edges",
+            "bottom_edges",
+            "vertical_edges",
+            "concave_edges",
+            "convex_edges",
+        ] {
+            assert!(is_geometry_topology_selector(name), "{name} (task 5202)");
+            assert_eq!(
+                topology_selector_result_type(name),
+                Some(Type::Selector(reify_core::ty::SelectorKind::Edge)),
+                "{name} (task 5202)"
+            );
+        }
+    }
+
     // -----------------------------------------------------------------------
-    // Task #4535 amendment (reviewer suggestion #3) — exhaustive parse-family
-    // disjointness
+    // Task #6001 α — registry-derived family disjointness
     // -----------------------------------------------------------------------
 
-    /// Disjointness regression-lock for the fallible string→quantity parse
-    /// family (task #4535): every entry of `PARSE_FN_NAMES` must be absent
-    /// from every sibling classification family so `parse_length` /
-    /// `parse_length_r` route exclusively through the `is_parse_typed_fn` arm
-    /// in `expr.rs`'s `NoUserFunctions` ladder. Mirrors
-    /// `field_op_names_are_disjoint_from_other_families` /
-    /// `relation_fn_names_are_disjoint_from_other_families`, but — since this
-    /// is the newest family — checks against EVERY sibling slice that exists
-    /// today, not just the ones that preceded it (the original spot-check in
-    /// `parse_signatures.rs` only tried two hand-picked names).
-    ///
-    /// GREEN on arrival — a regression lock that fails if a colliding name is
-    /// later added to either `PARSE_FN_NAMES` or a sibling slice.
-    #[test]
-    fn parse_fn_names_are_disjoint_from_other_families() {
-        for name in PARSE_FN_NAMES {
-            // Reciprocal of `orientation_typed_fn_names_are_disjoint_from_other_families`
-            // (task 5344) — pins the OTHER direction so a collision is caught
-            // whichever slice it is added to.
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 ORIENTATION_TYPED_FN_NAMES (orientation/transform/frame \
-                 constructor family, task 5344)"
-            );
-            assert!(
-                !GEOMETRY_FUNCTION_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_FUNCTION_NAMES (geometry-constructor family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_HELPER_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_HELPER_NAMES (conformance-query family)"
-            );
-            assert!(
-                !GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_KINEMATIC_QUERY_NAMES (kinematic-query family)"
-            );
-            assert!(
-                !GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_TOPOLOGY_SELECTOR_NAMES (topology-selector family)"
-            );
-            assert!(
-                !GEOMETRY_QUERY_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 GEOMETRY_QUERY_NAMES (geometry-query family)"
-            );
-            assert!(
-                !DYNAMICS_QUERY_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_QUERY_NAMES (dynamics-query family, RBD-β task 3829)"
-            );
-            assert!(
-                !DYNAMICS_CONSTRUCTOR_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 DYNAMICS_CONSTRUCTOR_NAMES (dynamics-constructor family, task 4278)"
-            );
-            assert!(
-                !AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 AFFINE_MAP_CONSTRUCTOR_NAMES (affine constructor family)"
-            );
-            assert!(
-                !TOLERANCING_MARKER_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 TOLERANCING_MARKER_NAMES (tolerancing-marker family)"
-            );
-            assert!(
-                !FEA_ENVELOPE_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 FEA_ENVELOPE_NAMES (FEA envelope family, task #4629 W2)"
-            );
-            assert!(
-                !FIELD_OP_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 FIELD_OP_NAMES (field-op family, task 4219)"
-            );
-            assert!(
-                !MATH_CONSTRUCTION_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_CONSTRUCTION_NAMES (math-linalg construction family, task 4179)"
-            );
-            assert!(
-                !MATH_OPERATION_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_OPERATION_NAMES (math-linalg operation family, task 4182 δ)"
-            );
-            assert!(
-                !MATH_TRANSCENDENTAL_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 MATH_TRANSCENDENTAL_NAMES (trig/transcendental family, task 4352)"
-            );
-            assert!(
-                !JOINT_TYPED_FN_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 JOINT_TYPED_FN_NAMES (joint-constructor family, task 4311)"
-            );
-            assert!(
-                !ANALYSIS_FN_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 ANALYSIS_FN_NAMES (FEA stress-analysis reduction family, task 2884)"
-            );
-            assert!(
-                !RELATION_FN_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be in \
-                 RELATION_FN_NAMES (geometric-relation family, task 4383)"
-            );
-            assert!(
-                !AFFINE_ALGEBRA_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be an affine-algebra \
-                 name (`affine_compose`/`affine_inverse`/`determinant` — earlier \
-                 arm in the NoUserFunctions ladder would shadow it)"
-            );
-            assert!(
-                !LIST_HELPER_NAMES.contains(name),
-                "PARSE_FN_NAMES entry {name:?} must NOT also be a list-helper \
-                 (`single`/`flat_map` — earlier arm in the NoUserFunctions \
-                 ladder would shadow it)"
-            );
-        }
-    }
+    // -----------------------------------------------------------------------
+    // Task #6082 — exhaustive Euler-decomposer-family disjointness
+    // -----------------------------------------------------------------------
 
-    /// Disjointness regression-lock for the orientation/transform/frame
-    /// constructor family (task 5344): every `ORIENTATION_TYPED_FN_NAMES` entry
-    /// must be absent from every sibling classification family so the
-    /// `is_orientation_typed_fn` arm in `expr.rs`'s `NoUserFunctions` ladder is
-    /// the sole claimant. Mirrors `parse_fn_names_are_disjoint_from_other_families`,
-    /// and — since this is the newest family — checks against EVERY sibling slice
-    /// that exists today, not just the ones that preceded it. The reciprocal
-    /// direction is pinned by an `!ORIENTATION_TYPED_FN_NAMES.contains(name)`
-    /// assert added to each of those 13 sibling tests, so a collision is caught
-    /// whichever slice it is added to.
-    ///
-    /// GREEN on arrival — a regression lock that fails if a colliding name is
-    /// later added to either slice. The only pre-existing mentions of these
-    /// names elsewhere in this file are NEGATIVE assertions
-    /// (`assert!(!is_affine_map_constructor("transform3"))`), which encode the
-    /// rigid-vs-general-affine distinction and now agree with the new family.
-    ///
-    /// Because the names are pinned disjoint from every other family, the new
-    /// arm's position in the ladder is unobservable.
-    #[test]
-    fn orientation_typed_fn_names_are_disjoint_from_other_families() {
-        for name in ORIENTATION_TYPED_FN_NAMES {
-            assert!(!GEOMETRY_FUNCTION_NAMES.contains(name), "{name:?} in GEOMETRY_FUNCTION_NAMES");
-            assert!(!GEOMETRY_QUERY_HELPER_NAMES.contains(name), "{name:?} in GEOMETRY_QUERY_HELPER_NAMES");
-            assert!(!GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name), "{name:?} in GEOMETRY_KINEMATIC_QUERY_NAMES");
-            assert!(!GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name), "{name:?} in GEOMETRY_TOPOLOGY_SELECTOR_NAMES");
-            assert!(!GEOMETRY_QUERY_NAMES.contains(name), "{name:?} in GEOMETRY_QUERY_NAMES");
-            assert!(!DYNAMICS_QUERY_NAMES.contains(name), "{name:?} in DYNAMICS_QUERY_NAMES");
-            assert!(!DYNAMICS_CONSTRUCTOR_NAMES.contains(name), "{name:?} in DYNAMICS_CONSTRUCTOR_NAMES");
-            assert!(!AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name), "{name:?} in AFFINE_MAP_CONSTRUCTOR_NAMES");
-            assert!(!TOLERANCING_MARKER_NAMES.contains(name), "{name:?} in TOLERANCING_MARKER_NAMES");
-            assert!(!MATH_CONSTRUCTION_NAMES.contains(name), "{name:?} in MATH_CONSTRUCTION_NAMES");
-            assert!(!MATH_OPERATION_NAMES.contains(name), "{name:?} in MATH_OPERATION_NAMES");
-            assert!(!MATH_TRANSCENDENTAL_NAMES.contains(name), "{name:?} in MATH_TRANSCENDENTAL_NAMES");
-            assert!(!JOINT_TYPED_FN_NAMES.contains(name), "{name:?} in JOINT_TYPED_FN_NAMES");
-            assert!(!ANALYSIS_FN_NAMES.contains(name), "{name:?} in ANALYSIS_FN_NAMES");
-            assert!(!RELATION_FN_NAMES.contains(name), "{name:?} in RELATION_FN_NAMES");
-            assert!(!PARSE_FN_NAMES.contains(name), "{name:?} in PARSE_FN_NAMES");
-            assert!(!FEA_ENVELOPE_NAMES.contains(name), "{name:?} in FEA_ENVELOPE_NAMES");
-            assert!(!FIELD_OP_NAMES.contains(name), "{name:?} in FIELD_OP_NAMES");
-        }
-
-        // The DATUM constructor family is typed by `datum_constructor_result_type`
-        // — a RESOLVER, not a name slice — so the generic loop above cannot cover
-        // it. `frame_at` is the one name where the two families could plausibly
-        // collide (it already resolves to `Type::Frame(3)` there), so pin its
-        // absence explicitly: claiming it here too would double-classify it.
-        assert!(
-            !ORIENTATION_TYPED_FN_NAMES.contains(&"frame_at"),
-            "'frame_at' must NOT be in ORIENTATION_TYPED_FN_NAMES — \
-             datum_constructor_result_type already types it Type::Frame(3)"
-        );
-        assert_eq!(
-            datum_constructor_result_type("frame_at", &[]),
-            Some(reify_core::Type::Frame(3)),
-            "guards the premise of the assert above: frame_at is genuinely \
-             claimed by the datum family"
-        );
-    }
-
-    /// Disjointness regression-lock for the DATUM constructor vocabulary — the
-    /// sibling of `orientation_typed_fn_names_are_disjoint_from_other_families`
-    /// directly above, for the family this change extended with the six
-    /// axis-aligned neighbours.
-    ///
-    /// The datum family has no name SLICE (it is a resolver,
-    /// `datum_constructor_result_type`), so the fixture below is the local stand-in
-    /// for one. Without this lock the six new names had no disjointness cover at
-    /// all: if a future task added e.g. `axis_x` to `GEOMETRY_QUERY_NAMES` or any
-    /// other slice whose arm sits EARLIER in the `expr.rs` `NoUserFunctions`
-    /// ladder, that arm would silently win and the datum arm would go dead with no
-    /// failing test. This vocabulary already carries one deliberate cross-family
-    /// overlap (`offset`, below), so that is a live hazard class rather than a
-    /// theoretical one.
-    ///
-    /// **`offset` is deliberately NOT in the fixture.** It is genuinely in BOTH
-    /// this vocabulary and `RELATION_FN_NAMES`; the collision is resolved by an
-    /// arity gate (arity-2 → `Type::Plane` here, arity-3 → `Type::Relation`
-    /// there), pinned by `datum_constructor_vocabulary_survives_the_neighbour_extension`
-    /// below. Asserting blanket absence for it would contradict that design.
-    #[test]
-    fn datum_constructor_names_are_disjoint_from_other_families() {
-        // The arity-blind datum names — every entry of the resolver's match
-        // except the arity-gated `offset`.
-        const DATUM_NAMES: &[&str] = &[
-            "midplane",
-            "plane_through",
-            "axis_through",
-            "frame_at",
-            "plane_xy",
-            "plane_xz",
-            "plane_yz",
-            "axis_x",
-            "axis_y",
-            "axis_z",
-        ];
-        for name in DATUM_NAMES {
-            // Premise guard: each fixture entry really is claimed by the datum
-            // resolver, so an absence assert below is meaningful.
-            assert!(
-                datum_constructor_result_type(name, &[]).is_some(),
-                "fixture drift: {name:?} is no longer claimed by \
-                 datum_constructor_result_type"
-            );
-            assert!(!GEOMETRY_FUNCTION_NAMES.contains(name), "{name:?} in GEOMETRY_FUNCTION_NAMES");
-            assert!(!GEOMETRY_QUERY_HELPER_NAMES.contains(name), "{name:?} in GEOMETRY_QUERY_HELPER_NAMES");
-            assert!(!GEOMETRY_KINEMATIC_QUERY_NAMES.contains(name), "{name:?} in GEOMETRY_KINEMATIC_QUERY_NAMES");
-            assert!(!GEOMETRY_TOPOLOGY_SELECTOR_NAMES.contains(name), "{name:?} in GEOMETRY_TOPOLOGY_SELECTOR_NAMES");
-            assert!(!GEOMETRY_QUERY_NAMES.contains(name), "{name:?} in GEOMETRY_QUERY_NAMES");
-            assert!(!DYNAMICS_QUERY_NAMES.contains(name), "{name:?} in DYNAMICS_QUERY_NAMES");
-            assert!(!DYNAMICS_CONSTRUCTOR_NAMES.contains(name), "{name:?} in DYNAMICS_CONSTRUCTOR_NAMES");
-            assert!(!AFFINE_MAP_CONSTRUCTOR_NAMES.contains(name), "{name:?} in AFFINE_MAP_CONSTRUCTOR_NAMES");
-            assert!(!TOLERANCING_MARKER_NAMES.contains(name), "{name:?} in TOLERANCING_MARKER_NAMES");
-            assert!(!MATH_CONSTRUCTION_NAMES.contains(name), "{name:?} in MATH_CONSTRUCTION_NAMES");
-            assert!(!MATH_OPERATION_NAMES.contains(name), "{name:?} in MATH_OPERATION_NAMES");
-            assert!(!MATH_TRANSCENDENTAL_NAMES.contains(name), "{name:?} in MATH_TRANSCENDENTAL_NAMES");
-            assert!(!JOINT_TYPED_FN_NAMES.contains(name), "{name:?} in JOINT_TYPED_FN_NAMES");
-            assert!(!ANALYSIS_FN_NAMES.contains(name), "{name:?} in ANALYSIS_FN_NAMES");
-            assert!(!RELATION_FN_NAMES.contains(name), "{name:?} in RELATION_FN_NAMES");
-            assert!(!PARSE_FN_NAMES.contains(name), "{name:?} in PARSE_FN_NAMES");
-            assert!(!FEA_ENVELOPE_NAMES.contains(name), "{name:?} in FEA_ENVELOPE_NAMES");
-            assert!(!FIELD_OP_NAMES.contains(name), "{name:?} in FIELD_OP_NAMES");
-            assert!(
-                !ORIENTATION_TYPED_FN_NAMES.contains(name),
-                "{name:?} in ORIENTATION_TYPED_FN_NAMES — the reciprocal of the \
-                 frame_at assert in \
-                 orientation_typed_fn_names_are_disjoint_from_other_families"
-            );
-        }
-    }
 
     // ── Datum-neighbour audit (task 5344) ────────────────────────────────────
     //
@@ -5470,10 +4603,8 @@ mod tests {
     // than `Point3<Length>`, because the fallback CHAINS: `point3` is itself
     // unclaimed and adopts `0mm`'s type first.)
     //
-    // The LSP completion table (`crates/reify-lsp/src/completion.rs`) declares
-    // `plane_xy() -> Frame` and `axis_x() -> Vector` — wrong in BOTH arity and
-    // return type. The evaluator's `make_plane`/`make_axis`, not that table, is
-    // the source of truth for this audit.
+    // The evaluator's `make_plane`/`make_axis` is the source of truth for this
+    // audit.
 
     /// Build a typed placeholder argument for the arg-aware datum resolver.
     /// Only `result_type` is read, so a `Value::Undef` literal suffices —
@@ -5564,6 +4695,83 @@ mod tests {
         );
     }
 
+    // ── BoundingBox constructor/accessors (task 6081) ────────────────────────
+    //
+    // `bbox` / `bbox_size` / `bbox_center` appeared NOWHERE in reify-compiler
+    // before this task: they fell through the whole `expr.rs` `NoUserFunctions`
+    // ladder to the SILENT first-arg fallback, so `bbox(point3(0m,..), ..)`
+    // typed as `Point3<Length>` — its argument's type, not `BoundingBox` — and
+    // both accessors mirrored their `BoundingBox` argument identically. They
+    // are claimed here because they are the same shape as their neighbours
+    // above: pure kernel-free value-algebra constructors living in the very
+    // same `reify_stdlib::geometry::eval_geometry` match statement.
+    //
+    // The quantity slot is fixed at LENGTH by the task-6081 ruling: a bounding
+    // box is spatial by construction. That monomorphism is what makes these
+    // rows sound — the eval side emits Length components unconditionally.
+
+    #[test]
+    fn datum_constructor_result_type_bbox_is_bounding_box() {
+        assert_eq!(
+            datum_constructor_result_type("bbox", &[]),
+            Some(reify_core::Type::bounding_box())
+        );
+    }
+
+    #[test]
+    fn datum_constructor_result_type_bbox_size_is_vec3_length() {
+        assert_eq!(
+            datum_constructor_result_type("bbox_size", &[]),
+            Some(reify_core::Type::vec3(reify_core::Type::length()))
+        );
+    }
+
+    #[test]
+    fn datum_constructor_result_type_bbox_center_is_point3_length() {
+        assert_eq!(
+            datum_constructor_result_type("bbox_center", &[]),
+            Some(reify_core::Type::point3(reify_core::Type::length()))
+        );
+    }
+
+    /// Regression lock, mirroring
+    /// `datum_constructor_vocabulary_survives_the_neighbour_extension`:
+    /// extending the resolver with the three BoundingBox names must not
+    /// perturb the vocabulary it already claimed, and in particular must leave
+    /// `offset`'s arity-2 gate exactly as-is.
+    #[test]
+    fn datum_constructor_vocabulary_survives_the_bbox_extension() {
+        for name in ["midplane", "plane_through", "plane_xy"] {
+            assert_eq!(
+                datum_constructor_result_type(name, &[]),
+                Some(reify_core::Type::Plane),
+                "{name} must still resolve to Type::Plane"
+            );
+        }
+        for name in ["axis_through", "axis_x"] {
+            assert_eq!(
+                datum_constructor_result_type(name, &[]),
+                Some(reify_core::Type::Axis),
+                "{name} must still resolve to Type::Axis"
+            );
+        }
+        assert_eq!(
+            datum_constructor_result_type("frame_at", &[]),
+            Some(reify_core::Type::Frame(3)),
+            "frame_at must still resolve to Type::Frame(3)"
+        );
+        assert_eq!(
+            datum_constructor_result_type("offset", &[length_arg(), length_arg()]),
+            Some(reify_core::Type::Plane),
+            "arity-2 offset must still resolve to Type::Plane"
+        );
+        assert_eq!(
+            datum_constructor_result_type("offset", &[length_arg(), length_arg(), length_arg()]),
+            None,
+            "arity-3 offset must still fall through to γ's relation arm"
+        );
+    }
+
     /// `project` is deliberately claimed by NEITHER new arm: it mirrors its
     /// first argument by design (`reify_stdlib::geometry::eval_geometry` →
     /// `project`), so the first-arg fallback is already CORRECT for it and an
@@ -5580,5 +4788,75 @@ mod tests {
             !ORIENTATION_TYPED_FN_NAMES.contains(&"project"),
             "project must not be claimed by the orientation family either"
         );
+    }
+
+    /// `MATH_CONSTRUCTION_NAMES` is disjoint from the datum RESOLVER, which
+    /// cannot be covered by the slice sweep. Probed at arities 1..=3 so
+    /// `offset`'s arity-2 gate and the three-argument `point3`/`vec3` shapes
+    /// are all covered.
+    #[test]
+    fn math_construction_names_are_not_claimed_by_the_datum_resolver() {
+        for name in crate::math_signatures::MATH_CONSTRUCTION_NAMES {
+            for arity in 1..=3 {
+                let probe_args = vec![
+                    reify_ir::CompiledExpr::literal(
+                        reify_ir::Value::Undef,
+                        reify_core::Type::dimensionless_scalar(),
+                    );
+                    arity
+                ];
+                assert!(
+                    datum_constructor_result_type(name, &probe_args).is_none(),
+                    "MATH_CONSTRUCTION_NAMES entry {name:?} is also claimed by \
+                     datum_constructor_result_type at arity {arity}"
+                );
+            }
+        }
+    }
+
+    /// Premise guard for the slice sweep: every arity-blind datum name is
+    /// really claimed by the datum resolver (`offset` is arity-gated).
+    #[test]
+    fn datum_constructor_slice_is_claimed_by_the_datum_resolver() {
+        for name in DATUM_CONSTRUCTOR_NAMES.iter().filter(|n| **n != "offset") {
+            assert!(
+                datum_constructor_result_type(name, &[]).is_some(),
+                "slice drift: {name:?} is no longer claimed by datum_constructor_result_type"
+            );
+        }
+    }
+
+    /// `frame_at` is the one name where the datum RESOLVER and the orientation
+    /// family could plausibly collide; the resolver already types it
+    /// `Type::Frame(3)`, so claiming it in the orientation slice too would
+    /// double-classify it.
+    #[test]
+    fn frame_at_is_claimed_by_the_datum_family_not_the_orientation_family() {
+        assert!(!ORIENTATION_TYPED_FN_NAMES.contains(&"frame_at"));
+        assert_eq!(
+            datum_constructor_result_type("frame_at", &[]),
+            Some(reify_core::Type::Frame(3)),
+        );
+    }
+
+    /// `dir` is a datum-family name typed `Direction` at every arity: arity
+    /// and argument kinds are judged at eval by reify-stdlib's classifier.
+    #[test]
+    fn dir_is_claimed_by_the_datum_resolver_as_direction() {
+        assert!(DATUM_CONSTRUCTOR_NAMES.contains(&"dir"));
+        for arity in [0, 1, 3] {
+            let probe_args = vec![
+                reify_ir::CompiledExpr::literal(
+                    reify_ir::Value::Undef,
+                    reify_core::Type::dimensionless_scalar(),
+                );
+                arity
+            ];
+            assert_eq!(
+                datum_constructor_result_type("dir", &probe_args),
+                Some(reify_core::Type::Direction),
+                "dir at arity {arity} must type as Direction"
+            );
+        }
     }
 }

@@ -8,6 +8,7 @@ import {
   Group,
   DoubleSide,
   Color,
+  type LineSegments,
   type Scene,
   type TypedArray,
 } from 'three';
@@ -15,10 +16,50 @@ import { computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
 import type { MeshData, MeshAppearance, DisplayStyleData, VisibilityState } from '../types';
 import { createGhostMaterial } from './ghostMaterial';
 import type { BarycentricUV, ProbeSample } from '../stores/probeStore';
+import { UNDERLAY_RENDER_ORDER } from './renderOrder';
+import { createEdgesOverlay } from './edgesOverlay';
 
 // Patch BufferGeometry prototype for BVH acceleration
 (BufferGeometry.prototype as any).computeBoundsTree = computeBoundsTree;
 (BufferGeometry.prototype as any).disposeBoundsTree = disposeBoundsTree;
+
+/**
+ * BVH build options. `indirect: true` is LOAD-BEARING, not a tuning knob —
+ * removing it silently reintroduces #6813.
+ *
+ * three-mesh-bvh's README, under `MeshBVH` > `.constructor`, states verbatim:
+ * "The geometry's index attribute array is modified in order to build the
+ * bounds tree unless `indirect` is set to `true`." The options list directly
+ * above that note gives the default as `indirect: false`, i.e. the builder
+ * permutes the index array in place.
+ *
+ * Our index attribute *aliases* store-owned `MeshData.indices` rather than
+ * copying it — see the `indices` doc comment on the `MeshData` interface in
+ * `gui/src/types.ts`, the alias sites at
+ * `geometry.setIndex(new BufferAttribute(data.indices, 1))` in
+ * `createMeshFromData` and `indexAttr.array = data.indices` in
+ * `updateMeshGeometry` below, and the store's retention of that same object in
+ * `applyMeshUpdate` (`setState('meshes', mesh.entity_path, mesh)` in
+ * `stores/engineStore.ts`). So under the default the BVH writes back into the
+ * store, permuting face order while every per-face side array keyed to it —
+ * `element_index`, `element_kind`, `region_tags` — stays in the original order.
+ * Measured consequences: `feaDiagnosticOverlay`'s precise outline
+ * (`problemElementOutlinePositions`) emits the wrong faces for the requested
+ * element ids, and a raycast `intersection.faceIndex` no longer denotes the
+ * store's face (57 rather than 7 on the reproduction fixture), corrupting
+ * persisted `probe.face_id` re-sampling.
+ *
+ * Indirect mode keeps the caller's buffer untouched by routing the BVH through
+ * its own permutation buffer, and resolves triangle indices back to geometry
+ * order on both the plain-THREE and `acceleratedRaycast` paths. The cost is one
+ * extra indirection per BVH triangle lookup; reify's raycasts are per-pointer
+ * and set `firstHitOnly = true` on the raycaster (see `selection.ts` and
+ * `ProbeSystem.tsx`), so traversal stays O(log n) and this is not a hot bulk
+ * path.
+ *
+ * Pinned by gui/src/__tests__/viewport/meshManager.indexAliasing.test.ts.
+ */
+const BVH_OPTIONS = { indirect: true } as const;
 
 /** Catppuccin accent palette for deterministic mesh coloring. */
 const ACCENT_PALETTE = [
@@ -143,6 +184,13 @@ export interface MeshManagerContext {
     faceId: number,
     bary: BarycentricUV,
   ) => ProbeSample | null;
+  /**
+   * Turn the edges-in-black view on or off: one black EdgesGeometry overlay per
+   * shown mesh, maintained across sync, visibility and deformation changes.
+   */
+  setEdges: (on: boolean) => void;
+  /** Returns a copy of the edges overlay map (keyed by entity path); empty while off. */
+  getEdgesOverlays: () => Map<string, LineSegments>;
 }
 
 /**
@@ -162,6 +210,22 @@ function validateMeshData(data: MeshData): boolean {
     }
   }
   return true;
+}
+
+/** The MeshData arrays a mesh's geometry is built from: its index, and its vertices warped by displaced_positions. */
+type GeometrySource = Pick<MeshData, 'vertices' | 'indices' | 'displaced_positions'>;
+
+function geometrySourceOf(data: MeshData): GeometrySource {
+  return { vertices: data.vertices, indices: data.indices, displaced_positions: data.displaced_positions };
+}
+
+function isSameGeometrySource(source: GeometrySource | undefined, data: MeshData): boolean {
+  return (
+    source !== undefined &&
+    source.vertices === data.vertices &&
+    source.indices === data.indices &&
+    source.displaced_positions === data.displaced_positions
+  );
 }
 
 /**
@@ -250,6 +314,13 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
   const meshOriginalVertices = new Map<string, Float32Array>();
   const meshDisplacedPositions = new Map<string, Float32Array>();
 
+  // Side-table: the MeshData arrays each entity's geometry was last built from.
+  // Mesh updates replace typed arrays and never write into them (pinned by the
+  // "applyMeshUpdate typed-array ownership" block in __tests__/engineStore.test.ts),
+  // so identical arrays mean a sync would rebuild the very geometry the mesh
+  // already holds.
+  const meshGeometrySources = new Map<string, GeometrySource>();
+
   const meshMap = new Map<string, Mesh>();
   const visibilityMap = new Map<string, VisibilityState>();
   const ghostMeshMap = new Map<string, Mesh>();
@@ -277,6 +348,10 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
 
   // Map of active undeformed overlay meshes (one per entity with displaced_positions).
   const undeformedMeshMap = new Map<string, Mesh>();
+
+  // Edges-in-black overlay: one black feature-edge LineSegments per shown mesh,
+  // rebuilt by syncEdgesOverlay wherever a mesh's shown state or positions change.
+  const edgesOverlay = createEdgesOverlay(scene);
 
   // Cache for getSceneMeshes() — invalidated on any visibility or sync change.
   // This avoids a new Map allocation on every pointer-move raycast call.
@@ -410,7 +485,10 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     }
 
     try {
-      (geometry as any).computeBoundsTree();
+      // BVH_OPTIONS.indirect is required: the index attribute aliases
+      // store-owned data.indices (set just above), which the default
+      // non-indirect builder would permute in place (#6813).
+      (geometry as any).computeBoundsTree(BVH_OPTIONS);
     } catch (err) {
       geometry.dispose();
       material.dispose();
@@ -434,6 +512,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     if (data.displaced_positions) {
       meshDisplacedPositions.set(entityPath, data.displaced_positions.slice());
     }
+    meshGeometrySources.set(entityPath, geometrySourceOf(data));
 
     const mesh = new Mesh(geometry, material);
     mesh.name = entityPath;
@@ -539,6 +618,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     } else {
       meshDisplacedPositions.delete(mesh.name);
     }
+    meshGeometrySources.set(mesh.name, geometrySourceOf(data));
 
     // If colorize is active and this mesh already has a colour attribute, re-bake
     // the colours with the new scalars.  Mirrors the setColorize mutation
@@ -600,9 +680,13 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
       }
     }
 
-    // Rebuild BVH for the updated geometry
+    // Rebuild BVH for the updated geometry.
+    // BVH_OPTIONS.indirect is required: the index attribute aliases store-owned
+    // data.indices on both branches above (re-aliased into the existing
+    // BufferAttribute, or wrapped by a fresh setIndex), which the default
+    // non-indirect builder would permute in place (#6813).
     try {
-      (geometry as any).computeBoundsTree();
+      (geometry as any).computeBoundsTree(BVH_OPTIONS);
     } catch (err) {
       console.error(`Failed to rebuild BVH for mesh '${mesh.name}'`, err);
       removeMesh(mesh.name);
@@ -635,6 +719,12 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
    */
   function isShown(entityPath: string): boolean {
     return (visibilityMap.get(entityPath) ?? 'show') === 'show';
+  }
+
+  /** Rebuild the entity's edges overlay from its current geometry, or drop it when not shown. */
+  function syncEdgesOverlay(entityPath: string, mesh: Mesh): void {
+    if (isShown(entityPath)) edgesOverlay.rebuild(entityPath, mesh);
+    else edgesOverlay.remove(entityPath);
   }
 
   /**
@@ -706,7 +796,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
 
     const overlay = new Mesh(overlayGeom, undeformedMaterial);
     overlay.name = `undeformed:${entityPath}`;
-    overlay.renderOrder = -1; // draw behind the deformed mesh (renderOrder=0 default)
+    overlay.renderOrder = UNDERLAY_RENDER_ORDER; // draw behind the deformed mesh (renderOrder=0 default)
 
     undeformedMeshMap.set(entityPath, overlay);
     undeformedGroup.add(overlay);
@@ -735,6 +825,8 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
       for (const [entityPath, mesh] of meshMap) {
         restoreOriginalToMesh(mesh, entityPath);
         removeUndeformedOverlay(entityPath);
+        // Only a displaced mesh was warped, so only its positions just moved back.
+        if (meshDisplacedPositions.has(entityPath)) syncEdgesOverlay(entityPath, mesh);
       }
       currentDeformation = null;
       return;
@@ -761,6 +853,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
       if (!disp) continue; // no displaced_positions — skip (geometry untouched)
 
       applyWarpToMesh(mesh, entityPath, warpFactor);
+      syncEdgesOverlay(entityPath, mesh);
       // Only 'show' state gets an overlay; hidden/ghost intentionally skipped.
       // See design decision: ghost is already a translucent deformed rendering;
       // hidden means the user wants no visual for this entity at all.
@@ -789,6 +882,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     // (the overlay owns cloned index/normal attributes), but doing it first keeps teardown
     // deterministic and contrasts with the ghost-clone ordering requirement below.
     removeUndeformedOverlay(entityPath);
+    edgesOverlay.remove(entityPath);
 
     // removeGhostClone MUST precede geometry disposal: the ghost clone shares
     // the original mesh's BufferGeometry reference. Disposing the geometry first
@@ -804,6 +898,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     meshVectorChannels.delete(entityPath);
     meshOriginalVertices.delete(entityPath);
     meshDisplacedPositions.delete(entityPath);
+    meshGeometrySources.delete(entityPath);
     visibilityMap.delete(entityPath);
   }
 
@@ -863,6 +958,8 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
         addGhostClone(entityPath, mesh);
       }
     }
+
+    syncEdgesOverlay(entityPath, mesh);
   }
 
   /**
@@ -924,7 +1021,11 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     for (const [entityPath, data] of Object.entries(meshes)) {
       if (!validateMeshData(data)) continue;
       if (meshMap.has(entityPath)) {
+        const geometryUnchanged = isSameGeometrySource(meshGeometrySources.get(entityPath), data);
         updateMeshGeometry(meshMap.get(entityPath)!, data);
+        // updateMeshGeometry removes the mesh when its BVH rebuild fails.
+        const updated = meshMap.get(entityPath);
+        if (updated && !geometryUnchanged) syncEdgesOverlay(entityPath, updated);
       } else {
         const mesh = createMeshFromData(entityPath, data);
         if (mesh) {
@@ -936,6 +1037,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
             addGhostClone(entityPath, mesh);
           }
           // 'hidden': don't add anywhere
+          syncEdgesOverlay(entityPath, mesh);
         }
       }
     }
@@ -1015,6 +1117,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     }
     scene.remove(undeformedGroup);
     undeformedMaterial.dispose();
+    edgesOverlay.disable();
     sceneMeshCache = null;
   }
 
@@ -1236,6 +1339,11 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     }
   }
 
+  function setEdges(on: boolean): void {
+    if (on) edgesOverlay.enable(getSceneMeshes());
+    else edgesOverlay.disable();
+  }
+
   return {
     sync,
     dispose,
@@ -1249,5 +1357,7 @@ export function createMeshManager(scene: Scene, options?: MeshManagerOptions): M
     computeBarycentric,
     sampleProbe,
     setDisplayAppearance,
+    setEdges,
+    getEdgesOverlays: edgesOverlay.overlays,
   };
 }

@@ -12,10 +12,15 @@
 //! There is no third outcome. A "close enough" literal would silently corrupt
 //! a user's design file, which is strictly worse than refusing to edit it.
 //!
-//! # The two qualifications on that sentence
+//! A `Value::Direction` is written as `dir(x, y, z)`; its same-bits guarantee
+//! rests on `UnitVec3::from_vector` being a bit-level fixed point
+//! (docs/prds/v0_6/direction-typing.md C2), so re-parsing re-normalises to
+//! the identical unit vector — subject to qualification 4 below.
 //!
-//! Both are load-bearing for a caller deciding whether a splice is safe, so
-//! they are stated here rather than left in an inline comment.
+//! # The four qualifications on that sentence
+//!
+//! All four are load-bearing for a caller deciding whether a splice is safe,
+//! so they are stated here rather than left in an inline comment.
 //!
 //! **1. One documented variant change.** A *dimensionless* `Value::Scalar` has
 //! no unit to write, so it is emitted as a bare real and re-parses as
@@ -49,6 +54,73 @@
 //! different factor; nothing in this crate can see that, and a caller splicing
 //! into arbitrary user source should treat a user-shadowed unit symbol as
 //! outside the guarantee.
+//!
+//! **3. Compound emission covers exactly the dimensions spelled from
+//! built-in symbols, and needs a unit registry at the splice position.** A
+//! dimension with no bare built-in symbol is written as a compound `UnitExpr`
+//! (`2.5m^2`, `7850kg/m^3`, `60s^-1`) when every atom of its spelling is a
+//! factor-1.0 built-in (`m`/`kg`/`s`/`A`/`K`/`mol`/`cd`/`rad`);
+//! `reify_core::units::ri_builtin_compound_unit_expr` gives that spelling.
+//!
+//! Such a literal needs no import: `resolve_unit_expr` (reify-compiler
+//! `units.rs`) resolves each compound atom registry-first, then the built-in
+//! table (`lookup_unit_atom`, task #5503). Unlike a bare one, though, it has a
+//! *position precondition*, on WHERE it is spliced, because reify-compiler's
+//! `expr.rs` takes the compound path only when the compile scope carries a
+//! `UnitRegistry` at all. So the guarantee for a compound literal reads in
+//! full:
+//!
+//! > …provided the compile scope at the splice position carries a
+//! > `UnitRegistry`.
+//!
+//! Structure, purpose and file-scope params, lets and constraints always
+//! carry one: an empty one in a module that imports nothing. A fn body and a
+//! fn param default carry none, and there reify-compiler answers "compound
+//! unit expression requires a unit registry in scope" whatever the module
+//! imports. A bare literal has no such precondition. Pinned by
+//! `ri_literal_roundtrip.rs`'s
+//! `compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default`.
+//!
+//! A compound literal carries qualification 2's shadowing caveat too. A
+//! module that imports `std.units` resolves those atoms through
+//! its registry, which agrees at factor exactly 1.0, as
+//! `ri_literal_roundtrip.rs`'s
+//! `si_base_symbols_resolve_to_factor_one_in_the_stdlib_registry` cross-guards.
+//!
+//! A dimension whose spelling needs an imported symbol is refused with
+//! [`RiLiteralError::UnrepresentableDimension`]: the named `N`/`Pa`/`J`/`W`,
+//! and any `sr` or `USD` factor (Force, Pressure, Energy, Power, SolidAngle,
+//! Money, Illuminance, …). None of those is a built-in, so such a literal
+//! compiles only where its std module is imported, and this crate cannot see
+//! the target module's imports. That each refusal still guards a real failure
+//! is pinned by `ri_literal_roundtrip.rs`'s
+//! `a_refused_dimensions_spelling_does_not_compile_without_its_import`.
+//! A dimension with an exponent outside `reify_core::unit_exponent_in_range`
+//! (a `Length^200` from a product chain) is refused the same way: no unit
+//! expression can carry it, whatever the module imports.
+//!
+//! One corollary, easy to mistake for an oversight: **the unit hint is inert
+//! for a compound dimension.** A hinted `mm^2` would fold `0.001.powi(2)`,
+//! reintroducing exactly the fold-order matching hazard that emitting
+//! factor-1.0 atoms structurally avoids (see
+//! `reify_core::units::ri_compound_unit_expr`). A hint may change WHICH exact
+//! literal is written for a bare dimension; it may never reach a compound one.
+//!
+//! **4. A precondition on the target module's function namespace.** Every
+//! other emitted form is a pure literal; `dir(x, y, z)` is a CALL, so its
+//! round trip depends on the name `dir` reaching the builtin. The compiler
+//! consults builtins only when no user function of that name is in scope (the
+//! `NoUserFunctions` arm of reify-compiler's `expr.rs` overload ladder), so a
+//! user `fn dir` either redirects the spliced default to itself or answers
+//! `NoMatchingOverload`. So the guarantee for a `Value::Direction` reads in
+//! full:
+//!
+//! > …provided the target module does not declare its own `fn dir` (or
+//! > otherwise bring a user `fn dir` into scope).
+//!
+//! As with a user-shadowed unit symbol, nothing in this crate can see that
+//! declaration, so a caller splicing into arbitrary user source should treat a
+//! user `fn dir` as outside the guarantee.
 //!
 //! # Why not `Display for Value`
 //!
@@ -106,7 +178,7 @@
 
 use crate::Value;
 use reify_core::DimensionVector;
-use reify_core::units::{ri_emittable_units, unit_symbol_to_si};
+use reify_core::units::{ri_builtin_compound_unit_expr, ri_emittable_units, unit_symbol_to_si};
 use std::fmt;
 
 /// Why a [`Value`] cannot be written as a `.ri` source literal.
@@ -132,9 +204,9 @@ pub enum RiLiteralError {
         /// The first offending character.
         offending: char,
     },
-    /// A dimension with no bare built-in unit symbol, so it would need a
-    /// compound `UnitExpr` that only a seeded per-module registry can
-    /// resolve.
+    /// A dimension with no bare built-in unit symbol and no compound spelling
+    /// from built-in symbols: its spelling needs an import, or it cannot be
+    /// written exactly at all (module doc, qualification 3).
     UnrepresentableDimension {
         /// The dimension that has no emittable bare symbol.
         dimension: DimensionVector,
@@ -142,6 +214,12 @@ pub enum RiLiteralError {
     /// The value is a kind that has no `.ri` literal form at all.
     UnsupportedValueKind {
         /// Stable discriminant name (e.g. `"List"`), safe to show a user.
+        ///
+        /// Always [`Value::kind_name`], which owns the one variant-name table
+        /// this crate and `reify-constraints` share (task #6466). `&'static
+        /// str` rather than a formatted payload is load-bearing: this string
+        /// reaches a user-facing MCP error, and a `{value:?}` dump of a
+        /// `SampledField` or `Matrix` could be enormous.
         kind: &'static str,
     },
 }
@@ -199,11 +277,14 @@ fn format_f64_shortest(x: f64, force_decimal_point: bool) -> String {
 /// Equivalent to [`value_to_ri_literal_with_unit`] with no unit preference.
 ///
 /// Re-parsing an `Ok` result yields the same variant, dimension and f64 bits,
-/// subject to the module-level doc's two qualifications: a *dimensionless*
+/// subject to the module-level doc's qualifications 1–4: a *dimensionless*
 /// `Value::Scalar` comes back as a `Value::Real` (same dimension, same bits,
 /// different variant — an un-suffixed `.ri` number literal has no other
-/// reading), and the bit-exactness holds unless the target module's
-/// `UnitRegistry` shadows the emitted symbol with a different factor.
+/// reading), the bit-exactness holds unless the target module's
+/// `UnitRegistry` shadows an emitted symbol with a different factor, a
+/// dimension whose spelling needs an import is refused, a compound literal
+/// carries a position precondition, and a `Value::Direction` round-trips only
+/// while no user `fn dir` is in scope.
 pub fn value_to_ri_literal(value: &Value) -> Result<String, RiLiteralError> {
     value_to_ri_literal_with_unit(value, None)
 }
@@ -226,6 +307,17 @@ pub fn value_to_ri_literal(value: &Value) -> Result<String, RiLiteralError> {
 /// built-in table cannot represent, or a rung that would round) silently
 /// falls back to the canonical ladder. A hint can therefore change *which*
 /// exact literal is written, never *whether* the write is exact.
+///
+/// A dimension with NO bare built-in symbol is written as a compound unit
+/// expression built from factor-1.0 built-in symbols (`2.5m^2`, `7850kg/m^3`),
+/// or refused when its spelling needs an import (`Pa`, `sr`, `USD`) — the
+/// module doc's qualification 3, which also states such a literal's
+/// position precondition. `reify_core::units::ri_compound_unit_expr`
+/// explains why bit-exactness on that path is structural rather than measured.
+/// The compound attempt is made in exactly one place — inside the
+/// empty-bare-ladder branch — so a dimension that HAS a bare ladder can never
+/// reach it. `80mm` stays `80mm`; `0.08m^1` is unreachable, not merely
+/// unpreferred.
 ///
 /// Every arm checks finiteness and representability BEFORE it formats
 /// anything, so no partially-formed literal can escape on the error path.
@@ -276,6 +368,27 @@ pub fn value_to_ri_literal_with_unit(
             }
             let ladder = ri_emittable_units(dimension);
             if ladder.is_empty() {
+                // The compound path sits inside this branch deliberately:
+                // containment is then STRUCTURAL rather than incidental. A
+                // dimension with a non-empty bare ladder cannot reach it at
+                // all, so the hint logic, the ladder walk and the trailing
+                // "unreachable" `Err` below never see a compound dimension.
+                //
+                // The magnitude is the SI value VERBATIM: no `exact_magnitude`
+                // call, no ladder search, and `preferred_unit` deliberately not
+                // consulted. Why that is bit-exact, and why a hint must never
+                // reach this path, is `reify_core::ri_compound_unit_expr`'s
+                // "Exactness is structural, not measured".
+                //
+                // The finiteness guard above has already run, so a non-finite
+                // compound value returns `NonFiniteNumber` before anything here
+                // formats.
+                if let Some(unit_expr) = ri_builtin_compound_unit_expr(dimension) {
+                    return Ok(format!(
+                        "{}{unit_expr}",
+                        format_f64_shortest(*si_value, false)
+                    ));
+                }
                 return Err(RiLiteralError::UnrepresentableDimension {
                     dimension: *dimension,
                 });
@@ -306,8 +419,15 @@ pub fn value_to_ri_literal_with_unit(
                 dimension: *dimension,
             })
         }
+        // Every component is finite by `UnitVec3`'s invariant, and an integral
+        // one re-parses as an exact `Int`. A direction has no unit, so the
+        // hint is irrelevant.
+        Value::Direction(u) => {
+            let [x, y, z] = u.components().map(|c| format_f64_shortest(c, false));
+            Ok(format!("dir({x}, {y}, {z})"))
+        }
         other => Err(RiLiteralError::UnsupportedValueKind {
-            kind: value_kind_name(other),
+            kind: other.kind_name(),
         }),
     }
 }
@@ -323,7 +443,7 @@ fn int_is_exactly_f64_representable(i: i64) -> bool {
     as_f64 as i64 == i && as_f64.abs() <= (2f64).powi(53)
 }
 
-/// The first character a `.ri` string literal cannot carry verbatim.
+/// Whether a plain `.ri` string literal can carry `character` verbatim.
 ///
 /// `lower_string_literal` strips the outer quotes and performs NO escape
 /// decoding, so `"` and `\` cannot appear at all, and neither can a control
@@ -331,80 +451,14 @@ fn int_is_exactly_f64_representable(i: i64) -> bool {
 /// separately: they fail the `string_literal` token and divert the text to
 /// `interpolated_string`, which DOES decode escapes and treats `{expr}` as a
 /// hole — a brace-bearing string could therefore evaluate source.
-fn first_unrepresentable_char(s: &str) -> Option<char> {
-    s.chars()
-        .find(|c| matches!(c, '"' | '\\' | '{' | '}') || c.is_control())
+pub fn string_literal_carries(character: char) -> bool {
+    !(matches!(character, '"' | '\\' | '{' | '}') || character.is_control())
 }
 
-/// Stable discriminant name for a value kind with no `.ri` literal form.
-///
-/// Deliberately a fixed `&'static str` per variant rather than `{value:?}`:
-/// a `SampledField` or `Matrix` payload could be enormous, and this string
-/// ends up in a user-facing MCP error.
-///
-/// **EXHAUSTIVE BY CONSTRUCTION — do not add a `_` arm.** A catch-all here is
-/// not a tidiness question: it collapses to a single useless name exactly the
-/// values an agent is most likely to try to edit (a `Direction`, a `Frame`, a
-/// `Range`), and it lets a newly added [`Value`] variant degrade silently
-/// instead of failing to compile. Listing every variant makes the compiler the
-/// guard.
-///
-/// The `Bool`/`Int`/`Real`/`String`/`Scalar` arms are unreachable from the one
-/// caller — [`value_to_ri_literal_with_unit`] handles those variants before it
-/// reaches its catch-all — but they are required for exhaustiveness, and they
-/// keep this a total `Value → kind name` function rather than a
-/// caller-specific residue.
-///
-/// This duplicates `reify_constraints::value_kind_label`'s variant list
-/// (`crates/reify-constraints/src/lib.rs`). The non-duplicating form is a
-/// `Value::kind_name()` inherent method both delegate to (the shape
-/// `Value::format_hover()` already uses), which lives in
-/// `crates/reify-ir/src/value.rs` — outside task #5095's locked scope, so it is
-/// deferred to **task #6466**, which holds all three files.
-///
-/// What the deferral actually costs, stated precisely: both matches are
-/// exhaustive with no `_` arm, so a NEW `Value` variant breaks both to compile
-/// and cannot drift silently. What CAN drift is a *name* — `value_kind_label`
-/// enriches two arms (`Scalar<{dimension}>`, `Enum<{type_name}>`) where this one
-/// says plain `Scalar`/`Enum`, and a rename on either side is invisible to the
-/// compiler. That is tolerable here because the two strings feed different
-/// surfaces (constraint diagnostics vs. this serializer's MCP rejection text)
-/// and nothing compares them; it is not tolerable indefinitely, hence #6466.
-fn value_kind_name(value: &Value) -> &'static str {
-    match value {
-        Value::Bool(_) => "Bool",
-        Value::Int(_) => "Int",
-        Value::Real(_) => "Real",
-        Value::String(_) => "String",
-        Value::Scalar { .. } => "Scalar",
-        Value::Enum { .. } => "Enum",
-        Value::List(_) => "List",
-        Value::Set(_) => "Set",
-        Value::Map(_) => "Map",
-        Value::Option(_) => "Option",
-        Value::Field { .. } => "Field",
-        Value::Lambda { .. } => "Lambda",
-        Value::Tensor(_) => "Tensor",
-        Value::Point(_) => "Point",
-        Value::Vector(_) => "Vector",
-        Value::Complex { .. } => "Complex",
-        Value::Orientation { .. } => "Orientation",
-        Value::Frame { .. } => "Frame",
-        Value::Transform { .. } => "Transform",
-        Value::Plane { .. } => "Plane",
-        Value::Axis { .. } => "Axis",
-        Value::Direction { .. } => "Direction",
-        Value::BoundingBox { .. } => "BoundingBox",
-        Value::Range { .. } => "Range",
-        Value::Matrix(_) => "Matrix",
-        Value::SampledField(_) => "SampledField",
-        Value::StructureInstance(_) => "StructureInstance",
-        Value::GeometryHandle { .. } => "GeometryHandle",
-        Value::AffineMap { .. } => "AffineMap",
-        Value::Selector(_) => "Selector",
-        Value::Feature(_) => "Feature",
-        Value::Undef => "Undef",
-    }
+/// The first character of `text` a plain `.ri` string literal cannot carry
+/// ([`string_literal_carries`]).
+pub fn first_unrepresentable_char(text: &str) -> Option<char> {
+    text.chars().find(|&c| !string_literal_carries(c))
 }
 
 /// The magnitude that would be written in front of `unit`, but ONLY when it
@@ -516,7 +570,7 @@ mod tests {
     }
 
     /// `value_to_ri_literal(v)` must be exactly `..._with_unit(v, None)`,
-    /// including on the error paths.
+    /// including on the error paths, over bare, compound and refused values.
     #[test]
     fn the_unhinted_entry_point_delegates() {
         let cases = [
@@ -530,6 +584,14 @@ mod tests {
             Value::Scalar {
                 si_value: 1.0,
                 dimension: DimensionVector::PRESSURE,
+            },
+            Value::Scalar {
+                si_value: 2.5,
+                dimension: DimensionVector::AREA,
+            },
+            Value::Scalar {
+                si_value: 7850.0,
+                dimension: DimensionVector::MASS_DENSITY,
             },
             Value::Real(f64::NAN),
             Value::Undef,
@@ -630,19 +692,22 @@ mod tests {
         assert_eq!(lit(&Value::String("naïve—Ω".into())), "\"naïve—Ω\"");
     }
 
-    /// Dimensions with no bare built-in symbol are rejected outright. Several
-    /// of these DO have `display_units` ladders — the GUI can still *show* a
-    /// pressure — which is the clearest demonstration that the display table
-    /// and the emission table answer different questions.
+    /// Dimensions whose spelling needs an imported symbol (`N`/`Pa`/`J`/`W`,
+    /// `sr`, `USD`) are rejected outright: this crate cannot see the target
+    /// module's imports. Several of these DO have `display_units` ladders — the
+    /// GUI can still *show* a pressure — which is the clearest demonstration
+    /// that the display table and the emission table answer different
+    /// questions.
     #[test]
-    fn dimensions_needing_a_compound_unit_are_rejected() {
+    fn dimensions_whose_spelling_needs_an_import_are_rejected() {
         for dim in [
-            DimensionVector::AREA,
-            DimensionVector::VOLUME,
             DimensionVector::PRESSURE,
             DimensionVector::FORCE,
+            DimensionVector::ENERGY,
+            DimensionVector::POWER,
             DimensionVector::SOLID_ANGLE,
             DimensionVector::MONEY,
+            DimensionVector::ILLUMINANCE,
         ] {
             let v = Value::Scalar {
                 si_value: 1.5,
@@ -650,7 +715,7 @@ mod tests {
             };
             assert!(
                 matches!(err(&v), RiLiteralError::UnrepresentableDimension { .. }),
-                "{:?} must be rejected — no bare built-in symbol",
+                "{:?} must be rejected — its spelling needs an import",
                 dim.canonical_name()
             );
         }
@@ -660,7 +725,7 @@ mod tests {
     /// and must NOT embed a `{value:?}` dump (a `SampledField` payload could
     /// be enormous).
     ///
-    /// `Complex`, `Direction`, `Range` and `Orientation` are here deliberately:
+    /// `Complex`, `Range` and `Orientation` are here deliberately:
     /// they are the variants an earlier `_ => "Unsupported"` catch-all
     /// collapsed into one uninformative name, and a datum-ish param is exactly
     /// what an agent is most likely to try to edit. Covering only the variants
@@ -680,14 +745,6 @@ mod tests {
                     dimension: DimensionVector::DIMENSIONLESS,
                 },
                 "Complex",
-            ),
-            (
-                Value::Direction {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-                "Direction",
             ),
             (
                 Value::Range {
@@ -810,13 +867,22 @@ mod tests {
                 err(&v).to_string(),
                 expected,
                 "rejection text drifted for a {} value",
-                value_kind_name(&v)
+                v.kind_name()
             );
         }
     }
 
     fn lit(v: &Value) -> String {
         value_to_ri_literal(v).unwrap_or_else(|e| panic!("expected Ok for {v:?}, got {e:?}"))
+    }
+
+    #[test]
+    fn direction_is_written_as_a_dir_call() {
+        let direction =
+            |v: [f64; 3]| Value::Direction(crate::direction::UnitVec3::from_vector(v).unwrap());
+        assert_eq!(lit(&direction([0.0, 0.0, 1.0])), "dir(0, 0, 1)");
+        assert_eq!(lit(&direction([0.0, 0.0, -1.0])), "dir(0, 0, -1)");
+        assert_eq!(lit(&direction([0.6, 0.8, 0.0])), "dir(0.6, 0.8, 0)");
     }
 
     #[test]
@@ -934,4 +1000,179 @@ mod tests {
             );
         }
     }
+
+    // ─── The COMPOUND path (tasks #6400, #10778) ─────────────────────────────
+    //
+    // A dimension with no bare built-in symbol is written as a compound
+    // `UnitExpr` when every atom of its spelling is a factor-1.0 built-in
+    // (`m`/`kg`/`s`/`A`/`K`/`mol`/`cd`/`rad`). The compiler resolves each
+    // compound atom registry-first, then the built-in table (task #5503), so
+    // such a literal needs no import (for its position precondition, see the
+    // module doc's qualification 3). A spelling that needs an imported symbol
+    // is refused instead (see
+    // `dimensions_whose_spelling_needs_an_import_are_rejected`).
+
+    fn compound(si_value: f64, dimension: DimensionVector) -> Value {
+        Value::Scalar {
+            si_value,
+            dimension,
+        }
+    }
+
+    /// (a) Compound dimensions emit magnitude-then-compound, with the
+    /// magnitude being the SI value VERBATIM.
+    ///
+    /// No ladder scaling occurs on this path and none may: every emitted atom
+    /// resolves to factor exactly 1.0, so the compiler's fold is exactly 1.0
+    /// for ANY tree shape and its single `si_value = value * factor` multiply
+    /// is the IEEE identity. `ri_literal_roundtrip.rs` re-parses each of these
+    /// through the real parser and asserts identical f64 BITS.
+    #[test]
+    fn compound_dimensions_emit_the_si_value_verbatim() {
+        let cases: &[(Value, &str)] = &[
+            (compound(2.5, DimensionVector::AREA), "2.5m^2"),
+            (compound(1e-6, DimensionVector::VOLUME), "1e-6m^3"),
+            (
+                compound(7850.0, DimensionVector::MASS_DENSITY),
+                "7850kg/m^3",
+            ),
+            (compound(1.5, DimensionVector::VOLTAGE), "1.5m^2*kg/s^3/A"),
+            (compound(2.5, DimensionVector::CHARGE), "2.5s*A"),
+            (compound(60.0, DimensionVector::FREQUENCY), "60s^-1"),
+        ];
+        for (v, expected) in cases {
+            assert_eq!(&lit(v), expected, "compound emission drifted for {v:?}");
+        }
+    }
+
+    /// (a2) The awkward magnitudes, where "verbatim" earns its keep.
+    ///
+    /// `-0.0` must keep its SIGN BIT — the `.0`-strip in
+    /// `format_f64_shortest(x, false)` turns `"-0.0"` into `"-0"`, not `"0"` —
+    /// and a value with a long decimal form must be written in full, since a
+    /// rounded one is precisely the silent corruption this module exists to
+    /// prevent.
+    #[test]
+    fn compound_magnitudes_are_the_shortest_round_tripping_form() {
+        assert_eq!(lit(&compound(-0.0, DimensionVector::AREA)), "-0m^2");
+
+        for si in [0.1 + 0.2, 1e-9, f64::MIN_POSITIVE / 2.0, 1.7976931348623157e308] {
+            let emitted = lit(&compound(si, DimensionVector::AREA));
+            let magnitude = emitted
+                .strip_suffix("m^2")
+                .unwrap_or_else(|| panic!("{emitted:?} must end in the unit expression"));
+            let expected = format!("{si:?}");
+            let expected = expected.strip_suffix(".0").unwrap_or(&expected);
+            assert_eq!(
+                magnitude, expected,
+                "magnitude for {si:?} must be the SI value verbatim, not a scaled \
+                 or rounded form"
+            );
+            assert_eq!(
+                magnitude.parse::<f64>().map(f64::to_bits),
+                Ok(si.to_bits()),
+                "emitted magnitude {magnitude:?} must re-parse to identical bits"
+            );
+        }
+    }
+
+    /// (b) The bare ladder ALWAYS wins, so the compound path cannot silently
+    /// re-spell an existing param.
+    ///
+    /// This is structural rather than incidental: compound is reached only from
+    /// inside the existing `if ladder.is_empty()` branch, so a dimension with a
+    /// non-empty bare ladder can never take the compound path. `0.08m^1` is not
+    /// merely unpreferred here — it is unreachable.
+    #[test]
+    fn a_dimension_with_a_bare_ladder_never_takes_the_compound_path() {
+        let cases: &[(Value, &str)] = &[
+            (Value::length(0.08), "80mm"),
+            (Value::angle(std::f64::consts::FRAC_PI_2), "90deg"),
+            (compound(2.75, DimensionVector::MASS), "2.75kg"),
+            (compound(1.5, DimensionVector::TIME), "1.5s"),
+            (compound(293.15, DimensionVector::TEMPERATURE), "293.15K"),
+        ];
+        for (v, expected) in cases {
+            assert_eq!(
+                &lit(v),
+                expected,
+                "{v:?} must emit its bare literal — the bare ladder always wins"
+            );
+        }
+    }
+
+    /// (b2) RATIONAL EXPONENTS are written in `Rational`'s `p/q` spelling,
+    /// which the unit grammar reads back (task #9236).
+    #[test]
+    fn rational_exponent_dimensions_emit_their_p_over_q_spelling() {
+        assert_eq!(
+            value_to_ri_literal(&compound(1.5, DimensionVector::LENGTH.root(2))),
+            Ok("1.5m^1/2".to_string())
+        );
+        assert_eq!(
+            value_to_ri_literal(&compound(5e7, DimensionVector::FRACTURE_TOUGHNESS)),
+            Ok("50000000kg/m^1/2/s^2".to_string())
+        );
+    }
+
+    /// (c) REJECTIONS ON A COMPOUND DIMENSION. Each is a case where emitting
+    /// something would produce a literal that does not re-parse.
+    #[test]
+    fn a_compound_dimension_still_refuses_non_finite_and_non_scalar_values() {
+        // Finiteness is checked BEFORE any formatting, so a non-finite
+        // compound value is `NonFiniteNumber` — never a partially-formed
+        // `NaNm^2`.
+        for si in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                value_to_ri_literal(&compound(si, DimensionVector::AREA)),
+                Err(RiLiteralError::NonFiniteNumber),
+                "non-finite {si:?} on a compound dimension must be refused before \
+                 anything is formatted"
+            );
+        }
+
+        // Non-Scalar kinds never reach the compound path.
+        for v in [Value::Undef, Value::List(vec![])] {
+            assert!(matches!(
+                value_to_ri_literal(&v),
+                Err(RiLiteralError::UnsupportedValueKind { .. })
+            ));
+        }
+    }
+
+    /// (c2) An exponent no unit expression can carry is refused as
+    /// `UnrepresentableDimension`, though every atom of its spelling would be
+    /// a built-in: no import could make it writable.
+    #[test]
+    fn an_exponent_outside_the_unit_expression_range_is_refused() {
+        let mut exponents = [reify_core::Rational::ZERO; 10];
+        exponents[0] = reify_core::Rational::new(200, 1);
+        let length_200 = DimensionVector(exponents);
+        assert!(!reify_core::units::unit_exponent_in_range(exponents[0]));
+        assert_eq!(
+            value_to_ri_literal(&compound(1.5, length_200)),
+            Err(RiLiteralError::UnrepresentableDimension {
+                dimension: length_200
+            })
+        );
+    }
+
+    /// (d) THE HINT IS INERT FOR A COMPOUND DIMENSION.
+    ///
+    /// A hint may change WHICH exact literal is written for a bare dimension;
+    /// it may never reach a compound one. Honouring `mm` on an Area would mean
+    /// emitting `mm^2`, whose factor folds as `0.001.powi(2)` — reintroducing
+    /// exactly the fold-order matching hazard that emitting factor-1.0 atoms
+    /// structurally avoids.
+    #[test]
+    fn a_hint_never_reaches_a_compound_dimension() {
+        for hint in [Some("mm"), Some("cm"), Some("m"), Some("kg"), Some("furlong")] {
+            assert_eq!(
+                value_to_ri_literal_with_unit(&compound(2.5, DimensionVector::AREA), hint),
+                Ok("2.5m^2".to_owned()),
+                "hint {hint:?} must not reach the compound path"
+            );
+        }
+    }
+
 }

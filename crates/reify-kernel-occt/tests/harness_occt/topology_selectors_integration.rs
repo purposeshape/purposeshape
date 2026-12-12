@@ -7,10 +7,8 @@
 //! shares exactly 1 edge), plus a fused two-box solid for non-manifold
 //! / complex-topology robustness.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
 
 /// Helper: build a kernel containing one 10×10×10 box, return the kernel
 /// and the handle id of the box.
@@ -18,9 +16,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)
@@ -140,7 +138,7 @@ fn box_every_face_has_four_adjacent_faces_and_adjacency_is_symmetric() {
 }
 
 #[test]
-fn adjacent_faces_with_out_of_range_face_index_returns_query_failed() {
+fn adjacent_faces_with_out_of_range_face_index_is_a_contract_violation() {
     let (kernel, box_id) = box_kernel();
 
     let result = kernel.query(&GeometryQuery::AdjacentFaces {
@@ -149,7 +147,7 @@ fn adjacent_faces_with_out_of_range_face_index_returns_query_failed() {
     });
 
     match result {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected error containing 'out of range', got: {msg}"
@@ -159,8 +157,8 @@ fn adjacent_faces_with_out_of_range_face_index_returns_query_failed() {
                 "expected error containing the offending index '99', got: {msg}"
             );
         }
-        Ok(v) => panic!("expected Err(QueryFailed), got Ok({:?})", v),
-        Err(other) => panic!("expected QueryFailed, got {:?}", other),
+        Ok(v) => panic!("expected Err(Kernel(ContractViolation)), got Ok({:?})", v),
+        Err(other) => panic!("expected Kernel(ContractViolation), got {:?}", other),
     }
 }
 
@@ -273,7 +271,7 @@ fn shared_edges_same_face_returns_empty_list() {
 }
 
 #[test]
-fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
+fn shared_edges_with_out_of_range_face_index_is_a_contract_violation() {
     let (kernel, box_id) = box_kernel();
 
     // Sub-assert (a): face_a out of range.
@@ -283,7 +281,7 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
         face_b: 0,
     });
     match result_a {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected error containing 'out of range' (face_a=99), got: {msg}"
@@ -293,8 +291,14 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
                 "expected error containing the offending index '99' (face_a=99), got: {msg}"
             );
         }
-        Ok(v) => panic!("expected Err(QueryFailed) for face_a=99, got Ok({:?})", v),
-        Err(other) => panic!("expected QueryFailed for face_a=99, got {:?}", other),
+        Ok(v) => panic!(
+            "expected Err(Kernel(ContractViolation)) for face_a=99, got Ok({:?})",
+            v
+        ),
+        Err(other) => panic!(
+            "expected Kernel(ContractViolation) for face_a=99, got {:?}",
+            other
+        ),
     }
 
     // Sub-assert (b): face_b out of range.
@@ -304,7 +308,7 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
         face_b: 99,
     });
     match result_b {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected error containing 'out of range' (face_b=99), got: {msg}"
@@ -314,8 +318,14 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
                 "expected error containing the offending index '99' (face_b=99), got: {msg}"
             );
         }
-        Ok(v) => panic!("expected Err(QueryFailed) for face_b=99, got Ok({:?})", v),
-        Err(other) => panic!("expected QueryFailed for face_b=99, got {:?}", other),
+        Ok(v) => panic!(
+            "expected Err(Kernel(ContractViolation)) for face_b=99, got Ok({:?})",
+            v
+        ),
+        Err(other) => panic!(
+            "expected Kernel(ContractViolation) for face_b=99, got {:?}",
+            other
+        ),
     }
 }
 
@@ -323,23 +333,23 @@ fn shared_edges_with_out_of_range_face_index_returns_query_failed() {
 fn topology_selectors_on_fused_two_box_solid_match_known_geometry() {
     // Build two 10x10x10 boxes; translate the second by +10 along X so it
     // abuts the first; union them. The resulting solid has a deterministic
-    // topology: 10 outer faces (each of top/bottom/front/back is split along
-    // X=10 into two sub-faces; plus the two end faces at X=0 and X=20). The
-    // shared interior face at X=10 collapses, contributing only the seam
-    // edges to the outer topology.
+    // topology: the shared interior face at X=10 collapses, and since task
+    // 7054 the coplanar sub-face pairs it left on top/bottom/front/back are
+    // merged by `ShapeUpgrade_UnifySameDomain`, so the union is a plain
+    // 20x10x10 prism with 6 faces.
     let mut kernel = OcctKernel::new();
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("Box A creation should succeed");
     let box_b_raw = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0),
-            height: Value::Real(10.0),
-            depth: Value::Real(10.0),
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
         })
         .expect("Box B creation should succeed");
     let box_b = kernel
@@ -358,11 +368,14 @@ fn topology_selectors_on_fused_two_box_solid_match_known_geometry() {
         .expect("Union should succeed");
     let fused_id = fused.id;
 
-    // Verified empirically: two abutting 10x10x10 boxes fused yield exactly
-    // 10 outer faces. We probe the boundary (index 10 must be out-of-range,
-    // index 9 must be in-range) instead of using a brittle string-match
-    // helper.
-    const EXPECTED_FACES: usize = 10;
+    // Since task 7054 every boolean result is run through
+    // `ShapeUpgrade_UnifySameDomain`, so the four pairs of coplanar sub-faces
+    // this fuse used to leave either side of the X=10 seam are merged: two
+    // abutting 10x10x10 boxes genuinely ARE a 20x10x10 prism, and 6 is its
+    // true face count (the pre-unification 10 was an artefact of the seam).
+    // Every assertion below keys off this constant and stays valid at 6 — a
+    // 6-face box has 4 neighbours per face, satisfying the >=3 check.
+    const EXPECTED_FACES: usize = 6;
     for face in 0..EXPECTED_FACES {
         let r = kernel.query(&GeometryQuery::AdjacentFaces {
             shape: fused_id,
@@ -379,7 +392,7 @@ fn topology_selectors_on_fused_two_box_solid_match_known_geometry() {
         shape: fused_id,
         face_index: EXPECTED_FACES,
     }) {
-        Err(QueryError::QueryFailed(msg)) => {
+        Err(QueryError::Kernel(KernelFault::ContractViolation { detail: msg })) => {
             assert!(
                 msg.contains("out of range"),
                 "expected 'out of range' for face {}, got: {msg}",
@@ -387,16 +400,17 @@ fn topology_selectors_on_fused_two_box_solid_match_known_geometry() {
             );
         }
         other => panic!(
-            "expected QueryFailed for index {}, got {:?}",
+            "expected Kernel(ContractViolation) for index {}, got {:?}",
             EXPECTED_FACES, other
         ),
     }
 
-    // Each face of this solid touches at least 3 other faces: the two end
-    // faces (X=0 and X=20) are bordered by 4 sub-faces each; every split
-    // sub-face is bordered by an end face, two perpendicular sub-faces, and
-    // its co-planar partner across the X=10 seam — also 4 neighbors. So
-    // every face should have >=3 neighbors as a generous lower bound.
+    // Every face of a rectangular prism touches exactly 4 others (all but the
+    // one opposite it), so >=3 neighbors is a generous lower bound. Before
+    // task 7054's unification this held for a different reason — the end faces
+    // were bordered by 4 sub-faces each and every split sub-face by an end
+    // face, two perpendicular sub-faces and its coplanar partner across the
+    // X=10 seam, also 4 — so the bound survives the face-count change intact.
     let neighbors: Vec<std::collections::HashSet<i64>> = (0..EXPECTED_FACES)
         .map(|i| neighbors_of(&kernel, fused_id, i))
         .collect();

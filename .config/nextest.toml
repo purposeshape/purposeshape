@@ -43,20 +43,67 @@ occt = { max-threads = 24 }
 # wall (scripts/verify.sh: `timeout --kill-after=60 60m`, which on expiry
 # kills the whole nextest process tree as exit 124 with ZERO per-test
 # attribution — the task 4877/4878 failure shape). 120s x 10 = 1200s (20 min).
-# The 5 known-slow "heavy" binaries below carry their own larger ceiling
-# inline on their existing [[profile.default.overrides]] blocks (task 5141) —
-# nextest resolves each override SETTING by first-match independently, so
-# they do not fall through to this default.
+# THREE TIERS of ceiling live in this file (task 6485):
+#   - default (here): 1200s = 120s x 10. Everything with no more specific
+#     override.
+#   - gate-resident: 1800s = 120s x 15, on the blocks that DO run on the merge
+#     gate. Members: GATE_RESIDENT_FILTERS in
+#     tests/infra/test_nextest_slow_priority.sh (Assertion K). Each carries an
+#     LPT priority and must be REACHABLE by DA6's rule (the wall minus the
+#     ceiling exceeds the start offset), not merely under the wall; that
+#     reachability is checked by tests/infra/test_verify_role_policy.py.
+#   - heavy: 2160s = 120s x 18, on every member of
+#     REIFY_HEAVY_NEXTEST_FILTER (scripts/heavy-test-filter-lib.sh). Was 43200s
+#     (12h) until task 7552, which measured the heavy set for the first time and
+#     re-sized the tier from that measurement: worst per-test cost 545.2s in
+#     DEBUG and 545.0s in RELEASE — the same test, and this tier governs both
+#     profiles — over 2 full runs each under natural host contention. The upper
+#     bound is NOT the tightest heavy-running wall itself but that wall MINUS
+#     the measured seconds a pass takes to reach a heavy test; see the
+#     tensegrity_t0a block below for why those are different numbers. Evidence:
+#     docs/notes/heavy-test-per-test-duration-measurement.md.
+# nextest resolves each override SETTING by first-match independently, so none
+# of these falls through to this default.
+#
+# WHAT REIFY_GATE_EXCLUDE_HEAVY DOES AND DOES NOT DECIDE: setting it decides
+# NOTHING by itself — verify.sh scopes its EFFECT to the task and merge roles, so
+# those two plus the sanctioned manual-land path do not run heavy members, while
+# offline and background do. "No gate path runs heavy members" is FALSE, and is
+# what this comment claimed until task 6485. The full argument — which wall binds
+# which role, how the ceiling is derived, why 13h still exists and the
+# alternatives rejected for this re-size — is normative in ONE place:
+# docs/prds/offline-deep-test-lane.md DA6. Do not restate it here.
 # DELIBERATE: no `retries` key here or anywhere in this file. A retry would
 # re-run and mask the very hangs/flakes this ceiling exists to attribute and
 # kill (task invariant — regression-guarded by test_occt_gated_scope.sh).
 # OPERATIONAL CAVEAT: this 1200s ceiling applies to every test with no more
-# specific override. A future test that legitimately needs >20 minutes MUST
-# be given its own [[profile.default.overrides]] slow-timeout (mirroring the
-# 5 heavy-binary blocks below) — otherwise nextest will SIGTERM it at 1200s
-# indistinguishable in the log from a genuine hang. There is no automated
-# check that the heavy-binary list stays complete; this comment is that
-# guard until one exists.
+# specific override. A future test that legitimately needs >20 minutes MUST be
+# given its own [[profile.default.overrides]] slow-timeout — otherwise nextest
+# will SIGTERM it at 1200s, indistinguishable in the log from a genuine hang.
+# Adding one is enough; classifying it is not optional. Until task 6485 this
+# comment WAS the completeness guard. It no longer has to be: Assertions J/K in
+# tests/infra/test_nextest_slow_priority.sh classify every override and red on
+# any that is neither heavy nor gate-resident, and
+# tests/infra/test_verify_role_policy.py checks both tiers' reachability against
+# role walls read from `verify.py --print-role-policy`.
+#
+# ACCEPTED RESIDUAL — NONE. Task 7552 retired all three paths that used to be
+# listed here (a bare `cargo nextest run`; a manual scripts/verify.sh run with
+# REIFY_GATE_EXCLUDE_HEAVY unset; DF_VERIFY_ROLE=background, the main-tip cadence
+# sweep). They closed together and for one reason: the ceiling now sits below
+# every wall verify.sh defines, so it is the binding bound wherever a wall exists
+# and a bare run has no wall for it to be unreachable under. Reachability is
+# mechanised, not asserted — tests/infra/test_verify_role_policy.py derives
+# every heavy-running role's binding wall under the gate's
+# REIFY_GATE_EXCLUDE_HEAVY=1 and reds on any role the ceiling does not fit under.
+# That covers the roles as the gate resolves them, and no more: the manual run
+# with REIFY_GATE_EXCLUDE_HEAVY unset, where task and merge run heavy too, is
+# argued by DA6, not mechanised.
+#
+# There is no residual allowlist any more (task 9103). A role whose wall cannot
+# reach a ceiling reds that member. Fix it by raising the wall, lowering the
+# ceiling, or excluding heavy from the role; accepting a gap is a deliberate
+# edit to that test.
 [profile.default]
 slow-timeout = { period = "120s", terminate-after = 10 }
 
@@ -74,8 +121,9 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 # host-wide arithmetic, corrected task 6018:
 #   REIFY_TEST_SEMAPHORE_CONCURRENCY is 1, not the 2 an earlier draft of this
 #   paragraph cited (dropped 2 -> 1 in dark-factory commit 712e6230d6 and
-#   hot-reloaded; dark-factory-orchestrator.yaml:331).  With one task slot plus
-#   the merge role's bypass (scripts/lib_test_semaphore.sh:91 — DF_VERIFY_ROLE
+#   hot-reloaded; the REIFY_TEST_SEMAPHORE_CONCURRENCY key in
+#   dark-factory-orchestrator.yaml verify_env).  With one task slot plus
+#   the merge role's bypass (test_semaphore_acquire in scripts/lib_test_semaphore.sh — DF_VERIFY_ROLE
 #   = merge skips acquisition entirely), the reachable steady state is
 #   2 × test-threads: ~32 before task 6018, ~64 after.
 #
@@ -203,11 +251,11 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 # CLI PRECEDENCE: nextest's own `--test-threads` beats the config file, so
 # verify.sh's `--test-threads=N` (task 5264, the dark-factory offline deep-test
 # lane) still wins verbatim when passed.  This key changes only the UNSET
-# default.  That precedence is also an UNGUARDED DEFEAT PATH — verify.sh
-# forwards TEST_THREADS with nothing asserting the forwarded value against the
-# value gen-nextest-config.sh resolved, so a stray export silently overrides
-# everything documented above.  Inert by default (nothing sets it on the normal
-# paths); deliberately out of scope for task 6018 and tracked as #6360.
+# default.  That precedence is GUARDED (task 6375): gen-nextest-config.sh
+# refuses a CLI `--test-threads` that would RAISE the pool above this key's
+# resolution.  Normative contract: the REIFY_NEXTEST_CLI_TEST_THREADS entry in
+# scripts/gen-nextest-config.sh's header.  Guard:
+# tests/infra/test_verify_test_threads.sh Tests 6a-6e.
 test-threads = "num-cpus"
 
 # Pin the OCCT-touching packages to the `occt` group (max-threads = 24, env-driven).
@@ -216,13 +264,14 @@ test-threads = "num-cpus"
 # cap and run unbounded in the nextest pool — the drift-catcher in
 # tests/infra/test_occt_gated_scope.sh catches this.
 [[profile.default.overrides]]
-filter = 'package(reify-kernel-occt) | package(reify-kernel-conformance) | package(reify-eval) | package(reify-cli) | package(reify-config)'
+filter = 'package(reify-kernel-occt) | package(reify-kernel-conformance) | package(reify-eval) | package(reify-cli) | package(reify-config) | package(reify-step-import)'
 test-group = 'occt'
 
-# LPT (Longest-Processing-Time-first) scheduling for the 5 heaviest test binaries.
-# These dominate the branch-scope --include-infra makespan: a >180s straggler in
-# tensegrity_t0a plus four other heavy-compute binaries collectively push the
-# tail past the 1800s orchestrator wall (esc-4536-63, task #4627).
+# LPT (Longest-Processing-Time-first) scheduling for the heaviest test binaries
+# and test sets, listed by tier below. The tiers were introduced because a >180s
+# straggler in tensegrity_t0a plus four other heavy-compute binaries pushed the
+# branch-scope --include-infra makespan past the 1800s orchestrator wall
+# (esc-4536-63, task #4627).
 #
 # nextest schedules higher-priority tests first (signed-8-bit range -100..100,
 # default 0).  Starting the heaviest binary at t=0 lets it overlap the rest of
@@ -231,13 +280,22 @@ test-group = 'occt'
 # tensegrity_t0a: top tier (priority = 100) — the >180s straggler that defines
 #   the critical path; must start FIRST, before everything else.
 # fea_diagnostics_e2e (reify-eval-fea-tests), representation_within_assertion
-# (reify-eval), analytical_validation, determinism (reify-solver-elastic):
+# (reify-eval), analytical_validation, determinism (reify-solver-elastic), the
+# reduce gate shards and the snapshot-function gate walks (both reify-eval-core's
+# eval_core, test-scoped; their blocks sit below with the other eval_core
+# overrides):
 # secondary tier (priority = 50) — still schedule early but yield the first
 #   slot to the straggler.
 #
+# Deliberately in NEITHER tier: reify-eval's harness_corpus_gates corpus sweep.
+# In the recorded gate runs its straggler finished hundreds of seconds before
+# the makespan, so an earlier start cannot shorten the run — see
+# docs/notes/eval-slow-tail-profile-2026-09.md §5.
+#
 # Drift guard: tests/infra/test_nextest_slow_priority.sh asserts that each
-# filter resolves to a real crates/<pkg>/tests/<bin>.rs on disk so a typo or
-# file rename becomes a CI failure rather than a silent no-op.
+# filter resolves to a real crates/<pkg>/tests/<bin>.rs, or for a directory-form
+# binary crates/<pkg>/tests/<bin>/main.rs, on disk so a typo or file rename
+# becomes a CI failure rather than a silent no-op.
 #
 # Coexistence: these priority overrides compose with the occt test-group cap
 # above — reify-eval binaries are in both; priority controls ORDER (straggler
@@ -254,20 +312,67 @@ test-group = 'occt'
 [[profile.default.overrides]]
 filter = 'package(reify-eval) & binary(tensegrity_t0a)'
 priority = 100
-# Heavy-tail slow-timeout ceiling (task 5141): 120s x 15 = 1800s (30 min),
-# larger than the 1200s/20min [profile.default] ceiling above — sized to
-# clear the worst legitimate straggler here (>180s even at ~8x load ≈1440s
-# < 1800s) — while still bounding a true hang well under the 3600s (60m)
-# verify.sh pass-level wall. nextest resolves each override SETTING
-# (priority, slow-timeout) by first-match independently, so this ceiling is
-# unaffected by both this block's own `priority` value and the earlier occt
-# test-group override.
-slow-timeout = { period = "120s", terminate-after = 15 }
+# Heavy-tier slow-timeout ceiling: 120s x 18 = 2160s, shared by every member of
+# REIFY_HEAVY_NEXTEST_FILTER (task 7552; was 43200s/12h, task 6485; 1800s/30min
+# before that, task 5141).
+#
+# TWO ROLES run these binaries, not one. The offline deep lane is the path this
+# tier was originally sized for, but DF_VERIFY_ROLE=background — dark-factory's
+# main-tip cadence sweep — runs `--profile both --scope all` outside verify.sh's
+# task|merge heavy-exclusion and so runs every member that is not #[ignore]d
+# too (the store_validity_wider, snapshot_function_wider and trial_truth_wider
+# tests are, and only offline passes --run-ignored all). The claim this
+# comment carried until task 7552, that offline "is the only path that runs these
+# binaries — no gate path does", was false, and the 43200s ceiling it justified
+# was 12x background's binding 3600s debug wall: a hang there degraded to a bare
+# `timeout` exit 124 naming nothing.
+#
+# WHAT "REACHABLE" MEANS HERE, because the obvious reading is wrong and cost this
+# tier one whole re-size. The wall above and this ceiling are measured on
+# DIFFERENT CLOCKS: verify.sh's `timeout` wraps the combined build+execution
+# pass and starts at PASS start, while nextest's terminate-after starts at
+# TEST-PROCESS start. A ceiling merely SMALLER than the wall therefore attributes
+# nothing — the pass has to be able to REACH the test first. 2160s is sized so
+# background's 3600s debug wall clears it by 1440s, against a measured 1078.7s
+# from `cargo nextest run` to the latest-starting heavy atom (build plus queue
+# position). Offline clears it by 44640s. The first attempt at this re-size used
+# `0.9 x wall` and landed 3240s, leaving 360s for a pass whose build alone is
+# hundreds of seconds; it was reachable on paper only.
+#
+# THE 1440s IS NOT THE MOST THE BOUND ALLOWS, and the gap is deliberate. The
+# reachability bound is 3600 - 1078.7 = 2521.3s, whose largest 120s step is
+# 2520s — and 2520s was landed first, leaving 1.3s of slack against a budget that
+# is a max over TWO runs on ONE host, both with a WARM target/ (run 1 executed
+# only 201 compilations). The build term in that budget is therefore known to be
+# under-measured — verify.sh separately records 798.9s as a worst healthy
+# whole-pass debug completion on a COLD target with a SMALLER test set — so
+# spending 100% of the derived headroom would have meant a freshly-seeded cold
+# lane silently reverting `background` to the bare exit-124 shape this tier
+# exists to prevent, with no guard able to see it. One step down buys ~33%
+# margin over the measured budget and costs only false-kill margin that was
+# already generous.
+#
+# STATE BOTH BOUNDS HONESTLY. The measured worst per-test cost across the heavy set is 545.2s in DEBUG
+# and 545.0s in RELEASE — the same test at the same cost, which matters because
+# this ceiling governs BOTH profiles and a release-only figure would have been
+# standing in for a bound it never validated. 2160s is ~4.0x that worst observed
+# run (the false-kill floor is 3x, task 7339's per-test precedent), and it is
+# also a TIGHTER kill bound than the 43200s it replaces, so a heavy test that
+# legitimately grows past ~2160s loses its margin sooner than before. Both
+# measurements are 2 samples, not distributions, and the 1440s of reachability
+# headroom is margin over a two-sample max, not a guarantee: see
+# docs/notes/heavy-test-per-test-duration-measurement.md before re-tuning, and
+# docs/prds/offline-deep-test-lane.md DA6 for the derivation.
+#
+# nextest resolves each override SETTING (priority, slow-timeout) by first-match
+# independently, so this ceiling is unaffected by both this block's own
+# `priority` value and the earlier occt test-group override.
+slow-timeout = { period = "120s", terminate-after = 18 }
 
 [[profile.default.overrides]]
 filter = 'package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)'
 priority = 50
-slow-timeout = { period = "120s", terminate-after = 15 }
+slow-timeout = { period = "120s", terminate-after = 18 }
 
 [[profile.default.overrides]]
 filter = 'package(reify-eval) & binary(representation_within_assertion)'
@@ -277,9 +382,97 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 [[profile.default.overrides]]
 filter = 'package(reify-solver-elastic) & binary(analytical_validation)'
 priority = 50
-slow-timeout = { period = "120s", terminate-after = 15 }
+slow-timeout = { period = "120s", terminate-after = 18 }
 
 [[profile.default.overrides]]
 filter = 'package(reify-solver-elastic) & binary(determinism)'
 priority = 50
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The four heavy-filter members that carry no LPT priority (task 6485). These
+# were the completeness gap this task closed: all four are in
+# REIFY_HEAVY_NEXTEST_FILTER but had no override block at all, so they fell
+# through to [profile.default]'s 1200s ceiling — far below what the offline lane
+# exists to allow.
+#
+# slow-timeout ONLY, no `priority` key: none of these was ever in the LPT tier,
+# and adding one would silently change merge-gate scheduling — a distinct lever
+# from a kill ceiling, out of scope here.
+#
+# Each `filter` value below is BYTE-IDENTICAL to its atom in
+# REIFY_HEAVY_NEXTEST_FILTER (scripts/heavy-test-filter-lib.sh) with the outer
+# parentheses stripped. That exact correspondence is what
+# tests/infra/test_nextest_slow_priority.sh Assertion J checks, so a reworded
+# filter that still means the same thing to nextest WILL fail there — by design,
+# because the guard derives the heavy set from the lib rather than restating it.
+#
+# The two harness_fea_solver_e2e blocks are TEST-scoped, not binary-scoped: they
+# share a package AND a binary with ~246 fast siblings, so a whole-binary
+# override would hand those siblings a 12h ceiling too (esc-6368-2). Nothing
+# earlier in this file sets slow-timeout for them — the occt test-group block
+# sets only `test-group`, and nextest resolves each override SETTING by
+# independent first-match.
+[[profile.default.overrides]]
+filter = 'package(reify-solver-elastic) & binary(modal_benchmarks)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+[[profile.default.overrides]]
+filter = 'package(reify-eval-fea-tests) & binary(buckling_smoke)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+[[profile.default.overrides]]
+filter = 'package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+[[profile.default.overrides]]
+filter = 'package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The wider store-validity walk: TEST-scoped for the same reason, since it
+# shares the eval_core binary with the rest of the evaluation core's tests.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The wider snapshot-function walks: TEST-scoped on eval_core for the same reason.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The wider trial-truth walks: TEST-scoped on eval_core for the same reason.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
+# The reduce gate shards: TEST-scoped, same eval_core binary. Unlike the wider
+# store-validity walk these RUN ON THE GATE, so they are gate-resident: the
+# 1800s ceiling (120s x 15) plus LPT tier 50, which is what makes that ceiling
+# reachable by DA6's rule in docs/prds/offline-deep-test-lane.md. Raised from the
+# 1200s default for the remote-laptop verify host (task 11244). The evidence, and
+# what to do if a shard nears the ceiling, are in DA6.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^sequences::reduce::tests::every_candidate_of_gate_shard_/)'
+priority = 50
 slow-timeout = { period = "120s", terminate-after = 15 }
+
+# The snapshot-function gate walks: TEST-scoped by module, same eval_core binary.
+# Gate-resident like the reduce shards: the 1800s ceiling plus LPT tier 50.
+# Raised from the 1200s default after a walk was CPU-starved past it under host
+# load (task 11591). The evidence, and what to do if a walk nears the ceiling,
+# are in DA6.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::gate::/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# solve_elastic_static_body_e2e (reify-eval): NO override. It inherits
+# [profile.default]'s 1200s ceiling (task 9910). Task 7339's 1800s
+# contention-headroom block was retired: the binary timed out at 1800s four
+# times, every one before task 9858 serialised its two host-width-threaded
+# stages (plain gmsh producer, CG solve). Since 9858 its slowest test, B9
+# (non_prismatic_two_case_build_realizes_body_exactly_once), measured 14.1-44.5s
+# across debug and release on the 32-core main host (loadavg up to 277) and the
+# 16-core laptop: ~27x under 1200s, against the 3x false-kill floor (task 7339 /
+# 7552 precedent). A 1200s timeout of this binary is a regression to escalate
+# with its data/verify-logs path, not a cue to re-add an override. Numbers:
+# docs/notes/elastic-body-e2e-solver-threading-measurement.md.

@@ -1,20 +1,28 @@
 //! End-to-end tests for mirror and circular_pattern with value-form args (Plane/Axis).
 //!
 //! Step-5 (RED → GREEN after step-6): mirror value form, back-compat, wrong-variant rejection.
-//! Step-7 (RED → GREEN after step-8): circular_pattern value form, back-compat, wrong-variant.
+//! Step-7 (RED → GREEN after step-8): circular_pattern value form, wrong-variant.
 //!
-//! RED state for mirror tests (step-5): mirror(box, plane_xy(0mm)) fails compile with
-//! "expects 7 arguments" — parse_and_compile panics, making those tests RED.
-//! GREEN after step-6: compiler accepts 2-arg form; eval decodes the Plane value.
+//! Both scalar component forms are retired: `mirror`'s 7-arg one by
+//! direction-typing ι-a (task 9646), `circular_pattern`'s 9-arg one by ι-c
+//! (task 9648). `circular_pattern(target, axis, count, angle)` is now its only
+//! form, so a 9-arg call is an arity error naming it (pinned at compile by
+//! `circular_pattern_arg_count_diagnostic_has_span_label` in reify-compiler).
 //!
-//! RED state for circular_pattern tests (step-7): circular_pattern(box, axis_z(...), 4, 60deg)
-//! fails compile with "expects 9 arguments" — parse_and_compile panics.
-//! GREEN after step-8: compiler accepts 4-arg form; eval decodes the Axis value.
+//! # Where an origin is gated
+//!
+//! An origin reaches these builtins only inside a decoded value — a `Plane`, an
+//! `Axis`, or `mirror`'s `Point3` — and no compile-layer slot kind describes
+//! one, so a bare origin component is caught at EVAL
+//! (`DiagnosticCode::DimensionedArgRejected`, tasks 5214 / 5350 / 5745) and the
+//! op is DROPPED, so nothing reaches the kernel. Every row here therefore
+//! compiles clean on the strict `parse_and_compile`. Why that exclusion is
+//! structural rather than a gap is stated once, on the `circular_pattern` arm
+//! of `builtin_arg_slots` in `crates/reify-compiler/src/builtin_signatures.rs`.
 
 use reify_core::Severity;
-use reify_eval::{BuildResult, Engine};
-use reify_ir::{ExportFormat, GeometryOp};
-use reify_test_support::{MockConstraintChecker, MockGeometryKernel, parse_and_compile};
+use reify_ir::GeometryOp;
+use reify_test_support::{build_against_mock_kernel, parse_and_compile};
 
 // ── step-5: mirror consumer tests ─────────────────────────────────────────────
 
@@ -33,16 +41,9 @@ fn mirror_value_form_plane_xy_builds_and_emits_correct_mirror_op() {
     "#;
 
     let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
+    let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
-    let error_diags: Vec<_> = result
-        .diagnostics
+    let error_diags: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
@@ -52,10 +53,9 @@ fn mirror_value_form_plane_xy_builds_and_emits_correct_mirror_op() {
         error_diags
     );
 
-    let ops = ops_ref.lock().unwrap();
     let mirror_ops: Vec<_> = ops
         .iter()
-        .filter(|r| matches!(&r.op, GeometryOp::Mirror { .. }))
+        .filter(|op| matches!(op, GeometryOp::Mirror { .. }))
         .collect();
     assert_eq!(
         mirror_ops.len(),
@@ -64,7 +64,7 @@ fn mirror_value_form_plane_xy_builds_and_emits_correct_mirror_op() {
         mirror_ops.len()
     );
 
-    match &mirror_ops[0].op {
+    match mirror_ops[0] {
         GeometryOp::Mirror {
             plane_origin,
             plane_normal,
@@ -105,47 +105,37 @@ fn mirror_value_form_plane_xy_builds_and_emits_correct_mirror_op() {
     }
 }
 
-/// (b) Back-compat: legacy 7-arg scalar form mirror(box, 0,0,0, 1,0,0) still builds
+/// (b) The point-direction form mirror(box, point3(0mm, 0mm, 0mm), dir(1, 0, 0)) builds
 /// without errors and emits Mirror with plane_normal ≈ [1,0,0].
-///
-/// GREEN before and after step-6 (back-compat must hold).
 #[test]
-fn mirror_scalar_back_compat_emits_correct_plane() {
+fn mirror_point_direction_form_emits_correct_plane() {
     let source = r#"
         structure def S {
             let b = box(10mm, 10mm, 10mm)
-            let m = mirror(b, 0mm, 0mm, 0mm, 1, 0, 0)
+            let m = mirror(b, point3(0mm, 0mm, 0mm), dir(1, 0, 0))
         }
     "#;
 
     let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
+    let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
-    let error_diags: Vec<_> = result
-        .diagnostics
+    let error_diags: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
     assert!(
         error_diags.is_empty(),
-        "expected zero Error diagnostics for back-compat scalar mirror, got: {:?}",
+        "expected zero Error diagnostics for the point-direction mirror, got: {:?}",
         error_diags
     );
 
-    let ops = ops_ref.lock().unwrap();
     let mirror_ops: Vec<_> = ops
         .iter()
-        .filter(|r| matches!(&r.op, GeometryOp::Mirror { .. }))
+        .filter(|op| matches!(op, GeometryOp::Mirror { .. }))
         .collect();
     assert_eq!(mirror_ops.len(), 1, "expected exactly one Mirror op");
 
-    match &mirror_ops[0].op {
+    match mirror_ops[0] {
         GeometryOp::Mirror { plane_normal, .. } => {
             assert!(
                 (plane_normal[0] - 1.0).abs() < 1e-9,
@@ -182,29 +172,21 @@ fn mirror_wrong_variant_axis_rejected_with_error_diagnostic() {
     "#;
 
     let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
+    let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
-    let error_diags: Vec<_> = result
-        .diagnostics
+    let error_diags: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
     assert!(
         !error_diags.is_empty(),
         "expected at least one Error diagnostic for wrong-variant axis→mirror, got: {:?}",
-        result.diagnostics
+        diagnostics
     );
 
-    let ops = ops_ref.lock().unwrap();
     let mirror_ops: Vec<_> = ops
         .iter()
-        .filter(|r| matches!(&r.op, GeometryOp::Mirror { .. }))
+        .filter(|op| matches!(op, GeometryOp::Mirror { .. }))
         .collect();
     assert!(
         mirror_ops.is_empty(),
@@ -219,8 +201,8 @@ fn mirror_wrong_variant_axis_rejected_with_error_diagnostic() {
 /// with zero Error diagnostics and emits exactly one CircularPattern with
 /// axis_dir ≈ [0,0,1] (within 1e-9) and count == 6.
 ///
-/// RED today: parse_and_compile panics — 4-arg circular_pattern fails compile
-/// ("expects 9 arguments"). GREEN after step-8.
+/// RED at step-7: parse_and_compile panicked — the 4-arg circular_pattern
+/// failed compile. GREEN after step-8.
 #[test]
 fn circular_pattern_value_form_axis_z_emits_correct_op() {
     let source = r#"
@@ -231,16 +213,9 @@ fn circular_pattern_value_form_axis_z_emits_correct_op() {
     "#;
 
     let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
+    let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
-    let error_diags: Vec<_> = result
-        .diagnostics
+    let error_diags: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
@@ -250,10 +225,9 @@ fn circular_pattern_value_form_axis_z_emits_correct_op() {
         error_diags
     );
 
-    let ops = ops_ref.lock().unwrap();
     let cp_ops: Vec<_> = ops
         .iter()
-        .filter(|r| matches!(&r.op, GeometryOp::CircularPattern { .. }))
+        .filter(|op| matches!(op, GeometryOp::CircularPattern { .. }))
         .collect();
     assert_eq!(
         cp_ops.len(),
@@ -262,7 +236,7 @@ fn circular_pattern_value_form_axis_z_emits_correct_op() {
         cp_ops.len()
     );
 
-    match &cp_ops[0].op {
+    match cp_ops[0] {
         GeometryOp::CircularPattern {
             axis_origin,
             axis_dir,
@@ -305,63 +279,13 @@ fn circular_pattern_value_form_axis_z_emits_correct_op() {
     }
 }
 
-/// (b) Back-compat: legacy 9-arg scalar form
-/// circular_pattern(box, 0mm,0mm,0mm, 0,0,1, 6, 60deg) still builds without
-/// errors and emits CircularPattern with count==6.
-///
-/// GREEN before and after step-8 (back-compat must hold). The axis ORIGIN is
-/// dimensioned since task 5350 gated it as a Length; the axis DIRECTION stays
-/// a bare dimensionless unit vector.
-#[test]
-fn circular_pattern_scalar_back_compat_emits_correct_op() {
-    let source = r#"
-        structure def S {
-            let b = box(2mm, 2mm, 2mm)
-            let p = circular_pattern(b, 0mm, 0mm, 0mm, 0, 0, 1, 6, 60deg)
-        }
-    "#;
-
-    let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
-
-    let error_diags: Vec<_> = result
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        error_diags.is_empty(),
-        "expected zero Error diagnostics for back-compat scalar circular_pattern, got: {:?}",
-        error_diags
-    );
-
-    let ops = ops_ref.lock().unwrap();
-    let cp_ops: Vec<_> = ops
-        .iter()
-        .filter(|r| matches!(&r.op, GeometryOp::CircularPattern { .. }))
-        .collect();
-    assert_eq!(cp_ops.len(), 1, "expected exactly one CircularPattern op");
-
-    match &cp_ops[0].op {
-        GeometryOp::CircularPattern { count, .. } => {
-            assert_eq!(*count, 6, "count should be 6, got {}", count);
-        }
-        other => panic!("expected GeometryOp::CircularPattern, got {:?}", other),
-    }
-}
-
 /// (c) Wrong-variant rejection: circular_pattern(box, plane_xy(0mm), 6, 60deg) must
 /// produce an Error diagnostic because plane_xy yields Value::Plane, not Value::Axis.
 /// No CircularPattern op should be emitted.
 ///
-/// RED today: parse_and_compile panics — 4-arg circular_pattern fails compile.
-/// GREEN after step-8: 4-arg compiles; eval rejects Plane → Error diagnostic.
+/// RED at step-7: parse_and_compile panicked — the 4-arg circular_pattern
+/// failed compile. GREEN after step-8: 4-arg compiles; eval rejects Plane →
+/// Error diagnostic.
 #[test]
 fn circular_pattern_wrong_variant_plane_rejected_with_error_diagnostic() {
     let source = r#"
@@ -372,29 +296,21 @@ fn circular_pattern_wrong_variant_plane_rejected_with_error_diagnostic() {
     "#;
 
     let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
+    let (diagnostics, ops) = build_against_mock_kernel(compiled);
 
-    let error_diags: Vec<_> = result
-        .diagnostics
+    let error_diags: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
     assert!(
         !error_diags.is_empty(),
         "expected at least one Error diagnostic for wrong-variant plane→circular_pattern, got: {:?}",
-        result.diagnostics
+        diagnostics
     );
 
-    let ops = ops_ref.lock().unwrap();
     let cp_ops: Vec<_> = ops
         .iter()
-        .filter(|r| matches!(&r.op, GeometryOp::CircularPattern { .. }))
+        .filter(|op| matches!(op, GeometryOp::CircularPattern { .. }))
         .collect();
     assert!(
         cp_ops.is_empty(),
@@ -403,133 +319,13 @@ fn circular_pattern_wrong_variant_plane_rejected_with_error_diagnostic() {
     );
 }
 
-// ── task 5350: scalar-form axis-origin units lock ─────────────────────────────
-
-/// Build `source` against a mock kernel and return
-/// `(error_diagnostic_count, circular_pattern_ops)`. Shared by the bare-origin /
-/// mm-origin pair below, which differ only in the source and expected counts.
-/// Modelled on `pattern_spacing_units_e2e.rs`'s `build_and_count`, but returns
-/// the ops themselves so the positive control can inspect `axis_origin`.
-fn build_circular_ops(source: &str) -> (usize, Vec<GeometryOp>) {
-    let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
-
-    let error_count = result
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
-    let ops = ops_ref.lock().unwrap();
-    let circular_ops: Vec<GeometryOp> = ops
-        .iter()
-        .filter(|r| matches!(&r.op, GeometryOp::CircularPattern { .. }))
-        .map(|r| r.op.clone())
-        .collect();
-    (error_count, circular_ops)
-}
-
-/// The headline behaviour of task 5350, locked at the outermost seam: a BARE
-/// (dimensionless) axis origin in the 9-arg scalar form must be REJECTED, so the
-/// op is DROPPED rather than silently placing the rotation axis 12 SI **metres**
-/// out (1000× a plausible 12 mm offset).
-///
-/// The unit tests in `geometry_ops/tests.rs` hand-build `CompiledExpr` fixtures;
-/// this drives the real parser and unit system, so it would catch a regression
-/// introduced anywhere between the `.ri` surface and the kernel call.
-#[test]
-fn circular_pattern_scalar_bare_origin_drops_op_with_error() {
-    let (error_count, circular_ops) = build_circular_ops(
-        r#"
-        structure def BareOriginRing {
-            let b = box(2mm, 2mm, 2mm)
-            let p = circular_pattern(b, 12, 0, 0, 0, 0, 1, 6, 60deg)
-        }
-        "#,
-    );
-
-    assert!(
-        error_count > 0,
-        "a bare (dimensionless) circular_pattern axis origin must produce at \
-         least one Error diagnostic; got {error_count}"
-    );
-    assert!(
-        circular_ops.is_empty(),
-        "a bare-origin circular_pattern must be DROPPED, not silently built with \
-         a 12 SI-metre axis origin; emitted CircularPattern ops: {:?}",
-        circular_ops
-    );
-}
-
-/// The positive control that keeps the rejection case above from passing
-/// vacuously: a DIMENSIONED `12mm, 34mm, 56mm` origin builds with zero Errors
-/// and reaches the kernel as `[0.012, 0.034, 0.056]`, not `[12, 34, 56]`.
-///
-/// The three components are DISTINCT so this also pins the ox/oy/oz →
-/// `axis_origin` COMPONENT ORDERING end to end: the eval layer reads the triple
-/// outside its `f64_arg` closure and assembles the array separately, so a
-/// transposition to `[ox, oz, oy]` is a live regression that an all-zero (or
-/// single-non-zero) origin could not detect.
-///
-/// A tolerance rather than `==` because the parser computes `12 * 1e-3`; the f64
-/// error is at most ~1 ulp (order 1e-18 absolute at this magnitude), so `1e-12`
-/// clears it by six orders of magnitude while staying far tighter than the 1000×
-/// defect being guarded against.
-#[test]
-fn circular_pattern_scalar_mm_origin_builds_op() {
-    let (error_count, circular_ops) = build_circular_ops(
-        r#"
-        structure def MmOriginRing {
-            let b = box(2mm, 2mm, 2mm)
-            let p = circular_pattern(b, 12mm, 34mm, 56mm, 0, 0, 1, 6, 60deg)
-        }
-        "#,
-    );
-
-    assert_eq!(
-        error_count, 0,
-        "a dimensioned circular_pattern axis origin must build with zero Error \
-         diagnostics; got {error_count}"
-    );
-    assert_eq!(
-        circular_ops.len(),
-        1,
-        "expected exactly one CircularPattern op to reach the kernel, got {:?}",
-        circular_ops
-    );
-    match &circular_ops[0] {
-        GeometryOp::CircularPattern { axis_origin, .. } => {
-            // Component-wise AND in order: ox→[0], oy→[1], oz→[2].
-            for (i, (label, expected)) in
-                [("12mm", 0.012), ("34mm", 0.034), ("56mm", 0.056)]
-                    .into_iter()
-                    .enumerate()
-            {
-                assert!(
-                    (axis_origin[i] - expected).abs() < 1e-12,
-                    "{label} must reach the kernel as {expected} SI metres at \
-                     axis_origin[{i}] (NOT {} m, and NOT permuted into another \
-                     component); got axis_origin = {:?}",
-                    expected * 1000.0,
-                    axis_origin
-                );
-            }
-        }
-        other => panic!("expected GeometryOp::CircularPattern, got {:?}", other),
-    }
-}
-
 // ── units-length δ (task 5745): the decoded VALUE-FORM origin gate ────────────
 //
 // PRD §6 boundary rows 5 and 6, at the outermost seam. Until δ the value form
 // BYPASSED the very gate its scalar sibling enforced: `mirror(b, plane_yz(10))`
 // reached the kernel as a 10 SI-**metre** plane offset, exit 0, zero
-// diagnostics, while `mirror(b, 10, 0, 0, 1, 0, 0)` was rejected at ox/oy/oz.
+// diagnostics, while the since-retired `mirror(b, 10, 0, 0, 1, 0, 0)` was
+// rejected at ox/oy/oz.
 // That is the 1000× hazard this PRD exists for, arriving through the one route
 // an author is most likely to take.
 //
@@ -540,40 +336,40 @@ fn circular_pattern_scalar_mm_origin_builds_op() {
 
 /// Build `source` against a mock kernel and return `(diagnostics, mirror_ops)`.
 ///
-/// Returns the diagnostics THEMSELVES rather than a count, unlike
-/// `build_circular_ops` above: the δ rows below assert on the specific
+/// Returns the diagnostics THEMSELVES rather than a count: the δ rows below
+/// assert on the specific
 /// `ArgRejection` diagnostic — its `DiagnosticCode` and its wording — not merely
 /// that "some Error was emitted". That distinction matters, because the
 /// op-compile Error which accompanies every rejection ALSO names the argument
 /// and the word "Length", so a looser shape would pass without the gate ever
 /// having fired.
+#[track_caller]
 fn build_value_form(
     source: &str,
     want: fn(&GeometryOp) -> bool,
 ) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    let compiled = parse_and_compile(source);
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
-    let ops = ops_ref.lock().unwrap();
-    let kept: Vec<GeometryOp> = ops
-        .iter()
-        .filter(|r| want(&r.op))
-        .map(|r| r.op.clone())
-        .collect();
-    (result.diagnostics.clone(), kept)
+    build_value_form_compiled(parse_and_compile(source), want)
+}
+
+/// The kernel half of [`build_value_form`], shared with its bare counterpart.
+#[track_caller]
+fn build_value_form_compiled(
+    compiled: reify_compiler::CompiledModule,
+    want: fn(&GeometryOp) -> bool,
+) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
+    let (diagnostics, ops) = build_against_mock_kernel(compiled);
+    let kept: Vec<GeometryOp> = ops.into_iter().filter(want).collect();
+    (diagnostics, kept)
 }
 
 /// `build_value_form` narrowed to `Mirror` ops.
+#[track_caller]
 fn build_mirror(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
     build_value_form(source, |op| matches!(op, GeometryOp::Mirror { .. }))
 }
 
 /// `build_value_form` narrowed to `CircularPattern` ops.
+#[track_caller]
 fn build_circular(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
     build_value_form(source, |op| matches!(op, GeometryOp::CircularPattern { .. }))
 }
@@ -582,11 +378,22 @@ fn build_circular(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>
 /// REJECTED and the op DROPPED, never silently built with a 10 SI-metre plane
 /// offset.
 ///
-/// The assertion is deliberately specific: the diagnostic must be the shared
-/// `ArgRejection` one (`DiagnosticCode::DimensionedArgRejected`, worded
-/// "argument expects Length") and must name the ORIGIN component `ox` — the same
-/// name the scalar form has used since task 5214, so the two forms of the same
-/// author mistake now read identically.
+/// The VERDICT is unchanged by units-length ε (task 5746, R11): the op is still
+/// dropped and a `DimensionedArgRejected` `Severity::Error` is still emitted.
+/// The SPEAKER moved. `plane_yz(10)` is now `Value::Undef` at the PRODUCER, so
+/// `decode_plane` takes its wrong-variant arm and pushes nothing, and the
+/// surviving rejection is `make_plane`'s. Its argument name moved with it, from
+/// the synthesized origin component `ox` to `offset` — the argument the author
+/// actually wrote, and the vocabulary `make_plane` itself uses. MEASURED on this
+/// source after ε:
+///     plane_yz: offset argument expects Length, got Int; pass a dimensioned
+///     length such as `5mm`
+///
+/// δ's consumer-side `ox`/`oy`/`oz` gate is NOT retired by that move: it stays
+/// reachable through the five construction-datum producers ε deliberately leaves
+/// dimension-polymorphic (`plane_through`, `midplane`, the arity-2 `offset`,
+/// `axis_through`, `frame_at`), and its axis-side twin below still reads `ox`
+/// for its own reason.
 #[test]
 fn mirror_value_form_bare_plane_origin_drops_op_with_error() {
     let (diagnostics, mirror_ops) = build_mirror(
@@ -616,9 +423,11 @@ fn mirror_value_form_bare_plane_origin_drops_op_with_error() {
         rejection.message
     );
     assert!(
-        rejection.message.contains("ox"),
-        "the rejection must name the ORIGIN component `ox` — the same name the \
-         scalar form uses; got: {}",
+        rejection
+            .message
+            .contains("plane_yz: offset argument expects Length"),
+        "the rejection must be the PRODUCER's, naming the builtin and the `offset` \
+         argument the author wrote; got: {}",
         rejection.message
     );
     assert!(
@@ -693,22 +502,28 @@ fn mirror_value_form_dimensioned_plane_origin_builds_unchanged() {
     }
 }
 
-/// NO-REGRESSION lock on the SCALAR form, which δ must leave completely alone.
-/// Its three `ox`/`oy`/`oz` rejections keep their exact pre-δ wording — this is
-/// what proves the decoded-value route joined the shared chokepoint rather than
-/// forking a second copy of the text.
+/// The point form's bare-origin rejections speak the one shared wording.
+///
+/// δ's no-regression lock was on the 7-arg SCALAR form, whose `ox`/`oy`/`oz`
+/// rejections proved the decoded-value route joined the shared chokepoint
+/// rather than forking a second copy of the text. Direction-typing ι-a (task
+/// 9646) retired that form for `mirror(b, point3(..), dir(..))`, whose origin
+/// goes through `accept_length_point3` — the same chokepoint, under the
+/// `origin.x`/`origin.y`/`origin.z` names of the argument the author wrote. The
+/// `Point3` origin has no compile slot, so the source compiles clean on the
+/// strict helper and only the eval-layer `DimensionedArgRejected` fires.
 #[test]
-fn mirror_scalar_bare_origin_rejections_are_unchanged_by_delta() {
+fn mirror_point_form_bare_origin_rejections_use_the_shared_wording() {
     let (diagnostics, mirror_ops) = build_mirror(
         r#"
-        structure def BareScalarMirror {
+        structure def BarePointMirror {
             let b = box(10mm, 10mm, 10mm)
-            let m = mirror(b, 10, 0, 0, 1, 0, 0)
+            let m = mirror(b, point3(10, 0, 0), dir(1, 0, 0))
         }
         "#,
     );
 
-    for name in ["ox", "oy", "oz"] {
+    for name in ["origin.x", "origin.y", "origin.z"] {
         let expected = format!(
             "mirror: {name} argument expects Length, got Int; \
              pass a dimensioned length such as `5mm`"
@@ -717,27 +532,27 @@ fn mirror_scalar_bare_origin_rejections_are_unchanged_by_delta() {
             diagnostics.iter().any(|d| d.message == expected
                 && d.severity == reify_core::Severity::Error
                 && d.code == Some(reify_core::DiagnosticCode::DimensionedArgRejected)),
-            "the scalar form's `{name}` rejection must be unchanged by δ; \
+            "the point form's `{name}` rejection must use the shared wording; \
              expected {expected:?}, got: {:?}",
             diagnostics
         );
     }
     assert!(
         mirror_ops.is_empty(),
-        "the scalar bare-origin form must still be DROPPED; got {:?}",
+        "the point-form bare origin must be DROPPED; got {:?}",
         mirror_ops
     );
 }
 
-/// The scalar-form positive control, unchanged by δ: a dimensioned scalar origin
-/// still builds clean. Paired with the row above so neither can pass vacuously.
+/// The point-form positive control: the same origin, dimensioned, builds clean.
+/// Paired with the row above so neither can pass vacuously.
 #[test]
-fn mirror_scalar_dimensioned_origin_still_builds_clean() {
+fn mirror_point_form_dimensioned_origin_builds_clean() {
     let (diagnostics, mirror_ops) = build_mirror(
         r#"
-        structure def MmScalarMirror {
+        structure def MmPointMirror {
             let b = box(10mm, 10mm, 10mm)
-            let m = mirror(b, 0mm, 0mm, 0mm, 1, 0, 0)
+            let m = mirror(b, point3(10mm, 0mm, 0mm), dir(1, 0, 0))
         }
         "#,
     );
@@ -750,9 +565,8 @@ fn mirror_scalar_dimensioned_origin_still_builds_clean() {
     assert_eq!(mirror_ops.len(), 1, "got {:?}", mirror_ops);
 }
 
-/// PRD §6 row 5, axis half — the counterpart of
-/// `circular_pattern_scalar_bare_origin_drops_op_with_error` directly above,
-/// for the route that BYPASSED the gate that test locks.
+/// PRD §6 row 5, axis half — the route that once BYPASSED the gate the retired
+/// 9-arg scalar form enforced, and since direction-typing ι-c the only route.
 ///
 /// A bare `axis_z(point3(12, 0, 0))` origin must be rejected and the op DROPPED,
 /// never silently built with a 12 SI-**metre** axis origin — 1000× a plausible
@@ -790,8 +604,7 @@ fn circular_pattern_value_form_bare_axis_origin_drops_op_with_error() {
     );
     assert!(
         rejection.message.contains("ox"),
-        "the rejection must name the ORIGIN component `ox`, matching the scalar \
-         form; got: {}",
+        "the rejection must name the ORIGIN component `ox`; got: {}",
         rejection.message
     );
     assert!(
@@ -806,10 +619,9 @@ fn circular_pattern_value_form_bare_axis_origin_drops_op_with_error() {
 /// passing vacuously, and the compatibility promise: the DIMENSIONED value form
 /// still builds and still reaches the kernel at `[0.012, 0, 0]`, not `[12, 0, 0]`.
 ///
-/// `1e-12` for `circular_pattern_scalar_mm_origin_builds_op`'s reason: the parser
-/// computes `12 * 1e-3`, so the f64 error is at most ~1 ulp (order 1e-18 here),
-/// six orders below this bound and far tighter than the 1000× defect guarded
-/// against.
+/// `1e-12` because the parser computes `12 * 1e-3`, so the f64 error is at most
+/// ~1 ulp (order 1e-18 here), six orders below this bound and far tighter than
+/// the 1000× defect guarded against.
 #[test]
 fn circular_pattern_value_form_dimensioned_axis_origin_builds_unchanged() {
     let (diagnostics, circular_ops) = build_circular(
@@ -863,4 +675,97 @@ fn circular_pattern_value_form_dimensioned_axis_origin_builds_unchanged() {
         }
         other => panic!("expected GeometryOp::CircularPattern, got {:?}", other),
     }
+}
+
+/// The stdlib-minted datum half of direction-typing B17: an `axis_through` /
+/// `plane_through` datum feeds `circular_pattern` / `mirror` end to end, and the
+/// op carries the unit direction / normal. Pinned across the producer switch
+/// from a bare `Vector` to a `Direction` (task 9638).
+#[test]
+fn circular_pattern_and_mirror_accept_axis_through_and_plane_through_datums() {
+    let errors_of = |diagnostics: &[reify_core::Diagnostic]| -> Vec<reify_core::Diagnostic> {
+        diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .collect()
+    };
+    let assert_unit_z = |v: &[f64; 3], what: &str| {
+        for (i, expected) in [0.0_f64, 0.0, 1.0].into_iter().enumerate() {
+            assert!(
+                (v[i] - expected).abs() < 1e-12,
+                "{what} must be the unit [0,0,1]; got {v:?}"
+            );
+        }
+    };
+
+    let (diagnostics, circular_ops) = build_circular(
+        r#"
+        structure def ThroughAxisRing {
+            let b = box(2mm, 2mm, 2mm)
+            let p = circular_pattern(b, axis_through(point3(0mm, 0mm, 0mm), point3(0mm, 0mm, 10mm)), 4, 90deg)
+        }
+        "#,
+    );
+    assert!(errors_of(&diagnostics).is_empty(), "got: {diagnostics:?}");
+    match circular_ops.as_slice() {
+        [GeometryOp::CircularPattern { axis_dir, .. }] => assert_unit_z(axis_dir, "axis_dir"),
+        other => panic!("expected exactly one CircularPattern op, got {other:?}"),
+    }
+
+    let (diagnostics, mirror_ops) = build_mirror(
+        r#"
+        structure def ThroughPlaneMirror {
+            let b = box(10mm, 10mm, 10mm)
+            let m = mirror(b, plane_through(point3(0mm, 0mm, 0mm), point3(10mm, 0mm, 0mm), point3(0mm, 10mm, 0mm)))
+        }
+        "#,
+    );
+    assert!(errors_of(&diagnostics).is_empty(), "got: {diagnostics:?}");
+    match mirror_ops.as_slice() {
+        [GeometryOp::Mirror { plane_normal, .. }] => assert_unit_z(plane_normal, "plane_normal"),
+        other => panic!("expected exactly one Mirror op, got {other:?}"),
+    }
+}
+
+// ── direction-typing ι-a (task 9646): mirror(geo, origin, normal) ──────────
+
+/// The Direction form and the plane form survive retirement of the scalar
+/// form, so their equality is a durable cross-form check: `mirror(b,
+/// point3(0mm, 0mm, 0mm), dir(1, 0, 0))` reaches the kernel as exactly the op
+/// `mirror(b, plane_yz(0mm))` does, bit for bit.
+#[test]
+fn mirror_direction_form_equals_the_plane_form() {
+    let mirror_op = |call: &str| -> ([f64; 3], [f64; 3]) {
+        let (diagnostics, ops) = build_mirror(&format!(
+            "structure def S {{\n    let b = box(10mm, 10mm, 10mm)\n    let m = {call}\n}}\n"
+        ));
+        assert!(
+            diagnostics.iter().all(|d| d.severity != Severity::Error),
+            "{call}: unexpected errors: {diagnostics:?}"
+        );
+        match ops.as_slice() {
+            [
+                GeometryOp::Mirror {
+                    plane_origin,
+                    plane_normal,
+                    ..
+                },
+            ] => (*plane_origin, *plane_normal),
+            other => panic!("{call}: expected one Mirror op, got {other:?}"),
+        }
+    };
+    let (direction_origin, direction_normal) =
+        mirror_op("mirror(b, point3(0mm, 0mm, 0mm), dir(1, 0, 0))");
+    let (plane_origin, plane_normal) = mirror_op("mirror(b, plane_yz(0mm))");
+    assert_eq!(
+        direction_origin.map(f64::to_bits),
+        plane_origin.map(f64::to_bits),
+        "origin"
+    );
+    assert_eq!(
+        direction_normal.map(f64::to_bits),
+        plane_normal.map(f64::to_bits),
+        "normal"
+    );
 }

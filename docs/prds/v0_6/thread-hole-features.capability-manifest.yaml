@@ -6,15 +6,11 @@ tasks:
   title: 'thread-hole α: thread_solid dual-gender geometry builtin + envelope diagnostics'
   capabilities:
   - name: helix-geometry-op-exists
-    binding: capability→producer (substrate) — GeometryOp::Helix + make_helix_wire
-      wired in IR/ffi/eval production paths
+    binding: 'capability→producer (substrate) — reify_ir::geometry::GeometryOp::Helix
+      + make_helix_wire wired in IR/ffi/eval production paths. The Helix grep was dropped
+      by #11674 (esc-11674-1) as a vacuous live gate: the substrate was already on main,
+      so the check could only pass.'
     verdict: PASS
-    delivered_check:
-      kind: grep
-      pattern: Helix
-      paths:
-      - crates/reify-ir/src/geometry.rs
-      expect: present
   - name: helix-wire-sweepable
     binding: 'capability→producer (task-5342, upstream dep) — BuildCurves3d fix; #5342
       acceptance = sweep(posed circle, helix) non-Undef + volume band'
@@ -37,7 +33,7 @@ tasks:
       expect: present
   - name: loud-envelope-rejection
     binding: capability→producer (this leaf) — E_ThreadSolidOutOfEnvelope + recorded
-      UndefCause; house pattern = iso_it diagnose (tolerancing.rs:197-214)
+      UndefCause; house pattern = iso_it diagnose (tolerancing.rs, `pub fn diagnose`)
     verdict: PASS
     delivered_check:
       kind: grep
@@ -66,7 +62,7 @@ tasks:
     injection'
   capabilities:
   - name: pragma-grammar
-    binding: grammar-fixture — docs/prds/v0_6/fixtures/thread_repr_pragma.ri parses,
+    binding: grammar-fixture — tests/prd-gate/fixtures/thread_repr_pragma.ri parses,
       0 ERROR nodes (2026-07-24)
     verdict: PASS
     delivered_check:
@@ -100,7 +96,7 @@ tasks:
     + five hole/bore structures + DFM constraints'
   capabilities:
   - name: stdlib-structure-ctor-derived-lets
-    binding: 'signal premise (probe) — fixtures/thread_spec_ctor_derived_lets.ri:
+    binding: 'signal premise (probe) — tests/prd-gate/fixtures/thread_spec_ctor_derived_lets.ri:
       reify eval prints Test.td = 0.0042 m; let-path, named args, no re-declaration'
     verdict: PASS
     delivered_check:
@@ -110,7 +106,7 @@ tasks:
       - crates/reify-compiler/stdlib
       expect: present
   - name: match-enum-in-let
-    binding: signal premise (probe) — fixtures/fit_match_enum_let.ri evals (Fit.Medium
+    binding: signal premise (probe) — tests/prd-gate/fixtures/fit_match_enum_let.ri evals (Fit.Medium
       → 0.5mm); if-then-else twin fixture; ports_mechanical.ri:58-62 comment stale
     verdict: PASS
     delivered_check:
@@ -128,7 +124,7 @@ tasks:
       reason: existing substrate; γ's DFM constraints get their own check()-time tests
         (boundary row 8)
   - name: iso-it-tolerance-wired
-    binding: capability→producer (substrate, wired) — tolerancing.rs:112-128 + eval_builtin
+    binding: capability→producer (substrate, wired) — tolerancing.rs (`fn iso_it_tolerance`) + eval_builtin
       dispatch lib.rs:225/286; 24.969µm value-pin precedent
     verdict: PASS
     delivered_check:
@@ -148,7 +144,7 @@ tasks:
         asserted by γ's tests
   - name: stdlib-enum-ctor-binding
     binding: signal premise (probe) — stdlib enums bind via ctor (thread_spec fixture);
-      user-module wart (fixtures/fit_enum_user_module_wart.ri) NOT on γ's path; fix
+      user-module wart (tests/prd-gate/fixtures/fit_enum_user_module_wart.ri) NOT on γ's path; fix
       = uniform-member-access 5429, no edge
     verdict: PASS
     delivered_check:
@@ -175,7 +171,13 @@ tasks:
       → 0.5·π·r²·L_helix by #5580 (half-round rope seat, arc centre on the land
       surface — only the radially INNER half of the swept tube is ever stock; the
       outer half sweeps through air above the land, except where it emerges into the
-      flanges at the band ends), band width and L_helix formula unchanged'
+      flanges at the band ends), band width and L_helix formula unchanged;
+      symbols re-anchored onto the DIN 15061 oversize seat arc by #5683 — r is
+      the seat ARC radius 0.53·rope_dia, not the rope radius, and R is the
+      arc-centre radius seat_c = pitch_r + r − rope_dia/2, not pitch_r; the arc
+      centre still lies ON the land surface (land_r = seat_c), so the INNER-half
+      reasoning above holds verbatim, and the formula shape and the ±15% band
+      width are both unchanged'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -203,7 +205,7 @@ tasks:
   - name: instance-cutter-consumption
     binding: capability→producer (task-5426, upstream dep) — uniform-member-access
       γ delivers difference(body, h.cutter) on let-instances; today's rejection captured
-      in fixtures/hole_cutter_member_gap.ri
+      in tests/prd-gate/fixtures/hole_cutter_member_gap.ri
     verdict: PASS
     delivered_check:
       kind: grep

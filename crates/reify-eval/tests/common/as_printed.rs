@@ -1,38 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Shared FDM as-printed fixture builders for `reify-eval` integration tests.
-//!
-//! Each public item carries `#[allow(dead_code)]` because this module recompiles
-//! into every `mod common;` test binary; binaries that don't use any as-printed
-//! helper would otherwise trip the `dead_code` lint (mirrors `alloc_counter.rs`).
 
-use reify_core::DimensionVector;
-use reify_ir::{Mesh, PersistentMap, StructureInstanceData, StructureTypeId, Value};
-
-/// Registry-free placeholder type id for Rust-constructed StructureInstances
-/// (mirrors `reify_eval::dynamics_ops::REGISTRY_FREE_TYPE_ID`).
-#[allow(dead_code)]
-pub const REGISTRY_FREE: StructureTypeId = StructureTypeId(u32::MAX);
+use reify_core::{DiagnosticCode, DimensionVector, Severity};
+use reify_eval::ComputeOutcome;
+use reify_ir::{Mesh, PersistentMap, StructureInstanceData, Value};
 
 // 40×40×10 mm box (SI metres); Z is the build axis.
-#[allow(dead_code)]
 pub const BOX_MIN: [f64; 3] = [0.0, 0.0, 0.0];
-#[allow(dead_code)]
 pub const BOX_MAX: [f64; 3] = [0.040, 0.040, 0.010];
 
-#[allow(dead_code)]
 pub fn structure(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
     let fields: PersistentMap<String, Value> =
         fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: REGISTRY_FREE,
-        type_name: type_name.to_string(),
-        version: 1,
-        fields,
-    }))
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        type_name, fields,
+    )))
 }
 
-#[allow(dead_code)]
+/// `value` (a StructureInstance fixture) with its `key` field replaced.
+pub fn with_field(value: Value, key: &str, field: Value) -> Value {
+    match value {
+        Value::StructureInstance(mut data) => {
+            data.fields.insert(key.to_string(), field);
+            Value::StructureInstance(data)
+        }
+        other => panic!("with_field expects a StructureInstance, got {other:?}"),
+    }
+}
+
 pub fn scalar(si: f64, dim: DimensionVector) -> Value {
     Value::Scalar {
         si_value: si,
@@ -40,29 +36,75 @@ pub fn scalar(si: f64, dim: DimensionVector) -> Value {
     }
 }
 
-#[allow(dead_code)]
 pub fn length(m: f64) -> Value {
     scalar(m, DimensionVector::LENGTH)
 }
 
-/// `vec3(x,y,z)` as a `Vector3<Length>`.
-#[allow(dead_code)]
-pub fn vec3_length(v: [f64; 3]) -> Value {
-    Value::Vector(vec![length(v[0]), length(v[1]), length(v[2])])
-}
-
-/// `vec3(x,y,z)` as a `Vector3<Dimensionless>` — mirrors the FDMProcess
-/// `build_direction` representation produced by the stdlib evaluator, whose
-/// quantity slot is dimensionless because it denotes a DIRECTION (task 5848).
-#[allow(dead_code)]
+/// `vec3(x,y,z)` as a `Vector3<Dimensionless>`: the spelling an
+/// `FDMProcess.build_direction`, a `Direction`, no longer accepts.
 pub fn vec3_dimensionless(v: [f64; 3]) -> Value {
     Value::Vector(vec![Value::Real(v[0]), Value::Real(v[1]), Value::Real(v[2])])
+}
+
+/// The zone-params slot (lambda items[2]) of an `AsPrintedZones` field:
+/// `[walls, top_bottom_layers, layer_height, line_width, bx, by, bz]`.
+pub fn zone_params(field: &Value) -> &[Value] {
+    let Value::Field { lambda, .. } = field else {
+        panic!("expected an AsPrintedZones Value::Field, got {field:?}");
+    };
+    let Value::List(items) = lambda.as_ref() else {
+        panic!("expected the 7-element zone payload, got {lambda:?}");
+    };
+    let Value::List(params) = &items[2] else {
+        panic!("expected the params list at items[2], got {:?}", items[2]);
+    };
+    params
+}
+
+/// The build axis packed into an `AsPrintedZones` field's zone params
+/// (`[bx, by, bz]`), as the bits of each component.
+pub fn packed_build_axis_bits(field: &Value) -> [u64; 3] {
+    let params = zone_params(field);
+    std::array::from_fn(|k| match &params[4 + k] {
+        Value::Real(x) => x.to_bits(),
+        other => panic!("a build-axis component must be a Value::Real, got {other:?}"),
+    })
+}
+
+/// `outcome` is `Failed` with exactly one diagnostic: an Error carrying
+/// `code` whose message names `path`.
+pub fn assert_coded_failure(outcome: &ComputeOutcome, code: DiagnosticCode, path: &str) {
+    let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
+        panic!("expected Failed with one {code:?} naming {path}, got {outcome:?}");
+    };
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("expected exactly one diagnostic naming {path}, got {diagnostics:?}");
+    };
+    assert_eq!(diagnostic.severity, Severity::Error, "{diagnostic:?}");
+    assert_eq!(diagnostic.code, Some(code), "{diagnostic:?}");
+    assert!(
+        diagnostic.message.contains(path),
+        "the message must name {path}: {:?}",
+        diagnostic.message
+    );
+}
+
+/// `outcome` is `Failed` quietly: no diagnostic and no structured detail.
+pub fn assert_quiet_failure(outcome: &ComputeOutcome) {
+    let ComputeOutcome::Failed {
+        diagnostics,
+        structured_detail,
+    } = outcome
+    else {
+        panic!("expected a quiet Failed, got {outcome:?}");
+    };
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(structured_detail.is_empty(), "{structured_detail:?}");
 }
 
 /// A box surface mesh covering `[BOX_MIN, BOX_MAX]`. Only the vertex extent
 /// matters to the trampoline (it derives the AABB from the vertices); the
 /// triangle indices are irrelevant here, so we ship just the 8 corners.
-#[allow(dead_code)]
 pub fn box_mesh() -> Mesh {
     let [x0, y0, z0] = BOX_MIN;
     let [x1, y1, z1] = BOX_MAX;
@@ -88,7 +130,6 @@ pub fn box_mesh() -> Mesh {
 }
 
 /// An ABS-like base filament (E ≈ 2.0 GPa, ν = 0.35, ρ ≈ 1040 kg/m³).
-#[allow(dead_code)]
 pub fn abs_like_material() -> Value {
     structure(
         "ABS_Plastic",
@@ -105,7 +146,6 @@ pub fn abs_like_material() -> Value {
 /// (D-matrix is linear in E for fixed ν), so ONLY youngs_modulus varies
 /// between operators when using this fixture — making the cold-start heuristic
 /// achievability basis (‖K(αE)·u_E − f‖ = |α−1|·‖f‖) exact.
-#[allow(dead_code)]
 pub fn isotropic_material(youngs_pa: f64) -> Value {
     structure(
         "ABS_Plastic",
@@ -118,7 +158,6 @@ pub fn isotropic_material(youngs_pa: f64) -> Value {
 }
 
 /// Default (all-`none`) coupon — no measured-property overrides.
-#[allow(dead_code)]
 pub fn coupon_default() -> Value {
     structure(
         "FDMCouponOverride",
@@ -135,14 +174,14 @@ pub fn coupon_default() -> Value {
 
 /// A walled+infilled FDM process: 3 walls, 4 top/bottom layers, 0.2mm layers,
 /// 20% gyroid infill, Z build axis, ABS-like base material.
-#[allow(dead_code)]
 pub fn fdm_process() -> Value {
     structure(
         "FDMProcess",
         vec![
-            // A DIRECTION, so dimensionless (task 5848). `unit3` normalises it
-            // anyway, so this reads identically to the former [0, 0, 0.001].
-            ("build_direction", vec3_dimensionless([0.0, 0.0, 1.0])),
+            (
+                "build_direction",
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+            ),
             ("layer_height", length(0.0002)),
             ("walls", Value::Int(3)),
             ("top_bottom_layers", Value::Int(4)),
@@ -169,7 +208,6 @@ pub fn fdm_process() -> Value {
 ///
 /// The bead centerlines span X∈[0,40], Y∈[0,20], Z∈[0.2,0.4] mm, so the
 /// toolpath-derived AABB (mm→SI) is `[0,0,0.0002] … [0.040,0.020,0.0004]`.
-#[allow(dead_code)]
 pub fn r0_toolpath_gcode() -> &'static str {
     "\
 M83
@@ -210,7 +248,6 @@ G1 X40 Y20 E2.0
 }
 
 /// Default consumer options: 0.4mm line width, no coupon, transverse-isotropic.
-#[allow(dead_code)]
 pub fn as_printed_options() -> Value {
     structure(
         "AsPrintedOptions",
@@ -232,57 +269,54 @@ pub fn as_printed_options() -> Value {
 // precondition).
 
 /// Cantilever length (SI metres).
-#[allow(dead_code)]
 pub const FEA_L: f64 = 0.8;
 
 /// Cantilever width (SI metres).
-#[allow(dead_code)]
 pub const FEA_W: f64 = 0.1;
 
 /// Cantilever height (SI metres).
-#[allow(dead_code)]
 pub const FEA_H: f64 = 0.1;
 
-/// `ElasticOptions` StructureInstance with the `deterministic` flag set as
-/// requested.  The `threads` field is absent (→ stdlib default: host CPU count).
+/// The ctor-built `ElasticOptions(deterministic: <deterministic>)`: every
+/// other knob at its declared default (`threads` none → host CPU count).
 ///
 /// For bit-stability tests pass `deterministic: true`; for warm-start tests
-/// pass `deterministic: false` (the default).
-#[allow(dead_code)]
+/// pass `deterministic: false`.
 pub fn elastic_options(deterministic: bool) -> Value {
-    let fields: PersistentMap<String, Value> = [("deterministic".to_string(), Value::Bool(deterministic))]
-        .into_iter()
-        .collect();
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: REGISTRY_FREE,
-        type_name: "ElasticOptions".to_string(),
-        version: 1,
-        fields,
-    }))
+    reify_test_support::stdlib_defaults::with_fields(
+        reify_test_support::stdlib_defaults::stdlib_default_instance("ElasticOptions"),
+        &[("deterministic", Value::Bool(deterministic))],
+    )
 }
 
-/// A single `PointLoad { force: Real(force_n) }` inside a `Value::List`, as
-/// expected by `solve_elastic_static_trampoline`'s `value_inputs[4]`.
-#[allow(dead_code)]
+/// A single `PointLoad { force: force_n N, direction: −Z }` inside a
+/// `Value::List`, as expected by `solve_elastic_static_trampoline`'s
+/// `value_inputs[4]`.
 pub fn point_load_list(force_n: f64) -> Value {
-    let fields: PersistentMap<String, Value> =
-        [("force".to_string(), Value::Real(force_n))].into_iter().collect();
-    Value::List(vec![Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: REGISTRY_FREE,
-        type_name: "PointLoad".to_string(),
-        version: 1,
-        fields,
-    }))])
+    let fields: PersistentMap<String, Value> = [
+        ("force".to_string(), scalar(force_n, DimensionVector::FORCE)),
+        (
+            "direction".to_string(),
+            reify_test_support::values::direction_val(0.0, 0.0, -1.0),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    Value::List(vec![Value::StructureInstance(Box::new(
+        StructureInstanceData::registry_free("PointLoad", fields),
+    ))])
 }
 
-/// A single `FixedSupport {}` inside a `Value::List`, as expected by
-/// `solve_elastic_static_trampoline`'s `value_inputs[5]`.
-#[allow(dead_code)]
+/// A single `FixedSupport(target: face(body, "root"))` inside a `Value::List`,
+/// as expected by `solve_elastic_static_trampoline`'s `value_inputs[5]`.
 pub fn support_list() -> Value {
-    Value::List(vec![Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: REGISTRY_FREE,
-        type_name: "FixedSupport".to_string(),
-        version: 1,
-        fields: [].into_iter().collect(),
-    }))])
+    let target = reify_test_support::selector_fixtures::named_leaf_selector(
+        reify_core::ty::SelectorKind::Face,
+        "root",
+    );
+    let fields: PersistentMap<String, Value> =
+        [("target".to_string(), target)].into_iter().collect();
+    Value::List(vec![Value::StructureInstance(Box::new(
+        StructureInstanceData::registry_free("FixedSupport", fields),
+    ))])
 }

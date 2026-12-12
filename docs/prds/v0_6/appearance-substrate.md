@@ -29,7 +29,7 @@ Two headless, CI-testable leaves (no GUI dependency):
 
 1. **Types parse + type-check.** A `.ri` instantiating `Color`, `Finish`, `Appearance`, and a material
    carrying an `Appearance` passes `reify check` (exit 0; **zero** `unresolved type` / `unresolved
-   name`). The committed gate fixture `docs/prds/v0_6/fixtures/appearance_surface.ri` already
+   name`). The committed gate fixture `tests/prd-gate/fixtures/appearance_surface.ri` already
    demonstrates this (§3).
 2. **Material color reaches a real file.** `reify build part.ri -o part.3mf` for a body whose material
    has a color writes **real per-body color** into the 3MF — the parent PRD's stubbed `include_colors`
@@ -87,7 +87,7 @@ Leo's open gate: prove the chosen `Color` shape — **rgb + optional named stand
 encoding, the only G3 risk) — parses **and** type-checks before committing to it. Validated 2026-06-24
 against `target/release/reify` (built this session) and `tree-sitter-reify`:
 
-Committed fixture **`docs/prds/v0_6/fixtures/appearance_surface.ri`** →
+Committed fixture **`tests/prd-gate/fixtures/appearance_surface.ri`** →
 `tree-sitter parse --quiet` exit 0 (0 ERROR nodes) **and** `reify check` exit 0
 ("All constraints satisfied.", **zero** `unresolved type` / `unresolved name`).
 
@@ -164,6 +164,18 @@ aluminium light-grey, titanium grey-satin, ABS matte off-white. The `Material` s
 appearance (neutral grey) is set in β. Values are **editorial, not physically derived** — the physical
 optics path (`materials_optical.ri`) is explicitly separate (decision 5).
 
+**SUPERSEDED 2026-09-03 by task #6877** — scoped to the `: ElasticMaterial + Visual` clause of the
+paragraph above, which is preserved as written (the four sibling files corrected by the same task
+append dated overlays rather than editing the record, and this paragraph follows that convention):
+the four presets now declare
+`: DampedMaterial + Visual` (`materials_fea.ri:272` Steel, `:329` Al, `:386` Ti, `:446` ABS). #6877
+added a `Damped` mixin trait carrying `loss_factor : Real`, and the named intersection
+`trait DampedMaterial : ElasticMaterial + Damped {}` (`:224`) **refines** the bound γ declared rather
+than replacing it — conformance is transitive, so every preset still satisfies `ElasticMaterial`. γ's
+`Visual` member and the editorial appearance values above are **unaffected** and this paragraph's
+rationale is not withdrawn; only the spelling of the declared bound moved. **Do not cite this line as
+authority for the presets' declared bound** — read `materials_fea.ri` for that.
+
 ### 4.4 3MF per-body color egress (task δ — headless leaf + H integration gate)
 
 Closes `W_3MF_NO_MATERIALS` for colored bodies. Over the landed `write_3mf` (#4286): (1) add an optional
@@ -185,7 +197,9 @@ Wired on both the imperative `-o foo.3mf` path and the declarative `ThreeMFOutpu
 3. **`Visual` trait resolves the Material-vs-library fragmentation.** Both the `Material` struct and the
    library `: ElasticMaterial` structures implement `Visual`, so "what is this made of" yields an
    `Appearance` uniformly. (Trait, not bare field — parallels how `ElasticMaterial` is a trait the
-   library already implements. Confirmed by §3.)
+   library already implements. Confirmed by §3.) (Since #6877 the presets spell that bound
+   `DampedMaterial`, which refines `ElasticMaterial` — so they remain `ElasticMaterial` conformers
+   and this decision reads unchanged.)
 4. **`Color` = rgb + optional named standard** (the both-fields encoding, §3-validated). Named standards
    (RAL at minimum) + hex resolved by `resolve_color`; the seed-table breadth is tactical (§OQ) — start
    with hex + a small RAL Classic seed, the rest is out of scope.
@@ -298,7 +312,7 @@ the "one material" is an inline `Material(appearance: …)` in δ's fixture (nee
   (unlocks β, γ, δ; cross-PRD unlocks PRD-2). *Signal:* a committed example
   (`examples/appearance_surface.ri`, auto-discovered by `examples_smoke`) instantiating
   `Color`/`Finish`/`Appearance` + a struct carrying `Appearance` passes `reify check` exit 0, **zero**
-  `unresolved type`/`unresolved name` (mirrors `docs/prds/v0_6/fixtures/appearance_surface.ri`, §3).
+  `unresolved type`/`unresolved name` (mirrors `tests/prd-gate/fixtures/appearance_surface.ri`, §3).
   *Prereqs:* —. `grammar_confirmed=true`.
 - **β — `Material : Visual` + Rust resolution seam.** *Modules:* `materials_mechanical.ri`
   (`Material : Visual` + defaulted `appearance`); Rust `resolve_color` + `resolve_appearance` (reify-eval
@@ -311,6 +325,14 @@ the "one material" is an inline `Material(appearance: …)` in δ's fixture (nee
   a committed `examples/material_appearance_library.ri` (runs in CI via `examples_smoke`) instantiating
   each library material; each `.appearance` reads a non-`Undef` `Appearance` with its characteristic
   color (B6). *Prereqs:* α, β. `grammar_confirmed=true`.
+  **SUPERSEDED 2026-09-03 by task #6877** — scoped to the `: ElasticMaterial + Visual` clause of the
+  row above, which is preserved verbatim as the record of what γ was scoped to deliver: the presets
+  now declare
+  `: DampedMaterial + Visual` (`materials_fea.ri:272/329/386/446`), where
+  `trait DampedMaterial : ElasticMaterial + Damped {}` (`:224`) refines the bound γ was scoped to
+  deliver. γ's leaf metadata, signal and prereqs above stand as the record of what γ did; the
+  `Visual` half and the editorial `appearance` member survive the refinement unchanged. **Do not
+  cite this row as authority for the presets' declared bound.**
 - **δ — 3MF per-body color egress (headless LEAF + H integration gate).** *Modules:*
   `reify-ir/src/geometry.rs` (mesh color channel + `write_3mf` color resource),
   `reify-eval/src/engine_build.rs` (populate color via `resolve_appearance`) — BRE acquires the footprint.

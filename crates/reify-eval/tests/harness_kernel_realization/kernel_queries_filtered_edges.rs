@@ -45,14 +45,13 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::identity::ValueCellId;
 use reify_core::ty::SelectorKind;
 use reify_eval::Engine;
-use reify_ir::value::{LeafQuery, SelectorNode};
-use reify_ir::{ExportFormat, Value};
-use reify_test_support::{errors_only, parse_and_compile_with_stdlib};
+use reify_ir::ExportFormat;
+use reify_ir::value::LeafQuery;
+use reify_test_support::{assert_selector_leaf, errors_only, parse_and_compile_with_stdlib};
 
-const FIXTURE_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/kernel_queries/filtered_edges.ri"
-);
+fn fixture_path() -> std::path::PathBuf {
+    reify_test_support::examples_corpus::examples_dir().join("kernel_queries/filtered_edges.ri")
+}
 
 /// End-to-end pin for KGQ-θ re-typed by task 4118 (γ): `edges_by_length`,
 /// `faces_by_area`, and `edges_at_height` on a box each build a kernel-free
@@ -62,7 +61,7 @@ const FIXTURE_PATH: &str = concat!(
 fn filtered_edges_compile_and_return_geometry_handles() {
     // ── assertion 1: fixture exists and compiles cleanly (unconditional) ──────
 
-    let source = std::fs::read_to_string(FIXTURE_PATH)
+    let source = std::fs::read_to_string(fixture_path())
         .expect("examples/kernel_queries/filtered_edges.ri should exist (task 3617)");
     let compiled = parse_and_compile_with_stdlib(&source);
     assert!(
@@ -81,7 +80,7 @@ fn filtered_edges_compile_and_return_geometry_handles() {
     let checker = SimpleConstraintChecker;
     let kernel: Box<dyn reify_ir::GeometryKernel> =
         Box::new(reify_kernel_occt::OcctKernelHandle::spawn());
-    let mut engine = Engine::new(Box::new(checker), Some(kernel));
+    let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(kernel));
     let result = engine.build(&compiled, ExportFormat::Step);
 
     // Task 4118 (γ): the 3 filtered selector constructors now build a kernel-FREE
@@ -148,27 +147,4 @@ fn filtered_edges_compile_and_return_geometry_handles() {
             other => panic!("top_edges must be a ByHeight leaf, got: {other:?}"),
         },
     );
-}
-
-/// Assert a cell holds a kernel-free `Value::Selector` whose node is a single
-/// `Leaf` of the expected `kind`, then run `check_query` against the leaf's
-/// `LeafQuery` (task 4118 γ). Mirrors the helper in
-/// `topology_selector_runtime.rs`.
-fn assert_selector_leaf(
-    cell_value: Option<&Value>,
-    label: &str,
-    kind: SelectorKind,
-    check_query: impl FnOnce(&LeafQuery),
-) {
-    let sv = match cell_value {
-        Some(Value::Selector(sv)) => sv,
-        other => panic!(
-            "{label} must be a kernel-free Value::Selector (task 4118 γ; BT7), got: {other:?}"
-        ),
-    };
-    assert_eq!(sv.kind, kind, "{label}: selector kind");
-    match &sv.node {
-        SelectorNode::Leaf { query, .. } => check_query(query),
-        other => panic!("{label} must be a Leaf selector node, got: {other:?}"),
-    }
 }

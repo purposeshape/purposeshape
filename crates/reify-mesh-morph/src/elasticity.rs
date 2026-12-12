@@ -29,22 +29,15 @@ use crate::options::StiffnessRule;
 
 // ── Spatially-varying stiffness helpers ───────────────────────────────────────
 
-/// ε guard for degenerate tets: divisor is clamped to at least this value so
-/// that E_e stays finite even when V_e = 0 or all edges coincide. Mirrors the
-/// `MIN_JACOBIAN_DET = 1.0e-30` precedent in
-/// `reify-solver-elastic/src/result.rs:39`. PRD task #21 will replace this
-/// placeholder with a mesh-scale-aware degeneracy detector and structured
-/// error variant; until then we fail-finite-but-garbage on degenerate input.
+/// Floor on the `InverseVolume` divisor, so `E_e` stays finite when `V_e = 0`.
 ///
-/// Even when this clamp engages and produces ~1e30:1 K-conditioning across
-/// mixed degenerate/healthy tets, the engine pipeline (PRD task #10) catches
-/// the resulting degenerate or inverted morphed elements via the quality pass:
-/// `QualityVerdict::HardFail` on negative scaled-Jacobian and
+/// A deliberate floor, not a degeneracy check: a degenerate source tet gets a
+/// finite but extreme `E_e` (up to ~1e30:1 K-conditioning against healthy
+/// tets). The quality pass catches the result: `quality_check` in
+/// `quality.rs`, run by the engine pipeline (PRD task #10), returns
+/// `QualityVerdict::HardFail` on a negative scaled Jacobian and
 /// `QualityVerdict::SoftFail` with `degenerate_morphed_element = Some(_)` on
-/// `sj == 0.0` (both via `quality_check` in `quality.rs`), independently of
-/// the configured floor thresholds. PRD task #21 will replace this placeholder
-/// with a structured error variant; the quality pass acts as the safety net
-/// until then.
+/// `sj == 0.0`, independently of the configured floor thresholds.
 const MIN_VOLUME: f64 = 1.0e-30;
 
 /// Analogous ε guard for the `InverseEdgeLengthSquared` rule. See `MIN_VOLUME`
@@ -206,8 +199,8 @@ pub enum ElasticityFailure {
 ///   `value = new_position[axis] - old_position[axis]` (delta, not absolute).
 ///   **Duplicate `node_index` entries are a precondition violation**: each
 ///   occurrence appends three more `DirichletBc` entries for the same DOFs,
-///   and `apply_dirichlet_row_elimination` asserts uniqueness in debug builds
-///   (boundary/dirichlet.rs:170-186). The natural producer
+///   and `apply_dirichlet_row_elimination` asserts uniqueness in its
+///   debug-build duplicate-DOF check. The natural producer
 ///   (`compute_dirichlet_bcs` via `BTreeMap`) always emits each node once.
 /// - `options` — supplies the fictitious-stiffness parameters
 ///   (`fictitious_youngs_modulus_base`, `fictitious_poisson_ratio`) used to
@@ -386,6 +379,12 @@ pub fn elasticity_morph_with_cg_opts(
         })
         .collect();
 
+    // Both modes below are serial by choice. The speed-ups that would change
+    // that — caching the factorisation of the tick-invariant post-BC K, and
+    // parallel assembly/CG (giving up the bit-determinism the tests below pin)
+    // — are recorded in docs/prds/v0_3/mesh-morphing.md §"Measured performance
+    // status"; whether to take either is decided by [MILESTONE] #7836.
+    //
     // AssemblyMode::Deterministic — bit-stable across runs and machines (load-
     // bearing for the FEA warm-start cache, PRD task #15). Parallel-mode
     // policy lives in PRD task #16's ElasticOptions resolution layer, not in
@@ -610,7 +609,10 @@ mod tests {
     ///   the propagated displacement.
     ///
     /// Adapts the `laplacian_smooth_with_one_iteration_*` cone fixture
-    /// (laplacian.rs:336-397).
+    /// (laplacian.rs's `cone_fixture` helper). The Laplacian quick-pass now
+    /// shares this test's semantics: since task #6637 it too extends the
+    /// boundary DISPLACEMENT field and returns `old + u`, so both solvers
+    /// reproduce a rigid boundary translation exactly.
     #[test]
     fn elasticity_morph_with_rigid_translation_on_cone_propagates_translation_to_interior_node_within_fp_tolerance()
      {
@@ -721,9 +723,10 @@ mod tests {
     /// Defends against a future refactor swapping `AssemblyMode::Deterministic`
     /// or `SolverMode::Deterministic` for their `Parallel` counterparts —
     /// those produce tolerance-equivalent but not bit-equal results across
-    /// thread counts (per solver.rs:33-50). Reuses the cone fixture from
+    /// thread counts (per the `Parallel` docs of `reify_solver_elastic::SolverMode`
+    /// and `reify_solver_elastic::AssemblyMode`). Reuses the cone fixture from
     /// step-9. Mirrors `laplacian_smooth_is_deterministic_across_runs_with_same_input`
-    /// (laplacian.rs:619-658).
+    /// (laplacian.rs).
     #[test]
     fn elasticity_morph_is_deterministic_across_runs_with_same_input() {
         let mesh = VolumeMesh {

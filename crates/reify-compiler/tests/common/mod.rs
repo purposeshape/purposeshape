@@ -3,11 +3,21 @@
 //! Include in a test binary with `mod common;` at the top of the file.
 //! Helpers are `pub` so they are visible after `use common::{...}`.
 //!
-//! Most helpers have migrated to `reify_test_support`. This module retains only:
+//! Most helpers have migrated to `reify_test_support`. This module retains:
 //! - `compile_with_stdlib_helper` — delegates to `reify_test_support::compile_source_with_stdlib`
-//! - `assert_single_non_empty_label` — specific to unit collision diagnostic tests
 //! - `compile_errors` / `compile_errors_with_stdlib` — compile a project and return Error-severity diagnostics
+//! - `assert_prelude_collision_labels` — specific to unit collision diagnostic tests
+//! - `expect_scalar` / `expect_binop` — unwrap a `CompiledExpr` into its `Scalar` or `BinOp` shape
+//! - `stdlib_param_si_value` / `stdlib_let_si_value` — compile a one-cell `structure def S`
+//!   (typed `param` or untyped `let`) and return the cell's (si_value, dimension)
+//! - `units_module` / `assert_simple_unit` — read a named unit's dimension/factor/offset from
+//!   the cached `std/units` module
+//! - `stdlib_build_panic_message` — the panic message of a stdlib build that must fail
+//! - `assert_eq_rel` / `UNIT_EPSILON` — relative-tolerance float comparison and its default epsilon
+//! - `assert_trait_constraint_binop` — assert a trait's constraint default has an expected `BinOp` shape
+//! - `render` / `first_differing_line` — compare two compiles' full outputs (scenario C4)
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use reify_compiler::{CompiledModule, module_dag::ModuleResolver, stdlib_loader};
@@ -127,6 +137,20 @@ pub fn units_module() -> &'static CompiledModule {
         .expect("std/units module not found")
 }
 
+/// Drive the production stdlib build, `stdlib_loader::build_stdlib_modules`,
+/// on `sources` and return its panic message.
+///
+/// Panics (failing the test) if the build did NOT panic, or if the payload is
+/// neither `String` nor `&'static str`. Callers assert on the message CONTENT,
+/// so an unrelated build failure cannot satisfy them.
+#[allow(dead_code)] // used by some, but not all, test binaries that include this module
+#[track_caller]
+pub fn stdlib_build_panic_message(sources: &[(&str, &str)]) -> String {
+    reify_test_support::panic_message_of(|| {
+        stdlib_loader::build_stdlib_modules(sources);
+    })
+}
+
 /// Assert `a ≈ b` within `max(|a|, |b|) * rel_tol`.
 ///
 /// Uses the larger magnitude as the scale so the tolerance is robust when one
@@ -182,35 +206,56 @@ pub fn assert_simple_unit(
 ///
 /// Source compiled: `structure def S { param x : <param_type> = <literal> }`
 #[allow(dead_code)] // used by some, but not all, test binaries that include this module
+#[track_caller]
 pub fn stdlib_param_si_value(param_type: &str, literal: &str) -> (f64, DimensionVector) {
     let source = format!(
         "structure def S {{ param x : {} = {} }}",
         param_type, literal
     );
-    let module = compile_with_stdlib_helper(&source);
-    let errs: Vec<_> = module
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
+    single_cell_si_value(&source, compile_with_stdlib_helper, "x")
+}
+
+/// Compile a structure with a single untyped-`let` binding and return the
+/// value cell's (si_value, dimension) from its default expression.
+///
+/// Source compiled: `structure def S { let x = <quantity> }`
+///
+/// Uses `compile_source_with_stdlib_allow_parse_errors` rather than the plain
+/// `compile_source_with_stdlib` helper, which panics on a parse error before
+/// this function's own error assertion can report which probe was bad.
+#[allow(dead_code)] // used by some, but not all, test binaries that include this module
+#[track_caller]
+pub fn stdlib_let_si_value(quantity: &str) -> (f64, DimensionVector) {
+    let source = format!("structure def S {{ let x = {quantity} }}");
+    single_cell_si_value(
+        &source,
+        reify_test_support::compile_source_with_stdlib_allow_parse_errors,
+        "x",
+    )
+}
+
+/// Shared core of [`stdlib_param_si_value`] and [`stdlib_let_si_value`]:
+/// compiles `source` via `compile`, asserts a clean compile, and returns
+/// `member`'s `(si_value, dimension)` from its default expression in the `S`
+/// template.
+///
+/// Takes `compile` rather than an already-compiled module so `source` and the
+/// module it produces cannot drift apart — the two callers differ only in
+/// the source template they format and the compile helper they invoke; this
+/// is everything after that.
+#[track_caller]
+fn single_cell_si_value(
+    source: &str,
+    compile: impl FnOnce(&str) -> CompiledModule,
+    member: &str,
+) -> (f64, DimensionVector) {
+    let module = compile(source);
+    let errs = reify_test_support::errors_only(&module);
     assert!(
         errs.is_empty(),
-        "source `{}` produced errors: {:?}",
-        source,
-        errs
+        "source `{source}` produced errors: {errs:?}"
     );
-    let template = module
-        .templates
-        .iter()
-        .find(|t| t.name == "S")
-        .expect("S template not found");
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|c| c.id.member == "x")
-        .expect("x cell not found");
-    let expr = cell.default_expr.as_ref().expect("x has no default_expr");
-    expect_scalar(expr)
+    expect_scalar(reify_test_support::get_let_expr_in(&module, "S", member))
 }
 
 /// Extract an `(op, left, right)` triple from a `BinOp` expression.
@@ -360,4 +405,39 @@ pub fn assert_trait_constraint_binop(
         rhs_epsilon,
         coefficient_value
     );
+}
+
+/// The module's full `Debug` render, with each template's two unordered
+/// collections moved into ordered ones so two compiles render alike.
+#[allow(dead_code)] // used by some, but not all, test binaries that include this module
+pub fn render(module: &CompiledModule) -> String {
+    let mut module = module.clone();
+    let ordered: Vec<_> = module
+        .templates
+        .iter_mut()
+        .map(|template| {
+            let mut controlling: Vec<_> = std::mem::take(&mut template.structure_controlling)
+                .into_iter()
+                .collect();
+            controlling.sort();
+            let meta: BTreeMap<_, _> = std::mem::take(&mut template.meta).into_iter().collect();
+            (template.name.clone(), controlling, meta)
+        })
+        .collect();
+    format!("{module:#?}\n{ordered:#?}")
+}
+
+/// The first line at which two renders differ, as `(line number, kept,
+/// cleared)`. A render that has already ended shows `None` on that side, so a
+/// difference in length alone still names the first extra line.
+#[allow(dead_code)] // used by some, but not all, test binaries that include this module
+pub fn first_differing_line<'a>(
+    kept: &'a str,
+    cleared: &'a str,
+) -> Option<(usize, Option<&'a str>, Option<&'a str>)> {
+    let (mut kept, mut cleared) = (kept.lines(), cleared.lines());
+    (1..)
+        .map(|number| (number, kept.next(), cleared.next()))
+        .take_while(|(_, kept, cleared)| kept.is_some() || cleared.is_some())
+        .find(|(_, kept, cleared)| kept != cleared)
 }

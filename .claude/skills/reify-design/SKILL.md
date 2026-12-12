@@ -11,7 +11,7 @@ Help the user author parametric designs in `.ri` files. Be terse and focus on ge
 
 All paths below are relative to the Reify repo root (find it via the working directory or `git rev-parse --show-toplevel` if unsure).
 
-- **Language reference (authoritative):** `crates/reify-mcp/src/tools/chunks/*.md` — one file per topic: `structures`, `syntax`, `types`, `units`, `geometry`, `traits`, `parameters`, `constraints`, `enums`, `fields`, `occurrences`, `connect`, `collections`, `functions`, `guards`, `purposes`, `stdlib`. Read the relevant chunk when unsure — these are the same chunks the in-GUI assistant exposes via `reify_language_reference`.
+- **Language reference (authoritative):** `crates/reify-mcp/src/tools/chunks/*.md` — one file per topic: `structures`, `syntax`, `types`, `units`, `geometry`, `measurement`, `topology`, `traits`, `parameters`, `constraints`, `enums`, `fields`, `occurrences`, `connect`, `collections`, `functions`, `guards`, `purposes`, `solving`, `stdlib`. Read the relevant chunk when unsure — these are the same chunks the in-GUI assistant exposes via `reify_language_reference`.
 - **Examples:** `examples/*.ri`. Canonical patterns:
   - `m5_geometry_flange.ri` — `structure def ... : Rigid`, params with units, `cylinder` / `circular_pattern` / `difference`
   - `m8_units.ri`, `m8_materials.ri`, `m8_tolerancing.ri` — units, materials, tolerances
@@ -48,6 +48,7 @@ Things that are easy to get wrong (the embedded GUI prompt has old forms — the
 
 - **Declaration keyword:** `structure def Name`, `enum def Name`, `trait def Name`. Not bare `structure Name`.
 - **Identifiers:** `snake_case` for params/lets/ports/subs/values, `PascalCase` for structures/traits/types.
+- **`module` line:** not a free label but the file's location-derived path. For the file you run, that is its stem: `bracket.ri` → `module bracket`. When copying a file to a scratch name, update the line or keep the basename and vary the directory. A mismatch is `E_MODULE_PATH_MISMATCH` (exit 1). Full rule, including imported files: the `syntax` chunk, §"Module Declaration".
 - **Logic ops:** `and`, `or`, `not`, `implies`. Not `&&`, `||`, `!`.
 - **Conditional:** `if cond then a else b`. Not `if c { a } else { b }`.
 - **Quantities:** number + unit, no space — `80mm`, `90deg`, `2.5kg`, `1.5e-3m`. *Always* units on physical quantities.
@@ -67,24 +68,32 @@ One line per idiom. Worked, compile-gated exemplars live in `examples/best_pract
   difference two cylinders. (`tube` is base-at-z=0 and needs `inner_r < outer_r`;
   `box_centered` is an op-identical alias for `box`.) → `hollow_primitives.ri`
 - **Symmetric parts**: `mirror` returns a reflected copy — `let twin = union(g, mirror(g, plane_yz(0mm)))`.
-  Plane ctors take exactly one offset arg; the 7-arg scalar form needs a *dimensioned*
-  origin (`0mm`, never bare `0`), and `reify check` will not tell you when it doesn't.
+  Plane ctors take exactly one offset arg; the 3-arg form
+  `mirror(g, point3(0mm, 0mm, 0mm), dir(1, 0, 0))` needs a *dimensioned* origin (`0mm`, never
+  bare `0`) — a bare one is rejected at build. What stays quiet is a wrong-arity datum ctor:
+  it yields `undef`, and only the consuming op complains.
   → `symmetry_mirror.ri`
 - **Bolt circles**: `circular_pattern(hole, axis_z(point3(…)), n, 360deg)` — angle is the TOTAL
   sweep (step = total/count). Never construct geometry inside `generate` lambdas: silent `undef`
   under a green `check` (#5385); lambdas may only compute `point3`/scalar values.
   → `bolt_circle.ri`
+- **Pattern around a hole's axis / mirror about a face**: pass the feature's datum straight to
+  the op — `circular_pattern(peg, hole.axis, n, 360deg)`, `mirror(g, side.plane)` — never a
+  hand-rebuilt `axis_z(point3(…))` copy of its placement. Inside a `constraint`, let-bind the
+  datum first (spec §3.3.3, tracker #10160). → `feature_datum_as_op_arg.ri`
 - **Imports** resolve under `reify check` + GUI; `eval`/`build` are still single-file — keep
   eval/build entry files self-contained.
 - **Interference/clearance oracle exists — run it before shipping an assembly**:
   `intersects(a, b)`/`distance(a, b)` on let-bound geometry (low ceremony), or
-  `mechanism`/`snapshot`/`min_clearance` (assembly-grade). Eval/build only — `reify check`
-  reports these INDETERMINATE, which is expected. → `clearance_oracle.ri`; assembly-grade
-  worked example: `examples/tolerancing/vc_bolt_pattern_clearance.ri`.
-- **Discrete choices**: until CP-SAT is wired, `param s : Real = auto(free)` +
-  `constraint s*s == 1` (s = ±1). Note `auto` is a binding *value* — `auto s : Real` is a
-  parse error — and strict `auto` goes `undef` here because two roots defeat the uniqueness
-  re-solve. → `discrete_choice.ri`
+  `mechanism`/`snapshot`/`min_clearance` (assembly-grade). `reify check` realizes geometry,
+  so it answers BOTH forms — gate clearance under it. Only a kernel-less surface (an
+  OCCT-less build, or an in-process `Engine::new(.., None)`) reports them INDETERMINATE.
+  → `clearance_oracle.ri`; assembly-grade worked example:
+  `examples/tolerancing/vc_bolt_pattern_clearance.ri`.
+- **Discrete choices**: keep a binary choice in the model as a `Bool` auto read by a
+  constraint — `param b : Bool = auto(free)`, `let s = if b then 1.0 else -1.0`,
+  `constraint s*s == 1`. Note `auto` is a binding *value* — `auto s : Real` is a parse error.
+  → `discrete_choice.ri`
 - **Turning an arc-measure ratio into an angle — and why the `* 1rad`**:
   `let theta : Angle = (s/r) * 1rad` enters Angle, `theta / 1rad` leaves; arc length is
   `r * theta / 1rad`. No-space literal only (`1 rad` is a parse error). Not optional:
@@ -95,11 +104,28 @@ One line per idiom. Worked, compile-gated exemplars live in `examples/best_pract
   (declares `rad`, computes `rad^2`) — unannotated, or inside the call as `atan((o/a) * 1rad)`,
   it is silent instead. Both readings typecheck, so the wrong one is silent. `omega = 2*pi * f * 1rad` is a
   separate class (2π rad/cycle; no `cycle` unit). → `angle_crossings.ri`
+- **Why a part came out 1000x too big — what units geometry arguments take**: every
+  length-semantic argument carries one (`box(20mm, 20mm, 10mm)`, never `box(20, 20, 10)`;
+  bare `0` is not exempt), while `scale` factors and counts stay bare. A direction is a
+  `dir(x, y, z)`: its components are bare, and a dimensioned one is rejected.
+  → `dimensioned_arguments.ri`
+- **Give a material its stiffness or density, set a speed or acceleration limit, write a
+  `param` default — and why a plain number is not accepted there**: the slot takes a unit of
+  its own dimension (`youngs_modulus: 200GPa`, `param t : Length = 5mm`). Inside a `fn`,
+  write `300.0 * 1mm / 1s`, not `300mm/s`. → `dimensioned_construction.ri`
+- **Directions — a joint axis, a face normal, which way to point a load**: write a
+  `Direction` as `dir(x, y, z)` (unit, dimensionless, signed), or project one (`axis.dir`,
+  `plane.normal`); `-d`, `5mm * d`, `dot`, `cross` need no conversion, and `vector(d)` is the
+  one explicit way back to `Vector3<Dimensionless>`. A `vec3(…)` at a direction slot is a
+  check error. → `directions.ri`
 
-A green `reify check` is weaker than it looks: geometry-argument dimension errors and
-wrong-arity datum constructors (`plane_yz(0mm, 0mm)`, `axis_z(vec3(…))`) produce no
-check-time diagnostic at all — the first silently fails at build, the second evaluates to
-`undef`. Run `reify eval` before believing a geometry expression is right.
+A green `reify check` is weaker than it looks, and the failure mode is the EXIT CODE
+rather than silence: for several classes of geometry error `check` prints `error:` lines on
+stderr and still exits **0** with "All constraints satisfied." underneath them. So read
+check's stderr, and gate on `reify eval`, never on `check`'s exit status alone. Which
+constructors fall on which side of that split is owned by
+`crates/reify-mcp/src/tools/chunks/units.md` §"Dimensioned Geometry Arguments" → "Which
+command catches it", whose SYNC ledger also records which half an executable test pins.
 
 ## Workflow
 
@@ -113,10 +139,12 @@ When extending an existing `.ri` file:
 
 ### 2. Iterate visually
 
-Reify ships a GUI with a debug MCP for visual verification. Two launch scripts (both auto-set `LD_LIBRARY_PATH` for OCCT's bundled libs):
+Reify ships a GUI with a debug MCP for visual verification. Two launch scripts (both auto-set `LD_LIBRARY_PATH` for OCCT's bundled libs, prepend `/opt/reify-deps/tbb-pin` ahead of any inherited `LD_LIBRARY_PATH`; `reify-gui` itself defaults `WEBKIT_DISABLE_DMABUF_RENDERER=1`, and exporting `0` opts out; both refuse fast with no display — `REIFY_GUI_SKIP_PREFLIGHT=1` bypasses):
 
-- **Dev (HMR + debug MCP):** `scripts/run-gui-dev.sh <file.ri>` — vite on `:1420`, debug MCP on `127.0.0.1:${REIFY_DEBUG_PORT:-3939}`. Set `REIFY_DEBUG_PORT` per worktree to avoid port collisions. Use this when iterating.
-- **Release:** `scripts/run-gui.sh <file.ri>` — what end users will see.
+- **Dev (HMR + debug MCP):** `scripts/run-gui-dev.sh [file.ri]` — vite on `:${REIFY_VITE_PORT:-1420}`, debug MCP on `127.0.0.1:${REIFY_DEBUG_PORT:-3939}`. Set `REIFY_DEBUG_PORT` per worktree to avoid port collisions, and set `REIFY_VITE_PORT` to run a second dev session while :1420 is taken. Use this when iterating.
+- **Release:** `scripts/run-gui.sh [file.ri]` — what end users will see.
+
+With no file, either script opens `reify-gui` on the launcher Start view (Open/New/Recent).
 
 If `reify` is built: `reify gui --debug <file.ri>` (alias `reify gui-debug <file.ri>`).
 
@@ -181,7 +209,7 @@ repeating.
      doesn't yet know the right answer;
    - drop it in `examples/best_practices/`.
 
-4. **Add its INDEX.md row — not optional.** `examples_smoke.rs`'s
+4. **Add its INDEX.md row — not optional.** `crates/reify-compiler/tests/harness_compilation_surface/examples_smoke.rs`'s
    `best_practices_index_matches_corpus_directory` fails the build if a corpus
    file has no index entry, or an entry names a missing file. File and row land
    in one commit.
@@ -190,9 +218,9 @@ repeating.
    ```sh
    cargo test -p reify-compiler --test harness_compilation_surface examples_smoke::
    ```
-   Also run `reify eval` on the new file, not just `reify check` — check is
-   silent about several classes of geometry error (see the note at the end of
-   the idiom index).
+   Also run `reify eval` on the new file, not just `reify check` — check can
+   exit 0 with geometry errors sitting on its stderr (see the note at the end
+   of the idiom index).
 
 **A file that cannot reach a clean compile must NOT be added.** The corpus is
 compile-gated by construction, and an exemplar that doesn't work is worse than

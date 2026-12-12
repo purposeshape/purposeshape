@@ -15,8 +15,8 @@ wiring greps = paths below; empty-value sentinel = `Value::Undef` / `None` / `(0
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| `enum Finish` / `structure def Color` (both-fields) / `Appearance` / `trait Visual` parse | grammar-fixture `docs/prds/v0_6/fixtures/appearance_surface.ri` → `tree-sitter parse --quiet` exit 0, **0 ERROR nodes** | **PASS** |
-| same surface type-checks (no `unresolved type`/`unresolved name`) | `reify check docs/prds/v0_6/fixtures/appearance_surface.ri` → exit 0, "All constraints satisfied." | **PASS** |
+| `enum Finish` / `structure def Color` (both-fields) / `Appearance` / `trait Visual` parse | grammar-fixture `tests/prd-gate/fixtures/appearance_surface.ri` → `tree-sitter parse --quiet` exit 0, **0 ERROR nodes** | **PASS** |
+| same surface type-checks (no `unresolved type`/`unresolved name`) | `reify check tests/prd-gate/fixtures/appearance_surface.ri` → exit 0, "All constraints satisfied." | **PASS** |
 | nested ctor defaults (`Appearance(color: Color(named:…, r:…))`) + qualified-enum default (`Finish.Satin`) + trait param default (`Visual{appearance=Appearance()}`) | same fixture exercises all; precedents `io.ri:131` (`STEPVersion.AP214`), `io_formats.ri:19` (`DisplayStyle()`), `materials_mechanical.ri:48` (`TemperatureDependent` trait default) | **PASS** |
 | new module loadable before materials_mechanical | `stdlib_loader.rs:56` registers materials_mechanical; α inserts `materials_appearance` registration earlier (producer:task-α, this leaf) | **PASS (self, wired by α)** |
 
@@ -38,6 +38,26 @@ wiring greps = paths below; empty-value sentinel = `Value::Undef` / `None` / `(0
 | 4 library materials exist as `: ElasticMaterial` structures | `grep:materials_fea.ri:154` (Steel), `:192` (Al), `:230` (Ti), `:271` (ABS) | **PASS** |
 | structure member-default eval to **non-`Undef`** (editorial appearance) | `MaterialPropertyProvenance` member defaults are the in-tree precedent (`materials_fea.ri:160-183`) | **PASS (field-population)** |
 | `Visual` trait + `Appearance`/`Color` types in scope | producer:task-α (upstream); `Visual` member added via `: ElasticMaterial + Visual` (multi-trait, PASS above) | **producer-upstream (α)** |
+
+> **CORRECTION 2026-09-03 (#6877) — the presets' declared bound is now `: DampedMaterial + Visual`;
+> both γ rows still resolve PASS and neither is downgraded.** #6877 added a `Damped` mixin trait
+> (`loss_factor : Real`) and the named intersection `trait DampedMaterial : ElasticMaterial + Damped {}`
+> (`materials_fea.ri:224`); the four presets now declare `: DampedMaterial + Visual` at
+> `materials_fea.ri:272` (Steel), `:329` (Al), `:386` (Ti), `:446` (ABS).
+>
+> - The first row's claim — the 4 library materials "exist as `: ElasticMaterial` structures" — stays
+>   **literally true**, because `DampedMaterial` *refines* `ElasticMaterial` and conformance is
+>   transitive: every preset still satisfies `ElasticMaterial` (and `ConstitutiveLaw` through it).
+> - The third row's capability — a multi-trait `: A + B` bound carrying the `Visual` member — is if
+>   anything **more strongly demonstrated** now, since the presets exercise a *refined* intersection
+>   bound rather than a bare two-trait list.
+> - The `grep:` anchors in the first two rows (`:154`, `:192`, `:230`, `:271`, and `:160-183` for
+>   `MaterialPropertyProvenance`, which today sits at `:79-83`) are **2026-06-24 dated provenance that
+>   has since drifted**. Grep the named symbol rather than trusting the number.
+>
+> The rows above are **preserved verbatim as the record of what was gated on 2026-06-24** — this is a
+> dated snapshot, not a live status board, so no evidence cell or verdict is edited and no re-gate is
+> implied.
 
 ## δ — 3MF per-body color egress (LEAF / integration gate)
 

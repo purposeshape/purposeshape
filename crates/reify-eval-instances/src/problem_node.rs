@@ -1,0 +1,853 @@
+//! What an instance tells a solve, computed from source alone (PRD 5.6
+//! item 5): from the definition's member table, the braces its declarer
+//! wrote and the arguments it wrote. Nothing is evaluated: no cell, guard,
+//! count or definition list is read, so a solve can learn the problem
+//! before it decides an unknown a guard may read. Guards and constraint
+//! numbers come from [`crate::placement`], as the instance's do.
+//!
+//! A problem it cannot list whole is refused, never listed in part: an
+//! unknown the member table marks unlisted answers `Unbuilt::Unknown`, and
+//! an unknown, constraint, objective or child at or below an alternative,
+//! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
+//!
+//! An instance made by an expression lists its problem as any instance
+//! does: each parameter it was made with is given, under no guard, so it is
+//! no unknown, and its constraints read it from outside. An instance a cell
+//! opens from a value is declared as a made one, and follows.
+//!
+//! A purpose only checks (PRD 5.6 item 10): nothing at or below a purpose
+//! instance belongs to any owner's problem, by path and by construction,
+//! with nothing filtered here. A problem lists only members that give a
+//! verdict, objectives, unknowns and children that are subs or
+//! collections, so neither an application nor its purpose's constraints
+//! are listed; reify-eval-source's `can_read` leaves an application's
+//! value arguments and the purpose's reads out of what the applier's
+//! constraints read; and a purpose instance is given no solve of its
+//! applier's. An instance a purpose's expression makes keeps its own
+//! problem and solve.
+//!
+//! The kind is every instance's fixed child `problem`, bound to its
+//! instance's table, definition, arguments and braces, or the arguments it
+//! was made with; it declares no children, and its result follows from
+//! those bindings alone.
+
+use reify_core::{DefinitionName, PathName};
+use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
+use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
+
+use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::constraint_form::ConstraintForm;
+use crate::core_seam;
+use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, TABLE};
+use crate::failure::{InstanceFailure, Unbuilt};
+use crate::given_arguments::GivenArguments;
+use crate::kind_ids;
+use crate::made_arguments::MadeArguments;
+use crate::placement::{Placement, each_member};
+use crate::problem::{
+    ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
+    ProblemObjective, ProblemUnknown, UnknownAt,
+};
+use crate::step_map;
+use crate::table_site::TableSite;
+use crate::written_arguments::{WrittenArgument, WrittenArguments};
+use crate::written_braces::WrittenBraces;
+
+pub(crate) struct ProblemKind;
+
+impl Kind for ProblemKind {
+    type Out = Problem;
+    const ID: KindId = kind_ids::PROBLEM;
+    const VERSION: u32 = 6;
+
+    async fn run(cx: &Cx) -> Produced<Problem> {
+        match listed(cx).await {
+            Ok(Ok(problem)) => core_seam::value(problem),
+            Ok(Err(failure)) => core_seam::failed(Self::ID, &failure),
+            Err(answered) => answered,
+        }
+    }
+
+    fn content(out: &Problem) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// The problem of the instance whose bindings `cx` reads, or what the body
+/// answers where a binding failed.
+async fn listed(cx: &Cx) -> Result<Result<Problem, InstanceFailure>, Produced<Problem>> {
+    let table = core_seam::need::<MemberTable, _>(cx, &Ref::binding(TABLE)).await?;
+    let definition = core_seam::need::<DefinitionName, _>(cx, &Ref::binding(DEFINITION)).await?;
+    let written = core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
+    let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
+    let braces = core_seam::optional::<WrittenBraces, _>(cx, &Ref::binding(BRACES)).await?;
+    Ok(problem_of(
+        &definition,
+        &table,
+        GivenArguments::of(written.as_deref(), made.as_deref()),
+        braces.as_deref(),
+    ))
+}
+
+/// The problem of an instance of `definition`, whose member table is
+/// `table`, given `arguments`, written by its declarer or made with, and
+/// `braces` by its declarer; a root is given neither.
+fn problem_of(
+    definition: &DefinitionName,
+    table: &MemberTable,
+    arguments: Option<GivenArguments<'_>>,
+    braces: Option<&WrittenBraces>,
+) -> Result<Problem, InstanceFailure> {
+    let braces_table = braces.map(|braces| &braces.table);
+    if table
+        .reads()
+        .unlisted
+        .iter()
+        .chain(braces_table.into_iter().flat_map(|t| &t.reads().unlisted))
+        .next()
+        .is_some()
+    {
+        return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
+    }
+    let mut listing = Listing {
+        problem: Problem::default(),
+        arguments,
+    };
+    listing.table(table, TableSite::Definition(definition))?;
+    if let Some(braces) = braces {
+        listing.table(
+            &braces.table,
+            TableSite::Braces {
+                writer: &braces.writer,
+            },
+        )?;
+    }
+    listing.problem.outside = outside(table, arguments, braces);
+    Ok(listing.problem)
+}
+
+/// A problem as its tables are walked.
+struct Listing<'a> {
+    problem: Problem,
+    /// The arguments the instance's parameters were given.
+    arguments: Option<GivenArguments<'a>>,
+}
+
+impl Listing<'_> {
+    /// Lists what `table`, written at `site`, holds; its constraints are
+    /// numbered among the table's own.
+    fn table(&mut self, table: &MemberTable, site: TableSite<'_>) -> Result<(), InstanceFailure> {
+        let mut constraints = 0;
+        let mut failure = None;
+        each_member(
+            table,
+            site,
+            &Placement::default(),
+            &mut |member, placement| {
+                if failure.is_none()
+                    && let Err(found) = self.member(member, placement, site, &mut constraints)
+                {
+                    failure = Some(found);
+                }
+            },
+        );
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn member(
+        &mut self,
+        member: &Member,
+        placement: &Placement,
+        site: TableSite<'_>,
+        constraints: &mut u64,
+    ) -> Result<(), InstanceFailure> {
+        let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
+        let written = argument_unknowns::of_member(member, placement, site);
+        let listed = member.unknown
+            || member.kind.gives_verdict()
+            || member.objective.is_some()
+            || child
+            || !written.is_empty();
+        if listed && placement.in_alternative {
+            return Err(InstanceFailure::NoKindSupplied {
+                member: member.kind,
+                under_guard: true,
+            });
+        }
+        let guards: Vec<GuardAt> = placement
+            .under(site, member.guard)
+            .into_iter()
+            .map(GuardAt::own)
+            .collect();
+        if member.kind.gives_verdict() {
+            let at = if site.in_braces() {
+                step_map::braces_constraint(*constraints)
+            } else {
+                step_map::constraint(*constraints)
+            };
+            *constraints += 1;
+            self.problem.constraints.push(ProblemConstraint {
+                at,
+                guards: guards.clone(),
+                shape: ConstraintForm::of(member).shape(),
+            });
+        }
+        if let Some(sense) = member.objective {
+            let unit = member
+                .unit
+                .ok_or(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))?;
+            self.problem.objectives.push(ProblemObjective {
+                sense,
+                unit: site.unit(unit),
+                guards: guards.clone(),
+            });
+        }
+        let Some(name) = &member.name else {
+            return Ok(());
+        };
+        if member.unknown {
+            self.named_unknown(member, name, guards.clone())?;
+        }
+        if child {
+            self.child(member, name, guards)?;
+        }
+        self.problem
+            .unknowns
+            .extend(written.iter().map(argument_unknown));
+        Ok(())
+    }
+
+    /// The named unknown `member`, called `name`: a typed `let`'s always,
+    /// and a parameter's unless its declarer gives it unguarded or it was
+    /// made with an argument. A parameter given under a guard is listed
+    /// with that guard: while the guard is false it keeps its own default
+    /// `auto`.
+    fn named_unknown(
+        &mut self,
+        member: &Member,
+        name: &PathName,
+        guards: Vec<GuardAt>,
+    ) -> Result<(), InstanceFailure> {
+        let given = match self.arguments.filter(|_| member.parameter) {
+            None => None,
+            Some(GivenArguments::Made(made)) if made.for_parameter(name).is_some() => {
+                return Ok(());
+            }
+            Some(GivenArguments::Made(_)) => None,
+            Some(GivenArguments::Written(written)) => written.for_parameter(name),
+        };
+        let given_under = match given {
+            None => None,
+            Some(
+                WrittenArgument::Guarded { guard, .. }
+                | WrittenArgument::Unknown { guard: Some(guard) },
+            ) => Some(GuardAt::own(step_map::braces_guard(guard.index))),
+            Some(
+                WrittenArgument::Unit { .. }
+                | WrittenArgument::Unknown { guard: None }
+                | WrittenArgument::NoUnit { guard: None },
+            ) => return Ok(()),
+            Some(WrittenArgument::NoUnit { guard: Some(_) }) => {
+                return Err(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit));
+            }
+            Some(WrittenArgument::SeveralGuarded) => {
+                return Err(InstanceFailure::NoKindSupplied {
+                    member: member.kind,
+                    under_guard: true,
+                });
+            }
+        };
+        self.problem.unknowns.push(ProblemUnknown {
+            at: UnknownAt::Member(step_map::member(name)),
+            guards,
+            given_under,
+        });
+        Ok(())
+    }
+
+    /// The child `member`, a sub or a collection called `name`, as data.
+    fn child(
+        &mut self,
+        member: &Member,
+        name: &PathName,
+        guards: Vec<GuardAt>,
+    ) -> Result<(), InstanceFailure> {
+        let no_kind = InstanceFailure::NoKindSupplied {
+            member: member.kind,
+            under_guard: false,
+        };
+        let DeclaredType::Definition(definition) = &member.declared_type else {
+            return Err(no_kind);
+        };
+        let instances = match (member.kind, &member.collection) {
+            (MemberKind::Sub, _) => ChildInstances::One {
+                arguments: member.arguments.clone(),
+                braces: member.braces.clone(),
+            },
+            (_, Some(CollectionMember::List)) => ChildInstances::Counted {
+                count: step_map::count(name),
+            },
+            (_, Some(CollectionMember::Keyed(entries))) => ChildInstances::Keyed(
+                entries
+                    .iter()
+                    .map(|entry| KeyedChild {
+                        key: entry.key.clone(),
+                        arguments: entry.arguments.clone(),
+                        braces: entry.braces.clone(),
+                    })
+                    .collect(),
+            ),
+            _ => return Err(no_kind),
+        };
+        self.problem.children.push(ProblemChild {
+            member: name.clone(),
+            definition: definition.clone(),
+            guards,
+            instances,
+        });
+        Ok(())
+    }
+}
+
+/// The unknown `written` is, present under the guards of the member it is
+/// written in or for and its own braces guard.
+fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
+    let own_guard = written.written_under.clone().map(|steps| GuardAt { steps });
+    ProblemUnknown {
+        at: UnknownAt::Argument(written.site.clone()),
+        guards: written
+            .guards
+            .iter()
+            .cloned()
+            .map(GuardAt::own)
+            .chain(own_guard)
+            .collect(),
+        given_under: None,
+    }
+}
+
+/// What the constraints of an instance with `table` and `braces` can read
+/// from outside: each parameter `arguments` give that they read, and the
+/// names of the braces' writer they read.
+fn outside(
+    table: &MemberTable,
+    arguments: Option<GivenArguments<'_>>,
+    braces: Option<&WrittenBraces>,
+) -> OutsideReads {
+    let read = |parameter: &PathName| {
+        table.reads().inside.parameters.contains(parameter.as_str())
+            || braces.is_some_and(|braces| {
+                let inside = &braces.table.reads().inside;
+                inside.parameters.contains(parameter.as_str())
+            })
+    };
+    OutsideReads {
+        arguments: arguments
+            .map(|arguments| arguments.parameters().into_iter().filter(read).collect())
+            .unwrap_or_default(),
+        writer: braces
+            .map(|braces| braces.table.reads().inside.writer.iter().cloned().collect())
+            .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
+    use reify_eval_source::{Argument, DefinitionList, MemberKind, Sense};
+
+    use super::problem_of;
+    use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::given_arguments::GivenArguments;
+    use crate::made_arguments::{MadeArgument, MadeArguments};
+    use crate::problem::{
+        ChildInstances, ConstraintShape, GuardAt, Problem, ProblemUnknown, UnknownAt,
+    };
+    use crate::step_map;
+    use crate::test_support::{
+        arguments_changed, compiled, in_entry, member_of, member_step, written_by,
+    };
+    use crate::unit_key;
+
+    /// Scenario S1's model, with declarers that give `gap` unguarded,
+    /// `auto`, and `auto` under a guard, and a guarded constraint.
+    const SOURCE: &str = "structure def Vent { param w : Length   constraint w >= 2mm }\n\
+         structure def Beam { param len : Length   param k : Length = auto   constraint len + k \
+         == 50mm }\n\
+         structure def Asm {\n    param thick : Bool = true   param n : Int = 2   param span : \
+         Length = 40mm\n    param note : Length = 1mm   param gap : Length = auto\n    let base \
+         : Length = auto\n    sub b : Beam where thick { len = auto }\n    sub vents : \
+         List<Vent>\n    constraint vents.count == n\n    constraint base >= span\n    \
+         constraint gap >= 1mm\n    minimize base\n    constraint base <= 100mm where thick\n}\n\
+         structure def Top {\n    param s : Length = 30mm\n    sub asm : Asm { span = self.s   \
+         note = self.s   gap = 3mm where self.s > 10mm   constraint base <= self.s * 2 }\n}\n\
+         structure def Given { sub asm : Asm { gap = 3mm } }\n\
+         structure def GivenAuto { sub asm : Asm { gap = auto } }\n\
+         structure def GuardedAuto { param c : Bool = true   sub asm : Asm { gap = auto where \
+         self.c } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    /// The problem of the instance of `definition` that the sub `sub` of
+    /// `declarer` declares; of a root of `definition` with no declarer.
+    fn problem(
+        definitions: &DefinitionList,
+        definition: &str,
+        declarer: Option<(&str, &str)>,
+    ) -> Result<Problem, InstanceFailure> {
+        let table = &definitions
+            .get(&in_entry(definition))
+            .unwrap_or_else(|| panic!("the source defines {definition}"))
+            .members;
+        let (arguments, braces) = match declarer {
+            Some((declarer, sub)) => {
+                let (arguments, braces) = written_by(definitions, declarer, sub);
+                (Some(arguments), braces)
+            }
+            None => (None, None),
+        };
+        problem_of(
+            &in_entry(definition),
+            table,
+            arguments.as_ref().map(GivenArguments::Written),
+            braces.as_ref(),
+        )
+    }
+
+    /// `Holder`, applying a purpose with `applications` written last: one
+    /// application's value argument reads its own unknown `w`, another's
+    /// `cap`, a parameter `Top` gives an argument.
+    fn holder_source(applications: &str) -> String {
+        format!(
+            "structure def Bracket {{ param t : Length = 3mm   constraint t >= 1mm }}\n\
+             purpose thin_below(subject : Structure, limit : Length) {{ constraint subject.t \
+             < limit }}\n\
+             structure def Holder {{ sub b : Bracket   param w : Length = auto   param cap : \
+             Length = 4mm   constraint w >= 1mm   {applications} }}\n\
+             structure def Top {{ sub h : Holder {{ cap = 3mm }} }}\n"
+        )
+    }
+
+    /// A purpose only checks (PRD 5.6 item 10): applying one changes no
+    /// problem, by path. Neither the applier's problem, at a root or below
+    /// `Top`, nor its subject's lists an application, its value arguments
+    /// or what they read, so each equals its problem without the lines.
+    #[test]
+    fn an_application_and_what_its_arguments_read_are_in_no_problem() {
+        let applying = compiled(&holder_source(
+            "purpose thin_below(self.b, w)   purpose thin_below(b, cap)",
+        ));
+        let applications = applying
+            .get(&in_entry("Holder"))
+            .expect("the source defines Holder")
+            .members
+            .iter()
+            .filter(|member| member.kind == MemberKind::AppliedPurpose && member.applied.is_some())
+            .count();
+        assert_eq!(applications, 2, "both applications are well formed");
+        let not_applying = compiled(&holder_source(""));
+        for (definition, declarer) in [
+            ("Holder", None),
+            ("Holder", Some(("Top", "h"))),
+            ("Bracket", Some(("Holder", "b"))),
+        ] {
+            let problem_in = |definitions| {
+                problem(definitions, definition, declarer).unwrap_or_else(|failure| {
+                    panic!("{definition}'s problem below {declarer:?} is built: {failure:?}")
+                })
+            };
+            assert_eq!(
+                problem_in(&applying),
+                problem_in(&not_applying),
+                "{definition} below {declarer:?}"
+            );
+        }
+    }
+
+    fn of_asm(declarer: &str) -> Problem {
+        problem(&compiled(SOURCE), "Asm", Some((declarer, "asm")))
+            .unwrap_or_else(|failure| panic!("Asm's problem is built: {failure:?}"))
+    }
+
+    fn unknown_at<'p>(problem: &'p Problem, at: &UnknownAt) -> Option<&'p ProblemUnknown> {
+        problem.unknowns.iter().find(|unknown| unknown.at == *at)
+    }
+
+    fn argument_site(member: &str, key: Option<&str>, parameter: &str) -> UnknownAt {
+        let anchor = AutoAnchor::Member {
+            name: name(member),
+            key: key.map(PathKey::new),
+        };
+        UnknownAt::Argument(
+            AutoSite::new(anchor, vec![AutoSiteSegment::Argument(name(parameter))])
+                .expect("one segment"),
+        )
+    }
+
+    #[test]
+    fn the_unknowns_are_listed_with_the_guards_they_are_present_under() {
+        let problem = of_asm("Top");
+        let base = unknown_at(&problem, &UnknownAt::Member(member_step("base")))
+            .expect("the named unknown `base` is listed");
+        assert!(base.guards.is_empty());
+        assert_eq!(base.given_under, None);
+        let len = unknown_at(&problem, &argument_site("b", None, "len"))
+            .expect("the braces argument `len = auto` of `b` is listed by its auto site");
+        assert_eq!(len.guards, [GuardAt::own(step_map::guard(0))]);
+        assert!(
+            unknown_at(&problem, &UnknownAt::Member(member_step("k"))).is_none(),
+            "Beam's `k` is the unknown of `b`'s own problem"
+        );
+        assert_eq!(problem.unknowns.len(), 3, "{:?}", problem.unknowns);
+    }
+
+    #[test]
+    fn a_keyed_entrys_auto_argument_is_listed_with_its_key() {
+        let definitions = compiled(
+            "structure def Vent { param w : Length = 1mm }\n\
+             structure def Manifold {\n    param big : Bool = true\n    sub vents : Keyed<Vent> \
+             where big {\n        \"a\" => { w = auto }\n    }\n}\n",
+        );
+        let problem = problem(&definitions, "Manifold", None).expect("Manifold's problem");
+        let w = unknown_at(&problem, &argument_site("vents", Some("a"), "w"))
+            .expect("the entry's `w = auto` is listed with its key");
+        assert_eq!(w.guards, [GuardAt::own(step_map::guard(0))]);
+    }
+
+    #[test]
+    fn an_auto_parameter_is_listed_unless_its_declarer_gives_it_unguarded() {
+        let gap = UnknownAt::Member(member_step("gap"));
+        let guarded = of_asm("Top");
+        let given = unknown_at(&guarded, &gap).expect("`gap`, given under a guard, is listed");
+        assert_eq!(
+            given.given_under,
+            Some(GuardAt::own(step_map::braces_guard(0)))
+        );
+        assert!(unknown_at(&of_asm("Given"), &gap).is_none());
+        assert!(
+            unknown_at(&of_asm("GivenAuto"), &gap).is_none(),
+            "the `auto` the declarer writes is the writer's unknown"
+        );
+        let root = problem(&compiled(SOURCE), "Asm", None).expect("a root's problem");
+        let own = unknown_at(&root, &gap).expect("a root's `gap` is its own unknown");
+        assert_eq!(own.given_under, None);
+    }
+
+    #[test]
+    fn an_auto_argument_under_a_guard_is_the_writers_unknown_and_else_the_receivers() {
+        let gap = UnknownAt::Member(member_step("gap"));
+        let receiver = of_asm("GuardedAuto");
+        let own = unknown_at(&receiver, &gap)
+            .expect("while the guard is false, `gap` keeps its own default `auto`");
+        assert_eq!(
+            own.given_under,
+            Some(GuardAt::own(step_map::braces_guard(0)))
+        );
+        let writer =
+            problem(&compiled(SOURCE), "GuardedAuto", None).expect("GuardedAuto's problem");
+        let written = unknown_at(&writer, &argument_site("asm", None, "gap"))
+            .expect("while the guard holds, `gap` is the writer's unknown");
+        assert_eq!(
+            written.guards,
+            [GuardAt {
+                steps: vec![member_step("asm"), step_map::braces_guard(0)]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_guarded_argument_with_no_unit_for_an_auto_parameter_refuses_the_problem() {
+        let definitions = compiled(SOURCE);
+        let (_, braces) = written_by(&definitions, "Top", "asm");
+        let table = &definitions.get(&in_entry("Asm")).expect("Asm").members;
+        let no_unit: [fn(&mut Argument); 2] = [
+            |argument| argument.unit = None,
+            |argument| argument.guard.as_mut().expect("`gap` is guarded").unit = None,
+        ];
+        for change in no_unit {
+            let arguments = arguments_changed(&definitions, "Top", "asm", "gap", change);
+            assert_eq!(
+                problem_of(
+                    &in_entry("Asm"),
+                    table,
+                    Some(GivenArguments::Written(&arguments)),
+                    braces.as_ref()
+                )
+                .err(),
+                Some(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))
+            );
+        }
+    }
+
+    #[test]
+    fn the_constraints_are_numbered_as_the_instance_numbers_them_with_their_guards() {
+        let problem = of_asm("Top");
+        let at: Vec<_> = problem
+            .constraints
+            .iter()
+            .map(|constraint| constraint.at.clone())
+            .collect();
+        assert_eq!(
+            at,
+            [
+                step_map::constraint(0),
+                step_map::constraint(1),
+                step_map::constraint(2),
+                step_map::braces_constraint(0),
+            ]
+        );
+        assert_eq!(
+            problem.constraints[2].guards,
+            [GuardAt::own(step_map::guard(1))]
+        );
+        assert!(
+            !at.contains(&step_map::arguments()),
+            "the verdict on arguments never bears"
+        );
+    }
+
+    #[test]
+    fn an_objective_is_listed_with_its_sense_and_unit() {
+        let definitions = compiled(SOURCE);
+        let problem = problem(&definitions, "Asm", Some(("Top", "asm"))).expect("Asm's problem");
+        let objective = definitions
+            .get(&in_entry("Asm"))
+            .expect("Asm")
+            .members
+            .iter()
+            .find(|member| member.kind == MemberKind::Objective)
+            .and_then(|member| member.unit)
+            .expect("Asm's objective has a unit");
+        assert_eq!(problem.objectives.len(), 1);
+        assert_eq!(problem.objectives[0].sense, Sense::Minimize);
+        assert_eq!(
+            problem.objectives[0].unit,
+            unit_key::of(&in_entry("Asm"), objective)
+        );
+        assert!(problem.objectives[0].guards.is_empty());
+    }
+
+    #[test]
+    fn the_outside_reads_are_the_arguments_and_writer_names_a_constraint_can_read() {
+        let problem = of_asm("Top");
+        assert_eq!(problem.outside.arguments, [name("span"), name("gap")]);
+        assert_eq!(problem.outside.writer, [name("s")]);
+    }
+
+    /// Leo's ruling of 2026-12-01 (Q-I3): what an argument makes is its
+    /// writer's, even where the receiving parameter's default may make one.
+    #[test]
+    fn an_argument_replacing_a_default_that_makes_an_instance_is_not_read() {
+        let definitions = compiled(
+            "structure def Flange { param d : Length   constraint d >= 5mm }\n\
+             structure def Motor {\n    param shaft_d : Length = auto\n    constraint shaft_d \
+             >= 4mm\n    param mount : Flange = Flange(d: 6mm)\n}\n\
+             structure def RigA { sub m : Motor { mount = Flange(d: shaft_d) } }\n",
+        );
+        let problem = problem(&definitions, "Motor", Some(("RigA", "m"))).expect("m's problem");
+        assert!(
+            problem.outside.arguments.is_empty(),
+            "{:?}",
+            problem.outside
+        );
+    }
+
+    #[test]
+    fn the_children_are_listed_as_data() {
+        let definitions = compiled(SOURCE);
+        let problem = problem(&definitions, "Asm", Some(("Top", "asm"))).expect("Asm's problem");
+        let names: Vec<&str> = problem
+            .children
+            .iter()
+            .map(|child| child.member.as_str())
+            .collect();
+        assert_eq!(names, ["b", "vents"]);
+        let b = &problem.children[0];
+        assert_eq!(b.definition, in_entry("Beam"));
+        assert_eq!(b.guards, [GuardAt::own(step_map::guard(0))]);
+        let ChildInstances::One { arguments, braces } = &b.instances else {
+            panic!("`b` is one instance: {:?}", b.instances);
+        };
+        assert_eq!(arguments, &member_of(&definitions, "Asm", "b").arguments);
+        assert!(arguments[0].unknown);
+        assert!(braces.is_some());
+        let vents = &problem.children[1];
+        assert_eq!(vents.definition, in_entry("Vent"));
+        assert!(vents.guards.is_empty());
+        assert_eq!(
+            vents.instances,
+            ChildInstances::Counted {
+                count: step_map::count(&name("vents"))
+            }
+        );
+    }
+
+    /// `auto`s written as constructor calls' arguments: in a `let`'s value,
+    /// guarded or not, in a guarded sub's call-form argument, and in a
+    /// constraint, which rule F gives no anchor.
+    const CONSTRUCTOR_AUTOS: &str = "structure def Plate { param t : Length   let ok = t >= 0mm }\n\
+         structure def Widget { param p : Plate }\n\
+         structure def Made { let d = Plate(t: auto) }\n\
+         structure def Guarded { param c : Bool = true   let x = Plate(t: auto) where c }\n\
+         structure def Holder { param c : Bool = true   sub w = Widget(p: Plate(t: auto)) where \
+         c }\n\
+         structure def Loose { constraint Plate(t: auto).ok }\n";
+
+    /// The site, `member#0.t` or `member.argument#0.t`, of the `auto` given
+    /// `t` by the call at chain `[0]` that `member`'s own expression, or its
+    /// argument `argument`, writes.
+    fn constructor_site(member: &str, argument: Option<&str>) -> UnknownAt {
+        let anchor = AutoAnchor::Member {
+            name: name(member),
+            key: None,
+        };
+        let segments = argument
+            .map(|argument| AutoSiteSegment::Argument(name(argument)))
+            .into_iter()
+            .chain([
+                AutoSiteSegment::Chain(CallChain::new(vec![0]).expect("one index")),
+                AutoSiteSegment::Argument(name("t")),
+            ])
+            .collect();
+        UnknownAt::Argument(
+            AutoSite::new(anchor, segments).expect("each chain followed by its argument"),
+        )
+    }
+
+    #[test]
+    fn a_constructor_auto_with_an_anchor_is_listed_at_its_site_under_its_members_guards() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        let unknowns = |definition: &str| {
+            problem(&definitions, definition, None)
+                .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
+                .unknowns
+        };
+        let guarded = |at: UnknownAt| ProblemUnknown {
+            at,
+            guards: vec![GuardAt::own(step_map::guard(0))],
+            given_under: None,
+        };
+        assert_eq!(
+            unknowns("Made"),
+            [ProblemUnknown {
+                at: constructor_site("d", None),
+                guards: vec![],
+                given_under: None,
+            }]
+        );
+        assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);
+        assert_eq!(
+            unknowns("Holder"),
+            [guarded(constructor_site("w", Some("p")))]
+        );
+    }
+
+    #[test]
+    fn a_constructor_auto_with_no_anchor_refuses_the_problem() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        assert_eq!(
+            problem(&definitions, "Loose", None).err(),
+            Some(InstanceFailure::NotBuilt(Unbuilt::Unknown)),
+            "a constraint's constructor `auto` has no anchor"
+        );
+    }
+
+    #[test]
+    fn what_an_alternative_holds_refuses_the_problem() {
+        let definitions = compiled(
+            "structure def Alt {\n    param c : Bool = true\n    where c { let a : Length = 1mm \
+             } else { let u : Length = auto }\n}\n\
+             structure def Checked {\n    param c : Bool = true\n    where c { let a : Length = \
+             1mm } else { constraint 2mm >= 1mm }\n}\n",
+        );
+        for (definition, member) in [
+            ("Alt", MemberKind::Cell),
+            ("Checked", MemberKind::Constraint),
+        ] {
+            assert_eq!(
+                problem(&definitions, definition, None).err(),
+                Some(InstanceFailure::NoKindSupplied {
+                    member,
+                    under_guard: true
+                }),
+                "{definition}"
+            );
+        }
+    }
+
+    /// An instance made by an expression lists its problem: a parameter it
+    /// was made with is given, unguarded, so it is no unknown, and its
+    /// constraints read it from outside; one it was not made with keeps
+    /// its own default.
+    #[test]
+    fn a_made_instance_lists_its_problem_with_its_made_parameters_given() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length = auto   param w : Length = auto   param \
+             note : Length = 1mm   constraint t + w >= 3mm }\n",
+        );
+        let table = &definitions
+            .get(&in_entry("Plate"))
+            .expect("the source defines Plate")
+            .members;
+        let made = MadeArguments::new(
+            ["t", "note"]
+                .map(|name| MadeArgument {
+                    parameter: PathName::new(name).expect("an identifier"),
+                    value: reify_ir::Value::Int(1),
+                    undefined: None,
+                })
+                .to_vec(),
+        );
+        let problem = problem_of(
+            &in_entry("Plate"),
+            table,
+            Some(GivenArguments::Made(&made)),
+            None,
+        )
+        .expect("a made instance lists its problem");
+        assert_eq!(
+            problem.unknowns,
+            [ProblemUnknown {
+                at: UnknownAt::Member(member_step("w")),
+                guards: Vec::new(),
+                given_under: None,
+            }]
+        );
+        assert_eq!(
+            problem.outside.arguments,
+            [PathName::new("t").expect("an identifier")]
+        );
+    }
+
+    /// Each constraint is listed with what it gives: one verdict, or a
+    /// forall block's per element of a collection or of a range or list
+    /// of values, as the instance declares it. A count constraint gives
+    /// its collection's count cell, and is no constraint listed.
+    #[test]
+    fn a_constraint_is_listed_with_its_shape() {
+        let definitions = compiled(
+            "structure def Vent { param w : Length = 3mm }\n\
+             structure def Asm { param n : Int = 2   sub vents : List<Vent>   constraint \
+             vents.count == n   constraint n >= 1   forall v in vents : constraint v.w > 2mm   \
+             forall i in 0..n : constraint i < 5   forall w in [1mm, 3mm] : constraint w > 0mm \
+             }\n",
+        );
+        let shapes: Vec<ConstraintShape> = problem(&definitions, "Asm", None)
+            .expect("Asm lists its problem")
+            .constraints
+            .iter()
+            .map(|constraint| constraint.shape)
+            .collect();
+        assert_eq!(
+            shapes,
+            [
+                ConstraintShape::Verdict,
+                ConstraintShape::OverCollection,
+                ConstraintShape::OverValues,
+                ConstraintShape::OverValues,
+            ]
+        );
+    }
+}

@@ -8,97 +8,73 @@
 //!   non-empty line against the `path :: kind :: text` grammar. This test
 //!   asserts existence + grammar, not emptiness either way.
 //!
-//!   The committed baseline was EMPTY (the §6.4 zero-residual-debt end state)
-//!   until task #6087 added the §8.1 lane δ-A recognizer — an
-//!   `#[allow(…dead_code…)]` attribute whose trailing rationale defers the
-//!   work. That lane surfaced a pre-existing population of 14 findings which
-//!   fingerprint (line-number-erased, deduped) to the 5 committed entries, and
-//!   they were seeded in the same diff as a SHRINK-ONLY grandfather set.
-//!   §6.6's ratchet cannot grow, so those entries can only be burned down: when
-//!   an underlying comment is re-pointed at a live task or the deferred work
-//!   lands, its baseline line is deleted. Every seeded entry was hand-inspected
-//!   as a genuine deferral; none is a false positive. Three kinds are
-//!   represented, per §8.3's lane-independent taxonomy: one `orphaned` (cites a
-//!   `done` task), one `malformed-cite` (the legacy `task NNNN` form), and three
-//!   `untracked` (no cite at all).
+//!   The baseline is STRUCTURAL-ONLY by construction: it is generated
+//!   DB-absent, so it carries only kinds the structural lane emits
+//!   (`reify_audit::ptodo::STRUCTURAL_KINDS`), and any liveness or inverse
+//!   kind is rejected here. Rationale: PRD §19. Read its contents from the
+//!   file, never from this doc.
 //!
 //! (A′) **`validate_*`** — always-on, hermetic unit tests that drive crafted
 //!   content through the shared `validate_baseline_content` validator, so the
 //!   grammar/taxonomy/sort rules have real coverage independent of whatever the
-//!   committed baseline happens to contain (they were written while it was
-//!   empty and stay meaningful now that it is not).
+//!   committed baseline happens to contain.
 //!
-//! (B) **`live_findings_are_within_baseline`** — on-demand, `#[ignore]`.
-//!   Runs `ptodo::check` over the real working tree and asserts every live
-//!   source-marker fingerprint is a member of the committed baseline set
-//!   (`live ⊆ baseline`).  Graceful skip if the repo root or git is unavailable;
-//!   requires `REIFY_PTODO_TASKS_DB` for the liveness lane (see the test doc).
-//!   Mirrors the `baseline_report_freshness` pattern.
+//!   The live-set-versus-baseline check itself is NOT here: it is scenario (a)
+//!   of `tests/infra/test_reify_audit_ptodo.sh`, which runs the generator
+//!   DB-absent and compares in both directions (PRD §19).
 //!
 //! (C) **`generator_emits_scan_evidence_*`** — always-on, hermetic. Runs the
 //!   real `ptodo-baseline-gen` binary over staged tempdir git fixtures and pins
 //!   the §6.6 scan-evidence contract it emits on stderr
-//!   (`@@PTODO_SCAN@@ files_scanned=<N> markers_examined=<M>`): exactly one such
-//!   line per run, carrying the REAL counts, never leaking onto stdout, and
-//!   still emitted when the tree is clean and stdout is empty. Graceful-skip if
-//!   `git` is unavailable.
+//!   (`@@PTODO_SCAN@@ files_scanned=<N> markers_examined=<M> tasks_db=<mode>`):
+//!   exactly one such line per run, carrying the REAL counts, never leaking
+//!   onto stdout, and still emitted when the tree is clean and stdout is empty.
+//!   The `tasks_db` token reports whether the status lanes ran: `present` when
+//!   an explicit `--fused-memory-url` served the run's task statuses, `absent`
+//!   without that flag, whatever `$FUSED_MEMORY_URL` or a local tasks.db
+//!   offers (the DB-absent mode PRD §19 requires of the ratchet).
+//!   Graceful-skip if `git` is unavailable.
 //!
 //! (D) **fixture git-env hygiene** — always-on. Pins that the two fixture
 //!   command builders (C) drives the real binary through strip every
-//!   `reify_audit::git_env::REPO_REDIRECT_VARS` entry, and replays (C) under a
+//!   `reify_git_env::REPO_REDIRECT_VARS` entry, and replays (C) under a
 //!   real ambient hook git environment. Rationale lives in
-//!   `reify_test_support::git_env`; not restated here.
+//!   `reify_git_env`; not restated here.
 //!
 //! User-observable signal:
-//!   `cargo test -p reify-audit --test ptodo_baseline`               (A + A′ + C + D)
-//!   `cargo test -p reify-audit --test ptodo_baseline -- --ignored`  (A + A′ + B + C + D)
+//!   `cargo test -p reify-audit --test ptodo_baseline`   (A + A′ + C + D)
 //!
-//! On (B) failure — regenerate the baseline with the canonical generator
-//! (`src/bin/ptodo-baseline-gen.rs`). It is the SINGLE source of truth: it maps
-//! `ptodo::check` findings through the SAME `ptodo::fingerprint` this test uses,
-//! so generation and the ratchet check can never drift (PRD §6.6). Do NOT hand-
-//! derive fingerprints with `sed`/`jq` — a second derivation reintroduces the
-//! drift this design exists to prevent.
+//! Regenerating the baseline — use the canonical generator
+//! (`src/bin/ptodo-baseline-gen.rs`), DB-absent, in any worktree. It is the
+//! SINGLE source of truth: it maps `ptodo::check` findings through the SAME
+//! `Finding::fingerprint` the ratchet uses, so generation and the ratchet check
+//! can never drift (PRD §6.6). Do NOT hand-derive fingerprints with `sed`/`jq`.
+//! Passing no `--fused-memory-url` is what makes the run DB-absent.
 //!   ```text
-//!   REIFY_PTODO_TASKS_DB=/home/leo/src/reify/.taskmaster/tasks/tasks.db \
-//!     cargo run -p reify-audit --bin ptodo-baseline-gen -- \
-//!       --project-root /home/leo/src/reify \
-//!     > crates/reify-audit/ptodo-baseline.txt
+//!   cargo run --release -p reify-audit --bin ptodo-baseline-gen -- \
+//!     --project-root . > crates/reify-audit/ptodo-baseline.txt
 //!   ```
-//!   `REIFY_PTODO_TASKS_DB` must point at the real `tasks.db` so the β liveness
-//!   lane runs and orphaned/unknown-id residue is captured as a SUPERSET (a task
-//!   worktree's `.taskmaster/` is untracked, so without it the lane degrades to
-//!   structural-only).
 
 mod common;
 
-use reify_audit::ptodo::{fingerprint, is_allowlisted, is_g_allow_finding, is_swept_ext};
-use std::collections::HashSet;
+use common::mcp_mock::MockServer;
+use common::task_store;
+use reify_audit::ptodo::{STRUCTURAL_KINDS, is_allowlisted, is_swept_ext};
+use serde_json::json;
 use std::path::Path;
 use std::process::Command;
 
-/// Resolve the path to `ptodo-baseline.txt`:
-///   CARGO_MANIFEST_DIR = `crates/reify-audit` → `./ptodo-baseline.txt`
+use reify_test_support::test_package;
+
+/// `crates/reify-audit/ptodo-baseline.txt`.
 fn baseline_path() -> std::path::PathBuf {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    Path::new(manifest_dir).join("ptodo-baseline.txt")
+    test_package::manifest_dir().join("ptodo-baseline.txt")
 }
 
-/// Resolve the repo root from `CARGO_MANIFEST_DIR`:
-///   `crates/reify-audit` → two `.parent()` → repo root
-fn repo_root() -> std::path::PathBuf {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    Path::new(manifest_dir)
-        .parent()
-        .expect("crates/reify-audit has a parent (crates/)")
-        .parent()
-        .expect("crates/ has a parent (repo root)")
-        .to_path_buf()
-}
-
-/// Valid `kind` tokens per the §8.3 finding taxonomy.
-const VALID_KINDS: &[&str] =
-    &["untracked", "malformed-cite", "phantom-tracking", "bare-ignore", "orphaned", "unknown-id"];
+/// The one command that regenerates the baseline DB-absent (PRD §19): it
+/// passes no `--fused-memory-url`, so no status source is opened.
+const REGEN_DB_ABSENT: &str = "cargo run --release -p reify-audit --bin ptodo-baseline-gen \
+                               -- --project-root . > crates/reify-audit/ptodo-baseline.txt";
 
 // -----------------------------------------------------------------------
 // (A) Always-on well-formedness test
@@ -125,13 +101,16 @@ fn check_baseline_line(line: &str) -> Result<(), String> {
         return Err("empty kind field".to_string());
     }
     if fp_text.is_empty() {
-        // The no-colon fingerprint() branch emits exactly this shape; rejecting it
-        // here is what keeps such a finding out of the committed baseline.
+        // An all-whitespace detail fingerprints to exactly this shape; rejecting
+        // it here is what keeps such a finding out of the committed baseline.
         return Err("empty text field".to_string());
     }
-    // kind ∈ §8.3 taxonomy.
-    if !VALID_KINDS.contains(&fp_kind) {
-        return Err(format!("unknown kind {fp_kind:?}; valid kinds={VALID_KINDS:?}"));
+    if !STRUCTURAL_KINDS.contains(&fp_kind) {
+        return Err(format!(
+            "kind {fp_kind:?} is not a structural kind {STRUCTURAL_KINDS:?}; the \
+             baseline is structural-only by construction (PRD §19), so liveness and \
+             inverse kinds never enter it. Regenerate it DB-absent: {REGEN_DB_ABSENT}"
+        ));
     }
     // path has a swept extension …
     if !is_swept_ext(fp_path) {
@@ -149,11 +128,10 @@ fn check_baseline_line(line: &str) -> Result<(), String> {
 /// are strictly sorted ascending (which also forbids duplicates). Returns
 /// `Err(reason)` on the first violation.
 ///
-/// An EMPTY input remains valid — it is the §6.4 zero-residual end state, and
-/// the shrink-only ratchet's goal. It is no longer the CURRENT state: task
-/// #6087 seeded 5 grandfathered lane δ-A entries. Because this is pure, the
-/// grammar/taxonomy/sort rules have real, permanent coverage via the
-/// `validate_*` unit tests below regardless of the committed content.
+/// A line's `kind` must be one of `STRUCTURAL_KINDS` (PRD §19). An EMPTY input
+/// is valid — the §6.4 zero-residual end state. Because this is pure, the
+/// grammar/taxonomy/sort rules have permanent coverage via the `validate_*`
+/// unit tests below regardless of the committed content.
 fn validate_baseline_content(content: &str) -> Result<(), String> {
     let mut prev: Option<&str> = None;
     for (lineno, line) in content.lines().enumerate() {
@@ -177,14 +155,12 @@ fn validate_baseline_content(content: &str) -> Result<(), String> {
 
 /// Asserts that `ptodo-baseline.txt` EXISTS and is well-formed
 /// (`validate_baseline_content`): every non-empty line is a `path :: kind ::
-/// text` triple with a §8.3-taxonomy `kind` on a swept, non-allowlisted source
+/// text` triple with a structural `kind` on a swept, non-allowlisted source
 /// `path`, and the lines are strictly sorted ascending with no duplicates.
 ///
 /// An empty baseline PASSES — it is the §6.4 "zero residual debt" success state,
 /// not a failure. This test asserts existence + well-formedness, NOT emptiness
-/// in either direction; the grammar rules themselves stay covered, whatever the
-/// committed file contains, by the `validate_*` unit tests below. The committed
-/// file currently carries the 5 lane δ-A entries seeded by task #6087.
+/// in either direction.
 #[test]
 fn baseline_is_well_formed() {
     let path = baseline_path();
@@ -192,11 +168,7 @@ fn baseline_is_well_formed() {
     assert!(
         path.exists(),
         "ptodo-baseline.txt not found at {path:?}.\n\
-         Generate it with the canonical generator:\n\
-         REIFY_PTODO_TASKS_DB=/home/leo/src/reify/.taskmaster/tasks/tasks.db \\\n\
-           cargo run -p reify-audit --bin ptodo-baseline-gen -- \\\n\
-             --project-root /home/leo/src/reify \\\n\
-           > crates/reify-audit/ptodo-baseline.txt"
+         Generate it DB-absent with the canonical generator:\n{REGEN_DB_ABSENT}"
     );
 
     let content = std::fs::read_to_string(&path)
@@ -211,26 +183,21 @@ fn baseline_is_well_formed() {
 }
 
 // NOTE (task #6087, amendment): there is deliberately NO test here asserting
-// that a specific lane δ-A entry is PRESENT in the committed baseline. Such a
-// test cannot provide the recognizer-regression coverage it would appear to —
-// it reads a static file the same commit authored, and the §6.6 ratchet is a
-// SUBSET oracle (`live ⊆ baseline`), so a recognizer that stops firing shrinks
-// the live set and leaves both green. The only state it detects is someone
-// editing the baseline, which is exactly the shrink-only burn-down flow the
-// ratchet exists to allow. Real regression coverage for the δ-A user-observable
-// signal lives in `check_allow_dead_code_deferral_lane` (tests/ptodo.rs), which
-// drives `ptodo::check` end-to-end against a seeded `done` cite and asserts the
-// High `orphaned:` summary.
+// that a specific lane δ-A entry is PRESENT in the committed baseline. It would
+// read a static file the same commit authored, so the only state it could
+// detect is someone editing the baseline. Recognizer regressions are caught
+// elsewhere: scenario (a) of tests/infra/test_reify_audit_ptodo.sh is
+// two-directional (PRD §19), so a baseline line whose recognizer stops firing
+// reds there as stale; and `check_allow_dead_code_deferral_lane`
+// (tests/ptodo.rs) drives `ptodo::check` end-to-end against a seeded `done`
+// cite and asserts the High `orphaned:` summary.
 
 // -----------------------------------------------------------------------
 // (A′) Synthetic-content coverage for the well-formedness rules
 //
 // These hermetic unit tests drive crafted content straight through the SAME
 // `validate_baseline_content` validator, so every grammar/taxonomy/sort rule has
-// real coverage that does not depend on what the committed file contains. They
-// were written while the baseline was empty — when `baseline_is_well_formed`
-// alone would have exercised only the `path.exists()` branch — and they remain
-// the permanent home of that coverage now that it is not.
+// real coverage that does not depend on what the committed file contains.
 // -----------------------------------------------------------------------
 
 #[test]
@@ -242,9 +209,53 @@ fn validate_accepts_empty_baseline() {
 
 #[test]
 fn validate_accepts_wellformed_sorted_triples() {
-    let good = "crates/reify-eval/src/dispatcher.rs :: orphaned :: #4592 status=done: x\n\
+    let good = "crates/reify-eval/src/dispatcher.rs :: malformed-cite :: // TODO(task 4592): x\n\
                 crates/reify-eval/src/engine_eval.rs :: untracked :: // TODO: y\n";
     assert!(validate_baseline_content(good).is_ok(), "well-formed sorted content must pass");
+}
+
+/// A DB-dependent kind never enters the baseline, even on an otherwise
+/// well-formed line: the kind is the only defect in each fixture, and the
+/// rejection must name it.
+#[test]
+fn validate_rejects_db_dependent_kinds() {
+    for kind in [
+        "orphaned",
+        "unknown-id",
+        "parked-on-anchor",
+        "g-allow-orphaned",
+        "g-allow-unknown-id",
+        "task-cites-deleted-path",
+        "task-cites-renamed-path",
+        "task-cites-deprecated-dir",
+    ] {
+        let line = format!("crates/x/y.rs :: {kind} :: #1234 status=done: x\n");
+        match validate_baseline_content(&line) {
+            Ok(()) => panic!("a `{kind}` line must be rejected; line={line:?}"),
+            Err(e) => assert!(
+                e.contains(kind),
+                "the rejection must name `{kind}`; got {e:?}"
+            ),
+        }
+    }
+}
+
+/// Over-narrowing guard, green on arrival: every structural kind stays
+/// accepted. The literal list is this test's independent oracle.
+#[test]
+fn validate_accepts_every_structural_kind() {
+    for kind in [
+        "untracked",
+        "malformed-cite",
+        "phantom-tracking",
+        "bare-ignore",
+    ] {
+        let line = format!("crates/x/y.rs :: {kind} :: x\n");
+        assert!(
+            validate_baseline_content(&line).is_ok(),
+            "a `{kind}` line must be accepted; line={line:?}"
+        );
+    }
 }
 
 #[test]
@@ -255,7 +266,7 @@ fn validate_rejects_wrong_field_count() {
 
 #[test]
 fn validate_rejects_empty_text_field() {
-    // Exactly the shape the no-colon fingerprint() branch emits — it must be
+    // Exactly the shape an all-whitespace detail fingerprints to — it must be
     // rejected so such a finding can never silently enter the baseline.
     assert!(validate_baseline_content("crates/x/y.rs :: untracked :: \n").is_err());
 }
@@ -289,179 +300,24 @@ fn validate_rejects_unsorted_or_duplicate() {
     assert!(validate_baseline_content(duplicate).is_err(), "duplicate lines must fail");
 }
 
-// -----------------------------------------------------------------------
-// (B) On-demand convergence test
-// -----------------------------------------------------------------------
-
-/// On-demand: run `ptodo::check` over the real repo and assert every live
-/// source-marker fingerprint is ∈ the committed baseline (a subset check —
-/// `live ⊆ baseline`).
-///
-/// **Task-DB requirement.** `ptodo::check` opens its OWN task DB via
-/// `tasks_db_path(project_root)`, which honors the `REIFY_PTODO_TASKS_DB`
-/// override (it does NOT read `ctx.conn`/`ctx.task_metadata` — those are
-/// P1/P2/P5 inputs the PTODO lanes ignore). For the β liveness lane to run,
-/// point `REIFY_PTODO_TASKS_DB` at the real `tasks.db`:
-///
-/// ```text
-/// REIFY_PTODO_TASKS_DB=/home/leo/src/reify/.taskmaster/tasks/tasks.db \
-///   cargo test -p reify-audit --test ptodo_baseline -- --ignored
-/// ```
-///
-/// Without it (e.g. a task worktree whose `.taskmaster/` is untracked) the
-/// liveness lane degrades to STRUCTURAL-only. The subset check stays SOUND
-/// either way: the committed baseline is generated WITH the DB (a superset of
-/// orphaned/unknown-id + structural fingerprints), so a structural-only live
-/// set is still a subset. Liveness convergence is only meaningfully exercised
-/// when the DB is supplied.
-///
-/// Graceful-skip if:
-/// - The baseline file does not exist (not yet generated).
-/// - `git` is not available (CI environments without a full checkout).
-/// - The repo root cannot be determined.
-///
-/// On failure: regenerate the baseline with the canonical generator (see the
-/// module doc), then re-run this test.
-#[ignore = "on-demand convergence check; run via --ignored. Requires a real \
-    repo checkout with git and, for the liveness lane, REIFY_PTODO_TASKS_DB \
-    pointed at the real tasks.db. Graceful-skip when env is unavailable."]
-#[test]
-fn live_findings_are_within_baseline() {
-    // Graceful-skip if baseline not yet generated.
-    let bp = baseline_path();
-    if !bp.exists() {
-        eprintln!(
-            "ptodo_baseline: skipping convergence test — baseline file not found at {bp:?}"
-        );
-        return;
-    }
-
-    // Graceful-skip if git is not available.
-    let git_ok = std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_ok();
-    if !git_ok {
-        eprintln!("ptodo_baseline: skipping convergence test — git not available");
-        return;
-    }
-
-    let root = repo_root();
-
-    // Graceful-skip if this does not look like a real repo.
-    if !root.join(".git").exists() && !root.join(".git").is_file() {
-        eprintln!(
-            "ptodo_baseline: skipping convergence test — {root:?} is not a git repo"
-        );
-        return;
-    }
-
-    // Load the committed baseline into a HashSet<String>.
-    let baseline_content = std::fs::read_to_string(&bp)
-        .unwrap_or_else(|e| panic!("failed to read {bp:?}: {e}"));
-    let baseline: HashSet<String> = baseline_content
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|l| l.to_string())
-        .collect();
-
-    // Run ptodo::check over the real working tree.
-    //
-    // `conn` (in-memory), `jc`, and `task_metadata` are INERT placeholders: the
-    // PTODO lanes read none of them. The β liveness lane opens its own task DB
-    // via `tasks_db_path(project_root)` (honoring REIFY_PTODO_TASKS_DB; see the
-    // test doc), so liveness classification depends on that env var, NOT on this
-    // empty `conn`. With the DB absent the lane degrades to structural-only and
-    // the subset check below still holds against the (superset) baseline.
-    use reify_audit::{AuditContext, MockJCodemunchOps, RealGitOps};
-    use rusqlite::Connection;
-    use std::collections::HashMap;
-
-    let git = RealGitOps::new(root.clone());
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
-    let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext {
-        project_root: root.clone(),
-        conn: &conn,
-        git: &git,
-        jcodemunch: &jc,
-        task_metadata: HashMap::new(),
-        target_task_id: None,
-        window: None,
-        now: None,
-        producer_branch: None,
-    };
-
-    let findings = reify_audit::ptodo::check(&ctx);
-
-    // Map every finding through fingerprint() and assert membership.
-    //
-    // Restrict the convergence check to findings representable in the
-    // source-marker baseline grammar (the same boundary `baseline_is_well_formed`
-    // enforces): a swept, non-allowlisted SOURCE PATH key and a §8.3 taxonomy
-    // kind. The α structural and β liveness lanes are path-keyed (`task_id` = the
-    // swept file), so they pass this gate. The ζ inverse lane, by contrast, emits
-    // `task-cites-deleted-path` findings keyed by TASK ID (e.g. `task_id = "2560"`)
-    // with a kind outside the baseline taxonomy — a task-DB-metadata hygiene
-    // class, not source-marker debt. Such findings can NEVER appear in
-    // `ptodo-baseline.txt` (they would fail `baseline_is_well_formed`'s swept-ext
-    // and kind-taxonomy assertions), so demanding their membership here would be a
-    // category error that no well-formed baseline could satisfy. They remain
-    // surfaced by the `reify-audit --pattern PTODO` binary and are remediated via
-    // task-metadata curation; they are simply out of scope for the source-marker
-    // baseline ratchet this test guards.
-    let mut violations: Vec<String> = Vec::new();
-    for f in &findings {
-        if !is_swept_ext(&f.task_id) {
-            // ζ inverse findings are keyed by TASK ID (not a swept path) —
-            // excluded from the source-marker baseline (they would fail the
-            // swept-ext and kind-taxonomy assertions in baseline_is_well_formed).
-            continue;
-        }
-        if is_g_allow_finding(f) {
-            // G-allow advisory findings (g-allow-orphaned / g-allow-unknown-id)
-            // are path-keyed (.rs files) so they pass the is_swept_ext gate, but
-            // their kind strings are outside VALID_KINDS — a regen including them
-            // would fail baseline_is_well_formed's kind check. Exclude explicitly,
-            // mirroring the ζ exclusion above and the ptodo-baseline-gen filter.
-            continue;
-        }
-        let fp = fingerprint(f);
-        if !baseline.contains(&fp) {
-            violations.push(fp);
-        }
-    }
-
-    assert!(
-        violations.is_empty(),
-        "{} live PTODO finding(s) are not in the committed baseline:\n{}\n\n\
-         Regenerate the baseline with the canonical generator (it reuses the \
-         SAME ptodo::fingerprint, so it cannot drift from this check):\n\
-         REIFY_PTODO_TASKS_DB=/home/leo/src/reify/.taskmaster/tasks/tasks.db \\\n\
-           cargo run -p reify-audit --bin ptodo-baseline-gen -- \\\n\
-             --project-root /home/leo/src/reify \\\n\
-           > crates/reify-audit/ptodo-baseline.txt",
-        violations.len(),
-        violations.join("\n"),
-    );
-}
-
 // ---------------------------------------------------------------------------
 // (C) Generator scan-evidence contract (task #6241, PRD §6.6)
 //
 // `ptodo-baseline-gen` emits, on STDERR, one machine-readable line per run:
 //
-//     @@PTODO_SCAN@@ files_scanned=<N> markers_examined=<M>
+//     @@PTODO_SCAN@@ files_scanned=<N> markers_examined=<M> tasks_db=<mode>
 //
 // That line is the RUN evidence the §6.6 vacuity floor in
-// tests/infra/test_reify_audit_ptodo.sh keys on. These tests drive the real
+// tests/infra/test_reify_audit_ptodo.sh keys on, and its `tasks_db` token is
+// the DB-absent evidence the same scenario's second floor keys on (PRD §19).
+// These tests drive the real
 // binary over hermetic git fixtures and pin the contract end to end: the line
 // exists, carries the REAL counts (not a constant), stays off stdout (stdout is
 // the baseline stream — a leak would corrupt the next regen), and is emitted
 // even when the tree is clean and stdout is empty.
 //
-// Rationale lives in docs/prds/reify-audit-ptodo-detector.md §6.6 and is
-// deliberately not restated here.
+// Rationale lives in docs/prds/reify-audit-ptodo-detector.md §6.6 and §19 and
+// is deliberately not restated here.
 // ---------------------------------------------------------------------------
 
 /// Assemble a comment marker at RUNTIME so this test source never self-matches
@@ -471,12 +327,17 @@ fn untracked_marker(body: &str) -> String {
     format!("// {}{}: {body}\n", "TO", "DO")
 }
 
+/// A marker citing task `id` canonically, assembled at runtime like
+/// [`untracked_marker`].
+fn cited_marker(id: u32, body: &str) -> String {
+    format!("// {}{}(#{id}): {body}\n", "TO", "DO")
+}
+
 /// A `git` command targeting the fixture repo at `root`.
 ///
 /// Built through the shared `git -C <root>` constructor, as this crate's
-/// sibling git-fixture test binaries are. The rule lives in
-/// [`reify_audit::git_env`] and the failure mode it prevents in
-/// [`reify_test_support::git_env`]; neither is restated here.
+/// sibling git-fixture test binaries are. The rule and the failure mode it
+/// prevents live in [`reify_git_env`]; neither is restated here.
 fn fixture_git_cmd(root: &Path) -> Command {
     common::git_env::git_cmd(root)
 }
@@ -513,20 +374,21 @@ fn staged_fixture(files: &[(&str, String)]) -> tempfile::TempDir {
     dir
 }
 
-/// The real generator binary aimed at `root`, with `REIFY_PTODO_TASKS_DB`
-/// removed (the β liveness lane then degrades fail-soft, which is what a
-/// hermetic fixture wants).
+/// The real generator binary aimed at `root`, with no `--fused-memory-url` and
+/// the ambient `FUSED_MEMORY_URL` removed, so no live task store can reach the
+/// run and its status lanes stay unread, which is what a hermetic fixture
+/// wants.
 ///
-/// Sanitized DIRECTLY rather than built through [`reify_audit::git_env`]'s
+/// Sanitized DIRECTLY rather than built through [`reify_git_env`]'s
 /// `git -C <root>` constructor: the program here is a reify binary that runs
 /// git internally, not git itself, which is the other-shape case
-/// [`reify_test_support::git_env::sanitize`] sanctions.
+/// [`reify_git_env::sanitize`] sanctions.
 fn generator_cmd(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ptodo-baseline-gen"));
+    let mut cmd = Command::new(test_package::bin_exe("ptodo-baseline-gen"));
     cmd.arg("--project-root")
         .arg(root)
-        .env_remove("REIFY_PTODO_TASKS_DB");
-    reify_audit::git_env::sanitize(&mut cmd);
+        .env_remove("FUSED_MEMORY_URL");
+    reify_git_env::sanitize(&mut cmd);
     cmd
 }
 
@@ -537,7 +399,17 @@ fn run_generator(root: &Path) -> std::process::Output {
         .expect("ptodo-baseline-gen spawns")
 }
 
-/// Extract the single `@@PTODO_SCAN@@` line's counters from `stderr`, asserting
+/// The fields of one `@@PTODO_SCAN@@` line.
+#[derive(Debug)]
+struct ScanEvidence {
+    files_scanned: usize,
+    markers_examined: usize,
+    /// The `tasks_db=` token's value. OPTIONAL in the grammar: only the two
+    /// counters are required (§6.6 EXTENSIBILITY).
+    tasks_db: Option<String>,
+}
+
+/// Extract the single `@@PTODO_SCAN@@` line's fields from `stderr`, asserting
 /// there is EXACTLY one such line and that both REQUIRED fields are well formed.
 ///
 /// Mirrors the PRD §6.6 grammar rules exactly, so the two consumers of this
@@ -550,7 +422,7 @@ fn run_generator(root: &Path) -> std::process::Output {
 ///     stays backward compatible and cannot turn this contract test RED.  Only a
 ///     MISSING required field (`files_scanned` / `markers_examined`) or an
 ///     unparseable value panics.
-fn parse_scan_line(stderr: &str) -> (usize, usize) {
+fn parse_scan_line(stderr: &str) -> ScanEvidence {
     let lines: Vec<&str> = stderr
         .lines()
         .filter(|l| l.contains("@@PTODO_SCAN@@"))
@@ -567,6 +439,7 @@ fn parse_scan_line(stderr: &str) -> (usize, usize) {
         .unwrap_or_else(|| panic!("scan line must start with the bare token: {line:?}"));
     let mut files: Option<usize> = None;
     let mut markers: Option<usize> = None;
+    let mut tasks_db: Option<String> = None;
     for field in rest.split_whitespace() {
         if let Some(v) = field.strip_prefix("files_scanned=") {
             files = Some(v.parse().unwrap_or_else(|e| {
@@ -576,14 +449,18 @@ fn parse_scan_line(stderr: &str) -> (usize, usize) {
             markers = Some(v.parse().unwrap_or_else(|e| {
                 panic!("markers_examined must be an integer ({v:?}): {e}")
             }));
+        } else if let Some(v) = field.strip_prefix("tasks_db=") {
+            tasks_db = Some(v.to_string());
         }
         // else: an unrecognised token is an ADDITIVE extension of the grammar —
         // ignored by contract, never a failure (PRD §6.6).
     }
-    (
-        files.unwrap_or_else(|| panic!("scan line lacks files_scanned: {line:?}")),
-        markers.unwrap_or_else(|| panic!("scan line lacks markers_examined: {line:?}")),
-    )
+    ScanEvidence {
+        files_scanned: files.unwrap_or_else(|| panic!("scan line lacks files_scanned: {line:?}")),
+        markers_examined: markers
+            .unwrap_or_else(|| panic!("scan line lacks markers_examined: {line:?}")),
+        tasks_db,
+    }
 }
 
 /// (C1) The generator emits the §6.6 scan-evidence line on stderr with the REAL
@@ -615,7 +492,11 @@ fn generator_emits_scan_evidence_with_real_counts() {
     );
 
     // (i)+(ii) exactly one well-formed scan line, carrying the real counts.
-    let (files_scanned, markers_examined) = parse_scan_line(&stderr);
+    let ScanEvidence {
+        files_scanned,
+        markers_examined,
+        ..
+    } = parse_scan_line(&stderr);
     assert_eq!(
         files_scanned, 2,
         "files_scanned must be the fixture's swept staged file count (src/fresh.rs, \
@@ -682,7 +563,11 @@ fn generator_emits_scan_evidence_on_a_marker_free_repo() {
         "a marker-free repo emits no fingerprints; got stdout:\n{stdout}"
     );
 
-    let (files_scanned, markers_examined) = parse_scan_line(&stderr);
+    let ScanEvidence {
+        files_scanned,
+        markers_examined,
+        ..
+    } = parse_scan_line(&stderr);
     assert_eq!(
         files_scanned, 2,
         "both marker-free swept files must count as scanned; stderr:\n{stderr}"
@@ -695,6 +580,72 @@ fn generator_emits_scan_evidence_on_a_marker_free_repo() {
     assert_eq!(
         markers_examined, 0,
         "a marker-free repo examines no markers; stderr:\n{stderr}"
+    );
+}
+
+/// `--help` / `-h` render no baseline, so they must not report success: the
+/// documented `> ptodo-baseline.txt` redirect has already truncated the file
+/// by the time the generator runs, and exit 0 would bless that empty baseline.
+/// Usage stays on stderr, so nothing lands IN the redirect target.
+#[test]
+fn ptodo_baseline_gen_help_exits_2_with_empty_stdout() {
+    for flag in ["--help", "-h"] {
+        let mut cmd = Command::new(test_package::bin_exe("ptodo-baseline-gen"));
+        cmd.arg(flag);
+        reify_git_env::sanitize(&mut cmd);
+        let out = cmd.output().expect("ptodo-baseline-gen spawns");
+
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{flag} renders no baseline, so it must exit 2; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{flag} must keep usage text on stderr; got stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Usage:"),
+            "{flag} must still print its usage, on stderr"
+        );
+    }
+}
+
+/// A root git cannot enumerate renders no baseline: the generator exits 3
+/// before anything reaches stdout, names the enumeration failure, and emits
+/// no `@@PTODO_SCAN@@` line, since no scan ran.
+#[test]
+fn ptodo_baseline_gen_refuses_a_root_git_cannot_enumerate() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("ptodo_baseline: skipping enumeration-refusal test — git not available");
+        return;
+    }
+    let not_a_repo = tempfile::tempdir().expect("tempdir");
+    std::fs::write(not_a_repo.path().join("lib.rs"), "// TODO: wire this\n")
+        .expect("write fixture file");
+
+    let out = run_generator(not_a_repo.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a failed enumeration must exit 3, not report a baseline; stderr:\n{stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "nothing may reach the baseline stream; got stdout:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        stderr.contains("cannot enumerate the tree") && stderr.contains("ls-files"),
+        "stderr must name the enumeration failure; got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("@@PTODO_SCAN@@"),
+        "no scan ran, so no scan evidence may be emitted; got:\n{stderr}"
     );
 }
 
@@ -725,7 +676,11 @@ fn parse_scan_line_ignores_unrecognised_tokens() {
                   @@PTODO_SCAN@@ markers_examined=4 future_counter=9 \
                   files_scanned=7 skipped_files_scanned=0\n";
 
-    let (files_scanned, markers_examined) = parse_scan_line(stderr);
+    let ScanEvidence {
+        files_scanned,
+        markers_examined,
+        ..
+    } = parse_scan_line(stderr);
 
     assert_eq!(
         files_scanned, 7,
@@ -739,13 +694,141 @@ fn parse_scan_line_ignores_unrecognised_tokens() {
     );
 }
 
+/// A staged fixture whose one marker cites task 4444.
+fn cited_fixture() -> tempfile::TempDir {
+    staged_fixture(&[("src/cited.rs", cited_marker(4444, "wire the fixture up"))])
+}
+
+/// A mock fused-memory whose task statuses record 4444 as `done`.
+fn task_store_with_4444_done() -> MockServer {
+    task_store::spawn_task_store_mock(task_store::statuses_reply(&[("4444", "done")]), json!([]))
+}
+
+/// Stop `mock` and count the `tools/call` requests it answered.
+fn tools_calls_seen(mock: MockServer) -> usize {
+    let observed = mock.observed_handle();
+    mock.stop();
+    let requests = observed.lock().expect("observed-request log");
+    requests
+        .iter()
+        .filter(|r| r.rpc_method == "tools/call")
+        .count()
+}
+
+/// The `path :: kind :: text` kinds on the generator's baseline stream.
+fn fingerprint_kinds(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split(" :: ").nth(1).unwrap_or(""))
+        .collect()
+}
+
+/// (C4) CONTROL — given an explicit `--fused-memory-url` serving the task
+/// statuses, the status lanes run: the scan line says `tasks_db=present`, the
+/// done cite surfaces as one `orphaned` fingerprint, and the store saw the
+/// read. That last point is what makes (C5)'s zero-read assertion meaningful.
+#[test]
+fn generator_emits_scan_evidence_tasks_db_present_with_explicit_url() {
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("ptodo_baseline: skipping tasks_db control test — git not available");
+        return;
+    }
+
+    let fixture = cited_fixture();
+    let mock = task_store_with_4444_done();
+    let out = generator_cmd(fixture.path())
+        .arg("--fused-memory-url")
+        .arg(mock.url())
+        .output()
+        .expect("ptodo-baseline-gen spawns");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+
+    assert!(
+        out.status.success(),
+        "generator must exit 0; status={:?}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    assert_eq!(
+        parse_scan_line(&stderr).tasks_db.as_deref(),
+        Some("present"),
+        "statuses served through --fused-memory-url must be reported; stderr:\n{stderr}"
+    );
+    assert_eq!(
+        fingerprint_kinds(&stdout),
+        ["orphaned"],
+        "the status lanes must really run (one orphaned fingerprint); stdout:\n{stdout}"
+    );
+    assert!(
+        tools_calls_seen(mock) >= 1,
+        "the generator must have read its statuses from the mock"
+    );
+}
+
+/// (C5) Without `--fused-memory-url` the generator opens no status source,
+/// even with a seeded `.taskmaster/tasks/tasks.db` recording 4444 `done` under
+/// the project root and `FUSED_MEMORY_URL` naming a store that serves the same
+/// status: the scan line says `tasks_db=absent`, no status-lane fingerprint is
+/// emitted, and the store is never asked. This is the main-checkout case of
+/// PRD §19 finding 2, reproduced hermetically.
+#[test]
+fn generator_emits_scan_evidence_tasks_db_absent_without_explicit_url() {
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("ptodo_baseline: skipping tasks_db absent test — git not available");
+        return;
+    }
+
+    let fixture = cited_fixture();
+    // Seeded after staging, so it is never itself scanned.
+    common::schema::seed_tasks_db_at(
+        &fixture.path().join(".taskmaster/tasks/tasks.db"),
+        &[("master", 4444, "done")],
+    );
+    let mock = task_store_with_4444_done();
+    let out = generator_cmd(fixture.path())
+        .env("FUSED_MEMORY_URL", mock.url())
+        .output()
+        .expect("ptodo-baseline-gen spawns");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+
+    assert!(
+        out.status.success(),
+        "generator must exit 0; status={:?}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    assert_eq!(
+        parse_scan_line(&stderr).tasks_db.as_deref(),
+        Some("absent"),
+        "no --fused-memory-url must mean the DB-absent mode; stderr:\n{stderr}"
+    );
+    assert!(
+        stdout.is_empty(),
+        "DB-absent, a cited marker yields no fingerprint; stdout:\n{stdout}"
+    );
+    assert_eq!(
+        tools_calls_seen(mock),
+        0,
+        "the generator must never read $FUSED_MEMORY_URL"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // (D) Fixture git-env hygiene
 //
 // (C) above drives the real generator over hermetic tempdir git fixtures, and
 // these tests run ALWAYS-ON under `hooks/pre-commit` -> `hooks/project-checks`
 // -> `scripts/verify.sh` — i.e. inside a git process tree, which is exactly the
-// ambient condition `reify_test_support::git_env` documents. The failure mode
+// ambient condition `reify_git_env` documents. The failure mode
 // and its measured signatures are argued there and are deliberately not
 // restated here.
 // ---------------------------------------------------------------------------
@@ -753,11 +836,11 @@ fn parse_scan_line_ignores_unrecognised_tokens() {
 /// (D1) Both fixture command builders must remove EVERY repo-redirect git env
 /// var, iterating the canonical set rather than a local copy.
 ///
-/// Iterating `reify_audit::git_env::REPO_REDIRECT_VARS` is the point: the set
+/// Iterating `reify_git_env::REPO_REDIRECT_VARS` is the point: the set
 /// may GROW without editing this test (its deletion guard already lives at the
 /// definition site, `repo_redirect_vars_covers_the_removal_floor`), and a local
 /// list of names here would be precisely the "re-derive `REPO_REDIRECT_VARS` by
-/// hand" step that `reify_test_support::git_env::sanitize`'s doc names as how
+/// hand" step that `reify_git_env::sanitize`'s doc names as how
 /// this bug class reaches a new helper.
 ///
 /// Removals are read through `removed_vars` — `std` encodes `env_remove` as a
@@ -774,8 +857,8 @@ fn fixture_commands_remove_every_repo_redirect_var() {
         ("fixture_git_cmd", fixture_git_cmd(root)),
         ("generator_cmd", generator_cmd(root)),
     ] {
-        let removed = reify_test_support::git_env::removed_vars(&cmd);
-        for var in reify_audit::git_env::REPO_REDIRECT_VARS {
+        let removed = reify_git_env::removed_vars(&cmd);
+        for var in reify_git_env::REPO_REDIRECT_VARS {
             assert!(
                 removed.iter().any(|r| r == var),
                 "{label}() must REMOVE `{var}` (env_remove -> `(key, None)`), not \
@@ -784,15 +867,14 @@ fn fixture_commands_remove_every_repo_redirect_var() {
         }
     }
 
-    // Separately: the hermeticity property (C1)/(C2) rest on. An ambient tasks
-    // DB would wake the β liveness lane and change the fingerprint set, so a
-    // rewrite of `generator_cmd` may not silently drop this removal.
-    let removed = reify_test_support::git_env::removed_vars(&generator_cmd(root));
+    // Separately: the hermeticity property (C1)/(C2) rest on. An ambient task
+    // store must never reach the generator, so a rewrite of `generator_cmd` may
+    // not silently drop this removal.
+    let removed = reify_git_env::removed_vars(&generator_cmd(root));
     assert!(
-        removed.iter().any(|r| r == "REIFY_PTODO_TASKS_DB"),
-        "generator_cmd() must REMOVE `REIFY_PTODO_TASKS_DB` so the fixture stays \
-         hermetic (an ambient tasks DB wakes the β liveness lane and changes the \
-         fingerprint set); removals seen: {removed:?}"
+        removed.iter().any(|r| r == "FUSED_MEMORY_URL"),
+        "generator_cmd() must REMOVE `FUSED_MEMORY_URL` so the fixture stays \
+         hermetic (no ambient task store may reach the run); removals seen: {removed:?}"
     );
 }
 
@@ -807,13 +889,14 @@ fn fixture_commands_remove_every_repo_redirect_var() {
 /// hand-rolled trio already removed exactly those. It is regression protection
 /// for the ambient condition itself — (D1) is what pins the rest of the set.
 ///
-/// Floor 2 is the selection measured today: (C1)
-/// `generator_emits_scan_evidence_with_real_counts` and (C2)
-/// `generator_emits_scan_evidence_on_a_marker_free_repo`. (C3)
+/// Floor 4 is the selection measured today: (C1)
+/// `generator_emits_scan_evidence_with_real_counts`, (C2)
+/// `generator_emits_scan_evidence_on_a_marker_free_repo`, and the two
+/// `generator_emits_scan_evidence_tasks_db_*` tests (C4)/(C5). (C3)
 /// `parse_scan_line_ignores_unrecognised_tokens` and this test's own name both
 /// fall outside the filter, so the replay cannot select itself and the floor is
 /// not vacuous.
 #[test]
 fn hook_env_replay_of_generator_scan_evidence_tests() {
-    common::git_env::replay_self_under_hook_git_env(&["generator_emits_scan_evidence"], 2);
+    common::replay::replay_self_under_hook_git_env(&["generator_emits_scan_evidence"], 4);
 }

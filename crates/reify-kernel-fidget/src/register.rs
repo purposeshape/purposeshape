@@ -33,9 +33,8 @@
 //!
 //! # Unconditional `inventory::submit!` decision
 //!
-//! Fidget is pure-Rust with no FFI, no system lib, and no platform without it
-//! — the historical `cfg(has_fidget)` gate that would have mirrored OCCT's
-//! `has_occt` is unnecessary; submitting unconditionally is correct. The
+//! Fidget is pure-Rust with no FFI, no system lib, and no platform without
+//! it, so submitting unconditionally is correct. The
 //! cross-crate integration test (`fidget_dispatches_for_sdf_boolean_when_only_kernel`)
 //! pins this and gives the dispatcher BFS a third real registered kernel to
 //! exercise on the Sdf repr family.

@@ -548,11 +548,13 @@ fn all_spans_valid() {
             MemberDecl::Chain(c) => c.span,
             MemberDecl::MetaBlock(m) => m.span,
             MemberDecl::ConstraintInst(ci) => ci.span,
+            MemberDecl::PurposeApplication(pa) => pa.span,
             MemberDecl::ForallConnect(d) => d.span,
             MemberDecl::ForallConstraint(d) => d.span,
             // Not produced by the tree-sitter parser yet (task 2372).
             MemberDecl::MatchArmDeclGroup(g) => g.span,
             MemberDecl::Relate(r) => r.span,
+            MemberDecl::Sketch(sk) => sk.span,
             // Produced by lower_function (task 3937).
             MemberDecl::Fn(f) => f.span,
         };

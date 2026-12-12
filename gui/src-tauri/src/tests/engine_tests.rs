@@ -14,11 +14,12 @@ use reify_core::{DiagnosticInfo, ModulePath, SourceLocationInfo, Type, ValueCell
 
 use reify_test_support::{CompiledModuleBuilder, TopologyTemplateBuilder, gt, literal, mm, value_ref};
 
-use crate::engine::{CompileFailure, CompileFailureKind, CoreState, EngineSession, build_constraints, build_template_node, module_key, parse_value_string};
+use crate::engine::{CompileFailure, CompileFailureKind, CoreState, EngineSession, BoundTraits, build_constraints, build_template_node, module_key, parse_value_string, unit_hint_from_default_literal};
 use crate::mcp_context::TauriToolContext;
 use crate::tests::test_helpers::{
-    assert_rigid_mass_props_determined, find_moi_principal_constraint,
-    rigid_mass_props_fixture_path, rigid_mass_props_session, visible_realization_keys,
+    UNPARSEABLE_SRC, assert_rigid_mass_props_determined, bounded_bracket_source,
+    find_moi_principal_constraint, loaded_helper_session, rigid_mass_props_fixture_path,
+    rigid_mass_props_session, visible_realization_keys,
 };
 use crate::types::EntityTreeNode;
 
@@ -26,14 +27,14 @@ use crate::types::EntityTreeNode;
 fn engine_session_new_with_mock_kernel() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let _session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let _session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 }
 
 #[test]
 fn load_from_source_returns_gui_state_with_values() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -51,7 +52,7 @@ fn load_from_source_returns_gui_state_with_values() {
 fn load_from_source_returns_gui_state_with_constraints() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -60,11 +61,81 @@ fn load_from_source_returns_gui_state_with_constraints() {
     assert_eq!(state.constraints.len(), 3, "bracket has 3 constraints");
 }
 
+/// A source producing one constraint of each `Satisfaction` verdict (task 6723).
+///
+/// Inline rather than a file under `gui/test/fixtures/`: no Rust test reads that
+/// directory (it serves the debug-MCP `load_fixture` allowlist and the
+/// Playwright/visual harnesses), and the gui-crate convention for a single-use
+/// `.ri` source is an inline `&str` const.
+///
+///   - `width > 10mm`        — Satisfied (80mm > 10mm)
+///   - `thickness > 2mm`     — Violated  (1mm ≯ 2mm). A statically-violated
+///     constraint does not block the load: `ConstraintViolated` never reaches
+///     `Severity::Error` (see `bracket_source_violating`'s tests below).
+///   - `tolerance > 0.1mm && tolerance < 1m` — Indeterminate. Bounded on both
+///     sides, so the compiler does not refuse it as a one-sided strict auto
+///     (#6692). `EngineSession::new` installs no solver, so `= auto` stays
+///     `Value::Undef` and `SimpleConstraintChecker` returns Indeterminate. The cell is not geometry-derived, so
+///     `surface_geometry_derived_cells`' re-check re-evaluates it to
+///     Indeterminate and leaves it alone — this leg does not flip.
+const TRI_VERDICT_SRC: &str = r#"structure def TriVerdict {
+    param width: Length = 80mm
+    param thickness: Length = 1mm
+    param tolerance: Length = auto
+
+    constraint width > 10mm
+    constraint thickness > 2mm
+    constraint tolerance > 0.1mm && tolerance < 1m
+}"#;
+
+/// End-to-end fidelity of all three verdict tokens on a real load, and the
+/// payload ORDER the GUI receives them in (task 6723).
+///
+/// This is the Rust-side counterpart to
+/// `gui/src/__tests__/constraintVerdictParity.test.ts`, and the source of that
+/// test's fixture ordering: `build_constraints` sorts by `node_id` ascending, so
+/// `TriVerdict#constraint[0]/[1]/[2]` is deterministic and the payload arrives
+/// ✓ / ✗ / ? in that order (PRD-4 §5 B1's signal).
+///
+/// That is the PAYLOAD order, deliberately not the RENDERED order:
+/// `ConstraintPanel`'s `STATUS_PRIORITY` re-sorts violated-first for display, so
+/// the DOM order for this 1/1/1 fixture is ✗, ?, ✓. The frontend test pins both
+/// separately.
+#[test]
+fn load_from_source_emits_all_three_verdict_tokens_in_node_id_order() {
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+
+    let state = session
+        .load_from_source(TRI_VERDICT_SRC, "tri_verdict")
+        .expect("TRI_VERDICT_SRC should load (a violated constraint is not a load error)");
+
+    let observed: Vec<(&str, &str)> = state
+        .constraints
+        .iter()
+        .map(|c| (c.node_id.as_str(), c.status.as_str()))
+        .collect();
+
+    assert_eq!(
+        observed,
+        vec![
+            ("TriVerdict#constraint[0]", "satisfied"),
+            ("TriVerdict#constraint[1]", "violated"),
+            ("TriVerdict#constraint[2]", "indeterminate"),
+        ],
+        "all three verdict tokens must reach the GUI payload lower-case, in \
+         node_id-ascending order"
+    );
+}
+
 #[test]
 fn load_from_source_width_value_is_80mm() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -91,12 +162,12 @@ fn load_from_source_resolves_stdlib_enum_access_without_inline_redecl() {
     // step now consults stdlib enums.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Minimal synthetic source — references stdlib enum `CorrosionClass.C5` only,
     // no inline redecl, no stdlib trait bounds (keeps the test focused on the
     // parser-disambiguation contract, not on full conformance plumbing).
-    let source = "structure Sample {\n  let chosen_class = CorrosionClass.C5\n}\n";
+    let source = "import std.materials.chemical\nstructure Sample {\n  let chosen_class = CorrosionClass.C5\n}\n";
 
     let result = session.load_from_source(source, "sample");
 
@@ -111,25 +182,25 @@ fn load_from_source_resolves_stdlib_enum_access_without_inline_redecl() {
 fn load_from_source_with_invalid_source_returns_err() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let result = session.load_from_source("this is not valid reify syntax {{{}}", "bad");
     assert!(result.is_err(), "invalid source should return Err");
 }
 
 #[test]
-fn set_parameter_changes_width() {
+fn preview_parameter_changes_width() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
     let state = session
-        .set_parameter("Bracket.width", "120mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Bracket.width", "120mm")
+        .expect("preview_parameter should succeed");
 
     let width = state
         .values
@@ -149,8 +220,8 @@ fn set_parameter_changes_width() {
 /// free functions, not method chaining).
 const HAPPY_MECHANISM_SOURCE: &str = r#"
 structure Kinematic {
-    let j_a = prismatic(vec3(1, 0, 0), 0mm .. 1000mm)
-    let j_b = revolute(vec3(0, 0, 1), 0rad .. 3.14rad)
+    let j_a = prismatic(dir(1, 0, 0), 0mm .. 1000mm)
+    let j_b = revolute(dir(0, 0, 1), 0rad .. 3.14rad)
     let m0  = mechanism()
     let m1  = body(m0, "solid_a", j_a)
     let m2  = body(m1, "solid_b", j_b, j_a)
@@ -164,7 +235,7 @@ structure Kinematic {
 /// j_f: fixed (no axis, no range)
 const COUPLING_FIXED_SOURCE: &str = r#"
 structure Kinematic {
-    let j_a = prismatic(vec3(1, 0, 0), 0mm .. 500mm)
+    let j_a = prismatic(dir(1, 0, 0), 0mm .. 500mm)
     let j_c = couple(j_a, -1.0)
     let j_f = fixed()
     let m0  = mechanism()
@@ -188,8 +259,8 @@ structure Kinematic {
 /// `error` key, and `get_mechanism_descriptors` must filter it out.
 const DUPLICATE_SOLID_SOURCE: &str = r#"
 structure Kinematic {
-    let j_a = prismatic(vec3(1, 0, 0), 0mm .. 1000mm)
-    let j_b = prismatic(vec3(0, 1, 0), 0mm .. 1000mm)
+    let j_a = prismatic(dir(1, 0, 0), 0mm .. 1000mm)
+    let j_b = prismatic(dir(0, 1, 0), 0mm .. 1000mm)
     let m0  = mechanism()
     let m1  = body(m0, "solid_a", j_a)
     let m2  = body(m1, "solid_a", j_b)
@@ -200,7 +271,7 @@ structure Kinematic {
 fn make_session() -> EngineSession {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    EngineSession::new(Box::new(checker), Some(Box::new(kernel)))
+    EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)))
 }
 
 /// Shared 3-level nested-composed fixture (task 5348). `Top` composes two `Mid`
@@ -230,6 +301,7 @@ pub structure Top {
 /// usage at the `sync_demand` harness below.
 fn make_nested_composed_session() -> EngineSession {
     let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -245,7 +317,7 @@ fn get_mechanism_descriptors_extracts_prismatic_and_revolute_joints() {
     // for m2 (bodies_count=2) has two joints with correct kind/dimension/range.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(HAPPY_MECHANISM_SOURCE, "kinematic")
         .expect("load kinematic");
@@ -342,7 +414,7 @@ fn get_mechanism_descriptors_returns_empty_when_no_module_loaded() {
 fn get_mechanism_descriptors_returns_empty_when_module_has_no_mechanisms() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load bracket");
@@ -377,7 +449,7 @@ fn get_mechanism_descriptors_filters_errored_mechanisms() {
     // `bodies_count == 2` is no longer a clean discriminator.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(DUPLICATE_SOLID_SOURCE, "kinematic")
         .expect(
@@ -399,7 +471,7 @@ fn get_mechanism_descriptors_handles_coupling_and_fixed_joints() {
     // range_lower_si=None, range_upper_si=None.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(COUPLING_FIXED_SOURCE, "kinematic")
         .expect("load coupling/fixed mechanism");
@@ -539,7 +611,7 @@ fn get_mechanism_descriptors_filters_intermediate_body_chain_cells() {
 const SNAPSHOT_PARAM_BIND_SOURCE: &str = r#"
 structure Kinematic {
     param y_pos: Length = 100mm
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, y_pos)])
@@ -551,7 +623,7 @@ structure Kinematic {
 /// driving_param_cell_id must remain None.
 const SNAPSHOT_LITERAL_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 50mm)])
@@ -565,7 +637,7 @@ fn get_mechanism_descriptors_resolves_driving_param_via_ast() {
     // should have driving_param_cell_id = Some("Kinematic.y_pos").
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_PARAM_BIND_SOURCE, "kinematic")
         .expect("load snapshot+param source");
@@ -600,7 +672,7 @@ fn get_mechanism_descriptors_literal_bind_yields_no_driving_param() {
     // cannot be resolved → driving_param_cell_id must be None.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_LITERAL_BIND_SOURCE, "kinematic")
         .expect("load snapshot+literal source");
@@ -628,7 +700,7 @@ fn get_mechanism_descriptors_current_value_si_reflects_initial_param() {
     // descriptor should have current_value_si = Some(0.1) (y_pos = 100mm = 0.1 SI).
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_PARAM_BIND_SOURCE, "kinematic")
         .expect("load snapshot+param source");
@@ -657,20 +729,20 @@ fn get_mechanism_descriptors_current_value_si_reflects_initial_param() {
 }
 
 #[test]
-fn get_mechanism_descriptors_current_value_si_updates_after_set_parameter() {
-    // Step-23 RED (part 2): after set_parameter("Kinematic.y_pos", "150mm"), a
+fn get_mechanism_descriptors_current_value_si_updates_after_preview_parameter() {
+    // Step-23 RED (part 2): after preview_parameter("Kinematic.y_pos", "150mm"), a
     // fresh get_mechanism_descriptors call must report current_value_si = Some(0.15).
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_PARAM_BIND_SOURCE, "kinematic")
         .expect("load snapshot+param source");
 
     // Scrub the slider by setting y_pos to 150mm.
     session
-        .set_parameter("Kinematic.y_pos", "150mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Kinematic.y_pos", "150mm")
+        .expect("preview_parameter should succeed");
 
     // Re-fetch descriptors after the edit.
     let descriptors = session.get_mechanism_descriptors();
@@ -684,17 +756,19 @@ fn get_mechanism_descriptors_current_value_si_updates_after_set_parameter() {
     assert_eq!(
         joint.current_value_si,
         Some(0.15),
-        "current_value_si should be 0.15 (150mm) after set_parameter; got {:?}",
+        "current_value_si should be 0.15 (150mm) after preview_parameter; got {:?}",
         joint.current_value_si
     );
 }
 
 /// Source for step-9: 1-body mechanism where y_axis is bound to a bare
 /// dimensionless number `0.5`.  `bind(y_axis, 0.5)` — NumberLiteral →
-/// initial_value_si should be Some(0.5) (no unit conversion).
+/// initial_value_si should be Some(0.5) (no unit conversion).  The joint is a
+/// revolute so the bare number stays a legal bind (radians); a prismatic
+/// refuses a bare number at eval (#6941).
 const SNAPSHOT_NUMBER_LITERAL_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = revolute(dir(1, 0, 0), 0rad .. 1rad)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 0.5)])
@@ -713,7 +787,7 @@ structure Kinematic {
 fn get_mechanism_descriptors_param_bind_promotes_binding_to_param_bound() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_PARAM_BIND_SOURCE, "kinematic")
         .expect("load snapshot+param source");
@@ -753,20 +827,20 @@ fn get_mechanism_descriptors_param_bind_promotes_binding_to_param_bound() {
     );
 }
 
-/// After `set_parameter("Kinematic.y_pos", "150mm")` the `binding` field on the
+/// After `preview_parameter("Kinematic.y_pos", "150mm")` the `binding` field on the
 /// joint descriptor must reflect the updated value in `ParamBound.current_value_si`.
 #[test]
-fn get_mechanism_descriptors_param_bind_binding_updates_after_set_parameter() {
+fn get_mechanism_descriptors_param_bind_binding_updates_after_preview_parameter() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_PARAM_BIND_SOURCE, "kinematic")
         .expect("load snapshot+param source");
 
     session
-        .set_parameter("Kinematic.y_pos", "150mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Kinematic.y_pos", "150mm")
+        .expect("preview_parameter should succeed");
 
     let descriptors = session.get_mechanism_descriptors();
     let m1_desc = descriptors
@@ -781,7 +855,7 @@ fn get_mechanism_descriptors_param_bind_binding_updates_after_set_parameter() {
             param_cell_id: "Kinematic.y_pos".to_string(),
             current_value_si: Some(0.15),
         },
-        "after set_parameter(150mm), binding must show current_value_si=Some(0.15); got {:?}",
+        "after preview_parameter(150mm), binding must show current_value_si=Some(0.15); got {:?}",
         joint.binding
     );
 }
@@ -790,14 +864,13 @@ fn get_mechanism_descriptors_param_bind_binding_updates_after_set_parameter() {
 
 /// User-observable signal: `bind(y_axis, 50mm)` must produce
 /// `JointBinding::LiteralBound { synth_param_name: "__joint_y_axis_v",
-/// initial_value_si: Some(0.05), scrubbable: true }`.
-///
-/// This is the primary contract test for the η-engine task.
+/// initial_value_si: Some(0.05), scrubbable: false }` — read-only, because no
+/// cell resolves the synth name (task #7375).
 #[test]
-fn get_mechanism_descriptors_literal_bind_produces_scrubbable_literal_bound_binding() {
+fn get_mechanism_descriptors_literal_bind_produces_read_only_literal_bound_binding() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_LITERAL_BIND_SOURCE, "kinematic")
         .expect("load snapshot+literal source");
@@ -816,10 +889,10 @@ fn get_mechanism_descriptors_literal_bind_produces_scrubbable_literal_bound_bind
         crate::types::JointBinding::LiteralBound {
             synth_param_name: "__joint_y_axis_v".to_string(),
             initial_value_si: Some(0.05),
-            scrubbable: true,
+            scrubbable: false,
         },
         "bind(y_axis, 50mm) must produce LiteralBound {{ synth_param_name: \"__joint_y_axis_v\", \
-         initial_value_si: Some(0.05), scrubbable: true }}; got {:?}",
+         initial_value_si: Some(0.05), scrubbable: false }}; got {:?}",
         joint.binding
     );
 
@@ -837,7 +910,7 @@ fn get_mechanism_descriptors_literal_bind_produces_scrubbable_literal_bound_bind
 fn get_mechanism_descriptors_literal_bind_with_dimensionless_number_literal() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(SNAPSHOT_NUMBER_LITERAL_BIND_SOURCE, "kinematic")
         .expect("load snapshot+number-literal source");
@@ -855,11 +928,71 @@ fn get_mechanism_descriptors_literal_bind_with_dimensionless_number_literal() {
         crate::types::JointBinding::LiteralBound {
             synth_param_name: "__joint_y_axis_v".to_string(),
             initial_value_si: Some(0.5),
-            scrubbable: true,
+            scrubbable: false,
         },
         "bind(y_axis, 0.5) must produce LiteralBound {{ initial_value_si: Some(0.5) }}; got {:?}",
         joint.binding
     );
+}
+
+/// Sibling of `SNAPSHOT_LITERAL_BIND_SOURCE` with no `snapshot()`: the prismatic
+/// joint keeps the kind-based `LiteralBound` default with no literal value.
+const UNBOUND_PRISMATIC_SOURCE: &str = r#"
+structure Kinematic {
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
+    let m0     = mechanism()
+    let m1     = body(m0, "solid_a", y_axis)
+}
+"#;
+
+/// Task #7375: a descriptor must never advertise a scrub the engine cannot
+/// honour. A literal-bound joint is `scrubbable` exactly when the engine accepts
+/// a preview under its `synth_param_name`.
+#[test]
+fn literal_bound_joint_is_scrubbable_only_if_the_engine_accepts_its_synth_name() {
+    for source in [SNAPSHOT_LITERAL_BIND_SOURCE, UNBOUND_PRISMATIC_SOURCE] {
+        let mut session = make_session();
+        session
+            .load_from_source(source, "kinematic")
+            .expect("load literal-bound mechanism source");
+
+        let literal_bound: Vec<(usize, String, bool)> = session
+            .get_mechanism_descriptors()
+            .into_iter()
+            .flat_map(|d| d.joints)
+            .filter_map(|j| match j.binding {
+                crate::types::JointBinding::LiteralBound {
+                    synth_param_name,
+                    scrubbable,
+                    ..
+                } => Some((j.joint_index, synth_param_name, scrubbable)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !literal_bound.is_empty(),
+            "fixture must yield at least one LiteralBound joint; source:\n{source}"
+        );
+
+        for (joint_index, synth_param_name, scrubbable) in literal_bound {
+            let preview = session.preview_parameter(&synth_param_name, "100mm");
+            assert_eq!(
+                scrubbable,
+                preview.is_ok(),
+                "joint {joint_index} ({synth_param_name}) advertises scrubbable={scrubbable} \
+                 but preview_parameter returned {:?}",
+                preview.as_ref().err()
+            );
+            if let Err(refusal) = preview {
+                assert!(
+                    refusal.starts_with("Invalid cell ID")
+                        || refusal.starts_with("Unknown parameter"),
+                    "joint {joint_index}: the preview of {synth_param_name} must be refused because \
+                     it names no cell, not for an unrelated reason; got {refusal:?}"
+                );
+            }
+        }
+    }
 }
 
 // ---- edge case tests (amendment pass, suggestion 8) -------------------------
@@ -870,7 +1003,7 @@ const DOUBLE_BIND_SOURCE: &str = r#"
 structure Kinematic {
     param p1: Length = 100mm
     param p2: Length = 200mm
-    let j  = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let j  = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0 = mechanism()
     let m1 = body(m0, "solid_a", j)
     let snap1 = snapshot(m1, [bind(j, p1)])
@@ -909,7 +1042,7 @@ fn get_mechanism_descriptors_double_bind_first_wins() {
 const LET_BIND_SOURCE: &str = r#"
 structure Kinematic {
     let q  = 100mm
-    let j  = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let j  = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0 = mechanism()
     let m1 = body(m0, "solid_a", j)
     let snap = snapshot(m1, [bind(j, q)])
@@ -980,8 +1113,8 @@ const MULTI_SNAPSHOT_SOURCE: &str = r#"
 structure Kinematic {
     param p1: Length = 100mm
     param p2: Length = 200mm
-    let j1 = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
-    let j2 = prismatic(vec3(0, 1, 0), 0mm .. 600mm)
+    let j1 = prismatic(dir(1, 0, 0), 0mm .. 800mm)
+    let j2 = prismatic(dir(0, 1, 0), 0mm .. 600mm)
     let m0  = mechanism()
     let m1  = body(m0, "solid_a", j1)
     let m2  = body(m1, "solid_b", j2, j1)
@@ -1036,7 +1169,7 @@ fn get_mechanism_descriptors_multiple_snapshot_lets_resolve_both_params() {
 /// telemetry.
 const EMPTY_BIND_SNAPSHOT_SOURCE: &str = r#"
 structure Kinematic {
-    let j1 = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let j1 = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0 = mechanism()
     let m1 = body(m0, "solid_a", j1)
     let snap = snapshot(m1, [])
@@ -1045,9 +1178,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_empty_bind_list() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // snapshot(m1, []) has an empty bind list — case (b) per the telemetry
     // refinement plan.  An empty list is valid stdlib usage and must NOT emit
     // a DEBUG event.
@@ -1093,7 +1223,7 @@ fn collect_snapshot_bind_pairs_stays_silent_for_empty_bind_list() {
 /// 1-arg call and panic on out-of-bounds indexing with no test catching it.
 const ONE_ARG_SNAPSHOT_SOURCE: &str = r#"
 structure Kinematic {
-    let j1 = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let j1 = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0 = mechanism()
     let m1 = body(m0, "solid_a", j1)
     let snap = snapshot(m1)
@@ -1102,9 +1232,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_one_arg_call() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for the args.len() < 2 carve-out.  A 1-arg snapshot()
     // call cannot contribute bind pairs and must NOT emit any telemetry at
     // the snapshot_bind_pairs target.
@@ -1156,7 +1283,7 @@ fn collect_snapshot_bind_pairs_stays_silent_for_one_arg_call() {
 /// directly via `reify_syntax` so the frontend check is bypassed.
 const NON_LIST_SNAPSHOT_ARG_SOURCE: &str = r#"
 structure Kinematic {
-    let j1 = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let j1 = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0 = mechanism()
     let m1 = body(m0, "solid_a", j1)
     let snap = snapshot(m1, j1)
@@ -1165,9 +1292,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_args1_not_listliteral() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (a): snapshot() with a non-ListLiteral second
     // arg must emit exactly 1 DEBUG event at the snapshot_bind_pairs target.
     let mut session = make_session();
@@ -1207,7 +1331,7 @@ fn collect_snapshot_bind_pairs_emits_debug_when_args1_not_listliteral() {
 /// `bind(Ident, Ident|Literal)` pair survives the filter — case (c).  Must emit DEBUG.
 const NON_BIND_LIST_SNAPSHOT_SOURCE: &str = r#"
 structure Kinematic {
-    let j1 = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let j1 = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0 = mechanism()
     let m1 = body(m0, "solid_a", j1)
     let snap = snapshot(m1, [bind(j1, 0mm + 1mm)])
@@ -1216,9 +1340,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (c): non-empty bind list whose entries all fail
     // the bind(Ident, Ident) filter must emit exactly 1 DEBUG event.
     let mut session = make_session();
@@ -1254,9 +1375,6 @@ fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
 
 #[test]
 fn resolve_driving_params_emits_debug_for_param_checked_match() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Step 6 RED: SNAPSHOT_PARAM_BIND_SOURCE has bind(y_axis, y_pos) where
     // y_pos is a Param.  After step-7's impl, resolve_driving_params_from_ast
     // must emit exactly one DEBUG event when a Param-checked match resolves.
@@ -1298,24 +1416,24 @@ fn resolve_driving_params_emits_debug_for_param_checked_match() {
 }
 
 #[test]
-fn set_parameter_invalid_cell_id_returns_err() {
+fn preview_parameter_invalid_cell_id_returns_err() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
-    let result = session.set_parameter("Nonexistent.param", "50mm");
+    let result = session.preview_parameter("Nonexistent.param", "50mm");
     assert!(result.is_err(), "invalid cell_id should return Err");
 }
 
 #[test]
-fn set_parameter_constraints_still_correct() {
+fn preview_parameter_constraints_still_correct() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1323,13 +1441,13 @@ fn set_parameter_constraints_still_correct() {
 
     // width = 120mm, thickness = 5mm → thickness > 2mm satisfied, thickness < 120/4=30mm satisfied
     let state = session
-        .set_parameter("Bracket.width", "120mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Bracket.width", "120mm")
+        .expect("preview_parameter should succeed");
 
     assert_eq!(state.constraints.len(), 3);
     for c in &state.constraints {
         assert_eq!(
-            c.status, "Satisfied",
+            c.status, "satisfied",
             "constraint {} should be satisfied",
             c.node_id
         );
@@ -1340,15 +1458,10 @@ fn set_parameter_constraints_still_correct() {
 fn load_file_returns_gui_state() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Use the examples/bracket.ri file from project root
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/bracket.ri");
+    let path = super::examples_path("bracket.ri");
 
     let state = session.load_file(&path).expect("load_file should succeed");
 
@@ -1360,7 +1473,7 @@ fn load_file_returns_gui_state() {
 fn update_source_changes_width() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1384,13 +1497,13 @@ fn update_source_changes_width() {
 fn update_source_with_invalid_source_returns_err() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
-    let result = session.update_source("bad.ri", "this is not valid {{{}}}");
+    let result = session.update_source("bad.ri", UNPARSEABLE_SRC);
     assert!(result.is_err(), "invalid source should return Err");
 }
 
@@ -1400,7 +1513,7 @@ fn update_source_with_invalid_source_returns_err() {
 fn constraint_violation_roundtrip() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1408,10 +1521,10 @@ fn constraint_violation_roundtrip() {
 
     // Set thickness=1mm → violates "thickness > 2mm"
     let state = session
-        .set_parameter("Bracket.thickness", "1mm")
+        .preview_parameter("Bracket.thickness", "1mm")
         .expect("set thickness should succeed");
 
-    let violated = state.constraints.iter().any(|c| c.status == "Violated");
+    let violated = state.constraints.iter().any(|c| c.status == "violated");
     assert!(
         violated,
         "should have at least one violated constraint when thickness=1mm"
@@ -1419,12 +1532,12 @@ fn constraint_violation_roundtrip() {
 
     // Set back to 5mm → all satisfied again
     let state = session
-        .set_parameter("Bracket.thickness", "5mm")
+        .preview_parameter("Bracket.thickness", "5mm")
         .expect("set thickness back should succeed");
 
     for c in &state.constraints {
         assert_eq!(
-            c.status, "Satisfied",
+            c.status, "satisfied",
             "constraint {} should be satisfied after restoring thickness",
             c.node_id
         );
@@ -1435,7 +1548,7 @@ fn constraint_violation_roundtrip() {
 fn get_source_location_end_to_end() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1467,7 +1580,7 @@ fn get_source_location_end_to_end() {
 fn get_source_location_accepts_template_name_returns_first_cell_span() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1512,7 +1625,7 @@ fn get_source_location_accepts_template_name_returns_first_cell_span() {
 fn get_source_location_returns_source_location_info() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1525,11 +1638,21 @@ fn get_source_location_returns_source_location_info() {
     assert_eq!(loc.file_path, "bracket.ri");
 }
 
+/// The GUI export happy path — and, since task 6190, the C2 negative bounding the η
+/// refusal's blast radius (PRD C2 / §3.1(f)).
+///
+/// Plain `bracket_source()` declares no `RepresentationWithin`, so the gate must leave
+/// this path exactly as it was: an over-broad gate would break every existing GUI
+/// export and none of the η positives below would catch it. Byte equality rather than
+/// `!is_empty()` also catches a regression that silently emptied the artifact instead
+/// of refusing it. The CLI pins the same property as
+/// `build_dash_o_still_exports_a_module_without_a_bound`
+/// (`crates/reify-cli/tests/harness_cli/cli_representation_within.rs:589`).
 #[test]
 fn export_end_to_end() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1541,8 +1664,118 @@ fn export_end_to_end() {
     let result = session.export(ExportFormat::Step, &path);
     assert!(result.is_ok(), "export should succeed: {:?}", result.err());
 
-    let data = std::fs::read(&path).expect("exported file should be readable");
-    assert!(!data.is_empty(), "exported file should not be empty");
+    assert_eq!(
+        std::fs::read(&path).expect("exported file should be readable"),
+        b"MOCK_EXPORT_DATA",
+        "an UNBOUNDED design must still export the mock kernel's payload byte-for-byte"
+    );
+}
+
+// --- eta export refusal: the GUI surface (task 6190) ---
+//
+// PRD `docs/prds/v0_6/precision-nominal-representation-guarantee.md`, C-SURFACE (2).
+// `EngineSession::export` is the single chokepoint every GUI export caller reaches.
+// There are THREE of them: `commands::export_impl` (the Tauri command the frontend
+// calls), `mcp_context::TauriToolContext::export` (the MCP tool context) and
+// `debug_protocol::reify_export_on_engine_and_refresh_baseline` (the `reify_export` AI
+// write tool). That all three delegate is PINNED rather than asserted — one refusal
+// test per caller lives in `commands_tests.rs`, so a refactor giving any of them its
+// own build path goes red instead of silently reopening the bypass.
+//
+// Two properties recur across those tests and are argued once, here:
+//
+//  * `starts_with`, never `contains`. Every site moves the shared helper's message
+//    VERBATIM (`EngineSession::export` returns `diag.message`; `export_impl` is
+//    `and_then(identity)`; the MCP context is `map_err(ToolError::EngineError)`; the
+//    write tool propagates with `?`), so no site legitimately wraps it — and
+//    `contains` would stay green under precisely the `"Build error: {}"` regression
+//    these assertions exist to catch, which pushes the stable `E_*` token off the
+//    front of a string the callers surface unmodified.
+//  * The C2 negative bounding the gate's blast radius is `export_end_to_end` directly
+//    above — the unbounded happy path, which the gate must leave untouched. It is not
+//    restated as a standalone test: a twin of that body would have to be kept in step
+//    with it, and both would be pinning the one export-success contract.
+
+/// η / C-SURFACE (2) at the GUI export boundary: a design declaring a
+/// `RepresentationWithin` bound the export path cannot demonstrate it honours must
+/// REFUSE, not write the artifact and report success (PRD §1.1).
+///
+/// The op-count assertion is PRD §6's gate-cost property asserted STRUCTURALLY, since
+/// `tests/infra/test_no_new_wallclock_upper_bounds.sh` forbids a wall clock.
+/// `load_from_source` already realizes, so snapshot the baseline, never assert zero.
+#[test]
+fn export_refuses_a_module_declaring_an_unenforced_representation_bound() {
+    let checker = SimpleConstraintChecker;
+    let kernel = MockGeometryKernel::new();
+    // Clone the recorder BEFORE the kernel is boxed — it is unreachable through the
+    // boxed `dyn GeometryKernel` afterwards (see `MockGeometryKernel::reset_calls_ref`).
+    let ops = kernel.operations_ref();
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
+
+    session
+        .load_from_source(&bounded_bracket_source(), "bracket")
+        .expect("the bounded bracket fixture should compile and load");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bracket.step");
+
+    let ops_before = ops.lock().unwrap().len();
+    let result = session.export(ExportFormat::Step, &path);
+    let ops_after = ops.lock().unwrap().len();
+
+    let err = result.expect_err(
+        "GUI export of a design declaring a RepresentationWithin bound must refuse \
+         (PRD §1.1: refused, not written-and-reported-successful)",
+    );
+    assert!(
+        err.starts_with(reify_eval::E_REPR_BOUND_UNENFORCED_ON_EXPORT),
+        "the refusal must LEAD with the stable E_* token; got: {err}"
+    );
+    assert!(
+        !path.exists(),
+        "NO file may be created at the export target for a refused export"
+    );
+    assert_eq!(
+        ops_after, ops_before,
+        "a refused export must dispatch no geometry op — the refusal has to precede \
+         realization"
+    );
+}
+
+/// The refusal gates the WRITE, not merely the return value: `EngineSession::export`
+/// calls `std::fs::write(path, &data)`, which truncates on open, so a refusal bolted on
+/// downstream of the build would still destroy whatever sits at the target before
+/// refusing. Mirrors `build_dash_o_refusal_does_not_overwrite_an_existing_file`
+/// (`crates/reify-cli/tests/harness_cli/cli_representation_within.rs:511`).
+#[test]
+fn export_refusal_does_not_overwrite_an_existing_file() {
+    const SENTINEL: &[u8] = b"pre-existing bytes that must survive a refused export";
+
+    let checker = SimpleConstraintChecker;
+    let kernel = MockGeometryKernel::new();
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
+
+    session
+        .load_from_source(&bounded_bracket_source(), "bracket")
+        .expect("the bounded bracket fixture should compile and load");
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out.step");
+    std::fs::write(&target, SENTINEL).expect("failed to seed the export target");
+
+    let err = session
+        .export(ExportFormat::Step, &target)
+        .expect_err("a bounded design must be refused at the GUI export boundary");
+    assert!(
+        err.starts_with(reify_eval::E_REPR_BOUND_UNENFORCED_ON_EXPORT),
+        "the refusal must LEAD with the stable E_* token; got: {err}"
+    );
+    assert_eq!(
+        std::fs::read(&target).expect("the export target must still exist"),
+        SENTINEL,
+        "a refused export must NOT truncate or overwrite a pre-existing file at the \
+         target"
+    );
 }
 
 // --- Source-map consistency after load/update ---
@@ -1554,14 +1787,9 @@ fn export_end_to_end() {
 fn source_map_consistent_after_load_file_then_update() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/bracket.ri");
+    let path = super::examples_path("bracket.ri");
 
     session.load_file(&path).expect("load_file should succeed");
 
@@ -1586,14 +1814,9 @@ fn source_map_consistent_after_load_file_then_update() {
 fn get_source_location_correct_after_load_file_then_update() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/bracket.ri");
+    let path = super::examples_path("bracket.ri");
 
     session.load_file(&path).expect("load_file should succeed");
 
@@ -1620,7 +1843,7 @@ fn get_source_location_correct_after_load_file_then_update() {
 fn export_no_unnecessary_clone() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -1655,7 +1878,7 @@ fn export_no_unnecessary_clone() {
 fn get_source_location_correct_after_failed_update() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // (1) Load valid source
     session
@@ -1668,7 +1891,7 @@ fn get_source_location_correct_after_failed_update() {
         .expect("should find source location before failed update");
 
     // (3) Attempt invalid update — should fail
-    let result = session.update_source("bracket.ri", "this is not valid {{{}}}");
+    let result = session.update_source("bracket.ri", UNPARSEABLE_SRC);
     assert!(result.is_err(), "invalid source should return Err");
 
     // (4) get_source_location should return the SAME line/col as before the failed update
@@ -1705,7 +1928,7 @@ fn get_source_location_correct_after_failed_update() {
     // correctly indexed.  get_source_location still resolves against the last-good
     // compiled module — the split is intentional and tested separately.
     assert!(
-        state.files[0].content.contains("this is not valid"),
+        state.files[0].content.contains(UNPARSEABLE_SRC),
         "files[0].content must contain the failing buffer after task 4258 fix, got: {}",
         &state.files[0].content[..50.min(state.files[0].content.len())]
     );
@@ -1717,7 +1940,7 @@ fn get_source_location_correct_after_failed_update() {
 fn get_source_location_uses_explicit_key_lookup() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -2058,7 +2281,7 @@ fn dimension_for_ladder_name(name: &str) -> reify_core::DimensionVector {
 /// from being read as 3 CUBIC METRES.
 #[test]
 fn parse_value_string_accepts_every_curated_ladder_rung_in_both_spellings() {
-    use crate::engine::normalize_unit_label;
+    use crate::engine::{normalize_unit_label, superscript_label_spelling};
 
     // Any magnitude works; a non-unit one keeps a stray `* 1.0` from passing.
     // Kept integral so `format!` renders it without an exponent or a decimal
@@ -2082,7 +2305,19 @@ fn parse_value_string_accepts_every_curated_ladder_rung_in_both_spellings() {
         );
         for opt in &ladder.units {
             let expected_si = MAGNITUDE * opt.si_scale;
-            for spelling in [opt.label.clone(), normalize_unit_label(&opt.label)] {
+            // All three spellings, so this stays a statement about the ASCII
+            // form AND the superscript one whichever of the two the curated
+            // table currently carries: before task λ (#5788) the label WAS the
+            // superscript form and `normalize_unit_label` supplied the other;
+            // since λ it is the ASCII form and `superscript_label_spelling`
+            // does. Iterating only the first two would silently have become
+            // "the ASCII spelling, twice" — and `COMPOSED_UNIT_INDEX` registers
+            // all three, so this must range over all three too.
+            for spelling in [
+                opt.label.clone(),
+                normalize_unit_label(&opt.label),
+                superscript_label_spelling(&opt.label),
+            ] {
                 let literal = format!("{MAGNITUDE}{spelling}");
                 let parsed = parse_value_string(&literal).unwrap_or_else(|e| {
                     panic!(
@@ -2251,7 +2486,7 @@ fn parse_value_string_resolves_every_builtin_unit_symbol() {
 /// guard is precisely what licenses that flat lookup.
 #[test]
 fn curated_ladder_labels_are_unique_across_every_dimension() {
-    use crate::engine::normalize_unit_label;
+    use crate::engine::{normalize_unit_label, superscript_label_spelling};
     use std::collections::BTreeMap;
 
     let ladders = crate::display_units::unit_ladders();
@@ -2261,7 +2496,19 @@ fn curated_ladder_labels_are_unique_across_every_dimension() {
     let mut seen: BTreeMap<String, (String, f64)> = BTreeMap::new();
     for ladder in &ladders {
         for opt in &ladder.units {
-            for spelling in [opt.label.clone(), normalize_unit_label(&opt.label)] {
+            // All three spellings, so this stays a statement about the ASCII
+            // form AND the superscript one whichever of the two the curated
+            // table currently carries: before task λ (#5788) the label WAS the
+            // superscript form and `normalize_unit_label` supplied the other;
+            // since λ it is the ASCII form and `superscript_label_spelling`
+            // does. Iterating only the first two would silently have become
+            // "the ASCII spelling, twice" — and `COMPOSED_UNIT_INDEX` registers
+            // all three, so this must range over all three too.
+            for spelling in [
+                opt.label.clone(),
+                normalize_unit_label(&opt.label),
+                superscript_label_spelling(&opt.label),
+            ] {
                 if let Some((prev_dim, prev_scale)) =
                     seen.insert(spelling.clone(), (ladder.dimension.clone(), opt.si_scale))
                 {
@@ -2605,7 +2852,7 @@ fn parse_value_string_widening_does_not_disturb_the_non_ladder_paths() {
     assert!(parse_value_string("10zPa").is_err(), "`10zPa` must not parse");
 }
 
-// --- set_parameter: bare numbers are not valid for a dimensioned cell ---
+// --- preview_parameter: bare numbers are not valid for a dimensioned cell ---
 //
 // Task #5757 defect 1. `parse_value_string("120")` yields `Value::Int(120)`,
 // and reify-eval then ACCEPTS it into a `Length` cell: `value_type_kind_matches`
@@ -2645,27 +2892,41 @@ const BARE_NUMBER_GATE_SRC: &str = r#"structure def GateScope {
 /// `USD` lives only in the compiler's per-module `UnitRegistry`, which the
 /// composed index deliberately excludes. Pairing it with a `Length` neighbour
 /// is what lets the covered and uncovered rules be shown DISCRIMINATED in one
-/// session, the way `set_parameter_still_accepts_a_bare_number_for_an_undimensioned_cell`
+/// session, the way `preview_parameter_still_accepts_a_bare_number_for_an_undimensioned_cell`
 /// already does for the dimensionless axis.
-const BARE_NUMBER_COVERAGE_SRC: &str = r#"structure def MoneyScope {
+const BARE_NUMBER_COVERAGE_SRC: &str = r#"import std.units
+structure def MoneyScope {
     param cost : Money = 5USD
     param width : Length = 80mm
+    let body = box(width, width, width)
+}"#;
+
+/// One cell per declared-type shape `ValueData.declared_dimension` must
+/// report: an `Option<Length>` holding `none` (value-side dimension empty), a
+/// plain `Length`, a named-but-unladdered `Money`, a dimensionless `Real`, and
+/// a non-scalar `let`.
+const DECLARED_DIMENSION_SRC: &str = r#"import std.units
+structure def DeclaredScope {
+    param gap : Option<Length> = none
+    param width : Length = 80mm
+    param cost : Money = 5USD
+    param scale : Real = 1.0
     let body = box(width, width, width)
 }"#;
 
 /// A bare number typed into a dimensioned cell is refused, and the message
 /// names both the expected dimension and the offending input.
 #[test]
-fn set_parameter_rejects_a_bare_number_for_a_dimensioned_cell() {
+fn preview_parameter_rejects_a_bare_number_for_a_dimensioned_cell() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
     let err = session
-        .set_parameter("Bracket.width", "120")
+        .preview_parameter("Bracket.width", "120")
         .expect_err("a bare number must not be accepted for a Length cell");
     assert!(
         err.contains("Length"),
@@ -2680,7 +2941,7 @@ fn set_parameter_rejects_a_bare_number_for_a_dimensioned_cell() {
     // The float spelling is the same defect, and reify-eval's Int/Real wildcard
     // covers both — so the gate must too.
     let err = session
-        .set_parameter("Bracket.width", "120.5")
+        .preview_parameter("Bracket.width", "120.5")
         .expect_err("a bare float must not be accepted for a Length cell either");
     assert!(
         err.contains("Length") && err.contains("120.5"),
@@ -2691,22 +2952,22 @@ fn set_parameter_rejects_a_bare_number_for_a_dimensioned_cell() {
 /// The gate must not narrow what a dimensioned cell accepts WITH a unit —
 /// including a unit the retired five-entry table lacked.
 #[test]
-fn set_parameter_still_accepts_united_literals_for_a_dimensioned_cell() {
+fn preview_parameter_still_accepts_united_literals_for_a_dimensioned_cell() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
     session
-        .set_parameter("Bracket.width", "120mm")
+        .preview_parameter("Bracket.width", "120mm")
         .expect("a Length literal in a legacy-table unit must still be accepted");
 
     // `in` was in the DSL builtin registry all along and absent from the GUI's
     // five-entry table — PRD §6 boundary row 17.
     session
-        .set_parameter("Bracket.width", "3in")
+        .preview_parameter("Bracket.width", "3in")
         .expect("`in` must be accepted now that the accept-set is composed");
 }
 
@@ -2736,7 +2997,7 @@ fn set_parameter_still_accepts_united_literals_for_a_dimensioned_cell() {
 /// `EngineError::DimensionMismatch`'s message instead of freezing a snapshot of
 /// it.
 #[test]
-fn set_parameter_leaves_a_cross_dimension_literal_to_reify_evals_dimension_mismatch() {
+fn preview_parameter_leaves_a_cross_dimension_literal_to_reify_evals_dimension_mismatch() {
     use reify_core::{DimensionVector, Type};
 
     // (1) The GUI boundary does NOT refuse it, and does not coerce it either:
@@ -2767,13 +3028,13 @@ fn set_parameter_leaves_a_cross_dimension_literal_to_reify_evals_dimension_misma
     // (2) …and the engine refuses it, naming both dimensions.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
     let err = session
-        .set_parameter("Bracket.width", "5kg")
+        .preview_parameter("Bracket.width", "5kg")
         .expect_err("a Mass literal in a Length cell must be a hard error, not a warning");
     assert!(
         err.contains(&format!(
@@ -2789,7 +3050,7 @@ fn set_parameter_leaves_a_cross_dimension_literal_to_reify_evals_dimension_misma
     // Refused BEFORE anything is committed, so the session is untouched and a
     // subsequent good edit still lands.
     session
-        .set_parameter("Bracket.width", "120mm")
+        .preview_parameter("Bracket.width", "120mm")
         .expect("the failed cross-dimension edit must not have poisoned the session");
 }
 
@@ -2799,24 +3060,39 @@ fn set_parameter_leaves_a_cross_dimension_literal_to_reify_evals_dimension_misma
 /// `Scalar { DIMENSIONLESS }` cells are untouched. Without this the gate would
 /// break every dimensionless slider in the panel.
 #[test]
-fn set_parameter_still_accepts_a_bare_number_for_an_undimensioned_cell() {
+fn preview_parameter_still_accepts_a_bare_number_for_an_undimensioned_cell() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(BARE_NUMBER_GATE_SRC, "bare_number_gate")
         .expect("initial load");
 
-    session
-        .set_parameter("GateScope.scale", "2.0")
+    let state = session
+        .preview_parameter("GateScope.scale", "2.0")
         .expect("a Real cell must still take a bare number");
+    // A dimensionless cell's bare number is not reinterpreted as a Scalar.
+    let scale = state
+        .values
+        .iter()
+        .find(|v| v.name == "scale")
+        .expect("the Real cell must be in the payload");
+    assert_eq!(
+        (
+            scale.declared_dimension.as_str(),
+            scale.dimension.as_str(),
+            scale.unit.as_str()
+        ),
+        ("", "", ""),
+        "a dimensionless cell has no dimension or badge to carry; got {scale:?}"
+    );
     session
-        .set_parameter("GateScope.scale", "3")
+        .preview_parameter("GateScope.scale", "3")
         .expect("a Real cell must still take a bare integer");
 
     // Same session, same panel: the dimensioned neighbour is still gated.
     let err = session
-        .set_parameter("GateScope.width", "120")
+        .preview_parameter("GateScope.width", "120")
         .expect_err("the dimensioned neighbour must still reject a bare number");
     assert!(err.contains("Length"), "got {err:?}");
 }
@@ -2829,14 +3105,15 @@ fn set_parameter_still_accepts_a_bare_number_for_an_undimensioned_cell() {
 /// for ANY non-dimensionless `Type::Scalar`, but `parse_value_string` can only
 /// resolve the ten curated ladders' rungs plus `BUILTIN_UNITS` — so a dimension
 /// outside that union has NO accepted input at all and its cells become
-/// permanently uneditable through `set_parameter` (property editor AND the GUI
-/// MCP surface). Accepting the bare number restores the pre-#5757 SI-number
+/// permanently uneditable through every cadence that parses a value string
+/// (preview, commit, and the GUI MCP surface). Accepting the bare number
+/// restores the pre-#5757 SI-number
 /// behaviour for exactly those cells rather than inventing a new one.
 ///
 /// Asserts the RULE — EXPRESSIBILITY, not dimensionedness — never an
 /// enumeration of dimension names.
 #[test]
-fn set_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers() {
+fn preview_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers() {
     use reify_core::DimensionVector;
 
     // (a) PREMISE, asserted not assumed. If a future task adds a Money ladder
@@ -2860,7 +3137,7 @@ fn set_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers(
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     let loaded = session
         .load_from_source(BARE_NUMBER_COVERAGE_SRC, "bare_number_coverage")
         .expect("initial load");
@@ -2874,19 +3151,14 @@ fn set_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers(
             .expect("the Money cell must be in the payload")
     }
 
-    // (b) The uncovered cell takes a bare number, and the magnitude lands
-    // verbatim as the canonical SI number.
+    // (b) The uncovered cell takes a bare number, the magnitude lands verbatim
+    // as the canonical SI number, and the cell keeps its dimension and badge.
     //
-    // Asserted in BOTH states because the transition is the observable cost of
-    // leaving the Int/Real coercion to reify-eval (see
-    // `parse_value_string_for_cell`, which explains why this gate deliberately
-    // does not touch it). The `5USD` default compiles to a
-    // `Value::Scalar { MONEY }`, so the cell starts out carrying a dimension and
-    // an `si_value`; a bare-number edit replaces it with a `Value::Int`, which
-    // reify-eval accepts through that wildcard — and a non-Scalar has no
-    // dimension to report, so `dimension`/`si_value` go empty and `value` alone
-    // carries the magnitude. Pinned rather than described so a future change to
-    // that coercion surfaces here.
+    // reify-eval admits the bare number as a `Value::Int` through its
+    // dimension wildcard (see `parse_value_string_for_cell`). The payload reads
+    // a bare Int/Real held by a declared-dimensioned cell as that dimension's
+    // SI magnitude, so `value`/`unit`/`si_value`/`dimension` stay one coherent
+    // set across the edit instead of the badge dropping to "".
     let before = cost_cell(&loaded);
     assert_eq!(before.dimension, "Money", "the default is a dimensioned literal");
     assert_eq!(
@@ -2894,9 +3166,14 @@ fn set_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers(
         Some(5.0),
         "the default carries its SI magnitude; got {before:?}"
     );
+    assert_eq!(before.declared_dimension, "Money", "got {before:?}");
+    assert!(
+        !before.unit.is_empty(),
+        "premise: the default shows a unit badge for the edit to preserve; got {before:?}"
+    );
 
     let state = session
-        .set_parameter("MoneyScope.cost", "6")
+        .preview_parameter("MoneyScope.cost", "6")
         .expect("a Money cell has no expressible unit, so its bare number must be accepted");
     let cost = cost_cell(&state);
     assert_eq!(
@@ -2904,20 +3181,25 @@ fn set_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers(
         "the bare number must land verbatim as the canonical SI magnitude; got {cost:?}"
     );
     assert_eq!(
-        (cost.dimension.as_str(), cost.si_value),
-        ("", None),
-        "a bare number lands as a `Value::Int`, which has no dimension to report — \
-         the pre-#5757 behaviour this relaxation restores; got {cost:?}"
+        cost.unit, before.unit,
+        "the unit badge the cell showed before the edit must survive it; got {cost:?}"
     );
+    assert_eq!(cost.dimension, "Money", "got {cost:?}");
+    assert_eq!(
+        cost.si_value,
+        Some(6.0),
+        "the bare number is the canonical SI magnitude; got {cost:?}"
+    );
+    assert_eq!(cost.declared_dimension, "Money", "got {cost:?}");
 
     // (c) The COVERED neighbour, in the SAME session, is untouched by the
     // relaxation — it has a ladder, so a unit is expressible and required.
     let err = session
-        .set_parameter("MoneyScope.width", "120")
+        .preview_parameter("MoneyScope.width", "120")
         .expect_err("a Length cell has a curated ladder, so it must still reject a bare number");
     assert!(err.contains("Length"), "got {err:?}");
     session
-        .set_parameter("MoneyScope.width", "120mm")
+        .preview_parameter("MoneyScope.width", "120mm")
         .expect("a united Length literal must still be accepted");
 
     // (d) The honest statement of what makes (b) necessary: `USD` is NOT
@@ -2925,12 +3207,90 @@ fn set_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers(
     // `UnitRegistry`, which the composed index deliberately excludes — so
     // refusing the bare number would leave the cell with no accepted input.
     let err = session
-        .set_parameter("MoneyScope.cost", "6USD")
+        .preview_parameter("MoneyScope.cost", "6USD")
         .expect_err("`USD` is outside the composed index — pinned as fact, not aspiration");
     assert!(
         err.contains("Cannot parse value") && err.contains("6USD"),
         "got {err:?}"
     );
+}
+
+/// Every cell carries the dimension its DECLARED type requires, whatever its
+/// runtime value holds — and that field and the backend's bare-number gate
+/// read one fact.
+///
+/// The panel's input gate keys on this field; the backend gate keys on the
+/// declared `cell_type`. (c) makes their agreement executable: for every
+/// param, "a curated ladder covers its declared dimension" holds exactly when
+/// `preview_parameter(id, "120")` is refused as a bare number.
+#[test]
+fn every_value_cell_reports_its_declared_dimension_whatever_its_value_holds() {
+    let checker = SimpleConstraintChecker;
+    let kernel = MockGeometryKernel::new();
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
+    let loaded = session
+        .load_from_source(DECLARED_DIMENSION_SRC, "declared_dimension")
+        .expect("initial load");
+
+    let cell = |name: &str| -> crate::types::ValueData {
+        loaded
+            .values
+            .iter()
+            .find(|v| v.name == name)
+            .unwrap_or_else(|| panic!("cell `{name}` must be in the payload"))
+            .clone()
+    };
+
+    // (a) PREMISE, asserted not assumed: a `none`-valued `Option<Length>` has
+    // no value-side dimension, which is the divergence this field closes.
+    let gap = cell("gap");
+    assert_eq!(gap.determinacy, "determined", "got {gap:?}");
+    assert_eq!(
+        gap.dimension, "",
+        "the value-side dimension of a `none` Option cell is empty; got {gap:?}"
+    );
+
+    // (b) The declared dimension, per shape.
+    for (name, expected) in [
+        ("gap", "Length"),
+        ("width", "Length"),
+        ("cost", "Money"),
+        ("scale", ""),
+        ("body", ""),
+    ] {
+        let v = cell(name);
+        assert_eq!(
+            v.declared_dimension, expected,
+            "`{name}` must report its declared dimension; got {v:?}"
+        );
+    }
+
+    // (c) GATE PARITY. Collected up front so each preview below starts from
+    // the loaded payload, not from an earlier accepted edit.
+    let params: Vec<(String, String)> = loaded
+        .values
+        .iter()
+        .filter(|v| v.kind == "Param")
+        .map(|v| (v.cell_id.clone(), v.declared_dimension.clone()))
+        .collect();
+    assert!(
+        params.len() >= 4,
+        "premise: the fixture's four params must all be in the payload; got {params:?}"
+    );
+    let ladders = crate::display_units::unit_ladders();
+    for (cell_id, declared) in params {
+        let covered = !declared.is_empty() && ladders.iter().any(|l| l.dimension == declared);
+        let result = session.preview_parameter(&cell_id, "120");
+        let refused = matches!(&result, Err(e) if e.contains("bare number"));
+        assert_eq!(
+            covered,
+            refused,
+            "`{cell_id}` (declared_dimension {declared:?}): the panel's coverage of the \
+             declared dimension must match the backend gate's verdict on a bare `120`; \
+             got {:?}",
+            result.as_ref().map(|_| "accepted")
+        );
+    }
 }
 
 /// NAMEDNESS IS NOT THE KEY — EXPRESSIBILITY IS.
@@ -2947,7 +3307,7 @@ fn set_parameter_accepts_a_bare_number_for_a_dimension_no_curated_ladder_covers(
 /// gate on namedness (either polarity) splits them and fails here.
 ///
 /// Driven at `parse_value_string_for_cell` directly rather than through
-/// `set_parameter`, because no `.ri` param type reaches that function carrying a
+/// `preview_parameter`, because no `.ri` param type reaches that function carrying a
 /// nameless dimension: the surface syntax names its dimension, so every compiled
 /// cell that gets here has a canonical name.
 #[test]
@@ -3019,10 +3379,9 @@ fn parse_value_string_for_cell_keys_the_gate_on_expressibility_not_on_namedness(
 /// Option<Length> = none`), `crates/reify-compiler/stdlib/flexures.ri`
 /// (`parasitic_error`), four `Option<Pressure>` params in
 /// `stdlib/fdm_correlations.ri`. Matching `Type::Scalar` directly skipped every
-/// one of them, and the `none`-valued state is reachable from the panel's own
-/// gate: `display_scalar` returns `None` for `Value::Option(None)`, so
-/// `format_determined_cell` emits `dimension: ""` and `acceptsBareNumber('', …)`
-/// lets the bare number through to be refused here.
+/// one of them. A `none`-valued Option cell reports `dimension: ""`, so the
+/// panel gates on `declared_dimension` instead, which peels the wrapper the
+/// same way (`every_value_cell_reports_its_declared_dimension_whatever_its_value_holds`).
 ///
 /// Not a corruption either way — reify-eval maps `Value::Int` onto
 /// `Type::Int | Type::Scalar { .. }` only, so the Option cell hard-errors
@@ -3225,7 +3584,7 @@ fn every_dimension_the_frontend_floor_gates_is_gated_here_too() {
             panic!(
                 "the frontend's static floor gates {dimension_name} unconditionally, so this \
                  side must gate it too — otherwise a ladders-less panel refuses a bare number \
-                 inline that `set_parameter` would have accepted"
+                 inline that `preview_parameter` would have accepted"
             )
         });
         assert_eq!(
@@ -3356,19 +3715,19 @@ fn the_bare_number_refusal_suggests_a_literal_in_the_canonical_spelling() {
 ///
 /// The gate is scoped to `Value::Int`/`Value::Real` precisely so every other
 /// variant keeps producing reify-eval's own diagnostics — here the
-/// `TypeKindMismatch` that `set_parameter_edit_check_err_still_fires_solve_finished`
+/// `TypeKindMismatch` that `preview_parameter_edit_check_err_still_fires_solve_finished`
 /// depends on. A broader gate would silently change that test's observable.
 #[test]
-fn set_parameter_bool_for_a_length_cell_still_yields_the_engine_type_kind_mismatch() {
+fn preview_parameter_bool_for_a_length_cell_still_yields_the_engine_type_kind_mismatch() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
     let err = session
-        .set_parameter("Bracket.width", "true")
+        .preview_parameter("Bracket.width", "true")
         .expect_err("a Bool for a Length cell must still be rejected");
     assert!(
         err.contains("type-kind mismatch"),
@@ -3380,16 +3739,16 @@ fn set_parameter_bool_for_a_length_cell_still_yields_the_engine_type_kind_mismat
 /// An unknown cell still reports "Unknown parameter", which also locks in the
 /// cell-lookup-before-parse ordering the dimension-aware parse requires.
 #[test]
-fn set_parameter_unknown_cell_still_reports_unknown_parameter() {
+fn preview_parameter_unknown_cell_still_reports_unknown_parameter() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
     let err = session
-        .set_parameter("Nonexistent.param", "50mm")
+        .preview_parameter("Nonexistent.param", "50mm")
         .expect_err("an unknown cell must still be rejected");
     assert!(
         err.contains("Unknown parameter"),
@@ -3403,7 +3762,7 @@ fn set_parameter_unknown_cell_still_reports_unknown_parameter() {
 fn build_gui_state_includes_meshes_from_tessellation() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -3419,7 +3778,7 @@ fn build_gui_state_includes_meshes_from_tessellation() {
 fn build_gui_state_mesh_data_structure_matches_kernel_output() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -3458,7 +3817,7 @@ fn build_gui_state_mesh_data_structure_matches_kernel_output() {
 fn build_gui_state_no_kernel_returns_empty_meshes() {
     let checker = SimpleConstraintChecker;
     // No geometry kernel
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -3488,7 +3847,7 @@ fn build_gui_state_no_kernel_returns_empty_meshes() {
 fn build_gui_state_tessellation_preserves_values_and_constraints() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -3514,10 +3873,10 @@ fn build_gui_state_tessellation_preserves_values_and_constraints() {
 }
 
 #[test]
-fn set_parameter_produces_updated_meshes() {
+fn preview_parameter_produces_updated_meshes() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let initial_state = session
         .load_from_source(bracket_source(), "bracket")
@@ -3530,12 +3889,12 @@ fn set_parameter_produces_updated_meshes() {
 
     // Set parameter and verify meshes are still produced
     let updated_state = session
-        .set_parameter("Bracket.width", "120mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Bracket.width", "120mm")
+        .expect("preview_parameter should succeed");
 
     assert!(
         !updated_state.meshes.is_empty(),
-        "updated state should have meshes after set_parameter"
+        "updated state should have meshes after preview_parameter"
     );
 }
 
@@ -3543,7 +3902,7 @@ fn set_parameter_produces_updated_meshes() {
 fn update_source_produces_meshes() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -3567,7 +3926,7 @@ fn update_source_produces_meshes() {
 #[test]
 fn engine_get_diagnostics_no_module_returns_empty() {
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let diags: Vec<DiagnosticInfo> = session.get_diagnostics();
     assert!(
@@ -3591,7 +3950,7 @@ fn engine_get_diagnostics_no_module_returns_empty() {
 #[test]
 fn engine_get_diagnostics_returns_populated_warning() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let source = warn_source_with_unknown_port_type();
 
@@ -3663,7 +4022,7 @@ fn engine_get_diagnostics_returns_populated_warning() {
 fn engine_get_diagnostics_clean_source_returns_empty() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -3685,7 +4044,7 @@ fn engine_get_diagnostics_clean_source_returns_empty() {
 #[test]
 fn get_source_location_returns_none_without_module() {
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let loc = session.get_source_location("Bracket.width");
     assert!(
@@ -3705,7 +4064,7 @@ fn get_source_location_returns_none_without_module() {
 #[test]
 fn get_source_location_returns_none_when_module_name_broken() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -3728,7 +4087,7 @@ fn get_source_location_returns_none_when_module_name_broken() {
 #[test]
 fn diagnostics_and_source_location_agree_on_file_key() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let source = warn_source_with_unknown_port_type_with_width();
 
@@ -3769,7 +4128,7 @@ fn diagnostics_and_source_location_agree_on_file_key() {
 #[test]
 fn diagnostics_file_key_consistent_after_update_source() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     session
         .load_from_source(warn_source_with_unknown_port_type(), "initial")
@@ -3823,7 +4182,7 @@ fn engine_get_diagnostics_labelless_diagnostic_returns_default_span() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -3887,13 +4246,18 @@ fn engine_get_diagnostics_labelless_diagnostic_returns_default_span() {
 /// the returned severity strings match the centralized helper. This ensures
 /// the step-4 refactor (replacing the hand-rolled match with as_wire_str())
 /// cannot silently diverge.
+///
+/// This is now the sole transport pin of #2638's cross-transport
+/// severity-casing guard: its CLI half
+/// (`get_diagnostics_severity_is_pascal_case_wire_format` in reify-cli's
+/// `mcp_context.rs`) was retired with `reify mcp-server` by #6665.
 #[test]
 fn get_diagnostics_severity_strings_match_as_wire_str() {
     use reify_core::{Diagnostic, Severity};
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -3937,7 +4301,7 @@ fn get_diagnostics_severity_strings_match_as_wire_str() {
 fn resolve_source_fallback_when_source_map_missing() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -3973,7 +4337,7 @@ fn resolve_source_fallback_when_source_map_missing() {
 fn resolve_source_fallback_when_module_name_missing() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -4058,7 +4422,7 @@ fn build_line_offsets_only_newlines() {
 fn engine_get_diagnostics_cleared_after_update_to_clean_source() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Load warning source — establishes a non-empty diagnostics state
     session
@@ -4094,7 +4458,7 @@ fn get_diagnostics_empty_span_has_identical_start_end() {
     // including the optimised offset_to_line_col_fast path.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let source = bracket_source();
     session
@@ -4291,7 +4655,7 @@ fn get_diagnostics_multi_diagnostic_stress_matches_reference() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let source = bracket_source();
     session
@@ -4373,7 +4737,7 @@ fn get_diagnostics_labelless_fallback_unchanged_after_optimization() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -4527,7 +4891,7 @@ fn offset_to_line_col_fast_non_char_boundary_no_panic() {
 #[test]
 fn resolve_source_returns_none_without_loaded_module() {
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     // No load — compiled is None. resolve_source should return None gracefully.
     assert_eq!(session.resolve_source_for_test(), None);
 }
@@ -4539,7 +4903,7 @@ fn resolve_source_returns_none_without_loaded_module() {
 #[test]
 fn resolve_source_returns_none_when_module_name_broken() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -4554,7 +4918,7 @@ fn resolve_source_returns_none_when_module_name_broken() {
 #[test]
 fn resolve_source_returns_none_when_source_map_broken() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -4586,7 +4950,7 @@ fn module_key_underscored_name() {
 fn module_key_matches_load_from_source_insertion() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -4607,7 +4971,7 @@ fn module_key_matches_load_from_source_insertion() {
 fn module_key_matches_update_source_insertion() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .update_source("bracket.ri", bracket_source())
         .expect("update_source should succeed");
@@ -4640,7 +5004,7 @@ fn module_key_empty_name_panics() {
 #[test]
 fn resolve_source_returns_key_and_source_after_load() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed with bracket source");
@@ -4669,7 +5033,7 @@ fn get_diagnostics_returns_empty_when_module_name_broken() {
     use reify_core::Diagnostic;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -4703,7 +5067,7 @@ fn get_diagnostics_returns_empty_when_source_map_broken() {
     use reify_core::Diagnostic;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -4735,7 +5099,7 @@ fn get_diagnostics_returns_empty_when_source_map_broken() {
 #[test]
 fn get_diagnostics_returns_empty_when_module_name_broken_with_real_warning() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // This source reliably produces a compiler warning (unknown port type), not
     // an error — the same fixture used by engine_get_diagnostics_returns_populated_warning.
@@ -4771,7 +5135,7 @@ fn get_diagnostics_returns_empty_when_module_name_broken_with_real_warning() {
 #[test]
 fn get_diagnostics_returns_empty_when_source_map_broken_with_real_warning() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // Same real warning-producing fixture as above.
 
@@ -4808,7 +5172,7 @@ fn get_diagnostics_debug_asserts_when_module_name_broken() {
     use reify_core::Diagnostic;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -4833,7 +5197,7 @@ fn get_diagnostics_debug_asserts_when_source_map_broken() {
     use reify_core::Diagnostic;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -4856,7 +5220,7 @@ fn get_diagnostics_debug_asserts_when_source_map_broken() {
 #[test]
 fn resolve_source_returns_updated_content_after_update_source() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed with bracket source");
@@ -4889,7 +5253,7 @@ fn resolve_source_returns_updated_content_after_update_source() {
 #[test]
 fn get_source_location_file_key_updates_after_update_source() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // Load with a warning-producing source that has an S.width parameter.
     session
@@ -5023,7 +5387,7 @@ fn entity_tree_node_default_type_name_is_none() {
 #[test]
 fn get_entity_tree_no_module_returns_empty_vec() {
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let tree = session.get_entity_tree();
     assert!(tree.is_empty(), "no module loaded → empty tree");
 }
@@ -5032,7 +5396,7 @@ fn get_entity_tree_no_module_returns_empty_vec() {
 fn get_entity_tree_bracket_returns_single_root_node() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load");
@@ -5047,7 +5411,7 @@ fn get_entity_tree_bracket_returns_single_root_node() {
 fn get_entity_tree_bracket_children_have_correct_kinds() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load");
@@ -5081,7 +5445,7 @@ fn get_entity_tree_bracket_children_have_correct_kinds() {
 fn get_entity_tree_bracket_param_entity_paths_correct() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load");
@@ -5101,7 +5465,7 @@ fn get_entity_tree_bracket_param_entity_paths_correct() {
 fn get_entity_tree_has_mesh_true_when_realization_exists() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load");
@@ -5115,7 +5479,7 @@ fn get_entity_tree_has_mesh_true_when_realization_exists() {
 #[test]
 fn get_entity_tree_no_realization_has_mesh_false() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // Load a module with no realizations via source (no geometry ops)
     session
@@ -5131,11 +5495,11 @@ fn get_entity_tree_no_realization_has_mesh_false() {
 #[test]
 fn get_entity_tree_sub_component_produces_nested_node() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     session
         .load_from_source(
-            r#"structure Bolt { param mass: Length = 1 }
+            r#"structure Bolt { param mass: Length = 1mm }
 structure Assembly { sub bolt = Bolt() }"#,
             "test",
         )
@@ -5182,7 +5546,7 @@ fn get_entity_tree_collection_sub_has_list_type_name() {
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_compiled(compiled, "test")
         .expect("load_from_compiled");
@@ -5216,7 +5580,7 @@ fn load_from_compiled_yields_valid_session() {
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = session.load_from_compiled(compiled, "test");
 
     assert!(result.is_ok(), "load_from_compiled should return Ok");
@@ -5251,7 +5615,7 @@ fn get_entity_tree_has_mesh_true_via_injected_compiled() {
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_compiled(compiled, "test")
         .expect("load_from_compiled");
@@ -5275,7 +5639,7 @@ fn get_entity_tree_has_mesh_false_via_injected_compiled() {
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_compiled(compiled, "test")
         .expect("load_from_compiled");
@@ -5300,7 +5664,7 @@ fn parse_dependent_apis_return_none_on_load_from_compiled_session() {
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_compiled(compiled, "test")
         .expect("load_from_compiled");
@@ -5327,7 +5691,7 @@ fn get_entity_tree_value_cell_type_name_from_cell_type() {
     // Verify type_name for value cells is cell_type.to_string()
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load");
@@ -5358,10 +5722,10 @@ fn get_entity_tree_value_cell_type_name_from_cell_type() {
 fn get_entity_tree_sub_node_type_name_from_structure_name() {
     // Load source with a sub-component, verify type_name = structure_name
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(
-            r#"structure Bolt { param mass: Length = 1 }
+            r#"structure Bolt { param mass: Length = 1mm }
 structure Assembly { sub bolt = Bolt() }"#,
             "test",
         )
@@ -5421,7 +5785,7 @@ fn get_entity_identity_map_no_module_returns_empty() {
     use crate::types::EntityIdentity;
     use std::collections::HashMap;
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let map: HashMap<String, EntityIdentity> = session.get_entity_identity_map();
     assert!(map.is_empty(), "no module loaded → empty identity map");
 }
@@ -5434,7 +5798,7 @@ fn get_entity_identity_map_bracket_has_expected_keys() {
     use std::collections::HashMap;
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5460,7 +5824,7 @@ fn get_entity_identity_map_content_hash_is_hex_string() {
     use std::collections::HashMap;
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5495,7 +5859,7 @@ fn get_entity_identity_map_root_structural_fingerprint_format() {
     use std::collections::HashMap;
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5529,7 +5893,7 @@ fn get_entity_identity_map_value_cell_structural_fingerprint_format() {
     use std::collections::HashMap;
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5558,7 +5922,7 @@ fn get_entity_identity_map_value_cell_has_source_span() {
     use std::collections::HashMap;
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5580,7 +5944,7 @@ fn get_entity_identity_map_root_template_has_no_source_span() {
     use std::collections::HashMap;
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5612,7 +5976,7 @@ fn def_info_serialization_roundtrip() {
 #[test]
 fn get_containing_definition_no_module_returns_none() {
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = session.get_containing_definition(1, 1);
     assert!(result.is_none(), "no module loaded → None");
 }
@@ -5621,8 +5985,8 @@ fn get_containing_definition_no_module_returns_none() {
 #[test]
 fn get_containing_definition_inside_structure_returns_some() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
-    let source = "structure Foo { param x: Length = 1 }";
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
+    let source = "structure Foo { param x: Length = 1mm }";
     session
         .load_from_source(source, "test")
         .expect("load should succeed");
@@ -5637,9 +6001,9 @@ fn get_containing_definition_inside_structure_returns_some() {
 #[test]
 fn get_containing_definition_outside_def_returns_none() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     // The structure def lives entirely on line 1; line 2 is a comment.
-    let source = "structure Foo { param x: Length = 1 }\n// outside any def";
+    let source = "structure Foo { param x: Length = 1mm }\n// outside any def";
     session
         .load_from_source(source, "test")
         .expect("load should succeed");
@@ -5656,7 +6020,7 @@ fn get_containing_definition_outside_def_returns_none() {
 #[test]
 fn get_containing_definition_occurrence_returns_occurrence_kind() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     // Foo is on line 1; Bar (occurrence) is on line 2.
     let source = "structure Foo {}\noccurrence Bar {}";
     session
@@ -5673,8 +6037,8 @@ fn get_containing_definition_occurrence_returns_occurrence_kind() {
 #[test]
 fn get_containing_definition_span_valid_and_starts_at_zero() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
-    let source = "structure Foo { param x: Length = 1 }";
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
+    let source = "structure Foo { param x: Length = 1mm }";
     session
         .load_from_source(source, "test")
         .expect("load should succeed");
@@ -5696,7 +6060,7 @@ fn get_containing_definition_span_valid_and_starts_at_zero() {
 #[test]
 fn get_def_preview_no_module_returns_error() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = session.get_def_preview("Bracket");
     assert!(result.is_err(), "no module loaded → Err");
 }
@@ -5706,7 +6070,7 @@ fn get_def_preview_no_module_returns_error() {
 fn get_def_preview_unknown_name_returns_error() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5722,7 +6086,7 @@ fn get_def_preview_unknown_name_returns_error() {
 fn get_def_preview_valid_name_returns_gui_state_with_values() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5740,7 +6104,7 @@ fn get_def_preview_valid_name_returns_gui_state_with_values() {
 fn get_def_preview_param_defaults_are_evaluated() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5763,7 +6127,7 @@ fn get_def_preview_param_defaults_are_evaluated() {
 #[test]
 fn get_def_preview_no_default_param_is_undetermined() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     // 'x' has no default expression — must be Undetermined in preview.
     session
         .load_from_source("structure Bar { param x: Length }", "test")
@@ -5789,7 +6153,7 @@ fn get_def_preview_no_default_param_is_undetermined() {
 fn get_def_preview_result_is_cached() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5810,7 +6174,7 @@ fn get_def_preview_result_is_cached() {
 fn get_def_preview_cache_invalidated_on_reload() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
@@ -5819,7 +6183,7 @@ fn get_def_preview_cache_invalidated_on_reload() {
     // Reload with a different width default.
     let checker2 = SimpleConstraintChecker;
     let kernel2 = MockGeometryKernel::new();
-    let mut session2 = EngineSession::new(Box::new(checker2), Some(Box::new(kernel2)));
+    let mut session2 = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker2), Some(Box::new(kernel2)));
     session2
         .load_from_source(&bracket_source_with_width("120mm"), "bracket")
         .expect("reload with different width");
@@ -5860,7 +6224,7 @@ fn entity_tree_and_identity_map_entity_paths_are_consistent() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -5953,7 +6317,8 @@ fn build_template_node_self_reference_does_not_stack_overflow() {
     // BEFORE step-16 fix: this call recurses infinitely → stack overflow.
     // AFTER step-16 fix: the is_recursive check stops recursion and returns
     // a sub node with empty children.
-    let node = build_template_node(a_template, "A", &compiled, None, false);
+    let node =
+        build_template_node(a_template, "A", &compiled, &BoundTraits::empty(), None, false);
 
     let sub_x = node
         .children
@@ -5997,8 +6362,10 @@ fn build_template_node_mutual_recursion_does_not_stack_overflow() {
     // BEFORE step-16 fix: A → B → A → … stack overflow.
     // AFTER step-16 fix: A.b has empty children (B is_recursive), B.a has
     // empty children (A is_recursive).
-    let node_a = build_template_node(a_template, "A", &compiled, None, false);
-    let node_b = build_template_node(b_template, "B", &compiled, None, false);
+    let node_a =
+        build_template_node(a_template, "A", &compiled, &BoundTraits::empty(), None, false);
+    let node_b =
+        build_template_node(b_template, "B", &compiled, &BoundTraits::empty(), None, false);
 
     let sub_b = node_a
         .children
@@ -6053,7 +6420,14 @@ fn build_template_node_non_recursive_parent_stops_at_recursive_child() {
     // BEFORE step-16 fix: Container → A → A → … stack overflow.
     // AFTER step-16 fix: Container expands normally, Container.a (pointing to
     // recursive A) has empty children instead of expanding A.
-    let node = build_template_node(container_template, "Container", &compiled, None, false);
+    let node = build_template_node(
+        container_template,
+        "Container",
+        &compiled,
+        &BoundTraits::empty(),
+        None,
+        false,
+    );
 
     // Container should have exactly one sub child
     let sub_a = node
@@ -6085,7 +6459,7 @@ fn all_new_commands_callable_on_bracket_fixture() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -6136,7 +6510,7 @@ fn get_entity_identity_map_value_cell_content_hash_is_identity_hash() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -6163,7 +6537,7 @@ fn build_duplicate_template_session() -> EngineSession {
         .template(dup2)
         .build();
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session.inject_compiled_for_test(compiled);
     session
 }
@@ -6234,7 +6608,7 @@ fn get_entity_tree_warns_on_duplicate_template_names_in_release() {
 #[test]
 fn commit_state_populates_parsed_cache() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // Before load → None.
     assert!(
@@ -6279,7 +6653,7 @@ fn commit_state_populates_line_offsets_cache() {
     // - "structure B {}" = 14 chars → '\n' at byte 29
     let source = "structure A {}\nstructure B {}\nstructure C {}";
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // Before load → None.
     assert!(
@@ -6316,10 +6690,10 @@ fn commit_state_populates_line_offsets_cache() {
 #[test]
 fn commit_state_refreshes_caches_on_update_source() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // Load a single-structure source (1 declaration, 0 newlines).
-    let source1 = "structure A { param x: Length = 1 }";
+    let source1 = "structure A { param x: Length = 1mm }";
     session
         .load_from_source(source1, "test_refresh")
         .expect("first load should succeed");
@@ -6335,7 +6709,7 @@ fn commit_state_refreshes_caches_on_update_source() {
         .len();
 
     // Update with a two-structure source split across two lines (1 newline).
-    let source2 = "structure A { param x: Length = 1 }\nstructure B { param y: Length = 2 }";
+    let source2 = "structure A { param x: Length = 1mm }\nstructure B { param y: Length = 2mm }";
     session
         .update_source("test_refresh.ri", source2)
         .expect("update_source should succeed");
@@ -6369,7 +6743,7 @@ fn commit_state_refreshes_caches_on_update_source() {
 #[test]
 fn get_containing_definition_reads_from_parsed_cache() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -6414,7 +6788,7 @@ fn get_containing_definition_reads_from_parsed_cache() {
 #[test]
 fn get_containing_definition_reads_from_line_offsets_cache() {
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -6645,7 +7019,7 @@ fn get_mechanism_descriptors_warns_once_when_parsed_cache_missing_with_multiple_
         .template(t3)
         .build();
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     session.inject_compiled_for_test(compiled);
     session.recheck_for_test();
     // parsed_cache remains None — broken-invariant state.
@@ -6679,7 +7053,7 @@ fn build_gui_state_tessellation_diagnostics_empty_on_clean_source() {
         .with_extracted_faces(reify_ir::GeometryHandleId(1), vec![])
         .with_extracted_edges(reify_ir::GeometryHandleId(1), vec![])
         .with_extracted_vertices(reify_ir::GeometryHandleId(1), vec![]);
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -6701,7 +7075,7 @@ fn build_gui_state_captures_tessellation_errors_from_failing_kernel() {
     // pipeline to emit Diagnostic::error("geometry error: ...") via
     // tessellate_from_values.
     let kernel = FailingMockGeometryKernel;
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -6749,7 +7123,7 @@ fn build_gui_state_captures_tessellation_errors_from_failing_kernel() {
 fn build_gui_state_tessellation_unresolved_source_tags_diagnostics() {
     let checker = SimpleConstraintChecker;
     let kernel = FailingMockGeometryKernel;
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // load_from_source succeeds even when the geometry kernel will fail
     // (tessellation happens inside build_gui_state, not during load).
@@ -6797,7 +7171,7 @@ fn build_gui_state_tessellation_unresolved_source_tags_diagnostics() {
 fn build_gui_state_compile_diagnostics_populated_from_warning() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(warn_source_with_unknown_port_type(), "warn_test")
@@ -6842,7 +7216,7 @@ fn build_gui_state_compile_diagnostics_empty_on_clean_source() {
     let kernel = MockGeometryKernel::new()
         .with_extracted_faces(reify_ir::GeometryHandleId(1), vec![])
         .with_extracted_edges(reify_ir::GeometryHandleId(1), vec![]);
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -6875,7 +7249,7 @@ fn freshness_wires_through_build_gui_state_for_failed_value_cell() {
 
     let checker = SimpleConstraintChecker;
     // No geometry kernel — freshness wiring is independent of tessellation.
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     session
         .load_from_source(&source, "bracket")
@@ -6927,7 +7301,7 @@ fn freshness_wires_through_build_gui_state_for_failed_value_cell() {
     let violated_constraints: Vec<_> = state
         .constraints
         .iter()
-        .filter(|c| c.status == "Violated")
+        .filter(|c| c.status == "violated")
         .collect();
 
     assert!(
@@ -6992,7 +7366,7 @@ fn freshness_wires_through_get_entity_tree_for_realization_failure() {
     // FailingMockGeometryKernel causes all geometry operations to fail, which
     // makes engine.build() call mark_realization_failed on the realization.
     let kernel = FailingMockGeometryKernel;
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -7098,7 +7472,7 @@ structure Parent {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(source, "parent_child")
@@ -7217,32 +7591,24 @@ fn extract_joints_from_mechanism_skips_non_map_at_value() {
     );
 }
 
-#[test]
-fn extract_joints_from_mechanism_handles_malformed_axis_length() {
-    // Step 8 RED: hand-construct a mechanism with a prismatic joint whose
-    // "axis" Vector has length 2 (malformed — extract_axis requires length 3).
-    // The descriptor must still be produced (kind=="prismatic", dimension=="length")
-    // but axis must be None.
+/// A hand-built mechanism Map with one body whose `"at"` joint is a
+/// prismatic carrying `axis` as its `"axis"` field, run through
+/// `extract_joints_from_mechanism`; returns the single joint descriptor.
+fn sole_prismatic_descriptor_with_axis(axis: reify_ir::Value) -> crate::types::JointDescriptor {
     use crate::engine::extract_joints_from_mechanism;
     use reify_ir::Value;
     use std::collections::BTreeMap;
 
-    // Build the joint map with a 2-element axis vector.
     let mut joint_map: BTreeMap<Value, Value> = BTreeMap::new();
     joint_map.insert(
         Value::String("kind".to_string()),
         Value::String("prismatic".to_string()),
     );
-    joint_map.insert(
-        Value::String("axis".to_string()),
-        Value::Vector(vec![Value::Real(1.0), Value::Real(0.0)]), // length 2 — malformed
-    );
+    joint_map.insert(Value::String("axis".to_string()), axis);
 
-    // Build the body map referencing the joint.
     let mut body_map: BTreeMap<Value, Value> = BTreeMap::new();
     body_map.insert(Value::String("at".to_string()), Value::Map(joint_map));
 
-    // Build the mechanism map.
     let mut mech_map: BTreeMap<Value, Value> = BTreeMap::new();
     mech_map.insert(
         Value::String("kind".to_string()),
@@ -7253,15 +7619,14 @@ fn extract_joints_from_mechanism_handles_malformed_axis_length() {
         Value::List(vec![Value::Map(body_map)]),
     );
 
-    let (joints, _seen_joints) = extract_joints_from_mechanism(&mech_map);
-
+    let (mut joints, _seen_joints) = extract_joints_from_mechanism(&mech_map);
     assert_eq!(
         joints.len(),
         1,
         "expected 1 joint descriptor; got {:?}",
         joints
     );
-    let jd = &joints[0];
+    let jd = joints.remove(0);
     assert_eq!(
         jd.kind, "prismatic",
         "kind should be prismatic; got {}",
@@ -7272,18 +7637,82 @@ fn extract_joints_from_mechanism_handles_malformed_axis_length() {
         "dimension should be length; got {}",
         jd.dimension
     );
+    jd
+}
+
+#[test]
+fn extract_joints_from_mechanism_handles_malformed_axis_length() {
+    // An "axis" that is not a Direction (here a 2-element Vector) still yields
+    // the descriptor, with axis == None.
+    use reify_ir::Value;
+    let jd = sole_prismatic_descriptor_with_axis(Value::Vector(vec![
+        Value::Real(1.0),
+        Value::Real(0.0),
+    ]));
     assert!(
         jd.axis.is_none(),
-        "malformed axis (length!=3) must produce axis==None; got {:?}",
+        "an axis that is not a Direction must produce axis==None; got {:?}",
         jd.axis
     );
+}
+
+#[test]
+fn extract_joints_from_mechanism_reads_a_direction_axis() {
+    let jd = sole_prismatic_descriptor_with_axis(reify_test_support::direction_val(0.0, 1.0, 0.0));
+    assert_eq!(jd.axis, Some([0.0, 1.0, 0.0]));
+}
+
+#[test]
+fn extract_joints_from_mechanism_rejects_a_vector_axis() {
+    // A well-formed 3-component Vector is not a direction: nothing downstream
+    // may read it as one.
+    use reify_ir::Value;
+    let jd = sole_prismatic_descriptor_with_axis(Value::Vector(vec![
+        Value::Real(0.0),
+        Value::Real(1.0),
+        Value::Real(0.0),
+    ]));
+    assert!(
+        jd.axis.is_none(),
+        "a Vector axis must produce axis==None; got {:?}",
+        jd.axis
+    );
+}
+
+/// One prismatic joint with a `dir(…)` axis, mounted in a one-body mechanism.
+const DIRECTION_AXIS_MECHANISM_SOURCE: &str = r#"
+structure Kinematic {
+    let slide = prismatic(dir(1, 0, 0), 0mm .. 200mm)
+    let m0    = mechanism()
+    let m1    = body(m0, "carriage", slide)
+}
+"#;
+
+#[test]
+fn get_mechanism_descriptors_reads_a_dir_literal_joint_axis() {
+    let mut session = make_session();
+    session
+        .load_from_source(DIRECTION_AXIS_MECHANISM_SOURCE, "kinematic")
+        .expect("load kinematic");
+
+    let descriptors = session.get_mechanism_descriptors();
+    let m1_desc = descriptors
+        .iter()
+        .find(|d| d.bodies_count == 1)
+        .unwrap_or_else(|| panic!("expected the one-body mechanism; got {descriptors:?}"));
+    let slide = m1_desc
+        .joints
+        .iter()
+        .find(|j| j.kind == "prismatic")
+        .unwrap_or_else(|| panic!("expected a prismatic joint; got {:?}", m1_desc.joints));
+    assert_eq!(slide.axis, Some([1.0, 0.0, 0.0]));
 }
 
 #[test]
 fn is_idle_returns_false_on_fresh_session() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     assert!(
         !session.is_idle(),
         "fresh session should not be idle (compiled and last_check are None)"
@@ -7294,7 +7723,7 @@ fn is_idle_returns_false_on_fresh_session() {
 fn is_idle_returns_true_after_load_from_source() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
@@ -7327,7 +7756,7 @@ fn compile_diagnostics_full_pipeline_engine_to_event() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // 1 + 2: engine builds GuiState with compile_diagnostics populated
     let gui_state = session
@@ -7387,28 +7816,30 @@ fn compile_diagnostics_full_pipeline_engine_to_event() {
 // ── Multi-file import resolution (task 3228) ─────────────────────────────────
 
 /// Pin the live MCP repro: loading a .ri file that imports another user module
-/// must resolve the import, merge the imported template, and produce non-empty
-/// GUI values.
+/// must resolve the import, evaluate the imported template, and produce
+/// non-empty GUI values.
 ///
 /// Pre-fix (compile_with_stdlib path): `load_file` ignores the import entirely.
 /// `structure Top` has no direct params, so compiled.templates = [Top] with
 /// value_cells = [] → state.values is empty.
 ///
-/// Post-fix (compile_entry_with_imports): `ModuleResolver` resolves `helper`,
-/// Helper's template is merged into compiled.templates, phase-1 eval produces
-/// `Helper.x = 10mm`, and build_values surfaces it as a ValueData entry.
+/// Post-fix (task 3228; since task 5519 the program compile,
+/// `compile_entry_program`): the entry-directory resolver resolves `helper`,
+/// the evaluation module `Engine::load` returns holds Helper's template after
+/// Top, phase-1 eval produces `Helper.x = 10mm`, and build_values surfaces it as
+/// a ValueData entry.
 ///
 /// The checked value ("10", unit "mm") is the DEFAULT from Helper.x's
 /// declaration — `build_values` iterates template.value_cells (statics), not
 /// per-instance scoped overrides.  Surfacing per-instance overrides is a
 /// separate concern; the present assertion (non-empty `state.values` with
 /// `Helper.x = 10mm`) is the correct proxy for confirming the import resolved
-/// and the template was merged.
+/// and the template was evaluated.
 #[test]
 fn load_file_with_user_import_resolves_imported_structure() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let dir = tempfile::tempdir().expect("tempdir should be created");
 
@@ -7433,8 +7864,8 @@ fn load_file_with_user_import_resolves_imported_structure() {
         .load_file(&dir.path().join("main.ri"))
         .expect("load_file should succeed with resolved import");
 
-    // Post-fix: Helper's template is merged into compiled.templates, so phase-1
-    // eval produces Helper.x = 10mm and build_values surfaces it.
+    // Post-fix: Helper's template is in the evaluation module, so phase-1 eval
+    // produces Helper.x = 10mm and build_values surfaces it.
     // Pre-fix: compiled.templates = [Top] only, Top has no value_cells → empty.
     assert!(
         !state.values.is_empty(),
@@ -7462,8 +7893,89 @@ fn load_file_with_user_import_resolves_imported_structure() {
     );
 }
 
-/// Regression: loading a standalone .ri file with no imports via the new
-/// compile_entry_with_imports path must work correctly — same as before.
+/// The GUI evaluates the program it compiled: a `let` calling an imported
+/// `pub fn` resolves through the import, not to undef.
+#[test]
+fn load_file_dispatches_an_imported_pub_function() {
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    let dir = tempfile::tempdir().expect("tempdir should be created");
+    std::fs::write(
+        dir.path().join("mathlib.ri"),
+        "module mathlib\npub fn double_it(x: Real) -> Real { x * 2 }\n",
+    )
+    .expect("write mathlib.ri");
+    std::fs::write(
+        dir.path().join("calc.ri"),
+        "module calc\nimport mathlib\nstructure def Calc { let y = double_it(21.0) }\n",
+    )
+    .expect("write calc.ri");
+
+    let state = session
+        .load_file(&dir.path().join("calc.ri"))
+        .expect("load_file should succeed with resolved import");
+
+    let y = state
+        .values
+        .iter()
+        .find(|v| v.name == "y" && v.entity_path == "Calc")
+        .expect("Calc.y should be a value cell");
+    assert_eq!(
+        (y.value.as_str(), y.reason.as_deref()),
+        ("42", None),
+        "Calc.y must be mathlib.double_it(21.0)"
+    );
+}
+
+/// The entity tree of an importing entry lists the evaluation module's
+/// templates: the entry's own, then each direct import's pub templates. The
+/// entry's compiled template list holds only its own (resolution-unification
+/// boundary #14); the tree reads what the engine evaluates.
+#[test]
+fn load_file_entity_tree_lists_the_evaluation_modules_templates() {
+    let mut session = setup_collision_session();
+    let dir = tempfile::tempdir().expect("tempdir should be created");
+    let parts_src = "module parts\n\
+                     pub structure def Pulley { param d : Length = 40mm }\n\
+                     structure def Hidden { param h : Length = 1mm }\n";
+    let main_src = "module main\nimport parts\nstructure def Rig { sub p = Pulley() }\n";
+    std::fs::write(dir.path().join("parts.ri"), parts_src).expect("write parts.ri");
+    let main_path = dir.path().join("main.ri");
+    std::fs::write(&main_path, main_src).expect("write main.ri");
+
+    session
+        .load_file(&main_path)
+        .expect("load_file should succeed");
+
+    let roots: Vec<String> = session
+        .get_entity_tree()
+        .into_iter()
+        .map(|node| node.entity_path)
+        .collect();
+    assert_eq!(roots, ["Rig", "Pulley"]);
+
+    let program = reify_compiler::program::compile_program(
+        &main_path,
+        main_src,
+        &reify_compiler::module_dag::ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &reify_compiler::cfg::CfgSet::default(),
+        &SimpleConstraintChecker,
+    );
+    let evaluated = reify_eval::evaluation_module(&program);
+    let evaluated: Vec<&str> = evaluated
+        .templates
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(roots, evaluated);
+}
+
+/// Regression: loading a standalone .ri file with no imports via the
+/// file-backed `load_file` path must work correctly — same as before (since
+/// task 5519 an import-free entry compiles single-file through `compile_buffer`).
 ///
 /// Guards against the new code path mishandling the no-imports case
 /// (e.g. wrong project_root resolution, double-counting stdlib, or the
@@ -7474,7 +7986,7 @@ fn load_file_with_user_import_resolves_imported_structure() {
 fn load_file_solo_helper_no_imports_works() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let dir = tempfile::tempdir().expect("tempdir should be created");
 
@@ -7519,14 +8031,15 @@ fn load_file_solo_helper_no_imports_works() {
 ///
 /// Pre-fix (compile_with_stdlib path): the import is ignored, compile succeeds,
 /// load_file returns Ok with empty or useless engine state.
-/// Post-fix (compile_entry_with_imports): dag.compile_module returns an Err
-/// containing the resolver's "module 'nonexistent' not found: tried '...' and
-/// '...'" message, which load_file surfaces as Err.
+/// Post-fix (task 3228; since task 5519 the program compile,
+/// `compile_entry_program`): the missing import surfaces as an Error on the
+/// entry carrying the resolver's "module 'nonexistent' not found: tried '...'
+/// and '...'" message, which load_file surfaces as Err.
 #[test]
 fn load_file_unresolved_import_returns_clear_err() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let dir = tempfile::tempdir().expect("tempdir should be created");
 
@@ -7555,60 +8068,6 @@ fn load_file_unresolved_import_returns_clear_err() {
     );
 }
 
-// ── update_source multi-file fixture ─────────────────────────────────────────
-
-/// Multi-file project fixture used by `update_source` regression tests.
-///
-/// Creates a [`tempfile::TempDir`] containing:
-/// - `helper.ri`: `pub structure Helper { param x: Length = 10mm }`
-/// - `main.ri`: `import helper\nstructure Top { sub h = Helper() }`
-///
-/// Calls `load_file` on `main.ri`, asserts the baseline `Helper.x` value cell
-/// is present, and returns `(dir, session, main_path, main_content)` so the
-/// caller can proceed directly to the scenario under test without
-/// copy-pasting the scaffold.
-///
-/// The fourth field `main_content` is the exact string written to `main.ri`,
-/// so callers that pass it to `update_source` (e.g. for a round-trip or
-/// rollback-recovery call) are guaranteed to use the same literal the helper
-/// wrote to disk — preventing silent divergence if either copy is edited
-/// without updating the other.
-///
-/// The [`TempDir`](tempfile::TempDir) is returned to keep the temporary
-/// directory alive for the duration of the test; dropping it early would
-/// delete the files before any follow-up `update_source` calls that re-read
-/// from disk.
-fn loaded_helper_session() -> (tempfile::TempDir, EngineSession, std::path::PathBuf, String) {
-    let checker = SimpleConstraintChecker;
-    let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
-
-    let dir = tempfile::tempdir().expect("tempdir should be created");
-
-    std::fs::write(
-        dir.path().join("helper.ri"),
-        "pub structure Helper { param x: Length = 10mm }\n",
-    )
-    .expect("write helper.ri");
-
-    let main_content = "import helper\nstructure Top { sub h = Helper() }\n";
-    std::fs::write(dir.path().join("main.ri"), main_content).expect("write main.ri");
-
-    let main_path = dir.path().join("main.ri");
-    let load_state = session
-        .load_file(&main_path)
-        .expect("load_file should succeed with resolved import");
-    assert!(
-        load_state
-            .values
-            .iter()
-            .any(|v| v.name == "x" && v.entity_path == "Helper"),
-        "loaded_helper_session: load_file should produce Helper.x value cell (baseline)"
-    );
-
-    (dir, session, main_path, main_content.to_string())
-}
-
 // ── update_source multi-file regression (task 3318) ──────────────────────────
 
 /// Driver (RED → GREEN): after `load_file` resolves a multi-file project,
@@ -7619,8 +8078,9 @@ fn loaded_helper_session() -> (tempfile::TempDir, EngineSession, std::path::Path
 /// Pre-fix: `update_source` uses `compile_with_stdlib` (single-file, ignores
 /// `import helper`) → compile-error for unknown `Helper` template → returns
 /// `Err`.
-/// Post-fix: branches on `self.file_path.is_some()`, routes through
-/// `compile_entry_with_imports` → import resolved → returns `Ok` with
+/// Post-fix: branches on `self.file_path.is_some()`, routes through the
+/// file-backed program compile (`compile_entry_program` since task 5519) →
+/// import resolved → returns `Ok` with
 /// `Helper.x = 10mm` still present.
 #[test]
 fn update_source_after_load_file_preserves_multi_file_imports() {
@@ -7664,8 +8124,8 @@ fn update_source_after_load_file_preserves_multi_file_imports() {
 ///
 /// This is the core dirty-buffer regression scenario for task 3318: pre-fix
 /// `update_source` silently dropped all imports on every keystroke because it
-/// called `compile_with_stdlib` (single-file) instead of
-/// `compile_entry_with_imports` (multi-file).
+/// called `compile_with_stdlib` (single-file) instead of the multi-file
+/// compile (since task 5519 the program compile, `compile_entry_program`).
 #[test]
 fn update_source_after_load_file_dirty_buffer_edit_preserves_imports() {
     let (_dir, mut session, main_path, _main_content) = loaded_helper_session();
@@ -7708,7 +8168,7 @@ fn update_source_after_load_file_dirty_buffer_edit_preserves_imports() {
 fn update_source_after_load_file_with_unresolved_import_returns_err() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let dir = tempfile::tempdir().expect("tempdir should be created");
 
@@ -7764,7 +8224,7 @@ fn update_source_after_load_file_with_unresolved_import_returns_err() {
 fn update_source_with_divergent_path_keeps_loaded_module_name() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let dir = tempfile::tempdir().expect("tempdir should be created");
 
@@ -7821,7 +8281,7 @@ fn update_source_with_divergent_path_keeps_loaded_module_name() {
 ///
 /// A "fresh session" means no prior `load_file` or `load_from_source` call, so
 /// `self.file_path` is `None`.  In this state `update_source` must route through
-/// the single-file branch (`compile_single_file_with_stdlib`) and successfully
+/// the unanchored branch (`compile_unanchored`) and successfully
 /// compile valid self-contained source.
 ///
 /// The phantom path `/nonexistent/dir/solo.ri` documents the single-file
@@ -7836,7 +8296,7 @@ fn update_source_with_divergent_path_keeps_loaded_module_name() {
 fn update_source_on_fresh_session_compiles_single_file_source_without_disk_io() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let source = "structure Solo { param w: Length = 7mm }\n";
     let state = session
@@ -7972,50 +8432,51 @@ fn update_source_failure_after_load_file_leaves_prior_compiled_source_map_and_fi
 fn setup_collision_session() -> EngineSession {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    EngineSession::new(Box::new(checker), Some(Box::new(kernel)))
+    EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)))
 }
 
-/// Return the first Warning diagnostic whose `message` mentions both `name` and
-/// `"first-wins"`, or `None` if no such diagnostic exists. Backs
-/// `assert_collision_warning_mentions`.
-fn find_collision_warning<'a>(
-    state: &'a crate::types::GuiState,
-    name: &str,
-) -> Option<&'a DiagnosticInfo> {
-    state.compile_diagnostics.iter().find(|d| {
-        d.severity == "Warning" && d.message.contains(name) && d.message.contains("first-wins")
-    })
-}
-
-/// Assert that the collision Warning for structure `name` exists AND that each
-/// string in `origins` appears in the message in its **quoted form** (e.g.
-/// `"'helper1'"` rather than `"helper1"`).  Using the quoted form ties the
-/// assertion to the actual module-name slot in the format string:
+/// Assert that exactly one diagnostic reports the collision of structure `name`,
+/// in the program compile's `DefinitionCollision` wording, AND that each string
+/// in `origins` appears in its message in **quoted form** (e.g. `"'helper1'"`
+/// rather than `"helper1"`), in order: the winner, then the shadowed module.
 ///
 /// ```text
-/// imported pub structure 'Foo' declared in both 'helper1' and 'helper2'; first-wins
+/// structure 'Foo' declared in both 'helper1' and 'helper2'; first-wins: 'helper1' binds
 /// ```
 ///
-/// so that an incidental occurrence of a common fragment (e.g. `"main"` inside
-/// `"domain"` or `"remain"`) cannot produce a false-positive match.
+/// The quoted form ties the assertion to the module-name slots, so an
+/// incidental fragment (e.g. `"main"` inside `"domain"`) cannot match.
 fn assert_collision_warning_mentions(state: &crate::types::GuiState, name: &str, origins: &[&str]) {
-    let w = find_collision_warning(state, name).unwrap_or_else(|| {
-        panic!(
-            "expected a Warning diagnostic mentioning '{}' and 'first-wins', \
-             but state.compile_diagnostics = {:?}",
-            name, state.compile_diagnostics
-        )
-    });
-    for origin in origins {
-        let quoted = format!("'{}'", origin);
-        assert!(
-            w.message.contains(&quoted),
-            "collision warning should name module '{}' as {} in the message; got: {}",
-            origin,
-            quoted,
-            w.message
-        );
-    }
+    let quoted_name = format!("'{name}'");
+    let reports: Vec<&DiagnosticInfo> = state
+        .compile_diagnostics
+        .iter()
+        .filter(|d| d.message.contains(&quoted_name))
+        .collect();
+    assert_eq!(
+        reports.len(),
+        1,
+        "expected exactly one diagnostic reporting the {quoted_name} collision, \
+         but state.compile_diagnostics = {:?}",
+        state.compile_diagnostics
+    );
+    let w = reports[0];
+    assert!(
+        w.severity == "Warning"
+            && w.message
+                .starts_with(&format!("structure {quoted_name} declared in both "))
+            && w.message.contains("first-wins"),
+        "the {quoted_name} collision must be the coded first-wins Warning; got: {w:?}"
+    );
+    let positions: Vec<Option<usize>> = origins
+        .iter()
+        .map(|origin| w.message.find(&format!("'{origin}'")))
+        .collect();
+    assert!(
+        positions.iter().all(Option::is_some) && positions.is_sorted(),
+        "collision warning should name {origins:?} in quoted form, in that order; got: {}",
+        w.message
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -8024,9 +8485,8 @@ fn assert_collision_warning_mentions(state: &crate::types::GuiState, name: &str,
 /// must emit a Warning diagnostic for the collision (first-wins is preserved, but
 /// the user must be told about the shadowing).
 ///
-/// Mirrors the compiler's cross-prelude alias collision policy
-/// (reify-compiler/src/lib.rs:281-292): same `Diagnostic::warning`, same
-/// "first-wins" trailer in the message, same `SourceSpan::prelude()` label.
+/// The program compile reports it as it reports every definition kind's
+/// collision (`DefinitionCollision`, resolution-unification D-6).
 #[test]
 fn load_file_two_imports_with_same_pub_structure_emits_collision_diagnostic() {
     let mut session = setup_collision_session();
@@ -8089,9 +8549,7 @@ fn load_file_entry_redeclares_imported_pub_structure_emits_collision_diagnostic(
         .expect("load_file should succeed despite collision (first-wins, not error)");
 
     // Assert the warning exists and names both module origins using the quoted form:
-    // 'main' (entry module = first-wins origin, pre-seeded in templates_origin) and
-    // 'helper' (colliding import path). Quoted form avoids false matches on common
-    // English fragments (e.g. "remain", "domain") that contain the bare substring.
+    // 'main' (the entry, which binds first) and 'helper' (the shadowed import).
     assert_collision_warning_mentions(&state, "Foo", &["main", "helper"]);
 }
 
@@ -8124,12 +8582,15 @@ fn load_file_three_imports_same_pub_structure_emits_two_collision_diagnostics() 
         .expect("load_file should succeed (first-wins, not error)");
 
     // Each of the two colliding imports (helper2, helper3) produces exactly one
-    // warning that names the original declarer (helper1) and the collider.
+    // program collision report that names the original declarer (helper1) and
+    // the collider.
     let warnings: Vec<_> = state
         .compile_diagnostics
         .iter()
         .filter(|d| {
-            d.severity == "Warning" && d.message.contains("Foo") && d.message.contains("first-wins")
+            d.severity == "Warning"
+                && d.message.starts_with("structure 'Foo' declared in both ")
+                && d.message.contains("first-wins")
         })
         .collect();
     assert_eq!(
@@ -8175,7 +8636,7 @@ fn load_file_three_imports_same_pub_structure_emits_two_collision_diagnostics() 
 fn load_file_with_std_import_does_not_double_seed_stdlib() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let dir = tempfile::tempdir().expect("tempdir should be created");
 
@@ -8241,13 +8702,12 @@ fn load_file_with_std_import_does_not_double_seed_stdlib() {
 fn build_gui_state_surfaces_parse_error_after_failed_update_source_on_fresh_session() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
-    let bad_source = "this is not valid {{{}}}";
     // Fresh session — no load_file or load_from_source, so self.file_path is None.
-    // update_source takes the single-file branch (compile_single_file_with_stdlib).
+    // update_source takes the unanchored branch (compile_unanchored).
     let err = session
-        .update_source("foo.ri", bad_source)
+        .update_source("foo.ri", UNPARSEABLE_SRC)
         .expect_err("invalid source should return Err");
     assert!(
         err.contains("Parse errors"),
@@ -8280,7 +8740,7 @@ fn build_gui_state_surfaces_parse_error_after_failed_update_source_on_fresh_sess
         "files[0].path must equal the module key derived from 'foo.ri'"
     );
     assert_eq!(
-        state.files[0].content, bad_source,
+        state.files[0].content, UNPARSEABLE_SRC,
         "files[0].content must equal the exact failing buffer"
     );
 
@@ -8307,7 +8767,7 @@ fn build_gui_state_surfaces_parse_error_after_failed_update_source_on_fresh_sess
 fn build_gui_state_surfaces_parse_error_after_failed_load_from_source() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let bad_source = "this is not valid reify syntax {{{}}}";
     // A parse-error source — `{{{` is invalid reify syntax so `parsed.errors` is non-empty.
@@ -8379,7 +8839,7 @@ fn build_gui_state_surfaces_parse_error_after_failed_load_from_source() {
 fn commit_state_clears_cold_start_compile_failure_on_successful_load() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // First, induce a parse error so compile_failure is populated (ColdStart kind).
     let _ = session
@@ -8420,7 +8880,7 @@ fn commit_state_clears_cold_start_compile_failure_on_successful_load() {
 fn commit_state_clears_live_edit_compile_failure_on_successful_recovery() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Establish a successful compiled state (compiled is Some).
     session
@@ -8461,7 +8921,7 @@ fn commit_state_clears_live_edit_compile_failure_on_successful_recovery() {
 fn compile_failure_records_cold_start_then_live_edit_kinds() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // 1. Cold-start failure: compiled is None at failure time → ColdStart kind.
     let _ = session.load_from_source("this is not valid reify syntax {{{}}}", "bad");
@@ -8516,7 +8976,7 @@ fn compile_failure_records_cold_start_then_live_edit_kinds() {
 fn build_gui_state_returns_empty_tessellation_diagnostics_when_no_module_loaded() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .build_gui_state()
@@ -8537,9 +8997,9 @@ fn build_gui_state_returns_empty_tessellation_diagnostics_when_no_module_loaded(
 /// in `files[0]` so diagnostics line/col can be indexed against the actual text
 /// (task 4258).
 ///
-/// Pins step-5/step-6 of the task-3351 plan: `load_file` routes through
-/// `compile_entry_with_imports`, which must also populate
-/// `compile_failure` on failure once refactored in step-6.
+/// Pins step-5/step-6 of the task-3351 plan: `load_file`'s file-backed
+/// compile (since task 5519 `compile_buffer`, which rejects the parse error
+/// before routing) must also populate `compile_failure` on failure.
 /// Updated for task 4258: `files` is now non-empty (failing source is surfaced).
 #[test]
 fn build_gui_state_surfaces_parse_error_after_failed_load_file() {
@@ -8551,7 +9011,7 @@ fn build_gui_state_surfaces_parse_error_after_failed_load_file() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let err = session
         .load_file(&file_path)
@@ -8621,7 +9081,7 @@ fn build_gui_state_surfaces_live_compile_failure_after_failed_load_from_source_w
 {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Establish a successful compiled state (Ok return guarantees compiled is Some).
     session
@@ -8675,7 +9135,7 @@ fn build_gui_state_surfaces_live_compile_failure_after_failed_load_from_source_w
 /// so `self.file_path` is `None`) must surface the live compile failure in
 /// `build_gui_state`'s `compile_diagnostics`.
 ///
-/// Exercises `update_source`'s single-file branch (`compile_single_file_with_stdlib`).
+/// Exercises `update_source`'s unanchored branch (`compile_unanchored`).
 /// Pins the invariant introduced in task 3386: live compile failures on the single-file
 /// path are stored as `CompileFailureKind::LiveEdit` and surfaced via `build_gui_state`.
 #[test]
@@ -8683,7 +9143,7 @@ fn build_gui_state_surfaces_live_compile_failure_after_failed_update_source_sing
  {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Load valid source via load_from_source — sets compiled = Some, file_path = None,
     // so update_source takes the single-file branch.
@@ -8735,11 +9195,12 @@ fn build_gui_state_surfaces_live_compile_failure_after_failed_update_source_sing
 
 /// After a session already has a successful compile via `load_file` (`compiled` is
 /// `Some` AND `file_path` is `Some`), a subsequent failed `update_source` (multi-file
-/// path — `self.file_path` is `Some`, so `update_source` routes through
-/// `compile_entry_with_imports`) must surface the live compile failure in
+/// path — `self.file_path` is `Some`, so `update_source` compiles anchored at the
+/// entry through `compile_buffer`) must surface the live compile failure in
 /// `build_gui_state`'s `compile_diagnostics`.
 ///
-/// Exercises `update_source`'s multi-file branch (`compile_entry_with_imports`).
+/// Exercises `update_source`'s file-backed branch (task 3386's multi-file path;
+/// since task 5519 `compile_buffer` with the entry anchor).
 /// Pins the invariant introduced in task 3386: live compile failures on the multi-file
 /// path are stored as `CompileFailureKind::LiveEdit` and surfaced via `build_gui_state`.
 #[test]
@@ -8752,7 +9213,7 @@ fn build_gui_state_surfaces_live_compile_failure_after_failed_update_source_mult
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // load_file sets compiled = Some AND file_path = Some(...)
     session
@@ -8805,7 +9266,8 @@ fn build_gui_state_surfaces_live_compile_failure_after_failed_update_source_mult
 /// `Some`), a subsequent failed `load_file` (overwritten with broken source) must
 /// surface the live compile failure in `build_gui_state`'s `compile_diagnostics`.
 ///
-/// Exercises `load_file`'s failure path (`compile_entry_with_imports`).
+/// Exercises `load_file`'s failure path (task 3386's multi-file path; since
+/// task 5519 `compile_buffer` with the entry anchor).
 /// Pins the invariant introduced in task 3386: live compile failures via `load_file`
 /// are stored as `CompileFailureKind::LiveEdit` and surfaced via `build_gui_state`.
 #[test]
@@ -8817,7 +9279,7 @@ fn build_gui_state_surfaces_live_compile_failure_after_failed_load_file_with_pri
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_file(&file_path)
@@ -8885,7 +9347,7 @@ fn build_gui_state_surfaces_prior_warning_and_live_error_together_in_append_orde
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Establish a successful compiled state.
     session
@@ -8953,7 +9415,7 @@ fn build_gui_state_surfaces_prior_warning_and_live_error_together_in_append_orde
 #[test]
 fn get_entity_at_source_location_no_module_returns_none() {
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = session.get_entity_at_source_location(1, 1);
     assert!(
         result.is_none(),
@@ -8967,7 +9429,7 @@ fn get_entity_at_source_location_no_module_returns_none() {
 fn get_entity_at_source_location_zero_line_or_col_returns_none() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -8993,7 +9455,7 @@ fn get_entity_at_source_location_zero_line_or_col_returns_none() {
 fn get_entity_at_source_location_width_cell_returns_bracket_width() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -9013,7 +9475,7 @@ fn get_entity_at_source_location_width_cell_returns_bracket_width() {
 fn get_entity_at_source_location_thickness_cell_returns_bracket_thickness() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -9037,7 +9499,7 @@ fn get_entity_at_source_location_thickness_cell_returns_bracket_thickness() {
 fn get_entity_at_source_location_structure_header_returns_none_or_template_name() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -9059,7 +9521,7 @@ fn get_entity_at_source_location_structure_header_returns_none_or_template_name(
 fn get_entity_at_source_location_constraint_line_returns_template_name() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -9079,7 +9541,7 @@ fn get_entity_at_source_location_constraint_line_returns_template_name() {
 fn get_entity_at_source_location_past_end_of_source_returns_none() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -9120,7 +9582,7 @@ fn get_entity_at_source_location_multi_structure_header_lines_resolve_to_each_st
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(THREE_STRUCT_SOURCE, "multi")
         .expect("load should succeed");
@@ -9197,7 +9659,7 @@ impl crate::engine::AutoResolveEmitter for RecordingEmitter {
 fn engine_session_no_auto_resolve_emission_when_source_has_no_auto_params() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let recorder = RecordingEmitter::new();
     let events = std::sync::Arc::clone(&recorder.events);
@@ -9248,7 +9710,7 @@ fn engine_session_no_auto_resolve_emission_when_solver_returns_empty_solved() {
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9293,7 +9755,7 @@ fn engine_session_auto_resolve_iteration_parameter_payload_matches_resolved_valu
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9356,7 +9818,7 @@ fn engine_session_auto_resolve_constraint_progress_projects_satisfaction_to_bool
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9405,7 +9867,7 @@ fn engine_session_auto_resolve_emitter_fires_start_iter_complete_when_solver_res
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9445,13 +9907,13 @@ fn engine_session_auto_resolve_emitter_fires_start_iter_complete_when_solver_res
     }
 }
 
-/// Step-11: `set_parameter` must re-fire the emit sequence when the solver resolves auto params.
+/// Step-11: `preview_parameter` must re-fire the emit sequence when the solver resolves auto params.
 ///
 /// Setup: session with `S.x` (regular param, settable) + `S.thickness` (auto param).
-/// After initial check drains the recorder, `set_parameter("S.x", "10mm")` triggers
+/// After initial check drains the recorder, `preview_parameter("S.x", "10mm")` triggers
 /// `edit_check` → solver resolves `thickness` again → [Start, Iteration, Complete].
 #[test]
-fn engine_session_auto_resolve_emitter_fires_on_set_parameter_when_solver_present() {
+fn engine_session_auto_resolve_emitter_fires_on_preview_parameter_when_solver_present() {
     use std::sync::Arc;
 
     let thickness_id = ValueCellId::new("S", "thickness");
@@ -9477,7 +9939,7 @@ fn engine_session_auto_resolve_emitter_fires_on_set_parameter_when_solver_presen
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9486,19 +9948,19 @@ fn engine_session_auto_resolve_emitter_fires_on_set_parameter_when_solver_presen
 
     // Initial check: gives engine a snapshot and fires 3 events.
     session.check_and_emit_for_test(&compiled);
-    // Inject compiled so set_parameter can validate the cell exists.
+    // Inject compiled so preview_parameter can validate the cell exists.
     session.inject_compiled_for_test(compiled);
-    // Drain recorder before the set_parameter call.
+    // Drain recorder before the preview_parameter call.
     events.lock().unwrap().clear();
 
     // Changing S.x dirties the constraint (which reads S.x) → solver re-runs → emit fires.
-    session.set_parameter("S.x", "10mm").expect("set_parameter should succeed");
+    session.preview_parameter("S.x", "10mm").expect("preview_parameter should succeed");
 
     let events = events.lock().unwrap();
     assert_eq!(
         events.len(),
         3,
-        "set_parameter must emit [Start, Iteration, Complete], got {} events",
+        "preview_parameter must emit [Start, Iteration, Complete], got {} events",
         events.len()
     );
     assert!(matches!(events[0], EmitEvent::Start), "event[0] must be Start");
@@ -9541,7 +10003,7 @@ fn engine_session_auto_resolve_emitter_emits_nan_sentinel_for_non_scalar_resolve
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9623,7 +10085,7 @@ fn engine_session_auto_resolve_emitter_emits_real_entry_for_option_some_scalar_r
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9682,7 +10144,7 @@ fn engine_session_auto_resolve_emitter_emits_real_entry_for_option_some_scalar_r
 ///
 /// Pins that load_from_source emits AFTER state is committed (correct ordering).
 /// Acts as a characterization safety-net for the step-7 reorder of load_file /
-/// update_source / set_parameter.
+/// update_source / preview_parameter.
 ///
 /// Expected to pass immediately — load_from_source already has correct ordering.
 #[test]
@@ -9691,7 +10153,7 @@ fn engine_session_auto_resolve_emitter_fires_through_load_from_source_real_path(
 
     let source = r#"structure S {
     param thickness: Length = auto
-    constraint thickness > 2mm
+    constraint thickness > 2mm && thickness < 1m
 }"#;
 
     let thickness_id = ValueCellId::new("S", "thickness");
@@ -9700,7 +10162,7 @@ fn engine_session_auto_resolve_emitter_fires_through_load_from_source_real_path(
     let solver = MockConstraintSolver::new_solved(solved);
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None)
+    let mut session = EngineSession::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(checker), None)
         .with_solver_for_test(Box::new(solver));
 
     let recorder = RecordingEmitter::new();
@@ -9785,6 +10247,26 @@ fn with_registered_kernel_production_session_resolves_auto_param() {
     );
 }
 
+/// Task #6689 (solver-driver-parity I1): the GUI's production session names
+/// its solver posture, and `EngineSession::new` holds the posture it is given.
+#[test]
+fn with_registered_kernel_session_names_a_fresh_solve_posture() {
+    use reify_eval::SolverPosture;
+    use reify_ir::ResolutionProfile;
+
+    let production = EngineSession::with_registered_kernel(Box::new(SimpleConstraintChecker));
+    assert_eq!(
+        production.core_state_for_test().engine().solver_posture(),
+        SolverPosture::Solve(ResolutionProfile::FRESH),
+    );
+    let solver_free =
+        EngineSession::new(SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
+    assert_eq!(
+        solver_free.core_state_for_test().engine().solver_posture(),
+        SolverPosture::SolverFree,
+    );
+}
+
 // ── Structural lock-in test ──────────────────────────────────────────────────
 
 /// Structural lock-in test: verifies that `EngineSession` exposes `CoreState`
@@ -9798,7 +10280,7 @@ fn engine_session_exposes_core_state_with_read_accessors() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
@@ -9837,19 +10319,19 @@ fn engine_session_exposes_core_state_with_read_accessors() {
 }
 
 /// Behavioral test for `CoreState::commit_check`:
-/// `set_parameter` must update `last_check` and leave the other five core fields
+/// `preview_parameter` must update `last_check` and leave the other five core fields
 /// (`engine`, `compiled`, `source_map`, `file_path`, `module_name`) untouched.
 #[test]
-fn set_parameter_updates_only_last_check_via_commit_check() {
+fn preview_parameter_updates_only_last_check_via_commit_check() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load_from_source should succeed");
 
-    // Snapshot the five non-last_check core fields before calling set_parameter.
+    // Snapshot the five non-last_check core fields before calling preview_parameter.
     let pre_module_name: Option<String> = session
         .core_state_for_test()
         .module_name()
@@ -9866,15 +10348,15 @@ fn set_parameter_updates_only_last_check_via_commit_check() {
         .file_path()
         .map(|p| p.to_path_buf());
 
-    // Trigger commit_check internally via set_parameter.
+    // Trigger commit_check internally via preview_parameter.
     session
-        .set_parameter("Bracket.width", "100mm")
-        .expect("set_parameter ok");
+        .preview_parameter("Bracket.width", "100mm")
+        .expect("preview_parameter ok");
 
-    // last_check must be Some after set_parameter.
+    // last_check must be Some after preview_parameter.
     assert!(
         session.core_state_for_test().last_check().is_some(),
-        "last_check must be Some after set_parameter"
+        "last_check must be Some after preview_parameter"
     );
 
     // The other five core fields must be byte-for-byte identical to the pre-call
@@ -9882,12 +10364,12 @@ fn set_parameter_updates_only_last_check_via_commit_check() {
     assert_eq!(
         session.core_state_for_test().module_name().map(|s| s.to_string()),
         pre_module_name,
-        "module_name must not change after set_parameter"
+        "module_name must not change after preview_parameter"
     );
     assert_eq!(
         session.core_state_for_test().compiled().is_some(),
         pre_compiled_is_some,
-        "compiled presence must not change after set_parameter"
+        "compiled presence must not change after preview_parameter"
     );
     let post_source_map_keys: std::collections::BTreeSet<String> = session
         .core_state_for_test()
@@ -9898,21 +10380,21 @@ fn set_parameter_updates_only_last_check_via_commit_check() {
     assert_eq!(
         post_source_map_keys,
         pre_source_map_keys,
-        "source_map keys must not change after set_parameter"
+        "source_map keys must not change after preview_parameter"
     );
     assert_eq!(
         session.core_state_for_test().file_path().map(|p| p.to_path_buf()),
         pre_file_path,
-        "file_path must not change after set_parameter"
+        "file_path must not change after preview_parameter"
     );
 
-    // A second set_parameter call must also keep last_check Some.
+    // A second preview_parameter call must also keep last_check Some.
     session
-        .set_parameter("Bracket.width", "80mm")
-        .expect("second set_parameter ok");
+        .preview_parameter("Bracket.width", "80mm")
+        .expect("second preview_parameter ok");
     assert!(
         session.core_state_for_test().last_check().is_some(),
-        "last_check must remain Some after second set_parameter"
+        "last_check must remain Some after second preview_parameter"
     );
 }
 
@@ -9925,7 +10407,7 @@ fn set_parameter_updates_only_last_check_via_commit_check() {
 fn load_file_commits_file_path_atomically_via_commit_state() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Pre-load: file_path must be None on a fresh session.
     assert!(
@@ -9993,7 +10475,7 @@ fn load_file_commits_file_path_atomically_via_commit_state() {
 fn update_source_preserves_file_path_when_commit_state_gets_preserve() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Write bracket.ri to a tempdir and load it — file_path becomes Some(tmp_path).
     let dir = tempfile::tempdir().expect("tempdir should be created");
@@ -10082,7 +10564,7 @@ fn engine_session_warm_pool_event_emitter_captures_donated_and_evicted_events() 
     use reify_core::ValueCellId;
 
     let checker = reify_constraints::SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingWarmPoolEventEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -10236,7 +10718,7 @@ fn fea_case_emitter_fires_when_multi_case_value_present() {
     use reify_ir::Value;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaCaseEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -10282,7 +10764,7 @@ fn fea_case_emitter_no_fire_when_no_multi_case() {
     use reify_ir::Value;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaCaseEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -10327,7 +10809,7 @@ fn fea_case_emitter_re_fires_on_each_check() {
     use reify_ir::Value;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaCaseEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -10383,7 +10865,7 @@ fn fea_case_emitter_wires_through_real_commit_path() {
 }"#;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaCaseEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -10475,7 +10957,7 @@ fn extract_joint_descriptor_assigns_kind_based_binding_defaults_coupling() {
 }
 
 /// `extract_joints_from_mechanism` assigns a `JointBinding::LiteralBound` with
-/// `synth_param_name = "__joint_2_v"`, `initial_value_si = None`, `scrubbable = true`
+/// `synth_param_name = "__joint_2_v"`, `initial_value_si = None`, `scrubbable = false`
 /// for a prismatic joint at joint_index 2.
 ///
 /// Note: joint_index is 0-based within the mechanism. To get index=2 we add 3 bodies
@@ -10526,7 +11008,7 @@ fn extract_joint_descriptor_assigns_kind_based_binding_defaults_prismatic() {
         JointBinding::LiteralBound {
             synth_param_name: "__joint_2_v".to_string(),
             initial_value_si: None,
-            scrubbable: true,
+            scrubbable: false,
         },
         "prismatic at joint_index=2 must have synth_param_name='__joint_2_v'; got {:?}",
         joints[2].binding
@@ -10534,7 +11016,7 @@ fn extract_joint_descriptor_assigns_kind_based_binding_defaults_prismatic() {
 }
 
 /// `extract_joints_from_mechanism` assigns a `JointBinding::LiteralBound` with
-/// `synth_param_name = "__joint_0_v"`, `initial_value_si = None`, `scrubbable = true`
+/// `synth_param_name = "__joint_0_v"`, `initial_value_si = None`, `scrubbable = false`
 /// for a revolute joint at joint_index 0.
 #[test]
 fn extract_joint_descriptor_assigns_kind_based_binding_defaults_revolute() {
@@ -10550,7 +11032,7 @@ fn extract_joint_descriptor_assigns_kind_based_binding_defaults_revolute() {
         JointBinding::LiteralBound {
             synth_param_name: "__joint_0_v".to_string(),
             initial_value_si: None,
-            scrubbable: true,
+            scrubbable: false,
         },
         "revolute at joint_index=0 must have synth_param_name='__joint_0_v'; got {:?}",
         joints[0].binding
@@ -10566,7 +11048,7 @@ fn extract_joint_descriptor_assigns_kind_based_binding_defaults_revolute() {
 const RESERVED_PARAM_NAME_SOURCE: &str = r#"
 structure Kinematic {
     param __joint_y_axis_v: Length = 50mm
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
 }
@@ -10577,10 +11059,6 @@ structure Kinematic {
 /// exactly 1 WARN at `reify_gui::engine::reserved_param_name`.
 #[test]
 fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     session
         .load_from_source(RESERVED_PARAM_NAME_SOURCE, "kinematic")
@@ -10608,9 +11086,6 @@ fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern
 /// warning — this test pins the no-false-positive contract.
 #[test]
 fn get_mechanism_descriptors_does_not_warn_for_normally_named_params() {
-    // Inoculate against tracing's per-callsite Interest cache.
-    reify_test_support::prime_tracing_callsite_cache();
-
     // SNAPSHOT_PARAM_BIND_SOURCE has `param y_pos: Length = 100mm` — no
     // __joint_* pattern match.
     let mut session = make_session();
@@ -10649,7 +11124,7 @@ fn get_mechanism_descriptors_does_not_warn_for_normally_named_params() {
 /// `literal_bind_resolves_the_builtin_unit_symbols_the_old_table_dropped`.
 const SNAPSHOT_UNSUPPORTED_UNIT_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 50inch)])
@@ -10657,12 +11132,10 @@ structure Kinematic {
 "#;
 
 /// `bind(y_axis, 50inch)` — "inch" is not a resolvable DSL unit symbol — must
-/// produce `JointBinding::LiteralBound { initial_value_si: None, scrubbable: true }`
+/// produce `JointBinding::LiteralBound { initial_value_si: None, .. }`
 /// AND emit exactly one DEBUG event at the `literal_bind` target.
 #[test]
 fn get_mechanism_descriptors_literal_bind_with_unsupported_unit_yields_none_and_logs_debug() {
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     // "50inch" may not parse as a valid Reify quantity — if load fails, skip the
     // test with a note rather than panicking.  If the source does load (the parser
@@ -10723,7 +11196,7 @@ fn get_mechanism_descriptors_literal_bind_with_unsupported_unit_yields_none_and_
 /// dropped.
 const SNAPSHOT_INCH_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 3in)])
@@ -10734,7 +11207,7 @@ structure Kinematic {
 /// could not resolve at all.
 const SNAPSHOT_KILOGRAM_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 2kg)])
@@ -10745,7 +11218,7 @@ structure Kinematic {
 /// only through `BUILTIN_UNITS`; no curated display ladder carries it.
 const SNAPSHOT_SECOND_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 2s)])
@@ -10755,7 +11228,7 @@ structure Kinematic {
 /// `bind(y_axis, 5kg/m^3)` — a COMPOUND unit expression (`UnitExpr::Div`).
 const SNAPSHOT_COMPOUND_DIV_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 5kg/m^3)])
@@ -10765,7 +11238,7 @@ structure Kinematic {
 /// `bind(y_axis, 5m^2)` — a COMPOUND unit expression (`UnitExpr::Pow`).
 const SNAPSHOT_COMPOUND_POW_BIND_SOURCE: &str = r#"
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 5m^2)])
@@ -10840,8 +11313,9 @@ fn literal_bind_still_defers_compound_unit_expressions_to_task_3803() {
 /// compiler's own registry resolves (`si_units.rs` generates `Pa` with the
 /// `k`/`M`/`G` prefixes), but NOT a `BUILTIN_UNITS` symbol.
 const SNAPSHOT_LADDER_ONLY_LABEL_BIND_SOURCE: &str = r#"
+import std.si_units
 structure Kinematic {
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap   = snapshot(m1, [bind(y_axis, 5MPa)])
@@ -10854,13 +11328,18 @@ structure Kinematic {
 /// TWO DIFFERENT THINGS ARE PINNED HERE; only the first is a designed boundary.
 ///
 /// (a) THE BOUNDARY. The curated display labels `L`, `mm³`, `kg/m³`, `mm^3` are
-/// not DSL unit symbols at all and must never resolve here — admitting them
-/// would let the GUI read a literal by a table the compiler does not share. They
-/// cannot be tested through the engine: `L` is declared nowhere
-/// (`reify-compiler/stdlib/units.ri` declares no SI volume units and
-/// `si_units.rs` generates none), superscripts have never been lexable, so the
-/// compiler rejects such a source outright with `unknown unit:` and no `.ri`
-/// file can carry one into this site. The table is the only observable.
+/// not `BUILTIN_UNITS` symbols and must never resolve here — admitting them
+/// would let the GUI read a literal by a table the compiler does not share.
+///
+/// The superscript spellings cannot be tested through the engine at all: they
+/// have never been lexable, so the compiler rejects such a source outright with
+/// `unknown unit:` and no `.ri` file can carry one into this site. The table is
+/// the only observable for those. `L` and `mm^3` ARE `.ri`-writable since task
+/// λ (#5788) declared `pub unit L : Volume` in `reify-compiler/stdlib/units.ri`
+/// and relabelled the curated ladders to the ASCII exponent alphabet — but they
+/// resolve through the compiler's unit machinery (a `units.ri` declaration for
+/// `L`, the unit-expression grammar for `mm^3`), never through
+/// `unit_symbol_to_si`, so the boundary this asserts is untouched by that.
 ///
 /// (b) THE DEFERRED GAP, `5MPa`. `MPa` is a curated Pressure rung that the
 /// compiler DOES resolve — `si_units.rs` generates `Pa` with the `k`/`M`/`G`
@@ -10925,7 +11404,7 @@ fn literal_bind_universe_is_dsl_symbols_not_gui_display_labels() {
 const SNAPSHOT_LITERAL_THEN_PARAM_SOURCE: &str = r#"
 structure Kinematic {
     param y_pos: Length = 100mm
-    let y_axis = prismatic(vec3(1, 0, 0), 0mm .. 800mm)
+    let y_axis = prismatic(dir(1, 0, 0), 0mm .. 800mm)
     let m0     = mechanism()
     let m1     = body(m0, "solid_a", y_axis)
     let snap1  = snapshot(m1, [bind(y_axis, 50mm)])
@@ -10981,7 +11460,11 @@ fn get_mechanism_descriptors_literal_then_param_bind_promotes_to_param_bound() {
 /// fires via Path A when `bind(j_f, p)` is typechecked — producing a compile-time
 /// `E_MECHANISM_NONDRIVING_JOINT` error because `Fixed : Joint` but not
 /// `Fixed : DrivingJoint`.  The source never reaches eval.
+///
+/// The check reads `Fixed`'s bounds from the module's scope, so the source
+/// imports std.kinematic, which declares `Fixed`.
 const SNAPSHOT_FIXED_JOINT_WITH_PARAM_SOURCE: &str = r#"
+import std.kinematic
 structure Kinematic {
     param p: Length = 10mm
     let j_f = fixed()
@@ -11026,6 +11509,7 @@ fn get_mechanism_descriptors_bind_on_fixed_joint_does_not_promote_binding() {
 /// 3 struts (cross-members [0,3],[1,4],[2,5]) then 3 cables (perimeter [0,1],[1,2],[2,0]).
 fn t_prism_source() -> &'static str {
     r#"
+import std.tensegrity
 structure def TPrism {
     let prism = Tensegrity(
         nodes: [
@@ -11058,7 +11542,7 @@ structure def TPrism {
 fn build_gui_state_extracts_tensegrity_wires_from_t_prism() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(t_prism_source(), "t_prism")
@@ -11117,7 +11601,7 @@ fn build_gui_state_extracts_tensegrity_wires_from_t_prism() {
 fn build_gui_state_yields_empty_wires_for_non_tensegrity_module() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -11136,6 +11620,7 @@ fn build_gui_state_yields_empty_wires_for_non_tensegrity_module() {
 /// struct — which `build_tensegrity_wires` must actively filter out.
 fn tensegrity_struct_no_wires_source() -> &'static str {
     r#"
+import std.tensegrity
 structure def TOnly {
     let prism = Tensegrity(
         nodes: [
@@ -11165,7 +11650,7 @@ structure def TOnly {
 fn build_tensegrity_wires_filters_non_tensegrity_wire_struct_instances() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(tensegrity_struct_no_wires_source(), "tonly")
@@ -11288,7 +11773,7 @@ fn mode_shape_frame_emitter_fires_for_buckling_result_two_modes() {
     use reify_ir::ValueMap;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingModeShapeFrameEmitter::new();
     let captured = Arc::clone(&recorder.frames);
@@ -11387,7 +11872,7 @@ fn mode_shape_frame_emitter_no_fire_when_no_emitter() {
     use reify_ir::ValueMap;
 
     let checker = SimpleConstraintChecker;
-    let session = EngineSession::new(Box::new(checker), None);
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     // No emitter installed.
 
     let mut values = ValueMap::new();
@@ -11420,7 +11905,7 @@ fn mode_shape_frame_emitter_no_fire_when_no_buckling_result() {
     use reify_ir::{ValueMap, Value};
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingModeShapeFrameEmitter::new();
     let captured = Arc::clone(&recorder.frames);
@@ -11527,7 +12012,7 @@ fn mode_shape_scale_verified_geometry_matches_hand_computed() {
     use reify_ir::ValueMap;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingModeShapeFrameEmitter::new();
     let captured = Arc::clone(&recorder.frames);
@@ -11602,7 +12087,7 @@ fn mode_shape_scale_degenerate_fallback() {
     use reify_ir::ValueMap;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     // ── Case A: zero displacement ───────────────────────────────────────────
     {
@@ -11709,7 +12194,7 @@ fn cantilever_fixture_realizes_body() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(source, "FeaCantileverSmoke")
@@ -11765,7 +12250,7 @@ fn register_compute_fns_dispatch_yields_real_elastic_result() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(source, "FeaCantileverSmoke")
@@ -11894,7 +12379,7 @@ fn solve_publishes_then_clears_cancel_handle() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let sink = RecordingSolveCancelSink::new();
     let captured_events = Arc::clone(&sink.events);
@@ -11945,39 +12430,39 @@ fn solve_publishes_then_clears_cancel_handle() {
     let _ = handle;
 }
 
-/// set_parameter success path fires the solve-cancel slot lifecycle.
+/// preview_parameter success path fires the solve-cancel slot lifecycle.
 ///
-/// Exercises the `with_solve_slot` wrapper inside `set_parameter` on the happy
+/// Exercises the `with_solve_slot` wrapper inside `preview_parameter` on the happy
 /// path — edit_check succeeds, so [Started, Finished] must be recorded in
 /// order.  Complements `solve_publishes_then_clears_cancel_handle` (which
 /// exercises `load_from_source` → `check_with_solve_slot` path).
 #[test]
-fn set_parameter_success_fires_solve_lifecycle() {
+fn preview_parameter_success_fires_solve_lifecycle() {
     use std::sync::Arc;
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let sink = RecordingSolveCancelSink::new();
     let captured_events = Arc::clone(&sink.events);
     session.set_solve_cancel_sink(Arc::new(sink));
 
-    // load_from_source also fires the lifecycle; clear before set_parameter.
+    // load_from_source also fires the lifecycle; clear before preview_parameter.
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
     captured_events.lock().unwrap().clear();
 
     session
-        .set_parameter("Bracket.width", "120mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Bracket.width", "120mm")
+        .expect("preview_parameter should succeed");
 
     let events = captured_events.lock().unwrap();
     assert_eq!(
         events.len(),
         2,
-        "expected exactly [Started, Finished] from set_parameter success path; got {} events",
+        "expected exactly [Started, Finished] from preview_parameter success path; got {} events",
         events.len()
     );
     assert!(
@@ -11990,7 +12475,7 @@ fn set_parameter_success_fires_solve_lifecycle() {
     );
 }
 
-/// set_parameter edit_check Err path still fires solve_finished.
+/// preview_parameter edit_check Err path still fires solve_finished.
 ///
 /// Passing a `Bool` value for a `Length` cell causes `edit_check` to return
 /// `EngineError::TypeKindMismatch`, which is mapped to `Err(String)` and
@@ -12000,12 +12485,12 @@ fn set_parameter_success_fires_solve_lifecycle() {
 ///
 /// This is the specific failure mode the guard was introduced to handle.
 #[test]
-fn set_parameter_edit_check_err_still_fires_solve_finished() {
+fn preview_parameter_edit_check_err_still_fires_solve_finished() {
     use std::sync::Arc;
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Establish the eval snapshot via load_from_source so edit_check runs
     // (without a snapshot edit_check returns NotInitialized before the lifecycle).
@@ -12013,7 +12498,7 @@ fn set_parameter_edit_check_err_still_fires_solve_finished() {
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load");
 
-    // Install sink AFTER load so only set_parameter events are captured.
+    // Install sink AFTER load so only preview_parameter events are captured.
     let sink = RecordingSolveCancelSink::new();
     let captured_events = Arc::clone(&sink.events);
     session.set_solve_cancel_sink(Arc::new(sink));
@@ -12021,10 +12506,10 @@ fn set_parameter_edit_check_err_still_fires_solve_finished() {
     // "true" parses to Value::Bool(true).  Bracket.width expects a Length →
     // validate_param_override returns TypeKindMismatch → edit_check returns Err
     // → the `?` inside with_solve_slot short-circuits.
-    let result = session.set_parameter("Bracket.width", "true");
+    let result = session.preview_parameter("Bracket.width", "true");
     assert!(
         result.is_err(),
-        "type-mismatched value must produce Err from set_parameter"
+        "type-mismatched value must produce Err from preview_parameter"
     );
 
     let events = captured_events.lock().unwrap();
@@ -12427,6 +12912,7 @@ fn make_test_mesh_data() -> crate::types::MeshData {
         indices: vec![0, 1, 2],
         normals: None,
         scalar_channels: std::collections::HashMap::new(),
+        scalar_channel_tags: Default::default(),
         displaced_positions: None,
         element_kind: None,
         region_tags: None,
@@ -12745,6 +13231,86 @@ fn apply_fea_channels_without_error_indicator_omits_error_indicator_channel() {
     );
 }
 
+// --- scalar_channel_tags producer stamping (task #6185) ---
+//
+// The FEA channel producers must stamp `ScalarChannelTag::pressure()` beside
+// each channel they insert, so the GUI legend can name the unit and the range
+// computation knows the channel is unsigned.  Compiles after step-2; FAILS on
+// the empty tags map until step-4 wires the stamping into engine.rs.
+
+/// apply_fea_channels tags the vonMises channel with the declared pressure unit.
+#[test]
+fn apply_fea_channels_tags_von_mises_as_pressure() {
+    let stress_sf = make_stress_field();
+    let disp_sf = make_disp_field();
+    let map = make_elastic_result_value_map(stress_sf, disp_sf);
+    let mut meshes = vec![make_test_mesh_data()];
+
+    crate::engine::apply_fea_channels(&mut meshes, &map, None);
+
+    let mesh = &meshes[0];
+    assert_eq!(
+        mesh.scalar_channel_tags.get("vonMises"),
+        Some(&crate::types::ScalarChannelTag::pressure()),
+        "vonMises must be tagged as an unsigned Pa channel"
+    );
+}
+
+/// apply_fea_channels tags errorIndicator as pressure when the indicator is
+/// populated, and stamps NO errorIndicator tag when it is absent — an orphan
+/// tag would trip the step-2 serialize contract.
+#[test]
+fn apply_fea_channels_tags_error_indicator_as_pressure() {
+    // (a) Populated indicator ⇒ channel present AND tagged.
+    let map = make_elastic_result_value_map_with_indicator(
+        make_stress_field(),
+        make_disp_field(),
+        Some(make_scalar_field()),
+    );
+    let mut meshes = vec![make_test_mesh_data()];
+    crate::engine::apply_fea_channels(&mut meshes, &map, None);
+    assert_eq!(
+        meshes[0].scalar_channel_tags.get("errorIndicator"),
+        Some(&crate::types::ScalarChannelTag::pressure()),
+        "errorIndicator must be tagged as an unsigned Pa channel when populated"
+    );
+
+    // (b) Absent indicator ⇒ NO channel and, critically, NO orphan tag.
+    let map_none = make_elastic_result_value_map(make_stress_field(), make_disp_field());
+    let mut meshes_none = vec![make_test_mesh_data()];
+    crate::engine::apply_fea_channels(&mut meshes_none, &map_none, None);
+    assert!(
+        !meshes_none[0]
+            .scalar_channels
+            .contains_key("errorIndicator"),
+        "errorIndicator channel must be absent when error_indicator is Option(None)"
+    );
+    assert!(
+        !meshes_none[0]
+            .scalar_channel_tags
+            .contains_key("errorIndicator"),
+        "no errorIndicator TAG may be stamped when the channel is absent — an \
+         orphan tag hard-fails MeshData::serialize"
+    );
+}
+
+/// The tagged mesh the producers actually emit satisfies the step-2 serialize
+/// contracts on real FEA data.  This is the check that would catch a genuinely
+/// negative von-Mises sample reaching an unsigned-tagged channel.
+#[test]
+fn apply_fea_channels_tagged_mesh_serializes() {
+    let map = make_elastic_result_value_map_with_indicator(
+        make_stress_field(),
+        make_disp_field(),
+        Some(make_scalar_field()),
+    );
+    let mut meshes = vec![make_test_mesh_data()];
+    crate::engine::apply_fea_channels(&mut meshes, &map, None);
+
+    serde_json::to_value(&meshes[0])
+        .expect("a tagged FEA mesh must satisfy the orphan-tag and unsigned-negative contracts");
+}
+
 // ── Task 3001 step-7: RED — extract_fea_convergence ───────────────────────────
 //
 // `extract_fea_convergence(values, active_case)` resolves the active
@@ -12883,6 +13449,7 @@ fn apply_shell_channels_populates_matching_mesh() {
         indices: vec![0, 1, 2],
         normals: None,
         scalar_channels: std::collections::HashMap::new(),
+        scalar_channel_tags: Default::default(),
         displaced_positions: None,
         element_kind: None,
         region_tags: None,
@@ -12932,6 +13499,41 @@ fn apply_shell_channels_populates_matching_mesh() {
         .expect("populated shell MeshData must serialize (length contracts hold)");
 }
 
+/// apply_shell_channels tags all three vonMises variants as pressure channels
+/// (task #6185).
+#[test]
+fn apply_shell_channels_tags_all_three_von_mises_variants_as_pressure() {
+    let mut meshes = vec![crate::types::MeshData {
+        entity_path: "FeaShellFlexure#realization[0]".to_string(),
+        vertices: vec![0.0, 0.0, 0.0, 9.0, 9.0, 9.0, 3.0, 3.0, 3.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+        scalar_channels: std::collections::HashMap::new(),
+        scalar_channel_tags: Default::default(),
+        displaced_positions: None,
+        element_kind: None,
+        region_tags: None,
+        element_index: None,
+        vector_channels: std::collections::HashMap::new(),
+        appearance: None,
+    }];
+    let views = vec![make_test_shell_view()];
+
+    crate::engine::apply_shell_channels(&mut meshes, &views);
+
+    let mesh = &meshes[0];
+    for key in ["vonMises_top", "vonMises_mid", "vonMises_bottom"] {
+        assert_eq!(
+            mesh.scalar_channel_tags.get(key),
+            Some(&crate::types::ScalarChannelTag::pressure()),
+            "{key} must be tagged as an unsigned Pa channel"
+        );
+    }
+
+    serde_json::to_value(mesh)
+        .expect("a tagged shell MeshData must satisfy the scalar_channel_tags contracts");
+}
+
 /// apply_shell_channels leaves a non-matching mesh entirely untouched.
 #[test]
 fn apply_shell_channels_leaves_non_matching_mesh_untouched() {
@@ -12941,6 +13543,7 @@ fn apply_shell_channels_leaves_non_matching_mesh_untouched() {
         indices: vec![0, 1, 2],
         normals: None,
         scalar_channels: std::collections::HashMap::new(),
+        scalar_channel_tags: Default::default(),
         displaced_positions: None,
         element_kind: None,
         region_tags: None,
@@ -12994,6 +13597,7 @@ fn element_kind_count_histograms_element_kind_bytes() {
         indices: Vec::new(),
         normals: None,
         scalar_channels: std::collections::HashMap::new(),
+        scalar_channel_tags: Default::default(),
         displaced_positions: None,
         element_kind,
         region_tags: None,
@@ -13035,7 +13639,7 @@ fn build_gui_state_shell_flexure_populates_element_kind_and_von_mises_top() {
     let source = include_str!("../../../../examples/fea_shell_flexure.ri");
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(source, "FeaShellFlexure")
@@ -13100,7 +13704,7 @@ fn build_gui_state_fea_cantilever_smoke_has_von_mises_and_displaced_positions() 
     let source = include_str!("../../../../examples/fea_cantilever_smoke.ri");
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(source, "FeaCantileverSmoke")
@@ -13289,12 +13893,15 @@ fn get_entity_tree_aux_realization_default_visible_false() {
 /// (`default_visible: !(aux_ancestor || real.is_aux)`), so all four are true.
 #[test]
 fn get_entity_tree_consumed_realizations_default_visible_false() {
-    let source = r#"structure def Flange : Rigid {
+    let source = r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+structure def Flange : Rigid {
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 
     let body = cylinder(60mm, 12mm)
     let hole = translate(cylinder(4mm, 12mm), 45mm, 0mm, 0mm)
-    let holes = circular_pattern(hole, 0mm, 0mm, 0mm, 0, 0, 1, 8, 360deg)
+    let holes = circular_pattern(hole, axis_z(point3(0mm, 0mm, 0mm)), 8, 360deg)
     param geometry : Solid = difference(body, holes)
 }"#;
     let mut session = make_session();
@@ -13340,24 +13947,29 @@ fn get_entity_tree_consumed_realizations_default_visible_false() {
 /// #5195 step-3 RED: the realization node for a `Physical` structure's
 /// `geometry` member must carry `trait_geometry == true`, matching its
 /// value-cell sibling (`build_template_node`'s value-cell loop already sets
-/// `is_geometry_member && parent_has_physical`). A non-trait `let helper`
+/// `is_geometry_member && geometry_is_trait_mandated`). A non-trait `let helper`
 /// realization stays `false`.
 ///
 /// Fails today because the realization loop hard-codes `trait_geometry: false`
 /// for every realization.
 ///
-/// `: Physical` is spelled literally so the existing `trait_bounds` substring
-/// heuristic fires — `trait_bounds` holds DECLARED names only, so a `: Rigid`
-/// structure (which refines Physical) does NOT match. That gap is pre-existing
-/// on the value-cell side and deliberately out of scope here; the feature's
-/// observable does not depend on it (see the consumed-downstream test above,
-/// which uses `: Rigid` and passes regardless).
+/// `: Physical` is spelled literally, so this covers the DIRECT bound. The
+/// transitive case (`: Rigid`, which refines Physical) is covered by
+/// `get_entity_tree_trait_geometry_follows_refinement_chain` below — the two
+/// read as a pair, one per side of `conforms_to_trait`'s
+/// equality-or-refinement contract (#5558). This test's body is deliberately
+/// unmodified by that change: a direct bound matches at pop time before the
+/// refinement walk, so it passing unchanged is the regression signal that
+/// #5558 was additive rather than a rewrite of the direct-bound case.
 ///
 /// `helper` is consumed by nothing, so it also stays `default_visible == true`
 /// — this test is independent of the consumed-downstream rule.
 #[test]
 fn get_entity_tree_realization_trait_geometry_propagates() {
-    let source = r#"structure def Widget : Physical {
+    let source = r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+structure def Widget : Physical {
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 
     param geometry : Solid = box(10mm, 10mm, 10mm)
@@ -13403,6 +14015,202 @@ fn get_entity_tree_realization_trait_geometry_propagates() {
     );
 }
 
+// ---- #5558: trait_geometry follows the refinement chain ----
+
+/// #5558 step-1 RED: `trait_geometry` must fire for a structure that reaches
+/// `Physical` TRANSITIVELY, not just one that spells `: Physical` literally.
+///
+/// WHY this fails today: `template.trait_bounds` holds DECLARED trait names
+/// only — for `structure def Flange : Rigid` it is exactly `["Rigid"]`. The
+/// current test is a substring probe (`b.contains("Physical")`), which never
+/// sees that `trait Rigid : Physical`
+/// (`crates/reify-compiler/stdlib/structural_physical.ri`) refines it. So
+/// both `geometry` nodes report `trait_geometry == false`.
+///
+/// The `Rigid -> Physical` refinement edge lives in the PRELUDE, not in the
+/// user module: a user module's own `CompiledModule.trait_defs` holds only the
+/// traits it declares, and this source declares none. Driving the public
+/// `get_entity_tree()` (rather than `build_template_node` directly) is
+/// therefore what makes this test meaningful — it pins the module + prelude
+/// trait-def threading end-to-end, which a hand-built fixture could not.
+///
+/// A geometry binding emits BOTH a value cell and a realization node (#4954)
+/// and the flag is shared between them (#5195), so both are asserted; the
+/// non-trait `let helper` pins that nothing unrelated is swept in.
+#[test]
+fn get_entity_tree_trait_geometry_follows_refinement_chain() {
+    let source = r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+structure def Flange : Rigid {
+    param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
+
+    param geometry : Solid = box(10mm, 10mm, 10mm)
+    let helper = box(5mm, 5mm, 5mm)
+}"#;
+    let mut session = make_session();
+    session.load_from_source(source, "flange").expect("load");
+
+    let tree = session.get_entity_tree();
+    let root = tree
+        .iter()
+        .find(|n| n.entity_path == "Flange")
+        .expect("Flange root must exist");
+
+    let realization = |name: &str| -> &crate::types::EntityTreeNode {
+        root.children
+            .iter()
+            .find(|n| n.kind == "realization" && n.display_name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("realization node for '{name}' must be present"))
+    };
+
+    let geometry_cell = root
+        .children
+        .iter()
+        .find(|n| n.entity_path == "Flange.geometry" && n.kind != "realization")
+        .expect("value-cell node for 'geometry' must be present");
+    assert!(
+        geometry_cell.trait_geometry,
+        "value-cell `geometry` of a `: Rigid` structure must have \
+         trait_geometry == true — `Rigid : Physical` refines Physical, so the \
+         trait-mandated geometry member is reached through the refinement chain"
+    );
+    assert!(
+        realization("geometry").trait_geometry,
+        "the `geometry` realization of a `: Rigid` structure must have \
+         trait_geometry == true, matching its value-cell sibling (#4954/#5195)"
+    );
+    assert!(
+        !realization("helper").trait_geometry,
+        "a plain `let helper` realization must have trait_geometry == false — \
+         resolving the refinement chain must not widen which members qualify"
+    );
+}
+
+/// #5558: the bound trait defs must survive the RECURSION, not just reach the
+/// top-level templates.
+///
+/// `build_template_node` forwards `trait_defs` verbatim into its sub-component
+/// recursion. Every other `trait_geometry` test asserts on a ROOT template's
+/// children, so all of them stay green if that forwarding is replaced by an
+/// empty set — which is exactly the silent degradation (refinement chain back
+/// down to direct-bound matching) that the bound-set precondition on
+/// `BoundTraits` exists to prevent.
+///
+/// `Assembly` declares no trait bounds of its own; the `: Rigid` structure is
+/// reached only as `sub flange : Flange`, so the assertions below read
+/// `Assembly.flange`'s children and are false unless the bound set survives
+/// one level of recursion. The root `Flange` node in the same tree is
+/// deliberately NOT what this test reads — it would pass either way.
+#[test]
+fn get_entity_tree_trait_geometry_follows_refinement_chain_in_sub_component() {
+    let source = r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+structure def Flange : Rigid {
+    param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
+
+    param geometry : Solid = box(10mm, 10mm, 10mm)
+}
+structure Assembly {
+    sub flange : Flange at transform3(orient_identity(), vec3(0mm, 0mm, 0mm))
+}"#;
+    let mut session = make_session();
+    session.load_from_source(source, "assembly").expect("load");
+
+    let tree = session.get_entity_tree();
+    let assembly = tree
+        .iter()
+        .find(|n| n.entity_path == "Assembly")
+        .expect("Assembly root must exist");
+    let flange = assembly
+        .children
+        .iter()
+        .find(|n| n.entity_path == "Assembly.flange")
+        .expect("Assembly.flange sub node must exist");
+
+    let geometry_cell = flange
+        .children
+        .iter()
+        .find(|n| n.entity_path == "Assembly.flange.geometry" && n.kind != "realization")
+        .expect("value-cell node for the nested 'geometry' must be present");
+    assert!(
+        geometry_cell.trait_geometry,
+        "value-cell `Assembly.flange.geometry` must report trait_geometry — the \
+         merged module + prelude trait defs must be forwarded into the \
+         sub-component recursion, not only used at the top level"
+    );
+
+    let geometry_realization = flange
+        .children
+        .iter()
+        .find(|n| n.kind == "realization" && n.display_name.as_deref() == Some("geometry"))
+        .expect("realization node for the nested 'geometry' must be present");
+    assert!(
+        geometry_realization.trait_geometry,
+        "the nested `geometry` realization must agree with its value-cell \
+         sibling (#4954/#5195) one level down as well"
+    );
+}
+
+/// #5558 step-2 RED: the OTHER direction of the substring bug — a user trait
+/// merely NAMED like `Physical` must not be mistaken for it.
+///
+/// `PhysicalMock` neither IS `Physical` nor refines it (it declares no
+/// refinements at all), so `Mock.geometry` is not a trait-mandated geometry
+/// member. The substring form matches it purely on the spelling of the name.
+///
+/// The negative direction matters for the wire contract, not just tidiness: a
+/// spurious `trait_geometry == true` promotes an unrelated member in the
+/// frontend's auto-view heuristic, so a loose match is a user-visible defect
+/// rather than a harmless over-approximation.
+///
+/// Both nodes the binding emits (#4954) are asserted, since the flag is
+/// computed once and shared by the value-cell and realization branches (#5195).
+///
+/// Fails today: `"PhysicalMock".contains("Physical")` is `true`, so both nodes
+/// report `trait_geometry == true`.
+#[test]
+fn get_entity_tree_trait_geometry_rejects_lookalike_trait_name() {
+    let source = r#"trait PhysicalMock {
+    param geometry : Solid
+}
+structure def Mock : PhysicalMock {
+    param geometry : Solid = box(10mm, 10mm, 10mm)
+}"#;
+    let mut session = make_session();
+    session.load_from_source(source, "mock").expect("load");
+
+    let tree = session.get_entity_tree();
+    let root = tree
+        .iter()
+        .find(|n| n.entity_path == "Mock")
+        .expect("Mock root must exist");
+
+    let geometry_cell = root
+        .children
+        .iter()
+        .find(|n| n.entity_path == "Mock.geometry" && n.kind != "realization")
+        .expect("value-cell node for 'geometry' must be present");
+    assert!(
+        !geometry_cell.trait_geometry,
+        "value-cell `geometry` of a `: PhysicalMock` structure must have \
+         trait_geometry == false — `PhysicalMock` neither equals `Physical` \
+         nor refines it; only the name looks alike"
+    );
+
+    let geometry_realization = root
+        .children
+        .iter()
+        .find(|n| n.kind == "realization" && n.display_name.as_deref() == Some("geometry"))
+        .expect("realization node for 'geometry' must be present");
+    assert!(
+        !geometry_realization.trait_geometry,
+        "the `geometry` realization of a `: PhysicalMock` structure must have \
+         trait_geometry == false, matching its value-cell sibling"
+    );
+}
+
 /// #5195 step-11 end-to-end: the task's stated observable, asserted against the
 /// COMMITTED example rather than a hand-modelled copy of it.
 ///
@@ -13415,12 +14223,11 @@ fn get_entity_tree_realization_trait_geometry_propagates() {
 /// `holes` are construction geometry, listed in the outline but hidden until
 /// toggled; the terminal `geometry` is the part.
 ///
-/// Uses the `CARGO_MANIFEST_DIR`-relative idiom of
-/// `examples_multi_pane_viewport_realizes_section8_display_routing` (and
-/// `reify-compiler/tests/examples_smoke.rs`).
+/// Uses the run-time `examples_path` idiom of
+/// `examples_multi_pane_viewport_realizes_section8_display_routing`.
 #[test]
 fn examples_m5_geometry_flange_hides_consumed_intermediates() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/m5_geometry_flange.ri");
+    let path = super::examples_path("m5_geometry_flange.ri");
     let contents =
         std::fs::read_to_string(path).expect("examples/m5_geometry_flange.ri must exist");
 
@@ -13480,6 +14287,12 @@ fn examples_m5_geometry_flange_hides_consumed_intermediates() {
             .find(|n| n.entity_path == path && n.kind != "realization")
             .unwrap_or_else(|| panic!("value-cell node '{path}' must be present"))
     };
+    let realization = |name: &str| -> &crate::types::EntityTreeNode {
+        root.children
+            .iter()
+            .find(|n| n.kind == "realization" && n.display_name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("realization node for '{name}' must be present"))
+    };
     for member in ["body", "hole", "holes", "geometry"] {
         assert_eq!(
             value_cell(member).type_name.as_deref(),
@@ -13506,31 +14319,62 @@ fn examples_m5_geometry_flange_hides_consumed_intermediates() {
          rule 2 cannot hide the finished part's outline row"
     );
 
-    // ── `: Rigid` does NOT set trait_geometry (KNOWN LIMITATION pin) ──
+    // ── `: Rigid` DOES set trait_geometry (#5558 — flipped pin) ──
     //
-    // `parent_has_physical` matches DECLARED trait names only, so the
-    // refinement `Rigid : Physical` is invisible to it and every committed
-    // example — including this one — evaluates the flag to false. Pinned at the
-    // CURRENT value deliberately: the follow-up that resolves the refinement
-    // chain via `reify_eval::conforms_to_trait` must land as a visible flip of
-    // this assertion rather than silently. See `build_template_node`'s
-    // `parent_has_physical` comment.
+    // This block previously pinned the inverse ("no BoltFlange node may report
+    // trait_geometry") as a KNOWN LIMITATION of the declared-name-only
+    // substring heuristic, and required the follow-up resolving the refinement
+    // chain to land as a VISIBLE flip rather than silently. #5558 is that
+    // follow-up, and this is that flip.
     //
-    // The observable does not depend on the flag: `geometry` is un-consumed, so
-    // `default_visible == true` shows it either way (asserted above).
+    // Resolved contract: the flag follows the refinement chain
+    // `BoltFlange : Rigid : Physical` (stdlib/structural_physical.ri),
+    // resolved by `reify_eval::conforms_to_trait` against the merged module +
+    // prelude trait defs. See `build_template_node`'s
+    // `geometry_is_trait_mandated`.
+    //
+    // Asserted node-by-node rather than as a blanket count: a blanket
+    // `any(|n| n.trait_geometry)` would also be satisfied by the flag being
+    // wrongly set on `body`/`hole`/`holes`, so naming exactly which nodes flip
+    // is what pins the true scope of the change.
+    //
+    // The consumed-intermediate observable above is independent of this flag:
+    // `geometry` is un-consumed, so `default_visible == true` either way.
     assert!(
-        !root
-            .children
-            .iter()
-            .any(|n| n.trait_geometry),
-        "no BoltFlange node may report trait_geometry while the heuristic is \
-         declared-name-only and the example declares `: Rigid`; got {:?}",
-        root.children
-            .iter()
-            .filter(|n| n.trait_geometry)
-            .map(|n| &n.entity_path)
-            .collect::<Vec<_>>()
+        value_cell("geometry").trait_geometry,
+        "value cell `BoltFlange.geometry` must report trait_geometry — \
+         `BoltFlange : Rigid : Physical` reaches Physical transitively"
     );
+    assert!(
+        realization("geometry").trait_geometry,
+        "the `geometry` realization must report trait_geometry, matching its \
+         value-cell sibling (#4954/#5195)"
+    );
+    // Construction-step realizations are not the trait-mandated member.
+    for name in ["body", "hole", "holes"] {
+        assert!(
+            !realization(name).trait_geometry,
+            "construction-step realization '{name}' must NOT report \
+             trait_geometry — only the `geometry` member is trait-mandated"
+        );
+    }
+    // …nor are the plain scalar params, nor the intermediates' value cells.
+    for member in [
+        "body",
+        "hole",
+        "holes",
+        "outer_radius",
+        "height",
+        "hole_count",
+        "bolt_circle_radius",
+        "hole_radius",
+    ] {
+        assert!(
+            !value_cell(member).trait_geometry,
+            "value cell '{member}' must NOT report trait_geometry — exactly \
+             the `geometry` nodes flip, nothing else"
+        );
+    }
 }
 
 /// #5195 amendment (reviewer: robustness): a CONTAINER-typed geometry binding
@@ -13610,7 +14454,10 @@ fn get_entity_tree_container_typed_binding_consumes_its_siblings() {
 /// templates with no `geometry` terminal at all.
 #[test]
 fn get_entity_tree_terminal_geometry_survives_a_derived_consumer() {
-    let source = r#"structure def Derived : Physical {
+    let source = r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+structure def Derived : Physical {
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 
     let body = box(20mm, 20mm, 20mm)
@@ -13865,7 +14712,7 @@ fn set_solver_progress_sink_forwards_to_engine_and_emits_on_cantilever() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let (sink, captured_updates) = RecordingSolverProgressSink::new();
     session.set_solver_progress_sink(Arc::new(sink));
@@ -13915,7 +14762,7 @@ fn with_solve_slot_wires_published_handle_to_engine() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let sink = RecordingSolveCancelSink::new();
     let captured_events = Arc::clone(&sink.events);
@@ -13955,7 +14802,7 @@ fn with_solve_slot_wires_published_handle_to_engine() {
 fn staleness_api_clean_after_successful_load() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load should succeed");
@@ -13983,7 +14830,7 @@ fn staleness_api_clean_after_successful_load() {
 fn staleness_api_record_reload_error_appends_diagnostic() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load should succeed");
@@ -13997,7 +14844,7 @@ fn staleness_api_record_reload_error_appends_diagnostic() {
     let good_mesh_count = good_state.meshes.len();
     let good_value_count = good_state.values.len();
 
-    // Inject a reload error (simulates what commands::update_source_impl will do on Err).
+    // Inject a reload error (simulates what commands::reload_recording_failure does on Err).
     session.record_reload_error("boom".to_string());
 
     assert!(session.is_stale(), "session must be stale after record_reload_error");
@@ -14061,7 +14908,7 @@ fn staleness_api_cold_start_reload_error_has_no_location() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
     // Fresh session — never loaded, so core.compiled() is None.
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Inject a reload error without a prior successful load (cold-start path).
     session.record_reload_error("cold-boom".to_string());
@@ -14102,7 +14949,7 @@ fn staleness_api_cold_start_reload_error_has_no_location() {
 fn staleness_api_cleared_after_successful_reload() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("initial load should succeed");
@@ -14148,7 +14995,7 @@ fn staleness_api_cleared_after_successful_reload() {
 fn build_gui_state_live_edit_failure_content_matches_diagnostics() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // (1) Load valid bracket source successfully.
     session
@@ -14249,7 +15096,7 @@ fn build_gui_state_cold_start_failure_surfaces_failing_source() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
     // Fresh session — no prior successful load, so compiled is None.
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // (1) Attempt a cold-start load with a failing source: replace `thickness` in the
     //     box() call with an unresolved name `bogus_thk`.
@@ -14337,8 +15184,8 @@ fn build_gui_state_cold_start_failure_surfaces_failing_source() {
 /// project (entry + imported helper), a failing `update_source` must override
 /// ONLY the entry file's `files[].content` with the failing buffer.
 ///
-/// This exercises the LiveEdit override path via `compile_entry_with_imports`
-/// (the multi-file call site at engine.rs:1769) rather than the single-file
+/// This exercises the LiveEdit override path via the file-backed program
+/// compile (`compile_entry_program` since task 5519) rather than the single-file
 /// path used by the other added tests.  It also confirms that the single-entry
 /// source_map stores only the entry key ("main.ri"), not the imported key
 /// ("helper.ri"), so `build_gui_state` produces exactly one `files` entry
@@ -14357,7 +15204,7 @@ fn build_gui_state_live_edit_multi_file_entry_key_overridden() {
     );
 
     // Trigger a failing live edit on the entry file.  The import line is kept
-    // so compile_entry_with_imports is taken (multi-file path), and the bogus
+    // so the program compile, compile_entry_program, is taken, and the bogus
     // reference produces a compile-phase UnresolvedName error.
     let bad_main = "import helper\nstructure Top { sub h = Helper()\nlet broken = bogus_var }\n";
     let result = session.update_source(main_path.to_str().unwrap(), bad_main);
@@ -14431,7 +15278,7 @@ fn build_gui_state_live_edit_multi_file_entry_key_overridden() {
 fn build_gui_state_live_edit_else_push_branch_key_not_in_source_map() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Establish a good compile state keyed to "bracket.ri".
     session
@@ -14511,7 +15358,7 @@ fn build_gui_state_live_edit_else_push_branch_key_not_in_source_map() {
 fn build_gui_state_live_edit_same_file_content_is_failing_buffer_warning_positions_are_last_good() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Load a source that produces a Warning at a known line.
     // warn_source_with_unknown_port_type() is:
@@ -14871,7 +15718,7 @@ fn engine_session_active_fea_case_default_then_switch() {
     let kernel = MockGeometryKernel::new();
     let tess_arc = kernel.tessellate_tolerances_ref();
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Load bracket_source: this is a non-FEA scene, so tess_mesh_cache is NOT
     // populated (gated on FEA presence since amendment 3).
@@ -15015,7 +15862,7 @@ fn gui_fixture_multi_case_bracket_produces_three_case_result() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     session
         .load_from_source(source, "FeaMultiCaseBracket")
@@ -15104,7 +15951,7 @@ fn gui_fixture_multi_case_bracket_produces_three_case_result() {
 /// No-op-contract pin for the GUI single-file compile path (β-inject step-7).
 ///
 /// Loads an `auto:` source through `EngineSession::load_from_source` (which
-/// routes to `compile_single_file_with_stdlib`) and asserts that:
+/// routes to `compile_unanchored`) and asserts that:
 /// 1. `auto_type_substitution` is non-empty — `auto:` resolution ran and
 ///    produced a result.
 /// 2. The single type-param `T` was resolved to `ORingSeal` — the sole
@@ -15128,7 +15975,7 @@ fn gui_auto_type_resolution_no_op_contract() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let _state = session
         .load_from_source(source, "beta_inject_no_op")
@@ -15174,6 +16021,7 @@ fn gui_auto_type_resolution_no_op_contract() {
 /// 2 triangles: [0,1,2] (bottom-right) and [0,2,3] (top-left).
 fn membrane_patch_source() -> &'static str {
     r#"
+import std.tensegrity
 structure def MembranePatch {
     let patch = Tensegrity(
         nodes: [
@@ -15209,7 +16057,7 @@ structure def MembranePatch {
 fn build_gui_state_extracts_tensegrity_surfaces_from_membrane_patch() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(membrane_patch_source(), "membrane_patch")
@@ -15276,7 +16124,7 @@ fn build_gui_state_extracts_tensegrity_surfaces_from_membrane_patch() {
 fn build_gui_state_yields_empty_surfaces_for_non_surface_module() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -15335,10 +16183,11 @@ fn surface_data_from_instance_returns_none_for_malformed_field() {
 fn build_tensegrity_surfaces_filters_non_tensegrity_surface_struct_instances() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Re-use the tensegrity-only source that has no tensegrity_surfaces() call.
     let source = r#"
+import std.tensegrity
 structure def TOnly {
     let patch = Tensegrity(
         nodes: [
@@ -15397,16 +16246,19 @@ fn build_constraints_sorts_constraints_by_node_id() {
                 id: ConstraintNodeId::new("Zeta", 0),
                 label: None,
                 satisfaction: Satisfaction::Satisfied,
+                indeterminate_reason: None,
             },
             ConstraintCheckEntry {
                 id: ConstraintNodeId::new("Alpha", 0),
                 label: None,
                 satisfaction: Satisfaction::Satisfied,
+                indeterminate_reason: None,
             },
             ConstraintCheckEntry {
                 id: ConstraintNodeId::new("Mid", 0),
                 label: None,
                 satisfaction: Satisfaction::Satisfied,
+                indeterminate_reason: None,
             },
         ],
         diagnostics: vec![],
@@ -15457,6 +16309,7 @@ fn build_constraints_sorts_constraints_by_node_id() {
 fn sync_observed_demand_is_zero_behavior_change_and_records_measurement() {
     // ── Control run: NO observed-demand sync ─────────────────────────────────
     let mut control = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -15464,8 +16317,8 @@ fn sync_observed_demand_is_zero_behavior_change_and_records_measurement() {
         .load_from_source(bracket_source(), "bracket")
         .expect("control load_from_source should succeed");
     let control_state = control
-        .set_parameter("Bracket.thickness", "2mm")
-        .expect("control set_parameter should succeed");
+        .preview_parameter("Bracket.thickness", "2mm")
+        .expect("control preview_parameter should succeed");
     let control_eval_set: Vec<_> = control
         .core_state_for_test()
         .engine()
@@ -15476,6 +16329,7 @@ fn sync_observed_demand_is_zero_behavior_change_and_records_measurement() {
     //    cell as observed demand BEFORE editing. No panel constraints, so the
     //    constraints fall OUTSIDE the observed cone (would-prune). ────────────
     let mut synced = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -15488,8 +16342,8 @@ fn sync_observed_demand_is_zero_behavior_change_and_records_measurement() {
         &[],
     );
     let synced_state = synced
-        .set_parameter("Bracket.thickness", "2mm")
-        .expect("synced set_parameter should succeed");
+        .preview_parameter("Bracket.thickness", "2mm")
+        .expect("synced preview_parameter should succeed");
     let synced_eval_set: Vec<_> = synced
         .core_state_for_test()
         .engine()
@@ -15580,6 +16434,54 @@ fn sync_observed_demand_is_zero_behavior_change_and_records_measurement() {
     );
 }
 
+/// `sync_observed_demand` must SKIP a displayed cell id that names no single
+/// cell, never mis-split it into a demand root for a cell that does not exist.
+///
+/// An `auto` sub arg is minted under a dotted entity (`E.bolt` + `length`) and
+/// displayed verbatim as `"E.bolt.length"`. A first-dot split registers
+/// `(E, bolt.length)` instead, and roots enter the observed cone
+/// unconditionally, so that bogus cell would read as demanded.
+#[test]
+fn sync_observed_demand_skips_an_auto_sub_arg_cell_rather_than_mis_splitting_it() {
+    use reify_eval::cache::NodeId;
+
+    let source = r#"
+structure Bolt {
+    param length : Length = 5mm
+}
+structure E {
+    param width : Length = 20mm
+    sub bolt = Bolt(length: auto)
+}
+"#;
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    let state = session
+        .load_from_source(source, "auto_sub_arg")
+        .expect("load_from_source should succeed");
+    let displayed: Vec<String> = state.values.iter().map(|v| v.cell_id.clone()).collect();
+    assert!(
+        displayed.iter().any(|id| id == "E.bolt.length"),
+        "fixture must display the auto sub-arg cell under its dotted entity; \
+         displayed: {displayed:?}"
+    );
+
+    session.sync_observed_demand(&[], &displayed, &[]);
+
+    let engine = session.core_state_for_test().engine();
+    assert!(
+        !engine.observed_demand_is_demanded(&NodeId::Value(ValueCellId::new("E", "bolt.length"))),
+        "the auto sub-arg cell must be skipped, not registered as (E, bolt.length)"
+    );
+    assert!(
+        engine.observed_demand_is_demanded(&NodeId::Value(ValueCellId::new("E", "width"))),
+        "a well-formed displayed cell in the same sync must still be registered"
+    );
+}
+
 // ── Production-demand sync (selective ENFORCEMENT, task 4737 α) ───────────────
 
 /// step-9 (task 4737 α, RED until step-10): `EngineSession::sync_demand`
@@ -15629,6 +16531,7 @@ fn sync_demand_populates_production_demand_selectively() {
     let sb = NodeId::Value(ValueCellId::new(entity, "sb"));
 
     let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -15822,6 +16725,7 @@ fn build_values_populates_last_substantive_value_for_pruned_pending_cell() {
     let sb = NodeId::Value(ValueCellId::new(entity, "sb"));
 
     let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -15902,6 +16806,7 @@ structure Tank {
 "#;
 
     let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -15954,11 +16859,13 @@ structure Tank {
 #[test]
 fn build_values_surfaces_dimension_and_si_value_through_option_some_wrapper() {
     const SRC: &str = r#"
+import std.si_units
 structure Part {
     param yield_stress : Option<Pressure> = some(250MPa)
 }
 "#;
     let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -15993,6 +16900,7 @@ structure Part {
 }
 "#;
     let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -16012,7 +16920,7 @@ structure Part {
 // ── ζ §11.2 row 4: GUI binary checker-injection smoke (task 4437) ─────────────
 
 /// GUI-binary engine-path injection smoke: proves that the GUI binary's compile
-/// seam (`compile_single_file_with_stdlib` at `engine.rs:730`, which hardcodes
+/// seam (`compile_unanchored` in `engine.rs`, which hardcodes
 /// `SimpleConstraintChecker`) selects the unique constraint-satisfying survivor
 /// under the real checker rather than emitting `AutoTypeParamAmbiguous`.
 ///
@@ -16055,7 +16963,7 @@ structure def BearingAssembly {
     // Mirrors the GUI binary's construction at gui/src-tauri/src/main.rs:651.
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let result = session
         .load_from_source(BEARING_CONSTRAINT_SELECT_SOURCE, "bearing_constraint_select");
@@ -16099,7 +17007,7 @@ structure def BearingAssembly {
 fn build_gui_state_populates_reason_for_unbound_param() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // Source with one unbound param (outer_d) and one determined literal param (width).
     let source = r#"
@@ -16148,7 +17056,7 @@ fn get_parameters_mcp_carries_reason_for_unbound_param() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let source = r#"
 structure UndefMcpTest {
@@ -16198,7 +17106,7 @@ structure UndefMcpTest {
 fn build_gui_state_populates_reason_for_propagated_undef() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     // `derived_r` is a Let cell whose Undef is propagated from the unbound
     // param `outer_d`.  PRD A3: the origins side-map has no entry for
@@ -16242,7 +17150,7 @@ structure UndefEpsilonPropagatedTest {
 fn build_gui_state_bt12_wall_thickness_reason_names_both_causes_no_invented_cause() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let source = r#"
 structure Tube {
@@ -16338,12 +17246,13 @@ fn gui_state_deserialises_without_display_panes_field() {
 
 // ── PRD-3 γ: collect_display_routing walk happy-path ─────────────────────────
 
-/// Inline multi-pane fixture — mirrors `docs/prds/v0_6/fixtures/multi_pane_surface.ri`.
+/// Inline multi-pane fixture — mirrors `tests/prd-gate/fixtures/multi_pane_surface.ri`. (pg-drift:allow — inline mirror; the file is never read)
 ///
 /// Four DisplayOutput subs over three box geometries:
 ///   da → pane 0, db → pane 1, dc → pane 1, dd → pane 0 (default).
 fn multi_pane_source() -> &'static str {
-    r#"structure def MultiPane {
+    r#"import std.io
+structure def MultiPane {
     let a = box(10mm, 10mm, 10mm)
     let b = box(20mm, 5mm, 5mm)
     let c = box(5mm, 5mm, 30mm)
@@ -16369,7 +17278,7 @@ fn multi_pane_source() -> &'static str {
 fn build_gui_state_extracts_display_routing_happy_path() {
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(multi_pane_source(), "multi_pane")
@@ -16430,7 +17339,8 @@ fn build_gui_state_extracts_display_routing_happy_path() {
 /// produces len==2 and fails.
 #[test]
 fn build_gui_state_display_only_gate_excludes_stl_output() {
-    let source = r#"structure def Gated {
+    let source = r#"import std.io
+structure def Gated {
     let part = box(10mm, 20mm, 5mm)
 
     sub stl  = STLOutput(subject: part, path: "o.stl")
@@ -16439,7 +17349,7 @@ fn build_gui_state_display_only_gate_excludes_stl_output() {
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(source, "gated")
@@ -16465,7 +17375,7 @@ fn build_gui_state_no_display_output_yields_empty_display_panes() {
     // inv.2 empty: bracket_source() has no DisplayOutput subs → display_panes must be empty.
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(bracket_source(), "bracket")
@@ -16509,7 +17419,8 @@ fn build_gui_state_drops_display_output_with_unresolved_subject() {
     // evaluator writes `Value::Undef` for it (no default_expr → Undef path
     // in engine_eval.rs).  `DisplayOutput` explicitly has no
     // `constraint determined(subject)` (stdlib io.ri:156) so this is valid DSL.
-    let source = r#"structure def Partial {
+    let source = r#"import std.io
+structure def Partial {
     let a = box(10mm, 10mm, 10mm)
     param b : Solid
     sub da = DisplayOutput(subject: a, pane: 0)
@@ -16518,7 +17429,7 @@ fn build_gui_state_drops_display_output_with_unresolved_subject() {
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(source, "partial")
@@ -16570,14 +17481,16 @@ fn build_gui_state_drops_display_output_with_unresolved_subject() {
 /// RED: `display_appearance` is still `Vec::new()` (step-7 impl populates it).
 #[test]
 fn build_gui_state_extracts_display_appearance_happy_path() {
-    let source = r#"structure def Styled {
+    let source = r#"import std.io
+import std.materials.appearance
+structure def Styled {
     let a = box(10mm, 10mm, 10mm)
     sub d = DisplayOutput(subject: a, style: DisplayStyle(color: Color(r: 0.96, g: 0.95, b: 0.88), finish: Finish.Gloss, opacity: 0.5, wireframe: true))
 }"#;
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(source, "styled")
@@ -16633,7 +17546,9 @@ fn build_gui_state_extracts_display_appearance_happy_path() {
 /// RED: `display_appearance` is still `Vec::new()`.
 #[test]
 fn build_gui_state_drops_dangling_appearance_directive() {
-    let source = r#"structure def Partial {
+    let source = r#"import std.io
+import std.materials.appearance
+structure def Partial {
     let a = box(10mm, 10mm, 10mm)
     param b : Solid
     sub da = DisplayOutput(subject: a, style: DisplayStyle(color: Color(r: 1.0, g: 0.0, b: 0.0), finish: Finish.Matte, opacity: 1.0, wireframe: false))
@@ -16642,7 +17557,7 @@ fn build_gui_state_drops_dangling_appearance_directive() {
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(source, "partial_styled")
@@ -16693,7 +17608,8 @@ fn build_gui_state_drops_dangling_appearance_directive() {
 #[test]
 fn build_gui_state_display_appearance_empty_when_style_defaulted() {
     // (a) Two DisplayOutputs with no explicit style — both have realized subjects.
-    let source = r#"structure def NoStyleOutput {
+    let source = r#"import std.io
+structure def NoStyleOutput {
     let a = box(10mm, 10mm, 10mm)
     sub d1 = DisplayOutput(subject: a)
     sub d2 = DisplayOutput(subject: a, pane: 1)
@@ -16701,7 +17617,7 @@ fn build_gui_state_display_appearance_empty_when_style_defaulted() {
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(source, "no_style_output")
@@ -16727,7 +17643,7 @@ fn build_gui_state_display_appearance_empty_when_style_defaulted() {
     // (b) No DisplayOutput at all → display_appearance is also empty.
     let checker2 = reify_constraints::SimpleConstraintChecker;
     let kernel2 = reify_test_support::MockGeometryKernel::new();
-    let mut session2 = crate::engine::EngineSession::new(Box::new(checker2), Some(Box::new(kernel2)));
+    let mut session2 = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker2), Some(Box::new(kernel2)));
 
     let state2 = session2
         .load_from_source(bracket_source(), "bracket")
@@ -16746,8 +17662,8 @@ fn build_gui_state_display_appearance_empty_when_style_defaulted() {
 /// §8 (multi-pane viewport) routing contract (PRD-3, docs/prds/v0_6/multi-pane-viewport.md).
 ///
 /// Unlike the inline-source tests in the γ suite (which use synthetic strings),
-/// this test reads the COMMITTED example artifact via a `CARGO_MANIFEST_DIR`-
-/// relative path — the same idiom as `examples_smoke.rs` — and asserts the full
+/// this test reads the COMMITTED example artifact via a run-time `examples/`
+/// path — the same idiom as `examples_smoke.rs` — and asserts the full
 /// §8 shape through the REAL `collect_display_routing` producer:
 ///
 ///   da → pane 0   (explicit)
@@ -16770,16 +17686,15 @@ fn build_gui_state_display_appearance_empty_when_style_defaulted() {
 /// panics.  Goes GREEN in step-2 when the file is created.
 #[test]
 fn examples_multi_pane_viewport_realizes_section8_display_routing() {
-    // Read the committed example via CARGO_MANIFEST_DIR (= gui/src-tauri at test time).
-    // ../../examples resolves to the repo-root examples/ directory — same idiom as
-    // crates/reify-compiler/tests/examples_smoke.rs (EXAMPLES_DIR).
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/multi_pane_viewport.ri");
+    // Read the committed example from the repo-root examples/ directory, resolved at
+    // run time.
+    let path = super::examples_path("multi_pane_viewport.ri");
     let contents = std::fs::read_to_string(path)
         .expect("examples/multi_pane_viewport.ri must exist (created in step-2)");
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(&contents, "multi_pane_viewport")
@@ -16967,7 +17882,10 @@ fn project_appearance_default_appearance_satin() {
 /// Defines a material-bearing Physical body (SteelPart) and a material-less box (RawBox).
 #[cfg(test)]
 fn appearance_wiring_source() -> &'static str {
-    r#"structure def SteelPart : Physical {
+    r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+structure def SteelPart : Physical {
     param geometry : Solid = box(10mm, 10mm, 10mm)
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }
@@ -16987,7 +17905,7 @@ fn build_gui_state_appearance_from_material_vs_none_for_raw_box() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(appearance_wiring_source(), "app_wiring")
@@ -17047,7 +17965,7 @@ fn build_gui_state_appearance_from_material_vs_none_for_raw_box() {
 
 /// End-to-end deterministic backstop for `examples/appearance_viewport_egress.ri`.
 ///
-/// Reads the COMMITTED example via a `CARGO_MANIFEST_DIR`-relative path and
+/// Reads the COMMITTED example via a run-time `examples/` path and
 /// asserts the full §8 appearance-egress shape through the REAL producers:
 ///
 /// - B1: `AppearanceViewportEgress` geometry mesh → `appearance == Some(MeshAppearance{…})`
@@ -17083,16 +18001,13 @@ fn examples_appearance_viewport_egress_realizes_section8_appearance_contract() {
     use crate::types::MeshAppearance;
 
     // ── load ──────────────────────────────────────────────────────────────────
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/appearance_viewport_egress.ri"
-    );
+    let path = super::examples_path("appearance_viewport_egress.ri");
     let contents = std::fs::read_to_string(path)
         .expect("examples/appearance_viewport_egress.ri must exist (created in step-2)");
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(&contents, "appearance_viewport_egress")
@@ -17316,10 +18231,7 @@ fn examples_appearance_viewport_egress_realizes_section8_appearance_contract() {
 /// `make_session()`).
 #[test]
 fn examples_appearance_viewport_egress_display_output_defaults_pane_and_raw_stays_visible() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/appearance_viewport_egress.ri"
-    );
+    let path = super::examples_path("appearance_viewport_egress.ri");
     let contents =
         std::fs::read_to_string(path).expect("examples/appearance_viewport_egress.ri must exist");
 
@@ -17421,20 +18333,19 @@ fn examples_appearance_viewport_egress_display_output_defaults_pane_and_raw_stay
 /// Test A: build_gui_state with Unconstrained structured_detail → fea_diagnostics has 6 modes.
 ///
 /// Setup: loaded session + injected CheckResult with structured_detail containing
-/// FeaDiagnosticDetail::Unconstrained (6 rigid-body modes). Asserts that
+/// FeaDetail::Unconstrained (6 rigid-body modes). Asserts that
 /// build_gui_state returns fea_diagnostics with the 6-mode mirror.
 ///
 /// RED until step-4 populates fea_diagnostics in the build_gui_state success literal.
 #[test]
 fn build_gui_state_fea_diagnostics_populated_from_unconstrained_structured_detail() {
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, RigidBodyMode, StructuredComputeDetail};
     use crate::types::{DofDirectionInfo, FeaDiagnosticInfo};
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load bracket source");
@@ -17445,11 +18356,9 @@ fn build_gui_state_fea_diagnostics_populated_from_unconstrained_structured_detai
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })],
     };
     session.inject_check_for_test(check);
 
@@ -17484,13 +18393,12 @@ fn build_gui_state_fea_diagnostics_populated_from_unconstrained_structured_detai
 #[test]
 fn build_gui_state_fea_diagnostics_populated_and_channels_empty_on_failed_solve() {
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{ElementId, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{ElementId, FeaDetail, StructuredComputeDetail};
     use crate::types::FeaDiagnosticInfo;
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load bracket source");
@@ -17502,11 +18410,9 @@ fn build_gui_state_fea_diagnostics_populated_and_channels_empty_on_failed_solve(
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::ProblemElements {
-                ids: vec![ElementId(4)],
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+            ids: vec![ElementId(4)],
+        })],
     };
     session.inject_check_for_test(check);
 
@@ -17547,20 +18453,19 @@ fn build_gui_state_fea_diagnostics_populated_and_channels_empty_on_failed_solve(
 ///
 /// Setup: loaded session + injected CheckResult with a multi-case value map
 /// (so set_active_fea_case succeeds) AND structured_detail containing
-/// FeaDiagnosticDetail::Unconstrained (6 rigid-body modes). Asserts that
+/// FeaDetail::Unconstrained (6 rigid-body modes). Asserts that
 /// the GuiState returned by set_active_fea_case has fea_diagnostics == 6-mode mirror.
 ///
 /// RED until step-6 populates fea_diagnostics in the set_active_fea_case literal.
 #[test]
 fn set_active_fea_case_carries_fea_diagnostics_from_structured_detail() {
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, RigidBodyMode, StructuredComputeDetail};
     use crate::types::{DofDirectionInfo, FeaDiagnosticInfo};
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load bracket source");
@@ -17573,11 +18478,9 @@ fn set_active_fea_case_carries_fea_diagnostics_from_structured_detail() {
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })],
     };
     session.inject_check_for_test(check);
 
@@ -17646,12 +18549,11 @@ impl crate::engine::FeaDiagnosticsEmitter for RecordingFeaDiagnosticsEmitter {
 fn fea_diagnostics_emitter_fires_unconstrained_modes() {
     use std::sync::Arc;
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, RigidBodyMode, StructuredComputeDetail};
     use crate::types::{DofDirectionInfo, FeaDiagnosticInfo};
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaDiagnosticsEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -17663,11 +18565,9 @@ fn fea_diagnostics_emitter_fires_unconstrained_modes() {
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })],
     };
     session.inject_check_for_test(check);
     session.emit_fea_diagnostics_for_test();
@@ -17711,7 +18611,7 @@ fn fea_diagnostics_emitter_fires_empty_for_no_diagnostics() {
     use reify_eval::CheckResult;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaDiagnosticsEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -17741,46 +18641,46 @@ fn fea_diagnostics_emitter_fires_empty_for_no_diagnostics() {
     );
 }
 
-/// fea_diagnostics_emitter_fires_on_set_parameter.
+/// fea_diagnostics_emitter_fires_on_preview_parameter.
 ///
-/// Pins that `set_parameter` — the exact production path that `handleSetParameter`
-/// invokes and then discards the GuiState from — emits a `fea-diagnostics-changed`
-/// event via the installed emitter.
+/// Pins that `preview_parameter` — the per-frame path a slider drag drives and
+/// then discards the GuiState from — emits a `fea-diagnostics-changed` event via
+/// the installed emitter.
 ///
 /// Setup:
 ///   1. Load bracket_source() (non-FEA design, no structured_detail).
 ///   2. THEN install RecordingFeaDiagnosticsEmitter (events only counted from here).
-///   3. Call set_parameter("Bracket.width", "120mm").
+///   3. Call preview_parameter("Bracket.width", "120mm").
 ///
 /// Assert: recorder captured exactly ONE event (empty Vec for non-FEA design).
 ///
-/// RED: emit_fea_diagnostics is not yet called from set_parameter, so zero events
+/// RED: emit_fea_diagnostics is not yet called from preview_parameter, so zero events
 /// are recorded.
 #[test]
-fn fea_diagnostics_emitter_fires_on_set_parameter() {
+fn fea_diagnostics_emitter_fires_on_preview_parameter() {
     use std::sync::Arc;
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load bracket source");
 
-    // Install AFTER load so that only set_parameter's emit is counted.
+    // Install AFTER load so that only preview_parameter's emit is counted.
     let recorder = RecordingFeaDiagnosticsEmitter::new();
     let captured = Arc::clone(&recorder.events);
     session.set_fea_diagnostics_emitter(Arc::new(recorder));
 
     session
-        .set_parameter("Bracket.width", "120mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Bracket.width", "120mm")
+        .expect("preview_parameter should succeed");
 
     let events = captured.lock().unwrap();
     assert_eq!(
         events.len(),
         1,
-        "set_parameter must fire exactly one fea-diagnostics-changed event; got {}",
+        "preview_parameter must fire exactly one fea-diagnostics-changed event; got {}",
         events.len()
     );
     assert!(
@@ -17801,7 +18701,7 @@ fn fea_diagnostics_emitter_fires_on_set_parameter() {
 ///
 /// Setup: install RecordingFeaDiagnosticsEmitter BEFORE calling
 /// `load_from_compiled` (there is no prior load to exclude here, unlike
-/// `fea_diagnostics_emitter_fires_on_set_parameter`).
+/// `fea_diagnostics_emitter_fires_on_preview_parameter`).
 ///
 /// RED on current main: load_from_compiled never calls emit_fea_diagnostics,
 /// so zero events are recorded.
@@ -17815,7 +18715,7 @@ fn load_from_compiled_emits_fea_diagnostics() {
         .build();
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaDiagnosticsEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -17856,7 +18756,7 @@ fn load_from_source_emits_fea_diagnostics() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let recorder = RecordingFeaDiagnosticsEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -17893,14 +18793,9 @@ fn load_file_emits_fea_diagnostics() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/bracket.ri");
+    let path = super::examples_path("bracket.ri");
 
     let recorder = RecordingFeaDiagnosticsEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -17930,7 +18825,7 @@ fn load_file_emits_fea_diagnostics() {
 ///   1. Load bracket_source() (non-FEA design, no structured_detail) to prime
 ///      the session.
 ///   2. THEN install RecordingFeaDiagnosticsEmitter (events only counted from
-///      here), mirroring fea_diagnostics_emitter_fires_on_set_parameter.
+///      here), mirroring fea_diagnostics_emitter_fires_on_preview_parameter.
 ///   3. Call update_source("bracket.ri", bracket_source_with_width("120mm")).
 #[test]
 fn update_source_emits_fea_diagnostics() {
@@ -17938,7 +18833,7 @@ fn update_source_emits_fea_diagnostics() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load bracket source");
@@ -17957,6 +18852,53 @@ fn update_source_emits_fea_diagnostics() {
         events.len(),
         1,
         "INV-GUI-2: update_source must fire exactly one fea-diagnostics-changed event; got {}",
+        events.len()
+    );
+    assert!(
+        events[0].is_empty(),
+        "non-FEA design must produce an empty fea-diagnostics payload; got {:?}",
+        events[0]
+    );
+}
+
+/// apply_param_to_source_emits_fea_diagnostics (INV-GUI-2 / gui-state-sync L4;
+/// task 5096 γ).
+///
+/// Behavioural regression covering the `apply_param_to_source` production
+/// entry point — and, more precisely, the COUNT. `apply_param_to_source`
+/// deliberately has no emit of its own: its emit rides the `update_source`
+/// recompile it already performs, which fires `post_engine_call_telemetry`
+/// after `commit_state`. EXACTLY ONE event is therefore the guard that the
+/// write-back inherits the shared choke-point instead of adding a second emit
+/// path — the hook θ extends when it brings the δ MCP write tools into this
+/// cluster.
+///
+/// Setup mirrors `update_source_emits_fea_diagnostics`: prime the session
+/// first (here with the tempdir-backed `writeback_session`, since the
+/// write-back needs a canonical on-disk `.ri`), THEN install the recorder so
+/// only the write-back's emit is counted.
+#[test]
+fn apply_param_to_source_emits_fea_diagnostics() {
+    use std::sync::Arc;
+
+    let (_dir, _path, mut session) = writeback_session();
+
+    // Install AFTER the initial load_file so only the write-back's emit counts.
+    let recorder = RecordingFeaDiagnosticsEmitter::new();
+    let captured = Arc::clone(&recorder.events);
+    session.set_fea_diagnostics_emitter(Arc::new(recorder));
+
+    session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("apply_param_to_source should succeed");
+
+    let events = captured.lock().unwrap();
+    assert_eq!(
+        events.len(),
+        1,
+        "INV-GUI-2: apply_param_to_source must fire EXACTLY ONE \
+         fea-diagnostics-changed event — one for the update_source recompile it \
+         rides, and none of its own; got {}",
         events.len()
     );
     assert!(
@@ -18013,7 +18955,7 @@ fn fea_convergence_emitter_fires_converged() {
     let values = make_elastic_result_value_map_with_convergence(convergence_status);
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaConvergenceEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -18061,7 +19003,7 @@ fn fea_convergence_emitter_fires_none_for_no_elastic_result() {
     use reify_eval::CheckResult;
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaConvergenceEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -18125,7 +19067,7 @@ fn fea_convergence_emitter_fires_not_converged_with_reason() {
     let values = make_elastic_result_value_map_with_convergence(convergence_status);
 
     let checker = SimpleConstraintChecker;
-    let mut session = EngineSession::new(Box::new(checker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
 
     let recorder = RecordingFeaConvergenceEmitter::new();
     let captured = Arc::clone(&recorder.events);
@@ -18158,16 +19100,16 @@ fn fea_convergence_emitter_fires_not_converged_with_reason() {
     );
 }
 
-/// fea_convergence_emitter_fires_on_set_parameter (INV-GUI-2 / gui-state-sync L3 step-3).
+/// fea_convergence_emitter_fires_on_preview_parameter (INV-GUI-2 / gui-state-sync L3 step-3).
 ///
-/// Pins that `set_parameter` — the exact production path that `handleSetParameter`
-/// invokes and then discards the GuiState from — emits a `fea-convergence-changed`
+/// Pins that `preview_parameter` — the per-frame path a slider drag drives and
+/// then discards the GuiState from — emits a `fea-convergence-changed`
 /// event via the installed emitter.
 ///
 /// Setup:
 ///   1. Load bracket_source() (non-FEA design, no ElasticResult).
 ///   2. THEN install RecordingFeaConvergenceEmitter (events only counted from here).
-///   3. Call set_parameter("Bracket.width", "120mm").
+///   3. Call preview_parameter("Bracket.width", "120mm").
 ///
 /// Assert: recorder captured exactly ONE event with payload None (non-FEA design
 /// has no ElasticResult).
@@ -18175,30 +19117,30 @@ fn fea_convergence_emitter_fires_not_converged_with_reason() {
 /// RED: emit_fea_convergence is not yet called from the post_engine_call_telemetry
 /// commit path, so zero events are recorded.
 #[test]
-fn fea_convergence_emitter_fires_on_set_parameter() {
+fn fea_convergence_emitter_fires_on_preview_parameter() {
     use std::sync::Arc;
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load bracket source");
 
-    // Install AFTER load so that only set_parameter's emit is counted.
+    // Install AFTER load so that only preview_parameter's emit is counted.
     let recorder = RecordingFeaConvergenceEmitter::new();
     let captured = Arc::clone(&recorder.events);
     session.set_fea_convergence_emitter(Arc::new(recorder));
 
     session
-        .set_parameter("Bracket.width", "120mm")
-        .expect("set_parameter should succeed");
+        .preview_parameter("Bracket.width", "120mm")
+        .expect("preview_parameter should succeed");
 
     let events = captured.lock().unwrap();
     assert_eq!(
         events.len(),
         1,
-        "set_parameter must fire exactly one fea-convergence-changed event; got {}",
+        "preview_parameter must fire exactly one fea-convergence-changed event; got {}",
         events.len()
     );
     assert_eq!(
@@ -18224,7 +19166,11 @@ fn fea_convergence_emitter_fires_on_set_parameter() {
 /// including std.surface_finish.
 #[cfg(test)]
 fn surface_finish_wiring_source() -> &'static str {
-    r#"structure def PolishedSteel : Physical {
+    r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+import std.surface_finish
+structure def PolishedSteel : Physical {
     param geometry : Solid = box(10mm, 10mm, 10mm)
     param material : Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
     param finish_process : FinishProcess = FinishProcess.Polished
@@ -18272,7 +19218,7 @@ fn build_gui_state_surfaces_finish_process_polished_as_gloss() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(surface_finish_wiring_source(), "surface_finish_wiring")
@@ -18337,7 +19283,7 @@ fn build_gui_state_surfaces_coating_anodize_dark() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(surface_finish_wiring_source(), "surface_finish_wiring")
@@ -18401,7 +19347,7 @@ fn build_gui_state_coating_wins_over_finish_process() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(surface_finish_wiring_source(), "surface_finish_wiring")
@@ -18464,7 +19410,7 @@ fn build_gui_state_coating_only_no_material_resolves() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(surface_finish_wiring_source(), "surface_finish_wiring")
@@ -18531,7 +19477,7 @@ fn build_gui_state_uncoated_coating_with_material_resolves_material() {
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(surface_finish_wiring_source(), "surface_finish_wiring")
@@ -18594,7 +19540,7 @@ fn build_gui_state_uncoated_coating_with_material_resolves_material() {
 fn build_gui_state_finish_process_without_material_resolves_none() {
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
-    let mut session = EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(surface_finish_wiring_source(), "surface_finish_wiring")
@@ -18651,16 +19597,13 @@ fn build_gui_state_finish_process_without_material_resolves_none() {
 /// load/session/zero-Error boilerplate does not drift independently.
 #[cfg(test)]
 fn load_surface_finish_viewport_state() -> crate::types::GuiState {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/surface_finish_viewport.ri"
-    );
+    let path = super::examples_path("surface_finish_viewport.ri");
     let contents = std::fs::read_to_string(path)
         .expect("examples/surface_finish_viewport.ri must exist (created in step-2)");
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(&contents, "surface_finish_viewport")
@@ -18912,16 +19855,13 @@ fn examples_surface_finish_viewport_display_override_beats_functional() {
 /// in `crates/reify-eval/tests/sub_placement_assembly_gate.rs`.
 #[test]
 fn examples_affine_tapered_spacer_renders_deformed_solid() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/affine_tapered_spacer.ri"
-    );
+    let path = super::examples_path("affine_tapered_spacer.ri");
     let contents = std::fs::read_to_string(path)
         .expect("examples/affine_tapered_spacer.ri must exist (created in task 3965 steps 2/4)");
 
     let checker = reify_constraints::SimpleConstraintChecker;
     let kernel = reify_test_support::MockGeometryKernel::new();
-    let mut session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
 
     let state = session
         .load_from_source(&contents, "affine_tapered_spacer")
@@ -18974,8 +19914,8 @@ fn examples_affine_tapered_spacer_renders_deformed_solid() {
 ///     (head_solid + dock_solid).
 ///   - The prismatic `j_x` joint (`bind(j_x, 0mm)`) is exposed as
 ///     `JointBinding::LiteralBound { synth_param_name: "__joint_j_x_v",
-///     initial_value_si: Some(0.0), scrubbable: true }` — i.e.
-///     `MechanismPanel` would render a functional scrub slider for it.
+///     initial_value_si: Some(0.0), scrubbable: false }` — i.e.
+///     `MechanismPanel` renders a read-only literal row for it (task #7375).
 ///   - The `dock_solid` body's `fixed()` joint yields
 ///     `JointBinding::FixedNoMotion` (no scrubbable slider).
 ///   - A second `get_mechanism_descriptors()` call still reports
@@ -18986,11 +19926,8 @@ fn examples_affine_tapered_spacer_renders_deformed_solid() {
 /// debug-MCP `mechanism-descriptors` command wraps. The frontend scrub
 /// itself is covered by `gui/src/__tests__/MechanismPanel.test.tsx`.
 #[test]
-fn dock_pickup_mechanism_exposes_scrubbable_literal_bound_slider_smoke() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/kinematic/dock_pickup.ri"
-    );
+fn dock_pickup_mechanism_exposes_read_only_literal_bound_joint_smoke() {
+    let path = super::examples_path("kinematic/dock_pickup.ri");
     let contents =
         std::fs::read_to_string(path).expect("examples/kinematic/dock_pickup.ri must exist");
 
@@ -19013,7 +19950,7 @@ fn dock_pickup_mechanism_exposes_scrubbable_literal_bound_slider_smoke() {
             )
         });
 
-    // j_x: prismatic, literal-bound at 0mm -> scrubbable slider.
+    // j_x: prismatic, literal-bound at 0mm -> read-only literal row.
     //
     // Note: dock_pickup.ri also drives j_x via `sweep(m2, j_x, 0mm .. 500mm, 11)`
     // (cell `snaps`), independently of the `snapshot(m2, [bind(j_x, 0mm)])`
@@ -19033,9 +19970,9 @@ fn dock_pickup_mechanism_exposes_scrubbable_literal_bound_slider_smoke() {
         crate::types::JointBinding::LiteralBound {
             synth_param_name: "__joint_j_x_v".to_string(),
             initial_value_si: Some(0.0),
-            scrubbable: true,
+            scrubbable: false,
         },
-        "j_x (bind(j_x, 0mm)) must produce a scrubbable LiteralBound slider descriptor; got {:?}",
+        "j_x (bind(j_x, 0mm)) must produce a read-only LiteralBound descriptor; got {:?}",
         j_x.binding
     );
 
@@ -19113,18 +20050,18 @@ fn rigid_mass_props_surface_as_determined_on_load() {
 
     let pd = find_moi_principal_constraint(&state);
     assert_eq!(
-        pd.status, "Satisfied",
+        pd.status, "satisfied",
         "the `moi_principal[0] > 0` PD constraint must be Satisfied once \
          moi_principal resolves; got status={:?}",
         pd.status
     );
 }
 
-/// Task 5194 (step-3): after a warm `set_parameter` edit, the `: Rigid` body's
+/// Task 5194 (step-3): after a warm `preview_parameter` edit, the `: Rigid` body's
 /// auto-derived mass-property cells must STAY `determined` (and the PD constraint
 /// Satisfied) — the surfacing fix must be path-agnostic across load and warm edit.
 ///
-/// `set_parameter` → `edit_check` (kernel-less) → `build_gui_state` →
+/// `preview_parameter` → `edit_check` (kernel-less) → `build_gui_state` →
 /// `tessellate_snapshot` clears the realization cache and re-executes the box,
 /// allocating a FRESH `GeometryHandleId` (the mock's `next_id` is monotonic and
 /// not reset between builds). The overlay keys on `ValueCellId`, not the kernel
@@ -19141,8 +20078,8 @@ fn rigid_mass_props_stay_determined_after_warm_edit() {
     // Warm edit: perturb the box depth. This clears the realization cache, so the
     // subsequent build re-executes the box under a fresh kernel handle.
     let state = session
-        .set_parameter("RigidMassSmoke.depth", "250mm")
-        .expect("set_parameter(RigidMassSmoke.depth, 250mm) should succeed");
+        .preview_parameter("RigidMassSmoke.depth", "250mm")
+        .expect("preview_parameter(RigidMassSmoke.depth, 250mm) should succeed");
 
     // The edit must have taken effect (depth == 250mm), proving we rebuilt.
     let depth = state
@@ -19169,7 +20106,7 @@ fn rigid_mass_props_stay_determined_after_warm_edit() {
             });
         assert_eq!(
             cell.determinacy, "determined",
-            "`{name}` must remain `determined` after a warm set_parameter edit \
+            "`{name}` must remain `determined` after a warm preview_parameter edit \
              (re-surfaced from the fresh-handle rebuild); got determinacy={:?}, reason={:?}",
             cell.determinacy, cell.reason
         );
@@ -19182,7 +20119,7 @@ fn rigid_mass_props_stay_determined_after_warm_edit() {
 
     let pd = find_moi_principal_constraint(&state);
     assert_eq!(
-        pd.status, "Satisfied",
+        pd.status, "satisfied",
         "the `moi_principal[0] > 0` PD constraint must stay Satisfied after the \
          warm edit; got status={:?}",
         pd.status
@@ -19428,6 +20365,7 @@ fn full_scene_debug_read_does_not_leak_hidden_meshes_into_the_fea_case_switch() 
 #[test]
 fn engine_session_registers_fea_and_shell_extract_dispatch() {
     let session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(MockGeometryKernel::new())),
     );
@@ -19482,6 +20420,7 @@ mod gui_feature_tests {
     #[test]
     fn from_engine_registers_mesh_morph_producer() {
         let session = EngineSession::new(
+            reify_eval::SolverPosture::SolverFree,
             Box::new(SimpleConstraintChecker),
             Some(Box::new(MockGeometryKernel::new())),
         );
@@ -19514,7 +20453,7 @@ fn slice_bracket(span: reify_core::SourceSpan) -> &'static str {
 
 #[test]
 fn resolve_param_default_span_slices_the_default_literal_only() {
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -19543,7 +20482,7 @@ fn resolve_param_default_span_slices_the_default_literal_only() {
 fn resolve_param_default_span_resolves_a_non_first_member() {
     // `thickness` is the THIRD param in bracket_source(). A single case on the
     // first member would not catch a first-member / off-by-one bias.
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -19556,15 +20495,14 @@ fn resolve_param_default_span_resolves_a_non_first_member() {
 
 #[test]
 fn resolve_param_default_span_returns_none_with_no_module_loaded() {
-    // parsed_cache is None on a fresh session (and on load_from_compiled-injected
-    // sessions). Must degrade to None, never panic.
-    let session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    // parsed_cache is None on a fresh session. Must degrade to None, never panic.
+    let session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     assert_eq!(session.resolve_param_default_span("Bracket.width"), None);
 }
 
 #[test]
 fn resolve_param_default_span_returns_none_for_unknown_entity() {
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -19573,7 +20511,7 @@ fn resolve_param_default_span_returns_none_for_unknown_entity() {
 
 #[test]
 fn resolve_param_default_span_returns_none_for_unknown_member() {
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
@@ -19583,16 +20521,36 @@ fn resolve_param_default_span_returns_none_for_unknown_member() {
 #[test]
 fn resolve_param_default_span_returns_none_for_malformed_cell_id() {
     // No '.' — parse_cell_id returns Err, which this method maps to None.
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     session
         .load_from_source(bracket_source(), "bracket")
         .expect("load should succeed");
     assert_eq!(session.resolve_param_default_span("width"), None);
 }
 
+/// The instance-path source shared by the tests below. `Holder` declares its
+/// OWN `width` as well as a `child` whose `width` it overrides, so
+/// "Holder.child.width" is an instance path that really exists AND collides
+/// with a real bare-member cell on the same entity. That collision is what
+/// gives each of those tests teeth, so they must reason about one fixture —
+/// two copies would let the collision be edited out of one and not the other.
+const INSTANCE_PATH_SRC: &str = "structure def Leaf { param width : Length = 80mm }\n\
+                                 structure def Holder {\n\
+                                     param width : Length = 10mm\n\
+                                     sub child : Leaf { width = 90mm }\n\
+                                 }";
+
+fn instance_path_session() -> EngineSession {
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
+    session
+        .load_from_source(INSTANCE_PATH_SRC, "holder")
+        .expect("load should succeed");
+    session
+}
+
 #[test]
 fn resolve_param_default_span_returns_none_for_instance_path_cell_id() {
-    // The source below declares a REAL `sub` with a specialization override, so
+    // `INSTANCE_PATH_SRC` declares a REAL `sub` with a specialization override, so
     // "Holder.child.width" is an instance path that actually exists rather than a
     // name nothing could ever match. That distinction is what gives this test
     // teeth: `Holder` ALSO declares its own `param width = 10mm`, so a plausible
@@ -19602,26 +20560,23 @@ fn resolve_param_default_span_returns_none_for_instance_path_cell_id() {
     // structure default when the user only asked to change one instance's value.
     // That is precisely the silent-wrong-edit INV-GUI-3 exists to prevent.
     //
-    // `parse_cell_id` splits on the FIRST '.', so the member is "child.width",
-    // which matches no ParamDecl.name (member names never contain a '.') — hence
-    // None, which γ surfaces as a structured error.
-    const SRC: &str = "structure def Leaf { param width : Length = 80mm }\n\
-                       structure def Holder {\n\
-                           param width : Length = 10mm\n\
-                           sub child : Leaf { width = 90mm }\n\
-                       }";
-
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
-    session
-        .load_from_source(SRC, "holder")
-        .expect("load should succeed");
+    // `parse_cell_id` refuses the id outright — "Holder.child.width" renders
+    // identically to (entity "Holder", member "child.width"), so it names no
+    // single cell — and this method maps that Err to None, which γ surfaces as
+    // a structured error. The outcome predates the refusal: the id used to be
+    // split on the FIRST '.' and then miss the ParamDecl lookup, reaching the
+    // same None by accident rather than on purpose.
+    let session = instance_path_session();
 
     // Sanity: the bare-member cell_id on the same entity DOES resolve, so a None
     // below cannot be blamed on the entity or the source failing to load.
     let own = session
         .resolve_param_default_span("Holder.width")
         .expect("Holder.width is a plain param with a default");
-    assert_eq!(&SRC[own.start as usize..own.end as usize], "10mm");
+    assert_eq!(
+        &INSTANCE_PATH_SRC[own.start as usize..own.end as usize],
+        "10mm"
+    );
 
     assert_eq!(
         session.resolve_param_default_span("Holder.child.width"),
@@ -19631,11 +20586,93 @@ fn resolve_param_default_span_returns_none_for_instance_path_cell_id() {
 }
 
 #[test]
+fn preview_parameter_refuses_an_instance_path_cell_id_naming_the_ambiguity() {
+    // "Holder.child.width" renders identically to a hypothetical cell
+    // (entity "Holder", member "child.width"), so the string cannot say which
+    // is meant. It USED to be rejected only by ACCIDENT: the first-dot split
+    // yielded member "child.width", which matched no cell, so the existence
+    // gate said "Unknown parameter" — a true outcome reached for a false
+    // reason, and one that would silently have become a WRONG WRITE if anyone
+    // ever "fixed" the split to rsplit_once. This pins the accurate refusal,
+    // so that repair can no longer be mistaken for a safe one.
+    let mut session = instance_path_session();
+
+    // Positive control first: the bare-member cell on the same entity is
+    // settable, so a failure below cannot be blamed on the fixture.
+    session
+        .preview_parameter("Holder.width", "50mm")
+        .expect("Holder.width is a plain settable param");
+
+    let err = session
+        .preview_parameter("Holder.child.width", "50mm")
+        .expect_err("an instance path names no single cell, so it must be refused");
+
+    // Substrings, not exact prose — the taxonomy is the contract, the wording
+    // is not (see `apply_param_to_source_discriminates_its_resolve_phase_rejections`).
+    for needle in ["Holder.child.width", "ambiguous"] {
+        assert!(
+            err.contains(needle),
+            "refusal should mention {needle:?}, got: {err}"
+        );
+    }
+    assert!(
+        !err.contains("Unknown parameter"),
+        "the id is refused for AMBIGUITY, not for naming a cell that happens \
+         to be absent — misattributing the cause is the defect: {err}"
+    );
+}
+
+#[test]
+fn apply_param_to_source_str_refuses_an_instance_path_cell_id() {
+    // Same id through the WRITE-BACK entry point. This is the path where a
+    // mis-split would have been most dangerous: taking "Holder" + "width" would
+    // splice over the SHARED structure default, changing every instance when
+    // the user asked to change one.
+    let mut session = instance_path_session();
+
+    let err = session
+        .apply_param_to_source_str("Holder.child.width", "50mm")
+        .expect_err("an instance path must be refused before any splice");
+
+    for needle in ["Holder.child.width", "ambiguous"] {
+        assert!(
+            err.contains(needle),
+            "refusal should mention {needle:?}, got: {err}"
+        );
+    }
+    assert!(
+        !err.contains("Unknown parameter"),
+        "write-back must refuse for the same reason preview_parameter does: {err}"
+    );
+}
+
+#[test]
+fn preview_parameter_still_reports_unknown_parameter_for_a_well_formed_unknown_two_segment_id() {
+    // The new ambiguity refusal must not swallow the pre-existing, DISTINCT
+    // category. A two-segment id names exactly one cell; that the cell does not
+    // exist is a different complaint with a different remedy.
+    let mut session = instance_path_session();
+
+    let err = session
+        .preview_parameter("Nope.width", "50mm")
+        .expect_err("Nope is not a declared entity");
+
+    assert!(
+        err.contains("Unknown parameter"),
+        "a well-formed id naming no cell is still an unknown-parameter error: {err}"
+    );
+    assert!(
+        !err.contains("ambiguous"),
+        "a two-segment id is unambiguous — it just names nothing: {err}"
+    );
+}
+
+#[test]
 fn resolve_param_default_span_returns_none_for_param_without_default() {
     // PRD §6.1's explicit "returns None if the param has no default literal to
     // rewrite". Shape verified against real source (examples/appearance_surface.ri:16,
     // `param name : String` inside a structure def).
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     session
         .load_from_source("structure def S { param t : Length }", "s")
         .expect("load should succeed");
@@ -19653,7 +20690,7 @@ fn resolve_param_default_span_resolves_an_occurrence_entity() {
     // the walk get_containing_definition already delegates to, matches BOTH.
     const SRC: &str = "occurrence def Machining { param feed_rate : Real = 100 }";
 
-    let mut session = EngineSession::new(Box::new(SimpleConstraintChecker), None);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
     session
         .load_from_source(SRC, "machining")
         .expect("load should succeed");
@@ -19663,4 +20700,2017 @@ fn resolve_param_default_span_resolves_an_occurrence_entity() {
         .expect("Machining.feed_rate has a default literal");
     assert_eq!(&SRC[span.start as usize..span.end as usize], "100");
 }
+// --- task 5208: build/realization-time geometry errors reach the designer ----
 
+/// A source whose curated 3-arg `fillet` is deliberately broken: the
+/// `edges_at_height` plane (`999mm`) is nowhere near the 5mm-thick plate, so the
+/// edge selector resolves to ZERO edges and the build refuses to silently fillet
+/// all edges (`E_EMPTY_SELECTION` — the task-3295 anti-fake-done guard).
+///
+/// The source **compiles cleanly** — the breakage is a *value*, not a type or a
+/// parse error — so `load_from_source` succeeds and `compiled.diagnostics` is
+/// empty. The failure is born at build/realization time, inside
+/// `tessellate_snapshot`, which is precisely the class of error task 5208 must
+/// keep visible now that curated edge selection is genuinely reachable.
+fn broken_curated_fillet_source() -> &'static str {
+    r#"structure def BrokenFillet {
+    param plate_size: Length = 20mm
+    param plate_thickness: Length = 5mm
+    param soften: Length = 1mm
+
+    let plate = box(plate_size, plate_size, plate_thickness)
+
+    param geometry: Solid = fillet(plate, edges_at_height(plate, 999mm, 0.5mm), soften)
+}"#
+}
+
+/// Task 5208 (step-11/12): a build/realization-time geometry-op **Error** must
+/// reach the GUI's *compile-diagnostic* surface — the panel a designer actually
+/// reads — instead of vanishing into `tessellation_diagnostics` and leaving them
+/// with a blank viewport and an empty diagnostics list.
+///
+/// Task 5208 makes curated 3-arg `fillet`/`chamfer` reachable through the
+/// production `.ri` pipeline. The flip side of a live capability is that its
+/// *residual* failures become real designer-facing errors: a selector that picks
+/// zero edges, a radius the kernel cannot apply, a reference to an unrealized
+/// solid. Those are authored mistakes, and they must be reported as such.
+///
+/// Before this task `EngineSession::build_compile_diagnostics` folded in only
+/// static `compiled.diagnostics` (via `get_diagnostics`) plus live-edit and
+/// hot-reload failures. Errors raised by the build/realization pass landed only
+/// in the separate `tessellation_diagnostics` stream, so
+/// `commands::engine_state_json`'s `compile_diagnostics` came back EMPTY for a
+/// program that produced no geometry at all — the exact "silent empty viewport"
+/// failure mode task 5197 calls out.
+///
+/// Disjointness is preserved in the direction its contract states
+/// (`build_gui_state_compile_diagnostics_populated_from_warning`: compile
+/// diagnostics must not leak into `tessellation_diagnostics`). This test asserts
+/// the *reverse* flow for the Error class only — Warning/Info tessellation
+/// diagnostics (e.g. the "no topology extraction fixture" seeder warning) must
+/// stay out of `compile_diagnostics` so the designer-facing panel does not fill
+/// with kernel chatter.
+///
+/// Kernel-independent: `MockGeometryKernel` registers no extracted edges, so the
+/// selector resolves to zero edges under the mock exactly as a mis-authored
+/// `edges_at_height` does under real OCCT. No `cfg(has_occt)` gate needed.
+#[test]
+fn build_gui_state_surfaces_build_time_geometry_error_in_compile_diagnostics() {
+    let checker = SimpleConstraintChecker;
+    let kernel = MockGeometryKernel::new();
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
+
+    let state = session
+        .load_from_source(broken_curated_fillet_source(), "broken_fillet")
+        .expect(
+            "load_from_source must succeed: the broken selector is a build-time value failure, \
+             not a compile error",
+        );
+
+    // The failure must be visible in the designer-facing compile-diagnostic
+    // surface, as an Error.
+    let errors: Vec<&DiagnosticInfo> = state
+        .compile_diagnostics
+        .iter()
+        .filter(|d| d.severity == "Error")
+        .collect();
+
+    assert!(
+        !errors.is_empty(),
+        "a curated fillet that fails to build must surface an Error in compile_diagnostics — \
+         otherwise the designer gets an empty viewport with no explanation.\n\
+         compile_diagnostics: {:?}\n\
+         tessellation_diagnostics: {:?}",
+        state.compile_diagnostics,
+        state.tessellation_diagnostics
+    );
+
+    // …and it must name the offending op, not just say "something failed".
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.message.to_lowercase().contains("fillet")),
+        "the surfaced Error must name the failing `fillet` op so the designer can locate it; \
+         got: {:?}",
+        errors.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+
+    // Only the Error class crosses over: non-Error tessellation diagnostics must
+    // NOT be duplicated into the compile-diagnostic panel.
+    let non_error_tess: Vec<&String> = state
+        .tessellation_diagnostics
+        .iter()
+        .filter(|d| d.severity != "Error")
+        .map(|d| &d.message)
+        .collect();
+    for msg in &non_error_tess {
+        assert!(
+            !state.compile_diagnostics.iter().any(|c| &&c.message == msg),
+            "non-Error tessellation diagnostic {msg:?} must not be folded into \
+             compile_diagnostics — only the Error class crosses over.\n\
+             compile_diagnostics: {:?}",
+            state.compile_diagnostics
+        );
+    }
+}
+
+/// Guard for the other half of the step-12 contract: folding build-time Errors
+/// into `compile_diagnostics` must not make a CLEAN program report errors.
+///
+/// `bracket_source` tessellates successfully under `MockGeometryKernel`, so
+/// `compile_diagnostics` must stay free of Error entries. Without this, a fold
+/// that mistakenly copied *all* tessellation diagnostics (or misclassified
+/// severity) would light up the designer's panel on every clean load.
+#[test]
+fn build_gui_state_clean_source_has_no_error_compile_diagnostics() {
+    let checker = SimpleConstraintChecker;
+    let kernel = MockGeometryKernel::new()
+        .with_extracted_faces(reify_ir::GeometryHandleId(1), vec![])
+        .with_extracted_edges(reify_ir::GeometryHandleId(1), vec![])
+        .with_extracted_vertices(reify_ir::GeometryHandleId(1), vec![]);
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
+
+    let state = session
+        .load_from_source(bracket_source(), "bracket")
+        .expect("load_from_source should succeed with valid bracket source");
+
+    let errors: Vec<&DiagnosticInfo> = state
+        .compile_diagnostics
+        .iter()
+        .filter(|d| d.severity == "Error")
+        .collect();
+
+    assert!(
+        errors.is_empty(),
+        "a clean source must produce no Error compile_diagnostics; got: {:?}",
+        errors.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// task 5096 γ — EngineSession::apply_param_to_source (INV-GUI-3 write-back)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn unit_hint_from_default_literal_reads_the_symbol_off_a_dimensioned_literal() {
+    // The hint is what keeps `width = 50mm` writing millimetres instead of
+    // hopping to the canonical ladder (see value_to_ri_literal_with_unit's
+    // doc on `preferred_unit`). Table-driven across the literal shapes the
+    // splice source can actually contain.
+    let cases: &[(&str, &str)] = &[
+        ("80mm", "mm"),
+        ("0.5m", "m"),
+        ("0.08 m", "m"), // Display-style spaced form.
+        ("1.5in", "in"),
+        ("250mm", "mm"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            unit_hint_from_default_literal(input),
+            Some(*expected),
+            "expected {input:?} to yield hint {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn unit_hint_from_default_literal_returns_none_for_a_non_dimensioned_default() {
+    // A false hint here can only make value_to_ri_literal_with_unit fall back
+    // to the canonical ladder — it validates the hint before ever honouring
+    // it — so these must read None rather than a spurious unit: bare
+    // numbers, booleans, `auto`, and plain identifiers all lack a digit/`.`
+    // predecessor to anchor a trailing alpha run.
+    //
+    // `"width - 10mm"` is deliberately NOT covered here: the helper is
+    // lexical, not a parser, and expression defaults are out of its
+    // contract.
+    let cases: &[&str] = &[
+        "3",
+        "3.0",
+        "true",
+        "false",
+        "undef",
+        "auto",
+        "auto(free)",
+        "width",
+        "base_width",
+    ];
+    for input in cases {
+        assert_eq!(
+            unit_hint_from_default_literal(input),
+            None,
+            "expected {input:?} to yield no unit hint"
+        );
+    }
+}
+
+/// Fixture for the `apply_param_to_source` cluster: a unit-mixing source (`mm`
+/// AND `m` defaults so the hint-discrimination test has something to
+/// discriminate against) whose header comment is deliberately non-ASCII (`°`)
+/// so a `chars()`-based splice would be off by the multi-byte delta while a
+/// byte-offset splice is not.
+fn writeback_source() -> &'static str {
+    r#"// header — unit-mixing fixture, non-ASCII (°) so byte offsets ≠ char offsets
+structure def Part {
+    param width: Length = 80mm
+    param depth: Length = 0.5m
+    param no_default: Length
+
+    let body = box(width, width, depth)
+}"#
+}
+
+/// tempdir-backed session: writes `writeback_source()` to `<tmp>/part.ri` and
+/// `load_file`s it, so `apply_param_to_source` has a canonical on-disk file
+/// to write back to (INV-GUI-3). Mirrors the tempdir pattern already used at
+/// `tests/commands_tests.rs:125`. The returned `TempDir` must be kept alive
+/// (bind it, don't discard it) for as long as the session is used.
+fn writeback_session() -> (tempfile::TempDir, std::path::PathBuf, EngineSession) {
+    writeback_session_from(writeback_source())
+}
+
+/// `writeback_session()` parameterized by source text, so the rejection-taxonomy
+/// cluster can use its own fixture without perturbing `writeback_source()`.
+fn writeback_session_from(source: &str) -> (tempfile::TempDir, std::path::PathBuf, EngineSession) {
+    let dir = tempfile::tempdir().expect("tempdir should be created");
+    let path = dir.path().join("part.ri");
+    std::fs::write(&path, source).expect("write part.ri should succeed");
+
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    session.load_file(&path).expect("load_file should succeed");
+
+    (dir, path, session)
+}
+
+/// Every entry name in `dir`, sorted — the exact listing the no-litter checks
+/// compare against, so they pin "nothing but the design is left" rather than
+/// any temp-file naming format.
+fn sorted_entry_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("the fixture directory should be readable")
+        .map(|e| {
+            e.expect("directory entry should be readable")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn apply_param_to_source_writes_disk_source_map_and_eval_state_consistently() {
+    let (_dir, path, mut session) = writeback_session();
+
+    let state = session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("apply_param_to_source should succeed");
+
+    let disk_text = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert!(
+        disk_text.contains("param width: Length = 120mm"),
+        "disk text should contain the rewritten default, got: {disk_text}"
+    );
+    assert!(
+        !disk_text.contains("80mm"),
+        "disk text should no longer contain the old default, got: {disk_text}"
+    );
+
+    // source_map ≡ disk: the in-memory buffer the engine parses from must be
+    // byte-identical to what commit_state just wrote to disk.
+    let (_key, source_map_text) = session
+        .resolve_source_for_test()
+        .expect("resolve_source_for_test should succeed after a successful write-back");
+    assert_eq!(
+        source_map_text, disk_text,
+        "source_map text must equal disk text (INV-GUI-3 three-way consistency)"
+    );
+
+    // eval state ≡ source: the returned GuiState must already report the new
+    // value, not the pre-edit one.
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should be present in the returned GuiState");
+    assert_eq!(width.value, "120");
+    assert_eq!(width.unit, "mm");
+}
+
+#[test]
+fn apply_param_to_source_rewrites_only_the_default_span() {
+    let (_dir, path, mut session) = writeback_session();
+
+    session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("apply_param_to_source should succeed");
+
+    let disk_text = std::fs::read_to_string(&path).expect("disk file should be readable");
+    let expected = writeback_source().replace("80mm", "120mm");
+    assert_eq!(
+        disk_text, expected,
+        "only the default span should change — comments, whitespace, and every \
+         other param must be preserved byte for byte (PRD D6 splice preserves \
+         user formatting/comments)"
+    );
+}
+
+#[test]
+fn apply_param_to_source_honours_the_replaced_literals_unit() {
+    let (_dir, path, mut session) = writeback_session();
+
+    // si_value 0.25 — must round-trip through the `m` hint read off the
+    // replaced "0.5m" literal, not hop to the canonical ladder's `250mm`.
+    // This is the case that discriminates hint-honouring from the ladder;
+    // Part.width's 80mm→120mm cannot, because `mm` is the ladder's first
+    // rung anyway.
+    session
+        .apply_param_to_source("Part.depth", &mm(250.0))
+        .expect("apply_param_to_source should succeed");
+
+    let disk_text = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert!(
+        disk_text.contains("param depth: Length = 0.25m"),
+        "expected the replaced literal's unit (m) to be honoured, got: {disk_text}"
+    );
+    assert!(
+        !disk_text.contains("250mm"),
+        "must not fall back to the canonical ladder's mm when the hint is \
+         honourable, got: {disk_text}"
+    );
+}
+
+/// Rejection-taxonomy fixture for `apply_param_to_source`: one param of every
+/// shape the RESOLVE phase must discriminate between — a rewritable quantity
+/// literal (`width`), a BinOp default (`computed`), a bare-identifier default
+/// (`aliased`), a call default (`scaled`), a solver-determined `auto` default
+/// (`solved`), a param with NO default (`no_default`), a quantity literal in a
+/// MODULE-DECLARED unit (`thickness`, in `mil`) which the emitter cannot write
+/// back without silently canonicalizing it, and the three remaining admitted
+/// literal kinds — Bool (`flag`), String (`label`) and the two NumberLiteral
+/// shapes, `Int` (`count`) and dimensionless `Real` (`ratio`) — which must all
+/// stay rewritable.
+///
+/// `count`/`ratio` are the only params in the whole cluster with a bare
+/// `NumberLiteral` default, and they are what drives the `Value::Int` /
+/// `Value::Real` arms of `value_to_ri_literal_with_unit` through the write-back
+/// end to end: those are the arms where the unit hint is `None` and the
+/// emitter's own `force_decimal_point` choice decides the text that lands in
+/// the user's file (`80` vs `80.0`).
+///
+/// The four REFUSED expression kinds are the four the `apply_param_to_source`
+/// rustdoc names (`BinOp`, `Ident`, a call, `Auto`), so the doc's enumeration
+/// and the test table cover the same set rather than drifting apart.
+///
+/// Deliberately SEPARATE from `writeback_source()`: that fixture's
+/// byte-for-byte test (`apply_param_to_source_rewrites_only_the_default_span`)
+/// derives its expectation from its own text, so adding params there would
+/// silently widen an unrelated assertion.
+fn writeback_rejection_source() -> &'static str {
+    r#"unit mil : Length = 0.0000254
+
+structure def Part {
+    param width: Length = 80mm
+    param computed: Length = width * 2
+    param aliased: Length = width
+    param scaled: Length = abs(width)
+    param solved: Length = auto
+    param no_default: Length
+    param thickness: Length = 200mil
+    param flag: Bool = true
+    param label: String = "unset"
+    param count: Int = 4
+    param ratio: Real = 0.5
+
+    let body = box(width, width, computed)
+}"#
+}
+
+/// Assert the full NO-MUTATION ledger after a REJECTED `apply_param_to_source`:
+/// every one of the four state surfaces — the on-disk `.ri`, the `source_map`
+/// buffer the engine parses from, the stored `compile_failure`, and the eval
+/// state as seen through `build_gui_state` — must be exactly as the call found
+/// them ("on failure NONE are mutated", INV-GUI-3).
+fn assert_writeback_untouched(
+    session: &mut EngineSession,
+    path: &std::path::Path,
+    expected_source: &str,
+) {
+    let disk = std::fs::read_to_string(path).expect("disk file should be readable");
+    assert_eq!(
+        disk, expected_source,
+        "disk text must be byte-identical after a rejected write-back"
+    );
+
+    {
+        let (_key, source_map_text) = session
+            .resolve_source_for_test()
+            .expect("source_map should still resolve after a rejected write-back");
+        assert_eq!(
+            source_map_text, expected_source,
+            "source_map text must be byte-identical after a rejected write-back"
+        );
+    }
+
+    assert!(
+        session.compile_failure_for_test().is_none(),
+        "a rejected write-back must not leave compile diagnostics describing text \
+         that reached neither disk nor source_map"
+    );
+
+    let state = session
+        .build_gui_state()
+        .expect("build_gui_state should succeed after a rejected write-back");
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should still be present after a rejected write-back");
+    assert_eq!(
+        (width.value.as_str(), width.unit.as_str()),
+        ("80", "mm"),
+        "eval state must still report the pre-edit value after a rejected write-back"
+    );
+}
+
+#[test]
+fn apply_param_to_source_discriminates_its_resolve_phase_rejections() {
+    // PRD §7 B7 requires a STRUCTURED error: δ (the MCP `reify_set_parameter` tool)
+    // is the consumer that must map "you named something that does not exist"
+    // apart from "that param's default is not a literal I may rewrite". α's
+    // `Option`-returning span resolver collapses all of these into one `None`,
+    // so the discrimination has to be rebuilt here in γ.
+    //
+    // Substrings, not exact prose — the taxonomy is the contract, the wording
+    // is not.
+    let cases: &[(&str, &[&str])] = &[
+        // Entity absent from the module.
+        ("Nope.width", &["Unknown parameter", "Nope.width"]),
+        // Entity present, member absent.
+        ("Part.nope", &["Unknown parameter", "Part.nope"]),
+        // No `.` at all — never even a well-formed cell id.
+        ("width", &["Invalid cell ID", "width"]),
+        // A real, editable cell whose param simply has no default to rewrite.
+        ("Part.no_default", &["Part.no_default", "no default"]),
+        // NON-LITERAL defaults: refusing these is the point of the taxonomy —
+        // splicing over `width * 2` would silently destroy a user-authored
+        // parametric relationship, and splicing over `auto` would destroy a
+        // solver-determined value. Both must name the offending kind so the
+        // two are distinguishable from each other, and both must say the
+        // existing expression survives.
+        (
+            "Part.computed",
+            &["Part.computed", "not a literal", "BinOp", "preserved"],
+        ),
+        (
+            "Part.solved",
+            &["Part.solved", "not a literal", "Auto", "preserved"],
+        ),
+        // The other two non-literal shapes the rustdoc names. `aliased = width`
+        // is an alias one param keeps to another and `scaled = abs(width)` is a
+        // computed value; splicing a constant over either destroys the relation
+        // exactly as splicing over `width * 2` would.
+        (
+            "Part.aliased",
+            &["Part.aliased", "not a literal", "Ident", "preserved"],
+        ),
+        (
+            "Part.scaled",
+            &["Part.scaled", "not a literal", "FunctionCall", "preserved"],
+        ),
+        // A literal of an ADMITTED kind whose UNIT the emitter cannot re-emit.
+        // `200mil` resolves only through the compiled module's `UnitRegistry`,
+        // which `value_to_ri_literal_with_unit` deliberately has no view of, so
+        // the hint would be dropped and the ladder would write `5.08mm` —
+        // numerically right, and the user's own unit vocabulary silently gone
+        // from their canonical document. Discriminated apart from the
+        // non-literal refusals on purpose: the default here IS a literal, so a
+        // "not a literal" message would send δ's caller looking for a formula
+        // that is not there.
+        (
+            "Part.thickness",
+            &["Part.thickness", "'mil'", "not a built-in", "preserved"],
+        ),
+    ];
+
+    for (cell_id, expected_substrings) in cases {
+        let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+
+        let err = session
+            .apply_param_to_source(cell_id, &mm(250.0))
+            .expect_err(&format!("{cell_id} must be REFUSED, not written back"));
+
+        for needle in *expected_substrings {
+            assert!(
+                err.contains(needle),
+                "rejection for {cell_id:?} should mention {needle:?}, got: {err}"
+            );
+        }
+
+        assert_writeback_untouched(&mut session, &path, writeback_rejection_source());
+    }
+}
+
+#[test]
+fn apply_param_to_source_leaves_no_trace_when_the_recompile_rejects_the_value() {
+    // PRD §7 B7's SECOND half: a type/dimension-mismatched V. Unlike the
+    // resolve-phase taxonomy above, nothing here is refusable up front —
+    // `Part.width`'s default IS a rewritable quantity literal, so the splice
+    // happens and the RECOMPILE is what rejects the result.
+    //
+    // The no-mutation ledger must nonetheless be identical to a resolve-phase
+    // rejection. Three of the four surfaces already are (the recompile fails
+    // before `commit_state`, so disk, `source_map` and eval state never move);
+    // the fourth is the leak this test exists to close. `update_source`'s
+    // failure path calls `record_compile_failure`, which stores the SPLICED
+    // text plus its diagnostics — and `build_gui_state`'s LiveEdit branch then
+    // surfaces diagnostics indexed into text that reached neither disk nor
+    // `source_map`, i.e. text no user has ever seen.
+    let cases: &[reify_ir::Value] = &[
+        reify_ir::Value::Bool(true),
+        reify_ir::Value::String("hi".to_string()),
+    ];
+
+    for value in cases {
+        let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+
+        let err = session
+            .apply_param_to_source("Part.width", value)
+            .expect_err(&format!(
+                "{value:?} into a `Length` param must be REFUSED by the recompile"
+            ));
+        assert!(
+            err.contains("width"),
+            "the recompile rejection should name the offending param, got: {err}"
+        );
+        // Deliberately NOT asserting the compiler's wording for the mismatch
+        // itself ("declared `Scalar[m]` but its initializer evaluates to …"):
+        // that diagnostic belongs to reify-compiler, and rewording it must not
+        // break a GUI test. What this module owns is WHICH PHASE rejected, so
+        // that is what is discriminated — the message must not read as one of
+        // the resolve-phase refusals, because those would mean the splice never
+        // happened and this test would be asserting the wrong ledger.
+        for resolve_phase_wording in ["not a literal", "Unknown parameter", "no default"] {
+            assert!(
+                !err.contains(resolve_phase_wording),
+                "this rejection must come from the RECOMPILE, not the resolve \
+                 phase — {resolve_phase_wording:?} says otherwise, got: {err}"
+            );
+        }
+
+        assert_writeback_untouched(&mut session, &path, writeback_rejection_source());
+
+        // The staleness banner is the fifth thing a user would SEE, and it is
+        // driven by `last_reload_error` rather than by `compile_failure`, so
+        // `assert_writeback_untouched` does not reach it. A write-back the
+        // engine refused is not a failed hot reload — the on-disk file the
+        // watcher would reload is exactly the one already loaded.
+        assert!(
+            !session.is_stale(),
+            "a rejected write-back must not raise the hot-reload staleness banner"
+        );
+    }
+}
+
+#[test]
+fn apply_param_to_source_rolls_the_engine_back_when_the_disk_write_fails() {
+    // The OTHER direction of invariant (1)'s mutual consistency. The recompile
+    // rejection above leaves disk behind the engine's intent; this leaves the
+    // ENGINE ahead of disk: `update_source` has already committed `source_map`,
+    // `parsed_cache`, `compiled` and `last_check` to the spliced text when
+    // `fs::write` fails, so the GUI would show a value that the `.ri` on disk
+    // does not contain — and a later FS-watcher re-fire would silently revert
+    // it, with no error anywhere near the revert.
+    //
+    // Trigger: replace the `.ri` with a DIRECTORY at the same path. `fs::write`
+    // then fails EISDIR deterministically — and unlike a `chmod 0444` trigger,
+    // it still fails when the suite happens to run as root.
+    let (dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+    std::fs::remove_file(&path).expect("removing the fixture .ri should succeed");
+    std::fs::create_dir(&path).expect("creating a directory at the .ri path should succeed");
+
+    let err = session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect_err("a failed disk write must surface as Err, not be swallowed");
+    assert!(
+        err.contains(&path.display().to_string()),
+        "the write failure should name the path it could not write, got: {err}"
+    );
+    assert!(
+        err.contains("writing"),
+        "the write failure should say the WRITE is what failed, so it is not \
+         mistaken for a compile rejection, got: {err}"
+    );
+
+    // A failed write must also clean up after itself: the write goes through a
+    // sibling temp file, and the rename is what consumes it, so a rename that
+    // fails leaves the temp behind unless the error path removes it. One temp
+    // sibling per failed edit accumulating next to the user's design would be a
+    // user-visible regression. `part.ri` is the directory planted above, and it
+    // must be the only entry.
+    assert_eq!(
+        sorted_entry_names(dir.path()),
+        vec!["part.ri"],
+        "a failed write-back must leave no temp file behind"
+    );
+
+    // Disk is deliberately not read back here — it is a directory now, so
+    // `assert_writeback_untouched`'s `read_to_string` cannot apply. The other
+    // three surfaces are asserted directly.
+    {
+        let (_key, source_map_text) = session
+            .resolve_source_for_test()
+            .expect("source_map should still resolve after a failed disk write");
+        assert_eq!(
+            source_map_text,
+            writeback_rejection_source(),
+            "source_map must be rolled back to the PRE-EDIT text — the engine \
+             must never sit ahead of what is on disk"
+        );
+    }
+
+    assert!(
+        session.compile_failure_for_test().is_none(),
+        "the rollback recompile must succeed cleanly and leave no diagnostics"
+    );
+    assert!(
+        !session.is_stale(),
+        "a failed disk write must not raise the hot-reload staleness banner"
+    );
+
+    let state = session
+        .build_gui_state()
+        .expect("build_gui_state should succeed after a rolled-back write-back");
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should still be present after a rolled-back write-back");
+    assert_eq!(
+        (width.value.as_str(), width.unit.as_str()),
+        ("80", "mm"),
+        "eval state must report the PRE-EDIT value after a failed disk write"
+    );
+}
+
+#[test]
+fn apply_param_to_source_preserves_an_existing_staleness_banner_when_the_disk_write_fails() {
+    // The write-failure sibling of
+    // `apply_param_to_source_preserves_an_existing_staleness_banner_when_it_rejects`,
+    // and it needs its own test for a reason the recompile one does not cover:
+    // on THIS path BOTH `update_source` calls succeed, and a successful
+    // `commit_state` clears `compile_failure` and `last_reload_error`
+    // unconditionally. So a failed write would "roll back" the engine while
+    // silently clearing a banner it never earned the right to clear — the GUI
+    // would then claim it is in sync with a hot reload that actually failed.
+    //
+    // The sibling assertion in `..._rolls_the_engine_back_when_the_disk_write_fails`
+    // is `!session.is_stale()` on a session that was never stale, which cannot
+    // fail no matter what the rollback does; this one starts the session STALE,
+    // so the assertion has a direction to regress in.
+    let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+    session.record_reload_error("boom".to_string());
+    assert!(
+        session.is_stale(),
+        "precondition: the session must start stale for this test to mean anything"
+    );
+
+    // Same EISDIR trigger as the sibling test: deterministic, and still fails
+    // when the suite happens to run as root. Note the divergence guard passes
+    // FIRST — it reads the file before the swap, so this exercises the write
+    // failure and not the guard.
+    std::fs::remove_file(&path).expect("removing the fixture .ri should succeed");
+    std::fs::create_dir(&path).expect("creating a directory at the .ri path should succeed");
+
+    let err = session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect_err("a failed disk write must surface as Err, not be swallowed");
+    assert!(
+        err.contains("writing"),
+        "precondition: the failure must be the WRITE, not a compile rejection, got: {err}"
+    );
+
+    assert_eq!(
+        session.reload_error(),
+        Some("boom"),
+        "a failed disk write must leave the pre-existing staleness banner exactly \
+         as it found it — the rollback recompile succeeds, and `commit_state` \
+         would otherwise clear a banner this call never earned the right to clear"
+    );
+    assert!(
+        session.compile_failure_for_test().is_none(),
+        "the rollback must not leave diagnostics either — the snapshot restored \
+         is the pre-edit one, which had none"
+    );
+}
+
+#[test]
+fn apply_param_to_source_is_idempotent_on_reapply() {
+    // D7: applying the SAME value twice is a no-op, not an error and not a
+    // second textual edit. This is the property that makes the FS-watcher
+    // re-fire safe — the watcher may hand the engine the file it just wrote,
+    // and a write-back that drifted on reapply would turn every save into a
+    // slow accumulation of rewrites. Green on arrival; kept as a regression
+    // guard, not manufactured as a failure.
+    let (_dir, path, mut session) = writeback_session();
+
+    session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("first apply_param_to_source should succeed");
+    let disk_after_first = std::fs::read_to_string(&path).expect("disk file should be readable");
+    let source_map_after_first = {
+        let (_key, text) = session
+            .resolve_source_for_test()
+            .expect("source_map should resolve after the first write-back");
+        text.to_string()
+    };
+
+    session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("re-applying the same value must succeed, not error");
+
+    let disk_after_second = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert_eq!(
+        disk_after_second, disk_after_first,
+        "re-applying the same value must leave disk byte-identical (D7)"
+    );
+
+    let (_key, source_map_after_second) = session
+        .resolve_source_for_test()
+        .expect("source_map should resolve after the second write-back");
+    assert_eq!(
+        source_map_after_second, source_map_after_first,
+        "re-applying the same value must leave source_map byte-identical (D7)"
+    );
+}
+
+#[test]
+fn apply_param_to_source_reload_of_the_written_file_is_an_empty_delta() {
+    // The γ-level half of PRD §7 B5: the FS-watcher re-fire that follows a
+    // write-back must be a NO-OP at the wire, so the user never sees the
+    // viewport flicker or a value round-trip through its own edit. Simulated
+    // here by feeding the on-disk text the write-back just produced back
+    // through `update_source` — exactly what the watcher does — and diffing
+    // the resulting GuiState against the one the write-back returned.
+    //
+    // The full ChatPanel-to-viewport assertion stays with ζ; this pins the
+    // engine-level property it depends on.
+    use std::sync::Mutex;
+
+    let (_dir, path, mut session) = writeback_session();
+
+    let after_write = session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("apply_param_to_source should succeed");
+
+    let disk_text = std::fs::read_to_string(&path).expect("disk file should be readable");
+    let path_str = path.to_str().expect("tempdir path should be UTF-8");
+    let after_reload = session
+        .update_source(path_str, &disk_text)
+        .expect("reloading the just-written file must recompile cleanly");
+
+    let tessellation_before = after_write.tessellation_diagnostics.clone();
+    let tessellation_after = after_reload.tessellation_diagnostics.clone();
+
+    let last_state: Mutex<Option<crate::types::GuiState>> = Mutex::new(Some(after_write));
+    let delta = crate::diff::compute_delta(&last_state, &after_reload);
+
+    assert!(
+        delta.changed_meshes.is_empty(),
+        "watcher re-fire must not re-push meshes; got {:?}",
+        delta
+            .changed_meshes
+            .iter()
+            .map(|m| &m.entity_path)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        delta.changed_values.is_empty(),
+        "watcher re-fire must not re-push values; got {:?}",
+        delta
+            .changed_values
+            .iter()
+            .map(|v| &v.cell_id)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        delta.changed_constraints.is_empty(),
+        "watcher re-fire must not re-push constraints"
+    );
+    assert!(delta.removed_mesh_paths.is_empty(), "nothing was removed");
+    assert!(delta.removed_value_ids.is_empty(), "nothing was removed");
+    assert!(
+        delta.removed_constraint_ids.is_empty(),
+        "nothing was removed"
+    );
+    assert!(
+        delta.changed_compile_diagnostics.is_none(),
+        "watcher re-fire must not re-push compile diagnostics"
+    );
+    assert!(
+        delta.changed_tensegrity_wires.is_none(),
+        "watcher re-fire must not re-push tensegrity wires"
+    );
+    assert!(
+        delta.changed_tensegrity_surfaces.is_none(),
+        "watcher re-fire must not re-push tensegrity surfaces"
+    );
+    assert!(
+        delta.changed_display_panes.is_none(),
+        "watcher re-fire must not re-push display panes"
+    );
+    assert!(
+        delta.changed_display_appearance.is_none(),
+        "watcher re-fire must not re-push display appearance"
+    );
+
+    // `tessellation_diagnostics` is the ONE diffed field this test does not
+    // assert empty, and the exclusion is a TEST-FIXTURE artifact rather than a
+    // property of the write-back — stated here rather than left as a silently
+    // narrower claim than the test's name suggests.
+    //
+    // MEASURED: `MockGeometryKernel` ships no topology-extraction fixture, so
+    // every tessellation emits a warning naming the handle it failed on —
+    // `…no topology extraction fixture for GeometryHandleId(2)` after the
+    // write-back, `…GeometryHandleId(3)` after the reload. The handle counter
+    // advances per tessellation call, so two structurally identical states
+    // cannot produce byte-identical diagnostics here no matter what the engine
+    // does. A real kernel emits no such warning at all, leaving the field empty
+    // on both sides and the delta genuinely empty.
+    //
+    // What IS assertable under the mock is that the diagnostics are equal once
+    // that handle id is normalised away: same count, same severity, same
+    // failure — i.e. the reload did not introduce a NEW class of diagnostic.
+    let without_handle_id = |ds: &[DiagnosticInfo]| -> Vec<(String, String)> {
+        ds.iter()
+            .map(|d| {
+                let message = match d.message.find("GeometryHandleId(") {
+                    Some(i) => d.message[..i].to_string(),
+                    None => d.message.clone(),
+                };
+                (d.severity.clone(), message)
+            })
+            .collect()
+    };
+    assert_eq!(
+        without_handle_id(&tessellation_after),
+        without_handle_id(&tessellation_before),
+        "the watcher re-fire must not introduce a new class of tessellation \
+         diagnostic — only the mock kernel's per-call handle id may differ"
+    );
+
+    // The summary the per-field assertions above decompose into: the re-fire
+    // emits no events at all beyond the mock-kernel artifact just accounted for.
+    let event_names: Vec<String> = crate::diff::delta_to_events(&delta)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name != "tessellation-diagnostics")
+        .collect();
+    assert!(
+        event_names.is_empty(),
+        "the watcher re-fire after a write-back must emit no events beyond the \
+         mock kernel's tessellation-diagnostics artifact; got {event_names:?}"
+    );
+}
+
+#[test]
+fn apply_param_to_source_still_rewrites_a_bool_literal_default() {
+    // The literal-ness gate must admit the whole literal set, not just
+    // quantities: Number/Quantity/String/Bool defaults all stay rewritable.
+    // This is the guard against over-narrowing the gate added for `computed`
+    // and `solved`.
+    let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+
+    session
+        .apply_param_to_source("Part.flag", &reify_ir::Value::Bool(false))
+        .expect("a Bool literal default must stay rewritable");
+
+    let disk = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert_eq!(
+        disk,
+        writeback_rejection_source().replace("param flag: Bool = true", "param flag: Bool = false"),
+        "only the Bool default span should change"
+    );
+}
+
+#[test]
+fn apply_param_to_source_refuses_to_clobber_a_file_that_changed_on_disk() {
+    // The write replaces the WHOLE file with the in-memory buffer, so a session
+    // whose buffer has diverged from disk would resolve that divergence by
+    // destroying the disk side — wholesale, not merely at the spliced span.
+    // Two ordinary ways to get there: an external editor saved the `.ri` and
+    // the FS-watcher has not re-fired `update_source` yet, or the GUI editor's
+    // dirty-buffer path (per-keystroke `update_source`, never a disk write) is
+    // holding text the user did not ask to save.
+    //
+    // Simulated with the first: write the file behind the session's back, and
+    // deliberately change a param the write-back would NOT splice, so what is
+    // at stake is an edit no splice of `Part.width` could ever preserve.
+    let (_dir, path, mut session) = writeback_session();
+    let external_edit =
+        writeback_source().replace("param depth: Length = 0.5m", "param depth: Length = 0.75m");
+    std::fs::write(&path, &external_edit).expect("the external edit should be writable");
+
+    let err = session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect_err("a write-back over a diverged file must be REFUSED, not silently applied");
+    assert!(
+        err.contains("disk"),
+        "the rejection should say the DISK copy is what diverged, so it is not \
+         mistaken for a compile rejection, got: {err}"
+    );
+    assert!(
+        err.contains(&path.display().to_string()),
+        "the rejection should name the file it refused to write, got: {err}"
+    );
+
+    // The whole point: the other writer's edit survives byte for byte.
+    let disk_after = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert_eq!(
+        disk_after, external_edit,
+        "the external edit must survive untouched — a refusal that still wrote \
+         would be the exact data loss this check exists to prevent"
+    );
+
+    // ...and the refusal is resolve-phase-shaped: it happens before the
+    // recompile, so no in-process surface moved either. `assert_writeback_untouched`
+    // does not apply here (it expects disk and source_map to hold the SAME text,
+    // which is precisely what this test arranges not to be true), so the three
+    // in-process surfaces are asserted directly.
+    {
+        let (_key, source_map_text) = session
+            .resolve_source_for_test()
+            .expect("source_map should still resolve after a refused write-back");
+        assert_eq!(
+            source_map_text,
+            writeback_source(),
+            "source_map must still hold the text this session compiled"
+        );
+    }
+    assert!(
+        session.compile_failure_for_test().is_none(),
+        "a refused write-back must not leave compile diagnostics behind"
+    );
+    assert!(
+        !session.is_stale(),
+        "a refused write-back must not raise the hot-reload staleness banner"
+    );
+    let state = session
+        .build_gui_state()
+        .expect("build_gui_state should succeed after a refused write-back");
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should still be present after a refused write-back");
+    assert_eq!(
+        (width.value.as_str(), width.unit.as_str()),
+        ("80", "mm"),
+        "eval state must still report the pre-edit value after a refused write-back"
+    );
+}
+
+#[test]
+fn apply_param_to_source_leaves_no_temp_file_beside_the_design() {
+    // The write is temp-file-plus-rename (so a partial write can never leave a
+    // truncated `.ri` for the watcher to reload). The temp is an implementation
+    // detail and must stay one: the rename consumes it on success, and the
+    // failure path removes it — a project directory accumulating temp siblings
+    // would be a user-visible regression.
+    let (dir, path, mut session) = writeback_session();
+
+    session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("apply_param_to_source should succeed");
+
+    assert_eq!(
+        sorted_entry_names(dir.path()),
+        vec![
+            path.file_name()
+                .expect("fixture path has a file name")
+                .to_string_lossy()
+                .into_owned()
+        ],
+        "a successful write-back must leave the design file and nothing else"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_param_to_source_preserves_the_design_files_permission_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, path, mut session) = writeback_session();
+    // 0o604 is neither a temp file's default creation mode (0o600) nor what any
+    // common umask gives a fresh file, so only a real carry-over produces it;
+    // the owner keeps rw so the engine's own read-back still works.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o604))
+        .expect("chmod of the fixture design should succeed");
+    let before = inode_of(&path);
+
+    session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("apply_param_to_source should succeed");
+
+    assert_ne!(
+        inode_of(&path),
+        before,
+        "the write-back must REPLACE the design file, or the mode check below \
+         would pass through an in-place write"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("disk file should be readable"),
+        writeback_source().replace("80mm", "120mm"),
+        "the replacement must carry the edited text"
+    );
+    let mode = std::fs::metadata(&path)
+        .expect("the design should still exist")
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(
+        format!("{mode:o}"),
+        "604",
+        "a write-back must keep the design's mode"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_param_to_source_writes_through_a_symlinked_design_rather_than_replacing_it() {
+    // `rename(2)` does NOT follow a symlink at its destination. Renaming the
+    // temp straight over the session's path would therefore DELETE a symlinked
+    // `.ri` and leave a regular file where the link was, while the file the
+    // link pointed at kept the pre-edit content forever — the exact opposite of
+    // the write-through a plain `fs::write` would have done, and INVISIBLE to
+    // the divergence guard, which reads through the link and so keeps comparing
+    // against the (still matching) target's bytes.
+    //
+    // Keeping `current.ri -> versions/v3.ri` and opening the link is an
+    // ordinary way to keep a design under version control, so this is a real
+    // shape rather than a contrived one.
+    let dir = tempfile::tempdir().expect("tempdir should be created");
+    let target_dir = dir.path().join("versions");
+    std::fs::create_dir(&target_dir).expect("creating the target directory should succeed");
+    let target = target_dir.join("v3.ri");
+    std::fs::write(&target, writeback_source()).expect("writing the target .ri should succeed");
+
+    let link = dir.path().join("current.ri");
+    std::os::unix::fs::symlink(&target, &link).expect("creating the symlink should succeed");
+
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    session
+        .load_file(&link)
+        .expect("load_file through a symlink should succeed");
+
+    session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect("apply_param_to_source through a symlink should succeed");
+
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .expect("the link should still exist")
+            .file_type()
+            .is_symlink(),
+        "the write-back must not replace the user's symlink with a regular file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("the link target should be readable"),
+        writeback_source().replace("80mm", "120mm"),
+        "the edit must land in the file the link points AT — a detached copy at \
+         the link path would leave the versioned design stale forever"
+    );
+
+    // Same no-litter contract as the non-symlinked path, checked in BOTH
+    // directories: the temp is a sibling of the RESOLVED target (rename is only
+    // atomic within one filesystem), so it must not appear beside the link
+    // either.
+    assert_eq!(
+        sorted_entry_names(dir.path()),
+        vec!["current.ri", "versions"],
+        "a successful write-back must leave nothing but the link and its \
+         target directory beside the link"
+    );
+    assert_eq!(
+        sorted_entry_names(&target_dir),
+        vec!["v3.ri"],
+        "a successful write-back must leave nothing but the design beside the \
+         link's target"
+    );
+}
+
+#[test]
+fn apply_param_to_source_refuses_a_param_declared_in_an_imported_module() {
+    // The program compile (`compile_entry_program`) MERGES a direct import's
+    // pub templates into `compiled.templates`, so an imported param passes the
+    // cell-existence gate — while its text never enters `parsed_cache` or
+    // `source_map`, so there is nothing here to splice. Without a dedicated arm
+    // that combination reads as "no default expression", which is not what
+    // happened: the default is right there in the other file, and δ would
+    // surface a reason that sends its caller looking in the wrong place.
+    //
+    // Two-file fixture mirroring `load_file_with_user_import_resolves_imported_structure`.
+    let dir = tempfile::tempdir().expect("tempdir should be created");
+    let helper_source = "pub structure Helper { param x: Length = 10mm }\n";
+    let entry_source = "import helper\nstructure Top { sub h = Helper() }\n";
+    let helper_path = dir.path().join("helper.ri");
+    let entry_path = dir.path().join("main.ri");
+    std::fs::write(&helper_path, helper_source).expect("write helper.ri");
+    std::fs::write(&entry_path, entry_source).expect("write main.ri");
+
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    session
+        .load_file(&entry_path)
+        .expect("load_file should succeed with a resolved import");
+
+    let err = session
+        .apply_param_to_source("Helper.x", &mm(20.0))
+        .expect_err("a param declared in an imported module must be REFUSED");
+    assert!(
+        err.contains("Helper"),
+        "the rejection should name the entity it refused, got: {err}"
+    );
+    assert!(
+        err.contains("imported module"),
+        "the rejection should say the declaration lives in an IMPORTED module — \
+         that is the actionable half for the caller, got: {err}"
+    );
+    assert!(
+        !err.contains("no default expression"),
+        "the misdiagnosis this arm exists to prevent: Helper.x's default is right \
+         there in helper.ri, got: {err}"
+    );
+
+    // NEITHER file moved — least of all the imported one, which this session
+    // has no business rewriting.
+    assert_eq!(
+        std::fs::read_to_string(&helper_path).expect("helper.ri should be readable"),
+        helper_source,
+        "the imported module must be byte-identical after a refused write-back"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&entry_path).expect("main.ri should be readable"),
+        entry_source,
+        "the entry module must be byte-identical after a refused write-back"
+    );
+    assert!(
+        session.compile_failure_for_test().is_none(),
+        "a refused write-back must not leave compile diagnostics behind"
+    );
+
+    // The rejection is specifically NOT "unknown parameter": the cell exists,
+    // and the ephemeral edit path proves it by accepting the very same id. That
+    // agreement is what `require_known_cell` exists to keep true — the slider
+    // and the write-back must never disagree about which params exist, only
+    // about which are rewritable IN SOURCE.
+    assert!(
+        !err.contains("Unknown parameter"),
+        "an imported param is known, just not rewritable here, got: {err}"
+    );
+    session
+        .preview_parameter("Helper.x", "20mm")
+        .expect("the ephemeral edit path must still accept the same cell id");
+}
+
+#[test]
+fn apply_param_to_source_still_rewrites_a_string_literal_default() {
+    // The fourth admitted literal kind. `Bool` is covered above; `String` is
+    // the one whose splice actually changes the byte LENGTH of the literal
+    // (`"unset"` → `"done"`), so it is the case where an off-by-one in the
+    // byte-offset splice would show up as a mangled neighbour rather than as a
+    // value that merely reads wrong.
+    let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+
+    session
+        .apply_param_to_source("Part.label", &reify_ir::Value::String("done".to_string()))
+        .expect("a String literal default must stay rewritable");
+
+    let disk = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert_eq!(
+        disk,
+        writeback_rejection_source().replace(r#""unset""#, r#""done""#),
+        "only the String default span should change"
+    );
+}
+
+#[test]
+fn apply_param_to_source_still_rewrites_a_bare_number_literal_default() {
+    // The FOURTH admitted `ExprKind`, and the only one the cluster did not
+    // drive end to end: `Bool`, `String` and `QuantityLiteral` were covered,
+    // `NumberLiteral` was not, because until now no fixture param had a bare
+    // number default.
+    //
+    // It is also the only shape that reaches `value_to_ri_literal_with_unit`
+    // with a `None` hint (there is no trailing unit for
+    // `unit_hint_from_default_literal` to read), so it is the ONLY path on
+    // which the emitter's `force_decimal_point` choice decides the text that
+    // lands in the user's file. That is what makes `7` vs `7.0` and `0.25` vs
+    // `.25` an assertable contract here rather than an emitter detail: the
+    // written form has to re-parse as the same param, and a `Real` default
+    // silently becoming an integer-looking literal is exactly the kind of drift
+    // a byte-for-byte assertion catches.
+    //
+    // Both `Value` variants are driven from one test because they share the
+    // whole path and differ only in that emitter arm.
+    let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+
+    session
+        .apply_param_to_source("Part.count", &reify_ir::Value::Int(7))
+        .expect("an Int NumberLiteral default must stay rewritable");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("disk file should be readable"),
+        writeback_rejection_source().replace("param count: Int = 4", "param count: Int = 7"),
+        "only the Int default span should change"
+    );
+
+    session
+        .apply_param_to_source("Part.ratio", &reify_ir::Value::Real(0.25))
+        .expect("a dimensionless Real NumberLiteral default must stay rewritable");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("disk file should be readable"),
+        writeback_rejection_source()
+            .replace("param count: Int = 4", "param count: Int = 7")
+            .replace("param ratio: Real = 0.5", "param ratio: Real = 0.25"),
+        "only the Real default span should change, and the Int edit must survive it"
+    );
+
+    // Both edits must be visible to the ENGINE too, not just on disk — the
+    // three-way consistency the happy-path test pins for the quantity case.
+    let state = session
+        .build_gui_state()
+        .expect("build_gui_state should succeed after two number write-backs");
+    for (cell_id, expected) in [("Part.count", "7"), ("Part.ratio", "0.25")] {
+        let cell = state
+            .values
+            .iter()
+            .find(|v| v.cell_id == cell_id)
+            .unwrap_or_else(|| panic!("{cell_id} should be present in the GuiState"));
+        assert_eq!(
+            cell.value, expected,
+            "{cell_id} should evaluate to the written-back value"
+        );
+    }
+}
+
+#[test]
+fn apply_param_to_source_leaves_no_trace_when_the_value_cannot_be_serialized() {
+    // The SERIALIZE phase's own rejection arm, between the resolve-phase
+    // taxonomy and the recompile: `Part.width` resolves fine (its default IS a
+    // rewritable quantity literal) and the value is refused by
+    // `value_to_ri_literal_with_unit` instead. A non-finite real is the
+    // shortest trigger — there is no `.ri` literal that re-parses to NaN, so
+    // the emitter refuses rather than writing something that would not round-trip.
+    //
+    // The ledger claim being pinned is the rustdoc's "**Serialize** likewise —
+    // nothing has been mutated at that point": the splice has not been computed
+    // yet, so all four surfaces must be exactly as the call found them.
+    let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+
+    let err = session
+        .apply_param_to_source("Part.width", &reify_ir::Value::Real(f64::NAN))
+        .expect_err("a value with no `.ri` literal form must be REFUSED");
+    assert!(
+        err.contains("serialize"),
+        "the rejection should say SERIALIZATION is what failed, so it is not \
+         mistaken for a resolve-phase refusal or a compile rejection, got: {err}"
+    );
+    assert!(
+        err.contains("Part.width"),
+        "the rejection should name the cell it could not write, got: {err}"
+    );
+
+    assert_writeback_untouched(&mut session, &path, writeback_rejection_source());
+    assert!(
+        !session.is_stale(),
+        "a serialize rejection must not raise the hot-reload staleness banner"
+    );
+}
+
+#[test]
+fn apply_param_to_source_refuses_a_session_with_no_file_on_disk() {
+    // INV-GUI-3 writes the CANONICAL `.ri`, so a session that has no such file
+    // has nothing to be canonical about. `load_from_source` builds exactly that
+    // session — the debug bridge and several GUI entry points use it — and it
+    // must be refused rather than silently degrading to an engine-state-only
+    // edit, which is the ephemeral behaviour INV-GUI-3 exists to replace.
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    session
+        .load_from_source(writeback_source(), "part")
+        .expect("load_from_source should succeed");
+
+    let err = session
+        .apply_param_to_source("Part.width", &mm(120.0))
+        .expect_err("a session with no on-disk .ri must be REFUSED");
+    assert!(
+        err.contains("no on-disk"),
+        "the rejection should say the session has no file to write, got: {err}"
+    );
+
+    // Refused before any mutation, exactly like the resolve-phase arms — there
+    // is no disk surface to check here, so the other three are asserted directly.
+    {
+        let (_key, source_map_text) = session
+            .resolve_source_for_test()
+            .expect("source_map should still resolve after a refused write-back");
+        assert_eq!(
+            source_map_text,
+            writeback_source(),
+            "source_map must be byte-identical after a refused write-back"
+        );
+    }
+    assert!(
+        session.compile_failure_for_test().is_none(),
+        "a refused write-back must not leave compile diagnostics behind"
+    );
+    let state = session
+        .build_gui_state()
+        .expect("build_gui_state should succeed after a refused write-back");
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should still be present after a refused write-back");
+    assert_eq!(
+        (width.value.as_str(), width.unit.as_str()),
+        ("80", "mm"),
+        "eval state must still report the pre-edit value after a refused write-back"
+    );
+}
+
+#[test]
+fn apply_param_to_source_preserves_an_existing_staleness_banner_when_it_rejects() {
+    // The `last_reload_error` half of the snapshot/restore taken around the
+    // recompile. The sibling rejection tests assert `!session.is_stale()` on a
+    // session that was never stale, which cannot fail no matter what the
+    // restore does; this one starts the session STALE, so the assertion has a
+    // direction to regress in.
+    //
+    // A prior hot-reload failure is the user's banner, not this write-back's:
+    // a rejected write-back must neither clear it (the reload really did fail
+    // and still has not been retried) nor replace it with its own diagnostics
+    // (nothing on disk changed, so nothing about the reload's status did).
+    let (_dir, path, mut session) = writeback_session_from(writeback_rejection_source());
+    session.record_reload_error("boom".to_string());
+    assert!(
+        session.is_stale(),
+        "precondition: the session must start stale for this test to mean anything"
+    );
+
+    session
+        .apply_param_to_source("Part.width", &reify_ir::Value::Bool(true))
+        .expect_err("a Bool into a `Length` param must be REFUSED by the recompile");
+
+    assert_eq!(
+        session.reload_error(),
+        Some("boom"),
+        "a rejected write-back must leave the pre-existing staleness banner \
+         exactly as it found it — neither cleared nor overwritten"
+    );
+    assert_writeback_untouched(&mut session, &path, writeback_rejection_source());
+}
+
+#[test]
+fn commit_parameter_refuses_a_fileless_session_and_still_discards_the_preview() {
+    // A `load_from_source` session has no canonical `.ri` to be canonical about,
+    // so INV-GUI-3 requires a REFUSAL rather than a silent degrade to the
+    // ephemeral path — degrading is precisely the behaviour the invariant
+    // replaces. The refusal must still leave the postcondition intact: state ≡
+    // source, with the preview gone.
+    let mut session = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    session
+        .load_from_source(bracket_source(), "bracket")
+        .expect("load_from_source should succeed");
+
+    let previewed = session
+        .preview_parameter("Bracket.width", "100mm")
+        .expect("preview_parameter should succeed on a fileless session");
+    let width = previewed
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Bracket.width")
+        .expect("Bracket.width should be present in the preview GuiState");
+    assert_eq!(
+        (width.value.as_str(), width.unit.as_str()),
+        ("100", "mm"),
+        "the preview must have taken, or this test is not exercising a discard"
+    );
+
+    let err = session
+        .commit_parameter("Bracket.width", "100mm")
+        .expect_err("a session with no on-disk .ri must be REFUSED");
+    assert!(
+        err.contains("session has no on-disk .ri file to write"),
+        "the write-back's own refusal must stay readable — an unmasked discard \
+         failure would report the wrong problem, got: {err}"
+    );
+
+    assert_eq!(
+        gui_value_of(&mut session, "Bracket.width"),
+        ("80".to_string(), "mm".to_string()),
+        "the discard must run on a session with no file_path too — the preview \
+         may not outlive the commit that refused it"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// task 5097 δ — EngineSession::apply_param_to_source_str (string-typed front
+// door for the reify-debug `reify_set_parameter` write tool)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn apply_param_to_source_str_parses_a_unit_bearing_literal() {
+    // The δ front door must be a pure PARSE in front of γ's write-back — not a
+    // second write path. Pinned by byte-equality against what the landed
+    // `apply_param_to_source(&mm(120.0))` produces on the same fixture
+    // (`apply_param_to_source_rewrites_only_the_default_span`): only the
+    // `80mm` span moves, the non-ASCII header comment and the `0.5m` default
+    // survive byte for byte.
+    let (_dir, path, mut session) = writeback_session();
+
+    let state = session
+        .apply_param_to_source_str("Part.width", "120mm")
+        .expect("apply_param_to_source_str should succeed on a unit-bearing literal");
+
+    let disk_text = std::fs::read_to_string(&path).expect("disk file should be readable");
+    let expected = writeback_source().replace("80mm", "120mm");
+    assert_eq!(
+        disk_text, expected,
+        "the string front door must splice exactly the span the Value-typed \
+         entry point does — only the default, never a reformat"
+    );
+
+    // eval state ≡ source, exactly as the Value-typed entry point reports it.
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should be present in the returned GuiState");
+    assert_eq!((width.value.as_str(), width.unit.as_str()), ("120", "mm"));
+}
+
+#[test]
+fn apply_param_to_source_str_refuses_a_bare_number_on_a_dimensioned_cell() {
+    // The parse is the SAME dimension-aware one the property-panel slider runs
+    // (task #5757): `parse_value_string_for_cell` owns the rule and the
+    // ladder-rung suggestion, so the AI path and the slider can never disagree
+    // about what a value string denotes. Asserted on the message this front
+    // door must NOT re-author, plus the full no-mutation ledger — a refused
+    // parse must not have touched disk, source_map, compile_failure or eval
+    // state.
+    let (_dir, path, mut session) = writeback_session();
+
+    let err = session
+        .apply_param_to_source_str("Part.width", "120")
+        .expect_err("a bare number on a Length cell must be REFUSED");
+    assert!(
+        err.contains("bare number '120'"),
+        "the refusal must be the one parse_value_string_for_cell owns, got: {err}"
+    );
+    assert!(
+        err.contains("120mm"),
+        "the refusal must carry the ladder-rung suggestion (#5757), got: {err}"
+    );
+
+    assert_writeback_untouched(&mut session, &path, writeback_source());
+}
+
+#[test]
+fn apply_param_to_source_str_rejects_an_unknown_cell() {
+    // Cell resolution precedes the parse, so an unknown cell reads as
+    // "Unknown parameter" rather than as a parse diagnostic — the same
+    // ordering `preview_parameter` documents, and the taxonomy δ maps into its
+    // tool result.
+    let (_dir, path, mut session) = writeback_session();
+
+    let err = session
+        .apply_param_to_source_str("Part.nope", "1mm")
+        .expect_err("an unknown cell must be REFUSED");
+    assert!(
+        err.contains("Unknown parameter"),
+        "expected the shared unknown-cell rejection, got: {err}"
+    );
+
+    assert_writeback_untouched(&mut session, &path, writeback_source());
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// task 5099 η — the user-path cadence pair: `preview_parameter` (TRANSIENT drag
+// feedback) and `commit_parameter` (the durable INV-GUI-3 write-back)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// `(value, unit)` for `cell_id` in a freshly built `GuiState` of `session`.
+fn gui_value_of(session: &mut EngineSession, cell_id: &str) -> (String, String) {
+    let state = session
+        .build_gui_state()
+        .expect("build_gui_state should succeed");
+    let cell = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == cell_id)
+        .unwrap_or_else(|| panic!("{cell_id} should be present in the GuiState"));
+    (cell.value.clone(), cell.unit.clone())
+}
+
+/// `(value, unit)` for `cell_id` as a session that has only just `load_file`d
+/// `path` reads it.
+///
+/// This is the EXPORT half of esc-7281-4, pinned at the level this crate can
+/// observe. `EngineSession::export` calls `engine.build(compiled, …)`, which
+/// re-resolves every param from the module's DECLARED DEFAULTS
+/// (`Snapshot::from_compiled_module`) and therefore discards an ephemeral
+/// engine-state override — so a fresh `load_file` of the written file reads
+/// exactly what a later export would build from. Asserting on the exported
+/// BYTES instead would prove nothing: `MockGeometryKernel::export` writes a
+/// fixed `b"MOCK_EXPORT_DATA"` whatever the geometry.
+fn reloaded_value_of(path: &Path, cell_id: &str) -> (String, String) {
+    let mut fresh = EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    fresh.load_file(path).expect("load_file should succeed");
+    gui_value_of(&mut fresh, cell_id)
+}
+
+#[test]
+fn commit_parameter_makes_the_edit_durable_in_the_module_defaults() {
+    // The whole point of η: the user path's commit is the SAME source-canonical
+    // mechanism δ already routes the MCP tool through, so the four INV-GUI-3
+    // surfaces (disk, source_map, eval state, and what a later build re-resolves
+    // from) all agree after a slider release.
+    let (_dir, path, mut session) = writeback_session();
+
+    let state = session
+        .commit_parameter("Part.width", "120mm")
+        .expect("commit_parameter should succeed on a literal-defaulted cell");
+
+    // (a) disk carries the edit.
+    let disk_text = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert!(
+        disk_text.contains("param width: Length = 120mm"),
+        "disk text should carry the committed default, got: {disk_text}"
+    );
+    assert!(
+        !disk_text.contains("80mm"),
+        "disk text should no longer carry the pre-edit default, got: {disk_text}"
+    );
+
+    // (b) source_map ≡ disk.
+    let (_key, source_map_text) = session
+        .resolve_source_for_test()
+        .expect("resolve_source_for_test should succeed after a commit");
+    assert_eq!(
+        source_map_text, disk_text,
+        "source_map text must equal disk text after a commit (INV-GUI-3)"
+    );
+
+    // (c) the returned GuiState already reports the new value.
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should be present in the returned GuiState");
+    assert_eq!((width.value.as_str(), width.unit.as_str()), ("120", "mm"));
+
+    // (d) the export half: what a fresh build re-resolves from moved too.
+    assert_eq!(
+        reloaded_value_of(&path, "Part.width"),
+        ("120".to_string(), "mm".to_string()),
+        "a freshly loaded session must read the committed default — this is what \
+         `Engine::build` re-resolves from on export (esc-7281-4)"
+    );
+}
+
+#[test]
+fn preview_parameter_leaves_the_ri_file_untouched() {
+    // The negative control for the test above, and the honest statement of what
+    // the renamed method does: a preview is TRANSIENT drag feedback living only
+    // in `last_check`. It must move the eval state (or the viewport would not
+    // track the drag) and must move nothing else.
+    let (_dir, path, mut session) = writeback_session();
+
+    let state = session
+        .preview_parameter("Part.width", "120mm")
+        .expect("preview_parameter should succeed");
+
+    let width = state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should be present in the returned GuiState");
+    assert_eq!(
+        (width.value.as_str(), width.unit.as_str()),
+        ("120", "mm"),
+        "a preview must move the eval state so the viewport tracks the drag"
+    );
+
+    let disk_text = std::fs::read_to_string(&path).expect("disk file should be readable");
+    assert_eq!(
+        disk_text,
+        writeback_source(),
+        "a preview must leave the canonical .ri byte-identical"
+    );
+    assert_eq!(
+        reloaded_value_of(&path, "Part.width"),
+        ("80".to_string(), "mm".to_string()),
+        "a preview must not move the declared default a later build resolves from"
+    );
+}
+
+#[test]
+fn commit_parameter_discards_a_live_preview_when_the_write_back_is_refused() {
+    // The refusal path is where INV-GUI-3 is easiest to break. γ's ledger
+    // guarantees a refused write-back moves NONE of its four surfaces — but the
+    // preview was a separate, earlier call whose override lives in `last_check`,
+    // which γ never sees. Returning the refusal without discarding it would
+    // strand exactly the ephemeral-second-source divergence the invariant
+    // forbids, and leave a later `export` building from a value nothing on disk
+    // carries: esc-7281-4 merely relocated to the error path.
+    let (_dir, path, mut session) = writeback_session();
+
+    let previewed = session
+        .preview_parameter("Part.width", "120mm")
+        .expect("preview_parameter should succeed");
+    let width = previewed
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Part.width")
+        .expect("Part.width should be present in the preview GuiState");
+    assert_eq!(
+        (width.value.as_str(), width.unit.as_str()),
+        ("120", "mm"),
+        "the preview must have taken, or this test is not exercising a discard"
+    );
+
+    // Provoke γ's disk-divergence refusal: another writer lands between the
+    // preview and the commit.
+    let external_text = format!("{}\n// an external editor was here\n", writeback_source());
+    std::fs::write(&path, &external_text).expect("external write should succeed");
+
+    let err = session
+        .commit_parameter("Part.width", "150mm")
+        .expect_err("a diverged file must be REFUSED rather than clobbered");
+    assert!(
+        err.contains("no longer matches the source this session compiled"),
+        "the refusal must stay readable through the discard, got: {err}"
+    );
+
+    // The preview is gone: the engine reports the value its OWN compiled source
+    // carries, not the stranded 120mm.
+    assert_eq!(
+        gui_value_of(&mut session, "Part.width"),
+        ("80".to_string(), "mm".to_string()),
+        "a refused commit must discard a live preview — the engine may not be \
+         left holding a value no source carries"
+    );
+
+    // The discard rolled back the ENGINE and did not touch disk: the other
+    // writer's text survives, which is the whole point of refusing.
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("disk file should be readable"),
+        external_text,
+        "the discard must not clobber the writer the refusal exists to protect"
+    );
+}
+
+#[test]
+fn commit_parameter_preserves_an_existing_staleness_banner_when_the_write_back_is_refused() {
+    // The staleness sibling of
+    // `commit_parameter_discards_a_live_preview_when_the_write_back_is_refused`
+    // — same disk-divergence trigger, one extra precondition — and it needs its
+    // own test because the discard is a `commit_state` path like any other.
+    // γ's ledger restores its OWN failure surfaces before handing back the
+    // refusal; `commit_parameter` then recompiles the canonical source to drop
+    // the preview, and that successful `commit_state` clears `compile_failure`
+    // and `last_reload_error` unconditionally — including a banner that
+    // predates the commit entirely.
+    //
+    // The sibling assertions around here only ever check `!is_stale()` on a
+    // session that was never stale, which cannot fail whatever the restore
+    // does. This one starts the session STALE, so the assertion has a
+    // direction to regress in. That direction matters most on exactly this
+    // arm: disk divergence is the MOST common refusal, and it is also what a
+    // failed hot reload produces — so the banner silently cleared would be
+    // precisely the one the user just earned, with `is_stale()` then claiming
+    // a sync with a reload that never succeeded.
+    let (_dir, path, mut session) = writeback_session();
+
+    session.record_reload_error("boom".to_string());
+    assert!(
+        session.is_stale(),
+        "precondition: the session must start stale for this test to mean anything"
+    );
+
+    session
+        .preview_parameter("Part.width", "120mm")
+        .expect("preview_parameter should succeed");
+
+    // The same trigger as the sibling: another writer lands between the preview
+    // and the commit, so γ refuses before anything reaches disk.
+    let external_text = format!("{}\n// an external editor was here\n", writeback_source());
+    std::fs::write(&path, &external_text).expect("external write should succeed");
+
+    let err = session
+        .commit_parameter("Part.width", "150mm")
+        .expect_err("a diverged file must be REFUSED rather than clobbered");
+    assert!(
+        err.contains("no longer matches the source this session compiled"),
+        "precondition: the failure must be the divergence REFUSAL, got: {err}"
+    );
+
+    assert!(
+        session.is_stale(),
+        "a refused commit must leave the staleness banner standing — its discard \
+         recompile SUCCEEDS, and `commit_state` would otherwise clear a banner \
+         this call never earned the right to clear"
+    );
+    assert_eq!(
+        session.reload_error(),
+        Some("boom"),
+        "the banner left standing must be the ORIGINAL one, not a replacement"
+    );
+    assert!(
+        session.compile_failure_for_test().is_none(),
+        "the discard must not leave diagnostics either — its own recompile of the \
+         canonical source succeeds cleanly"
+    );
+}
+
+/// The inode `path` currently resolves to — the observable that distinguishes
+/// "the file was left alone" from "the file was rewritten with the same bytes".
+///
+/// `write_file_atomically` writes a sibling temp file and `rename`s it over the
+/// target, so ANY write it performs replaces the inode. Comparing content could
+/// not tell the two apart, and comparing mtimes would race the filesystem's
+/// timestamp granularity.
+#[cfg(unix)]
+fn inode_of(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .expect("the fixture file should be readable")
+        .ino()
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_parameter_writes_no_file_when_the_value_is_already_the_source_value() {
+    // Committing the value a cell already holds is not a rare accident. The
+    // property panel's edit box commits on BLUR against a field `editSeed`
+    // pre-filled with the cell's own value, so focusing a field and clicking
+    // away commits exactly this; a slider dragged back to where it started
+    // releases on one too. Before the skip, each of those cost an atomic file
+    // rewrite, and then a second recompile when the FS-watcher handed the
+    // bytes straight back.
+    let (_dir, path, mut session) = writeback_session();
+    let before = inode_of(&path);
+
+    let state = session
+        .commit_parameter("Part.width", "80mm")
+        .expect("committing the value already in the source must SUCCEED, not refuse");
+
+    assert_eq!(
+        inode_of(&path),
+        before,
+        "a commit whose splice changed nothing must not rewrite the file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("disk file should be readable"),
+        writeback_source(),
+        "and the bytes must be the untouched original"
+    );
+    assert!(
+        state
+            .values
+            .iter()
+            .any(|v| v.cell_id == "Part.width" && v.value == "80" && v.unit == "mm"),
+        "the returned GuiState must still report the committed value"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_parameter_still_discards_a_live_preview_when_it_writes_no_file() {
+    // The hazard the skip has to step around, and the reason it drops only the
+    // WRITE and not the recompile. `commit_parameter`'s postcondition is
+    // unconditional — it returns only with engine state ≡ source — and a
+    // no-op-on-disk commit is no exception: the preview's override lives in
+    // `last_check` and need not equal the value being committed. One frame is
+    // all it takes to produce that, a drag that previews 120mm and then
+    // releases back on the original 80mm, and returning early on byte equality
+    // would leave the engine showing 120 while every source surface says 80.
+    let (_dir, path, mut session) = writeback_session();
+    let before = inode_of(&path);
+
+    session
+        .preview_parameter("Part.width", "120mm")
+        .expect("preview_parameter should succeed");
+    assert_eq!(
+        gui_value_of(&mut session, "Part.width"),
+        ("120".to_string(), "mm".to_string()),
+        "precondition: the preview's override must be live in the engine"
+    );
+
+    session
+        .commit_parameter("Part.width", "80mm")
+        .expect("committing the source's own value must succeed");
+
+    assert_eq!(
+        gui_value_of(&mut session, "Part.width"),
+        ("80".to_string(), "mm".to_string()),
+        "the commit must have reconciled the engine with the source it did not \
+         need to write"
+    );
+    assert_eq!(
+        inode_of(&path),
+        before,
+        "and it must still not have rewritten the file to do it"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// task 5097 δ — EngineSession::holds_rejected_source (the write-back interlock)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn holds_rejected_source_tracks_the_compile_failure() {
+    // `build_gui_state().files[].content` is NOT unconditionally the committed
+    // buffer: `build_files_with_live_edit` deliberately SPLICES a recorded
+    // `LiveEdit` failure's rejected source into the matching entry to hold its
+    // one-snapshot invariant (so `files[]` and `compile_diagnostics` come from
+    // the same snapshot). Correct for a read-only snapshot; catastrophic for
+    // any consumer that PERSISTS that content — which is exactly what the
+    // reify-debug `reify_save_file` write tool does.
+    //
+    // This is the predicate such a consumer must consult first. Asserted over
+    // the full round trip, so it cannot regress into a permanent wedge: a
+    // successful recompile clears it via `commit_state`.
+    let (_dir, _path, mut session) = writeback_session();
+
+    assert!(
+        !session.holds_rejected_source(),
+        "a freshly loaded session holds no rejected buffer"
+    );
+
+    session
+        .update_source("part.ri", "structure def Part { param width: Length = ")
+        .expect_err("source that does not parse must be REFUSED");
+    assert!(
+        session.holds_rejected_source(),
+        "a refused recompile RECORDS the rejected source (record_compile_failure), \
+         which build_files_with_live_edit then surfaces in files[].content"
+    );
+
+    session
+        .update_source("part.ri", writeback_source())
+        .expect("a buffer that compiles must be accepted");
+    assert!(
+        !session.holds_rejected_source(),
+        "a successful commit_state clears compile_failure — the interlock is \
+         transient, not a permanent wedge"
+    );
+}
+
+/// Task 5212 (GUI reload wiring): every whole-file reload entry
+/// (`load_from_source` / `load_file` / `update_source`) funnels through
+/// `EngineSession::check_with_solve_slot`, which must reset the geometry kernel
+/// — freeing the prior design's resident native shapes — and clear the
+/// realization cache exactly once per reload (via
+/// `Engine::reset_geometry_for_reload`). The slider path (`preview_parameter` →
+/// `edit_check`) deliberately BYPASSES that funnel, so a parameter edit must
+/// NOT reset the kernel (otherwise every slider tick would wipe the warm
+/// shapes). Together these two facts bound OCCT native-shape memory across a
+/// long dogfooding session: reset frees the shapes AND fires exactly once per
+/// reload, never on a slider drag.
+///
+/// A reset-counting `MockGeometryKernel` observes the count across the engine
+/// ownership boundary via a shared `Arc<Mutex<usize>>` handle cloned before the
+/// mock is boxed (mirrors the reify-eval
+/// `reset_geometry_for_reload_resets_kernels_and_clears_realization_cache`
+/// test). This keeps the reload-boundedness proof off the heavy real-OCCT path:
+/// the real-OCCT mechanism test pins that `reset()` bounds `shape_count`, and
+/// this wiring test pins that `reset()` fires once per reload and never on a
+/// slider edit.
+#[test]
+fn whole_file_reload_resets_geometry_kernel_once_per_reload_slider_does_not() {
+    let checker = SimpleConstraintChecker;
+    let kernel = MockGeometryKernel::new();
+    // Clone the shared reset counter BEFORE the mock is boxed into the session —
+    // `reset_count()` needs `&MockGeometryKernel`, which the boxed
+    // `dyn GeometryKernel` inside the engine no longer exposes.
+    let reset_calls = kernel.reset_calls_ref();
+    let mut session = EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
+
+    assert_eq!(
+        *reset_calls.lock().unwrap(),
+        0,
+        "precondition: no reset before any load",
+    );
+
+    // First whole-file load — funnels through check_with_solve_slot, resets once
+    // (idempotent no-op on the cold engine, but still invokes reset()).
+    session
+        .load_from_source(bracket_source(), "bracket")
+        .expect("initial whole-file load");
+    assert_eq!(
+        *reset_calls.lock().unwrap(),
+        1,
+        "the first whole-file load must reset the geometry kernel exactly once",
+    );
+
+    // Second whole-file reload via update_source — the primary dirty-buffer
+    // reload path; also funnels through check_with_solve_slot. Resets once more.
+    session
+        .update_source("bracket.ri", bracket_source())
+        .expect("whole-file reload via update_source");
+    assert_eq!(
+        *reset_calls.lock().unwrap(),
+        2,
+        "each whole-file reload must reset the geometry kernel exactly once \
+         (== 2 after two reloads)",
+    );
+
+    // Slider path — preview_parameter → edit_check BYPASSES check_with_solve_slot,
+    // so it must NOT reset (a reset here would wipe warm shapes on every tick).
+    session
+        .preview_parameter("Bracket.width", "120mm")
+        .expect("slider edit should succeed");
+    assert_eq!(
+        *reset_calls.lock().unwrap(),
+        2,
+        "a slider (preview_parameter) edit must NOT reset the geometry kernel — the \
+         reload wiring lives on the check_with_solve_slot funnel, which the \
+         slider path bypasses",
+    );
+}
+
+
+/// `source_key_matches_path` is DIRECTIONAL, and both of its live call sites
+/// depend on that. `debug_protocol::filter_diagnostics_for_file` calls it
+/// `(stamped_key, caller_path)`; `commands::update_source_target_matches_active`
+/// calls it `(caller_spelling, active_path)`. Both put the possibly-stem-only
+/// spelling first and the real filesystem path second — but only the second
+/// argument's stem is ever taken, so swapping them changes the answer.
+///
+/// Pinned here (rather than only through the two predicates that consume it)
+/// so a future tightening — rejecting an absolute first argument, or taking
+/// stems on BOTH sides — cannot silently break the active-file guard while the
+/// diagnostics filter stays green (task #5097 δ, review finding).
+#[test]
+fn source_key_matches_path_is_directional() {
+    use crate::engine::source_key_matches_path;
+
+    // Direction 1 — the diagnostics filter: the engine stamps the stem-only
+    // module key, the caller supplies a real path.
+    assert!(
+        source_key_matches_path("part.ri", "/tmp/x/part.ri"),
+        "the stamped module key must match the caller's real path"
+    );
+    // Direction 2 — the active-file guard: an AI client echoes back the
+    // stem-only key it read off a diagnostic, the session holds a real path.
+    assert!(
+        source_key_matches_path("part.ri", "/home/u/proj/part.ri"),
+        "the guard must accept the stem-only spelling of the active file"
+    );
+    // Verbatim equality is accepted in either direction (the `==` arm).
+    assert!(source_key_matches_path("/tmp/x/part.ri", "/tmp/x/part.ri"));
+    assert!(source_key_matches_path("part.ri", "part.ri"));
+
+    // THE ASYMMETRY. Only the SECOND argument's stem is taken, so the reverse
+    // of the accepting case above is a REJECT. This is not an accident to be
+    // "cleaned up": both call sites are written to it.
+    assert!(
+        !source_key_matches_path("/tmp/x/part.ri", "part.ri"),
+        "the loose (stem-only) side is the FIRST argument, never the second"
+    );
+
+    // It still discriminates on the stem — a different file is not the same
+    // file in either direction.
+    assert!(!source_key_matches_path("other.ri", "/tmp/x/part.ri"));
+    assert!(!source_key_matches_path("part.ri", "/tmp/x/other.ri"));
+
+    // A path with no file stem cannot match anything but itself.
+    assert!(!source_key_matches_path("part.ri", "/"));
+    assert!(source_key_matches_path("/", "/"));
+}

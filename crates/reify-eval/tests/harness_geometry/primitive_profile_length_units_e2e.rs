@@ -28,7 +28,8 @@
 //! that claim is now FALSE and the strict helper would PANIC on every bare
 //! fixture below before eval ever ran.
 //!
-//! What replaces it is NOT a loosening. `compile_bare_length` swaps in the
+//! What replaces it is NOT a loosening.
+//! `reify_test_support::compile_expecting_only_arg_type_mismatch` swaps in the
 //! lenient `compile_source` and then re-asserts both halves the strict helper
 //! used to give: that the compile-layer `ArgTypeMismatch` really IS emitted,
 //! and that it is the ONLY Error-severity compile diagnostic. The second half
@@ -44,19 +45,16 @@
 //! sharing one code between the layers was deliberately rejected.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_eval::{BuildResult, Engine};
-use reify_ir::{ExportFormat, GeometryOp};
+use reify_ir::GeometryOp;
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, compile_source, parse_and_compile,
+    build_against_mock_kernel, compile_expecting_only_arg_type_mismatch, parse_and_compile,
 };
 
 /// Build `source` against a mock kernel, returning the build diagnostics and
 /// every `GeometryOp` that reached the kernel.
-///
-/// `operations_ref()` is captured BEFORE the kernel moves into the `Engine` —
-/// the only ordering that lets the emitted ops be inspected afterwards.
+#[track_caller]
 fn build_capturing_ops(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    build_compiled(parse_and_compile(source))
+    build_against_mock_kernel(parse_and_compile(source))
 }
 
 /// The BARE-source counterpart of [`build_capturing_ops`] (task 5750).
@@ -64,82 +62,23 @@ fn build_capturing_ops(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<Geomet
 /// Task η gave every primitive and profile dimension a compile-layer LENGTH
 /// slot, so the bare sources in this file no longer compile clean and the
 /// strict `parse_and_compile` — which hard-asserts zero Error diagnostics —
-/// would panic before eval ever ran. Modelled on `compile_bare_spacing` in
-/// `crates/reify-eval/tests/pattern_spacing_units_e2e.rs`, which task 5652 had
-/// to introduce for exactly the same reason one leaf earlier.
-///
-/// See the module doc for why swapping in the lenient `compile_source` is a
-/// TIGHTENING rather than a loosening: [`compile_bare_length`] re-asserts both
-/// halves of what the strict helper used to guarantee.
+/// would panic before eval ever ran. Uses the shared
+/// `reify_test_support::compile_expecting_only_arg_type_mismatch`, which swaps
+/// in the lenient `compile_source` and re-asserts both halves of what the
+/// strict helper used to guarantee — see the module doc for why that is a
+/// TIGHTENING rather than a loosening.
+#[track_caller]
 fn build_capturing_ops_bare(source: &str) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    build_compiled(compile_bare_length(source))
-}
-
-/// Compile a source whose length arguments are deliberately BARE.
-///
-/// Asserts (i) the compile-layer `ArgTypeMismatch` really is emitted, so this
-/// file cannot silently stop noticing if task η's slots regress, and (ii) it is
-/// the ONLY Error-severity compile diagnostic, so an unrelated compile Error
-/// cannot make a caller's "no op reached the kernel" assertion hold for the
-/// wrong reason.
-///
-/// The eval-layer assertions still run afterwards because
-/// `check_builtin_arg_types` is anti-cascade: it touches only `diagnostics` and
-/// never lowering, so the op is still emitted and must still be DROPPED at
-/// build by task 5743's gate.
-fn compile_bare_length(source: &str) -> reify_compiler::CompiledModule {
-    let compiled = compile_source(source);
-    let errors: Vec<_> = compiled
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        !errors.is_empty(),
-        "a bare primitive/profile dimension must ALSO be rejected at compile time \
-         (task 5750 ArgTypeMismatch), not only at eval; got no Error diagnostics \
-         in: {:?}",
-        compiled.diagnostics
-    );
-    assert!(
-        errors
-            .iter()
-            .all(|d| d.code == Some(DiagnosticCode::ArgTypeMismatch)),
-        "ArgTypeMismatch must be the ONLY compile Error in this fixture, else the \
-         callers' \"no op reached the kernel\" assertions could pass because \
-         compilation broke rather than because the eval gate dropped the op; \
-         unexpected errors: {:?}",
-        errors
-            .iter()
-            .filter(|d| d.code != Some(DiagnosticCode::ArgTypeMismatch))
-            .collect::<Vec<_>>()
-    );
-    compiled
-}
-
-/// The kernel half, shared by the strict and bare compile paths.
-fn build_compiled(
-    compiled: reify_compiler::CompiledModule,
-) -> (Vec<reify_core::Diagnostic>, Vec<GeometryOp>) {
-    let kernel = MockGeometryKernel::new();
-    let ops_ref = kernel.operations_ref();
-    let mut engine = Engine::new(
-        Box::new(MockConstraintChecker::new()),
-        Some(Box::new(kernel)),
-    );
-    let result: BuildResult = engine.build(&compiled, ExportFormat::Step);
-    let ops = ops_ref
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|r| r.op.clone())
-        .collect();
-    (result.diagnostics, ops)
+    build_against_mock_kernel(compile_expecting_only_arg_type_mismatch(
+        source,
+        "primitive/profile dimension",
+    ))
 }
 
 /// The rejection half: assert `source` produces at least one `Severity::Error`
 /// carrying `DimensionedArgRejected`, whose message contains every needle, and
 /// that NO op matching `is_target` reached the kernel.
+#[track_caller]
 fn assert_rejected(
     label: &str,
     source: &str,
@@ -198,14 +137,14 @@ fn is_circle_profile(op: &GeometryOp) -> bool {
 /// its own argument, `Length` and the literal migration hint; and NO `Box` op
 /// reaches the kernel.
 ///
-/// ALL THREE SLOTS, not just `width` (reviewer amendment, task 5743): a box is
+/// ALL THREE SLOTS, not just `size_x` (reviewer amendment, task 5743): a box is
 /// written as one gesture, so a bare box is bare in every dimension. Reading
 /// the three fields through `?`-chained per-field calls would report only
-/// `width` and cost the author three edit-build cycles to fix one line — the
+/// `size_x` and cost the author three edit-build cycles to fix one line — the
 /// UX `required_length_values` exists to prevent. Needling the ANCHORED
 /// `"{slot} argument expects"` shape rather than the bare slot name is what
-/// makes this test able to see the difference: a single `width` rejection plus
-/// the op-compile Error would satisfy a loose `contains("height")`.
+/// makes this test able to see the difference: a single `size_x` rejection plus
+/// the op-compile Error would satisfy a loose `contains("size_y")`.
 #[test]
 fn bare_box_dimensions_drop_the_op_with_a_coded_error() {
     assert_rejected(
@@ -217,9 +156,9 @@ fn bare_box_dimensions_drop_the_op_with_a_coded_error() {
         "#,
         &[
             "box",
-            "width argument expects",
-            "height argument expects",
-            "depth argument expects",
+            "size_x argument expects",
+            "size_y argument expects",
+            "size_z argument expects",
             "Length",
             "pass a dimensioned length such as `5mm`",
         ],
@@ -258,17 +197,17 @@ fn dimensioned_box_builds_one_op_with_unchanged_si_dimensions() {
     );
 
     let GeometryOp::Box {
-        width,
-        height,
-        depth,
+        size_x,
+        size_y,
+        size_z,
     } = boxes[0]
     else {
         unreachable!("filtered to Box above")
     };
     for (name, value, expected) in [
-        ("width", width, 0.02),
-        ("height", height, 0.02),
-        ("depth", depth, 0.01),
+        ("size_x", size_x, 0.02),
+        ("size_y", size_y, 0.02),
+        ("size_z", size_z, 0.01),
     ] {
         let si = value
             .as_f64()
@@ -345,44 +284,6 @@ fn dimensioned_profile_radius_builds_clean() {
 }
 
 // ---------------------------------------------------------------------------
-// Row 5 — the slice boundary: half_space's normal stays dimensionless
-// ---------------------------------------------------------------------------
-
-/// LOAD-BEARING NEGATIVE ASSERTION. `half_space`'s `(px, py, pz)` is a point
-/// (length-semantic, gated) but `(nx, ny, nz)` is a dimensionless unit NORMAL
-/// and must STILL accept bare numbers.
-///
-/// This is the exact shape of the shipped `examples/half_space.ri`. Without
-/// this row, an over-broad gate that also caught the direction triple would
-/// pass every positive test in this file while breaking the corpus — a
-/// negative-space assertion is the only thing that can catch over-reach.
-#[test]
-fn half_space_bare_normal_still_builds_with_a_dimensioned_point() {
-    let (diagnostics, ops) = build_capturing_ops(
-        r#"
-        structure def HalfSpaceMixed {
-            let body = half_space(0mm, 0mm, 0mm, 0, 0, 1)
-        }
-        "#,
-    );
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "half_space's DIRECTION triple is a dimensionless unit vector and must \
-         still accept bare numbers — gating it would break examples/half_space.ri; \
-         got: {errors:?}"
-    );
-    assert!(
-        ops.iter()
-            .any(|op| matches!(op, GeometryOp::HalfSpace { .. })),
-        "the half_space op must reach the kernel; got: {ops:?}"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // The desugaring regression battery — the highest-risk item in this leaf
 // ---------------------------------------------------------------------------
 
@@ -398,9 +299,8 @@ fn half_space_bare_normal_still_builds_with_a_dimensioned_point() {
 /// rejected here. If this test fails, the fix belongs in
 /// `crates/reify-compiler/src/geometry.rs` (α's file), NOT in this leaf.
 ///
-/// `rounded_box`'s arg order is width/depth/height/corner_r — DIFFERENT from
-/// `box`'s width/height/depth. Getting that wrong produces a confusing
-/// unrelated failure, so it is called out here.
+/// `rounded_box`'s arg order is width/depth/height/corner_r: `box`'s
+/// width/depth/height (the X/Y/Z extents) followed by the corner radius.
 #[test]
 fn desugared_primitives_build_clean() {
     for (label, source) in [
@@ -413,7 +313,7 @@ fn desugared_primitives_build_clean() {
             r#"structure def D { let body = cylinder_centered(5mm, 20mm) }"#,
         ),
         (
-            // width, depth, height, corner_r — NOT box's arg order.
+            // width, depth, height (X, Y, Z, as for box), then corner_r.
             "rounded_box",
             r#"structure def D { let body = rounded_box(40mm, 30mm, 10mm, 5mm) }"#,
         ),

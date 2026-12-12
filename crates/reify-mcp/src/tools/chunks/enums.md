@@ -5,7 +5,7 @@ Enums are tagged-union types. Each variant is either **bare** (no payload) or ca
 ## Declaration
 
 Bare variants — simple named alternatives with no payload:
-```
+```reify
 enum Directionality { In, Out, Bidi }
 enum FitType { Clearance, Transition, Interference }
 enum ThreadSystem { ISO_Metric, ISO_Metric_Fine, UNC, UNF }
@@ -13,7 +13,7 @@ enum ThreadSystem { ISO_Metric, ISO_Metric_Fine, UNC, UNF }
 
 Named-field payload variants — bare and payload-carrying variants may be mixed in one
 declaration:
-```
+```reify
 enum Shape {
     Circle { radius: Length },
     Rect { width: Length, height: Length },
@@ -23,7 +23,7 @@ enum Shape {
 
 Generic payloads — an `enum` may take type parameters, and payload field types may
 reference them. Type arguments are inferred from the payload at construction:
-```
+```reify-fragment
 enum Result<T, E> {
     Ok { value: T },
     Err { error: E },
@@ -40,7 +40,7 @@ param r : Result<Length, String> = Ok { value: 5mm }
 ## Usage
 
 Enum values are accessed with dot notation:
-```
+```reify-fragment
 param fit_type : FitType = FitType.Clearance
 param direction : Directionality
 ```
@@ -50,7 +50,7 @@ param direction : Directionality
 Pattern matching on enums with exhaustiveness checking. Patterns name the variant
 **unqualified** — `FitType.Clearance` is how a *value* is written (see Usage above), but
 `FitType.Clearance =>` as a *pattern* is a parse error:
-```
+```reify-fragment
 let clearance = match fit_type {
     Clearance => 0.1mm,
     Transition => 0.02mm,
@@ -65,10 +65,13 @@ let clearance = match fit_type {
 - When discriminant is `undef`, result is `undef`
 
 A payload-carrying variant is constructed in brace form, naming **all** of its declared
-fields. A `match` arm binds the payload by naming each field: the binder introduces that
-name as a local in the arm's body, so `Circle { radius: r }` makes `r` available as the
-radius value.
-```
+fields. Field values are ordinary expressions checked against the declared field type — a
+param reference, arithmetic or a negated literal, as in `Rect { width: w, height: w * 2.0 }`
+— so the payload tracks the parameters it reads. A field value that is undef leaves the
+variant selected: its `match` arm is taken and that binder receives undef. A `match` arm
+binds the payload by naming each field: the binder introduces that name as a local in the
+arm's body, so `Circle { radius: r }` makes `r` available as the radius value.
+```reify-fragment
 param outline : Shape = Rect { width: 20mm, height: 10mm }
 
 let area = match outline {
@@ -82,9 +85,6 @@ let area = match outline {
 
 Payloads shipped in v0.6; these bounds apply to the current surface.
 
-- **Construction payload values must be compile-time literals.** A param reference or other
-  non-literal value in a payload field is a hard error:
-  `non-constant payload value for field 'radius' of variant 'Circle' is not yet supported`.
 - **Payload fields are readable only through a `match` binder.** Dot access does not reach
   into a payload — `outline.width` reports `member access not yet supported: .width`.
 - **Payload construction names the variant unqualified.** Type qualification
@@ -93,8 +93,8 @@ Payloads shipped in v0.6; these bounds apply to the current surface.
   (`Parse error: invalid param: ...`). Write `Circle { radius: 2mm }`. Match *patterns* are
   likewise always unqualified (see Match Expressions above).
 - **Empty-brace construction does not parse.** `Point {}` reports
-  `Parse error: syntax error: {}` — write the bare variant as `Point`. This is a
-  grammar-level restriction rather than a PRD-deferred item.
+  `Parse error: syntax error in structure body` — write the bare variant as `Point`.
+  This is a grammar-level restriction rather than a PRD-deferred item.
 - **Not supported:** positional/tuple payloads (`ScalarForce(Real)` — named-field is the
   sole form), partial binding (`Rect { width: w, .. }`), nested destructuring within one
   pattern (`Rect { width: Circle { ... } }`), payload-value guards, and pipe-alternation
@@ -107,7 +107,7 @@ Payloads shipped in v0.6; these bounds apply to the current surface.
 `Option<T>` with `some(value)` / `none` is compiler-intrinsic, not an enum — it has
 no `enum` declaration and no variants you can match on. An `Option` is read with the
 **recovery combinators**, which are prelude-registered (no import needed):
-```reify
+```reify-fragment
 param base : Length = 1mm
 param coating : Option<Length> = some(0.25mm)
 

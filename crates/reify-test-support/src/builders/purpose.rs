@@ -2,7 +2,7 @@ use reify_compiler::{
     CompiledConstraint, CompiledPurpose, CompiledPurposeParam, ResolvedSchemaQuery,
 };
 use reify_core::{ConstraintNodeId, ContentHash, SourceSpan, ValueCellId};
-use reify_ir::CompiledExpr;
+use reify_ir::{CompiledExpr, ReflectiveQueryKind};
 
 // --- CompiledPurposeBuilder ---
 
@@ -82,12 +82,12 @@ impl CompiledPurposeBuilder {
     pub fn schema_query(
         mut self,
         param_name: impl Into<String>,
-        query_kind: impl Into<String>,
+        query_kind: ReflectiveQueryKind,
         resolved_ids: Vec<ValueCellId>,
     ) -> Self {
         self.resolved_queries.push(ResolvedSchemaQuery {
             param_name: param_name.into(),
-            query_kind: query_kind.into(),
+            query_kind,
             resolved_ids,
         });
         self
@@ -99,7 +99,7 @@ impl CompiledPurposeBuilder {
         let query_hashes = self
             .resolved_queries
             .iter()
-            .map(|q| ContentHash::of_str(&format!("{}.{}", q.param_name, q.query_kind)));
+            .map(|q| ContentHash::of_str(&format!("{}.{}", q.param_name, q.query_kind.as_str())));
         let content_hash = std::iter::once(name_hash)
             .chain(constraint_hashes)
             .chain(query_hashes)
@@ -218,11 +218,14 @@ mod tests {
         let vcid = ValueCellId::new("subject", "thickness");
         let purpose: CompiledPurpose = CompiledPurposeBuilder::new("mfg_ready")
             .param("subject", "Structure")
-            .schema_query("subject", "params", vec![vcid.clone()])
+            .schema_query("subject", ReflectiveQueryKind::Params, vec![vcid.clone()])
             .build();
         assert_eq!(purpose.resolved_queries.len(), 1);
         assert_eq!(purpose.resolved_queries[0].param_name, "subject");
-        assert_eq!(purpose.resolved_queries[0].query_kind, "params");
+        assert_eq!(
+            purpose.resolved_queries[0].query_kind,
+            ReflectiveQueryKind::Params
+        );
         assert_eq!(purpose.resolved_queries[0].resolved_ids.len(), 1);
         assert_eq!(purpose.resolved_queries[0].resolved_ids[0], vcid);
     }

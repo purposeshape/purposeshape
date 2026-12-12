@@ -5,7 +5,8 @@
 //! the module-path form (`reify_core::diagnostics::SourceSpan`).
 //!
 //! Both spellings remain in sync because `reify-core/src/lib.rs` exports each
-//! module as `pub mod` AND re-exports its symbols at the crate root.
+//! module as `pub mod` AND re-exports its symbols at the crate root — except
+//! `persistent_cache`, which is pinned in module-path form only.
 
 // ── diagnostics (flat form) ──────────────────────────────────────────────────
 use reify_core::{
@@ -47,6 +48,25 @@ use reify_core::identity::{
     VersionId as VersionIdMod,
 };
 
+// ── instance_path ────────────────────────────────────────────────────────────
+use reify_core::{
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
+    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+};
+use reify_core::instance_path::{
+    AutoAnchor as AutoAnchorMod, AutoSite as AutoSiteMod, AutoSiteSegment as AutoSiteSegmentMod,
+    CallChain as CallChainMod, DefinitionName as DefinitionNameMod,
+    InstancePath as InstancePathMod, InstancePathError as InstancePathErrorMod,
+    ModuleName as ModuleNameMod, PathElement as PathElementMod, PathKey as PathKeyMod,
+    PathName as PathNameMod, PathStep as PathStepMod,
+};
+
+// ── instance_path_text ───────────────────────────────────────────────────────
+use reify_core::{PathTextError, PathTextProblem};
+use reify_core::instance_path_text::{
+    PathTextError as PathTextErrorMod, PathTextProblem as PathTextProblemMod,
+};
+
 // ── source_location ──────────────────────────────────────────────────────────
 use reify_core::{
     SourceLocationInfo, build_line_offsets, byte_offset_to_line_col,
@@ -74,14 +94,36 @@ use reify_core::primitives::{
 };
 
 // ── units ────────────────────────────────────────────────────────────────────
-use reify_core::{BUILTIN_UNITS, ri_emittable_units, unit_symbol_to_si};
+use reify_core::{
+    BUILTIN_UNITS, ri_builtin_compound_unit_expr, ri_compound_unit_expr, ri_emittable_units,
+    unit_symbol_to_si,
+};
 use reify_core::units::{
-    BUILTIN_UNITS as BUILTIN_UNITS_MOD, ri_emittable_units as ri_emittable_units_mod,
-    unit_symbol_to_si as unit_symbol_to_si_mod,
+    BUILTIN_UNITS as BUILTIN_UNITS_MOD,
+    ri_builtin_compound_unit_expr as ri_builtin_compound_unit_expr_mod,
+    ri_compound_unit_expr as ri_compound_unit_expr_mod,
+    ri_emittable_units as ri_emittable_units_mod, unit_symbol_to_si as unit_symbol_to_si_mod,
+};
+
+// ── overload ─────────────────────────────────────────────────────────────────
+use reify_core::{
+    slot_matches_head_tier, slot_matches_wildcard_tier, type_carries_dim_param,
+    type_carries_trait_object, type_carries_type_param,
+};
+use reify_core::overload::{
+    slot_matches_head_tier as slot_matches_head_tier_mod,
+    slot_matches_wildcard_tier as slot_matches_wildcard_tier_mod,
+    type_carries_dim_param as type_carries_dim_param_mod,
+    type_carries_trait_object as type_carries_trait_object_mod,
+    type_carries_type_param as type_carries_type_param_mod,
 };
 
 // ── flat PortDirection ────────────────────────────────────────────────────────
 use reify_core::PortDirection as PortDirectionFlat;
+
+// ── persistent_cache (module-path form only) ─────────────────────────────────
+// The flat `reify_core::PersistentlyCacheable` is deliberately ABSENT (#9759, SPOT).
+use reify_core::persistent_cache::PersistentlyCacheable;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Surface assertions
@@ -189,6 +231,61 @@ fn identity_flat_and_module_path() {
     let _: fn() -> Option<MemberNameMod> = || None;
     let _: fn() -> Option<SourceNodeId> = || None;
     let _: fn() -> Option<SourceNodeMod> = || None;
+}
+
+#[test]
+fn instance_path_flat_and_module_path() {
+    let _: fn() -> Option<AutoAnchor> = || None;
+    let _: fn() -> Option<AutoAnchorMod> = || None;
+    let _: fn() -> Option<AutoSite> = || None;
+    let _: fn() -> Option<AutoSiteMod> = || None;
+    let _: fn() -> Option<AutoSiteSegment> = || None;
+    let _: fn() -> Option<AutoSiteSegmentMod> = || None;
+    let _: fn() -> Option<CallChain> = || None;
+    let _: fn() -> Option<CallChainMod> = || None;
+    let _: fn() -> Option<DefinitionName> = || None;
+    let _: fn() -> Option<DefinitionNameMod> = || None;
+    let _: fn() -> Option<InstancePath> = || None;
+    let _: fn() -> Option<InstancePathMod> = || None;
+    let _: fn() -> Option<InstancePathError> = || None;
+    let _: fn() -> Option<InstancePathErrorMod> = || None;
+    let _: fn() -> Option<ModuleName> = || None;
+    let _: fn() -> Option<ModuleNameMod> = || None;
+    let _: fn() -> Option<PathElement> = || None;
+    let _: fn() -> Option<PathElementMod> = || None;
+    let _: fn() -> Option<PathKey> = || None;
+    let _: fn() -> Option<PathKeyMod> = || None;
+    let _: fn() -> Option<PathName> = || None;
+    let _: fn() -> Option<PathNameMod> = || None;
+    let _: fn() -> Option<PathStep> = || None;
+    let _: fn() -> Option<PathStepMod> = || None;
+
+    let flat = InstancePath::new(DefinitionName::new(
+        None,
+        PathName::new("Asm").expect("an identifier"),
+    ));
+    let via_module: InstancePathMod = flat.clone();
+    assert_eq!(via_module, flat);
+
+    let with_type_arguments: fn(DefinitionName, Vec<DefinitionName>) -> DefinitionName =
+        DefinitionName::with_type_arguments;
+    let type_arguments: fn(&DefinitionName) -> &[DefinitionName] = DefinitionName::type_arguments;
+    let unspecialised: fn(&DefinitionName) -> DefinitionName = DefinitionName::unspecialised;
+    let generic = flat.root().clone();
+    let specialised = with_type_arguments(generic.clone(), vec![generic.clone()]);
+    assert_eq!(type_arguments(&specialised), std::slice::from_ref(&generic));
+    assert_eq!(unspecialised(&specialised), generic);
+}
+
+#[test]
+fn instance_path_text_flat_and_module_path() {
+    let _: fn() -> Option<PathTextError> = || None;
+    let _: fn() -> Option<PathTextErrorMod> = || None;
+    let _: fn() -> Option<PathTextProblem> = || None;
+    let _: fn() -> Option<PathTextProblemMod> = || None;
+
+    let refused: Result<InstancePath, PathTextErrorMod> = "".parse();
+    assert!(refused.is_err());
 }
 
 #[test]
@@ -308,4 +405,83 @@ fn units_flat_and_module_path() {
     let table: &'static [(&'static str, f64, DimensionVector)] = BUILTIN_UNITS;
     assert!(!table.is_empty(), "the built-in unit table must be reachable");
     assert_eq!(BUILTIN_UNITS_MOD, table);
+
+    // The two COMPOUND emission builders, each in both spellings (tasks #6400,
+    // #10778). `reify-compiler`'s conformance migration hint reads
+    // `ri_compound_unit_expr`, and `reify-ir`'s `value_to_ri_literal` reads
+    // `ri_builtin_compound_unit_expr`, so pin both at compile time.
+    //
+    // Same remit boundary as the ladder above: this pins reachability and the
+    // SIGNATURE — the `fn(&DimensionVector) -> Option<String>` annotations below
+    // are load-bearing, failing to compile if a return type moves to a
+    // borrowed or infallible form. The expected emission STRINGS stay in
+    // `units.rs`, where the builders and their shape/rejection guards live;
+    // duplicating `"m^2"` here would add a third edit site for a deliberate
+    // change and no coverage.
+    let compound: fn(&DimensionVector) -> Option<String> = ri_compound_unit_expr;
+    let area = compound(&DimensionVector::AREA);
+    assert!(area.is_some(), "AREA must have a compound unit expression");
+    assert_eq!(ri_compound_unit_expr_mod(&DimensionVector::AREA), area);
+    assert_eq!(ri_compound_unit_expr(&DimensionVector::DIMENSIONLESS), None);
+
+    let builtin: fn(&DimensionVector) -> Option<String> = ri_builtin_compound_unit_expr;
+    let builtin_area = builtin(&DimensionVector::AREA);
+    assert!(
+        builtin_area.is_some(),
+        "AREA must have a builtin-only compound unit expression"
+    );
+    assert_eq!(
+        ri_builtin_compound_unit_expr_mod(&DimensionVector::AREA),
+        builtin_area
+    );
+}
+
+#[test]
+fn overload_flat_and_module_path() {
+    // The three-tier overload ladder is reified in `reify-core` precisely so
+    // that `reify-compiler` and `reify-expr` share ONE definition (#5689).
+    // Both of those name it from OUTSIDE the crate, so its reachability is
+    // load-bearing, not incidental — pin it at compile time.
+    //
+    // Same remit boundary as the `units` section above: this file pins
+    // reachability and the SIGNATURE (the `fn(&Type, &Type, bool) -> bool` /
+    // `fn(&Type) -> bool` annotations below are the assertion — they fail to
+    // compile if an arity or argument shape moves). The ladder's SEMANTICS
+    // belong to `overload.rs`, where the corpus and per-arm tests live.
+    //
+    // `heads_unifiable` is deliberately ABSENT: it is `pub(crate)` in
+    // `overload.rs` (the head tier's implementation, reached only through
+    // `slot_matches_head_tier`), so it is not part of this crate's API surface
+    // and must not be pinned here. Re-adding it would re-advertise a symbol
+    // #5689 deliberately un-published.
+    let wildcard: fn(&Type, &Type, bool) -> bool = slot_matches_wildcard_tier;
+    let head: fn(&Type, &Type, bool) -> bool = slot_matches_head_tier;
+    let carries_to: fn(&Type) -> bool = type_carries_trait_object;
+    let carries_tp: fn(&Type) -> bool = type_carries_type_param;
+    let carries_dp: fn(&Type) -> bool = type_carries_dim_param;
+
+    // Module-path aliases must resolve to the same functions.
+    assert!(std::ptr::fn_addr_eq(wildcard, slot_matches_wildcard_tier_mod as fn(&Type, &Type, bool) -> bool));
+    assert!(std::ptr::fn_addr_eq(head, slot_matches_head_tier_mod as fn(&Type, &Type, bool) -> bool));
+    assert!(std::ptr::fn_addr_eq(carries_to, type_carries_trait_object_mod as fn(&Type) -> bool));
+    assert!(std::ptr::fn_addr_eq(carries_tp, type_carries_type_param_mod as fn(&Type) -> bool));
+    assert!(std::ptr::fn_addr_eq(carries_dp, type_carries_dim_param_mod as fn(&Type) -> bool));
+
+    // One smoke call per surface, exercising both spellings. The tier-3
+    // WILDCARD gate accepts a type-param-carrying ARG against a concrete param
+    // (D4 / task-4232 γ) — the disjunct #5689 unified onto both consumers.
+    let concrete = TypeMod::Int;
+    let param = TypeMod::TypeParam("T".to_string());
+    assert!(wildcard(&concrete, &param, false));
+    assert!(slot_matches_wildcard_tier_mod(&concrete, &param, false));
+    assert!(head(&concrete, &param, false));
+    assert!(slot_matches_head_tier_mod(&concrete, &param, false));
+    assert!(!carries_to(&param) && !type_carries_trait_object_mod(&param));
+    assert!(carries_tp(&param) && type_carries_type_param_mod(&param));
+    assert!(!carries_dp(&param) && !type_carries_dim_param_mod(&param));
+}
+
+#[test]
+fn persistent_cache_trait_module_path_only() {
+    fn _nameable_as_bound<T: PersistentlyCacheable>() {}
 }

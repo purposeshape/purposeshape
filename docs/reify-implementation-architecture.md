@@ -59,7 +59,7 @@ Where context is insufficient to disambiguate, the qualified term is used. Unqua
 
 ## 2. Evaluation Graph
 
-The evaluation graph is the central runtime data structure. It is a directed acyclic graph (DAG) of typed nodes connected by dependency edges, built on immutable snapshots with persistent data structures.
+The evaluation graph is the central runtime data structure. It is a directed acyclic graph (DAG) of typed nodes connected by dependency edges, built on immutable snapshots with persistent data structures. Sections 2 to 6 describe a design that was never built in this form; `docs/evaluation-core-contract.md` succeeds them, and they stay here because the old engine's code cites them by number.
 
 ### 2.1 Node Taxonomy (7 Types)
 
@@ -697,7 +697,7 @@ Depends on type-level property and count parameter, not instances.
 
 `connect` and `chain` are language-level statements for assembly composition. They desugar into primitive declarations that map to existing node types. No new node types or edge types are introduced.
 
-**`chain` desugars to `connect`.** `chain A -> B -> C` becomes `connect A.default_out -> B.default_in; connect B.default_out -> C.default_in`. This is a compile-time transformation before elaboration.
+**`chain` desugars to `connect`.** Each element is resolved once per role — a port usable as `out` where it sources a hop, one usable as `in` where it receives one — so `chain A -> B -> C` becomes `connect A.<out> -> B.<in>; connect B.<out> -> C.<in>`. Candidates are tiered: ports declared in the needed direction win, and only an element declaring none in that direction falls back to its `bidi` ports. Zero or several candidate ports is a compile error for that element; so is naming a `List<T>`/`Keyed<T>` sub without an indexer, since inference is per-instance. The designer names the port on the element, indexes it, or goes through `forall` instead. This is a compile-time transformation before elaboration, shared by the `chain` member and a `forall … : chain …` body. Rule and worked example: language spec §6.2.
 
 **`connect` desugars during elaboration** into up to five artifacts, each mapping to existing evaluation graph infrastructure:
 

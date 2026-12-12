@@ -12,8 +12,8 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use reify_core::{Severity, ValueCellId};
-use reify_ir::{PersistentMap, Value};
+use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
+use reify_ir::{PersistentMap, UnitVec3, Value};
 use reify_test_support::{
     collect_errors, compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
 };
@@ -28,8 +28,9 @@ fn field<'a>(m: &'a PersistentMap<String, Value>, k: &str) -> Option<&'a Value> 
 
 /// task 3544 step-1: bare `PressureLoad()` constructor lowers to a
 /// `Value::StructureInstance` whose `type_name` is `"PressureLoad"` and whose
-/// fields carry the three declared defaults: `direction = "normal"`,
-/// `face = none` (Option<FaceSelector> = none — task 4370), `magnitude = 0.0`.
+/// fields carry the three declared defaults: `direction =
+/// PressureDirection.Normal` (κ #9649),
+/// `face = none` (Option<FaceSelector> = none — task 4370), `magnitude = 0Pa`.
 ///
 /// RED before step-2 declares `structure def PressureLoad : Load { ... }` in
 /// `crates/reify-compiler/stdlib/fea_multi_case.ri`; source-level `PressureLoad(...)`
@@ -60,11 +61,11 @@ structure def PressureLoadFixture {
                  structure_def), got {:?}",
                 data.type_name
             );
-            // direction default = "normal"
+            // direction default = PressureDirection.Normal
             assert_eq!(
                 field(&data.fields, "direction"),
-                Some(&Value::String("normal".to_string())),
-                "PressureLoad.direction default must be \"normal\"; fields: {:?}",
+                Some(&Value::enum_unit("PressureDirection", "Normal")),
+                "PressureLoad.direction default must be PressureDirection.Normal; fields: {:?}",
                 data.fields
             );
             // face default = none (Option<FaceSelector> = none — task 4370
@@ -75,11 +76,14 @@ structure def PressureLoadFixture {
                 "PressureLoad.face default must be none (Value::Option(None)); fields: {:?}",
                 data.fields
             );
-            // magnitude default = 0.0
+            // magnitude default = 0Pa
             assert_eq!(
                 field(&data.fields, "magnitude"),
-                Some(&Value::Real(0.0)),
-                "PressureLoad.magnitude default must be 0.0; fields: {:?}",
+                Some(&Value::Scalar {
+                    si_value: 0.0,
+                    dimension: DimensionVector::PRESSURE,
+                }),
+                "PressureLoad.magnitude default must be 0Pa; fields: {:?}",
                 data.fields
             );
         }
@@ -92,7 +96,7 @@ structure def PressureLoadFixture {
 
 /// task 3544 step-1: member-access chain `self.pressure.direction` reads
 /// through the `PressureLoad` structure instance and resolves to
-/// `Value::String("normal")` (the default declared in the structure def).
+/// `PressureDirection.Normal` (the default declared in the structure def).
 #[test]
 fn pressure_load_member_access_direction() {
     const SOURCE: &str = r#"
@@ -114,14 +118,90 @@ structure def PressureLoadAccess {
 
     assert_eq!(
         dir,
-        &Value::String("normal".to_string()),
-        "self.pressure.direction must resolve to Value::String(\"normal\"); got {dir:?}"
+        &Value::enum_unit("PressureDirection", "Normal"),
+        "self.pressure.direction must resolve to PressureDirection.Normal; got {dir:?}"
     );
+}
+
+/// B21 (κ #9649): a `Fixed` pressure direction carries a runtime `Direction`
+/// payload, here a frame's z axis.
+#[test]
+fn a_fixed_pressure_direction_carries_a_runtime_direction_payload() {
+    const SOURCE: &str = r#"
+structure def FixedPressure {
+    let frame = frame_at(point3(0mm, 0mm, 0mm), dir(1, 0, 0), dir(0, 0, 1))
+    let pressure = PressureLoad(direction: Fixed { dir: frame.z })
+}
+"#;
+
+    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let mut engine = make_simple_engine();
+    let result = engine.eval(&compiled);
+
+    let id = ValueCellId::new("FixedPressure", "pressure");
+    let Some(Value::StructureInstance(data)) = result.values.get(&id) else {
+        panic!(
+            "FixedPressure.pressure must be a StructureInstance, got {:?}",
+            result.values.get(&id)
+        );
+    };
+    let up = UnitVec3::from_vector([0.0, 0.0, 1.0]).expect("a unit axis");
+    assert_eq!(
+        field(&data.fields, "direction"),
+        Some(&Value::Enum {
+            type_name: "PressureDirection".to_string(),
+            variant: "Fixed".to_string(),
+            payload: vec![("dir".to_string(), Value::Direction(up))],
+        }),
+        "fields: {:?}",
+        data.fields
+    );
+}
+
+/// B21 (κ #9649): the retired String spelling is a check-time type error
+/// naming the enum, not an eval-time decode failure.
+#[test]
+fn a_string_pressure_direction_is_a_check_error() {
+    const SOURCE: &str = r#"
+structure def StringPressure {
+    let pressure = PressureLoad(direction: "normal")
+}
+"#;
+
+    let compiled = compile_source_with_stdlib(SOURCE);
+    let errors = collect_errors(&compiled.diagnostics);
+    let [error] = errors.as_slice() else {
+        panic!("expected exactly one Error, got {errors:?}");
+    };
+    assert_eq!(
+        error.code,
+        Some(DiagnosticCode::ArgTypeMismatch),
+        "{error:?}"
+    );
+    assert!(
+        error.message.contains("PressureDirection"),
+        "the Error must name PressureDirection: {:?}",
+        error.message
+    );
+}
+
+/// The dotted `PressureDirection.Normal` spelling checks clean.
+#[test]
+fn a_dotted_normal_pressure_direction_checks_clean() {
+    const SOURCE: &str = r#"
+structure def DottedPressure {
+    let pressure = PressureLoad(direction: PressureDirection.Normal)
+}
+"#;
+
+    let compiled = compile_source_with_stdlib(SOURCE);
+    let errors = collect_errors(&compiled.diagnostics);
+    assert!(errors.is_empty(), "got errors: {errors:?}");
 }
 
 /// task 3544 step-1: member-access chain `self.pressure.magnitude` reads
 /// through the `PressureLoad` structure instance and resolves to
-/// `Value::Real(0.0)` (the default declared in the structure def).
+/// `0Pa` (the default declared in the structure def).
 #[test]
 fn pressure_load_member_access_magnitude() {
     const SOURCE: &str = r#"
@@ -143,8 +223,11 @@ structure def PressureLoadMag {
 
     assert_eq!(
         mag,
-        &Value::Real(0.0),
-        "self.pressure.magnitude must resolve to Value::Real(0.0); got {mag:?}"
+        &Value::Scalar {
+            si_value: 0.0,
+            dimension: DimensionVector::PRESSURE,
+        },
+        "self.pressure.magnitude must resolve to 0Pa; got {mag:?}"
     );
 }
 
@@ -199,20 +282,22 @@ structure def BadUsage {
 "#;
 
     let compiled = compile_source_with_stdlib(SOURCE);
-    // task 5302 α: ctor-site trait conformance (the `sub =` path) now emits at
-    // Severity::Warning under the CTOR_FIELD_CONFORMANCE_SEVERITY knob, not Error.
-    // Filter warnings (was collect_errors). Diagnostic code/message unchanged.
-    let warnings: Vec<_> = compiled
+    // Ctor-site trait conformance (the `sub =` path) emits at the
+    // CTOR_FIELD_CONFORMANCE_SEVERITY knob. Task 5302 α downgraded that knob to
+    // Warning and this filter moved off `collect_errors` to match; task 5306 δ
+    // flipped it back to Error, so this reverts to the pre-5302 form. The
+    // diagnostic's code and message were unchanged by both moves.
+    let errors: Vec<_> = compiled
         .diagnostics
         .iter()
-        .filter(|d| d.severity == Severity::Warning)
+        .filter(|d| d.severity == Severity::Error)
         .collect();
     assert!(
-        warnings
+        errors
             .iter()
             .any(|d| d.message.contains("does not conform to trait") && d.message.contains("Load")),
         "NotALoad must be rejected for a Load-typed param with a 'does not conform \
-         to trait Load' warning (empty-marker trait still enforces nominal identity); \
-         got warnings: {warnings:?}"
+         to trait Load' error (empty-marker trait still enforces nominal identity); \
+         got errors: {errors:?}"
     );
 }

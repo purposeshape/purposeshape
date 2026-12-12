@@ -11,28 +11,42 @@ module symmetry_mirror
 //
 //   `mirror` returns a REFLECTED COPY. It does not move, consume or extend the
 //   original, so the result must be unioned back in to get a symmetric part.
-//   Measured: volume(arm) = volume(mirror(arm, ...)) = 1e-6 m^3 and
-//   volume(union(arm, mirror(arm, ...))) = 2e-6 m^3 — a copy, not a pattern
-//   that includes its seed.
+//   Measured on THIS file's `arm` (a 40x8x8mm box, so 2.56e-6 m^3):
+//   volume(arm) = volume(arm_mirrored) = 2.56e-6 m^3 and volume(arms) =
+//   5.12e-6 m^3 — a copy, not a pattern that includes its seed. The doubling
+//   is what makes it a copy; it only shows up because `arm` is translated
+//   clear of the mirror plane. Mirror a solid that STRADDLES the plane and the
+//   union lands back on itself — `box` is origin-centred, so an untranslated
+//   `box` mirrored across `plane_yz(0mm)` unions to its own volume, unchanged.
 //
 //   Two call forms, and only two:
-//     * plane-value (2 args): mirror(g, plane_yz(0mm))     <- prefer this
-//     * scalar      (7 args): mirror(g, ox,oy,oz, nx,ny,nz)
-//   Any other arity is a compile diagnostic:
-//     "mirror() expects 7 arguments (scalar) or 2 (plane-value), got N".
+//     * plane-value     (2 args): mirror(g, plane_yz(0mm))     <- prefer this
+//     * point-direction (3 args): mirror(g, point3(ox, oy, oz), dir(nx, ny, nz))
+//   Any other arity is a compile diagnostic naming both:
+//     "mirror() expects 2 or 3 arguments: mirror(geo, plane) or
+//      mirror(geo, point3(x, y, z), dir(x, y, z)), got N".
 //
-//   In the 7-arg form the ORIGIN components must be dimensioned Lengths while
-//   the NORMAL components stay bare dimensionless numbers:
-//       mirror(g, 0mm, 0mm, 0mm, 1, 0, 0)     // correct
-//       mirror(g,   0,   0,   0, 1, 0, 0)     // WRONG — bare-0 origin
-//   The wrong form yields "mirror: ox argument expects Length, got Int; pass a
-//   dimensioned length such as `5mm`" and then a hard geometry-compile error
-//   ("missing or non-Length argument 'ox' for mirror").
+//   In the 3-arg form the ORIGIN is a `point3` of dimensioned Lengths and the
+//   NORMAL is a Direction:
+//       mirror(g, point3(0mm, 0mm, 0mm), dir(1, 0, 0))     // correct
+//       mirror(g, point3(0, 0, 0), dir(1, 0, 0))           // WRONG — bare-0 origin
+//   The wrong form is rejected when the origin is read, which happens when the
+//   geometry is realized, so `reify check`, `reify eval` and `reify build` all
+//   reject it and exit 1: one error per component ("mirror: origin.x argument
+//   expects Length, got Int; pass a dimensioned length such as `5mm`", then
+//   the same for origin.y and origin.z), then "failed to compile geometry
+//   operation: missing or non-Length argument 'origin.x' for mirror". A normal
+//   that is not a Direction, such as `vec3(1, 0, 0)`, is rejected earlier, at
+//   compile time.
 //
-//   TRAP: that error does NOT appear under `reify check` — check reports "All
-//   constraints satisfied" on the bare-0 form. It only surfaces at `reify eval`
-//   / build time. A green check is not evidence that a geometry call's argument
-//   dimensions are right.
+//   TRAP: the bare origin above, and the decoded-value route
+//   `mirror(g, plane_yz(0))` (whose error names `plane_yz: offset` instead),
+//   both make `reify check` exit 1, yet check still prints "All constraints
+//   satisfied." underneath the errors. Read check's stderr and exit status,
+//   never that trailing verdict line alone, which speaks for the constraints
+//   only. The exit 1 is the contract: INV-SF-2 in
+//   docs/legibility/design-invariants.md makes any Error-severity diagnostic
+//   fail the command.
 //
 //   Plane constructors: plane_xy(z), plane_xz(y), plane_yz(x) — each takes
 //   EXACTLY ONE offset argument, naming the axis the plane spans (so the
@@ -40,9 +54,22 @@ module symmetry_mirror
 //   generic `plane(...)`.
 //
 //   TRAP: these datum constructors are arity-blind at the type level, so a
-//   wrong-arity `plane_yz(0mm, 0mm)` is NOT a compile error — it evaluates to
-//   `undef` with no diagnostic at check time, and any geometry built on it
-//   silently fails downstream. Same for `point3`/`axis_*`. Count the arguments.
+//   wrong-arity `plane_yz(0mm, 0mm)` is NOT a compile error, and NOTHING names
+//   the arity — it evaluates to `undef` silently. The diagnostic you get comes
+//   from the CONSUMER instead, one level out:
+//       mirror(g, plane_yz(0mm, 0mm))
+//           -> error: failed to compile geometry operation: mirror: expected a
+//              Plane value, got undef
+//       circular_pattern(g, axis_z(vec3(0mm,0mm,0mm)), 4, 360deg)
+//           -> error: failed to compile geometry operation: circular_pattern:
+//              expected an Axis value, got undef
+//   Both `reify check` and `reify eval` exit 1, and check again prints "All
+//   constraints satisfied." underneath, as above. Same for `point3`:
+//   `axis_z(point3(0mm, 0mm))` produces the same "expected an Axis value, got
+//   undef" from `circular_pattern`, because the `undef` propagates up the whole
+//   chain and only the outermost consumer speaks. So the error names the op
+//   that CONSUMED the `undef`, never the miscounted call that produced it.
+//   Count the arguments.
 
 structure def SymmetryMirror {
     param arm_len   : Length = 40mm
@@ -64,8 +91,8 @@ structure def SymmetryMirror {
     let hub  = cylinder_centered(hub_r, arm_width)
     let body = union(arms, hub)
 
-    // The equivalent 7-arg scalar form: dimensioned origin, bare normal.
-    let arm_mirrored_scalar = mirror(arm, 0mm, 0mm, 0mm, 1, 0, 0)
+    // The equivalent 3-arg form: a point3 origin of Lengths, a Direction normal.
+    let arm_mirrored_point_dir = mirror(arm, point3(0mm, 0mm, 0mm), dir(1, 0, 0))
 
     constraint arm_len > arm_width
     constraint arm_width > 1mm

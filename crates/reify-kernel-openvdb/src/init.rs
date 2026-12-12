@@ -7,7 +7,7 @@
 //! misleading `"is not a FloatGrid"` error from
 //! `cpp/openvdb_wrapper.cpp::read_vdb_grid_ffi`.
 //!
-//! All cfg(has_openvdb) entry points that touch OpenVDB I/O — `OpenVdbKernel::new()`
+//! All entry points that touch OpenVDB I/O — `OpenVdbKernel::new()`
 //! and the `read_vdb_file` body in `ingest.rs` — call [`ensure_initialized`]
 //! before reaching the FFI. The `OnceLock` guards idempotence so the cost of
 //! repeated calls from kernel-mediated paths is one cached-cell branch.
@@ -16,8 +16,6 @@
 //! source comment), but channelling all callers through a single OnceLock
 //! lets future contributors trace init-ordering bugs to one location instead
 //! of every `OpenVdbKernel::new()` / `read_vdb_file` call site.
-//!
-//! Only compiled when `cfg(has_openvdb)` is set.
 
 use std::sync::OnceLock;
 

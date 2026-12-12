@@ -11,8 +11,9 @@
 //! # Performance
 //!
 //! This is a v0.4-T1 *shippable skeleton*: per-voxel work in the inner
-//! loop performs two `gradient_at_world` calls (12 trilinear samples
-//! each) plus a bidirectional walk of up to `4 × max_thickness_voxels`
+//! loop performs two `gradient_at_world` calls (a centre sample plus a
+//! ±½-spacing probe pair per axis, each a trilinear sample) plus a
+//! bidirectional walk of up to `4 × max_thickness_voxels`
 //! trilinear samples. At PRD-realistic 256³ grids (~16 M voxels) the
 //! cost is on the order of `O(N³ · max_thickness_voxels)` trilinear
 //! interpolations. The current narrow-band-filtered slab/sphere
@@ -33,7 +34,9 @@
 
 use reify_ir::value::SampledField;
 
+use crate::grid::{normalize3, sample_at_index};
 use crate::grid_validation::{GridValidationError, validate_regular3d};
+use crate::walk_direction::medial_walk_direction;
 
 /// Sparse voxel mask: indices `(i, j, k)` of every voxel tagged as medial
 /// by [`compute_medial_mask`].
@@ -95,10 +98,36 @@ pub struct MedialOptions {
     /// with `|φ(v)| > narrow_band_half_width_voxels × spacing` are
     /// excluded from the inner loop, emulating OpenVDB's sparse
     /// active-voxel iterator on top of a dense `SampledField`.
-    /// Default `3.0` covers the smallest medial axis at the PRD's
-    /// `thickness/3` voxel-size default (smallest medial slab is 3
-    /// voxels thick → half-width 1.5; 3 leaves headroom for
-    /// gradient-stencil sampling at the boundary voxels).
+    ///
+    /// **This field sets the extractor's UPPER resolution edge.** A
+    /// wall's medial plane sits at `|φ| = half-thickness`, so the band
+    /// filter (step (a) of [`compute_medial_mask`]'s voxel loop) admits it only while
+    ///
+    /// ```text
+    /// voxels-per-thickness ≤ 2 × narrow_band_half_width_voxels
+    /// ```
+    ///
+    /// — 6 voxels per thickness at the default `3.0`. Refining past
+    /// that edge does not improve the measurement, it destroys it, and
+    /// silently: the filter runs BEFORE `medial_walk_direction`, so
+    /// #7527's ridge fallback never gets the chance to rescue a
+    /// dropped mid-plane voxel.
+    ///
+    /// The field is bounded BELOW by its producer, which this crate
+    /// cannot see: `reify-kernel-openvdb` will not build a grid coarser
+    /// than `MIN_FEATURE_VOXELS_ACROSS` voxels across the thinnest
+    /// feature, so `2 × nb` must stay ≥ that constant or no grid the
+    /// producer serves is measurable at all. **Do not lower this field
+    /// to "re-match" a voxel-size default** without re-checking that.
+    ///
+    /// Derivation, measured basis and the unclosed producer-side gap
+    /// are owned by the 2026-09-18 update in
+    /// `docs/prds/v0_4/structural-analysis-shells.md`. Pinned by
+    /// `tests/medial_resolution_window.rs` (the upper edge, which also
+    /// reproduces the measurement) and
+    /// `crates/reify-eval/tests/harness_kernel_realization/shell_voxel_resolution_window.rs`
+    /// (the cross-crate bracket — named in prose only, since this crate
+    /// deliberately carries no kernel/eval dependency).
     pub narrow_band_half_width_voxels: f64,
     /// Surface-patch distinctness threshold on the dot product of the
     /// SDF gradients sampled at the two surface-hit points. The
@@ -141,69 +170,10 @@ impl Default for MedialOptions {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MedialError {
-    /// A structural validation error produced by the shared
-    /// [`crate::grid_validation::validate_regular3d`] check. Covers
-    /// unsupported grid kind, axis-vector length mismatch, and empty
-    /// axis-grid — see [`GridValidationError`] variants for details.
+    /// The input grid violates the shared Regular3D structural invariant set
+    /// checked by [`crate::grid_validation::validate_regular3d`]; see
+    /// [`GridValidationError`] for the conditions.
     GridValidation(GridValidationError),
-    /// A per-axis geometry invariant is violated. Covers two related
-    /// classes of caller-side construction error:
-    ///
-    /// - **Non-positive / non-finite spacing** (`!(spacing > 0.0 &&
-    ///   spacing.is_finite())`): zero → divide-by-zero in
-    ///   `sample_at_world`; negative → flipped index direction in
-    ///   trilinear interpolation; NaN or ±Inf → NaN propagation through
-    ///   fractional-index math. The `is_finite` guard in `sample_at_world`
-    ///   would silently discard all of these as OOB rather than surfacing
-    ///   them as a typed error.
-    /// - **Inverted bounds** (`bounds_min > bounds_max`): `world_at_index`
-    ///   and `sample_at_world` produce geometrically nonsensical results;
-    ///   the `is_finite` guard masks them as OOB. (Equal bounds —
-    ///   zero-extent axis — is allowed: a 1-voxel axis is a valid
-    ///   degenerate-but-legal configuration.)
-    ///
-    /// Carries all four per-axis data fields so callers (and the Display
-    /// impl) can determine which condition fired without sub-enum
-    /// scaffolding.
-    InvalidAxisGeometry {
-        /// Index of the offending axis (0/1/2 for x/y/z).
-        axis: usize,
-        /// The `spacing` value on the offending axis.
-        spacing: f64,
-        /// The `bounds_min` value on the offending axis.
-        bounds_min: f64,
-        /// The `bounds_max` value on the offending axis.
-        bounds_max: f64,
-    },
-    /// The flat `data` vector length does not match `nx * ny * nz`
-    /// (where `nx/ny/nz = axis_grids[i].len()`). Defends the inner
-    /// triple-nested loop's `sample_at_index` (`data[i*nj*nk + j*nk + k]`)
-    /// from a caller-side construction error that would otherwise produce
-    /// an opaque out-of-bounds panic mid-iteration.
-    DataLengthMismatch {
-        /// The required flat-data length: `nx * ny * nz`.
-        expected: usize,
-        /// The actual length of `sdf.data`.
-        found: usize,
-    },
-    /// The product `nx * ny * nz` (where `nx/ny/nz = axis_grids[i].len()`)
-    /// overflows `usize` when computing the expected flat-data length.
-    ///
-    /// Defends the `DataLengthMismatch` check (and downstream `data[i*nj*nk
-    /// + j*nk + k]` indexing) from a wrapped-product false-positive: without
-    /// this variant, an overflow would fall back to `unwrap_or(usize::MAX)`
-    /// and surface as a spurious `DataLengthMismatch { expected: usize::MAX,
-    ///   found: actual }` — a confusing sentinel that lies about which condition
-    /// fired. The dedicated variant carries the actual extent values so
-    /// callers can report precisely why the product cannot fit in `usize`.
-    AxisExtentsOverflow {
-        /// Length of `axis_grids[0]`.
-        nx: usize,
-        /// Length of `axis_grids[1]`.
-        ny: usize,
-        /// Length of `axis_grids[2]`.
-        nz: usize,
-    },
 }
 
 impl From<GridValidationError> for MedialError {
@@ -216,58 +186,6 @@ impl std::fmt::Display for MedialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MedialError::GridValidation(inner) => write!(f, "compute_medial_mask: {inner}"),
-            MedialError::InvalidAxisGeometry {
-                axis,
-                spacing,
-                bounds_min,
-                bounds_max,
-            } => {
-                let sp_bad = !(spacing.is_finite() && *spacing > 0.0);
-                let bn_bad =
-                    !bounds_min.is_finite() || !bounds_max.is_finite() || bounds_min > bounds_max;
-                match (sp_bad, bn_bad) {
-                    (true, true) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis} has invalid spacing {spacing} \
-                         AND invalid bounds (bounds_min={bounds_min}, bounds_max={bounds_max}): \
-                         spacing must be finite and positive; \
-                         bounds must be finite and non-inverted"
-                    ),
-                    (true, false) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis} has invalid spacing {spacing}: \
-                         spacing must be finite and positive (got {spacing}); \
-                         bounds_min={bounds_min}, bounds_max={bounds_max}"
-                    ),
-                    (false, true) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis} has invalid bounds: \
-                         bounds_min={bounds_min}, bounds_max={bounds_max} \
-                         (bounds must be finite and bounds_min ≤ bounds_max; \
-                         spacing={spacing})"
-                    ),
-                    (false, false) => write!(
-                        f,
-                        "Regular3D SampledField axis {axis}: no violation detected \
-                         (spacing={spacing}, bounds_min={bounds_min}, \
-                         bounds_max={bounds_max}) \
-                         — variant was constructed outside the validator"
-                    ),
-                }
-            }
-            MedialError::DataLengthMismatch { expected, found } => write!(
-                f,
-                "Regular3D SampledField data length mismatch: \
-                 expected {expected} values (nx*ny*nz) but found {found} \
-                 (caller-side construction error: flat data does not match axis grid extents)"
-            ),
-            MedialError::AxisExtentsOverflow { nx, ny, nz } => write!(
-                f,
-                "Regular3D SampledField axis extents nx={nx}, ny={ny}, nz={nz} \
-                 overflow usize when computing the flat data length nx*ny*nz \
-                 (caller-side construction error: axis grid lengths are individually valid \
-                 but their product cannot fit in usize)"
-            ),
         }
     }
 }
@@ -361,7 +279,7 @@ where
 ///
 /// The explicit `h` parameter (voxel spacing, typically `min(sdf.spacing)`) is
 /// the resolution floor used for the `BelowResolution` branch.  The eval
-/// binding (`Engine::measure_min_wall`, task δ) derives `h` from the realized
+/// binding (`Engine::measure_thickness_pair`) derives `h` from the realized
 /// grid's own spacing, decoupling this function from any external voxelisation
 /// default.
 ///
@@ -388,6 +306,10 @@ pub fn min_wall_thickness(
     sdf: &SampledField,
     h: f64,
 ) -> Result<MinWallThickness, MedialError> {
+    // Validate before the spacing reads below; compute_medial_mask validates
+    // again inside medial_min_scalar, which keeps it self-guarding.
+    validate_regular3d(sdf)?;
+
     // Walk parameters via shared walk_params() helper — guaranteed to stay
     // in sync with compute_medial_mask (eliminates the hand-copy drift risk).
     let options = MedialOptions::default();
@@ -395,14 +317,29 @@ pub fn min_wall_thickness(
     let (max_steps, walk_step, _max_walk_dist) = walk_params(min_spacing, &options);
 
     match medial_min_scalar(sdf, |idx| {
-        // World coordinate and normalised gradient for this medial voxel.
+        // World coordinate and walk direction for this medial voxel. The walk
+        // direction is decided here a SECOND time (this path re-walks the mask
+        // rather than caching compute_medial_mask's distances — see the
+        // Performance note above), so it MUST be decided the same way: both
+        // sites go through `medial_walk_direction`.
+        //
+        // `gradient_at_index` is the gradient source because this path has no
+        // precomputed gradient grid to draw on; `phi` likewise has no cached
+        // source here, so unlike `compute_medial_mask` this site reads it.
         let world = world_at_index(sdf, idx);
+        let phi = sample_at_index(sdf, idx);
         let grad_raw = gradient_at_index(sdf, idx);
-        let g = normalize3(grad_raw)?; // None → skip (degenerate gradient)
-        // Bidirectional walk: d⁺ + d⁻ for this voxel.
+        // None → skip: neither a usable gradient nor an interior ridge axis.
+        let walk = medial_walk_direction(sdf, idx, phi, grad_raw)?;
+        // Bidirectional walk: d⁺ + d⁻ for this voxel. None → skip.
         let (d_plus, d_minus, _, _) =
-            bidirectional_distances(sdf, world, g, max_steps, walk_step)?; // None → skip
-        let sum = d_plus + d_minus;
+            bidirectional_distances(sdf, world, walk.direction, max_steps, walk_step)?;
+        // Converted from a distance along the walk direction to a PERPENDICULAR
+        // thickness. The ridge fallback walks a grid axis, which crosses an
+        // oblique medial plane diagonally and would otherwise over-read the
+        // wall by up to √3× — the reverse of this measure's documented
+        // conservative-lower-bound bias.
+        let sum = (d_plus + d_minus) * walk.normal_cosine;
         sum.is_finite().then_some(sum)
     })? {
         None => Ok(MinWallThickness::NoMeasurement),
@@ -468,7 +405,7 @@ pub enum MinFeatureSize {
 ///
 /// The explicit `h` parameter (voxel spacing, typically `min(sdf.spacing)`) is
 /// the resolution floor used for the `BelowResolution` branch.  The eval
-/// binding (`Engine::measure_min_feature`, task ε) derives `h` from the
+/// binding (`Engine::measure_thickness_pair`) derives `h` from the
 /// realized grid's own spacing.
 ///
 /// # Returns
@@ -533,62 +470,28 @@ fn walk_params(min_spacing: f64, options: &MedialOptions) -> (usize, f64, f64) {
 /// tag the voxel as medial iff (a) `|d⁺ − d⁻| / max(d⁺, d⁻) <
 /// distance_tolerance` AND (b) the gradients sampled at the two hit
 /// points are roughly antiparallel (`g_a · g_b < normal_antiparallel_threshold`).
+///
+/// At a voxel the medial surface passes exactly through, the central
+/// difference cancels by symmetry and carries no direction; there the walk
+/// direction comes instead from the one-sided ridge axis (see
+/// [`crate::walk_direction`]).
 pub fn compute_medial_mask(
     sdf: &SampledField,
     options: &MedialOptions,
 ) -> Result<MedialMask, MedialError> {
-    // (1) Structural Regular3D validation: kind, axis-vector lengths, non-empty
-    // axis grids. The `?` converts GridValidationError → MedialError via the
-    // From impl above, preserving the existing variant names and PartialEq
-    // contract for all callers.
+    // Structural Regular3D validation (kind, axis-vector lengths, non-empty
+    // axes, axis geometry, flat-data length). The `?` wraps the error in
+    // MedialError::GridValidation via the From impl above.
     validate_regular3d(sdf)?;
 
-    // (2) Geometry validity: spacing must be finite and positive, and
-    // bounds must not be inverted. Safe here because validate_regular3d
-    // confirmed all axis vectors have length 3, so sdf.spacing[axis] /
-    // sdf.bounds_min[axis] / sdf.bounds_max[axis] are all in-bounds.
-    //
-    // Spacing rule — rejects zero (divide-by-zero in sample_at_world),
-    // negative (flipped index direction), NaN and +Inf (NaN propagation
-    // through fractional-index math). The single predicate
-    // `is_finite() && > 0.0` covers all four classes.
-    //
-    // Bound rule — rejects non-finite bounds (NaN bounds bypass the
-    // `bmin > bmax` comparison via IEEE-754 false return) and inverted
-    // bounds (geometrically inverted grid). Equal bounds (zero-extent,
-    // single-voxel axis) is explicitly allowed because the existing
-    // doctest and one_voxel_field fixture both use that configuration.
-    //
-    // Both failures produce the same variant because they arise from
-    // the same root cause (corrupt axis geometry) and both have the
-    // same symptom (sample_at_world's is_finite guard silently masking
-    // the corruption as OOB).
-    for axis in 0..3 {
-        let sp = sdf.spacing[axis];
-        let bmin = sdf.bounds_min[axis];
-        let bmax = sdf.bounds_max[axis];
-        if !(sp.is_finite() && sp > 0.0 && bmin.is_finite() && bmax.is_finite() && bmin <= bmax) {
-            return Err(MedialError::InvalidAxisGeometry {
-                axis,
-                spacing: sp,
-                bounds_min: bmin,
-                bounds_max: bmax,
-            });
-        }
-    }
-
+    // Safe: validate_regular3d proved every axis vector has length 3, every
+    // axis grid is non-empty, and `data.len() == nx * ny * nz`.
     let spacing = [sdf.spacing[0], sdf.spacing[1], sdf.spacing[2]];
     let origin = [sdf.bounds_min[0], sdf.bounds_min[1], sdf.bounds_min[2]];
 
     let nx = sdf.axis_grids[0].len();
     let ny = sdf.axis_grids[1].len();
     let nz = sdf.axis_grids[2].len();
-
-    // (3) Validate the flat data vector covers exactly nx*ny*nz voxels.
-    // Delegates to `validate_flat_data_length` which handles both overflow
-    // (returns AxisExtentsOverflow) and size mismatch (returns
-    // DataLengthMismatch), replacing the old unwrap_or(usize::MAX) sentinel.
-    validate_flat_data_length(nx, ny, nz, sdf.data.len())?;
 
     // Narrow band threshold uses the smallest axis spacing so that
     // anisotropic grids still cover the full thickness band.
@@ -600,8 +503,8 @@ pub fn compute_medial_mask(
     let (max_steps, walk_step, max_walk_dist) = walk_params(min_spacing, options);
 
     // Pre-compute the per-voxel gradient once before the main loop.
-    // Avoids repeating the 6-sample central-difference stencil inside
-    // the hot path; the lookup is O(1) via i*ny*nz + j*nz + k.
+    // Avoids repeating the finite-difference stencil inside the hot
+    // path; the lookup is O(1), laid out as `SampledField::flat_index_3d`.
     let gradient_grid = precompute_gradient_grid(sdf, band_width);
 
     // Parallel outer (i-axis) loop.
@@ -655,7 +558,9 @@ pub fn compute_medial_mask(
                                 continue;
                             }
 
-                            // (b) gradient at the voxel; reject degenerate.
+                            // (b) walk direction at the voxel; reject voxels
+                            // that offer neither a usable gradient nor a
+                            // ridge axis.
                             //
                             // Invariant: `precompute_gradient_grid` only computes
                             // slots where |φ| ≤ band_width; out-of-band slots are
@@ -671,13 +576,20 @@ pub fn compute_medial_mask(
                                 "gradient cache indexed for out-of-band voxel: \
                                  |phi|={phi} > band_width={band_width}"
                             );
-                            let grad = gradient_grid_ref[i * ny * nz + j * nz + k];
-                            let gnorm =
-                                (grad[0] * grad[0] + grad[1] * grad[1] + grad[2] * grad[2]).sqrt();
-                            if gnorm < GRADIENT_EPSILON {
+                            let grad = gradient_grid_ref[sdf.flat_index_3d([i, j, k])];
+                            // `phi` is handed on rather than re-read, so the
+                            // ridge fallback's interior test is made on the very
+                            // value the band filter and debug_assert above gate.
+                            let Some(walk) = medial_walk_direction(sdf, [i, j, k], phi, grad)
+                            else {
                                 continue;
-                            }
-                            let g = [grad[0] / gnorm, grad[1] / gnorm, grad[2] / gnorm];
+                            };
+                            // `.direction` only: the equality test below stays
+                            // in the walk-axis metric deliberately, so this
+                            // mask can only ever GROW. Correcting it would be
+                            // a no-op anyway — see `walk_direction`'s
+                            // "Walking an axis, measuring a perpendicular".
+                            let g = walk.direction;
 
                             // (c) bidirectional ray walk from the voxel's
                             // world coordinate in ±g, with sub-voxel
@@ -690,15 +602,16 @@ pub fn compute_medial_mask(
                             };
 
                             // (d) gradient at each surface hit; reject if
-                            // either is degenerate (we cannot make a
+                            // either is unknown (the hit point is off the
+                            // grid) or degenerate (we cannot make a
                             // distinctness call without two well-defined
                             // normals).
-                            let gp_raw = gradient_at_world(sdf, hit_plus);
-                            let gm_raw = gradient_at_world(sdf, hit_minus);
-                            let Some(gp) = normalize3(gp_raw) else {
+                            let Some(gp) = gradient_at_world(sdf, hit_plus).and_then(normalize3)
+                            else {
                                 continue;
                             };
-                            let Some(gm) = normalize3(gm_raw) else {
+                            let Some(gm) = gradient_at_world(sdf, hit_minus).and_then(normalize3)
+                            else {
                                 continue;
                             };
 
@@ -779,12 +692,6 @@ pub fn compute_medial_mask(
     })
 }
 
-/// Floor on `‖∇φ‖` below which the voxel's gradient is treated as
-/// degenerate and the voxel is skipped. Catches the central-difference
-/// zero at exact-medial points (where the SDF gradient is genuinely
-/// undefined) and at flat-interior voxels far from the surface.
-pub(crate) const GRADIENT_EPSILON: f64 = 1e-6;
-
 /// Floor on `|φ|` for treating an SDF sample as bit-exact zero in the
 /// zero-crossing walk. Used both to short-circuit the walk when a
 /// stepped sample lands exactly on the surface (a real possibility
@@ -795,37 +702,6 @@ pub(crate) const GRADIENT_EPSILON: f64 = 1e-6;
 /// numerically consistent avoids a class of "exact-zero comparison"
 /// fragility issues.
 pub(crate) const ZERO_PHI_EPSILON: f64 = 1e-30;
-
-/// Check that `data_len == nx * ny * nz`; see [`MedialError::AxisExtentsOverflow`]
-/// for the overflow path and [`MedialError::DataLengthMismatch`] for the mismatch path.
-fn validate_flat_data_length(
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    data_len: usize,
-) -> Result<(), MedialError> {
-    let expected = nx
-        .checked_mul(ny)
-        .and_then(|p| p.checked_mul(nz))
-        .ok_or(MedialError::AxisExtentsOverflow { nx, ny, nz })?;
-    if data_len != expected {
-        return Err(MedialError::DataLengthMismatch {
-            expected,
-            found: data_len,
-        });
-    }
-    Ok(())
-}
-
-/// Look up `φ` at integer voxel indices `[i, j, k]`. Assumes
-/// row-major axis-0-outermost layout (matches
-/// [`SampledField::data`]).
-pub(crate) fn sample_at_index(sdf: &SampledField, idx: [usize; 3]) -> f64 {
-    let [i, j, k] = idx;
-    let nj = sdf.axis_grids[1].len();
-    let nk = sdf.axis_grids[2].len();
-    sdf.data[i * nj * nk + j * nk + k]
-}
 
 /// Convert integer voxel indices to world coordinates via
 /// `bounds_min[i] + idx[i] * spacing[i]`. Pulls from `axis_grids`
@@ -905,54 +781,35 @@ pub(crate) fn sample_at_world(sdf: &SampledField, world: [f64; 3]) -> Option<f64
     Some(c0 * (1.0 - tz) + c1 * tz)
 }
 
-/// Central-difference gradient at integer voxel indices, falling
-/// back to forward/backward differences at boundaries. Returns the
-/// raw gradient (not normalized).
+/// Gradient at integer voxel indices from each axis's grid neighbours, by
+/// the boundary rule [`finite_difference`] states: central in the interior,
+/// one-sided at a grid face, flat along a single-sample axis. Returns the raw
+/// gradient (not normalized).
 pub(crate) fn gradient_at_index(sdf: &SampledField, idx: [usize; 3]) -> [f64; 3] {
-    let [i, j, k] = idx;
-    let nx = sdf.axis_grids[0].len();
-    let ny = sdf.axis_grids[1].len();
-    let nz = sdf.axis_grids[2].len();
-    let dx = sdf.spacing[0];
-    let dy = sdf.spacing[1];
-    let dz = sdf.spacing[2];
-
-    let gx = if nx == 1 {
-        0.0
-    } else if i == 0 {
-        (sample_at_index(sdf, [1, j, k]) - sample_at_index(sdf, [0, j, k])) / dx
-    } else if i == nx - 1 {
-        (sample_at_index(sdf, [nx - 1, j, k]) - sample_at_index(sdf, [nx - 2, j, k])) / dx
-    } else {
-        (sample_at_index(sdf, [i + 1, j, k]) - sample_at_index(sdf, [i - 1, j, k])) / (2.0 * dx)
+    let centre = sample_at_index(sdf, idx);
+    let component = |axis: usize| {
+        let len = sdf.axis_grids[axis].len();
+        finite_difference(len, centre, sdf.spacing[axis], |steps| {
+            let n = idx[axis].checked_add_signed(steps).filter(|&n| n < len)?;
+            let mut at = idx;
+            at[axis] = n;
+            Some(sample_at_index(sdf, at))
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "axis {axis} of length {len}: index {idx:?} has no on-grid neighbour \
+                 (an index on a multi-sample axis must have one on at least one side)"
+            )
+        })
     };
-    let gy = if ny == 1 {
-        0.0
-    } else if j == 0 {
-        (sample_at_index(sdf, [i, 1, k]) - sample_at_index(sdf, [i, 0, k])) / dy
-    } else if j == ny - 1 {
-        (sample_at_index(sdf, [i, ny - 1, k]) - sample_at_index(sdf, [i, ny - 2, k])) / dy
-    } else {
-        (sample_at_index(sdf, [i, j + 1, k]) - sample_at_index(sdf, [i, j - 1, k])) / (2.0 * dy)
-    };
-    let gz = if nz == 1 {
-        0.0
-    } else if k == 0 {
-        (sample_at_index(sdf, [i, j, 1]) - sample_at_index(sdf, [i, j, 0])) / dz
-    } else if k == nz - 1 {
-        (sample_at_index(sdf, [i, j, nz - 1]) - sample_at_index(sdf, [i, j, nz - 2])) / dz
-    } else {
-        (sample_at_index(sdf, [i, j, k + 1]) - sample_at_index(sdf, [i, j, k - 1])) / (2.0 * dz)
-    };
-    [gx, gy, gz]
+    [component(0), component(1), component(2)]
 }
 
-/// Pre-compute a dense gradient grid: one `[f64; 3]` entry per voxel,
-/// laid out row-major as `grid[i*ny*nz + j*nz + k]` matching the
-/// `SampledField::data` convention.
+/// Pre-compute a dense gradient grid: one `[f64; 3]` entry per voxel, at
+/// the voxel's [`SampledField::flat_index_3d`].
 ///
 /// **Gated semantics.** The layout is still dense (one slot per voxel;
-/// O(1) lookup via `i*ny*nz + j*nz + k`).
+/// O(1) lookup via `flat_index_3d`).
 ///
 /// - **In-band slots** (`|φ(v)| ≤ band_width`) equal
 ///   `gradient_at_index(sdf, [i, j, k])` exactly (bit-for-bit, same
@@ -963,8 +820,8 @@ pub(crate) fn gradient_at_index(sdf: &SampledField, idx: [usize; 3]) -> [f64; 3]
 ///   is never read by downstream logic.
 ///
 /// **Cost rationale.** Each out-of-band voxel costs one extra
-/// `sample_at_index` call (a single array index) and skips the 6-sample
-/// central-difference stencil (`gradient_at_index`). In typical fixtures
+/// `sample_at_index` call (a single array index) and skips the
+/// finite-difference stencil (`gradient_at_index`). In typical fixtures
 /// ~95% of voxels are out-of-band, so the gate yields a substantial
 /// saving.
 ///
@@ -980,8 +837,8 @@ pub(crate) fn gradient_at_index(sdf: &SampledField, idx: [usize; 3]) -> [f64; 3]
 /// Pass `f64::INFINITY` to disable the gate and compute every slot
 /// (useful for testing the strict-equality contract on all voxels).
 ///
-/// **Index formula.** The formula `i*nj*nk + j*nk + k` is identical to
-/// [`sample_at_index`]'s layout so cache reads in the main loop are
+/// **Index formula.** The cache is laid out as the field's own data,
+/// [`SampledField::flat_index_3d`], so cache reads in the main loop are
 /// cache-line-friendly for the innermost (k) sweep.
 ///
 /// Memory cost at 256³ is ~384 MB (16 M voxels × 24 B); flagged for
@@ -1002,9 +859,12 @@ pub(crate) fn precompute_gradient_grid(sdf: &SampledField, band_width: f64) -> V
     //
     // `i_indices.chunks(chunk_size)` and `grid.chunks_mut(chunk_size*ny*nz)`
     // are zipped: the k-th i-chunk pairs with the k-th sub-slice, which are
-    // non-overlapping by the guarantee of `chunks_mut`. Each `dst` borrow is
-    // valid for the scope lifetime (≤ lifetime of `grid`), and
-    // `&mut [[f64;3]]: Send` (since `[f64;3]: Send + Sync`).
+    // non-overlapping by the guarantee of `chunks_mut`. The sub-slice holds
+    // exactly its chunk's slots because `flat_index_3d` puts axis 0
+    // outermost: each i owns the `ny*nz` contiguous slots starting at
+    // `flat_index_3d([i, 0, 0])`. Each `dst` borrow is valid for the scope
+    // lifetime (≤ lifetime of `grid`), and `&mut [[f64;3]]: Send` (since
+    // `[f64;3]: Send + Sync`).
     //
     // Determinism: handles joined in spawn order = chunk-iteration order =
     // ascending i order; writes target non-overlapping slices. Per Task-2544:
@@ -1026,18 +886,20 @@ pub(crate) fn precompute_gradient_grid(sdf: &SampledField, band_width: f64) -> V
             .zip(grid.chunks_mut(chunk_size * ny * nz))
         {
             handles.push(s.spawn(move || {
-                for (idx, &i) in chunk.iter().enumerate() {
+                let chunk_base = sdf.flat_index_3d([chunk[0], 0, 0]);
+                for &i in chunk {
                     for j in 0..ny {
                         for k in 0..nz {
                             if sample_at_index(sdf, [i, j, k]).abs() <= band_width {
-                                dst[idx * ny * nz + j * nz + k] = gradient_at_index(sdf, [i, j, k]);
+                                dst[sdf.flat_index_3d([i, j, k]) - chunk_base] =
+                                    gradient_at_index(sdf, [i, j, k]);
                             }
                             // else: out-of-band; slot stays at the [0.0; 3]
                             // sentinel from the initial vec! allocation.
-                            // The consumer rejects out-of-band voxels at
-                            // line 470 before reading the cache (line 475),
-                            // so the sentinel is structurally unreachable
-                            // from downstream logic.
+                            // `compute_medial_mask`'s step (a) narrow-band
+                            // filter rejects out-of-band voxels before the
+                            // `gradient_grid_ref` read, so the sentinel is
+                            // structurally unreachable from downstream logic.
                         }
                     }
                 }
@@ -1054,50 +916,56 @@ pub(crate) fn precompute_gradient_grid(sdf: &SampledField, band_width: f64) -> V
     grid
 }
 
-/// Gradient at a world coordinate via central finite differences over
-/// `sample_at_world`. Returns `[0, 0, 0]` (caller treats as degenerate)
-/// if either side falls outside the grid.
+/// One gradient component along an axis of `axis_len` samples: the boundary
+/// rule both [`gradient_at_index`] and [`gradient_at_world`] follow.
+/// `neighbour(1)` and `neighbour(-1)` are the samples one `step` forward and
+/// backward of `centre` along the axis, `None` where that lands off the grid.
 ///
-/// **Per-axis stencil offsets.** Each component uses
-/// `h_axis = 0.5 · spacing[axis]` for its own central-difference
-/// stencil, rather than a single global `h = 0.5 · min(spacing)`. The
-/// per-axis form is numerically defensible on anisotropic grids: the
-/// stencil offset along each axis matches the local voxel size, so
-/// the gradient estimate reflects underlying sampled values rather
-/// than trilinear-interpolation artifacts at sub-voxel offsets along
-/// the coarse axis. (No anisotropic test fixture currently exercises
-/// this — every fixture in the in-crate test suite uses unit spacing
-/// on all three axes; full anisotropic-grid coverage is deferred to
-/// integration tests against real `.vdb` files once the OpenVDB FFI
-/// lands. The per-axis form here at least removes one numerical
-/// pitfall in advance.)
-pub(crate) fn gradient_at_world(sdf: &SampledField, world: [f64; 3]) -> [f64; 3] {
-    let hx = 0.5 * sdf.spacing[0];
-    let hy = 0.5 * sdf.spacing[1];
-    let hz = 0.5 * sdf.spacing[2];
+/// - A single-sample axis is flat by convention: `Some(0.0)`, and no
+///   neighbour is sampled.
+/// - Where both neighbours land on the grid, the central difference.
+/// - Where only one does, the one-sided difference against `centre`.
+/// - Where neither does, `None`.
+fn finite_difference(
+    axis_len: usize,
+    centre: f64,
+    step: f64,
+    neighbour: impl Fn(isize) -> Option<f64>,
+) -> Option<f64> {
+    if axis_len == 1 {
+        return Some(0.0);
+    }
+    match (neighbour(1), neighbour(-1)) {
+        (Some(f), Some(b)) => Some((f - b) / (2.0 * step)),
+        (Some(f), None) => Some((f - centre) / step),
+        (None, Some(b)) => Some((centre - b) / step),
+        (None, None) => None,
+    }
+}
 
-    let gx = match (
-        sample_at_world(sdf, [world[0] + hx, world[1], world[2]]),
-        sample_at_world(sdf, [world[0] - hx, world[1], world[2]]),
-    ) {
-        (Some(p), Some(m)) => (p - m) / (2.0 * hx),
-        _ => 0.0,
+/// Gradient at a world coordinate via finite differences over
+/// `sample_at_world`, probing `±½·spacing[axis]` along each axis, by the
+/// boundary rule [`finite_difference`] states: central where both probes
+/// land on the grid, one-sided against the sample at `world` itself where
+/// only one does, flat along a single-sample axis. Returns `None` when
+/// `world` itself is off the grid.
+///
+/// **Per-axis stencil offsets.** Each component's offset is half that axis's
+/// own spacing rather than a global `0.5 · min(spacing)`, so on an
+/// anisotropic grid the estimate reflects sampled values rather than
+/// trilinear-interpolation artifacts at sub-voxel offsets along the coarse
+/// axis.
+pub(crate) fn gradient_at_world(sdf: &SampledField, world: [f64; 3]) -> Option<[f64; 3]> {
+    let centre = sample_at_world(sdf, world)?;
+    let component = |axis: usize| {
+        let half = 0.5 * sdf.spacing[axis];
+        finite_difference(sdf.axis_grids[axis].len(), centre, half, |steps| {
+            let mut at = world;
+            at[axis] += steps as f64 * half;
+            sample_at_world(sdf, at)
+        })
     };
-    let gy = match (
-        sample_at_world(sdf, [world[0], world[1] + hy, world[2]]),
-        sample_at_world(sdf, [world[0], world[1] - hy, world[2]]),
-    ) {
-        (Some(p), Some(m)) => (p - m) / (2.0 * hy),
-        _ => 0.0,
-    };
-    let gz = match (
-        sample_at_world(sdf, [world[0], world[1], world[2] + hz]),
-        sample_at_world(sdf, [world[0], world[1], world[2] - hz]),
-    ) {
-        (Some(p), Some(m)) => (p - m) / (2.0 * hz),
-        _ => 0.0,
-    };
-    [gx, gy, gz]
+    Some([component(0)?, component(1)?, component(2)?])
 }
 
 /// Walk the SDF along `+gradient_unit` and `-gradient_unit` from
@@ -1213,19 +1081,11 @@ pub(crate) fn surface_patches_distinct(
     dot < threshold
 }
 
-fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if n < GRADIENT_EPSILON {
-        None
-    } else {
-        Some([v[0] / n, v[1] / n, v[2] / n])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::grid_validation::GridValidationError;
+    use crate::grid_validation::test_fields::{geometry_test_field, one_d_field, two_d_field};
     use reify_ir::value::{InterpolationKind, SampledGridKind};
     use std::sync::atomic::AtomicBool;
 
@@ -1257,7 +1117,9 @@ mod tests {
     /// central-difference gradient (every axis collapses to a single
     /// sample) so the lone voxel is rejected by the
     /// `GRADIENT_EPSILON` degenerate-gradient filter, NOT by the
-    /// narrow-band threshold. The test still validates that the
+    /// narrow-band threshold. The ridge-axis fallback declines it
+    /// twice over: `phi = +1.0` is exterior, and no axis has an
+    /// interior neighbour pair. The test still validates that the
     /// public surface compiles and the function returns Ok regardless
     /// of which guard fires.
     #[test]
@@ -1279,39 +1141,8 @@ mod tests {
             MedialError::GridValidation(GridValidationError::EmptyAxisGrid { axis: 0 });
     }
 
-    /// Build a Regular1D `SampledField` with three nodes along x. The
-    /// medial-axis test is intrinsically 3D; 1D inputs must be
-    /// rejected up front rather than silently producing an empty
-    /// mask.
-    fn one_d_field() -> SampledField {
-        SampledField {
-            name: "test-1d".to_string(),
-            kind: SampledGridKind::Regular1D,
-            bounds_min: vec![0.0],
-            bounds_max: vec![2.0],
-            spacing: vec![1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0, -1.0, 1.0],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Build a Regular2D `SampledField` over a 3×3 grid.
-    fn two_d_field() -> SampledField {
-        SampledField {
-            name: "test-2d".to_string(),
-            kind: SampledGridKind::Regular2D,
-            bounds_min: vec![0.0, 0.0],
-            bounds_max: vec![2.0, 2.0],
-            spacing: vec![1.0, 1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0; 9],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
+    /// The medial-axis test is intrinsically 3D, so a 1D input is rejected
+    /// up front rather than silently producing an empty mask.
     #[test]
     fn compute_medial_mask_rejects_regular1d_grids() {
         let sdf = one_d_field();
@@ -1353,33 +1184,33 @@ mod tests {
     /// `z = 0` plane.
     fn slab_sdf_3d(half_thickness_voxels: f64, voxel_count: usize) -> SampledField {
         assert!(voxel_count >= 2, "slab grid needs ≥ 2 voxels per axis");
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
+        unit_cube_field(
+            format!("slab-3d-h{half_thickness_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[_, _, z]| z.abs() - half_thickness_voxels,
+        )
+    }
 
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        let mut data = Vec::with_capacity(n * n * n);
-        for &_x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    data.push(z.abs() - half_thickness_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-3d-h{half_thickness_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+    /// A `voxel_count³` Regular3D field centred on the origin with unit
+    /// spacing, holding `phi` at every world node.
+    fn unit_cube_field(
+        name: String,
+        voxel_count: usize,
+        phi: impl FnMut([f64; 3]) -> f64,
+    ) -> SampledField {
+        centred_cube_field(name, 1.0, voxel_count, phi)
+    }
+
+    /// An `n³` Regular3D field centred on the origin with spacing `h` on
+    /// every axis, holding `phi` at every world node.
+    fn centred_cube_field(
+        name: String,
+        h: f64,
+        n: usize,
+        phi: impl FnMut([f64; 3]) -> f64,
+    ) -> SampledField {
+        let bounds_min = -(n as f64 - 1.0) / 2.0 * h;
+        SampledField::from_fn_3d(name, [bounds_min; 3], [h; 3], [n; 3], phi)
     }
 
     /// Slab `φ = |z| − 3` on a 16×16×16 grid: the medial axis is the
@@ -1433,57 +1264,25 @@ mod tests {
     /// along x that the z-slab test would miss.
     fn slab_sdf_3d_along_x(half_thickness_voxels: f64, voxel_count: usize) -> SampledField {
         assert!(voxel_count >= 2, "x-slab grid needs ≥ 2 voxels per axis");
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        // Note `x` is now the OUTER loop variable so the φ value
-        // depends on the leading index i — the algorithm must walk in
+        // φ depends on the leading index i, so the algorithm must walk in
         // the i-direction (NOT k) to find the medial axis.
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &_y in &axis_grid {
-                for &_z in &axis_grid {
-                    data.push(x.abs() - half_thickness_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-x-3d-h{half_thickness_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        unit_cube_field(
+            format!("slab-x-3d-h{half_thickness_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[x, _, _]| x.abs() - half_thickness_voxels,
+        )
     }
 
     /// Slab `φ = |x| − 3` on a 16×16×16 grid — second positive
     /// load-bearing assertion complementing
     /// [`compute_medial_mask_flags_slab_centerline_voxels`].
     ///
-    /// **Why this test, not an odd-N sphere/thick-block?** The natural
-    /// "add a positive assertion to the radial fixtures" idea fails
-    /// because point-medial geometry on this algorithm is fundamentally
-    /// un-flaggable: on even-N grids no voxel sits at the exact medial,
-    /// and on odd-N grids the exact-medial voxel has degenerate
-    /// (zero-by-symmetry) central-difference gradient and is skipped by
-    /// `GRADIENT_EPSILON`; the off-by-one voxels then fail the
-    /// equality test by construction (their `abs_diff/dmax` exceeds the
-    /// default tolerance + absolute slack). A second slab
-    /// orientation gives a clean positive assertion that exercises a
-    /// genuinely different code path: gradient indexing along the
-    /// outer-loop axis (`i`) rather than the inner-loop axis (`k`). A
-    /// regression that swapped i↔k somewhere in the inner loop, or that
-    /// only exercised gradient_at_index's z-axis branch, would fail
-    /// this test while leaving the z-slab test green.
+    /// **Why a second slab orientation?** It exercises a genuinely
+    /// different code path from the z-slab test: gradient indexing
+    /// along the outer-loop axis (`i`) rather than the inner-loop axis
+    /// (`k`). A regression that swapped i↔k somewhere in the inner
+    /// loop, or that only exercised gradient_at_index's z-axis branch,
+    /// would fail this test while leaving the z-slab test green.
     ///
     /// Asserts the same three load-bearing properties as the z-slab
     /// test, but on the i-index instead of k.
@@ -1530,34 +1329,11 @@ mod tests {
     /// grid center, NOT a ring or shell.
     fn sphere_sdf_3d(radius_voxels: f64, voxel_count: usize) -> SampledField {
         assert!(voxel_count >= 2, "sphere grid needs ≥ 2 voxels per axis");
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &y in &axis_grid {
-                for &z in &axis_grid {
-                    let r = (x * x + y * y + z * z).sqrt();
-                    data.push(r - radius_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("sphere-3d-r{radius_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        unit_cube_field(
+            format!("sphere-3d-r{radius_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[x, y, z]| (x * x + y * y + z * z).sqrt() - radius_voxels,
+        )
     }
 
     /// Sphere `φ = |p| − 5` on a 16×16×16 grid — **negative-signal-only**
@@ -1623,10 +1399,10 @@ mod tests {
     ///
     /// - `distance_tolerance == 0.05` — the PRD's "~5%" relative-distance
     ///   equality threshold for the bidirectional ray walk.
-    /// - `narrow_band_half_width_voxels == 3.0` — covers the smallest medial
-    ///   axis at the PRD's `thickness/3` voxel-size default (smallest
-    ///   medial slab is 3 voxels thick → half-width 1.5; 3 leaves headroom
-    ///   for gradient sampling at the boundary voxels).
+    /// - `narrow_band_half_width_voxels == 3.0` — the extractor's UPPER
+    ///   resolution edge, at `2 × nb = 6` voxels across the thickness. See
+    ///   [`MedialOptions::narrow_band_half_width_voxels`] for the window
+    ///   derivation; do not restate it here.
     /// - `normal_antiparallel_threshold == -0.5` — opposing-face hits whose
     ///   gradients dot to less than this (i.e. roughly antiparallel,
     ///   ≥120° between normals) count as "distinct surface patches" per
@@ -1670,34 +1446,11 @@ mod tests {
             voxel_count >= 2,
             "thick block grid needs ≥ 2 voxels per axis"
         );
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &y in &axis_grid {
-                for &z in &axis_grid {
-                    let m = x.abs().max(y.abs()).max(z.abs());
-                    data.push(m - half_size_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("thick-block-3d-h{half_size_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        unit_cube_field(
+            format!("thick-block-3d-h{half_size_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[x, y, z]| x.abs().max(y.abs()).max(z.abs()) - half_size_voxels,
+        )
     }
 
     /// Tightening `distance_tolerance` must monotonically shrink the
@@ -1879,32 +1632,21 @@ mod tests {
         );
     }
 
-    /// RED test for `DataLengthMismatch`: constructs a 2×2×2 Regular3D
-    /// `SampledField` (so `nx*ny*nz = 8`) but provides only 4 data
-    /// values. Asserts that `compute_medial_mask` returns
-    /// `DataLengthMismatch { expected: 8, found: 4 }` rather than
-    /// panicking mid-loop with an opaque out-of-bounds index.
+    /// T13 seam test: a 2×2×2 field one sample short reaches
+    /// `compute_medial_mask`'s caller as the shared validator's
+    /// `DataLengthMismatch`, not as a mid-loop out-of-bounds panic.
     #[test]
     fn compute_medial_mask_rejects_data_length_mismatch() {
-        let sdf = SampledField {
-            name: "test-data-len-mismatch".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0, 0.0, 0.0],
-            bounds_max: vec![1.0, 1.0, 1.0],
-            spacing: vec![1.0, 1.0, 1.0],
-            axis_grids: vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 1.0]], // 2×2×2
-            interpolation: InterpolationKind::Linear,
-            data: vec![0.0; 4], // should be 8
-            oob_emitted: AtomicBool::new(false),
-        };
+        let mut sdf = geometry_test_field([1.0; 3], [0.0; 3], [1.0; 3]);
+        sdf.data.pop();
         let err = compute_medial_mask(&sdf, &MedialOptions::default())
             .expect_err("data-length-mismatch input must be rejected");
         assert_eq!(
             err,
-            MedialError::DataLengthMismatch {
+            MedialError::GridValidation(GridValidationError::DataLengthMismatch {
                 expected: 8,
-                found: 4,
-            }
+                found: 7,
+            })
         );
     }
 
@@ -1934,68 +1676,8 @@ mod tests {
         );
     }
 
-    /// Helper: build a 2×2×2 Regular3D SampledField with the given
-    /// per-axis spacing and bounds overrides. Used by the
-    /// `InvalidAxisGeometry` test family so each test only specifies
-    /// the one value it wants to violate.
-    fn geometry_test_field(
-        spacing: [f64; 3],
-        bounds_min: [f64; 3],
-        bounds_max: [f64; 3],
-    ) -> SampledField {
-        SampledField {
-            name: "test-geom".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: bounds_min.to_vec(),
-            bounds_max: bounds_max.to_vec(),
-            spacing: spacing.to_vec(),
-            axis_grids: vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 1.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![0.0; 8],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// RED — zero spacing on axis 0 must return `InvalidAxisGeometry`.
-    /// `spacing[0] = 0.0` makes `sample_at_world` divide by zero and
-    /// return NaN, which the `is_finite()` guard silently discards as
-    /// OOB. The new check rejects it up front with a typed error.
-    #[test]
-    fn compute_medial_mask_rejects_zero_spacing() {
-        let sdf = geometry_test_field([0.0, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("zero spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 0.0,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// RED — negative spacing on axis 0 must return `InvalidAxisGeometry`.
-    /// `spacing[0] = -1.0` flips index direction in trilinear
-    /// interpolation, producing silent geometric nonsense.
-    #[test]
-    fn compute_medial_mask_rejects_negative_spacing() {
-        let sdf = geometry_test_field([-1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("negative spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: -1.0,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// RED — NaN spacing on axis 0 must return `InvalidAxisGeometry`.
+    /// T13 seam test: NaN spacing on axis 0 reaches `compute_medial_mask`'s
+    /// caller as the shared validator's `InvalidAxisGeometry`.
     /// Uses pattern-match + `is_nan()` because `f64::NAN != f64::NAN`
     /// under IEEE-754 defeats `assert_eq!` on the derived `PartialEq`.
     #[test]
@@ -2004,37 +1686,13 @@ mod tests {
         let err = compute_medial_mask(&sdf, &MedialOptions::default())
             .expect_err("NaN spacing must be rejected");
         match err {
-            MedialError::InvalidAxisGeometry {
-                axis: 0, spacing, ..
-            } if spacing.is_nan() => {}
+            MedialError::GridValidation(GridValidationError::InvalidAxisGeometry {
+                axis: 0,
+                spacing,
+                ..
+            }) if spacing.is_nan() => {}
             other => panic!(
                 "expected InvalidAxisGeometry {{ axis: 0, spacing: NaN, .. }}, got {other:?}"
-            ),
-        }
-    }
-
-    /// NaN bounds_min on axis 0 must return `InvalidAxisGeometry`.
-    /// `f64::NAN > f64::NAN` evaluates to false under IEEE-754, so a
-    /// naive `bmin > bmax` check silently passes NaN bounds. The
-    /// `!bmin.is_finite()` predicate catches this class.
-    /// Uses pattern-match + `is_nan()` because NaN ≠ NaN under `PartialEq`.
-    #[test]
-    fn compute_medial_mask_rejects_nan_bounds() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [f64::NAN, 0.0, 0.0], // bounds_min[0] = NaN
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("NaN bounds_min must be rejected");
-        match err {
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                bounds_min,
-                ..
-            } if bounds_min.is_nan() => {}
-            other => panic!(
-                "expected InvalidAxisGeometry {{ axis: 0, bounds_min: NaN, .. }}, got {other:?}"
             ),
         }
     }
@@ -2132,7 +1790,7 @@ mod tests {
     }
 
     /// Contract test: `precompute_gradient_grid` must return a flat Vec
-    /// whose entry at `i*ny*nz + j*nz + k` equals
+    /// whose entry at `sdf.flat_index_3d([i, j, k])` equals
     /// `gradient_at_index(sdf, [i, j, k])` exactly (bit-for-bit, not
     /// approximately).
     ///
@@ -2167,7 +1825,7 @@ mod tests {
             for j in 0..ny {
                 for k in 0..nz {
                     let expected = gradient_at_index(&sdf, [i, j, k]);
-                    let got = grid[i * ny * nz + j * nz + k];
+                    let got = grid[sdf.flat_index_3d([i, j, k])];
                     assert_eq!(
                         got, expected,
                         "gradient mismatch at ({i},{j},{k}): \
@@ -2185,15 +1843,16 @@ mod tests {
     ///
     /// **Why both branches matter.**
     /// *In-band correctness:* the producer-side gate and the consumer-side gate
-    /// in `compute_medial_mask` (line 470) both compare
+    /// in `compute_medial_mask`'s step (a) narrow-band filter both compare
     /// `sample_at_index(sdf, [i, j, k]).abs() <= band_width`. Pinning that
     /// in-band slots equal `gradient_at_index` exactly ensures there is no
     /// FP-rounding skew: the producer never skips a voxel the consumer
     /// would have read.
-    /// *Out-of-band sentinel:* the consumer rejects out-of-band voxels at
-    /// line 470 *before* indexing into the cache (line 475), so the `[0.0; 3]`
-    /// sentinel is structurally unreachable from downstream logic.  Pinning
-    /// the sentinel confirms that skipping the 6-sample stencil for out-of-band
+    /// *Out-of-band sentinel:* `compute_medial_mask`'s step (a) narrow-band
+    /// filter rejects out-of-band voxels *before* the `gradient_grid_ref`
+    /// read, so the `[0.0; 3]` sentinel is structurally unreachable from
+    /// downstream logic.  Pinning
+    /// the sentinel confirms that skipping the stencil for out-of-band
     /// voxels is safe.
     ///
     /// The fixture uses `slab_sdf_3d(3.0, 16)` (z ∈ −7.5..7.5, φ = |z| − 3)
@@ -2223,7 +1882,7 @@ mod tests {
             for j in 0..ny {
                 for k in 0..nz {
                     let phi = sample_at_index(&sdf, [i, j, k]);
-                    let slot = grid[i * ny * nz + j * nz + k];
+                    let slot = grid[sdf.flat_index_3d([i, j, k])];
                     if phi.abs() <= band_width {
                         in_band_count += 1;
                         let expected = gradient_at_index(&sdf, [i, j, k]);
@@ -2256,254 +1915,81 @@ mod tests {
         );
     }
 
-    /// RED — inverted bounds on axis 0 (`bounds_min > bounds_max`)
-    /// must return `InvalidAxisGeometry`. The `world_at_index` and
-    /// `sample_at_world` helpers produce geometrically nonsensical
-    /// results for inverted bounds; the `is_finite` guard then masks
-    /// the corruption as silent OOB.
-    #[test]
-    fn compute_medial_mask_rejects_inverted_bounds() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [1.0, 0.0, 0.0], // bounds_min[0] > bounds_max[0]
-            [0.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("inverted bounds must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 1.0,
-                bounds_min: 1.0,
-                bounds_max: 0.0,
-            }
-        );
+    /// Per-axis spacing of the `gradient_at_world` fixtures: no two axes
+    /// share a spacing, so a stencil that used one axis's spacing for
+    /// another's is visible. Over 5 samples per axis it spans x ∈ [0, 4],
+    /// y ∈ [0, 2] and z ∈ [0, 8].
+    const ANISOTROPIC_SPACING: [f64; 3] = [1.0, 0.5, 2.0];
+
+    /// A `Regular3D` field of 5 samples per axis from the origin, axis `a`
+    /// spaced `ANISOTROPIC_SPACING[a]` apart, holding `phi` at every node.
+    fn anisotropic_five_sample_field(name: &str, phi: impl Fn([f64; 3]) -> f64) -> SampledField {
+        SampledField::from_fn_3d(name, [0.0; 3], ANISOTROPIC_SPACING, [5; 3], phi)
     }
 
-    /// Characterization — asymmetric-extents DataLengthMismatch: 3×4×5 grid
-    /// (nx*ny*nz = 60) with only 59 data elements.
-    ///
-    /// Pins (a) the validator handles non-cubic grids (axis lengths differ on
-    /// each axis) and (b) `validate_flat_data_length`'s checked_mul math is
-    /// exercised on asymmetric extents through the public API, not just the
-    /// unit test from step-5. The existing test at line 1628 uses a 2×2×2
-    /// cube; this complements it with an asymmetric case.
+    /// `gradient_at_world` on an affine field `φ = 0.48x − 0.6y + 0.64z − 1`
+    /// over the anisotropic grid. Trilinear interpolation reproduces an affine
+    /// field exactly, so the true gradient is `(0.48, −0.6, 0.64)` everywhere
+    /// on the grid, including where a ½-spacing probe falls off a face (the
+    /// estimate goes one-sided there) and exactly on the bounds. A component
+    /// whose divisor disagreed with its probe offset, in a central or a
+    /// one-sided arm, would miss it. Off the grid along any axis the gradient
+    /// is unknown, not zero.
     #[test]
-    fn compute_medial_mask_rejects_data_length_mismatch_on_asymmetric_extents() {
-        let sdf = SampledField {
-            name: "test-asymmetric-3x4x5".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0, 0.0, 0.0],
-            bounds_max: vec![2.0, 3.0, 4.0],
-            spacing: vec![1.0, 1.0, 1.0],
-            axis_grids: vec![
-                vec![0.0, 1.0, 2.0],           // nx = 3
-                vec![0.0, 1.0, 2.0, 3.0],      // ny = 4
-                vec![0.0, 1.0, 2.0, 3.0, 4.0], // nz = 5
-            ],
-            interpolation: InterpolationKind::Linear,
-            data: vec![0.0; 59], // should be 60 (3*4*5)
-            oob_emitted: AtomicBool::new(false),
-        };
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("3×4×5 grid with 59 data elements must be rejected");
-        assert_eq!(
-            err,
-            MedialError::DataLengthMismatch {
-                expected: 60,
-                found: 59,
-            },
-            "validate_flat_data_length must compute 3*4*5=60 and report found=59"
-        );
-    }
+    fn gradient_at_world_differentiates_up_to_the_grid_faces_and_reports_unknown_beyond_them() {
+        const TRUE_GRADIENT: [f64; 3] = [0.48, -0.6, 0.64];
+        let sdf = anisotropic_five_sample_field("affine", |p| {
+            TRUE_GRADIENT[0] * p[0] + TRUE_GRADIENT[1] * p[1] + TRUE_GRADIENT[2] * p[2] - 1.0
+        });
 
-    /// Characterization — +Inf spacing on axis 0 is rejected via `is_finite()`.
-    ///
-    /// Pins the implicit behavior that +Inf spacing (not just NaN/zero/negative)
-    /// is caught by the existing `sp.is_finite() && sp > 0.0` predicate.
-    /// Future refactors of the geometry-validation block must not silently
-    /// regress ±Inf handling.
-    #[test]
-    fn compute_medial_mask_rejects_positive_infinity_spacing() {
-        let sdf = geometry_test_field([f64::INFINITY, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("+Inf spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: f64::INFINITY,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — -Inf spacing on axis 0 is rejected via `is_finite()`.
-    #[test]
-    fn compute_medial_mask_rejects_negative_infinity_spacing() {
-        let sdf = geometry_test_field(
-            [f64::NEG_INFINITY, 1.0, 1.0],
-            [0.0, 0.0, 0.0],
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("-Inf spacing must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: f64::NEG_INFINITY,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — +Inf bounds_max on axis 0 is rejected via `bmax.is_finite()`.
-    #[test]
-    fn compute_medial_mask_rejects_positive_infinity_bounds_max() {
-        let sdf = geometry_test_field([1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [f64::INFINITY, 1.0, 1.0]);
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("+Inf bounds_max must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 1.0,
-                bounds_min: 0.0,
-                bounds_max: f64::INFINITY,
-            }
-        );
-    }
-
-    /// Characterization — -Inf bounds_min on axis 0 is rejected via `bmin.is_finite()`.
-    #[test]
-    fn compute_medial_mask_rejects_negative_infinity_bounds_min() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [f64::NEG_INFINITY, 0.0, 0.0],
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("-Inf bounds_min must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 0,
-                spacing: 1.0,
-                bounds_min: f64::NEG_INFINITY,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — zero spacing on axis 1 is rejected with `axis: 1`.
-    ///
-    /// Pins that the validator's `for axis in 0..3` loop reports the correct
-    /// non-zero axis index, not always 0. A future refactor that collapsed the
-    /// loop to axis-0-only would silently miss axis-1/2 violations.
-    #[test]
-    fn compute_medial_mask_rejects_zero_spacing_on_axis_1() {
-        let sdf = geometry_test_field(
-            [1.0, 0.0, 1.0], // axis-1 spacing = 0
-            [0.0, 0.0, 0.0],
-            [1.0, 1.0, 1.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("zero spacing on axis 1 must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 1,
-                spacing: 0.0,
-                bounds_min: 0.0,
-                bounds_max: 1.0,
-            }
-        );
-    }
-
-    /// Characterization — inverted bounds on axis 2 are rejected with `axis: 2`.
-    ///
-    /// Pins that the `for axis in 0..3` loop correctly identifies the first
-    /// violating axis when it is axis 2. bounds_min[2]=1.0 > bounds_max[2]=0.0.
-    #[test]
-    fn compute_medial_mask_rejects_inverted_bounds_on_axis_2() {
-        let sdf = geometry_test_field(
-            [1.0, 1.0, 1.0],
-            [0.0, 0.0, 1.0], // bounds_min[2] = 1.0 > bounds_max[2] = 0.0
-            [1.0, 1.0, 0.0],
-        );
-        let err = compute_medial_mask(&sdf, &MedialOptions::default())
-            .expect_err("inverted bounds on axis 2 must be rejected");
-        assert_eq!(
-            err,
-            MedialError::InvalidAxisGeometry {
-                axis: 2,
-                spacing: 1.0,
-                bounds_min: 1.0,
-                bounds_max: 0.0,
-            }
-        );
-    }
-
-    /// Unit test for `validate_flat_data_length`: exercises all three result
-    /// branches (Ok, AxisExtentsOverflow, DataLengthMismatch) without
-    /// constructing a full SampledField — keeping the test fast and avoiding
-    /// the memory pressure needed to trigger a real overflow through the
-    /// public API.
-    #[test]
-    fn validate_flat_data_length_routes_overflow_and_mismatch() {
-        // (a) Ok on matching inputs: 2×3×4 = 24.
-        validate_flat_data_length(2, 3, 4, 24).expect("ok on consistent inputs");
-
-        // (b) AxisExtentsOverflow when the product overflows usize.
-        // 2^22 = 4_194_304; cubed = 2^66 which overflows both 32- and 64-bit usize.
-        let n = 1usize << 22;
-        match validate_flat_data_length(n, n, n, 0) {
-            Err(MedialError::AxisExtentsOverflow { nx, ny, nz }) => {
-                assert_eq!(nx, n, "AxisExtentsOverflow must carry nx");
-                assert_eq!(ny, n, "AxisExtentsOverflow must carry ny");
-                assert_eq!(nz, n, "AxisExtentsOverflow must carry nz");
-            }
-            other => panic!("expected AxisExtentsOverflow, got {other:?}"),
+        for p in [
+            [2.3, 0.85, 4.2], // interior: central on every axis
+            [0.2, 1.0, 4.0],  // within ½·spacing of the min x-face
+            [3.8, 1.0, 4.0],  // within ½·spacing of the max x-face
+            [0.1, 0.05, 7.8], // corner: one-sided on every axis
+            [0.0, 2.0, 0.0],  // on the bounds
+            [4.0, 2.0, 8.0],  // on the bounds
+        ] {
+            let g = gradient_at_world(&sdf, p).unwrap_or_else(|| panic!("{p:?}: gradient unknown"));
+            let err = (0..3)
+                .map(|a| (g[a] - TRUE_GRADIENT[a]).abs())
+                .fold(0.0, f64::max);
+            assert!(err <= 1e-12, "{p:?}: gradient {g:?}, max error {err}");
         }
-
-        // (c) DataLengthMismatch when the product is valid but data_len differs.
-        assert_eq!(
-            validate_flat_data_length(2, 3, 4, 23),
-            Err(MedialError::DataLengthMismatch {
-                expected: 24,
-                found: 23,
-            }),
-            "DataLengthMismatch must carry expected=24 and found=23"
-        );
+        for p in [
+            [-0.1, 1.0, 4.0],
+            [-1.0, 1.0, 4.0],
+            [2.0, 2.1, 4.0],
+            [2.0, 1.0, 8.5],
+        ] {
+            assert_eq!(gradient_at_world(&sdf, p), None, "{p:?} is off the grid");
+        }
     }
 
-    /// Display data-flow test: `MedialError::AxisExtentsOverflow` must include
-    /// each of the three extent values (nx, ny, nz) in the formatted message,
-    /// verifying that the variant fields are surfaced to the user.
+    /// From a point midway between two nodes along every axis, each
+    /// component's probes, half that axis's own spacing either side, land on
+    /// the two bracketing nodes, so the component is the secant of their
+    /// samples. `φ = x³ + y³ + z³` curves along every axis, so a probe pair
+    /// reaching past the bracketing nodes (a fine axis probed at a coarser
+    /// axis's offset) reads interpolated values from the neighbouring cells
+    /// and misses that secant.
     #[test]
-    fn axis_extents_overflow_display_includes_extent_values() {
-        let err = MedialError::AxisExtentsOverflow {
-            nx: 3_000_000,
-            ny: 4_000_000,
-            nz: 5_000_000,
-        };
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("3000000"),
-            "AxisExtentsOverflow Display must include nx=3000000: {msg}"
-        );
-        assert!(
-            msg.contains("4000000"),
-            "AxisExtentsOverflow Display must include ny=4000000: {msg}"
-        );
-        assert!(
-            msg.contains("5000000"),
-            "AxisExtentsOverflow Display must include nz=5000000: {msg}"
-        );
+    fn gradient_at_world_from_mid_cell_is_the_secant_of_the_bracketing_nodes_on_every_axis() {
+        let cube = |t: f64| t * t * t;
+        let sdf = anisotropic_five_sample_field("cubic", |p| p.iter().copied().map(cube).sum());
+        let mid_cell = [1.5, 0.75, 3.0];
+
+        let g = gradient_at_world(&sdf, mid_cell).expect("the mid-cell point is on the grid");
+        for a in 0..3 {
+            let half = 0.5 * ANISOTROPIC_SPACING[a];
+            let secant =
+                (cube(mid_cell[a] + half) - cube(mid_cell[a] - half)) / ANISOTROPIC_SPACING[a];
+            assert!(
+                (g[a] - secant).abs() <= 1e-12,
+                "axis {a}: component {}, bracketing-node secant {secant}",
+                g[a]
+            );
+        }
     }
 
     // ── δ=4424 step-1: min_wall_thickness RED tests ──────────────────────────
@@ -2521,31 +2007,12 @@ mod tests {
     fn analytic_slab_box(thickness_mm: f64, h: f64, n: usize) -> SampledField {
         assert!(n >= 2, "slab grid needs ≥ 2 voxels per axis");
         let half_thickness = thickness_mm / 2.0;
-        let half_extent = (n as f64 - 1.0) / 2.0 * h;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> =
-            (0..n).map(|i| bounds_min + (i as f64) * h).collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &_x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    data.push(z.abs() - half_thickness);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-box-{thickness_mm}mm-h{h}-n{n}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![h, h, h],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        centred_cube_field(
+            format!("slab-box-{thickness_mm}mm-h{h}-n{n}"),
+            h,
+            n,
+            |[_, _, z]| z.abs() - half_thickness,
+        )
     }
 
     /// Build an L-bracket Regular3D `SampledField` as the union (minimum) of
@@ -2556,33 +2023,16 @@ mod tests {
     fn analytic_l_bracket(web_mm: f64, h: f64, n: usize) -> SampledField {
         assert!(n >= 2, "L-bracket grid needs ≥ 2 voxels per axis");
         let half_web = web_mm / 2.0;
-        let half_extent = (n as f64 - 1.0) / 2.0 * h;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> =
-            (0..n).map(|i| bounds_min + (i as f64) * h).collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    let phi_z = z.abs() - half_web; // horizontal slab
-                    let phi_x = x.abs() - half_web; // vertical slab
-                    data.push(phi_z.min(phi_x)); // union = minimum SDF
-                }
-            }
-        }
-        SampledField {
-            name: format!("l-bracket-{web_mm}mm-h{h}-n{n}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![h, h, h],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        centred_cube_field(
+            format!("l-bracket-{web_mm}mm-h{h}-n{n}"),
+            h,
+            n,
+            |[x, _, z]| {
+                let phi_z = z.abs() - half_web; // horizontal slab
+                let phi_x = x.abs() - half_web; // vertical slab
+                phi_z.min(phi_x) // union = minimum SDF
+            },
+        )
     }
 
     /// PRD §3b / δ=4424 step-1a:
@@ -2722,6 +2172,26 @@ mod tests {
         }
     }
 
+    /// `min_wall_thickness` is a pub entry point, so a 2-element spacing
+    /// vector is a typed error, not a panic indexing `spacing[2]` before
+    /// any validation runs.
+    #[test]
+    fn min_wall_thickness_rejects_short_spacing_vector_without_panicking() {
+        let mut sdf = geometry_test_field([1.0; 3], [0.0; 3], [1.0; 3]);
+        sdf.spacing = vec![1.0, 1.0];
+        assert_eq!(
+            min_wall_thickness(&sdf, 1.0),
+            Err(MedialError::GridValidation(
+                GridValidationError::AxisLengthMismatch {
+                    bounds_min_len: 3,
+                    bounds_max_len: 3,
+                    spacing_len: 2,
+                    axis_grids_len: 3,
+                }
+            ))
+        );
+    }
+
     // ── ε=4425 step-1: accuracy + anti-ambiguity RED tests ───────────────────
     //
     // References `min_feature_size_measure` and `MinFeatureSize` (neither
@@ -2741,33 +2211,16 @@ mod tests {
         assert!(n >= 2, "rib-and-plate grid needs ≥ 2 voxels per axis");
         let half_rib = rib_mm / 2.0;
         let half_plate = plate_mm / 2.0;
-        let half_extent = (n as f64 - 1.0) / 2.0 * h;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> =
-            (0..n).map(|i| bounds_min + (i as f64) * h).collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    let phi_x = x.abs() - half_rib; // rib: thin in x
-                    let phi_z = z.abs() - half_plate; // plate: thick in z
-                    data.push(phi_x.min(phi_z)); // union = minimum SDF
-                }
-            }
-        }
-        SampledField {
-            name: format!("rib-plate-r{rib_mm}-p{plate_mm}-h{h}-n{n}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![h, h, h],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        centred_cube_field(
+            format!("rib-plate-r{rib_mm}-p{plate_mm}-h{h}-n{n}"),
+            h,
+            n,
+            |[x, _, z]| {
+                let phi_x = x.abs() - half_rib; // rib: thin in x
+                let phi_z = z.abs() - half_plate; // plate: thick in z
+                phi_x.min(phi_z) // union = minimum SDF
+            },
+        )
     }
 
     /// PRD §3b / ε=4425 step-1b:

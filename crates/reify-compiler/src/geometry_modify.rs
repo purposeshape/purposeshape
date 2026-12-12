@@ -1,4 +1,8 @@
-use super::*;
+use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan};
+use reify_ir::CompiledExpr;
+
+use crate::arg_check::{check_arg_count_at_least, check_arg_count_exact};
+use crate::types::{CompiledGeometryOp, GeomRef, ModifyKind};
 
 /// Shared helper for 2-argument modify operations (thicken, chamfer, fillet).
 ///
@@ -29,6 +33,18 @@ pub(crate) fn compile_modify_2arg(
     };
     sub_ops.push(op);
     Some(sub_ops)
+}
+
+/// A curated edge or face selection, as the op reads it: wrapped in
+/// `ResolveSelector` unless its static type is already `List<Geometry>`. The
+/// wrap is value-driven when evaluated, so a value that is not a selector
+/// passes through it unchanged.
+fn curated_selection(arg: CompiledExpr) -> CompiledExpr {
+    if crate::coerce::is_list_geometry(&arg.result_type) {
+        arg
+    } else {
+        CompiledExpr::resolve_selector(arg)
+    }
 }
 
 /// Compile a modify operation into CompiledGeometryOps.
@@ -131,10 +147,21 @@ pub(crate) fn compile_modify_op(
             diagnostics,
             sub_ops,
         ),
+        // offset_surface(surface, distance) — no 3-arg overload, unlike offset_curve.
+        "offset_surface" => compile_modify_2arg(
+            "offset_surface",
+            ModifyKind::OffsetSurface,
+            "distance",
+            compiled_args,
+            target,
+            expr_span,
+            diagnostics,
+            sub_ops,
+        ),
         // offset_curve(curve, distance)            — 2-arg planar offset (overload 1)
         // offset_curve(curve, distance, reference) — 3-arg reference Surface (overload 2)
-        // offset_curve(curve, distance, direction) — 3-arg direction Vector3 (overload 3)
-        // The 3rd arg's role (reference Surface vs direction Vector3) is
+        // offset_curve(curve, distance, direction) — 3-arg Direction (overload 3)
+        // The 3rd arg's role (reference Surface vs Direction) is
         // disambiguated at EVAL time on its Value variant, so the compiler stashes
         // it under the neutral name "third" and validates only the 2-or-3 arity here.
         "offset_curve" => match compiled_args.len() {
@@ -199,7 +226,7 @@ pub(crate) fn compile_modify_op(
                     target,
                     args: vec![
                         ("target".to_string(), it.next().unwrap()),
-                        ("faces".to_string(), it.next().unwrap()),
+                        ("faces".to_string(), curated_selection(it.next().unwrap())),
                         ("angle".to_string(), it.next().unwrap()),
                         ("plane".to_string(), it.next().unwrap()),
                     ],
@@ -236,7 +263,10 @@ pub(crate) fn compile_modify_op(
                 args: vec![
                     ("target".to_string(), it.next().unwrap()),
                     ("thickness".to_string(), it.next().unwrap()),
-                    ("open_faces".to_string(), it.next().unwrap()),
+                    (
+                        "open_faces".to_string(),
+                        curated_selection(it.next().unwrap()),
+                    ),
                 ],
             };
             sub_ops.push(op);
@@ -262,7 +292,7 @@ pub(crate) fn compile_modify_op(
                     target,
                     args: vec![
                         ("target".to_string(), it.next().unwrap()),
-                        ("edges".to_string(), it.next().unwrap()),
+                        ("edges".to_string(), curated_selection(it.next().unwrap())),
                         ("distance".to_string(), it.next().unwrap()),
                     ],
                 };
@@ -300,7 +330,7 @@ pub(crate) fn compile_modify_op(
                 target,
                 args: vec![
                     ("target".to_string(), it.next().unwrap()),
-                    ("edges".to_string(), it.next().unwrap()),
+                    ("edges".to_string(), curated_selection(it.next().unwrap())),
                     ("d1".to_string(), it.next().unwrap()),
                     ("d2".to_string(), it.next().unwrap()),
                 ],
@@ -328,7 +358,7 @@ pub(crate) fn compile_modify_op(
                     target,
                     args: vec![
                         ("target".to_string(), it.next().unwrap()),
-                        ("edges".to_string(), it.next().unwrap()),
+                        ("edges".to_string(), curated_selection(it.next().unwrap())),
                         ("radius".to_string(), it.next().unwrap()),
                     ],
                 };
@@ -366,6 +396,11 @@ pub(crate) fn compile_modify_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use reify_core::{DiagnosticCode, Type, ValueCellId};
+    use reify_ir::{CompiledExprKind, Value};
+
+    use crate::types::BooleanOp;
 
     fn scalar_literal(v: f64) -> CompiledExpr {
         CompiledExpr::literal(Value::Real(v), Type::dimensionless_scalar())
@@ -1016,27 +1051,90 @@ mod tests {
         }
     }
 
-    /// Assert that `fn_name(target, tail_arg_names[0], tail_arg_names[1], ...)` with a scalar
-    /// `target` param falls back to `GeomRef::Step(0)` (the step_offset when there are no
-    /// prior sub-ops). Each name in `tail_arg_names` becomes a `param <name>: Length` in the
-    /// generated source; the call is `fn_name(target, name0, name1, ...)`.
+    /// One tail parameter of a fallback fixture, carrying the dimension its `param`
+    /// declaration is written in.
     ///
-    /// Tail arg values are assigned uniform `Scalar = (i+2)mm` literals regardless of
-    /// real-world semantics (e.g. `draft`'s `angle` would normally be dimensionless and
-    /// `plane` would be a geometry).  This is intentional: the fallback path under test is
-    /// triggered by `target` not being a geometry ref; arg types for tail parameters do not
-    /// affect that path.
-    fn assert_non_geometry_target_fallback(
-        kind: ModifyKind,
-        fn_name: &str,
-        tail_arg_names: &[&str],
-    ) {
-        let param_decls: String = tail_arg_names
+    /// The dimension is DATA on the row rather than inferred from the name: every tail
+    /// argument must satisfy the compile-layer slot at its position (`builtin_signatures`),
+    /// or the fixture reports an `ArgTypeMismatch` that has nothing to do with the fallback
+    /// path under test. `draft`'s `angle` is the one tail argument slotted as an ANGLE
+    /// (PRD 3 leaf ζ, task 5782).
+    #[derive(Clone, Copy)]
+    enum TailParam {
+        Length(&'static str),
+        Angle(&'static str),
+    }
+
+    impl TailParam {
+        fn name(self) -> &'static str {
+            match self {
+                TailParam::Length(name) | TailParam::Angle(name) => name,
+            }
+        }
+
+        fn declaration(self, magnitude: usize) -> String {
+            match self {
+                TailParam::Length(name) => format!("    param {name}: Length = {magnitude}mm\n"),
+                TailParam::Angle(name) => format!("    param {name}: Angle = {magnitude}deg\n"),
+            }
+        }
+    }
+
+    /// The `param` declarations and the call-site argument list for a fixture's tail.
+    fn tail_param_source(tail: &[TailParam]) -> (String, String) {
+        let decls = tail
             .iter()
             .enumerate()
-            .map(|(i, name)| format!("    param {name}: Length = {}mm\n", i + 2))
+            .map(|(i, param)| param.declaration(i + 2))
             .collect();
-        let tail_call = tail_arg_names.join(", ");
+        let call = tail
+            .iter()
+            .map(|param| param.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        (decls, call)
+    }
+
+    /// The only diagnostic is the typed rejection of the scalar `target` (task #5425,
+    /// PRD uniform-member-access C2): a coded `GeometryOperandNotGeometry` naming its type.
+    fn assert_single_typed_target_rejection(fn_name: &str, diagnostics: &[Diagnostic]) {
+        let [d] = diagnostics else {
+            panic!(
+                "{fn_name}(): expected exactly the target's typed rejection, got: {diagnostics:?}"
+            );
+        };
+        assert_eq!(
+            d.severity,
+            reify_core::Severity::Error,
+            "{fn_name}(): {d:?}"
+        );
+        assert_eq!(
+            d.code,
+            Some(DiagnosticCode::GeometryOperandNotGeometry),
+            "{fn_name}(): {d:?}"
+        );
+        assert!(
+            d.message.contains(&format!(
+                "{fn_name}() argument 1 must be a geometry expression"
+            )) && d.message.contains("Scalar[m]"),
+            "{fn_name}(): names the position and the type: {}",
+            d.message
+        );
+    }
+
+    /// Assert that `fn_name(target, tail[0], tail[1], ...)` with a scalar `target` param
+    /// is rejected by type, and still lowers with its target falling back to
+    /// `GeomRef::Step(0)` (the step_offset when there are no prior sub-ops) so lowering
+    /// is anti-cascade. Each [`TailParam`] becomes a `param` declaration in the
+    /// generated source; the call is `fn_name(target, name0, name1, ...)`.
+    ///
+    /// Tail arg values are `(i+2)` in their declared dimension regardless of real-world
+    /// semantics (e.g. `draft`'s `plane` would be a geometry). This is intentional: the
+    /// fallback path under test is triggered by `target` not being a geometry ref; arg
+    /// types for tail parameters do not affect that path, provided each one satisfies its
+    /// compile-layer slot (see [`TailParam`]).
+    fn assert_non_geometry_target_fallback(kind: ModifyKind, fn_name: &str, tail: &[TailParam]) {
+        let (param_decls, tail_call) = tail_param_source(tail);
         let source = format!(
             "structure S {{\n    param target: Length = 5mm\n{decls}    let result = {f}(target, {tail})\n}}",
             f = fn_name,
@@ -1054,12 +1152,7 @@ mod tests {
             parsed.errors
         );
         let compiled = crate::compile(&parsed);
-        assert!(
-            compiled.diagnostics.is_empty(),
-            "{}(): unexpected diagnostics: {:?}",
-            fn_name,
-            compiled.diagnostics
-        );
+        assert_single_typed_target_rejection(fn_name, &compiled.diagnostics);
         let ops = &compiled.templates[0].realizations[0].operations;
         assert_eq!(
             ops.len(),
@@ -1108,23 +1201,44 @@ mod tests {
     /// compile error (caught at `cargo check`) to add a variant without also extending `CASES`.
     /// The pattern follows `crates/reify-kernel-occt/src/lib.rs:36` which uses the same idiom to
     /// pin a Rust/C++ floor-constant invariant.
-    fn single_geom_target_kinds() -> &'static [(ModifyKind, &'static str, &'static [&'static str])]
-    {
-        static CASES: &[(ModifyKind, &str, &[&str])] = &[
-            (ModifyKind::Chamfer, "chamfer", &["distance"]),
+    fn single_geom_target_kinds() -> &'static [(ModifyKind, &'static str, &'static [TailParam])] {
+        use TailParam::{Angle, Length};
+        static CASES: &[(ModifyKind, &str, &[TailParam])] = &[
+            (ModifyKind::Chamfer, "chamfer", &[Length("distance")]),
             (
                 ModifyKind::ChamferAsymmetric,
                 "chamfer_asymmetric",
-                &["edges", "d1", "d2"],
+                &[Length("edges"), Length("d1"), Length("d2")],
             ),
-            (ModifyKind::Fillet, "fillet", &["radius"]),
-            (ModifyKind::Thicken, "thicken", &["offset"]),
-            (ModifyKind::ThickenAsymmetric, "thicken_asymmetric", &["above", "below"]),
-            (ModifyKind::Shell, "shell", &["thickness"]),
-            (ModifyKind::Draft, "draft", &["angle", "plane"]),
-            (ModifyKind::ZoneSlab, "zone_slab", &["width"]),
-            (ModifyKind::OffsetSolid, "offset_solid", &["distance"]),
-            (ModifyKind::OffsetCurve, "offset_curve", &["distance"]),
+            (ModifyKind::Fillet, "fillet", &[Length("radius")]),
+            (ModifyKind::Thicken, "thicken", &[Length("offset")]),
+            (
+                ModifyKind::ThickenAsymmetric,
+                "thicken_asymmetric",
+                &[Length("above"), Length("below")],
+            ),
+            (ModifyKind::Shell, "shell", &[Length("thickness")]),
+            (
+                ModifyKind::Draft,
+                "draft",
+                &[Angle("angle"), Length("plane")],
+            ),
+            (ModifyKind::ZoneSlab, "zone_slab", &[Length("width")]),
+            (
+                ModifyKind::OffsetSolid,
+                "offset_solid",
+                &[Length("distance")],
+            ),
+            (
+                ModifyKind::OffsetSurface,
+                "offset_surface",
+                &[Length("distance")],
+            ),
+            (
+                ModifyKind::OffsetCurve,
+                "offset_curve",
+                &[Length("distance")],
+            ),
         ];
         // Compile-time coverage lock: if CASES.len() ever falls out of step with
         // ModifyKind::VARIANT_COUNT, `cargo check` fails here before any test runs.
@@ -1145,6 +1259,7 @@ mod tests {
             | ModifyKind::Draft
             | ModifyKind::ZoneSlab
             | ModifyKind::OffsetSolid
+            | ModifyKind::OffsetSurface
             | ModifyKind::OffsetCurve => (),
         };
         CASES
@@ -1157,29 +1272,23 @@ mod tests {
         }
     }
 
-    /// Regression-lock helper: verify that `fn_name(target, tail_arg_names[0], ...)` with a
-    /// scalar `target` param nested inside `union(sphere(1mm), fn_name(target, ...))` falls back
-    /// to `GeomRef::Step(1)` (the step_offset after the sphere occupies step 0), NOT a
-    /// hardcoded `Step(0)` as was the pre-fix bug (task-612/task-1732).
+    /// Regression-lock helper: verify that `fn_name(target, tail[0], ...)` with a
+    /// scalar `target` param nested inside `union(sphere(1mm), fn_name(target, ...))` is
+    /// rejected by type and falls back to `GeomRef::Step(1)` (the step_offset after the
+    /// sphere occupies step 0), NOT a hardcoded `Step(0)` as was the pre-fix bug
+    /// (task-612/task-1732).
     ///
-    /// Each name in `tail_arg_names` becomes a `param <name>: Length` in the generated source.
-    /// Tail arg values are uniform `Scalar = (i+2)mm` literals — see
-    /// `assert_non_geometry_target_fallback` for the rationale (the fallback path is independent
-    /// of tail arg types).
+    /// Tail params are declared exactly as in `assert_non_geometry_target_fallback` — see it
+    /// for the rationale (the fallback path is independent of tail arg types).
     /// The sphere compiles at step_offset=0 and emits 1 op; the modify call then compiles
     /// at step_offset=1.  Expected ops: [Primitive(Sphere), Modify(<kind>, target=Step(1)),
     /// Boolean(Union, left=Step(0), right=Step(1))].
     fn assert_non_geometry_target_fallback_step_offset_nonzero(
         kind: ModifyKind,
         fn_name: &str,
-        tail_arg_names: &[&str],
+        tail: &[TailParam],
     ) {
-        let param_decls: String = tail_arg_names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| format!("    param {name}: Length = {}mm\n", i + 2))
-            .collect();
-        let tail_call = tail_arg_names.join(", ");
+        let (param_decls, tail_call) = tail_param_source(tail);
         let source = format!(
             "structure S {{\n    param target: Length = 5mm\n{decls}    let result = union(sphere(1mm), {f}(target, {tail}))\n}}",
             f = fn_name,
@@ -1197,12 +1306,7 @@ mod tests {
             parsed.errors
         );
         let compiled = crate::compile(&parsed);
-        assert!(
-            compiled.diagnostics.is_empty(),
-            "{}(): unexpected diagnostics: {:?}",
-            fn_name,
-            compiled.diagnostics
-        );
+        assert_single_typed_target_rejection(fn_name, &compiled.diagnostics);
         let ops = &compiled.templates[0].realizations[0].operations;
         assert_eq!(
             ops.len(),
@@ -1620,8 +1724,8 @@ mod tests {
 
     /// 3-arg `offset_curve(curve, distance, third)` is recognised by
     /// `compile_modify_op` and lowered to named args `[target, distance, third]`.
-    /// The 3rd arg is the overload-2 reference Surface OR the overload-3 direction
-    /// Vector3 — disambiguated at EVAL time on its `Value` variant, so the compiler
+    /// The 3rd arg is the overload-2 reference Surface OR the overload-3
+    /// Direction — disambiguated at EVAL time on its `Value` variant, so the compiler
     /// just stashes it under the neutral name `"third"`.
     ///
     /// RED until step-12 adds `ModifyKind::OffsetCurve` and the `offset_curve`
@@ -1713,6 +1817,219 @@ mod tests {
                 !diagnostics.is_empty(),
                 "expected at least one diagnostic for 4-arg offset_curve"
             );
+        }
+    }
+
+    // ── θ: offset_surface arity / lowering tests ──────────────────────────────
+
+    /// `offset_surface(target, distance)` is recognised by `compile_modify_op`
+    /// and lowered to named args `[target, distance]` via `compile_modify_2arg`
+    /// (mirrors the `offset_solid` / `thicken` 2-arg shape — unlike
+    /// `offset_curve`, `offset_surface` has no 3-arg overload).
+    ///
+    /// RED until step-6 adds `ModifyKind::OffsetSurface` and the
+    /// `offset_surface` dispatch arm in `compile_modify_op`.
+    #[test]
+    fn compile_modify_op_offset_surface_builds_target_distance_args() {
+        let args: Vec<CompiledExpr> = vec![scalar_literal(1.0), scalar_literal(2.0)];
+        let mut diagnostics: Vec<Diagnostic> = vec![];
+        let target = GeomRef::Step(7);
+        let span = SourceSpan::new(0, 0);
+        let result = compile_modify_op(
+            "offset_surface",
+            args,
+            target.clone(),
+            span,
+            &mut diagnostics,
+            vec![],
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            diagnostics
+        );
+        let ops = result.expect("compile_modify_op offset_surface should return Some");
+        assert_eq!(ops.len(), 1);
+        match &ops[0] {
+            CompiledGeometryOp::Modify {
+                kind: ModifyKind::OffsetSurface,
+                target: op_target,
+                args: op_args,
+            } => {
+                assert_eq!(*op_target, target);
+                let names: Vec<&str> = op_args.iter().map(|(n, _)| n.as_str()).collect();
+                assert_eq!(names, vec!["target", "distance"]);
+            }
+            other => panic!("expected Modify(OffsetSurface) with 2 args, got {:?}", other),
+        }
+    }
+
+    /// `offset_surface` accepts only 2 args (target, distance): a 1-arg call
+    /// returns `None` and pushes at least one diagnostic.
+    ///
+    /// RED until step-6 adds the `offset_surface` arm (today the name hits
+    /// the `_ => unreachable!()` fallthrough in `compile_modify_op`).
+    #[test]
+    fn compile_modify_op_offset_surface_rejects_1arg() {
+        let args: Vec<CompiledExpr> = vec![scalar_literal(1.0)];
+        let mut diagnostics: Vec<Diagnostic> = vec![];
+        let span = SourceSpan::new(10, 20);
+        let result = compile_modify_op(
+            "offset_surface",
+            args,
+            GeomRef::Step(0),
+            span,
+            &mut diagnostics,
+            vec![],
+        );
+        assert!(result.is_none(), "expected None for 1-arg offset_surface");
+        assert!(
+            !diagnostics.is_empty(),
+            "expected at least one diagnostic for 1-arg offset_surface"
+        );
+    }
+
+    // ── The curated selection slot coerces its selector (realized-world α) ──
+
+    /// Each curated-selection form, its arity, and the name and index of the
+    /// slot holding the selected edges or faces.
+    const CURATED_FORMS: &[(&str, usize, &str, usize)] = &[
+        ("fillet", 3, "edges", 1),
+        ("chamfer", 3, "edges", 1),
+        ("chamfer_asymmetric", 4, "edges", 1),
+        ("draft", 4, "faces", 1),
+        ("shell_open", 3, "open_faces", 2),
+    ];
+
+    fn read_typed(member: &str, ty: Type) -> CompiledExpr {
+        CompiledExpr::value_ref(ValueCellId::new("P", member), ty)
+    }
+
+    fn edge_selector() -> CompiledExpr {
+        read_typed("e", Type::Selector(reify_core::ty::SelectorKind::Edge))
+    }
+
+    /// The named args `name` lowers `args` to.
+    fn modify_args(name: &str, args: Vec<CompiledExpr>) -> Vec<(String, CompiledExpr)> {
+        let mut diagnostics: Vec<Diagnostic> = vec![];
+        let ops = compile_modify_op(
+            name,
+            args,
+            GeomRef::Step(7),
+            SourceSpan::new(0, 0),
+            &mut diagnostics,
+            vec![],
+        )
+        .unwrap_or_else(|| panic!("{name} must compile: {diagnostics:?}"));
+        assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");
+        match ops.into_iter().next() {
+            Some(CompiledGeometryOp::Modify { args, .. }) => args,
+            other => panic!("{name}: expected a Modify op, got {other:?}"),
+        }
+    }
+
+    /// Args of `arity` scalars with `curated` at `slot`.
+    fn args_with(arity: usize, slot: usize, curated: &CompiledExpr) -> Vec<CompiledExpr> {
+        (0..arity)
+            .map(|i| {
+                if i == slot {
+                    curated.clone()
+                } else {
+                    scalar_literal(i as f64)
+                }
+            })
+            .collect()
+    }
+
+    /// `true` when `got` is exactly `ResolveSelector { arg }`.
+    fn is_resolve_selector_of(got: &CompiledExpr, arg: &CompiledExpr) -> bool {
+        matches!(got.kind, CompiledExprKind::ResolveSelector { .. })
+            && got.content_hash == CompiledExpr::resolve_selector(arg.clone()).content_hash
+    }
+
+    /// Lower every curated form with `curated` in its curated slot, asserting
+    /// that slot is wrapped in `ResolveSelector` exactly when `wrapped`, and
+    /// every other slot is passed through unchanged.
+    fn assert_curated_slot(curated: &CompiledExpr, wrapped: bool) {
+        for &(name, arity, slot_name, slot) in CURATED_FORMS {
+            let inputs = args_with(arity, slot, curated);
+            let lowered = modify_args(name, inputs.clone());
+            assert_eq!(lowered.len(), arity, "{name}");
+            for (i, ((arg_name, got), input)) in lowered.iter().zip(&inputs).enumerate() {
+                if i == slot {
+                    assert_eq!(arg_name, slot_name, "{name}");
+                    assert_eq!(
+                        is_resolve_selector_of(got, input),
+                        wrapped,
+                        "{name}: curated `{slot_name}` slot, wrap expected = {wrapped}, got {got:?}"
+                    );
+                    if !wrapped {
+                        assert_eq!(got.content_hash, input.content_hash, "{name}");
+                    }
+                } else {
+                    assert_eq!(
+                        got.content_hash, input.content_hash,
+                        "{name}: non-curated `{arg_name}` must pass through unchanged"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compile_modify_op_wraps_a_selector_in_the_curated_slot() {
+        assert_curated_slot(&edge_selector(), true);
+    }
+
+    #[test]
+    fn compile_modify_op_wraps_any_other_non_list_geometry_in_the_curated_slot() {
+        assert_curated_slot(&read_typed("g", Type::Geometry), true);
+        assert_curated_slot(&scalar_literal(9.0), true);
+    }
+
+    #[test]
+    fn compile_modify_op_leaves_a_list_of_geometry_in_the_curated_slot() {
+        let list_geometry = Type::List(Box::new(Type::Geometry));
+        let edge = read_typed("e", Type::Geometry);
+        assert_curated_slot(
+            &CompiledExpr::list_literal(vec![edge], list_geometry.clone()),
+            false,
+        );
+        assert_curated_slot(&read_typed("es", list_geometry), false);
+    }
+
+    /// A selector in a magnitude slot is never wrapped, and the all-edges /
+    /// all-faces forms carry no curated slot to wrap.
+    #[test]
+    fn compile_modify_op_never_wraps_a_non_curated_slot() {
+        let all_forms: &[(&str, usize)] = &[
+            ("fillet", 2),
+            ("chamfer", 2),
+            ("fillet_all", 2),
+            ("draft", 3),
+            ("fillet", 3),
+            ("chamfer", 3),
+            ("chamfer_asymmetric", 4),
+            ("draft", 4),
+            ("shell_open", 3),
+        ];
+        for &(name, arity) in all_forms {
+            let curated_slot = CURATED_FORMS
+                .iter()
+                .find(|(n, a, _, _)| *n == name && *a == arity)
+                .map(|&(_, _, _, slot)| slot);
+            for magnitude in 1..arity {
+                if Some(magnitude) == curated_slot {
+                    continue;
+                }
+                let inputs = args_with(arity, magnitude, &edge_selector());
+                let lowered = modify_args(name, inputs.clone());
+                let (arg_name, got) = &lowered[magnitude];
+                assert_eq!(
+                    got.content_hash, inputs[magnitude].content_hash,
+                    "{name}/{arity}: `{arg_name}` must not be wrapped"
+                );
+            }
         }
     }
 }

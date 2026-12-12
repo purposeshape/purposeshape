@@ -1,10 +1,9 @@
 //! Unit tests for `reify_kernel_gmsh::fill_metrics` — the tet-mesh fill /
 //! coverage metrics used to detect an incomplete tetrahedralization (#6200).
 //!
-//! Deliberately UNCONDITIONAL (no `#![cfg(has_gmsh)]` gate): `fill_metrics` is
-//! pure `reify_ir` arithmetic with no libgmsh dependency, following the
-//! precedent set by the unconditional helpers in `src/mesh_volume.rs`, so the
-//! volume arithmetic stays verified on stub builds where libgmsh is absent.
+//! `fill_metrics` is pure `reify_ir` arithmetic with no libgmsh dependency,
+//! like the pure helpers in `src/mesh_volume.rs`, so these tests verify the
+//! volume arithmetic without driving gmsh.
 //!
 //! Every assertion here is on runtime behaviour against a closed-form
 //! reference volume — never on a docstring, comment, or symbol name.
@@ -13,9 +12,7 @@ use reify_ir::{ElementOrderTag, Mesh, VolumeConnectivity, VolumeMesh};
 use reify_kernel_gmsh::fill_metrics::{
     TetFillReport, enclosed_volume_of_surface, tet_fill_report, tet_signed_volume,
 };
-
-mod common;
-use common::{
+use reify_test_support::mesh_fixtures::{
     F32_STORAGE_REL, assert_rel, prismatic_box_mesh, unit_cube_mesh, unwelded_prismatic_box_mesh,
 };
 
@@ -226,8 +223,7 @@ fn centre_cone_unit_cube_reports_complete_fill() {
 // normalised `abs_volume_sum` against the referenced-node hull, or accumulated
 // the AABB over only the elements it visited, would keep every other assertion
 // in this file green while making the metric report 1.0 unconditionally — and
-// only the `has_gmsh`-gated `tests/volume_fill_fraction.rs` would notice, which
-// does not run on stub hosts.
+// only the end-to-end `tests/volume_fill_fraction.rs` would notice.
 
 /// Keep the first `keep` elements of a P1 tet mesh, dropping the rest and
 /// leaving the vertex buffer untouched.

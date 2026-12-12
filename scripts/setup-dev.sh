@@ -41,7 +41,7 @@ fi
 if [ "${ID:-}" != "ubuntu" ] || [ "${VERSION_ID:-}" != "24.04" ]; then
     err "This script supports Ubuntu 24.04 only. Detected: ${PRETTY_NAME:-unknown}"
     err "Other distros aren't supported yet — please file an issue at"
-    err "  https://github.com/leodearden/reify/issues"
+    err "  https://github.com/purposeshape/purposeshape/issues"
     err "describing your platform if you'd like to help port it."
     exit 1
 fi
@@ -96,6 +96,11 @@ fi
 # pkg-config (used by several build.rs scripts)
 if ! command -v pkg-config &>/dev/null; then
     APT_PACKAGES+=(pkg-config)
+fi
+
+# jq (the infra suite and its MCP helper scripts read JSON with it)
+if ! command -v jq &>/dev/null; then
+    APT_PACKAGES+=(jq)
 fi
 
 # clang (needed by bindgen for tree-sitter-cli build)
@@ -180,7 +185,8 @@ fi
 #     conda). If found, use it.
 #   - Otherwise, install micromamba (single static binary, ~13 MB) into
 #     /usr/local/bin.
-#   - Create the env at /opt/reify-deps from environment.yml.
+#   - Create the env at /opt/reify-deps from environment.linux-64.lock, the
+#     exact builds environment.yml once solved to (see that file's header).
 #   - Per-crate build.rs in reify-kernel-{gmsh,openvdb} embeds RPATH to
 #     /opt/reify-deps/lib so libgmsh + libopenvdb + their transitive deps
 #     (TBB, Imath, Blosc) resolve at runtime, scoped to just the crates that
@@ -222,9 +228,9 @@ if [ -f /opt/reify-deps/lib/libgmsh.so.4.15.2 ] \
     && [ -f /opt/reify-deps/lib/libopenvdb.so.13.0.0 ]; then
     ok "reify-deps env: gmsh 4.15.2 + openvdb 13.0.0"
 else
-    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0)..."
+    info "Creating reify-deps conda-forge env (gmsh=4.15.2 + openvdb=13.0.0) from environment.linux-64.lock..."
     info "  This downloads ~150 MB on first install (~3-5 min)."
-    "$CONDA_BIN" create -y -p /opt/reify-deps -f environment.yml
+    "$CONDA_BIN" create -y -p /opt/reify-deps --file environment.linux-64.lock
     ok "reify-deps env created"
 fi
 
@@ -341,6 +347,37 @@ info "Seeding per-worktree core.hooksPath via extensions.worktreeConfig..."
 "$(dirname "${BASH_SOURCE[0]}")/setup-main-gate-worktree-config.sh"
 ok "main-gate worktree config seeded (config.worktree core.hooksPath=hooks)"
 
+# ---------- git rerere disarm ----------
+#
+# Every warm lane shares ONE unlocked rr-cache, so a resolution recorded by one
+# task can be auto-staged into an unrelated task's merge.  Re-run every setup:
+# git's rerere.enabled default is -1 ("enabled iff rr-cache/ exists"), so LOSING
+# the explicit false silently re-arms the fleet.  Idempotent; never prunes
+# rr-cache.  Mechanism and recovery:
+# docs/notes/git-rerere-shared-worktree-hazard.md.
+#
+# EXIT-CODE CONTRACT — normative in the header of scripts/git-rerere-guard.sh;
+# read it there before touching the branch below.  In short: the shared-config
+# write is the success criterion here, not a globally clean verdict, so 2 is
+# advisory (something out of `arm`'s --local reach) and must not abort the rest
+# of setup — and the branch is `0 | 2 | *`, never a closed set {0,1,2}.
+
+info "Disabling git rerere repo-wide (shared rr-cache hazard)..."
+_rerere_arm_rc=0
+"$(dirname "${BASH_SOURCE[0]}")/git-rerere-guard.sh" arm || _rerere_arm_rc=$?
+if [ "$_rerere_arm_rc" -eq 0 ]; then
+    ok "git rerere disarmed (rerere.enabled=false, rerere.autoupdate=false)"
+elif [ "$_rerere_arm_rc" -eq 2 ]; then
+    warn "shared config pinned, but rerere is still armed — or unverifiable — in a scope"
+    warn "  'arm' cannot reach (another lane's config.worktree, or one it cannot read)"
+    warn "  run 'scripts/git-rerere-guard.sh check' — it names the worktree either way"
+    warn "  see docs/notes/git-rerere-shared-worktree-hazard.md"
+else
+    err "git-rerere-guard.sh arm failed (exit $_rerere_arm_rc)"
+    exit 1
+fi
+unset _rerere_arm_rc
+
 # ---------- build-accelerator systemd --user services ----------
 #
 # Build infra installed as systemd --user units so it survives reboots and
@@ -365,16 +402,70 @@ ok "main-gate worktree config seeded (config.worktree core.hooksPath=hooks)"
 #                                    for the dual-FIFO (/tmp/reify-jobserver-merge
 #                                    + /tmp/reify-jobserver-task) pools.
 #
-# Cache size overridable via REIFY_SCCACHE_SIZE (default 100G). Skipped when no
+# Cache size overridable via REIFY_SCCACHE_SIZE (default 500G; raised from 100G
+# per task 7425 — the workstation's 100G cap was continuously LRU-evicting
+# across ~240 worktrees with 1.8 TB free on the volume). Skipped when no
 # systemd --user bus is available (e.g. CI).
 
 install_build_services() {
     local unit_dir="$HOME/.config/systemd/user"
     local sccache_bin="$HOME/.cargo/bin/sccache"
-    local repo_dir size
+    local repo_dir size jobserver_dir main_checkout
     repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    size="${REIFY_SCCACHE_SIZE:-100G}"
+    size="${REIFY_SCCACHE_SIZE:-500G}"
     mkdir -p "$unit_dir"
+
+    # ---- HOST-GLOBAL ExecStart pinning (task 5888) --------------------------
+    # $unit_dir is host-global: a unit written here outlives whatever checkout
+    # installed it.  setup-dev.sh is routinely run from a warm-lane worktree
+    # (/home/leo/src/warm-lanes/worktrees/_lane-N), so a ${repo_dir}-derived
+    # ExecStart pins the jobserver units at a path that vanishes the moment
+    # that lane is reclaimed and re-seeded: every subsequent start then fails
+    # with status=203/EXEC, the dual-pool jobserver never comes up, and every
+    # verify silently fails open to a private -j(nproc) — silently, because
+    # nothing Requires= these units.  Host convention is therefore that a
+    # host-global unit names the stable MAIN checkout; see the inline notes on
+    # deploy/systemd/reify-warm-lane{,-gc}.service (#4720) and the identical
+    # fix shape in scripts/setup-agent-cache-redirect.sh's install_boot_unit().
+    #
+    # ONLY the two jobserver ExecStarts (and the chmod that makes exactly those
+    # two executables runnable) are pinned.  sccache.service's ExecStart is
+    # $HOME/.cargo/bin/sccache — already checkout-independent — and every
+    # PER-WORKTREE call site in this script (hooks wiring, the debug port, the
+    # .cargo config, the warm-lane FS, the agent cache redirect) must stay
+    # relative to the INVOKING checkout or running from a lane would provision
+    # the wrong tree.  Do not widen this.
+    jobserver_dir="$repo_dir"
+    main_checkout=""
+    if [ -r "$repo_dir/scripts/lib_main_checkout.sh" ]; then
+        # shellcheck source=scripts/lib_main_checkout.sh
+        . "$repo_dir/scripts/lib_main_checkout.sh" || true
+    fi
+    if declare -F reify_main_checkout >/dev/null 2>&1; then
+        main_checkout="$(reify_main_checkout "$repo_dir" 2>/dev/null || true)"
+    fi
+    # A resolved path is not enough: it must actually HOLD the executables, or
+    # we would pin a unit at a silently dead ExecStart.  Falling back to the
+    # invoking copy (and saying so) keeps a contributor clone with no main
+    # checkout working — same posture as install_boot_unit() in
+    # scripts/setup-agent-cache-redirect.sh.
+    if [ -n "$main_checkout" ] \
+        && [ -x "$main_checkout/scripts/jobserver-balancer.py" ] \
+        && [ -x "$main_checkout/scripts/jobserver-canary.sh" ]; then
+        jobserver_dir="$main_checkout"
+    else
+        # Deliberately NOT gated on `[ "$main_checkout" != "$repo_dir" ]`.  When
+        # the invoking checkout IS the main one but the two scripts are missing
+        # or non-executable there, the units are still about to be pinned at a
+        # tree that cannot run them — the exact 203/EXEC failure this block
+        # exists to prevent — so it must be reported, not silently fallen
+        # through.  This is also the ONE branch whose guard being wrong
+        # re-creates the original defect, so it says so out loud; B6 in
+        # tests/infra/test_host_global_unit_pinning.sh asserts both the pin and
+        # this warn.
+        warn "no executable jobserver scripts at the stable main checkout (${main_checkout:-<unresolved>})"
+        warn "  — pinning the host-global jobserver units at the invoking checkout: $repo_dir"
+    fi
 
     cat > "$unit_dir/sccache.service" <<EOF
 [Unit]
@@ -397,7 +488,10 @@ Environment=SCCACHE_CACHE_SIZE=${size}
 Environment=SCCACHE_IDLE_TIMEOUT=0
 Environment=SCCACHE_START_SERVER=1
 Environment=SCCACHE_NO_DAEMON=1
-ExecStartPre=-${sccache_bin} --stop-server
+# The pre-step must NOT inherit the two foreground-server variables above: sccache
+# refuses \`--stop-server\` while SCCACHE_START_SERVER=1 is set, and the \`-\` prefix
+# would hide that, leaving a stray default-cap server holding the port.
+ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER -u SCCACHE_NO_DAEMON ${sccache_bin} --stop-server
 ExecStart=${sccache_bin}
 Restart=always
 RestartSec=2
@@ -425,7 +519,7 @@ Type=simple
 # write_owner_stamp()'s tmp+rename sidecar in case a prior incarnation
 # crashed mid-write (rare, best-effort — see jobserver-balancer.py).
 ExecStartPre=-/bin/rm -f /tmp/reify-jobserver-merge /tmp/reify-jobserver-task /tmp/reify-jobserver-held-back /tmp/reify-jobserver-merge.owner /tmp/reify-jobserver-task.owner /tmp/reify-jobserver-merge.owner.tmp /tmp/reify-jobserver-task.owner.tmp
-ExecStart=${repo_dir}/scripts/jobserver-balancer.py
+ExecStart=${jobserver_dir}/scripts/jobserver-balancer.py
 ExecStopPost=/bin/rm -f /tmp/reify-jobserver-merge /tmp/reify-jobserver-task /tmp/reify-jobserver-held-back /tmp/reify-jobserver-merge.owner /tmp/reify-jobserver-task.owner /tmp/reify-jobserver-merge.owner.tmp /tmp/reify-jobserver-task.owner.tmp
 Restart=on-failure
 RestartSec=2
@@ -440,7 +534,7 @@ Description=Re-seed the dual-pool cargo jobserver (merge+task FIFOs) if tokens h
 
 [Service]
 Type=oneshot
-ExecStart=${repo_dir}/scripts/jobserver-canary.sh
+ExecStart=${jobserver_dir}/scripts/jobserver-canary.sh
 StandardOutput=journal
 StandardError=journal
 EOF
@@ -458,7 +552,21 @@ AccuracySec=15s
 WantedBy=timers.target
 EOF
 
-    chmod +x "$repo_dir/scripts/jobserver-canary.sh" "$repo_dir/scripts/jobserver-balancer.py"
+    # Same tree the two ExecStarts above name — not necessarily the invoking one.
+    # When the main-checkout pin was taken this is a MODE-BIT no-op by
+    # construction (the -x guard above already required both executable there),
+    # so it never silently mutates another worktree.
+    #
+    # NON-FATAL on purpose.  "No-op" covers the mode bits, NOT chmod(2)'s
+    # ownership requirement: chmod fails EPERM if $jobserver_dir is owned by
+    # another uid, and EROFS on a read-only mount.  This file runs under
+    # `set -euo pipefail`, so an unguarded failure here would abort
+    # install_build_services AFTER all four units are already written but
+    # BEFORE daemon-reload/enable — leaving stale, unreloaded units on disk,
+    # which is a worse end state than a warned-about un-chmod'ed script.
+    chmod +x "$jobserver_dir/scripts/jobserver-canary.sh" \
+             "$jobserver_dir/scripts/jobserver-balancer.py" \
+        || warn "could not chmod +x the jobserver scripts under $jobserver_dir — leaving their existing modes"
     systemctl --user daemon-reload
     # γ/4517 rewrote jobserver-canary.sh for the dual-FIFO pools; η/4521
     # validated the end-to-end acceptance criteria before landing.  The C2
@@ -467,7 +575,7 @@ EOF
 }
 
 if systemctl --user show-environment &>/dev/null; then
-    info "Installing build-accelerator services (sccache ${REIFY_SCCACHE_SIZE:-100G} + cargo jobserver + leak canary)..."
+    info "Installing build-accelerator services (sccache ${REIFY_SCCACHE_SIZE:-500G} + cargo jobserver + leak canary)..."
     if install_build_services; then
         ok "build-accelerator services installed, enabled & started"
     else
@@ -477,22 +585,50 @@ else
     warn "no systemd --user bus — skipping build-accelerator service install"
 fi
 
+# ---------- jcodemunch index-warming units ----------
+#
+# A daily oneshot + timer that keeps the reify code index current with the
+# canonical checkout, so jcodemunch queries never answer from a stale tree.
+#
+# Deliberately OUTSIDE the REIFY_PROVISION_WARM_LANES block above, and installed
+# by its own script rather than by install-warm-lane-units.sh: index freshness is
+# wanted on every dev host, not only on hosts that provision warm lanes, and
+# gating it behind that flag would leave a developer who never sets it querying a
+# silently stale index.
+#
+# No bus guard needed here — the installer fail-opens on a bus-less host itself.
+if "$(dirname "${BASH_SOURCE[0]}")/install-jcodemunch-index-units.sh"; then
+    ok "jcodemunch index-warming units installed"
+else
+    warn "jcodemunch index-unit install failed (see above) — non-fatal, continuing setup"
+fi
+
 # ---------- cargo-nextest ----------
 #
-# scripts/verify.sh runs the non-OCCT workspace test tail through nextest (one
-# global pool over hundreds of test binaries). verify.sh falls back to plain
-# `cargo test` when nextest is absent, so this is a performance dependency, not
-# a hard one — but the orchestrator/hook fast path expects it present.
+# cargo-nextest is a hard requirement of a verify host. scripts/verify.sh runs
+# every workspace test pass through nextest (one global pool over hundreds of
+# test binaries), and, through scripts/reify_verify's availability probe,
+# refuses to plan without it: #11182 deleted the cargo-test fallback.
 
 if cargo nextest --version &>/dev/null; then
     ok "cargo-nextest $(cargo nextest --version 2>/dev/null | head -1 | awk '{print $2}')"
 else
     info "Installing cargo-nextest..."
     cargo install cargo-nextest --locked
+    if ! cargo nextest --version &>/dev/null; then
+        err "cargo-nextest is still not runnable after install — a verify host requires it (see scripts/reify_verify/environment.py nextest_probe)"
+        exit 1
+    fi
     ok "cargo-nextest installed"
 fi
 
 # ---------- tree-sitter-cli ----------
+# Tested with tree-sitter-cli 0.26.8 (tests/infra/test_tree_sitter_abi_pin.sh).
+# The install below deliberately carries NO version pin: both generators
+# (scripts/tree-sitter-generate.sh and tree-sitter-reify/build.rs) pass
+# `--abi 14`, the newest ABI the workspace's tree-sitter = "0.24" runtime loads,
+# so a newer CLI that defaults to ABI 15 (0.25+, issue #1) still emits a
+# loadable parser.
 
 if command -v tree-sitter &>/dev/null; then
     ok "tree-sitter $(tree-sitter --version 2>/dev/null | awk '{print $2}')"
@@ -525,10 +661,28 @@ if [ -d gui ] && [ -f gui/package-lock.json ]; then
     ok "gui npm packages"
 fi
 
+# gui/sidecar is its own package (gui/'s workspaces cover only packages/*); build-sidecar.sh refuses without it.
+if [ -f gui/sidecar/package-lock.json ]; then
+    info "Installing GUI sidecar npm dependencies..."
+    (cd gui/sidecar && npm ci --ignore-scripts)
+    ok "gui/sidecar npm packages"
+fi
+
+# ---------- canonical-build-path cargo trampoline ----------
+#
+# Puts the cargo trampoline first on login shells' and systemd --user units'
+# PATH (see the installer's header and CLAUDE.md "Canonical build path").
+# Non-fatal: without it cargo simply builds at the real path.
+if "$(dirname "${BASH_SOURCE[0]}")/install-canon-trampoline.sh"; then
+    ok "canonical-build-path cargo trampoline installed"
+else
+    warn "cargo trampoline install failed (see above) — non-fatal, continuing setup"
+fi
+
 # ---------- Verification ----------
 
 info "Running verification build (cargo check)..."
-cargo check --workspace 2>&1
+"$(dirname "${BASH_SOURCE[0]}")/canon_run.py" cargo check --workspace 2>&1
 ok "cargo check passed"
 
 # ---------- agent toolchain-cache redirect (landlock sandbox) ----------
@@ -589,7 +743,7 @@ fi
 # and gives the user a known-good first command to copy.
 
 info "Building release CLI for smoke test (this may take 5-15 min on first run)..."
-cargo build --release -p reify-cli
+"$(dirname "${BASH_SOURCE[0]}")/canon_run.py" cargo build --release -p reify-cli
 ok "release binary at target/release/reify"
 
 info "Smoke test: reify check examples/m5_geometry.ri"
@@ -597,7 +751,7 @@ if ./target/release/reify check examples/m5_geometry.ri; then
     ok "smoke test passed"
 else
     err "smoke test FAILED — please file an issue at"
-    err "  https://github.com/leodearden/reify/issues"
+    err "  https://github.com/purposeshape/purposeshape/issues"
     err "with the output above and your platform info (uname -a, lsb_release -a)."
     exit 1
 fi

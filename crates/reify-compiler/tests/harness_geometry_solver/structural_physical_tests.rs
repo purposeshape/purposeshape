@@ -13,7 +13,8 @@ use reify_test_support::{compile_source_with_stdlib, errors_only};
 
 /// Return the `std/structural/physical` CompiledModule from the production
 /// stdlib loader. Exercises the exact same code path as production: embedded
-/// source, sequential compilation with growing prelude, OnceLock caching.
+/// source, each stdlib module compiled against its declared imports (strict
+/// build), OnceLock caching.
 fn load_stdlib_module() -> &'static CompiledModule {
     stdlib_loader::load_stdlib()
         .iter()
@@ -1403,7 +1404,7 @@ structure def AutoRigid : Rigid {
     );
 }
 
-/// task 4229: Rigid injects a `constraint moi_principal[0] > 0.0 * 1kg * 1m * 1m`
+/// task 4229: Rigid injects a `constraint moi_principal[0] > 0kg*m^2/rad^2`
 /// (positive-definiteness via smallest eigenvalue index access) and removes the
 /// old scalar `constraint moment_of_inertia > 0`.
 ///
@@ -1411,6 +1412,8 @@ structure def AutoRigid : Rigid {
 /// (1) A CompiledConstraint exists whose BinOp LHS is
 ///     `IndexAccess { object: ValueRef(moi_principal), .. }` with `op == Gt`.
 /// (2) No CompiledConstraint has `ValueRef(moment_of_inertia)` as its direct BinOp LHS.
+/// (3) That constraint's RHS is a MomentOfInertia-dimensioned zero (kg·m²/rad²,
+///     #5825), not the kernel's kg·m² mass second moment.
 ///
 /// RED against base: omitting conformer fails compile (conformance error); even
 /// if it compiled the old scalar constraint would be present and the IndexAccess
@@ -1460,6 +1463,20 @@ structure def AutoRigid2 : Rigid {
             .iter()
             .map(|cc| format!("{:?}", cc.expr.kind))
             .collect::<Vec<_>>()
+    );
+
+    // (3) The PD constraint's RHS zero carries the MomentOfInertia dimension.
+    let pd_rhs_type = match &moi_principal_pd.unwrap().expr.kind {
+        CompiledExprKind::BinOp { right, .. } => &right.result_type,
+        other => panic!("moi_principal PD constraint must be a BinOp, got {other:?}"),
+    };
+    assert_eq!(
+        *pd_rhs_type,
+        Type::Scalar {
+            dimension: DimensionVector::MOMENT_OF_INERTIA
+        },
+        "Rigid's PD constraint must compare against a MomentOfInertia zero \
+         (kg·m²/rad², #5825), not a kg·m² one"
     );
 
     // (2) Assert there is NO constraint with moment_of_inertia as a direct ValueRef LHS.
@@ -1519,11 +1536,9 @@ fn sealed_seal_pressure_rating_member_is_pressure_dimension() {
 /// step-4; both tests cover the file after it lands.
 #[test]
 fn structural_traits_dimensioned_example_conforms_clean() {
-    const EXAMPLE_PATH: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/structural_traits_dimensioned.ri"
-    );
-    let source = std::fs::read_to_string(EXAMPLE_PATH).unwrap_or_else(|e| {
+    let example_path = reify_test_support::examples_corpus::examples_dir()
+        .join("structural_traits_dimensioned.ri");
+    let source = std::fs::read_to_string(&example_path).unwrap_or_else(|e| {
         panic!(
             "examples/structural_traits_dimensioned.ri should exist: {}",
             e

@@ -1,0 +1,31 @@
+// PointSupport failure fixture (task 7189): one support far off the body.
+//
+// The beam of point_support_beam_static.ri (L = 200 mm, W = 20 mm, H = 10 mm)
+// rests on three valid neutral-axis points, plus one requested 490 mm above
+// the top face — farther from every mesh node than the longest element edge
+// (≈ 20.1 mm, the diagonal of a 1.667 × 20 × 1.667 mm synthetic hex), so it
+// provably lies off the body.
+// The solve must fail with FeaPointOffBody naming the support, not snap it to
+// the nearest node.
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure PointSupportOffBody {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+
+    let supports = [
+        PointSupport(at: point3(10mm, 0mm, 5mm)),
+        PointSupport(at: point3(10mm, 20mm, 5mm)),
+        PointSupport(at: point3(190mm, 0mm, 5mm)),
+        PointSupport(at: point3(100mm, 10mm, 500mm))
+    ]
+
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports, ElasticOptions()
+    )
+}

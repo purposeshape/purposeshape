@@ -1,0 +1,244 @@
+//! What a node's end does to the index, the wait relation and the
+//! requests: a final answer, or a failure outside the inputs. The executor
+//! acts on what each returns.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::content::Content;
+use crate::dependence::Dependence;
+use crate::erased_kind::ErasedKind;
+use crate::event::{ClaimFailure, RequestId};
+use crate::hash::Hash128;
+use crate::index::{Entry, Indexes, NodeKey, Views};
+use crate::kinds::Kinds;
+use crate::limits::Limits;
+use crate::nonce::Nonces;
+use crate::outcome::{Erased, Outcome};
+use crate::path_table::{PathId, PathTable};
+use crate::produced::Claim;
+use crate::requests::Requests;
+use crate::store::{Store, StoredResult};
+use crate::task::Finished;
+use crate::waits::Waits;
+
+/// Where a finished body's node is: its path, among the core's paths, in
+/// a state with these limit settings; and how many records of what a
+/// view-opener's trials rested on the store keeps per prefix.
+pub(crate) struct Place<'a> {
+    pub path: PathId,
+    pub paths: &'a PathTable,
+    pub limits: &'a Limits,
+    pub alternatives: Option<usize>,
+}
+
+/// Files `outcome`, which the body `finished` left produced at `place`
+/// with `claim`, in `store` at the end of the chain its reads took it
+/// through, and returns
+/// the node's final answer with its content, the children its run
+/// declared with their declarations, the level of the deepest substitution it depended
+/// on, what it read and, where the record of what its trials rested on was
+/// made, what its views read outside them. The content of a value not hashed by value is that of the chain's
+/// key, which covers what the run read through its views, and, where the
+/// result was not claimed deterministic, of a nonce `nonces` mints for it. A run that read
+/// through a view is filed after the record of what its trials rested on,
+/// at the key of its first such read, and not at all where that cannot be
+/// recorded; a run that opened a view and never read through one is not
+/// filed. The answer is the result the store keeps where the run is
+/// filed, which is the first filed at its key: at most one result per key
+/// is live (contract 5.6), and a later run's own result is dropped, with
+/// what it holds. The result's claim, recorded beside it and on the
+/// answer, is the body's, but a view-opener whose trials took a result not
+/// claimed deterministic is not deterministic, whatever its body claims
+/// (contract 5.6). Where the result is claimed deterministic and the
+/// dropped result differs from the one kept, the claim is shown false
+/// (`held_differs`). A result
+/// that depended on a substitution is filed like any other (contract 6):
+/// the supposed contents it read are in its key, so a lookup finds it
+/// wherever what it reads has those contents.
+pub(crate) fn filed(
+    finished: Finished,
+    outcome: Outcome<Erased>,
+    claim: Claim,
+    nonces: &mut Nonces,
+    kinds: &Kinds,
+    store: &mut Store,
+    place: Place<'_>,
+) -> Filed {
+    let Finished {
+        declaration,
+        chain,
+        children,
+        dependence,
+        opened_view,
+        recording,
+        reads,
+        run_declarers,
+    } = finished;
+    let kind = kinds
+        .get(declaration.kind())
+        .expect("a body runs only for a kind the core was built with");
+    let claim = if recording.trials_took_nondeterministic() {
+        Claim::NotDeterministic
+    } else {
+        claim
+    };
+    let key = chain.key().hash();
+    let unique = nonces.unique(claim);
+    let content = Content::of_produced(&outcome, kind, key, unique);
+    let result = StoredResult {
+        kind: declaration.kind(),
+        outcome: outcome.clone(),
+        content,
+        claim,
+    };
+    let (views, kept) = if !opened_view {
+        (Views::NoneOpened, Some(store.file(chain, result)))
+    } else if chain.has_read_through_view() {
+        let declared = declaration.content();
+        let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
+        match recorded {
+            Some((rested_on, outside)) => {
+                let alternatives = place.alternatives;
+                let kept = store.file_rested_on(chain, rested_on, result, alternatives);
+                (Views::Opened(Some(outside)), kept)
+            }
+            None => (Views::Opened(None), None),
+        }
+    } else {
+        (Views::Opened(None), None)
+    };
+    let claim_failure = kept
+        .as_ref()
+        .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
+        .map(|_| ClaimFailure::OtherContentThanHeld);
+    let (outcome, content, claim) = match kept {
+        Some(kept) => (kept.outcome, kept.content, kept.claim),
+        None => (outcome, content, claim),
+    };
+    let entry = Entry {
+        declaration: Some(declaration),
+        children_declared: children,
+        reads: reads.into(),
+        views,
+        run_declarers,
+        claim: Some(claim),
+        ..Entry::settled(outcome, content, dependence)
+    };
+    Filed {
+        entry,
+        claim_failure,
+    }
+}
+
+/// A finished run's final answer, and how its claim of determinism proved
+/// false where it did at its filing.
+pub(crate) struct Filed {
+    pub entry: Entry,
+    pub claim_failure: Option<ClaimFailure>,
+}
+
+/// Whether `kept`, the result held at the key hashed as `key`, differs
+/// from the result of content `own` a run of `kind` claimed deterministic
+/// there, by the content each has as a claim of determinism. The run's own
+/// content is that already; a kept result of the same content is the same.
+fn held_differs(kept: &StoredResult, own: Content, kind: &dyn ErasedKind, key: Hash128) -> bool {
+    kept.content != own && Content::of_deterministic(&kept.outcome, kind, key) != own
+}
+
+/// Who a final answer concerns: the live requests to tell, the paths that
+/// waited on it as their parent and can now be worked out, the nodes that
+/// deferred to it, which answer as it does, and the bodies whose reads it
+/// was the last to answer; and how many other index entries filing it
+/// touched (`Indexes::file`).
+pub(crate) struct Answered {
+    pub tell: BTreeSet<RequestId>,
+    pub resolve: Vec<NodeKey>,
+    pub follow: Vec<NodeKey>,
+    pub resume: Vec<NodeKey>,
+    pub touched: u64,
+}
+
+/// The nodes waiting on another's answer rather than on reads of their
+/// own: the paths waiting on their parent, and the nodes deferring to the
+/// same path in the state their view was opened in, each with the level
+/// of the deepest substitution it had depended on when it deferred; and
+/// the core's paths, which name what they wait on.
+pub(crate) struct Waiting<'a> {
+    pub resolving: &'a mut BTreeSet<NodeKey>,
+    pub deferring: &'a mut BTreeMap<NodeKey, Dependence>,
+    pub paths: &'a PathTable,
+}
+
+/// Files `entry` as the final answer at `key`, and releases what waited on
+/// it, as `released` does, with how many other index entries filing it
+/// touched.
+pub(crate) fn answered(
+    key: NodeKey,
+    entry: Entry,
+    indexes: &mut Indexes,
+    waits: &mut Waits,
+    requests: &mut Requests,
+    waiting: Waiting<'_>,
+) -> Answered {
+    let touched = indexes.file(key.state, key.path, entry, waiting.paths);
+    Answered {
+        touched,
+        ..released(key, waits, requests, waiting)
+    }
+}
+
+/// Who the final answer now counting as answered at `key` concerns: no
+/// request wants it and nothing awaits it from then on; each node of
+/// `waiting` that waited on it stops waiting. It files nothing, so it
+/// touches no other entry.
+pub(crate) fn released(
+    key: NodeKey,
+    waits: &mut Waits,
+    requests: &mut Requests,
+    waiting: Waiting<'_>,
+) -> Answered {
+    let (mut resolve, mut follow, mut resume) = (Vec::new(), Vec::new(), Vec::new());
+    for waiter in waits.release(key) {
+        if waiting.resolving.remove(&waiter) {
+            resolve.push(waiter);
+        } else if waiting.deferring.remove(&waiter).is_some() {
+            follow.push(waiter);
+        } else {
+            resume.push(waiter);
+        }
+    }
+    Answered {
+        tell: requests.settle(&key),
+        resolve,
+        follow,
+        resume,
+        touched: 0,
+    }
+}
+
+/// Who a failure outside the inputs at a node concerns: the live requests
+/// to tell it is pending, and the nodes that waited on it, which are to be
+/// dropped and fail the same way.
+pub(crate) struct FailedOutside {
+    pub tell: BTreeSet<RequestId>,
+    pub dropped: Vec<NodeKey>,
+}
+
+/// Ends the node at `key` with a failure outside the inputs (contract 9):
+/// nothing is indexed, no request wants it from then on, and it and each
+/// node waiting on it stop waiting on anything (point 13).
+pub(crate) fn failed_outside(
+    key: NodeKey,
+    waits: &mut Waits,
+    requests: &mut Requests,
+) -> FailedOutside {
+    waits.forget(key);
+    let dropped = waits.waiters(key);
+    for waiter in &dropped {
+        waits.forget(*waiter);
+    }
+    FailedOutside {
+        tell: requests.settle(&key),
+        dropped,
+    }
+}

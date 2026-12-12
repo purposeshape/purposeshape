@@ -55,8 +55,14 @@ All reproduced 2026-08-07 (main `43c076ea54` era), deterministic (61/61 identica
 digit-for-digit on a second binary and machine state).
 
 - Achieved facet-chord deviation is a **staircase** in requested `#precision` — not smooth, not a
-  simple sawtooth. Treads follow an upper envelope at **~2.075 ×** the request, punctuated by narrow
-  periodic **downward teeth at ~0.758 ×**, plus a third branch at **~1.49 ×** for `d/R < 2.5e-4`.
+  simple sawtooth. Treads follow an upper envelope at **~2.075 ×** the request, punctuated by
+  narrow periodic **downward teeth at ~0.758 ×**. The teeth end near `d/R ≈ 2.57e-4`; narrow
+  downward windows of a **third branch at ~1.46–1.50 ×** begin near `2.52e-4` and widen as `d/R`
+  falls. Between the two the model places treads only. `2.5e-4` is that third branch's
+  **onset, not a regime boundary**: treads persist below it (0.10 mm on a 1 m sphere,
+  `d/R` = 1e-4, measures 2.078 ×). Below a model-derived `d/R ≈ 6.3e-5`, a fourth (`k = −3`) state
+  reads **above** the tread envelope: 2.106 × at 0.048 mm and 2.111 × at 0.04837 mm. Re-measured
+  2026-10-01, task #7266 — `docs/notes/precision-refine-envelope-calibration.md` §1.2.
 - The teeth are real and recurrent: near 0.65 mm, period ~0.022 mm, width ~8.5 µm (~39 % duty
   cycle); near 0.30 mm the period tightens to ~0.006 mm.
 - Transitions are brutal: `0.5955mm → 1.223e-3 m` but `0.5960mm → 4.541e-4 m`. **A 0.08 % change in
@@ -220,7 +226,8 @@ takes 0.35 s and no kernel path is entered at all — the structural basis for F
   classes present — any part containing a sphere degenerates to A's rate. Per-face control requires
   the advanced `IMeshTools_Context` route: much more complexity, same outcome.
 - **C — closed-form correction from the two-ladder model.** Exact for spheres (predicts the branch at
-  388/388 measured points) but sphere-only, and it depends on OCCT **internal** constants (`0.7` in
+  388/388 measured points, and at all 26 points of task #7266's onset walk, including the
+  third-branch windows and the `k = −3` state) but sphere-only, and it depends on OCCT **internal** constants (`0.7` in
   `BRepMesh_SphereRangeSplitter.cxx:25-27`, `0.5` in `BRepMesh_CurveTessellator.cxx:74`) that are not
   API. An OCCT upgrade silently invalidates it — brittle in the same silent way as A.
 
@@ -471,7 +478,7 @@ Emission rules (each carries a `DiagnosticCode`, per INV-SF-6):
 
 `Info` is mandatory rather than `Warning`/`Error` for the satisfied-after-refinement case: it is
 expected on a healthy path, and INV-SF-2's corollary forbids Error severity there. It still reaches
-the user — `report_eval_output` (`main.rs:2763`) prints every diagnostic to stderr.
+the user — `report_eval_output` (`main.rs:3508`) prints every diagnostic to stderr.
 
 ### C-SURFACE — uniform meaning
 
@@ -481,10 +488,25 @@ the user — `report_eval_output` (`main.rs:2763`) prints every diagnostic to st
    checker's misattributed `operator undefined for these operand kinds: StructureInstance`.
    The non-assertion hot path must keep its zero-allocation shape (tactical: a precomputed
    per-check boolean).
-2. `build_outputs` / `build_outputs_with_result` (`engine_build.rs:5044`/`:5094`) emit an
+2. Three production call sites share one helper,
+   `unenforced_representation_bound_diagnostic` (`tolerance_combine.rs`), and refuse on its
    **Error**-severity coded diagnostic when the module declares a bound the export path cannot
-   demonstrate it honours. `cmd_build`'s existing `Severity::Error` gate (`main.rs:1095-1107`,
-   `:1260`) converts that to a non-zero exit **with no CLI change**.
+   demonstrate it honours — the two CLI/eval sites by propagating the typed `Diagnostic` itself,
+   the GUI by returning its message verbatim as `Err(String)` (leading `E_*` token preserved,
+   pinned by `starts_with` in `gui/src-tauri/src/tests/{engine,commands}_tests.rs`):
+   `engine_build.rs`'s `build_outputs` / `build_outputs_with_result` (the occurrence-driven
+   Mode-B export path); `cmd_build`'s Mode-A `-o` path (`crates/reify-cli/src/main.rs`), which
+   calls the helper directly ahead of the write rather than relying only on the pre-existing
+   `Severity::Error` gate for its exit code; and the GUI's `EngineSession::export`
+   (`gui/src-tauri/src/engine.rs`), which calls the helper directly ahead of `engine.build`,
+   mirroring the CLI Mode-A *siting* — helper ahead of the build, so the write is never reached —
+   though the refusal is delivered as an `Err` return rather than through `report_eval_output`
+   plus an exit code (task **6190**, landed on `main`). All three surfaces are enforcing sites.
+
+   Mode A and Mode B are also empirically asymmetric in what they report **on success**, independent
+   of the refusal wiring above: Mode A (`reify build -o <path>`) prints a `Triangles: N` line that
+   Mode B (occurrence-driven, no `-o`) omits — a task δ/5002 **scope** decision, not a cost one;
+   §6 has the full rationale, provenance, and the occurrence-path detail.
 3. Post-**6085**, (2) narrows: the export path measures and refines like `check`, and refusal is
    reserved for genuinely unachievable bounds.
 
@@ -515,6 +537,31 @@ its drift-guard registration **in the same diff** (`.config/nextest.toml` partit
 `tests/infra/run-all-classification.manifest` row) — this is the A3-before-A6 failure of esc-4914-162.
 **No test may assert a wall-clock upper bound**; BT-4's cost check is a task-recorded measurement, not
 a gate assertion (`tests/infra/test_no_new_wallclock_upper_bounds.sh`).
+
+**The Mode A/Mode B `Triangles: N` reporting asymmetry (§5 C-SURFACE (2)) is a task δ/5002 SCOPE
+decision, not a gate-cost one — this rule does not govern it.** `reify build -o <path>` (Mode A)
+prints `Wrote <path>` and a `Triangles: N` line; the occurrence-driven `reify build` (Mode B, no
+`-o`) prints `Wrote <path>` with **no** `Triangles:` line and writes to each occurrence's own
+declared path (design-file-relative, rebased by `--out-dir` when given) — `-o` selects Mode A and
+is absent by definition here. Neither mode would need a realization to report the count: Mode A
+derives it straight from `data`, the bytes it just wrote (`main.rs:1621-1624`), and Mode B could
+derive it identically from each `artifact.bytes` — the count itself is cheap to extract either way:
+O(1) for STL (`stl_triangle_count` reads the 4-byte header field at bytes 80..84,
+`main.rs:3375-3382`) and O(bytes) for 3MF (`threemf_triangle_count` counts `<triangle ` windows,
+`main.rs:3408-3411`, cheap because `write_3mf` pins every ZIP part to `CompressionMethod::Stored`).
+Mode B's silence is scope, not cost: task δ/5002 scoped the count to the imperative `-o` path only
+(`main.rs:1738-1745`), and each Mode-B `artifact` already carries `format` + `bytes`, so the same
+two helpers are reusable directly, keyed on `artifact.format`, if Mode-B observability is ever
+wanted. Confirmed during task 6170's D3 γ-verification (`wf_c00d1e3e-262`, 2026-08-10) and reviewer
+finding "design-coherence" on `crates/reify-cli/src/main.rs:1021`.
+
+**A separate, genuine asymmetry *is* governed by this rule: the refusal-path report.** A refused
+Mode-A `-o` build returns before `engine.build()` (`main.rs:1500-1520`) and so prints the refusal and
+nothing else — no constraint results, no "No constraints violated (N indeterminate)." summary — while
+Mode B must realize anyway to enumerate `: Output` occurrences and so gets the constraint results
+free from `build_outputs_with_result`. Buying Mode A the same summary on refusal would cost a full
+extra realization + tessellation (5–20 s, §2.2) on a build that is about to write nothing, which is
+exactly what this gate-cost rule forbids paying.
 
 ---
 
@@ -625,8 +672,14 @@ measurement, no refine.
 **non-zero** with an Error diagnostic naming the unenforced bound, instead of today's silent exit-0
 alongside a 0.1 m-deflection STL. Compatibility is measured: **zero** existing `.ri` combines a bound
 with an export (§3.1(f)), so nothing regresses.
-*Modules:* `crates/reify-eval/src/engine_build.rs` (`build_outputs`, `build_outputs_with_result`).
-*Lock note:* no CLI file is touched — `cmd_build`'s existing `Severity::Error` gate does the exit.
+*Modules:* three call sites (§5 C-SURFACE (2) has the full contract and the Mode-A/Mode-B reporting
+asymmetry): `crates/reify-eval/src/engine_build.rs` (`build_outputs`, `build_outputs_with_result` —
+Mode B); `crates/reify-cli/src/main.rs`'s `cmd_build` Mode-A `-o` path; and
+`gui/src-tauri/src/engine.rs` (`EngineSession::export`, task 6190, landed on `main`).
+*Lock note:* `crates/reify-cli/src/main.rs` **is** touched — an earlier version of this note said "no
+CLI file is touched," which was stale: Mode A calls `unenforced_representation_bound_diagnostic`
+directly ahead of the write rather than relying only on `cmd_build`'s pre-existing
+`Severity::Error` gate for its exit code.
 
 **θ — Enforce the bound on export.** *(Leaf.* deps: γ1, β, **task 6085***)*
 Once a declared tolerance actually reaches `kernel.export()`, apply C-LOOP on the export path and
@@ -653,7 +706,7 @@ not the feature name finds `RepresentationWithin` from the chunks in intent term
 layout, stating the anti-pattern it replaces (bound on the geometry-owning structure, which replaces
 `#precision` outright per §3.1(c)). Plus its `INDEX.md` line and a one-line index entry in
 `.claude/skills/reify-design/SKILL.md` pointing at the corpus file (not an inline playbook).
-*Signal:* the file compiles under the corpus gate (`crates/reify-compiler/tests/examples_smoke.rs`)
+*Signal:* the file compiles under the corpus gate (`crates/reify-compiler/tests/harness_compilation_surface/examples_smoke.rs`)
 and `best_practices_index_matches_corpus_directory` stays green.
 *Modules:* `examples/best_practices/representation_bound.ri`, `examples/best_practices/INDEX.md`,
 `.claude/skills/reify-design/SKILL.md`.

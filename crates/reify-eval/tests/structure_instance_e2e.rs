@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::{CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
+use reify_test_support::values::direction_val;
 use reify_test_support::{
     collect_errors, compile_source_with_stdlib, make_simple_engine, parse_and_compile_with_stdlib,
 };
@@ -87,15 +88,17 @@ fn structure_instance_is_constructible() {
 
 /// task 3540 step-19: end-to-end check of the wave-1 stdlib swap.
 ///
-/// Compiles a tiny structure that calls `PointLoad()` (the structure-def
-/// constructor landed in step-20 in `crates/reify-compiler/stdlib/fea_multi_case.ri`).
+/// Compiles a tiny structure that calls `PointLoad(point: vertex(body, "tip"))`
+/// (the structure-def constructor landed in step-20 in
+/// `crates/reify-compiler/stdlib/fea_multi_case.ri`).
 /// Asserts the bound cell value is a `Value::StructureInstance` whose
 /// `type_name` is `"PointLoad"`.
 #[test]
 fn point_load_in_source_lowers_to_structure_instance() {
     const SOURCE: &str = r#"
 structure def PointLoadFixture {
-    let load = PointLoad()
+    let body = box(1m, 0.1m, 0.1m)
+    let load = PointLoad(point: vertex(body, "tip"))
 }
 "#;
 
@@ -308,25 +311,28 @@ structure def BeamN {
 }
 
 structure def BadAsm {
-    sub b = BeamN(mat: PointLoad())
+    let body = box(1m, 0.1m, 0.1m)
+    sub b = BeamN(mat: PointLoad(point: vertex(body, "tip")))
 }
 "#;
     let compiled = compile_source_with_stdlib(SOURCE);
-    // task 5302 α: ctor-site trait conformance (the `sub =` path) now emits at
-    // Severity::Warning under the CTOR_FIELD_CONFORMANCE_SEVERITY knob, not Error.
-    // Filter warnings (was collect_errors). Diagnostic code/message unchanged.
-    let warnings: Vec<_> = compiled
+    // Ctor-site trait conformance (the `sub =` path) emits at the
+    // CTOR_FIELD_CONFORMANCE_SEVERITY knob. Task 5302 α downgraded that knob to
+    // Warning and this filter moved off `collect_errors` to match; task 5306 δ
+    // flipped it back to Error, so this reverts to the pre-5302 form. The
+    // diagnostic's code and message were unchanged by both moves.
+    let errors: Vec<_> = compiled
         .diagnostics
         .iter()
-        .filter(|d| d.severity == Severity::Warning)
+        .filter(|d| d.severity == Severity::Error)
         .collect();
     assert!(
-        warnings
+        errors
             .iter()
             .any(|d| d.message.contains("does not conform to trait")
                 && d.message.contains("ElasticMaterial")),
-        "passing a non-conforming `PointLoad()` to an ElasticMaterial-typed param \
-         must produce a trait-conformance warning; got: {warnings:?}"
+        "passing a non-conforming `PointLoad(..)` to an ElasticMaterial-typed param \
+         must produce a trait-conformance error; got: {errors:?}"
     );
 }
 
@@ -545,132 +551,23 @@ structure def StructInstanceTrampolineFixture {
     );
 }
 
-// ── SIR-α user-observable signal (step-23) ───────────────────────────────────
-
-/// `reify eval examples/structure-instance.ri` must print inspectable
-/// structure-shaped values (not `undef`), and its stdout must match the
-/// committed golden. Regenerate with `REIFY_REGENERATE_GOLDEN=1`.
-///
-/// `CARGO_BIN_EXE_reify` is only injected for `reify-cli`'s own integration
-/// tests, so this cross-crate test execs the pre-built `reify` binary
-/// directly. It deliberately does NOT use `cargo run`: even when the binary
-/// is already compiled, `cargo run` re-fingerprints the entire workspace and
-/// blocks on the global cargo build-lock before exec, and under concurrent
-/// multi-worktree verify load that overhead can push the test past its time
-/// budget (esc-4340-32, exit 124). The merge gate's debug `--workspace` pass
-/// builds all `[[bin]]` targets (including `reify`) at `target/debug/reify`;
-/// its release pass is scoped to release-sensitive crates and does NOT rebuild
-/// `reify-cli`, so the resolution below prefers the profile-local bin and falls
-/// back to the debug-profile one when it is absent. The cargo runner
-/// (`.cargo/run-with-occt.sh`) exports `LD_LIBRARY_PATH` into this test
-/// process's environment, which the spawned child inherits, so OCCT shared
-/// libraries resolve without going through cargo.
-#[test]
-fn cli_reify_eval_prints_inspectable_structure_values() {
-    let manifest = env!("CARGO_MANIFEST_DIR"); // .../crates/reify-eval
-    let workspace_root = std::path::Path::new(manifest)
-        .ancestors()
-        .nth(2)
-        .expect("workspace root is two levels above crates/reify-eval")
-        .to_path_buf();
-    let example = workspace_root.join("examples/structure-instance.ri");
-    let golden = std::path::Path::new(manifest).join("tests/golden/structure_instance.txt");
-
-    // Resolve the prebuilt `reify` binary from this test binary's own location.
-    // The integration-test binary lives at `…/target/<profile>/deps/<testbin>`,
-    // so its grandparent is `…/target/<profile>` and the `reify` bin sits beside
-    // it at `…/target/<profile>/reify`.
-    //
-    // Cross-task seam (task/4390 HAS LANDED): the merge gate's RELEASE pass
-    // (verify.sh, DF_VERIFY_ROLE=merge --profile both) is scoped to
-    // release-sensitive crates and deliberately does NOT build `reify-cli`, so
-    // `target/release/reify` is absent during the release test pass. The
-    // preceding DEBUG pass runs the full `--workspace` (building
-    // `target/debug/reify`), and the reify CLI's golden output is
-    // profile-independent (the release pass exists to re-check reify-eval's own
-    // overflow/debug-assert behaviour, not the spawned CLI). So prefer the
-    // profile-local bin but fall back to the debug-profile sibling when it is
-    // absent. (Per-task verifies are unaffected: a reify-eval change pulls
-    // `reify-cli` into the affected set as a reverse-dep, so the debug bin is
-    // built.)
-    let test_bin = std::env::current_exe().expect("current_exe");
-    let profile_dir = test_bin
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("test binary lives in target/<profile>/deps");
-    let profile_local = profile_dir.join("reify");
-    let reify_bin = if profile_local.exists() {
-        profile_local
-    } else {
-        // Release pass: target/release/reify is absent (reify-cli not built);
-        // fall back to the debug-profile bin the debug pass built.
-        profile_dir
-            .parent()
-            .map(|target_dir| target_dir.join("debug").join("reify"))
-            .filter(|p| p.exists())
-            .unwrap_or(profile_local)
-    };
-
-    let output = std::process::Command::new(&reify_bin)
-        .current_dir(&workspace_root)
-        .arg("eval")
-        .arg(&example)
-        .output()
-        .unwrap_or_else(|e| {
-            panic!(
-                "failed to spawn pre-built reify binary at {}: {e}; is it built? \
-                 The gated verify pass builds it when it compiles `reify-cli` \
-                 (`cargo test -p reify-cli`, or the merge gate's debug \
-                 `--workspace` pass that builds all `[[bin]]` targets). Note: an \
-                 ad-hoc `cargo test -p reify-eval` alone does NOT build the \
-                 `reify` bin.",
-                reify_bin.display()
-            )
-        });
-
-    assert!(
-        output.status.success(),
-        "`reify eval` exited non-zero.\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    let stdout = String::from_utf8(output.stdout).expect("stdout must be valid UTF-8");
-
-    if std::env::var("REIFY_REGENERATE_GOLDEN").is_ok() {
-        std::fs::write(&golden, &stdout).expect("failed to write golden file");
-        return;
-    }
-
-    let expected = std::fs::read_to_string(&golden).expect(
-        "golden crates/reify-eval/tests/golden/structure_instance.txt missing; \
-         run once with REIFY_REGENERATE_GOLDEN=1",
-    );
-    assert_eq!(
-        stdout, expected,
-        "`reify eval examples/structure-instance.ri` stdout drifted from the golden; \
-         re-run with REIFY_REGENERATE_GOLDEN=1 to update"
-    );
-    assert!(
-        stdout.contains("Steel_AISI_1045 {"),
-        "the SIR-α signal requires an inspectable Steel_AISI_1045 structure value \
-         (not `undef`) in `reify eval` output; got:\n{stdout}"
-    );
-}
+// The SIR-α user-observable CLI golden (step-23,
+// cli_reify_eval_prints_inspectable_structure_values) now lives in
+// crates/reify-cli/tests/harness_cli/cli_structure_instance_golden.rs, where
+// cargo guarantees a freshly built `reify` binary (#5718).─────
 
 // ── RBD-α (task 3822) — MassProperties PSD inertia validation ────────────────
 
 /// Scenario: non-PSD inertia tensor → `E_DynamicsInertiaNotPSD` + `Value::Undef`.
 ///
-/// `inertia: [[1,0,0],[0,1,0],[0,0,-1]]` has minimum eigenvalue −1.  The
+/// `inertia: diag([1, 1, -1] kg·m²/rad²)` has minimum eigenvalue −1.  The
 /// engine_eval PSD hook must:
 ///   (a) emit a `Diagnostic` with `code == Some(DiagnosticCode::DynamicsInertiaNotPSD)`, and
 ///   (b) replace the `mp` cell value with `Value::Undef`.
 ///
-/// Note: `origin` is a zero `Frame3` (task 4547 retargeted `MassProperties.origin`
-/// from the old `Real` placeholder to the `Frame3` struct declared in std.ports).
-/// `point3(0mm, 0mm, 0mm)` builds the CoM Point3<Length>. The nested-list
-/// literal `[[1,0,0],[0,1,0],[0,0,-1]]` is accepted by the structure ctor
-/// (structure ctors accept any value — no call-site type check).
+/// `point3(0mm, 0mm, 0mm)` builds the CoM Point3<Length>. `diag([…])` of
+/// MomentOfInertia entries conforms to the ctor's `Matrix<3, 3, MomentOfInertia>`
+/// field, so only the runtime PSD hook can refuse the negative eigenvalue.
 #[test]
 fn mass_properties_non_psd_inertia_emits_diagnostic_and_undef() {
     const SOURCE: &str = r#"
@@ -678,8 +575,7 @@ structure def NonPsdFixture {
     let mp = MassProperties(
         mass: 1kg,
         com: point3(0mm, 0mm, 0mm),
-        inertia: [[1,0,0],[0,1,0],[0,0,-1]],
-        origin: Frame3(origin: vec3(0mm, 0mm, 0mm), x_axis: vec3(0mm, 0mm, 0mm), y_axis: vec3(0mm, 0mm, 0mm), z_axis: vec3(0mm, 0mm, 0mm))
+        inertia: diag([1kg*m^2/rad^2, 1kg*m^2/rad^2, -1kg*m^2/rad^2])
     )
 }
 "#;
@@ -715,114 +611,61 @@ structure def NonPsdFixture {
 
 // ── task 4245 — PointLoad.direction field ────────────────────────────────────
 
-/// task 4245 step-1 RED — `PointLoad.direction` field default and round-trip.
+/// task 4245 — `PointLoad.direction` field default and round-trip, typed
+/// `Direction` since direction-typing ζ-b (#9641).
 ///
 /// Compiles two `PointLoad` instances:
-///   (a) default constructor — `direction` must carry the default `vec3(0.0, 0.0, -1.0)`.
-///   (b) explicit override  — `direction: vec3(0.0, -1.0, 0.0)` must round-trip.
-///
-/// task 5905 retyped the param from `List<Real>` to `Vector3<Dimensionless>`
-/// (trajectory.ri's direction-field rule), so both values materialise as
-/// `Value::Vector`, not `Value::List` — the two are disjoint variants, and the
-/// disjointness is exactly what this test pins.
-///
-/// RED: the `direction` field does not exist yet in `fea_multi_case.ri`, so
-/// `field(..., "direction")` is `None` and the assertions fail.
+///   (a) `direction` omitted — it carries the default `dir(0.0, 0.0, -1.0)`,
+///       whose components are exactly `[0.0, 0.0, -1.0]`.
+///   (b) explicit override  — `direction: dir(0.0, -1.0, 0.0)` round-trips.
 #[test]
 fn point_load_direction_field_default_and_override() {
     const SOURCE: &str = r#"
 structure def DirectionFixture {
-    let a = PointLoad()
-    // `direction` is the LAST param (ctors bind positionally), so an explicit
-    // override must also supply point/force in declaration order.
-    let b = PointLoad(point: "", force: 0.0, direction: vec3(0.0, -1.0, 0.0))
+    let body = box(1m, 0.1m, 0.1m)
+    let a = PointLoad(point: vertex(body, "tip"))
+    let b = PointLoad(point: vertex(body, "tip"), force: 0.0N, direction: dir(0.0, -1.0, 0.0))
 }
 "#;
 
     let compiled = parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
-
-    // ── (a) default: direction = vec3(0.0, 0.0, -1.0) ────────────────────────
-    let a = result
+    let direction_of = |cell: &str| match result
         .values
-        .get(&ValueCellId::new("DirectionFixture", "a"))
-        .unwrap_or_else(|| panic!("DirectionFixture.a cell missing from eval result"));
-    match a {
-        Value::StructureInstance(data) => match field(&data.fields, "direction") {
-            Some(Value::Vector(items)) => {
-                assert_eq!(
-                    items.len(),
-                    3,
-                    "PointLoad().direction must have 3 elements; got {:?}",
-                    items
-                );
-                assert_eq!(
-                    items[0],
-                    Value::Real(0.0),
-                    "PointLoad().direction[0] must be 0.0 (default -Z)"
-                );
-                assert_eq!(
-                    items[1],
-                    Value::Real(0.0),
-                    "PointLoad().direction[1] must be 0.0 (default -Z)"
-                );
-                assert_eq!(
-                    items[2],
-                    Value::Real(-1.0),
-                    "PointLoad().direction[2] must be -1.0 (default -Z)"
-                );
-            }
-            other => panic!(
-                "expected Value::Vector for PointLoad().direction, got {:?}",
-                other
-            ),
-        },
-        other => panic!("expected Value::StructureInstance for DirectionFixture.a, got {other:?}"),
-    }
+        .get(&ValueCellId::new("DirectionFixture", cell))
+    {
+        Some(Value::StructureInstance(data)) => field(&data.fields, "direction").cloned(),
+        other => panic!("expected a StructureInstance for DirectionFixture.{cell}, got {other:?}"),
+    };
 
-    // ── (b) override: direction = vec3(0.0, -1.0, 0.0) ───────────────────────
-    let b = result
-        .values
-        .get(&ValueCellId::new("DirectionFixture", "b"))
-        .unwrap_or_else(|| panic!("DirectionFixture.b cell missing from eval result"));
-    match b {
-        Value::StructureInstance(data) => match field(&data.fields, "direction") {
-            Some(Value::Vector(items)) => {
-                assert_eq!(
-                    items.len(),
-                    3,
-                    "PointLoad(direction:vec3(0,-1,0)).direction must have 3 elements; got {:?}",
-                    items
-                );
-                assert_eq!(
-                    items[0],
-                    Value::Real(0.0),
-                    "PointLoad(direction:vec3(0,-1,0)).direction[0] must be 0.0"
-                );
-                assert_eq!(
-                    items[1],
-                    Value::Real(-1.0),
-                    "PointLoad(direction:vec3(0,-1,0)).direction[1] must be -1.0"
-                );
-                assert_eq!(
-                    items[2],
-                    Value::Real(0.0),
-                    "PointLoad(direction:vec3(0,-1,0)).direction[2] must be 0.0"
-                );
-            }
-            other => panic!(
-                "expected Value::Vector for PointLoad(direction:vec3(0,-1,0)).direction, got {:?}",
-                other
-            ),
-        },
-        other => panic!("expected Value::StructureInstance for DirectionFixture.b, got {other:?}"),
-    }
+    // ── (a) default: direction = dir(0.0, 0.0, -1.0) ─────────────────────────
+    let a = direction_of("a");
+    assert_eq!(
+        a,
+        Some(direction_val(0.0, 0.0, -1.0)),
+        "the defaulted PointLoad.direction must be dir(0, 0, -1)"
+    );
+    let Some(Value::Direction(unit)) = a else {
+        unreachable!("checked equal to a Direction above");
+    };
+    assert_eq!(
+        unit.components().map(f64::to_bits),
+        [0.0, 0.0, -1.0].map(f64::to_bits),
+        "the default −Z is exact: {unit:?}"
+    );
+
+    // ── (b) override: direction = dir(0.0, -1.0, 0.0) ────────────────────────
+    assert_eq!(
+        direction_of("b"),
+        Some(direction_val(0.0, -1.0, 0.0)),
+        "PointLoad(direction: dir(0, -1, 0)).direction must round-trip"
+    );
 }
 
 /// Scenario: PSD inertia tensor → `Value::StructureInstance` + no PSD diagnostic.
 ///
-/// `inertia: [[1,0,0],[0,1,0],[0,0,1]]` (identity) has all eigenvalues = 1.
+/// `inertia: diag([1, 1, 1] kg·m²/rad²)` (identity) has all eigenvalues = 1.
 /// The engine_eval PSD hook must leave the instance untouched and emit no
 /// `DynamicsInertiaNotPSD` diagnostic.
 #[test]
@@ -832,8 +675,7 @@ structure def PsdFixture {
     let mp = MassProperties(
         mass: 1kg,
         com: point3(0mm, 0mm, 0mm),
-        inertia: [[1,0,0],[0,1,0],[0,0,1]],
-        origin: Frame3(origin: vec3(0mm, 0mm, 0mm), x_axis: vec3(0mm, 0mm, 0mm), y_axis: vec3(0mm, 0mm, 0mm), z_axis: vec3(0mm, 0mm, 0mm))
+        inertia: diag([1kg*m^2/rad^2, 1kg*m^2/rad^2, 1kg*m^2/rad^2])
     )
 }
 "#;
@@ -950,4 +792,79 @@ structure def NamedArgFixture {
             panic!("expected Value::StructureInstance for NamedArgFixture.beam, got {other:?}")
         }
     }
+}
+
+/// T10 (task 8686): a ctor-built conformer overrides a trait-typed param even
+/// though another structure holds registry id 0.
+///
+/// Every ctor-built instance carries the compiler placeholder
+/// `StructureTypeId(0)`, and id 0 is whichever structure the prelude interned
+/// first. The override is judged by `type_name`, so the placeholder must never
+/// stand in for the conformer's identity.
+#[test]
+fn ctor_built_conformer_overrides_trait_typed_param_while_another_structure_holds_id_zero() {
+    const SOURCE: &str = r#"
+trait Probe {
+    param k : Real
+}
+
+structure def ProbeDirect : Probe {
+    param k : Real = 1.0
+}
+
+structure def ProbeHolder {
+    param p : Probe = ProbeDirect()
+    let k_read = self.p.k
+}
+"#;
+    let compiled = compile_source_with_stdlib(SOURCE);
+    let errors = collect_errors(&compiled.diagnostics);
+    assert!(
+        errors.is_empty(),
+        "fixture must compile cleanly; got: {errors:?}"
+    );
+
+    let mut engine = make_simple_engine();
+    let result = engine.eval(&compiled);
+    let p_cell = ValueCellId::new("ProbeHolder", "p");
+    let conformer = match result.values.get(&p_cell) {
+        Some(Value::StructureInstance(data)) => data.as_ref().clone(),
+        other => panic!("expected ProbeHolder.p to be a StructureInstance, got {other:?}"),
+    };
+
+    assert_eq!(conformer.type_name, "ProbeDirect");
+    assert_eq!(
+        conformer.type_id,
+        StructureTypeId(0),
+        "a ctor-built instance carries the compiler placeholder id"
+    );
+    let registry = engine.structure_registry();
+    let id_zero_name = registry
+        .name_for(StructureTypeId(0))
+        .expect("the prelude interns at least one structure");
+    assert_ne!(
+        id_zero_name, "ProbeDirect",
+        "the trap needs another structure to hold id 0"
+    );
+    let id_zero_bounds = registry
+        .declared_bounds(StructureTypeId(0))
+        .expect("id 0 is interned");
+    assert!(
+        !id_zero_bounds.iter().any(|b| b == "Probe"),
+        "the id-0 structure {id_zero_name} must not conform to Probe; bounds: {id_zero_bounds:?}"
+    );
+
+    let mut overridden = conformer;
+    overridden.fields.insert("k".to_string(), Value::Real(2.0));
+    let edited = engine
+        .edit_param(p_cell, Value::StructureInstance(Box::new(overridden)))
+        .unwrap_or_else(|e| panic!("a ProbeDirect conformer must be admitted for p: {e:?}"));
+
+    assert_eq!(
+        edited
+            .values
+            .get(&ValueCellId::new("ProbeHolder", "k_read")),
+        Some(&Value::Real(2.0)),
+        "the override must reach the member read"
+    );
 }

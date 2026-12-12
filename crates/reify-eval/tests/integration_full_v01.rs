@@ -18,11 +18,10 @@ use reify_test_support::{
     check_source_with_stdlib as check_source, make_simple_engine, parse_and_compile_with_stdlib,
 };
 
-/// Absolute path to the example file, resolved at compile time from the crate root.
-const EXAMPLE_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/integration_full_v01.ri"
-);
+/// Absolute path to the example file.
+fn example_path() -> std::path::PathBuf {
+    reify_test_support::examples_corpus::examples_dir().join("integration_full_v01.ri")
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -31,7 +30,7 @@ const EXAMPLE_PATH: &str = concat!(
 fn source() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        std::fs::read_to_string(EXAMPLE_PATH)
+        std::fs::read_to_string(example_path())
             .expect("examples/integration_full_v01.ri should exist")
     })
     .as_str()
@@ -62,6 +61,54 @@ fn check_canonical() -> &'static reify_eval::CheckResult {
         let mut engine = make_simple_engine();
         engine.check(compiled())
     })
+}
+
+/// Number of `Indeterminate` constraint entries the canonical example is
+/// *expected* to carry: the two `load_free` brackets. See
+/// [`assert_constraint_health`].
+const EXPECTED_INDETERMINATE: usize = 2;
+
+/// Assert the canonical example's constraint results are healthy: nothing is
+/// [`Satisfaction::Violated`], and exactly [`EXPECTED_INDETERMINATE`] entries
+/// are non-[`Satisfaction::Satisfied`].
+///
+/// Why not the stricter "every entry is `Satisfied`" this replaced (#5417):
+/// `Assembly` declares `minimize load_free` over `param load_free : Length =
+/// auto(free)`, and it *must* carry `constraint load_free >= 0mm` /
+/// `constraint load_free <= 1000mm` or #5417's own `E_OBJECTIVE_UNCONSUMED`
+/// fires on a published example. These tests run under `make_simple_engine()`,
+/// which is deliberately solver-less, so an `auto(free)` cell never resolves
+/// and both brackets read `Indeterminate` by construction.
+///
+/// The count is pinned rather than loosened to a bare "no `Violated`" so a
+/// future silent drift that leaves a *third* constraint `Indeterminate` still
+/// reddens. It is pinned by count rather than by name because these two
+/// entries carry `label: None`, and their `Assembly#constraint[N]` ids are
+/// index-shaped — brittle against any further edit to the example.
+fn assert_constraint_health(entries: &[reify_eval::ConstraintCheckEntry]) {
+    let violated: Vec<_> = entries
+        .iter()
+        .filter(|e| e.satisfaction == Satisfaction::Violated)
+        .map(|e| e.id.to_string())
+        .collect();
+    assert!(
+        violated.is_empty(),
+        "no constraint should be Violated, got {violated:?}"
+    );
+
+    let unsatisfied: Vec<_> = entries
+        .iter()
+        .filter(|e| e.satisfaction != Satisfaction::Satisfied)
+        .map(|e| format!("{} => {:?}", e.id, e.satisfaction))
+        .collect();
+    assert_eq!(
+        unsatisfied.len(),
+        EXPECTED_INDETERMINATE,
+        "expected exactly {EXPECTED_INDETERMINATE} non-Satisfied constraints \
+         (the `load_free` brackets, Indeterminate under the solver-less \
+         make_simple_engine — #5417), got {}: {unsatisfied:?}",
+        unsatisfied.len()
+    );
 }
 
 /// Assert that a diagnostics slice contains no entries with [`Severity::Error`].
@@ -183,8 +230,8 @@ fn integration_full_v01_compiles() {
 
 // ── Test 3: all constraints satisfied ────────────────────────────────────────
 
-/// Smoke test: check_canonical produces at least one constraint result and
-/// every entry is Satisfaction::Satisfied.
+/// Smoke test: check_canonical produces at least one constraint result, none
+/// Violated, and exactly the two expected Indeterminate entries.
 #[test]
 fn all_constraints_satisfied() {
     let check_result = check_canonical();
@@ -192,35 +239,28 @@ fn all_constraints_satisfied() {
         !check_result.constraint_results.is_empty(),
         "expected at least one constraint result"
     );
-    for entry in &check_result.constraint_results {
-        assert_eq!(
-            entry.satisfaction,
-            Satisfaction::Satisfied,
-            "constraint {} should be Satisfied, got {:?}",
-            entry.id,
-            entry.satisfaction
-        );
-    }
+    // Not "all Satisfied": under the deliberately solver-less `make_simple_engine`
+    // a constraint reading the `auto(free)` cell `load_free` evaluates
+    // Indeterminate by construction, and Assembly must carry such a constraint or
+    // #5417's own E_OBJECTIVE_UNCONSUMED fires on a published example.
+    assert_constraint_health(&check_result.constraint_results);
 }
 
 // ── Test 4: total constraint count meets threshold ────────────────────────────
 
-/// Capstone assertion: constraint_results.len() >= 40, all Satisfied.
-/// Guards against silent constraint drops during future refactoring.
+/// Capstone assertion: constraint_results.len() >= 40, none Violated, exactly
+/// two Indeterminate. Guards against silent constraint drops during future
+/// refactoring.
 #[test]
 fn total_constraint_count_meets_threshold() {
     let check_result = check_canonical();
     let n = check_result.constraint_results.len();
     assert!(n >= 40, "expected >= 40 total constraint results, got {n}");
-    for entry in &check_result.constraint_results {
-        assert_eq!(
-            entry.satisfaction,
-            Satisfaction::Satisfied,
-            "constraint {} should be Satisfied, got {:?}",
-            entry.id,
-            entry.satisfaction
-        );
-    }
+    // Not "all Satisfied": under the deliberately solver-less `make_simple_engine`
+    // a constraint reading the `auto(free)` cell `load_free` evaluates
+    // Indeterminate by construction, and Assembly must carry such a constraint or
+    // #5417's own E_OBJECTIVE_UNCONSUMED fires on a published example.
+    assert_constraint_health(&check_result.constraint_results);
 }
 
 // ── Test 5: geometric let bindings are determined ────────────────────────────
@@ -658,9 +698,7 @@ fn purpose_compiled_and_activatable() {
     // purpose body is updated — both the test and the .ri source stay in sync automatically.
     // (See examples/integration_full_v01.ri: mfg_ready uses literal placeholder constraints;
     // replacing them with reflective `forall p in subject.geometric_params: determined(p)`
-    // is tracked as task #1904 — three missing pieces: StructureRef member-access compilation
-    // in expr.rs, filter-kind branches in traits.rs resolved_queries loop, and forall runtime
-    // expansion via ResolvedSchemaQuery.resolved_ids in reify-eval activate_purpose.)
+    // is owned by #8303.)
     let expected_extra = mfg_ready.constraints.len();
     assert!(
         expected_extra > 0,
@@ -803,8 +841,8 @@ fn test_runner_all_pass() {
 /// old generic "tracked as a follow-up task" phrasing to precise scoped // ptodo:allow test code quoting the banned phrase for assertion purposes
 /// references citing task #1904.
 ///
-/// Self-expiring scaffolding: delete this test when task #1904 lands and
-/// the placeholder constraints are replaced with real reflective syntax.
+/// Self-expiring scaffolding: delete this test when #8303 replaces the
+/// placeholder constraints with real reflective syntax.
 ///
 /// Assertions:
 /// 1. The old generic phrase is absent (regression guard).
@@ -825,7 +863,7 @@ fn purpose_follow_up_comment_is_precise() {
     // 2. Old vague "tracked as a follow-up task" phrase must be gone. // ptodo:allow test code quoting the banned phrase
     assert!(
         !src.contains("tracked as a follow-up task"), // ptodo:allow string literal in assertion, not a tracking claim
-        "Vague 'tracked as a follow-up task' phrase found — must be replaced with 'task #1904' reference"
+        "Vague 'tracked as a follow-up task' phrase found — must be replaced with 'task #1904' reference" // ptodo:allow quoted banned phrase
     );
 
     // 3. Precise follow-up task id must be present.

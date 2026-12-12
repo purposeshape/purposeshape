@@ -1,0 +1,9 @@
+structure def Flange { param d : Length   constraint d >= 5mm }
+structure def Motor {
+    param shaft_d : Length = auto
+    constraint shaft_d >= 4mm
+    constraint shaft_d <= 4mm
+    param mount : Flange
+}
+structure def RigA { sub m : Motor { mount = Flange(d: shaft_d) } }
+structure def RigB { let f = Flange(d: self.m.shaft_d)   sub m : Motor { mount = f } }

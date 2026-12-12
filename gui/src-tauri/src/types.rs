@@ -473,28 +473,28 @@ impl From<&reify_eval::WouldPruneByKind> for WouldPruneByKindDto {
 // ---------------------------------------------------------------------------
 // FEA structured-diagnostic mirror types (R3b-2, task #4818).
 //
-// These are serde-serializable GUI mirrors of the kernel-side FEA diagnostic
-// types (`FeaDiagnosticDetail`, `DofDirection`, `ElementId`) from
-// `reify_solver_elastic`, accessed via the consumer seam
-// `reify_eval::compute_targets::fea_diagnostics::*`.
+// These are serde-serializable GUI mirrors of the contract-owned FEA overlay
+// types (`FeaDetail`, `RigidBodyMode`, `ElementId`) from
+// `reify_compute_contract`, read through reify-eval's crate-root re-exports
+// (`reify_eval::{FeaDetail, RigidBodyMode, ElementId}`).
 //
 // Design:
 //   - `DofDirectionInfo` and `FeaDiagnosticInfo` are externally-tagged
 //     (default serde derive), matching sibling DTOs in this file.
-//   - `ElementId(pub usize)` is flattened to bare `usize` at the IPC boundary
+//   - `ElementId(pub u32)` is widened to bare `usize` at the IPC boundary
 //     (FeaDiagnosticInfo::ProblemElements uses `Vec<usize>`).
-//   - The kernel enums are NOT given `Serialize` (§4.6 boundary); serde lives
-//     here, on the consumer side.
+//   - The contract types are NOT given `Serialize` (§4.6 boundary); serde
+//     lives here, on the consumer side.
 //
 // The `fea_diagnostics_from_structured` helper converts a slice of
-// `reify_eval::StructuredComputeDetail` (which wraps the kernel variant
-// `Fea(FeaDiagnosticDetail)`) into `Vec<FeaDiagnosticInfo>` for GuiState.
+// `reify_eval::StructuredComputeDetail` (whose `Fea` variant carries a
+// `FeaDetail`) into `Vec<FeaDiagnosticInfo>` for GuiState.
 // ---------------------------------------------------------------------------
 
-/// GUI-facing mirror of `reify_solver_elastic::DofDirection` (R3b-2, #4818).
+/// GUI-facing mirror of `reify_eval::RigidBodyMode` (R3b-2, #4818).
 ///
 /// Six rigid-body degree-of-freedom directions used in `FeaDiagnosticInfo::Unconstrained`.
-/// Canonical order (matches `DofDirection::all_rigid_body_modes()` from the kernel):
+/// Canonical order (matches `RigidBodyMode::ALL`):
 /// TranslationX, TranslationY, TranslationZ, RotationX, RotationY, RotationZ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DofDirectionInfo {
@@ -506,14 +506,14 @@ pub enum DofDirectionInfo {
     RotationZ,
 }
 
-/// GUI-facing mirror of `reify_solver_elastic::FeaDiagnosticDetail` (R3b-2, #4818).
+/// GUI-facing mirror of `reify_eval::FeaDetail` (R3b-2, #4818).
 ///
 /// Three variants covering the FEA diagnostic cases:
 /// - `Unconstrained` — rigid-body null-space modes that prevent a unique solution.
 /// - `ProblemElements` — element indices flagged by a degenerate stiffness matrix.
 /// - `UnresolvedSelector` — a selector reference that did not match any mesh entity.
 ///
-/// `ElementId(pub usize)` is flattened to bare `usize` in `ProblemElements.ids`
+/// `ElementId(pub u32)` is widened to bare `usize` in `ProblemElements.ids`
 /// at the IPC boundary (decision-3: drop the newtype on the wire).
 ///
 /// `#[serde(default)]` on `GuiState.fea_diagnostics` ensures older payloads
@@ -532,42 +532,34 @@ pub enum FeaDiagnosticInfo {
     },
 }
 
-impl From<&reify_eval::compute_targets::fea_diagnostics::DofDirection> for DofDirectionInfo {
-    fn from(d: &reify_eval::compute_targets::fea_diagnostics::DofDirection) -> Self {
-        use reify_eval::compute_targets::fea_diagnostics::DofDirection;
-        match d {
-            DofDirection::TranslationX => DofDirectionInfo::TranslationX,
-            DofDirection::TranslationY => DofDirectionInfo::TranslationY,
-            DofDirection::TranslationZ => DofDirectionInfo::TranslationZ,
-            DofDirection::RotationX => DofDirectionInfo::RotationX,
-            DofDirection::RotationY => DofDirectionInfo::RotationY,
-            DofDirection::RotationZ => DofDirectionInfo::RotationZ,
+impl From<&reify_eval::RigidBodyMode> for DofDirectionInfo {
+    fn from(m: &reify_eval::RigidBodyMode) -> Self {
+        use reify_eval::RigidBodyMode;
+        match m {
+            RigidBodyMode::TranslationX => DofDirectionInfo::TranslationX,
+            RigidBodyMode::TranslationY => DofDirectionInfo::TranslationY,
+            RigidBodyMode::TranslationZ => DofDirectionInfo::TranslationZ,
+            RigidBodyMode::RotationX => DofDirectionInfo::RotationX,
+            RigidBodyMode::RotationY => DofDirectionInfo::RotationY,
+            RigidBodyMode::RotationZ => DofDirectionInfo::RotationZ,
         }
     }
 }
 
-impl From<&reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail>
-    for FeaDiagnosticInfo
-{
-    fn from(
-        d: &reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail,
-    ) -> Self {
-        use reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail;
+impl From<&reify_eval::FeaDetail> for FeaDiagnosticInfo {
+    fn from(d: &reify_eval::FeaDetail) -> Self {
+        use reify_eval::FeaDetail;
         match d {
-            FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => {
-                FeaDiagnosticInfo::Unconstrained {
-                    rigid_body_modes: rigid_body_modes
-                        .iter()
-                        .map(DofDirectionInfo::from)
-                        .collect(),
-                }
-            }
-            FeaDiagnosticDetail::ProblemElements { ids } => {
-                FeaDiagnosticInfo::ProblemElements {
-                    ids: ids.iter().map(|e| e.0).collect(),
-                }
-            }
-            FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
+            FeaDetail::Unconstrained { rigid_body_modes } => FeaDiagnosticInfo::Unconstrained {
+                rigid_body_modes: rigid_body_modes
+                    .iter()
+                    .map(DofDirectionInfo::from)
+                    .collect(),
+            },
+            FeaDetail::ProblemElements { ids } => FeaDiagnosticInfo::ProblemElements {
+                ids: ids.iter().map(|e| e.0 as usize).collect(),
+            },
+            FeaDetail::UnresolvedSelector { selector_path } => {
                 FeaDiagnosticInfo::UnresolvedSelector {
                     selector_path: selector_path.clone(),
                 }
@@ -665,6 +657,83 @@ pub const PER_FACE_CHANNEL_SUFFIX: &str = "_per_face";
 /// computation so that OOB vertices do not perturb the stress scale.
 pub const SCALAR_CHANNEL_OOB_SENTINEL: f32 = -1.0;
 
+/// Declared unit symbol for pressure-dimensioned scalar channels (von Mises
+/// stress, error indicator) crossing the GUI boundary.
+///
+/// The GUI producer cannot *derive* this: `SampledField`
+/// (`crates/reify-ir/src/value.rs`) carries no dimension/codomain slot, so the
+/// unit at the boundary must be **declared**, not computed.  PRD
+/// `angle-dimension-completion` INV-AD-4 requires exactly that — a boundary
+/// crossing names its convention in a greppable contract declaration.
+pub const PRESSURE_CHANNEL_UNIT: &str = "Pa";
+
+/// Declared unit symbol for angle-dimensioned scalar channels crossing the GUI
+/// boundary.  Reify's canonical angle unit at this boundary is the **radian**.
+///
+/// No production channel carries this yet.  It is declared here deliberately,
+/// ahead of the first Angle-dimensioned field channel (#6164 `.rotation`, and
+/// σ's shear angles), so that channel lands on an already-declared wire format
+/// rather than arriving as unmarked radians that the frontend then clamps.
+/// `ScalarChannelTag::angle` is the grep target that makes such a crossing
+/// visible at review.
+pub const ANGLE_CHANNEL_UNIT: &str = "rad";
+
+/// Per-channel unit / signedness tag for one `MeshData::scalar_channels` entry.
+///
+/// Twin of the frontend `ScalarChannelTag` in `gui/src/types.ts`.  The two
+/// facts are deliberately orthogonal fields rather than one derived from the
+/// other: a `rad` channel need not be signed (an unwrapped magnitude is not),
+/// and a `Pa` channel can be (principal / normal stress).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScalarChannelTag {
+    /// Display-ready SI unit symbol (e.g. `"Pa"`, `"rad"`) — sourced from a
+    /// declared constant such as [`PRESSURE_CHANNEL_UNIT`] or
+    /// [`ANGLE_CHANNEL_UNIT`], never computed from a runtime value.
+    pub unit: String,
+    /// Whether this channel's values may legitimately be negative.
+    ///
+    /// Consumers use this to decide whether to include negative values in the
+    /// colormap range: `false` (and untagged) keeps the historical `v < 0`
+    /// filter that implements the [`SCALAR_CHANNEL_OOB_SENTINEL`] consumer
+    /// contract; `true` takes the true min/max.
+    ///
+    /// ## Load-bearing contract for `signed: true` channels
+    ///
+    /// A signed channel **must not** use [`SCALAR_CHANNEL_OOB_SENTINEL`] to
+    /// mark out-of-bounds vertices: `-1.0` is a legal value there, and NaN is
+    /// barred from the wire by the `FiniteF32MapRef` guard, so **no
+    /// discriminator exists** that a consumer could use to tell an OOB marker
+    /// from real data.  A signed channel's producer must therefore supply an
+    /// in-band finite value at OOB vertices (or omit the channel entirely).
+    /// This is documentation, not enforcement, precisely because the missing
+    /// discriminator makes enforcement impossible.
+    pub signed: bool,
+}
+
+impl ScalarChannelTag {
+    /// Tag for a pressure-dimensioned channel: [`PRESSURE_CHANNEL_UNIT`],
+    /// unsigned.  Von Mises stress is √(a quadratic form) and the error
+    /// indicator is a norm, so both are physically ≥ 0 (or exactly
+    /// [`SCALAR_CHANNEL_OOB_SENTINEL`]).
+    pub fn pressure() -> Self {
+        Self {
+            unit: PRESSURE_CHANNEL_UNIT.to_string(),
+            signed: false,
+        }
+    }
+
+    /// Tag for an angle-dimensioned channel: [`ANGLE_CHANNEL_UNIT`], signed.
+    ///
+    /// This is the landing pad for the first signed Angle channel — see the
+    /// `signed` field's contract before stamping it on a producer.
+    pub fn angle() -> Self {
+        Self {
+            unit: ANGLE_CHANNEL_UNIT.to_string(),
+            signed: true,
+        }
+    }
+}
+
 /// Flattened PBR material appearance for a single mesh surface.
 ///
 /// This is the renderer-facing **egress** projection of PRD-1's stdlib
@@ -729,6 +798,25 @@ pub struct MeshData {
     /// enforced at serialization time.
     #[serde(default)]
     pub scalar_channels: HashMap<String, Vec<f32>>,
+    /// Per-channel unit / dimension tag for `scalar_channels` entries.
+    ///
+    /// Sparse: a channel with no entry here is **untagged**, and consumers
+    /// treat it exactly as they did before this map existed — the legend shows
+    /// no unit and the colormap range treats the channel as unsigned.  Omitted
+    /// from the wire when empty, so non-FEA and pre-tag payloads stay compact
+    /// and byte-identical.
+    ///
+    /// A sibling map (rather than a richer `scalar_channels` value type) keeps
+    /// `scalar_channels` unchanged on the wire, so every existing frontend read
+    /// site is untouched.  Note `displaced_positions` is a separate field and
+    /// carries no tag.
+    ///
+    /// **Contracts** (both enforced at serialization time): every key must name
+    /// an existing `scalar_channels` entry (no orphan tags), and a channel
+    /// tagged `signed: false` must not carry a negative value other than
+    /// exactly [`SCALAR_CHANNEL_OOB_SENTINEL`].
+    #[serde(default)]
+    pub scalar_channel_tags: HashMap<String, ScalarChannelTag>,
     /// Packed displaced vertex positions produced by the FEA deformation field.
     ///
     /// Same layout as `vertices` (`[x0, y0, z0, x1, y1, z1, ...]`).  Omitted
@@ -821,6 +909,10 @@ impl serde::Serialize for MeshData {
     ///
     /// Returns `Err` (via `S::Error::custom`) if:
     /// - any `scalar_channels` entry length ≠ `vertices.len() / 3`, or
+    /// - any `scalar_channel_tags` key names a channel absent from
+    ///   `scalar_channels` (an orphan tag), or
+    /// - any channel tagged `signed: false` carries a negative value other than
+    ///   exactly `SCALAR_CHANNEL_OOB_SENTINEL`, or
     /// - `displaced_positions` length ≠ `vertices.len()` (when `Some`), or
     /// - `element_kind` length ≠ `indices.len() / 3` (when `Some`), or
     /// - `region_tags` length ≠ `indices.len() / 3` (when `Some`), or
@@ -850,6 +942,47 @@ impl serde::Serialize for MeshData {
                     "scalar channel '{channel}' has length {} but vertex count is {vertex_count}",
                     values.len()
                 )));
+            }
+        }
+
+        // Contract: every scalar_channel_tags key must name an existing channel.
+        // An orphan tag means a producer stamped a tag on a channel it did not
+        // actually insert (e.g. a conditionally-populated one), which would ship
+        // a unit/signedness claim about data that is not on the wire.
+        for channel in self.scalar_channel_tags.keys() {
+            if !self.scalar_channels.contains_key(channel) {
+                return Err(S::Error::custom(format!(
+                    "scalar_channel_tags names '{channel}' but there is no such scalar channel"
+                )));
+            }
+        }
+
+        // Contract: a channel tagged `signed: false` must not carry a negative
+        // value other than exactly SCALAR_CHANNEL_OOB_SENTINEL.  This is what
+        // makes the unsigned claim load-bearing rather than decorative — it is
+        // the guard that catches a producer mis-tagging a genuinely signed
+        // channel (e.g. a rotation in radians) as unsigned, which would then be
+        // silently clamped away by the consumer's `v < 0` range filter.
+        //
+        // The sentinel exemption is written as EXACT equality, not a tolerance
+        // band: a false positive here surfaces as a hard IPC error rather than
+        // a merely-wrong legend, so the check must not over-reach.
+        for (channel, tag) in &self.scalar_channel_tags {
+            if tag.signed {
+                continue;
+            }
+            let Some(values) = self.scalar_channels.get(channel) else {
+                continue; // unreachable: the orphan check above already returned.
+            };
+            for value in values {
+                if *value < 0.0 && *value != SCALAR_CHANNEL_OOB_SENTINEL {
+                    return Err(S::Error::custom(format!(
+                        "scalar channel '{channel}' is tagged unsigned (unit '{}') but carries \
+                         negative value {value}, which is not the OOB sentinel \
+                         ({SCALAR_CHANNEL_OOB_SENTINEL})",
+                        tag.unit
+                    )));
+                }
             }
         }
 
@@ -922,10 +1055,14 @@ impl serde::Serialize for MeshData {
         }
 
         // entity_path, vertices, indices, normals are always serialized.
-        // scalar_channels, displaced_positions, element_kind, region_tags,
-        // element_index, vector_channels, and appearance are omitted when absent/empty.
+        // scalar_channels, scalar_channel_tags, displaced_positions, element_kind,
+        // region_tags, element_index, vector_channels, and appearance are omitted
+        // when absent/empty.
         let mut field_count = 4usize;
         if !self.scalar_channels.is_empty() {
+            field_count += 1;
+        }
+        if !self.scalar_channel_tags.is_empty() {
             field_count += 1;
         }
         if self.displaced_positions.is_some() {
@@ -954,6 +1091,9 @@ impl serde::Serialize for MeshData {
         s.serialize_field("normals", &FiniteF32SliceOpt(&self.normals))?;
         if !self.scalar_channels.is_empty() {
             s.serialize_field("scalar_channels", &FiniteF32MapRef(&self.scalar_channels, "scalar channel"))?;
+        }
+        if !self.scalar_channel_tags.is_empty() {
+            s.serialize_field("scalar_channel_tags", &self.scalar_channel_tags)?;
         }
         if self.displaced_positions.is_some() {
             s.serialize_field(
@@ -1015,14 +1155,16 @@ pub struct ValueData {
     /// `reason`) keeps older payloads without this key deserializing cleanly.
     #[serde(default)]
     pub last_substantive_value: Option<String>,
-    /// Canonical dimension name for this cell's value (e.g. `"Volume"`,
-    /// `"Length"`), from `DimensionVector::canonical_name()`. Empty string
-    /// for non-scalar, dimensionless, or composed-dimension values that
-    /// have no named ladder (task #5199: drives the Parameters panel's
-    /// per-cell unit picker — only cells with a non-empty `dimension` AND a
-    /// ladder of \u{2265}2 units get a `<select>` instead of the static unit
-    /// badge). `#[serde(default)]` (mirroring `reason`/`last_substantive_value`)
-    /// keeps older payloads without this key deserializing cleanly.
+    /// Canonical dimension name for this cell's current VALUE (e.g.
+    /// `"Volume"`, `"Length"`), from `DimensionVector::canonical_name()`.
+    /// Empty string for non-scalar, dimensionless, or composed-dimension
+    /// values that have no named ladder (task #5199: drives the Parameters
+    /// panel's per-cell unit picker — only cells with a non-empty `dimension`
+    /// AND a ladder of \u{2265}2 units get a `<select>` instead of the static
+    /// unit badge). Value-derived and paired with `si_value`; for what the
+    /// cell's TYPE requires, see `declared_dimension`. `#[serde(default)]`
+    /// (mirroring `reason`/`last_substantive_value`) keeps older payloads
+    /// without this key deserializing cleanly.
     #[serde(default)]
     pub dimension: String,
     /// The cell's raw canonical SI magnitude (e.g. cubic metres for a Volume
@@ -1035,6 +1177,15 @@ pub struct ValueData {
     /// the IPC wire (task #5199 engine_state decision: additive-only).
     #[serde(default)]
     pub si_value: Option<f64>,
+    /// Canonical name of the dimension the cell's DECLARED type requires
+    /// (`Option` wrappers peeled), whatever its value currently holds. `""`
+    /// for a non-scalar, dimensionless, or unnamed (composed) dimension.
+    /// Drives the panel's input-side decisions — bare-number gate, unit
+    /// alphabet, edit-seed unit — and is the same fact
+    /// `engine::parse_value_string_for_cell` gates on (task #6962).
+    /// `#[serde(default)]` keeps older payloads deserializing cleanly.
+    #[serde(default)]
+    pub declared_dimension: String,
 }
 
 /// A constraint with its check status.
@@ -1042,6 +1193,28 @@ pub struct ValueData {
 pub struct ConstraintData {
     pub node_id: String,
     pub expression: String,
+    /// THE WIRE CONTRACT for a constraint verdict, canonical on both sides of
+    /// the IPC boundary (`gui/src/types.ts` mirrors a pointer to it).
+    ///
+    /// Lower-case token: `"satisfied"`, `"violated"` or `"indeterminate"`,
+    /// compared as an exact string by every frontend consumer —
+    /// `ConstraintPanel`'s `STATUS_PRIORITY`/`statusIcon`/`statusTitle`,
+    /// `StatusBar`'s `constraintSummary`, `ChatPanel`'s
+    /// `hasViolatedConstraints`, and the `[data-status="…"]` CSS selectors.
+    ///
+    /// `engine::satisfaction_token` is the only permitted producer; do not
+    /// hand-write the literal. Pinned two-way (task 6723): on this side by
+    /// `tests/types_tests.rs::constraint_data_status_wire_tokens_are_lowercase`,
+    /// on the consumer side by `gui/src/__tests__/constraintVerdictParity.test.ts`,
+    /// which reads the producer's own match arms and drives the real components
+    /// with them. Neither half alone suffices: before that task both sides were
+    /// green while disagreeing, each asserting only that it agreed with itself.
+    ///
+    /// The token set is CLOSED at three, enforced by `satisfaction_token`'s
+    /// exhaustive match. PRD §4.2 C2 forbids collapsing the tri-state, and
+    /// `gui-on-demand-measurement.md` routes kernel-MEASURED verdicts through
+    /// this same three-valued `Satisfaction` with measurement state as an
+    /// orthogonal axis — not a fourth status token.
     pub status: String,
     pub label: Option<String>,
     pub parameter_ids: Vec<String>,
@@ -1123,7 +1296,7 @@ pub struct JointDescriptor {
 /// | Variant | bind() form | Description |
 /// |---------|-------------|-------------|
 /// | `ParamBound` | `bind(j, param_ref)` | Joint driven by a named `param` cell; the param slider controls the joint position. |
-/// | `LiteralBound` | `bind(j, 100mm)` | Joint driven by a literal constant; surfaced as a scrub-virtual-param slider in the GUI. |
+/// | `LiteralBound` | `bind(j, 100mm)` / unbound | Joint driven by a literal constant, or by nothing; read-only in the GUI (no write target). |
 /// | `CouplingDerived` | coupling joint (no bind) | Joint position is geometrically derived from another driving joint. `source_joint` detection is deferred to ζ work. |
 /// | `FixedNoMotion` | fixed joint / default | Joint has no independent motion variable; position is fully constrained. |
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1135,13 +1308,17 @@ pub enum JointBinding {
         param_cell_id: String,
         current_value_si: Option<f64>,
     },
-    /// Joint is driven by a literal constant via `bind(joint, <literal>)`.
-    /// Surfaced as a scrubbable synth-virtual-param slider in the GUI.
-    /// `synth_param_name` is the virtual param name used internally (e.g. `__joint_y_axis_v`).
-    /// `initial_value_si` is the SI value of the literal (e.g. `0.1` for `100mm`).
+    /// Joint is driven by a literal constant via `bind(joint, <literal>)`, or by
+    /// no `bind()` at all. Construct with [`JointBinding::literal_bound`].
+    /// `synth_param_name` is the reserved `__joint_*_v` name (namespace guarded by
+    /// `W_KinematicReservedParamName`); it is NOT a resolvable cell id and not a write target.
+    /// `initial_value_si` is the SI value of the literal (e.g. `0.1` for `100mm`); `None` when
+    /// unbound, or when the literal does not resolve here (non-builtin unit, compound expression).
     LiteralBound {
         synth_param_name: String,
         initial_value_si: Option<f64>,
+        /// Vestigial wire slot, always `false`; the GUI never reads it, since only
+        /// `ParamBound` has a write target.
         scrubbable: bool,
     },
     /// Joint position is derived from another driving joint (coupling joint).
@@ -1151,12 +1328,32 @@ pub enum JointBinding {
     FixedNoMotion,
 }
 
+impl JointBinding {
+    /// A literal-bound joint has no write target — no cell or source span resolves
+    /// its synth name — so it is never scrubbable.
+    /// See docs/prds/v0_3/kinematic-constraints-completion.md §8.3.
+    pub fn literal_bound(synth_param_name: String, initial_value_si: Option<f64>) -> Self {
+        JointBinding::LiteralBound {
+            synth_param_name,
+            initial_value_si,
+            scrubbable: false,
+        }
+    }
+}
+
 /// Current phase of the evaluation engine (mirrors frontend EvaluationStatus interface).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvaluationStatus {
     pub phase: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
+}
+
+/// The `eval-generation` payload: an edit or evaluation of `generation` is
+/// about to run (mirrors frontend EvalGeneration interface).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvalGeneration {
+    pub generation: u64,
 }
 
 /// A node in the hierarchical entity tree emitted by `get_entity_tree`.
@@ -1193,7 +1390,10 @@ pub struct EntityTreeNode {
     pub display_name: Option<String>,
     /// Whether this entity has at least one realization (tessellatable geometry).
     pub has_mesh: bool,
-    /// Heuristic: member is named `"geometry"` AND the parent template has `"Physical"` in `trait_bounds`.
+    /// Member is named `"geometry"` AND the parent template's trait bounds
+    /// equal-or-transitively-refine `Physical` — resolved against the merged
+    /// module + prelude trait defs, so `: Rigid` matches via `Rigid : Physical`
+    /// while a lookalike name such as `PhysicalMock` does not.
     pub trait_geometry: bool,
     /// Child nodes (value cells, sub-components, ports of this template).
     pub children: Vec<EntityTreeNode>,
@@ -1573,25 +1773,19 @@ pub struct ModeShapeFrame {
     /// `ModeShapeFrame.eigenvalue` interface exactly (no `rename_all`).
     ///
     /// Omitted from the wire when `None` so the base frame retains its existing
-    /// 3-key shape — mirrors the `eta_ms: Option<u64>` precedent on
-    /// `SolverProgress`.
+    /// 3-key shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eigenvalue: Option<f64>,
 }
 
 /// IPC payload for the `solver-progress` Tauri event channel (GR-016 ζ).
 ///
-/// Emitted at the end of each CG iteration (after the residual-norm update,
-/// before the convergence check) by the `solve_cg_with_progress` kernel callback.
-/// The engine-boundary emit-call wiring (populating `app.emit`) is a follow-on
-/// task; this struct is the type-definition seam.
+/// `TauriSolverProgressEmitter` in `main.rs` builds it and emits it on the channel.
+/// Producers and emit cadence: `docs/gui-event-channels/solver-progress.md` §3.
 ///
 /// Field names match the TypeScript `SolverProgress` interface in `gui/src/types.ts`
 /// exactly — no `serde(rename_all)` (PRD `docs/prds/v0_3/gui-event-channel-inventory.md`
 /// §2.2 task ζ / §3.2 field-name-exactness convention).
-///
-/// `eta_ms` is omitted from the wire format when `None` (ETA not yet estimable,
-/// e.g. on the first iteration before a residual history is available).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolverProgress {
     /// Solver algorithm identifier, e.g. `"cg"` for Jacobi-preconditioned CG.
@@ -1600,10 +1794,6 @@ pub struct SolverProgress {
     pub iter: u32,
     /// L2 residual norm at this iteration.
     pub residual: f64,
-    /// Estimated time to completion in milliseconds; absent when ETA cannot be
-    /// estimated (residual history too short).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eta_ms: Option<u64>,
 }
 
 #[cfg(test)]

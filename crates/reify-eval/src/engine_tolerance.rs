@@ -62,10 +62,11 @@ impl Engine {
     /// row of `is_promise_insufficient`'s truth table ("both zero → sufficient").
     ///
     /// See [`crate::tolerance_promise`] for the strict-`<` rationale, the full
-    /// truth table (pinned by `tests/tolerance_import_promise.rs`), and PRD
-    /// cross-references. Auto-emission from `build()` / `build_snapshot()` is
-    /// deferred to the dispatcher (sibling task 2649); this method is the public
-    /// query single-entry-point.
+    /// truth table (pinned by `tests/harness_tolerance/tolerance_import_promise.rs`),
+    /// and PRD cross-references. This method is the public query
+    /// single-entry-point; `build()` / `build_snapshot()` reach it through
+    /// `Engine::emit_imported_tolerance_promise_diagnostics_for_module`, which
+    /// forwards each emitted diagnostic into `BuildResult.diagnostics`.
     pub fn check_imported_tolerance_promise(
         &self,
         input_template_name: &str,
@@ -144,7 +145,7 @@ impl Engine {
     ///   regardless of how many times the occurrence is sub-instantiated
     ///   (subs duplicate value cells under scoped entity-refs but do NOT
     ///   scope-duplicate constraints — see
-    ///   `crate::graph::EvaluationGraph::from_templates`). Resolved via
+    ///   `crate::graph::EvaluationGraph::from_env`). Resolved via
     ///   [`crate::tolerance_combine::extract_output_tolerance_bound`].
     /// - `subject_entity_ref` — the realization target (e.g. `"MyDesign"`)
     ///   the active purpose's subject prefix-scan covers. Resolved via
@@ -158,7 +159,7 @@ impl Engine {
     ///
     /// Both bounds are folded by
     /// [`crate::tolerance_combine::combine_demanded_tolerance`]. Each row
-    /// is pinned by an integration test in `tests/tolerance_combine.rs`:
+    /// is pinned by an integration test in `tests/harness_tolerance/tolerance_combine.rs`:
     ///
     /// | output_bound | purpose_bound | demanded_tolerance_for_output | scenario       | pinned by                                                     |
     /// |--------------|---------------|-------------------------------|----------------|---------------------------------------------------------------|
@@ -190,6 +191,27 @@ impl Engine {
         });
         let purpose_bound = self.active_tolerance_for(subject_entity_ref);
         crate::tolerance_combine::combine_demanded_tolerance(output_bound, purpose_bound)
+    }
+
+    /// The demanded tolerance (SI metres) for one realization of
+    /// `template_name`: the tighter of the bound the template declares about
+    /// itself ([`crate::tolerance_combine::extract_own_representation_bound`])
+    /// and the active purpose's tolerance at `entity_ref`. Same shape as
+    /// [`Self::demanded_tolerance_for_output`], except that a bound the
+    /// template declares about another structure does not count (task 6189).
+    pub(crate) fn demanded_tolerance_for_realization(
+        &self,
+        template_name: &str,
+        entity_ref: &str,
+    ) -> Option<f64> {
+        let own_bound = self.eval_state.as_ref().and_then(|state| {
+            crate::tolerance_combine::extract_own_representation_bound(
+                &state.snapshot.graph.constraints,
+                template_name,
+            )
+        });
+        let purpose_bound = self.active_tolerance_for(entity_ref);
+        crate::tolerance_combine::combine_demanded_tolerance(own_bound, purpose_bound)
     }
 
     /// Walk `module.templates`, identify (Input, Output) occurrence templates,
@@ -225,7 +247,7 @@ impl Engine {
     /// helper's contract is to **forward whatever the dispatcher emits**, with
     /// no code-filtering — both branches must reach `BuildResult.diagnostics`
     /// so production-side observability matches the unit-test surface in
-    /// `tests/tolerance_import_promise.rs`.
+    /// `tests/harness_tolerance/tolerance_import_promise.rs`.
     ///
     /// # Empty cases
     ///

@@ -29,15 +29,14 @@
 
 use reify_core::{ContentHash, ModulePath, Severity, Type, ValueCellId, VersionId};
 use reify_eval::Engine;
-use reify_ir::{CompiledExprKind, ObjectiveSense, Satisfaction};
+use reify_ir::{CompiledExprKind, ObjectiveSense, ReflectiveQueryKind, Satisfaction};
 use reify_test_support::{
     make_engine, make_simple_engine, mm, parse_and_compile, parse_and_compile_with_stdlib,
 };
 
-const EXAMPLE_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/m10_purpose_activation.ri"
-);
+fn example_path() -> std::path::PathBuf {
+    reify_test_support::examples_corpus::examples_dir().join("m10_purpose_activation.ri")
+}
 
 // ─── Fixture sources ──────────────────────────────────────────────────────────
 
@@ -471,10 +470,10 @@ purpose check_params(subject : Widget) {
     let query = purpose
         .resolved_queries
         .iter()
-        .find(|q| q.query_kind == "params" && q.param_name == "subject")
+        .find(|q| q.query_kind == ReflectiveQueryKind::Params && q.param_name == "subject")
         .expect("expected a ResolvedSchemaQuery with query_kind='params' and param_name='subject'");
     assert_eq!(query.param_name, "subject");
-    assert_eq!(query.query_kind, "params");
+    assert_eq!(query.query_kind, ReflectiveQueryKind::Params);
 }
 
 #[test]
@@ -710,7 +709,7 @@ purpose mfg_ready(subject : Structure) {
 
 #[test]
 fn m10_purpose_activation_example_parses_and_compiles() {
-    let source = std::fs::read_to_string(EXAMPLE_PATH)
+    let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_purpose_activation.ri should exist");
     let parsed = reify_syntax::parse(&source, ModulePath::single("test"));
     assert!(
@@ -756,7 +755,7 @@ fn m10_purpose_activation_example_parses_and_compiles() {
 
 #[test]
 fn m10_purpose_activation_example_constraints_satisfied() {
-    let source = std::fs::read_to_string(EXAMPLE_PATH)
+    let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_purpose_activation.ri should exist");
     let compiled = parse_and_compile_with_stdlib(&source);
     // Use make_simple_engine() (rather than make_engine()) because this test needs a
@@ -789,7 +788,7 @@ fn m10_purpose_activation_example_constraints_satisfied() {
 
 #[test]
 fn m10_purpose_activation_example_activate_minimize_purpose() {
-    let source = std::fs::read_to_string(EXAMPLE_PATH)
+    let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_purpose_activation.ri should exist");
     let compiled = parse_and_compile_with_stdlib(&source);
     let mut engine = make_engine();
@@ -823,7 +822,7 @@ fn m10_purpose_activation_example_activate_minimize_purpose() {
 
 #[test]
 fn m10_purpose_activation_example_activate_multi_constraint_purpose() {
-    let source = std::fs::read_to_string(EXAMPLE_PATH)
+    let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_purpose_activation.ri should exist");
     let compiled = parse_and_compile_with_stdlib(&source);
     let mut engine = make_engine();
@@ -2670,8 +2669,8 @@ purpose analysis(subject : Structure) {
 fn guarded_where_arm_active_condition_is_satisfied() {
     let source = r#"
 structure Frame {
-    param material : Length = 100.0
-    param youngs_modulus : Length = 200.0
+    param material : Real = 100.0
+    param youngs_modulus : Real = 200.0
 }
 
 purpose sim_ready(subject : Structure) {
@@ -2771,7 +2770,7 @@ purpose bounded(subject : Structure) {
 fn guarded_else_arm_active_when_condition_false() {
     let source = r#"
 structure Frame {
-    param z : Length = 5.0
+    param z : Real = 5.0
 }
 
 purpose bounded(subject : Structure) {
@@ -2822,7 +2821,7 @@ fn guarded_else_arm_vacuous_when_condition_true() {
     // (condition is true), so the injected constraint is always Satisfied.
     let source = r#"
 structure Frame {
-    param z : Length = -5.0
+    param z : Real = -5.0
 }
 
 purpose bounded(subject : Structure) {

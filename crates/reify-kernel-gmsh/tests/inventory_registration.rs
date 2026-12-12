@@ -4,10 +4,8 @@
 //! pins) and the `inventory::submit!` plumbing (function-pointer identity
 //! and set-equality of materialised supports).
 //!
-//! Like the OpenVDB counterpart (the closest design template), these tests
-//! are NOT gated on a `has_gmsh` flag — the gmsh adapter submits
-//! unconditionally in this v0.3 scaffold task (no `cfg(has_gmsh)` gate; see
-//! design decisions in `src/register.rs`).
+//! Like the OpenVDB counterpart (the closest design template), the gmsh
+//! adapter submits unconditionally (see the module doc of `src/register.rs`).
 //!
 //! # Design template
 //!
@@ -29,7 +27,7 @@ use reify_ir::{CapabilityDescriptor, KernelRegistration, Operation, ReprKind};
 /// belongs to OCCT, Mesh Booleans belong to Manifold. A future regression
 /// adding Mesh-Boolean or BRep-tessellation claims to gmsh's descriptor
 /// would be caught at test time, preventing the dispatcher from routing
-/// those into a stub that cannot perform them.
+/// those into a kernel that cannot perform them.
 #[test]
 fn gmsh_capability_descriptor_lists_mesh_to_volume_mesh_conversion() {
     let descriptor = gmsh_capability_descriptor();

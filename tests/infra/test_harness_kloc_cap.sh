@@ -5,172 +5,12 @@
 # anti-re-accretion kLOC-cap DRIFT GUARD (task #5265, PRD
 # docs/prds/merge-gate-compile-cost.md §5 C1/C2, decomposition leaf B1).
 #
+# Contract enforced here (C1/C2, rules (a)-(d), I1-I3, the baseline ratchet): docs/contributor/harness-layout-contract.md
+#
 # This guard MUST land before any within-crate test-harness consolidation
 # leaf (C-cli / C-syntax / C-occt / EVAL-1..3 / CMP-1..2); every one of those
-# leaves is verified against the contract encoded here, and the run-all suite
+# leaves is verified against the contract enforced here, and the run-all suite
 # runs this guard on every merge_request (classified `pool`).
-#
-# ===========================================================================
-# C1 — the harness-layout contract (documented here; enforced by the guard).
-# ===========================================================================
-#
-# NAMING. A consolidated test-harness compile unit for subsystem <subsystem>
-# in crate <c> lives at:
-#
-#     crates/<c>/tests/harness_<subsystem>.rs
-#
-# and each former standalone integration binary `crates/<c>/tests/<file>.rs`
-# is MOVED under that harness's module directory:
-#
-#     crates/<c>/tests/harness_<subsystem>/<file>.rs
-#
-# declared from the harness root with a MANDATORY `#[path]` attribute — the
-# form is always:
-#
-#     #[path = "harness_<subsystem>/<file>.rs"]
-#     mod <file>;
-#
-# `#[path]` is the NORM here, not a fallback for awkward module idents.
-# `crates/<c>/tests/harness_<subsystem>.rs` IS an integration-test CRATE ROOT,
-# and Rust resolves a bare `mod <file>;` in a crate root against the crate
-# root's OWN directory — i.e. `tests/<file>.rs` or `tests/<file>/mod.rs`, never
-# `tests/harness_<subsystem>/<file>.rs`. So without `#[path]` the declaration
-# either fails to compile (no such file) or silently binds the WRONG file (a
-# still-present top-level `tests/<file>.rs` mid-move). Because that second mode
-# is SILENT, the rule is not left to prose: Section 6 below ENFORCES it over
-# every `crates/*/tests/harness_<subsystem>.rs` root in the live tree, so the
-# census is re-derived on every run rather than hand-counted and left to stale.
-# (`scripts/check-harness-baseline-registration.sh` states the same rule.)
-#
-# THE ONE PRINCIPLED EXCEPTION is a module that genuinely still lives as a
-# `tests/` SIBLING because it was deliberately NOT moved — the shared `common`
-# helper at `crates/<c>/tests/common/mod.rs`. There a bare `mod common;` is
-# correct precisely BECAUSE crate-root-relative resolution lands on it
-# (harness_cli, harness_occt, harness_fea_solver_e2e do this; harness_langcore
-# and harness_patterns spell the equivalent `#[path = "common/mod.rs"]`, and
-# harness_selective_demand does the same for `common/differential.rs`). The
-# rule is therefore scoped: `#[path]` is mandatory for every former-standalone
-# file moved under the harness directory, not for a retained `tests/` sibling.
-# Section 6 encodes exactly this scoping — a bare `mod <ident>;` is a violation
-# UNLESS crate-root-relative resolution actually lands on a retained sibling
-# (`tests/<ident>.rs` or `tests/<ident>/mod.rs`), which is the same condition
-# that decides whether the declaration compiles.
-#
-# Declaring the moved file under its ORIGINAL stem is what gives the merged
-# test a stable, predictable module path GOING FORWARD (post-consolidation
-# selectors are `<file>::<test_name>`) — it does NOT preserve the pre-
-# consolidation id. The files being consolidated declare their `#[test]` fns
-# at file top level with no enclosing `mod`, so before consolidation the
-# nextest test name has NO module prefix and the binary id is `<crate>::<file>`;
-# after, the binary id becomes `<crate>::harness_<subsystem>` and the test name
-# gains the `<file>::` prefix. Both halves of the id change (measured,
-# task #5283: `reify-compiler::trait_bounds_tests both_bound_check_paths_combined`
-# -> `reify-compiler::harness_traits trait_bounds_tests::both_bound_check_paths_combined`
-# — space-separated, the form `cargo nextest list` actually prints; `binary$test`
-# appears nowhere in this repo). Consolidation IS layout-only in that no `#[test]`
-# fn is added or removed (invariant I3) — it is NOT test-id-preserving. A
-# hand-written `binary(…)`/`test(=…)` selector naming a former id must be updated
-# in the same diff; nothing in-repo does today (no script/nextest-override/
-# heavy-filter selects a consolidatable stem) — Section 7 below ENFORCES that
-# rather than asserting it in prose (PRD §6 BT-2), and verify.sh's failed-only retry
-# is unaffected — it derives `test(=…)` at run time from its own attempt-0 and
-# refuses on tree_oid drift (scripts/verify.sh retry_failed_only).
-#
-# WITHIN-CRATE ONLY (invariant I2). Consolidation never moves a test across a
-# crate boundary; `harness_<subsystem>.rs` only ever absorbs `tests/*.rs` from
-# its OWN crate. Cross-crate test motion is out of contract.
-#
-# THE 7 NAMED OVERRIDE BINARIES ARE NEVER CONSOLIDATED (invariant I1). Seven
-# standalone integration binaries stay standalone forever (separate compile
-# units by deliberate design — distinct harness/#[should_panic]/single-focus
-# semantics that a shared harness would break):
-#     determinism, analytical_validation, modal_benchmarks   (reify-solver-elastic)
-#     buckling_smoke, fea_diagnostics_e2e                     (reify-eval-fea-tests)
-#     tensegrity_t0a, representation_within_assertion         (reify-eval)
-# They are allow-listed by stem and are NEVER flagged as re-accretion.
-#
-# ===========================================================================
-# C2 — the anti-re-accretion kLOC-cap drift guard (what this script enforces).
-# ===========================================================================
-#
-# For each of the 5 CONSOLIDATABLE crates, enumerate its top-level `tests/*.rs`
-# and assert:
-#
-#   (a) kLOC CAP. Every `harness_<subsystem>.rs` compile unit — the ROOT file
-#       PLUS its own `harness_<subsystem>/` module directory PLUS the files it
-#       includes from OUTSIDE that directory (NOT the root file alone) — is
-#       <= the cap (CAP_LINES, measured as RAW `wc -l` line count summed over
-#       the whole unit — simplest and conservative, PRD §11; ~20 kLOC is the
-#       upper end of the §7 10-20 kLOC band). A harness that grows past the
-#       cap must be SPLIT into a second `harness_<subsystem2>.rs`, never
-#       allowed to balloon unbounded — and never accommodated by raising the
-#       cap, which would loosen the C2 ratchet to fit its first offender and
-#       contradict the ratified §3 W1/§7 band.
-#
-#       EXTERNAL INCLUDES ARE IN SCOPE. A root may `#[path]`- or bare-`mod`-
-#       include a file that escapes its module dir — in this tree the shared
-#       `tests/common/` helpers. rustc compiles a SEPARATE COPY of such a file
-#       into every including binary, so those lines are real per-unit compile
-#       cost and the cap governs them; charging the same helper to two units
-#       is two real compilations, not double-counting. Excluding them would
-#       leave this ratchet guarding a quantity it does not define, and would
-#       be directionally exploitable (move code into `tests/common/`,
-#       `#[path]`-include it, cap evaded). The measure is the transitive
-#       `mod`-graph closure; the resolution rules live with the measure, in
-#       harness-layout-lib.sh's `harness_layout_unit_lines` header.
-#
-#   (b) NAMING / NO RE-ACCRETION. Every top-level `tests/*.rs` is EITHER a
-#       sanctioned `harness_<subsystem>.rs`, OR one of the 7 override binaries,
-#       OR grandfathered in the baseline manifest (see the ratchet below).
-#       Any OTHER standalone binary is a re-accretion violation: from B1
-#       landing, adding a NEW gratuitous standalone test binary to one of
-#       these 5 crates requires a conscious baseline edit, so "no new
-#       standalone binary silently re-accretes".
-#
-#   (c) STRUCTURED VERDICT. Every pass/fail is emitted as a machine-parseable
-#       token line (NOT a log-scrape) so a failing developer reads the exact
-#       offending crate/file/reason directly:
-#           HARNESS_KLOC_CAP FAIL crate=<c> file=<path> reason=exceeds-cap lines=<n> cap=<n> root_lines=<n> module_lines=<n> module_files=<n> external_lines=<n> external_files=<n>
-#           HARNESS_KLOC_CAP FAIL crate=<c> file=<path> reason=unsanctioned-standalone
-#           HARNESS_KLOC_CAP PASS crate=<c>
-#           HARNESS_KLOC_CAP SUMMARY crates=<n> violations=<n>
-#       On exceeds-cap, `lines=` is the WHOLE-UNIT total, and the four
-#       breakdown fields decompose it as
-#           lines = root_lines + module_lines + external_lines
-#       so an operator reading an ARCHIVED merge-verify log can tell the three
-#       remedies apart without re-deriving anything by hand:
-#         - module_lines dominates  -> SPLIT the module dir into a second
-#                                      harness_<subsystem2>.rs (module_files
-#                                      says across how many files);
-#         - root_lines dominates    -> trim the root;
-#         - external_lines dominates-> the unit is over ONLY because of a
-#                                      shared out-of-module-dir include (a
-#                                      `tests/common/` helper), so move the
-#                                      including submodules — and the include
-#                                      with them — into their own harness.
-#       The two external fields are APPENDED after `module_files=`, never
-#       inserted before `lines=`, so existing unanchored consumers of this
-#       grammar keep matching.
-#
-# ===========================================================================
-# THE GRANDFATHER-BASELINE RATCHET (harness-layout-baseline.manifest).
-# ===========================================================================
-#
-# The current pre-consolidation tree holds hundreds of un-consolidated
-# standalone `tests/*.rs` across these 5 crates — none are harnesses yet, only
-# 2 are overrides. A literal rule (b) would be RED today. The reconciliation
-# is a checked-in GRANDFATHER BASELINE: harness-layout-baseline.manifest
-# snapshots every currently-sanctioned standalone file, and rule (b) treats a
-# baseline-listed file as sanctioned. On the current tree every file is
-# grandfathered => the guard is GREEN today; a stray un-grandfathered file is
-# flagged immediately.
-#
-# The baseline is a RATCHET, not a permanent allow-list: each consolidation
-# leaf REMOVES its now-consolidated files from the baseline IN THE SAME DIFF
-# that consolidates them (mirroring the mandatory same-diff
-# run-all-classification.manifest row rule; esc-4914-162), so the baseline
-# shrinks leaf-by-leaf and the guard stays green at every intermediate step.
-# Baseline shrinking toward empty == consolidation progress.
 #
 # ===========================================================================
 # This is a self-testing guard: hermetic mktemp -d fixtures drive positive
@@ -222,6 +62,34 @@ while IFS= read -r _ov; do OVERRIDE_BINARIES+=("$_ov"); done < <(harness_layout_
 # line count, simplest/conservative; ~20 kLOC = upper end of the §7 band).
 CAP_LINES=20000
 
+# The ADVISORY warn line, as a percentage of the cap. A harness unit above
+# WARN_PCT% of the cap but still under it emits a `reason=approaching-cap`
+# WARN, so the squeeze surfaces in ROUTINE gate output instead of only on the
+# commit that finally breaks the cap.
+#
+# The tier is ADVISORY BY DESIGN: it never changes the exit code and never
+# increments `violations=`. That is not timidity, it is the only shape that
+# could land. At introduction (task #6121) TWO live units were already above a
+# 90% line — harness_fea_solver_e2e at 19429 (97.1%, split by this same task)
+# and crates/reify-syntax/tests/harness_syntax.rs at 18957 (94.8%, outside this
+# task's scope). A GATING warn would therefore have turned the merge gate RED on
+# main the moment it landed, and would have kept re-firing on every innocent
+# downstream rebaser. So WARN prints in the live run (Section 5) and never
+# gates; the remedy for a warning unit is rule (a)'s split.
+WARN_PCT=90
+
+# Live non-vacuity floors. The live scans (Sections 5b/5c, 6, 7, 10) and the
+# BT2 main.rs-only tree (Section 11c) must each reach these, so a glob or walk
+# that silently stopped visiting roots fails instead of passing vacuously. The
+# live counts are printed on every run (`live non-vacuity counts:`).
+FLOOR_ROOTS=13
+FLOOR_MEMBERS=300
+FLOOR_STEMS=300
+# Section 5b's module-dir witness: a unit whose module_lines alone are over
+# MODULE_WITNESS_MODULE_ABOVE. Neither a root-only measure nor a walk that
+# charges the members as external can report that.
+MODULE_WITNESS_MODULE_ABOVE=10000
+
 # The checked-in grandfather-baseline ratchet (resolved via the shared lib so
 # the REIFY_HARNESS_LAYOUT_BASELINE override is honored identically by both
 # guards; default path is unchanged).
@@ -242,6 +110,41 @@ _emit() {
 }
 
 # ---------------------------------------------------------------------------
+# _harness_cap_verdict <crate> <root> <cap_lines> — rule (a) for ONE root of
+# either shape: emit the exceeds-cap FAIL (and return 1), or the advisory
+# approaching-cap WARN, or nothing. `file=` is <root> as enumerated.
+# ---------------------------------------------------------------------------
+_harness_cap_verdict() {
+    local crate="$1" root="$2" cap_lines="$3"
+    local lines root_lines module_lines module_files external_lines external_files
+
+    IFS=' ' read -r lines root_lines module_lines module_files external_lines external_files \
+        <<<"$(harness_layout_unit_lines "$root")" || true
+    # The warn line is DERIVED from the cap passed in, never hardcoded, so the
+    # hermetic fixtures drive synthetic caps exactly as the live driver drives
+    # CAP_LINES — and a future CAP_LINES change cannot silently decouple the two.
+    local warn_lines=$(( cap_lines * WARN_PCT / 100 ))
+    if [ "$lines" -gt "$cap_lines" ]; then
+        _emit FAIL "crate=$crate" "file=$root" "reason=exceeds-cap" \
+            "lines=$lines" "cap=$cap_lines" \
+            "root_lines=$root_lines" "module_lines=$module_lines" "module_files=$module_files" \
+            "external_lines=$external_lines" "external_files=$external_files"
+        return 1
+    elif [ "$lines" -gt "$warn_lines" ]; then
+        # elif, not a second if: FAIL wins outright, so an over-cap unit is
+        # never double-reported as both. Carries the SAME five breakdown
+        # fields in the SAME order as exceeds-cap, so rule (c)'s three-remedy
+        # reading applies identically — and it never counts as a violation.
+        _emit WARN "crate=$crate" "file=$root" "reason=approaching-cap" \
+            "lines=$lines" "cap=$cap_lines" "warn_at=$warn_lines" \
+            "pct=$(( lines * 100 / cap_lines ))" \
+            "root_lines=$root_lines" "module_lines=$module_lines" "module_files=$module_files" \
+            "external_lines=$external_lines" "external_files=$external_files"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # harness_layout_violations <crate> <tests_dir> <baseline_file> <cap_lines>
 #
 # Enumerate the top-level *.rs compile units in <tests_dir>, classify each
@@ -252,11 +155,11 @@ _emit() {
 # seeded-fixture self-checks drive synthetic dirs/baselines/caps exactly as the
 # live driver drives the real crate tests dirs.
 #
-# rule (a) — kLOC cap: for each harness_<subsystem>.rs, take the raw `wc -l`
-# line count of the WHOLE compile unit (the root file, its own
-# harness_<subsystem>/ module directory, and the transitive closure of the
-# includes that escape that directory — via harness_layout_unit_lines) and
-# flag it if it exceeds <cap_lines>.
+# rule (a) — kLOC cap: for each root `harness_layout_roots` enumerates (both
+# shapes), take the raw `wc -l` line count of the WHOLE compile unit (the
+# root file, its module directory, and the transitive closure of the includes
+# that escape that directory — via harness_layout_unit_lines) and flag it if
+# it exceeds <cap_lines>.
 # ---------------------------------------------------------------------------
 harness_layout_violations() {
     local crate="$1"
@@ -265,7 +168,7 @@ harness_layout_violations() {
     local cap_lines="$4"
 
     local violations=0
-    local f base lines key root_lines module_lines module_files external_lines external_files
+    local f base key
 
     # Graceful degradation: a missing crate tests dir is an explicit FAIL, never
     # a silent pass — a non-existent dir would otherwise glob to zero files and
@@ -280,8 +183,21 @@ harness_layout_violations() {
     # diff-scoped gate; same comment/blank stripping), called per candidate
     # below.
 
+    # rule (a): the kLOC cap governs exactly the roots harness_layout_roots
+    # enumerates, in both shapes; nothing else is ever measured against
+    # cap_lines, however large. Process substitution draining to completion
+    # (the esc-5172-1 posture). Section 3c pins the complement non-vacuously:
+    # an over-cap OVERRIDE stem is never a root, so it contributes zero cap
+    # violations in the same scan where an over-cap harness fires.
+    while IFS= read -r f; do
+        _harness_cap_verdict "$crate" "$f" "$cap_lines" || violations=$((violations + 1))
+    done < <(harness_layout_roots "$tests_dir")
+
     # The 7 override binaries (I1) are allow-listed by file stem — never
-    # re-accretion violations. Build the lookup set once per call.
+    # re-accretion violations, and never cap-checked (above), not merely found
+    # under threshold. That is a deliberate exemption (task #7004; rationale
+    # beside `_HL_OVERRIDE_STEMS` in harness-layout-lib.sh), pinned
+    # non-vacuously by Section 3c below. Build the lookup set once per call.
     local -A _override_set=()
     local _ov
     for _ov in "${OVERRIDE_BINARIES[@]}"; do
@@ -293,20 +209,10 @@ harness_layout_violations() {
 
         base="$(basename "$f")"
 
-        # rule (a): kLOC cap governs the harness_<subsystem>.rs compile units.
+        # A harness_<x>.rs root was cap-checked by rule (a) above, and is
+        # never also re-accretion-checked.
         case "$base" in
-            harness_*.rs)
-                IFS=' ' read -r lines root_lines module_lines module_files external_lines external_files \
-                    <<<"$(harness_layout_unit_lines "$f")" || true
-                if [ "$lines" -gt "$cap_lines" ]; then
-                    _emit FAIL "crate=$crate" "file=$f" "reason=exceeds-cap" \
-                        "lines=$lines" "cap=$cap_lines" \
-                        "root_lines=$root_lines" "module_lines=$module_lines" "module_files=$module_files" \
-                        "external_lines=$external_lines" "external_files=$external_files"
-                    violations=$((violations + 1))
-                fi
-                continue
-                ;;
+            harness_*.rs) continue ;;
         esac
 
         # rule (b): re-accretion. A non-harness standalone is sanctioned iff it
@@ -347,8 +253,8 @@ run_harness_layout_scan() {
     local cap="$2"
     shift 2
 
-    local crate_count=0 total_violations=0
-    local pair crate dir crate_out n
+    local crate_count=0 total_violations=0 total_warnings=0
+    local pair crate dir crate_out n w
 
     for pair in "$@"; do
         crate="${pair%%:*}"
@@ -360,11 +266,33 @@ run_harness_layout_scan() {
         crate_out="$(harness_layout_violations "$crate" "$dir" "$baseline" "$cap")" || true
         n="$(printf '%s\n' "$crate_out" | grep -cE '^HARNESS_KLOC_CAP FAIL ' || true)"
         total_violations=$((total_violations + n))
+        # Same idiom, WARN substituted: the warn count is derived from the
+        # detector's own structured output (the contract), exactly as the
+        # violation count is — not from a side channel that could drift.
+        w="$(printf '%s\n' "$crate_out" | grep -cE '^HARNESS_KLOC_CAP WARN ' || true)"
+        total_warnings=$((total_warnings + w))
         printf '%s\n' "$crate_out"
     done
 
-    _emit SUMMARY "crates=$crate_count" "violations=$total_violations"
+    # `warnings=` is APPENDED after `violations=`, never inserted before
+    # `lines=`/`violations=` — the append-don't-insert discipline rule (c)
+    # already states for the external breakdown fields, so existing unanchored
+    # consumers of this grammar keep matching.
+    _emit SUMMARY "crates=$crate_count" "violations=$total_violations" "warnings=$total_warnings"
+    # Return code stays keyed to violations ALONE: a WARN is advisory.
     [ "$total_violations" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# harness_advisory_warn_lines <scan_output>
+#
+# Print every `HARNESS_KLOC_CAP WARN ` line of a scan transcript verbatim, and
+# nothing else. WARN is advisory: this function only surfaces the lines and
+# never decides a verdict, so it always returns 0. Section 5 prints the live
+# WARN tier with it on every run; Section 4b pins it hermetically.
+# ---------------------------------------------------------------------------
+harness_advisory_warn_lines() {
+    printf '%s\n' "$1" | grep -E '^HARNESS_KLOC_CAP WARN ' || true
 }
 
 # ---------------------------------------------------------------------------
@@ -394,22 +322,25 @@ _bare_mod_decls() {
 # ---------------------------------------------------------------------------
 # harness_path_attr_violations <crate> <tests_dir>
 #
-# C1 `#[path]`-MANDATE detector. For every `<tests_dir>/harness_<subsystem>.rs`
-# root, flag each bare `mod <ident>;` whose crate-root-relative resolution does
-# NOT land on a retained `tests/` sibling.
+# C1 bare-`mod` detector over every root `harness_layout_roots` enumerates. A
+# bare `mod <ident>;` in a crate root resolves against the root's OWN
+# directory, so ONE retained-sibling test (`tests/<ident>.rs` or
+# `tests/<ident>/mod.rs` exists) decides it, inverted by root shape (a main.rs
+# root also checks its own dir):
+#   - harness_<x>.rs (root dir = tests/): a bare mod is correct only when it
+#     names a retained sibling (`common`); a moved member needs `#[path]`.
+#   - harness_<x>/main.rs (root dir = the unit dir): a bare mod is the norm,
+#     and is wrong only when it names a retained sibling and no in-dir
+#     `<ident>.rs` / `<ident>/mod.rs` exists, so it would reach nothing; the
+#     remedy is `#[path = "../<ident>…"]`. With an in-dir candidate present,
+#     rustc binds that member, so the bare mod is correct.
+# A bare mod that resolves nowhere is left to rustc, which fails loudly.
 #
-# WHY THIS IS A GUARD AND NOT A COMMENT. A harness root is an integration-test
-# CRATE root, so Rust resolves a bare `mod <ident>;` against `tests/<ident>.rs`
-# or `tests/<ident>/mod.rs` — never `tests/harness_<subsystem>/<ident>.rs`. For
-# a file MOVED under the harness dir that is either a hard compile error or,
-# mid-move while a stale top-level `tests/<ident>.rs` still exists, a SILENT
-# bind to the wrong file. The silent mode is why prose alone is insufficient.
-#
-# The predicate is exactly the C1 scoping, not a blunt "always `#[path]`": a
-# bare `mod <ident>;` is CORRECT precisely when crate-root-relative resolution
-# lands on a real retained sibling (the shared `common` helper), which is the
-# same condition that decides whether the declaration compiles at all. So the
-# check has no allow-list to drift — it re-derives the exception from disk.
+# WHY THIS IS A GUARD AND NOT A COMMENT. In the old shape, a bare `mod` for a
+# file MOVED under the harness dir is either a hard compile error or, mid-move
+# while a stale top-level `tests/<ident>.rs` still exists, a SILENT bind to
+# the wrong file. The check has no allow-list to drift: it re-derives the
+# exception from disk.
 #
 # Prints one structured FAIL line per violation; returns 1 if <crate> has any.
 # Parameterized on <tests_dir> so hermetic fixtures drive it exactly as live.
@@ -430,33 +361,166 @@ harness_path_attr_violations() {
     local tests_dir="$2"
 
     local violations=0
-    local root ident lineno
+    local root ident lineno names_sibling
 
     if [ ! -d "$tests_dir" ]; then
         _emit FAIL "crate=$crate" "dir=$tests_dir" "reason=missing-tests-dir"
         return 1
     fi
 
-    for root in "$tests_dir"/harness_*.rs; do
-        [ -f "$root" ] || continue          # skip a literal no-match glob
+    while IFS= read -r root; do
         while IFS='|' read -r lineno ident; do
             [ -n "$ident" ] || continue
-            # The ONE principled exception: a module that genuinely still lives
-            # as a `tests/` sibling, i.e. crate-root-relative resolution really
-            # does find it (`common` today).
+            names_sibling=0
             if [ -f "$tests_dir/$ident.rs" ] || [ -f "$tests_dir/$ident/mod.rs" ]; then
-                continue
+                names_sibling=1
+            fi
+            if _harness_layout_root_is_main "$root"; then
+                [ "$names_sibling" -eq 1 ] || continue
+                # rustc binds an in-dir candidate when one exists, and that
+                # file is the member the bare mod names.
+                _harness_layout_root_moddir "$root"
+                if [ -f "$_HL_MODDIR_OUT/$ident.rs" ] \
+                   || [ -f "$_HL_MODDIR_OUT/$ident/mod.rs" ]; then
+                    continue
+                fi
+            else
+                [ "$names_sibling" -eq 0 ] || continue
             fi
             _emit FAIL "crate=$crate" "file=$root" "reason=missing-path-attr" \
                 "module=$ident" "line=$lineno"
             violations=$((violations + 1))
         done < <(_bare_mod_decls "$root")
-    done
+    done < <(harness_layout_roots "$tests_dir")
 
     if [ "$violations" -gt 0 ]; then
         return 1
     fi
     _emit PASS "crate=$crate"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# harness_undeclared_member_violations <crate> <tests_dir>
+#
+# Rule (d) — NO UNDECLARED MEMBER. The CONVERSE of harness_path_attr_violations
+# above: that detector walks declaration -> file (does every bare `mod`
+# resolve correctly); this one walks file -> declaration (does every file
+# physically present under a harness root's own module dir have a reachable
+# `mod` declaration anywhere in the root's mod-graph at all). A `.rs` file
+# under `crates/<c>/tests/harness_<subsystem>/` with no reachable declaration
+# is never compiled by rustc, so its `#[test]` fns vanish silently — no
+# compile error, no link error, no test-count signal. Neither direction
+# subsumes the other.
+#
+# WHY THIS IS A GUARD AND NOT A COMMENT (mirrors harness_path_attr_violations'
+# own header framing). harness_path_attr_violations walks declarations -> files
+# and, BY DESIGN, passes a bare `mod x;` whose crate-root-relative resolution
+# lands on a retained `tests/` sibling (Section 6's principled exception) —
+# that is correct FOR THAT DETECTOR'S QUESTION. But it means a module-dir file
+# of the SAME STEM (`tests/harness_<subsystem>/x.rs`, left behind mid-move, or
+# never removed) is structurally INVISIBLE to it: rustc also resolves the bare
+# `mod x;` to the sibling, so the module-dir file is silently never compiled —
+# no compile error, no link error, no test-count signal, exactly the silent
+# mode that makes prose alone insufficient here too.
+#
+# For every root `harness_layout_roots` enumerates that has a module dir
+# (`_harness_layout_root_moddir`; a single-file harness with no module dir has
+# nothing to scan), compares every *.rs file found under that module dir at
+# any depth, a main.rs root itself excepted, against harness-layout-lib.sh's
+# harness_layout_declared_members, and flags
+# any file absent from that set. Both sides of the comparison are run through
+# `_harness_layout_norm_path` — the declared set already comes normalized
+# (harness_layout_declared_members' contract), and the `find` result and the
+# <tests_dir> prefix used to derive `member=` are normalized here — so a
+# `#[path]` value written as `./harness_sub/a.rs` or a `..`-round-trip cannot
+# compare unequal to its canonical form and false-fire (the same moddir-prefix
+# hazard harness-layout-lib.sh's header calls out). `member=` is always the
+# canonical, <tests_dir>-relative form (`harness_sub/a.rs`) a developer can
+# paste straight into `#[path = "…"]`, never a `./`- or `..`-bearing echo of
+# whatever form the caller's <tests_dir> or the file's declaration happened to
+# use.
+#
+# Prints one structured FAIL line per violation and returns 1 if <crate> has
+# any. On a clean crate emits ONE aggregate `PASS crate=<c>
+# scan=undeclared-members roots=<n> members=<n>` line and returns 0 — the
+# SAME `crate=<c>` field Section 6's bare per-crate `PASS crate=<c>` carries
+# (task #7042 amendment: an earlier cut of this rule dropped it, which left
+# the archived merge-verify log with N indistinguishable
+# `scan=undeclared-members` lines per run and no way to tell which crate
+# contributed which counts — exactly the log-forensics use case the counts
+# below exist for), PLUS the counts Section 6 has no equivalent of
+# (harness_path_attr_violations reports no comparable per-root/per-file
+# totals). Here the member count is this rule's own non-vacuity witness: a
+# detector that visited every root but silently compared zero member files
+# (a broken find glob, a moddir guard that always `continue`s, an over-broad
+# declared set) would otherwise return 0 just as vacuously as the
+# silent-coverage-loss failure mode this whole rule exists to close, one
+# level up — so the count is emitted into the structured grammar (and hence
+# the archived merge-verify log) rather than left as an internal bash
+# variable a future reader would have to re-derive. `roots=` counts every root
+# of either shape in <tests_dir> (including a single-file harness with no
+# module dir, which contributes 0 to `members=`); `members=` counts every *.rs
+# file compared under a module dir at any depth, declared or not, never a
+# main.rs root.
+# Parameterized on <tests_dir> so hermetic fixtures drive it exactly as live.
+#
+# KNOWN LIMITATION (documented in harness-layout-lib.sh's
+# _harness_layout_walk_unit header, not fixed here): the shared walk this
+# rule's declared-member set is built from resolves a decl by the declaring
+# FILE's directory only, with no awareness of inline `mod outer { ... }`
+# block nesting — a decl textually inside such a block reads as declared
+# even where rustc would resolve it under a subdirectory this walk never
+# looks in. No live harness root uses that shape today, so this is a
+# documented latent gap, not a current miscount.
+# ---------------------------------------------------------------------------
+harness_undeclared_member_violations() {
+    local crate="$1"
+    local tests_dir="$2"
+
+    local violations=0 roots=0 members=0
+    local root root_norm moddir f member decl tests_dir_norm
+
+    if [ ! -d "$tests_dir" ]; then
+        _emit FAIL "crate=$crate" "dir=$tests_dir" "reason=missing-tests-dir"
+        return 1
+    fi
+
+    _harness_layout_norm_path "$tests_dir"; tests_dir_norm="$_HL_NORM_OUT"
+
+    while IFS= read -r root; do
+        roots=$((roots + 1))
+        _harness_layout_root_moddir "$root"; moddir="$_HL_MODDIR_OUT"
+        [ -d "$moddir" ] || continue        # single-file harness: nothing to scan
+        _harness_layout_norm_path "$root"; root_norm="$_HL_NORM_OUT"
+
+        # Rebuilt fresh per root: membership is root-scoped, not crate-scoped.
+        # Keys are already normalized (harness_layout_declared_members' own
+        # contract), so only the `find` side below needs normalizing to match.
+        local -A _declared=()
+        while IFS= read -r decl; do
+            [ -n "$decl" ] || continue
+            _declared["$decl"]=1
+        done < <(harness_layout_declared_members "$root")
+
+        # Process substitution (not a pipe) draining to completion — the same
+        # esc-5172-1 SIGPIPE-141 posture harness_layout_unit_lines documents.
+        while IFS= read -r -d '' f; do
+            _harness_layout_norm_path "$f"
+            f="$_HL_NORM_OUT"
+            [ "$f" = "$root_norm" ] && continue   # a main.rs root is not a member
+            members=$((members + 1))
+            [ -n "${_declared["$f"]:-}" ] && continue
+            member="${f#"$tests_dir_norm"/}"
+            _emit FAIL "crate=$crate" "file=$root" "reason=undeclared-member" "member=$member"
+            violations=$((violations + 1))
+        done < <(find "$moddir" -type f -name '*.rs' -print0)
+    done < <(harness_layout_roots "$tests_dir")
+
+    if [ "$violations" -gt 0 ]; then
+        return 1
+    fi
+    _emit PASS "crate=$crate" "scan=undeclared-members" "roots=$roots" "members=$members"
     return 0
 }
 
@@ -471,7 +535,8 @@ harness_path_attr_violations() {
 # selector in <scan_path>... that names one. Such a selector silently selects
 # NOTHING (`binary()`) or hard-errors with `no test target named <stem>`
 # (`--test`) — the exact staleness this task fixed by hand in the
-# auto-type-param PRD.
+# auto-type-param PRD. A `main.rs` is a unit's root, never a former standalone
+# id, so `main` is dropped from the stem set.
 #
 # DELIBERATE LIMIT (stated, not silently capped): the third breakage form — a
 # `test(=<bare_name>)` selector naming a pre-consolidation TEST name, which now
@@ -494,7 +559,7 @@ harness_stale_selector_violations() {
     for d in "$root_dir"/crates/*/tests/harness_*/; do
         [ -d "$d" ] || continue
         find "$d" -type f -name '*.rs' 2>/dev/null
-    done | sed 's|.*/||; s|\.rs$||' | sort -u > "$stems_file"
+    done | sed 's|.*/||; s|\.rs$||; /^main$/d' | sort -u > "$stems_file"
 
     # No consolidated stems yet (pre-W1 tree, or a fixture with none) => nothing
     # can be stale. Not a vacuous pass: the live tree has 300+ stems, and
@@ -737,6 +802,99 @@ harness_layout_malformed_rows() {
         "$baseline_file" _harness_layout_row_in_scope
 }
 
+# ---------------------------------------------------------------------------
+# The live non-vacuity scans. Each takes a <root_dir>, so Section 11c proves
+# the BT2 main.rs-only tree with the same code (and the same FLOOR_* /
+# MODULE_WITNESS_* constants) the live sections run on the real tree.
+# ---------------------------------------------------------------------------
+
+# _s5bc_scan <root_dir> <crate>... — Sections 5b/5c's witnesses over every root
+# in <root_dir>/crates/<crate>/tests. Sets _S5BC_MODULE_WITNESS to the first
+# root whose unit has module_lines over MODULE_WITNESS_MODULE_ABOVE (the
+# module dir is read and its members are charged to it), and
+# _S5BC_EXTERNAL_WITNESS to the first with external_files > 0 (the external
+# walk is wired); each is empty when no root shows it. Stops once both are in
+# hand. Paths, not flags: a fixture tree's witness cannot be satisfied by a
+# scan of the live tree, and the live witness reaches the archived log.
+_s5bc_scan() {
+    local root_dir="$1"
+    shift
+    local c f tuple total root mod files ext extfiles
+
+    _S5BC_MODULE_WITNESS=""
+    _S5BC_EXTERNAL_WITNESS=""
+    for c in "$@"; do
+        while IFS= read -r f; do
+            [ -n "$_S5BC_MODULE_WITNESS" ] && [ -n "$_S5BC_EXTERNAL_WITNESS" ] && return 0
+            tuple="$(harness_layout_unit_lines "$f" 2>/dev/null)" || continue
+            read -r total root mod files ext extfiles <<<"$tuple"
+            # Each fact gates on its OWN fields being numeric, so a garbled
+            # field cannot suppress the other witness.
+            if [ -z "$_S5BC_MODULE_WITNESS" ] \
+               && [[ "$mod" =~ ^[0-9]+$ ]] \
+               && [ "$mod" -gt "$MODULE_WITNESS_MODULE_ABOVE" ]; then
+                _S5BC_MODULE_WITNESS="$f"
+            fi
+            if [ -z "$_S5BC_EXTERNAL_WITNESS" ] \
+               && [[ "$ext" =~ ^[0-9]+$ ]] && [[ "$extfiles" =~ ^[0-9]+$ ]] \
+               && [ "$extfiles" -gt 0 ] && [ "$ext" -gt 0 ]; then
+                _S5BC_EXTERNAL_WITNESS="$f"
+            fi
+        done < <(harness_layout_roots "$root_dir/crates/$c/tests")
+    done
+    return 0
+}
+
+# _s6s10_scan <root_dir> <s6_out> <s10_out> — ONE pass over every
+# <root_dir>/crates/*/tests dir holding a harness root (any crate, not only
+# the consolidatable ones) feeding both Section 6 (harness_path_attr_violations
+# into <s6_out>) and Section 10 (harness_undeclared_member_violations into
+# <s10_out>). Sets _S6S10_ROOTS (roots counted from harness_layout_roots, the
+# one count both sections' floors read) and _S6S10_S6_RC / _S6S10_S10_RC (1 if
+# any crate failed that detector, else 0).
+_s6s10_scan() {
+    local root_dir="$1" s6_out="$2" s10_out="$3"
+    local d c
+    local -a roots
+
+    _S6S10_ROOTS=0
+    _S6S10_S6_RC=0
+    _S6S10_S10_RC=0
+    : > "$s6_out"
+    : > "$s10_out"
+    for d in "$root_dir"/crates/*/tests; do
+        [ -d "$d" ] || continue
+        mapfile -t roots < <(harness_layout_roots "$d")
+        [ "${#roots[@]}" -gt 0 ] || continue
+        _S6S10_ROOTS=$((_S6S10_ROOTS + ${#roots[@]}))
+        c="${d%/tests}"; c="${c##*/}"
+        harness_path_attr_violations "$c" "$d" >> "$s6_out" 2>/dev/null || _S6S10_S6_RC=1
+        harness_undeclared_member_violations "$c" "$d" >> "$s10_out" 2>/dev/null || _S6S10_S10_RC=1
+    done
+    return 0
+}
+
+# _s10_members_sum <s10_out> — print the sum of the `members=` fields of the
+# Section 10 PASS lines in <s10_out> (0 when there are none). `|| true`: under
+# pipefail a legitimate zero-match grep exits 1, which awk's END never masks.
+_s10_members_sum() {
+    grep -E '^HARNESS_KLOC_CAP PASS crate=[A-Za-z0-9_-]+ scan=undeclared-members roots=[0-9]+ members=[0-9]+$' "$1" \
+        | awk -F'members=' '{sum += $2} END {print sum + 0}' || true
+}
+
+# _s7_stem_count <root_dir> — print the number of former-standalone stems in
+# <root_dir>: every *.rs under a crates/*/tests/harness_*/ unit dir except a
+# main.rs root. Counted off the tree, independently of
+# harness_stale_selector_violations, so a detector regression fails once.
+_s7_stem_count() {
+    local d n=0
+    for d in "$1"/crates/*/tests/harness_*/; do
+        [ -d "$d" ] || continue
+        n=$((n + $(find "$d" -type f -name '*.rs' ! -name main.rs | wc -l)))
+    done
+    printf '%s\n' "$n"
+}
+
 echo "=== Harness-layout contract + anti-re-accretion kLOC-cap drift guard ==="
 
 # Collect every mktemp -d / mktemp path for a SINGLE EXIT cleanup (the
@@ -856,10 +1014,18 @@ assert "1c: clean scan emits a structured PASS line" \
 assert "1c: clean scan emits no FAIL line" \
     bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s1c_out"
 
-# Companion precision: an ORPHAN module dir (no sibling harness_orphan.rs
-# root) is not a compile unit and must be silently ignored — pins the
-# existing `for f in "$tests_dir"/*.rs` glob behavior against a future
-# rewrite that starts walking directories directly.
+# Companion precision: an ORPHAN module dir — one with neither a sibling
+# harness_orphan.rs nor its own main.rs — is not a compile unit and must be
+# silently ignored, pinned against a future rewrite that starts walking
+# directories directly.
+#
+# Rule (d) (Section 10 below) preserves this pin rather than conflicting
+# with it: both harness_layout_violations here and
+# harness_undeclared_member_violations enumerate roots via
+# `harness_layout_roots`, so an orphan dir has no root and is never visited
+# by EITHER rule — there is nothing for rule (d) to compare an orphan dir's
+# files against, and reporting them undeclared would just be this same
+# silent-ignore behavior restated as a false positive.
 _s1c_orphan_dir="$(mktemp -d)"; _TMPDIRS+=("$_s1c_orphan_dir")
 mkdir -p "$_s1c_orphan_dir/harness_orphan"
 awk 'BEGIN { for (i = 0; i < 3; i++) print "// x" }' > "$_s1c_orphan_dir/harness_orphan/x.rs"
@@ -968,7 +1134,7 @@ mkdir -p "$_s1e2_dir/common"
     printf 'mod does_not_exist;\n'
 } > "$_s1e2_dir/harness_sib.rs"                                   # root: 4 lines
 # (iii) transitivity: common/mod.rs itself declares a submodule (this is the
-#       live reify-eval shape — common/mod.rs declares alloc_counter/as_printed).
+#       live reify-eval shape — common/mod.rs declares as_printed).
 #       `mod.rs` resolves a bare `mod sub;` against its OWN directory.
 {
     printf 'pub mod sub;\n'
@@ -1055,10 +1221,51 @@ _s1e5_tuple="$(harness_layout_unit_lines "$_s1e5_dir/harness_stem.rs")"
 assert "1e: a bare \`mod\` in a non-root non-mod.rs file resolves against the file's STEM dir, in both the .rs and the dir/mod.rs form, and does not bind the containing-dir decoys (total=56 root=2 module=0 files=0 external=54 extfiles=3)" \
     test "$_s1e5_tuple" = "56 2 0 0 54 3"
 
+# --- Regression (task #7042 amendment): `_HL_WALK_VISITED` (declared -gA
+# inside `_harness_layout_walk_unit`) is RESET at the top of every call — "a
+# second call must not inherit the first's visited set" per that function's
+# own header. Nothing exercised that reset until now: dropping the `=()`
+# would make a second same-shell call on a root that shares an external
+# include skip the already-visited file and undercount it, and every fixture
+# above either lives in its own tmpdir (no shared path to leak across) or is
+# invoked via `$(…)` (which forks a SUBSHELL, so any leaked-or-reset state
+# never escapes back to this shell to be observed).
+#
+# Two roots in ONE dir both `#[path]`-include the SAME external file, called
+# via plain output REDIRECTION (`>`), not `$(…)`: a redirected shell-function
+# call runs in THIS shell (no fork), so `_HL_WALK_VISITED`'s global state
+# genuinely persists — or, if the reset regressed, leaks — between the two
+# calls exactly as it would across two `harness_layout_unit_lines` calls in a
+# real caller's loop (e.g. run_harness_layout_scan's per-crate loop, or
+# Section 5b's _s5bc_scan). ---
+_s1e6_dir="$(mktemp -d)"; _TMPDIRS+=("$_s1e6_dir")
+mkdir -p "$_s1e6_dir/common"
+{
+    printf '#[path = "common/shared.rs"]\n'
+    printf 'mod shared;\n'
+} > "$_s1e6_dir/harness_alpha.rs"                                 # root: 2 lines
+{
+    printf '#[path = "common/shared.rs"]\n'
+    printf 'mod shared;\n'
+} > "$_s1e6_dir/harness_beta.rs"                                  # root: 2 lines
+awk 'BEGIN { for (i = 0; i < 9; i++) print "// x" }' > "$_s1e6_dir/common/shared.rs"
+
+_s1e6_out1="$(mktemp)"; _TMPDIRS+=("$_s1e6_out1")
+_s1e6_out2="$(mktemp)"; _TMPDIRS+=("$_s1e6_out2")
+harness_layout_unit_lines "$_s1e6_dir/harness_alpha.rs" > "$_s1e6_out1"
+harness_layout_unit_lines "$_s1e6_dir/harness_beta.rs" > "$_s1e6_out2"
+_s1e6_tuple1="$(cat "$_s1e6_out1")"
+_s1e6_tuple2="$(cat "$_s1e6_out2")"
+
+assert "1e: first same-shell call reports the shared external include (total=11 root=2 module=0 files=0 external=9 extfiles=1)" \
+    test "$_s1e6_tuple1" = "11 2 0 0 9 1"
+assert "1e: a SECOND same-shell call on a different root sharing the same external include still reports it — _HL_WALK_VISITED did not leak across calls (total=11 root=2 module=0 files=0 external=9 extfiles=1)" \
+    test "$_s1e6_tuple2" = "11 2 0 0 9 1"
+
 # --- Coherence: the total is exactly root + module + external in every case. ---
 _s1e_total_coherent() {
     local tuple total root mod files ext extfiles
-    for tuple in "$_s1e_tuple" "$_s1e2_tuple" "$_s1e3_tuple" "$_s1e4_tuple" "$_s1e5_tuple"; do
+    for tuple in "$_s1e_tuple" "$_s1e2_tuple" "$_s1e3_tuple" "$_s1e4_tuple" "$_s1e5_tuple" "$_s1e6_tuple1" "$_s1e6_tuple2"; do
         read -r total root mod files ext extfiles <<<"$tuple"
         [ "$total" -eq $((root + mod + ext)) ] || return 1
     done
@@ -1199,6 +1406,71 @@ assert "3b: missing dir emitted as a structured FAIL line (reason=missing-tests-
     grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate dir=.*does-not-exist reason=missing-tests-dir' "$_s3b_out"
 
 # ===========================================================================
+# Section 3c: rule (a)'s "uncapped by design" claim, pinned NON-VACUOUSLY for
+# BOTH halves — an over-cap OVERRIDE stem AND an over-cap GRANDFATHERED
+# standalone each contribute ZERO violations in the SAME scan where an
+# over-cap harness DOES fire (task #7004). rule (a)'s cap governs
+# harness_<subsystem>.rs compile units ONLY; neither an override binary (I1)
+# nor a grandfathered baseline row (rule b) is a merge product or a sanctioned
+# cap-overflow destination (the clause beside `_HL_OVERRIDE_STEMS` in
+# harness-layout-lib.sh, task #6461/#7004).
+#
+# WHY THIS SECTION EXISTS. Section 3's own override and grandfathered fixtures
+# (tensegrity_t0a.rs and grand.rs above) are each a ONE-LINE file — vacuous
+# against a 20000 cap, since a 1-line file passes whether or not rule (a)
+# applies to either set at all. Without a fixture that puts BOTH an override
+# stem AND a grandfathered row OVER the cap, silently widening rule (a) to
+# either one would leave every assertion in this suite green. Section 3c
+# closes that gap: it proves the cap machinery is live in this exact scan (the
+# harness_over.rs assertion below), then proves the over-cap override AND the
+# over-cap grandfathered standalone are both silent anyway — so the silence is
+# attributable to the exemptions, not to a dead scan or an under-sized
+# fixture.
+# ===========================================================================
+echo ""
+echo "--- Section 3c: an over-cap override stem AND an over-cap grandfathered standalone are exempt from the kLOC cap (non-vacuous) ---"
+
+_s3c_dir="$(mktemp -d)"; _TMPDIRS+=("$_s3c_dir")
+_s3c_baseline="$(mktemp)"; _TMPDIRS+=("$_s3c_baseline")
+# Sole row is grand.rs's OWN grandfather entry (written below) — the override
+# stem's row is deliberately absent, so rule (b) grandfathering cannot
+# account for the override's silence: only the I1 stem allow-list can.
+printf 'crates/synthcrate/tests/grand.rs\n' > "$_s3c_baseline"
+
+# An over-cap harness root in the SAME dir/scan, so the cap machinery is
+# demonstrably live at this size (non-vacuity witness shared by both
+# exemptions checked below — not a restatement of Section 1's own pin).
+awk 'BEGIN { for (i = 0; i < 21000; i++) print "// x" }' > "$_s3c_dir/harness_over.rs"
+# An over-cap OVERRIDE stem. A different stem from Section 3's
+# tensegrity_t0a.rs, so the two sections do not co-vary on one stem.
+awk 'BEGIN { for (i = 0; i < 21000; i++) print "// x" }' > "$_s3c_dir/analytical_validation.rs"
+# An over-cap GRANDFATHERED standalone (rule (b), not I1) — the other half of
+# rule (a)'s "uncapped by design" claim: a baseline row never reaches rule
+# (a)'s cap either, since only the roots harness_layout_roots enumerates do.
+awk 'BEGIN { for (i = 0; i < 21000; i++) print "// x" }' > "$_s3c_dir/grand.rs"
+
+_s3c_out="$(mktemp)"; _TMPDIRS+=("$_s3c_out")
+_s3c_rc=0
+harness_layout_violations synthcrate "$_s3c_dir" "$_s3c_baseline" 20000 \
+    > "$_s3c_out" 2>/dev/null || _s3c_rc=$?
+
+assert "3c: the scan fires (returns 1) — a violation was detected in this dir" \
+    test "$_s3c_rc" -eq 1
+assert "3c: NON-VACUITY — the over-cap harness DOES fire (cap machinery is live at this size)" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_over\.rs reason=exceeds-cap lines=21000 cap=20000' "$_s3c_out"
+assert "3c: the over-cap override stem emits NO line naming it at all (exempt, not merely under threshold)" \
+    bash -c '! grep -qE "analytical_validation" "$1"' _ "$_s3c_out"
+assert "3c: the over-cap grandfathered standalone emits NO line naming it at all (exempt, not merely under threshold)" \
+    bash -c '! grep -qE "grand\.rs" "$1"' _ "$_s3c_out"
+
+# `|| true`: grep -c exits 1 on zero matches, which would otherwise abort this
+# script under `set -e` before the assert below gets to judge pass/fail (the
+# `run_harness_layout_scan` / Section 4 `_s4_summary_count` idiom).
+_s3c_fail_count="$(grep -cE '^HARNESS_KLOC_CAP FAIL ' "$_s3c_out" || true)"
+assert "3c: EXACTLY ONE FAIL line total — both the override and the grandfathered standalone contributed zero violations" \
+    test "$_s3c_fail_count" -eq 1
+
+# ===========================================================================
 # Section 4: rule (c) — the aggregate SUMMARY line is machine-parseable, and
 # EVERY emitted line obeys the canonical grammar (not a log-scrape). Drive TWO
 # synthetic crates (one clean, one with a violation) through the aggregating
@@ -1222,17 +1494,153 @@ run_harness_layout_scan "$_s4_baseline" 20000 \
     "cleancrate:$_s4_clean_dir" "dirtycrate:$_s4_dirty_dir" \
     > "$_s4_out" 2>/dev/null || _s4_rc=$?
 
-_s4_summary_count="$(grep -cE '^HARNESS_KLOC_CAP SUMMARY crates=2 violations=1$' "$_s4_out" || true)"
-assert "4: exactly one structured SUMMARY crates=2 violations=1 line" \
+_s4_summary_count="$(grep -cE '^HARNESS_KLOC_CAP SUMMARY crates=2 violations=1 warnings=0$' "$_s4_out" || true)"
+assert "4: exactly one structured SUMMARY crates=2 violations=1 warnings=0 line" \
     test "$_s4_summary_count" -eq 1
 assert "4: aggregate scan returns non-zero when any crate has a violation (rc 1)" \
     test "$_s4_rc" -eq 1
 
 # Non-blank lines that do NOT match the canonical grammar (`|| true`: the
 # clean case is the grep-no-match exit 1).
-_s4_bad="$(grep -vE '^[[:space:]]*$' "$_s4_out" | grep -vE '^HARNESS_KLOC_CAP (PASS|FAIL|SUMMARY) ' || true)"
+_s4_bad="$(grep -vE '^[[:space:]]*$' "$_s4_out" | grep -vE '^HARNESS_KLOC_CAP (PASS|FAIL|WARN|SUMMARY) ' || true)"
 assert "4: every emitted non-empty line matches the canonical HARNESS_KLOC_CAP grammar" \
     test -z "$_s4_bad"
+
+# ===========================================================================
+# Section 4b: rules (a)+(c) — the ADVISORY WARN tier (approaching-cap).
+#
+# A harness unit that is over WARN_PCT% of the cap but still UNDER it emits a
+# `reason=approaching-cap` WARN line, so the squeeze surfaces in ROUTINE gate
+# output rather than only on the commit that finally breaks the cap. The tier
+# is deliberately ADVISORY: it never changes the exit code and never
+# increments `violations=` (a gating WARN would have turned the merge gate RED
+# on main for a unit no single task is scoped to fix — see the WARN_PCT
+# comment beside CAP_LINES).
+#
+# Hermetic mktemp -d fixtures in the Section 1/1b idiom, driven through the
+# aggregating driver so the SUMMARY field is exercised too.
+# ===========================================================================
+echo ""
+echo "--- Section 4b: advisory WARN tier (approaching-cap) ---"
+
+_s4b_baseline="$(mktemp)"; _TMPDIRS+=("$_s4b_baseline")
+: > "$_s4b_baseline"   # empty fixture baseline (rule (a) never consults it)
+
+# --- (a)+(f): a unit at 95% of the passed cap WARNs, and SUMMARY counts it ---
+_s4b_dir="$(mktemp -d)"; _TMPDIRS+=("$_s4b_dir")
+awk 'BEGIN { for (i = 0; i < 19000; i++) print "// x" }' > "$_s4b_dir/harness_warn.rs"
+
+_s4b_out="$(mktemp)"; _TMPDIRS+=("$_s4b_out")
+_s4b_rc=0
+run_harness_layout_scan "$_s4b_baseline" 20000 "synthcrate:$_s4b_dir" \
+    > "$_s4b_out" 2>/dev/null || _s4b_rc=$?
+
+# Fully `^...$`-anchored: WARN must carry the SAME five breakdown fields, in the
+# same order, as `reason=exceeds-cap`, so rule (c)'s three-remedy reading
+# (module_lines dominates -> split; root_lines -> trim; external_lines ->
+# re-home the includer) applies to a WARN identically. Case (g) reuses it.
+_s4b_warn_re='^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_warn\.rs reason=approaching-cap lines=19000 cap=20000 warn_at=18000 pct=95 root_lines=19000 module_lines=0 module_files=0 external_lines=0 external_files=0$'
+_s4b_warn_count="$(grep -cE "$_s4b_warn_re" "$_s4b_out" || true)"
+assert "4b: exactly one fully-anchored WARN line with the same breakdown fields as exceeds-cap" \
+    test "$_s4b_warn_count" -eq 1
+
+# --- (b): a WARN is NOT a violation ---
+assert "4b: a WARNing scan still returns 0 (WARN is advisory, never gating)" \
+    test "$_s4b_rc" -eq 0
+assert "4b: the WARNing crate still emits a structured PASS line" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate$' "$_s4b_out"
+assert "4b: a WARN emits no FAIL line" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s4b_out"
+
+# --- (f): SUMMARY gains an APPENDED warnings=<n> field ---
+_s4b_summary_count="$(grep -cE '^HARNESS_KLOC_CAP SUMMARY crates=1 violations=0 warnings=1$' "$_s4b_out" || true)"
+assert "4b: SUMMARY appends warnings= after violations= (crates=1 violations=0 warnings=1)" \
+    test "$_s4b_summary_count" -eq 1
+
+# --- (c): the WARN boundary is STRICTLY GREATER, not >= ---
+_s4b_at_dir="$(mktemp -d)"; _TMPDIRS+=("$_s4b_at_dir")
+awk 'BEGIN { for (i = 0; i < 18000; i++) print "// x" }' > "$_s4b_at_dir/harness_at.rs"
+_s4b_at_out="$(mktemp)"; _TMPDIRS+=("$_s4b_at_out")
+_s4b_at_rc=0
+harness_layout_violations synthcrate "$_s4b_at_dir" "$_s4b_baseline" 20000 \
+    > "$_s4b_at_out" 2>/dev/null || _s4b_at_rc=$?
+assert "4b: a unit EXACTLY at the warn line (18000 = 90% of 20000) emits no WARN (-gt, not -ge)" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP WARN" "$1"' _ "$_s4b_at_out"
+assert "4b: the at-boundary unit still passes cleanly (rc 0)" \
+    test "$_s4b_at_rc" -eq 0
+
+_s4b_over_dir="$(mktemp -d)"; _TMPDIRS+=("$_s4b_over_dir")
+awk 'BEGIN { for (i = 0; i < 18001; i++) print "// x" }' > "$_s4b_over_dir/harness_over.rs"
+_s4b_over_out="$(mktemp)"; _TMPDIRS+=("$_s4b_over_out")
+harness_layout_violations synthcrate "$_s4b_over_dir" "$_s4b_baseline" 20000 \
+    > "$_s4b_over_out" 2>/dev/null || true
+assert "4b: one line ABOVE the warn line (18001) does WARN (the boundary is exercised from both sides)" \
+    grep -Eq '^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_over\.rs reason=approaching-cap lines=18001 cap=20000 warn_at=18000 ' "$_s4b_over_out"
+
+# --- (d): FAIL takes precedence — no double-report for the same file ---
+_s4b_fail_dir="$(mktemp -d)"; _TMPDIRS+=("$_s4b_fail_dir")
+awk 'BEGIN { for (i = 0; i < 20001; i++) print "// x" }' > "$_s4b_fail_dir/harness_overcap.rs"
+_s4b_fail_out="$(mktemp)"; _TMPDIRS+=("$_s4b_fail_out")
+_s4b_fail_rc=0
+harness_layout_violations synthcrate "$_s4b_fail_dir" "$_s4b_baseline" 20000 \
+    > "$_s4b_fail_out" 2>/dev/null || _s4b_fail_rc=$?
+assert "4b: an over-cap unit still FAILs with reason=exceeds-cap" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_overcap\.rs reason=exceeds-cap lines=20001 cap=20000' "$_s4b_fail_out"
+assert "4b: an over-cap unit emits NO WARN line (FAIL wins outright, no double-report)" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP WARN" "$1"' _ "$_s4b_fail_out"
+assert "4b: an over-cap unit still returns 1" \
+    test "$_s4b_fail_rc" -eq 1
+
+# --- (e): the warn line is DERIVED FROM THE CAP PASSED IN, not hardcoded ---
+# Re-drive the SAME 19000-line fixture at cap=10000: it must now FAIL (19000 >
+# 10000), while a 9500-line unit WARNs at warn_at=9000. A hardcoded 18000 would
+# leave the 9500-line unit silent and the WARN tier untestable at any other cap.
+_s4b_cap10_dir="$(mktemp -d)"; _TMPDIRS+=("$_s4b_cap10_dir")
+cp "$_s4b_dir/harness_warn.rs" "$_s4b_cap10_dir/harness_warn.rs"
+awk 'BEGIN { for (i = 0; i < 9500; i++) print "// x" }' > "$_s4b_cap10_dir/harness_small.rs"
+_s4b_cap10_out="$(mktemp)"; _TMPDIRS+=("$_s4b_cap10_out")
+harness_layout_violations synthcrate "$_s4b_cap10_dir" "$_s4b_baseline" 10000 \
+    > "$_s4b_cap10_out" 2>/dev/null || true
+assert "4b: at cap=10000 the 19000-line unit FAILs (exceeds-cap), not WARNs" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_warn\.rs reason=exceeds-cap lines=19000 cap=10000' "$_s4b_cap10_out"
+assert "4b: at cap=10000 the 9500-line unit WARNs with warn_at=9000 (threshold derived from the PASSED cap)" \
+    grep -Eq '^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_small\.rs reason=approaching-cap lines=9500 cap=10000 warn_at=9000 pct=95 ' "$_s4b_cap10_out"
+assert "4b: at cap=10000 the 19000-line unit emits no WARN line" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP WARN .*harness_warn\.rs" "$1"' _ "$_s4b_cap10_out"
+
+# --- (g): the advisory printer surfaces WARN lines and only WARN lines ---
+# harness_advisory_warn_lines is what Section 5 prints the live WARN tier with
+# on every run. It is driven over the transcripts cases (a), (c) and (d)
+# already captured, and matched with case (a)'s own anchored regex, so the
+# printer's pin cannot drift from the emitter's grammar. Every call captures
+# its status with `|| rc=$?`: the printer must return 0 even when the
+# transcript holds no WARN line, and `set -e` must not hide a non-zero one.
+_s4b_g_rc=0
+_s4b_g_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_out")")" || _s4b_g_rc=$?
+_s4b_g_total="$(printf '%s' "$_s4b_g_warns" | grep -c '' || true)"
+_s4b_g_match="$(printf '%s' "$_s4b_g_warns" | grep -cE "$_s4b_warn_re" || true)"
+assert "4b: the advisory printer prints exactly one line for the WARNing transcript" \
+    test "$_s4b_g_total" -eq 1
+assert "4b: the advisory printer's one line is case (a)'s fully-anchored WARN line, verbatim" \
+    test "$_s4b_g_match" -eq 1
+assert "4b: the advisory printer passes no PASS, SUMMARY or FAIL line through" \
+    bash -c '! printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP (PASS|SUMMARY|FAIL) "' _ "$_s4b_g_warns"
+assert "4b: the advisory printer returns 0 on the WARNing transcript" \
+    test "$_s4b_g_rc" -eq 0
+
+_s4b_g_at_rc=0
+_s4b_g_at_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_at_out")")" || _s4b_g_at_rc=$?
+assert "4b: the advisory printer prints nothing for the at-boundary (no-WARN) transcript" \
+    test -z "$_s4b_g_at_warns"
+assert "4b: the advisory printer returns 0 on a transcript with no WARN line (never a gate)" \
+    test "$_s4b_g_at_rc" -eq 0
+
+_s4b_g_fail_rc=0
+_s4b_g_fail_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_fail_out")")" || _s4b_g_fail_rc=$?
+assert "4b: the advisory printer prints nothing for a FAIL-only transcript" \
+    test -z "$_s4b_g_fail_warns"
+assert "4b: the advisory printer returns 0 on a FAIL-only transcript" \
+    test "$_s4b_g_fail_rc" -eq 0
 
 # ===========================================================================
 # Section 5: LIVE scan — the guard is GREEN on the real pre-consolidation tree
@@ -1284,6 +1692,7 @@ _live_rc=0
 _live_out="$(run_harness_layout_scan "$BASELINE" "$CAP_LINES" "${_live_args[@]}")" || _live_rc=$?
 
 _live_summary="$(printf '%s\n' "$_live_out" | grep -E '^HARNESS_KLOC_CAP SUMMARY ' || true)"
+_live_warns="$(harness_advisory_warn_lines "$_live_out")"
 
 # On a non-clean live scan, print the captured structured HARNESS_KLOC_CAP
 # lines verbatim to stdout BEFORE the asserts below, so the archived
@@ -1293,17 +1702,30 @@ _live_summary="$(printf '%s\n' "$_live_out" | grep -E '^HARNESS_KLOC_CAP SUMMARY
 # empty), so a failing live scan's own offender lines never reached the
 # archived log (the 2026-07-20 incident: 4 live violations, zero offender
 # lines captured, four investigations blocked). Gated on failure so a clean
-# run's output is byte-for-byte unchanged.
-if [ "$_live_rc" -ne 0 ] || [ "$_live_summary" != "HARNESS_KLOC_CAP SUMMARY crates=5 violations=0" ]; then
+# run prints only the advisory WARN lines (the `elif` arm), not the transcript.
+if [ "$_live_rc" -ne 0 ] || ! printf '%s\n' "$_live_summary" \
+        | grep -qE '^HARNESS_KLOC_CAP SUMMARY crates=5 violations=0 warnings=[0-9]+$'; then
     echo "  ---- Section 5: live scan output (captured, printed on failure) ----"
     printf '%s\n' "$_live_out"
     echo "  ---- Section 5: end live scan output ----"
+elif [ -n "$_live_warns" ]; then
+    # A green run still prints the advisory WARN tier, so the squeeze shows in
+    # routine gate output. The failure dump above already carries these lines.
+    echo "  ---- Section 5: ADVISORY approaching-cap units (never gating; rule (a)'s remedy is a split) ----"
+    printf '%s\n' "$_live_warns"
+    echo "  ---- Section 5: end advisory approaching-cap units ----"
 fi
 
 assert "5: live scan is green on the current tree (rc 0, zero violations)" \
     test "$_live_rc" -eq 0
-assert "5: live SUMMARY line reads exactly crates=5 violations=0" \
-    test "$_live_summary" = "HARNESS_KLOC_CAP SUMMARY crates=5 violations=0"
+# The violations count is pinned to EXACTLY 0; the warnings count is
+# deliberately NOT pinned to a number here. WARN is advisory (it never changes
+# the exit code or `violations=`), and an equality on the count would turn this
+# gate RED the moment an unrelated live unit innocently SHRANK below the WARN
+# line — punishing progress. WHICH units warn is advisory and printed above,
+# never gated.
+assert "5: live SUMMARY line reads crates=5 violations=0 (warn count advisory)" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP SUMMARY crates=5 violations=0 warnings=[0-9]+$"' _ "$_live_summary"
 
 # ===========================================================================
 # Section 5b: live non-vacuity — the live measure actually reads module dirs,
@@ -1312,51 +1734,26 @@ assert "5: live SUMMARY line reads exactly crates=5 violations=0" \
 echo ""
 echo "--- Section 5b: live non-vacuity (measure actually reads module dirs) ---"
 
-# Under a root-only measure the largest live root is 170 lines
-# (harness_cli.rs) — no live harness could ever report an aggregate over
-# 10000 lines. This is a direct non-vacuity witness that the shared measure
-# `harness_layout_unit_lines` is wired to the module dir at all: at least one
-# live harness must show a SMALL root (<500 lines) alongside a LARGE aggregate
-# (>10000 lines).
+# A non-vacuity witness that the shared measure `harness_layout_unit_lines`
+# reads the module dir and charges its members to it: some live unit must
+# report module_lines over MODULE_WITNESS_MODULE_ABOVE. The gate is on
+# module_lines, not the whole-unit total: a root-only measure reports 0 there,
+# and so does a walk with a wrong module dir, which re-charges every member as
+# external and leaves the total unchanged. The live module_lines, largest last:
+#   bash -c 'source tests/infra/harness-layout-lib.sh
+#            for d in crates/*/tests; do harness_layout_roots "$d"; done \
+#              | while read -r f; do harness_layout_unit_lines "$f"; done' \
+#     | awk '{print $3}' | sort -n | tail -2
 #
-# ONE live scan feeds BOTH this section and Section 5c: the two loops were
-# byte-identical apart from their predicate, and each live unit measured costs
-# real merge-gate wall clock in a PRD about cutting merge-gate CPU. The scan
-# stops as soon as BOTH witnesses are in hand, so it never costs more than the
-# earlier separate loops did — each of those also early-exited on its first
-# witness, so the saving here is one unit's measure, not a whole traversal.
-#
-# The ASSERTS stay separate (one flag each): a module-dir-walk regression and an
-# external-walk regression are different causes, and each must report as its own
-# failure — the same one-cause-one-failure rule the NOTE below states.
-_S5BC_MODULE_WIRED=0
-_S5BC_EXTERNAL_WIRED=0
-_s5bc_scan() {
-    local c f tuple total root mod files ext extfiles
-    for c in "${CONSOLIDATABLE_CRATES[@]}"; do
-        for f in "$REPO_ROOT/crates/$c/tests"/harness_*.rs; do
-            [ "$_S5BC_MODULE_WIRED" -eq 1 ] && [ "$_S5BC_EXTERNAL_WIRED" -eq 1 ] && return 0
-            [ -f "$f" ] || continue
-            tuple="$(harness_layout_unit_lines "$f" 2>/dev/null)" || continue
-            read -r total root mod files ext extfiles <<<"$tuple"
-            # Each fact gates on its OWN fields being numeric, exactly as the
-            # two separate loops did — a garbled field must not suppress the
-            # other witness.
-            if [[ "$root" =~ ^[0-9]+$ ]] && [[ "$total" =~ ^[0-9]+$ ]] \
-               && [ "$root" -lt 500 ] && [ "$total" -gt 10000 ]; then
-                _S5BC_MODULE_WIRED=1
-            fi
-            if [[ "$ext" =~ ^[0-9]+$ ]] && [[ "$extfiles" =~ ^[0-9]+$ ]] \
-               && [ "$extfiles" -gt 0 ] && [ "$ext" -gt 0 ]; then
-                _S5BC_EXTERNAL_WIRED=1
-            fi
-        done
-    done
-    return 0
-}
-_s5bc_scan
-assert "5b: at least one live harness has root<500 lines yet aggregate>10000 lines (module dir is actually read)" \
-    test "$_S5BC_MODULE_WIRED" -eq 1
+# ONE scan (`_s5bc_scan`, in the function block) feeds both this section and
+# Section 5c, stopping as soon as both witnesses are in hand. The ASSERTS stay
+# separate: a module-dir-walk regression and an external-walk regression are
+# different causes, and each must report as its own failure — the same
+# one-cause-one-failure rule the NOTE below states.
+_s5bc_scan "$REPO_ROOT" "${CONSOLIDATABLE_CRATES[@]}"
+echo "  5b module witness: ${_S5BC_MODULE_WITNESS#"$REPO_ROOT"/}"
+assert "5b: at least one live harness has module_lines>10000 (module dir is actually read and charged as module)" \
+    test -n "$_S5BC_MODULE_WITNESS"
 
 # NOTE: deliberately no second assert re-checking $_live_summary here — it
 # would be byte-identical to Section 5's "live SUMMARY line reads exactly
@@ -1365,16 +1762,35 @@ assert "5b: at least one live harness has root<500 lines yet aggregate>10000 lin
 # one cause. The non-vacuity check above is what this section actually
 # contributes.
 #
-# HEADROOM (measured, task #5620, 14 live harness units). Attributing the
-# escaping tests/common/ includes (Section 1e) put
-# harness_topology_selector at 21470 = 97 root + 19245 module + 2128 external
-# (`#[path = "common/differential.rs"]`), 7.4% OVER CAP_LINES=20000. Per rule
-# (a)'s own remedy that was resolved by SPLITTING `selective_demand` out into
-# harness_selective_demand — NOT by raising the cap, which would have
-# contradicted the ratified 10-20 kLOC band of PRD §3 W1/§7 and loosened the
-# C2 ratchet to fit its first offender. Post-split the measured max aggregate
-# is 19591 (harness_fea_solver_e2e: 106 root + 19103 module + 382 external),
-# so the tightest live unit now sits ~2% under the cap.
+# HEADROOM (measured, task #5620). Attributing the escaping tests/common/
+# includes (Section 1e) put harness_topology_selector at 21470 = 97 root +
+# 19245 module + 2128 external (`#[path = "common/differential.rs"]`), 7.4%
+# OVER CAP_LINES=20000. Per rule (a)'s own remedy that was resolved by
+# SPLITTING `selective_demand` out into harness_selective_demand — NOT by
+# raising the cap, which would have contradicted the ratified 10-20 kLOC band
+# of PRD §3 W1/§7 and loosened the C2 ratchet to fit its first offender.
+#
+# RE-MEASURED, task #6121 (32 live harness units across the 5 consolidatable
+# crates). harness_fea_solver_e2e had climbed back to 19429 = 107 root + 18931
+# module (43 files) + 391 external, 97.1% of the cap — under it, so the
+# pass/fail cap said nothing, which is precisely the blind spot the advisory
+# WARN tier now covers. Same remedy applied, again a split rather than a cap
+# raise: the `stress_*` group left for harness_stress_scenarios (task #6121),
+# leaving 16118 = 104 root + 15623 module (36 files) + 391 external (80.6%) and
+# a new 3378-line unit (70 root + 3308 module + 0 external, 16.9%).
+#
+# Every figure in this paragraph is a LIVE `harness_layout_unit_lines` reading:
+# the pre-split one taken at this branch's base (bf5b91d9de), the rest at the
+# amendment commit. They run ~160 lines above the projections task #6121's plan
+# quoted (19265 / 15951) because that plan measured an earlier base and main
+# has since added a 43rd module file to the dir — the split's ~3.3 kLOC delta is
+# unaffected, only the absolute totals moved.
+#
+# The tightest live unit is whatever `harness_layout_unit_lines` reports the
+# largest `total` for: re-measure rather than reading one off this comment,
+# whose figures above are dated readings, not current state. A unit above
+# WARN_PCT prints an advisory WARN (Section 5); the remedy for a unit
+# approaching the cap is always rule (a)'s SPLIT.
 
 # ===========================================================================
 # Section 5c: live non-vacuity of the EXTERNAL attribution — the out-of-module-
@@ -1389,20 +1805,22 @@ assert "5b: at least one live harness has root<500 lines yet aggregate>10000 lin
 # report external_files > 0.
 #
 # The witness comes from `_s5bc_scan` under Section 5b — one live scan collects
-# both non-vacuity facts. This assert reads its own flag, so an external-walk
+# both non-vacuity facts. This assert reads its own witness, so an external-walk
 # regression still fails HERE and alone.
 # ===========================================================================
 echo ""
 echo "--- Section 5c: live non-vacuity of the external attribution ---"
 
+echo "  5c external witness: ${_S5BC_EXTERNAL_WITNESS#"$REPO_ROOT"/}"
 assert "5c: at least one live harness attributes an out-of-module-dir include (external_files>0 — the walk is wired on the real tree)" \
-    test "$_S5BC_EXTERNAL_WIRED" -eq 1
+    test -n "$_S5BC_EXTERNAL_WITNESS"
 
 # ===========================================================================
 # Section 6: C1 `#[path]` MANDATE — every `mod <ident>;` in a harness root
 # either carries `#[path]` or resolves to a real retained `tests/` sibling.
 #
-# This closes the header's named SILENT failure mode: a bare `mod <file>;` for
+# This closes the SILENT failure mode the contract names
+# (docs/contributor/harness-layout-contract.md, C1): a bare `mod <file>;` for
 # a file moved under `tests/harness_<subsystem>/` resolves crate-root-relative
 # and binds a stale top-level `tests/<file>.rs` instead. Hermetic must-fire /
 # must-not-fire fixtures, then a LIVE scan over every harness root on disk.
@@ -1462,20 +1880,17 @@ assert "6: clean harness root emits a structured PASS line" \
 assert "6: clean harness root emits no FAIL line (precision — no blunt \"always #[path]\")" \
     bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s6_ok_out"
 
-# --- LIVE scan: every crates/*/tests dir holding a harness root, on disk. Not
-# scoped to CONSOLIDATABLE_CRATES, so a harness root appearing in any other
-# crate is still covered. ---
+# --- LIVE scan: every crates/*/tests dir holding a harness root, on disk, via
+# `_s6s10_scan` (function block). ONE pass feeds BOTH this section's check AND
+# Section 10's undeclared-member check below, plus the ONE shared
+# $_s6s10_live_roots count both sections' non-vacuity asserts read, so the two
+# counts can never drift apart. Section 10 runs no loop of its own. ---
 _s6_live_out="$(mktemp)"; _TMPDIRS+=("$_s6_live_out")
-_s6_live_rc=0
-_s6_live_roots=0
-: > "$_s6_live_out"
-for _d in "$REPO_ROOT"/crates/*/tests; do
-    [ -d "$_d" ] || continue
-    compgen -G "$_d/harness_*.rs" > /dev/null || continue
-    _s6_live_roots=$((_s6_live_roots + $(compgen -G "$_d/harness_*.rs" | wc -l)))
-    _c="$(basename "$(dirname "$_d")")"
-    harness_path_attr_violations "$_c" "$_d" >> "$_s6_live_out" 2>/dev/null || _s6_live_rc=1
-done
+_s10_live_out="$(mktemp)"; _TMPDIRS+=("$_s10_live_out")
+_s6s10_scan "$REPO_ROOT" "$_s6_live_out" "$_s10_live_out"
+_s6s10_live_roots="$_S6S10_ROOTS"
+_s6_live_rc="$_S6S10_S6_RC"
+_s10_live_rc="$_S6S10_S10_RC"
 
 # Offender lines to the archived log on failure (the Section 5 idiom).
 if [ "$_s6_live_rc" -ne 0 ]; then
@@ -1487,9 +1902,11 @@ fi
 assert "6: live tree honors the C1 #[path] mandate in every harness root (rc 0)" \
     test "$_s6_live_rc" -eq 0
 # Non-vacuity: the live scan must actually have visited harness roots, or a
-# future glob/layout change would silently turn the assert above into a no-op.
+# future glob/layout change would silently turn the assert above into a
+# no-op. Shared with Section 10's own roots assert below — see the fused-scan
+# comment above.
 assert "6: live scan actually visited harness roots (>= 13 found, non-vacuity)" \
-    test "$_s6_live_roots" -ge 13
+    test "$_s6s10_live_roots" -ge "$FLOOR_ROOTS"
 
 # ===========================================================================
 # Section 7: PRD §6 BT-2 — no repo-resident selector names a PRE-consolidation
@@ -1537,6 +1954,24 @@ assert "7: a selector naming a still-standalone override binary does NOT fire (r
 assert "7: clean selector scan emits a structured PASS line carrying the stem count" \
     grep -Eq '^HARNESS_KLOC_CAP PASS scan=selectors stems=1$' "$_s7_ok_out"
 
+# --- must-not-fire: a main.rs root is the unit's root, never a former
+#     standalone id, so `main` is not a stem and `--test main` is not stale. ---
+_s7_main_root="$(mktemp -d)"; _TMPDIRS+=("$_s7_main_root")
+mkdir -p "$_s7_main_root/crates/synthcrate/tests/harness_synth" "$_s7_main_root/cfg"
+printf 'mod synthstem;\n' > "$_s7_main_root/crates/synthcrate/tests/harness_synth/main.rs"
+printf '#[test]\nfn t() {}\n' > "$_s7_main_root/crates/synthcrate/tests/harness_synth/synthstem.rs"
+printf 'cargo test -p synthcrate --test main\n' > "$_s7_main_root/cfg/run.sh"
+
+_s7_main_out="$(mktemp)"; _TMPDIRS+=("$_s7_main_out")
+_s7_main_rc=0
+harness_stale_selector_violations "$_s7_main_root" "$_s7_main_root/cfg" \
+    > "$_s7_main_out" 2>/dev/null || _s7_main_rc=$?
+
+assert "7: a selector naming \`main\` does NOT fire on a main.rs root (returns 0)" \
+    test "$_s7_main_rc" -eq 0
+assert "7: a main.rs root contributes no stem (stems=1: synthstem only)" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS scan=selectors stems=1$' "$_s7_main_out"
+
 # --- LIVE scan over the real selector surfaces. ---
 _s7_live_out="$(mktemp)"; _TMPDIRS+=("$_s7_live_out")
 _s7_live_rc=0
@@ -1557,13 +1992,10 @@ assert "7: no live repo-resident selector names a pre-consolidation id (BT-2, rc
 # would pass by having nothing to compare against. Counted INDEPENDENTLY off
 # the tree rather than parsed out of the detector's own PASS line — a detector
 # regression must surface as ONE failure here, not two (the Section 5b rule).
-_s7_live_stems=0
-for _d in "$REPO_ROOT"/crates/*/tests/harness_*/; do
-    [ -d "$_d" ] || continue
-    _s7_live_stems=$((_s7_live_stems + $(find "$_d" -type f -name '*.rs' | wc -l)))
-done
+# Derivation: find crates/*/tests/harness_*/ -name '*.rs' ! -name main.rs | wc -l
+_s7_live_stems="$(_s7_stem_count "$REPO_ROOT")"
 assert "7: live consolidated-stem set is non-empty (>= 300 stems, non-vacuity)" \
-    test "$_s7_live_stems" -ge 300
+    test "$_s7_live_stems" -ge "$FLOOR_STEMS"
 
 # ===========================================================================
 # Section 8: the CONVERSE of rule (b) — every grandfather-baseline row must
@@ -1814,7 +2246,7 @@ assert "8: live orphan scan emits a structured PASS line carrying the data-row c
 
 # DELIBERATELY NO `rows >= N` NON-VACUITY FLOOR HERE, unlike Section 6's
 # `>= 13 harness roots` and Section 7's `>= 300 stems`. The analogy is tempting
-# and it is a landmine: this file's own header states the baseline is "a RATCHET,
+# and it is a landmine: the manifest's own header states the baseline is "a RATCHET,
 # not a permanent allow-list" and that "shrinking toward empty == consolidation
 # progress". A `rows >= N` floor would therefore RED the merge gate as a REWARD
 # for FINISHING the consolidation (#5693-#5696) that this very guard exists to
@@ -1997,7 +2429,8 @@ assert "9: missing baseline surfaces an explicit FAIL (missing-baseline)" \
 #     read off harness_layout_baseline_rows's EXIT STATUS, which is exactly why
 #     that lib function narrowly propagates grep's error exit (>= 2) instead of
 #     swallowing it alongside the no-lines-matched exit 1
-#     (tests/infra/harness-layout-lib.sh:252-260). ---
+#     (harness_layout_baseline_rows → _harness_layout_baseline_load in
+#     tests/infra/harness-layout-lib.sh). ---
 if [ "$(id -u)" -eq 0 ]; then
     echo "  (skipped: running as uid 0 — chmod 000 does not deny root reads)"
 else
@@ -2051,5 +2484,534 @@ assert "9: live baseline has no malformed rows (every data row is a well-formed 
 # is expected to shrink as consolidation proceeds, all the way to 0.
 assert "9: live row-shape scan emits a structured PASS line carrying the data-row count" \
     grep -Eq '^HARNESS_KLOC_CAP PASS scan=baseline-row-shape rows=[0-9]+$' "$_s9_live_out"
+
+# ===========================================================================
+# Section 10: rule (d) — undeclared member (a file physically present under a
+# harness root's own module dir with NO reachable `mod` declaration anywhere
+# in the root's transitive mod-graph). rustc never compiles such a file, so
+# its `#[test]` fns vanish with no compile error, no link error, and no
+# test-count signal — this is the converse of Section 6, which walks
+# declaration -> file; this walks file -> declaration, and neither subsumes
+# the other.
+# ===========================================================================
+echo ""
+echo "--- Section 10: rule (d) — undeclared member (file present, never declared) ---"
+
+# --- must-fire: a module-dir file with no reachable `mod` declaration ---
+_s10_bad_dir="$(mktemp -d)"; _TMPDIRS+=("$_s10_bad_dir")
+mkdir -p "$_s10_bad_dir/harness_synth"
+{
+    printf '#[path = "harness_synth/declared.rs"]\n'
+    printf 'mod declared;\n'
+} > "$_s10_bad_dir/harness_synth.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_bad_dir/harness_synth/declared.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_bad_dir/harness_synth/orphan.rs"
+
+_s10_bad_out="$(mktemp)"; _TMPDIRS+=("$_s10_bad_out")
+_s10_bad_rc=0
+harness_undeclared_member_violations synthcrate "$_s10_bad_dir" \
+    > "$_s10_bad_out" 2>/dev/null || _s10_bad_rc=$?
+
+assert "10: a module-dir file with no reachable \`mod\` declaration fires (returns 1)" \
+    test "$_s10_bad_rc" -eq 1
+assert "10: violation emitted as a structured FAIL line (undeclared-member, member named)" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_synth\.rs reason=undeclared-member member=harness_synth/orphan\.rs$' "$_s10_bad_out"
+assert "10: the DECLARED member is not named in any FAIL line (precision)" \
+    bash -c '! grep -q "member=harness_synth/declared.rs" "$1"' _ "$_s10_bad_out"
+
+# --- must-not-fire: a member declared TRANSITIVELY, from a nested mod.rs
+# inside the module dir rather than from the root itself. This is the case
+# that rules out a root-only, single-hop declared-members walk: it must not
+# contradict harness_layout_unit_lines, which explicitly counts members "at
+# ANY depth" (its own Section 1c fixture already builds
+# harness_nested/deep/b.rs). rustc resolves a bare `mod` declared in a
+# `mod.rs` against THAT FILE'S OWN directory, so `sub/mod.rs`'s `mod deep;`
+# reaches `sub/deep.rs` without the root ever naming it directly. ---
+_s10_nested_dir="$(mktemp -d)"; _TMPDIRS+=("$_s10_nested_dir")
+mkdir -p "$_s10_nested_dir/harness_synth/sub"
+{
+    printf '#[path = "harness_synth/sub/mod.rs"]\n'
+    printf 'mod sub;\n'
+} > "$_s10_nested_dir/harness_synth.rs"
+printf 'mod deep;\n' > "$_s10_nested_dir/harness_synth/sub/mod.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_nested_dir/harness_synth/sub/deep.rs"
+
+_s10_nested_out="$(mktemp)"; _TMPDIRS+=("$_s10_nested_out")
+_s10_nested_rc=0
+harness_undeclared_member_violations synthcrate "$_s10_nested_dir" \
+    > "$_s10_nested_out" 2>/dev/null || _s10_nested_rc=$?
+
+assert "10: a member declared transitively via a nested mod.rs is NOT flagged (rc 0)" \
+    test "$_s10_nested_rc" -eq 0
+# roots=1 members=2 pins the count exactly (the Section 8/9 rows=2 idiom):
+# 1 root (harness_synth.rs) and 2 module-dir files compared (sub/mod.rs,
+# sub/deep.rs) — proving the walk actually descended into sub/ rather than
+# vacuously reporting members=0.
+assert "10: transitive-member scan emits a structured PASS line (crate=synthcrate roots=1 members=2)" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=1 members=2$' "$_s10_nested_out"
+assert "10: transitive-member scan emits NO FAIL line at all" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s10_nested_out"
+
+# --- must-not-fire: NORMALIZATION — non-canonical but valid #[path] values (a
+# leading "./" and a "../"-round-trip) must resolve to the same member as
+# their canonical form, or a raw-vs-normalized comparison would false-fire. ---
+_s10_norm_dir="$(mktemp -d)"; _TMPDIRS+=("$_s10_norm_dir")
+mkdir -p "$_s10_norm_dir/harness_synth"
+{
+    printf '#[path = "./harness_synth/a.rs"]\n'
+    printf 'mod a;\n'
+    printf '#[path = "harness_synth/../harness_synth/b.rs"]\n'
+    printf 'mod b;\n'
+} > "$_s10_norm_dir/harness_synth.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_norm_dir/harness_synth/a.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_norm_dir/harness_synth/b.rs"
+
+_s10_norm_out="$(mktemp)"; _TMPDIRS+=("$_s10_norm_out")
+_s10_norm_rc=0
+harness_undeclared_member_violations synthcrate "$_s10_norm_dir" \
+    > "$_s10_norm_out" 2>/dev/null || _s10_norm_rc=$?
+
+assert "10: non-canonical #[path] forms (./ and ../-round-trip) are NOT flagged (rc 0)" \
+    test "$_s10_norm_rc" -eq 0
+assert "10: normalization scan emits NO FAIL line at all" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s10_norm_out"
+
+# --- must-not-fire: MODDIR BOUNDARY + the old-shape #[cfg] ordering. A
+# #[cfg]-gated member (#[cfg] -> #[path] -> mod in an old-shape root) is
+# DECLARED regardless of cfg state, and a bare `mod common;`
+# resolving to a retained tests/ sibling is not a member at all — it resolves
+# OUTSIDE the module dir. ---
+_s10_bound_dir="$(mktemp -d)"; _TMPDIRS+=("$_s10_bound_dir")
+mkdir -p "$_s10_bound_dir/harness_synth" "$_s10_bound_dir/common"
+{
+    printf '#[cfg(target_os = "linux")]\n'
+    printf '#[path = "harness_synth/gated.rs"]\n'
+    printf 'mod gated;\n'
+    printf 'mod common;\n'
+} > "$_s10_bound_dir/harness_synth.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_bound_dir/harness_synth/gated.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_bound_dir/common/mod.rs"
+
+_s10_bound_out="$(mktemp)"; _TMPDIRS+=("$_s10_bound_out")
+_s10_bound_rc=0
+harness_undeclared_member_violations synthcrate "$_s10_bound_dir" \
+    > "$_s10_bound_out" 2>/dev/null || _s10_bound_rc=$?
+
+assert "10: a #[cfg]-gated member (#[cfg] then #[path] then mod) is NOT flagged (rc 0)" \
+    test "$_s10_bound_rc" -eq 0
+assert "10: moddir-boundary scan emits NO FAIL line at all" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s10_bound_out"
+
+# --- must-not-fire: SHAPE GUARDS. A single-file harness (no module dir) has
+# nothing to scan; and the Section 1c ORPHAN case (a module dir with no
+# sibling root) is re-driven through rule (d) to confirm it preserves that
+# pin rather than newly firing on it. ---
+_s10_single_dir="$(mktemp -d)"; _TMPDIRS+=("$_s10_single_dir")
+printf '#[test]\nfn t() {}\n' > "$_s10_single_dir/harness_synth.rs"
+
+_s10_single_out="$(mktemp)"; _TMPDIRS+=("$_s10_single_out")
+_s10_single_rc=0
+harness_undeclared_member_violations synthcrate "$_s10_single_dir" \
+    > "$_s10_single_out" 2>/dev/null || _s10_single_rc=$?
+
+assert "10: a single-file harness (no module dir) is NOT flagged (rc 0)" \
+    test "$_s10_single_rc" -eq 0
+# roots=1 members=0 pins that the single root is still counted even though
+# it contributes nothing to members= (no module dir to compare at all).
+assert "10: single-file-harness scan emits a structured PASS line (crate=synthcrate roots=1 members=0)" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=1 members=0$' "$_s10_single_out"
+
+_s10_orphan_dir="$(mktemp -d)"; _TMPDIRS+=("$_s10_orphan_dir")
+mkdir -p "$_s10_orphan_dir/harness_orphan"
+awk 'BEGIN { for (i = 0; i < 3; i++) print "// x" }' > "$_s10_orphan_dir/harness_orphan/x.rs"
+
+_s10_orphan_out="$(mktemp)"; _TMPDIRS+=("$_s10_orphan_out")
+_s10_orphan_rc=0
+harness_undeclared_member_violations synthcrate "$_s10_orphan_dir" \
+    > "$_s10_orphan_out" 2>/dev/null || _s10_orphan_rc=$?
+
+assert "10: an orphan module dir with no sibling root is NOT flagged, same pin as 1c (rc 0)" \
+    test "$_s10_orphan_rc" -eq 0
+assert "10: orphan-dir scan emits NO FAIL line at all" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s10_orphan_out"
+
+# --- must-FIRE: SILENT-BIND RESIDUE — the case Section 6 deliberately
+# tolerates. root writes bare `mod x;`, and BOTH a retained tests/ sibling
+# ($dir/x.rs) AND a module-dir file of the same stem ($dir/harness_synth/x.rs)
+# exist. rustc's crate-root-relative resolution binds the SIBLING (Section
+# 6's principled exception, unchanged by this rule), which leaves the
+# module-dir file silently dead — the concrete witness for why rule (d)
+# exists at all. ---
+_s10_bind_dir="$(mktemp -d)"; _TMPDIRS+=("$_s10_bind_dir")
+mkdir -p "$_s10_bind_dir/harness_synth"
+printf 'mod x;\n' > "$_s10_bind_dir/harness_synth.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_bind_dir/x.rs"
+printf '#[test]\nfn t() {}\n' > "$_s10_bind_dir/harness_synth/x.rs"
+
+_s10_bind_attr_out="$(mktemp)"; _TMPDIRS+=("$_s10_bind_attr_out")
+_s10_bind_attr_rc=0
+harness_path_attr_violations synthcrate "$_s10_bind_dir" \
+    > "$_s10_bind_attr_out" 2>/dev/null || _s10_bind_attr_rc=$?
+assert "10: Section 6's principled sibling exception still holds unchanged (rc 0)" \
+    test "$_s10_bind_attr_rc" -eq 0
+
+_s10_bind_out="$(mktemp)"; _TMPDIRS+=("$_s10_bind_out")
+_s10_bind_rc=0
+harness_undeclared_member_violations synthcrate "$_s10_bind_dir" \
+    > "$_s10_bind_out" 2>/dev/null || _s10_bind_rc=$?
+
+assert "10: the silent-bind residue module-dir file DOES fire (returns 1)" \
+    test "$_s10_bind_rc" -eq 1
+assert "10: silent-bind residue reported as undeclared-member member=harness_synth/x.rs" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_synth\.rs reason=undeclared-member member=harness_synth/x\.rs$' "$_s10_bind_out"
+
+# --- LIVE scan: fused into Section 6's `_s6s10_scan` call above rather than
+# a second traversal of `crates/*/tests` here. $_s10_live_out, $_s10_live_rc
+# and the shared $_s6s10_live_roots are already populated by the time this
+# section runs; nothing below re-scans. The live roots and members are printed
+# below as `live non-vacuity counts:`. A rule (d) that visited every root but
+# silently compared zero member files (a broken find glob, a moddir guard that
+# always `continue`s, a declared-set that accidentally contains everything)
+# would pass an rc-0 +
+# roots-floor assert VACUOUSLY — the exact silent-failure mode this whole
+# task exists to close, one level up. The member-count floor below guards
+# the guard. ---
+
+# Offender lines to the archived log on failure (the Section 5/6 idiom).
+if [ "$_s10_live_rc" -ne 0 ]; then
+    echo "  ---- Section 10: live undeclared-member scan output (printed on failure) ----"
+    cat "$_s10_live_out"
+    echo "  ---- Section 10: end live scan output ----"
+fi
+
+assert "10: live tree — every harness root declares every module-dir member (rc 0)" \
+    test "$_s10_live_rc" -eq 0
+# Non-vacuity (roots): shared with Section 6's own roots assert above — the
+# SAME fused scan populated both, so this can no longer silently drift from
+# Section 6's count the way two independently-maintained variables could.
+assert "10: live scan actually visited harness roots (>= 13 found, non-vacuity)" \
+    test "$_s6s10_live_roots" -ge "$FLOOR_ROOTS"
+
+# Non-vacuity (members): roots alone are not enough — see the block comment
+# above. harness_undeclared_member_violations emits one aggregate `PASS
+# crate=<c> scan=undeclared-members roots=<n> members=<n>` line PER CALL
+# (i.e. per crate — the same granularity Section 6 is called at, and now
+# carrying the SAME crate= field Section 6's own PASS line does — task #7042
+# amendment, so an operator reading the archived merge-verify log can tell
+# which crate contributed which counts), so the live scan above accumulates
+# one such line per clean crate into $_s10_live_out. Summing their
+# `members=` fields across every crate (`_s10_members_sum`) is the whole-tree
+# member count this rule actually ratchets — a floor, not a pin. Derivation:
+# find crates/*/tests/harness_*/ -name '*.rs' ! -name main.rs | wc -l
+assert "10: live scan emits the new aggregate PASS grammar (crate=C scan=undeclared-members roots=N members=N)" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=[A-Za-z0-9_-]+ scan=undeclared-members roots=[0-9]+ members=[0-9]+$' "$_s10_live_out"
+
+_s10_live_members="$(_s10_members_sum "$_s10_live_out")"
+assert "10: live scan actually compared >= 300 module-dir member files across all crates (non-vacuity floor)" \
+    test "$_s10_live_members" -ge "$FLOOR_MEMBERS"
+
+# One informational line (not an assert) with every live floor's count, so the
+# archived log carries the figures the floors above are measured against.
+echo "  live non-vacuity counts: roots=$_s6s10_live_roots members=$_s10_live_members" \
+    "stems=$_s7_live_stems module_witness=${_S5BC_MODULE_WITNESS#"$REPO_ROOT"/}" \
+    "external_witness=${_S5BC_EXTERNAL_WITNESS#"$REPO_ROOT"/}"
+
+# ===========================================================================
+# Section 11: BT2 — both root shapes. Until β₁–β₅ (#9397–#9401) move every
+# unit to tests/harness_<x>/main.rs, the guard accepts the old
+# tests/harness_<x>.rs root and the new main.rs root side by side. Tree A
+# holds one of each; tree B (11c) holds only main.rs roots, the state after β₅.
+# ===========================================================================
+echo ""
+echo "--- Section 11a: BT2 tree A — the lib measures both root shapes ---"
+
+# _s11_lines <n> — print <n> filler lines (the awk idiom above, never `yes | head`).
+_s11_lines() {
+    awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) print "// x" }'
+}
+
+_s11a_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11a_dir")
+mkdir -p "$_s11a_dir/harness_a" "$_s11a_dir/harness_b/nested" "$_s11a_dir/common"
+printf '#[path = "harness_a/x.rs"]\nmod x;\n' > "$_s11a_dir/harness_a.rs"
+_s11_lines 5 > "$_s11a_dir/harness_a/x.rs"
+printf 'mod y;\nmod nested;\n#[path = "../common/mod.rs"]\nmod common;\n' > "$_s11a_dir/harness_b/main.rs"
+_s11_lines 7 > "$_s11a_dir/harness_b/y.rs"
+printf 'mod deep;\n' > "$_s11a_dir/harness_b/nested/mod.rs"
+_s11_lines 11 > "$_s11a_dir/harness_b/nested/deep.rs"
+_s11_lines 13 > "$_s11a_dir/common/mod.rs"
+
+_s11a_tuple_a="$(harness_layout_unit_lines "$_s11a_dir/harness_a.rs" || true)"
+_s11a_tuple_b="$(harness_layout_unit_lines "$_s11a_dir/harness_b/main.rs" || true)"
+assert "11a: an old-shape root measures root + module dir (total=7 root=2 module=5 files=1, no external)" \
+    test "$_s11a_tuple_a" = "7 2 5 1 0 0"
+assert "11a: a main.rs root measures its own dir as the module dir, main.rs as the root only, ../common as external (36 4 19 3 13 1)" \
+    test "$_s11a_tuple_b" = "36 4 19 3 13 1"
+
+_s11a_members="$(harness_layout_declared_members "$_s11a_dir/harness_b/main.rs" | sort || true)"
+_s11a_expected_members="$(
+    for _p in harness_b/y.rs harness_b/nested/mod.rs harness_b/nested/deep.rs; do
+        _harness_layout_norm_path "$_s11a_dir/$_p"
+        printf '%s\n' "$_HL_NORM_OUT"
+    done | sort
+)"
+assert "11a: a main.rs root declares exactly its three in-dir members (main.rs and ../common excluded)" \
+    test "$_s11a_members" = "$_s11a_expected_members"
+
+# MOVE INVARIANCE: the same unit in both shapes measures the same tuple, since
+# a one-line `#[path = "…"] mod p;` and a bare `mod p;` are both one root line.
+_s11a_old_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11a_old_dir")
+_s11a_new_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11a_new_dir")
+mkdir -p "$_s11a_old_dir/harness_m" "$_s11a_new_dir/harness_m"
+printf '#[path = "harness_m/p.rs"] mod p;\n' > "$_s11a_old_dir/harness_m.rs"
+_s11_lines 9 > "$_s11a_old_dir/harness_m/p.rs"
+printf 'mod p;\n' > "$_s11a_new_dir/harness_m/main.rs"
+_s11_lines 9 > "$_s11a_new_dir/harness_m/p.rs"
+
+_s11a_tuple_mold="$(harness_layout_unit_lines "$_s11a_old_dir/harness_m.rs" || true)"
+_s11a_tuple_mnew="$(harness_layout_unit_lines "$_s11a_new_dir/harness_m/main.rs" || true)"
+assert "11a: move invariance — the old-shape unit measures 10 1 9 1 0 0" \
+    test "$_s11a_tuple_mold" = "10 1 9 1 0 0"
+assert "11a: move invariance — the same unit moved to main.rs measures the identical tuple" \
+    test "$_s11a_tuple_mnew" = "10 1 9 1 0 0"
+
+_s11a_total_coherent() {
+    local tuple total root mod files ext extfiles
+    for tuple in "$_s11a_tuple_a" "$_s11a_tuple_b" "$_s11a_tuple_mold" "$_s11a_tuple_mnew"; do
+        read -r total root mod files ext extfiles <<<"$tuple"
+        [ "$total" -eq $((root + mod + ext)) ] || return 1
+    done
+    return 0
+}
+assert "11a: total == root_lines + module_lines + external_lines for every tree-A tuple" \
+    _s11a_total_coherent
+
+echo ""
+echo "--- Section 11b: BT2 tree A — every detector visits both root shapes ---"
+
+_s11b_baseline="$(mktemp)"; _TMPDIRS+=("$_s11b_baseline")
+: > "$_s11b_baseline"   # empty fixture baseline (nothing grandfathered)
+
+# _s11b_copy_tree_a — print a fresh mktemp dir holding a copy of tree A, so a
+# must-fire mutation never touches the shared fixture.
+_s11b_copy_tree_a() {
+    local d
+    d="$(mktemp -d)"
+    cp -R "$_s11a_dir/." "$d/"
+    printf '%s\n' "$d"
+}
+
+# --- rules (a)/(b): a main.rs root is neither over the cap nor a standalone ---
+_s11b_ab_out="$(mktemp)"; _TMPDIRS+=("$_s11b_ab_out")
+_s11b_ab_rc=0
+harness_layout_violations synthcrate "$_s11a_dir" "$_s11b_baseline" 20000 \
+    > "$_s11b_ab_out" 2>/dev/null || _s11b_ab_rc=$?
+assert "11b: tree A passes rules (a)/(b) (rc 0)" \
+    test "$_s11b_ab_rc" -eq 0
+assert "11b: tree A emits a structured PASS line" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate$' "$_s11b_ab_out"
+assert "11b: tree A emits no FAIL line" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s11b_ab_out"
+
+# --- rule (a) must-fire: the cap measures a main.rs unit ---
+_s11b_big_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11b_big_dir")
+mkdir -p "$_s11b_big_dir/harness_big"
+printf 'mod m;\n' > "$_s11b_big_dir/harness_big/main.rs"
+_s11_lines 20001 > "$_s11b_big_dir/harness_big/m.rs"
+_s11b_big_out="$(mktemp)"; _TMPDIRS+=("$_s11b_big_out")
+_s11b_big_rc=0
+harness_layout_violations synthcrate "$_s11b_big_dir" "$_s11b_baseline" 20000 \
+    > "$_s11b_big_out" 2>/dev/null || _s11b_big_rc=$?
+assert "11b: an over-cap main.rs unit fires the kLOC cap (returns 1)" \
+    test "$_s11b_big_rc" -eq 1
+assert "11b: the main.rs cap verdict names main.rs, with main.rs as the root and its dir as the module dir" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_big/main\.rs reason=exceeds-cap lines=20002 cap=20000 root_lines=1 module_lines=20001 module_files=1 external_lines=0 external_files=0$' "$_s11b_big_out"
+
+# --- Section 6 precision: bare `mod` is the norm in a main.rs root ---
+_s11b_s6_ok_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s6_ok_out")
+_s11b_s6_ok_rc=0
+harness_path_attr_violations synthcrate "$_s11a_dir" \
+    > "$_s11b_s6_ok_out" 2>/dev/null || _s11b_s6_ok_rc=$?
+assert "11b: Section 6 passes tree A — harness_b's bare in-dir mods are not flagged (rc 0)" \
+    test "$_s11b_s6_ok_rc" -eq 0
+
+# --- Section 6 must-fire: a main.rs root's bare `mod common;` names a retained
+# tests/ sibling, which main.rs does not resolve (the forgotten step-A rewrite) ---
+_s11b_s6_bad_dir="$(_s11b_copy_tree_a)"; _TMPDIRS+=("$_s11b_s6_bad_dir")
+printf 'mod y;\nmod nested;\nmod common;\n' > "$_s11b_s6_bad_dir/harness_b/main.rs"
+_s11b_s6_bad_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s6_bad_out")
+_s11b_s6_bad_rc=0
+harness_path_attr_violations synthcrate "$_s11b_s6_bad_dir" \
+    > "$_s11b_s6_bad_out" 2>/dev/null || _s11b_s6_bad_rc=$?
+assert "11b: a bare \`mod common;\` in a main.rs root fires Section 6 (returns 1)" \
+    test "$_s11b_s6_bad_rc" -eq 1
+assert "11b: the main.rs violation is a structured missing-path-attr FAIL naming module=common line=3" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_b/main\.rs reason=missing-path-attr module=common line=3$' "$_s11b_s6_bad_out"
+assert "11b: the in-dir bare mods (y, nested) are not flagged (precision)" \
+    bash -c '! grep -qE "module=(y|nested) " "$1"' _ "$_s11b_s6_bad_out"
+
+# --- Section 6 must-not-fire: the same bare `mod common;` beside an in-dir
+# member of that stem (harness_b/common.rs, and harness_b/common/mod.rs) binds
+# the member, as rustc does, so the retained tests/common sibling is no
+# violation ---
+for _s11b_s6_member in common.rs common/mod.rs; do
+    _s11b_s6_indir_dir="$(_s11b_copy_tree_a)"; _TMPDIRS+=("$_s11b_s6_indir_dir")
+    printf 'mod y;\nmod nested;\nmod common;\n' > "$_s11b_s6_indir_dir/harness_b/main.rs"
+    _s11b_s6_member_path="$_s11b_s6_indir_dir/harness_b/$_s11b_s6_member"
+    mkdir -p "${_s11b_s6_member_path%/*}"
+    printf 'pub fn member() {}\n' > "$_s11b_s6_member_path"
+    _s11b_s6_indir_rc=0
+    harness_path_attr_violations synthcrate "$_s11b_s6_indir_dir" \
+        > /dev/null 2>&1 || _s11b_s6_indir_rc=$?
+    assert "11b: a main.rs root's bare \`mod common;\` binding an in-dir harness_b/$_s11b_s6_member passes Section 6 (rc 0)" \
+        test "$_s11b_s6_indir_rc" -eq 0
+done
+
+# --- Section 10: main.rs is a root, never a member ---
+_s11b_s10_ok_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s10_ok_out")
+_s11b_s10_ok_rc=0
+harness_undeclared_member_violations synthcrate "$_s11a_dir" \
+    > "$_s11b_s10_ok_out" 2>/dev/null || _s11b_s10_ok_rc=$?
+assert "11b: Section 10 passes tree A (rc 0)" \
+    test "$_s11b_s10_ok_rc" -eq 0
+assert "11b: Section 10 counts both roots and the four in-dir members, never main.rs (roots=2 members=4)" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=2 members=4$' "$_s11b_s10_ok_out"
+
+# --- Section 10 must-fire: an undeclared file in a main.rs unit's dir ---
+_s11b_s10_bad_dir="$(_s11b_copy_tree_a)"; _TMPDIRS+=("$_s11b_s10_bad_dir")
+printf '#[test]\nfn t() {}\n' > "$_s11b_s10_bad_dir/harness_b/orphan.rs"
+_s11b_s10_bad_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s10_bad_out")
+_s11b_s10_bad_rc=0
+harness_undeclared_member_violations synthcrate "$_s11b_s10_bad_dir" \
+    > "$_s11b_s10_bad_out" 2>/dev/null || _s11b_s10_bad_rc=$?
+assert "11b: an undeclared file in a main.rs unit's dir fires Section 10 (returns 1)" \
+    test "$_s11b_s10_bad_rc" -eq 1
+assert "11b: the violation names the main.rs root and member=harness_b/orphan.rs" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_b/main\.rs reason=undeclared-member member=harness_b/orphan\.rs$' "$_s11b_s10_bad_out"
+assert "11b: main.rs itself is never reported as an undeclared member" \
+    bash -c '! grep -q "member=harness_b/main.rs" "$1"' _ "$_s11b_s10_bad_out"
+
+# --- Move invariance at detector level: Section 10 prints the same PASS line
+# for the old-shape and the moved harness_m, and Section 6 passes both. ---
+_s11b_move_s10_old="$(mktemp)"; _TMPDIRS+=("$_s11b_move_s10_old")
+_s11b_move_s10_new="$(mktemp)"; _TMPDIRS+=("$_s11b_move_s10_new")
+harness_undeclared_member_violations synthcrate "$_s11a_old_dir" > "$_s11b_move_s10_old" 2>/dev/null || true
+harness_undeclared_member_violations synthcrate "$_s11a_new_dir" > "$_s11b_move_s10_new" 2>/dev/null || true
+assert "11b: move invariance — Section 10 on the old-shape harness_m reads roots=1 members=1" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=1 members=1$' "$_s11b_move_s10_old"
+assert "11b: move invariance — Section 10 on the moved harness_m prints the identical line" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=1 members=1$' "$_s11b_move_s10_new"
+_s11b_move_s6_old_rc=0
+_s11b_move_s6_new_rc=0
+harness_path_attr_violations synthcrate "$_s11a_old_dir" > /dev/null 2>&1 || _s11b_move_s6_old_rc=$?
+harness_path_attr_violations synthcrate "$_s11a_new_dir" > /dev/null 2>&1 || _s11b_move_s6_new_rc=$?
+assert "11b: move invariance — Section 6 passes the old-shape harness_m (rc 0)" \
+    test "$_s11b_move_s6_old_rc" -eq 0
+assert "11b: move invariance — Section 6 passes the moved harness_m (rc 0)" \
+    test "$_s11b_move_s6_new_rc" -eq 0
+
+echo ""
+echo "--- Section 11c: BT2 tree B — every live floor holds on a main.rs-only tree ---"
+
+# Tree B is the state after β₅: two synthetic crates, each with 7 main.rs
+# roots of 22 bare-mod members, plus a module witness (harness_a0's
+# 10001-line a0_big) and an external witness (harness_b0's ../common
+# include) — 14 roots, 309 members, 309 stems. It is proved by the SAME
+# floor constants and scan functions as the live tree.
+_s11c_root="$(mktemp -d)"; _TMPDIRS+=("$_s11c_root")
+for _tag in a b; do
+    for _i in 0 1 2 3 4 5 6; do
+        _s11c_unit="$_s11c_root/crates/syn_$_tag/tests/harness_$_tag$_i"
+        mkdir -p "$_s11c_unit"
+        : > "$_s11c_unit/main.rs"
+        for ((_m = 0; _m < 22; _m++)); do
+            printf -v _s11c_stem '%s%d_m%02d' "$_tag" "$_i" "$_m"
+            printf 'mod %s;\n' "$_s11c_stem" >> "$_s11c_unit/main.rs"
+            printf '#[test]\nfn t() {}\n' > "$_s11c_unit/$_s11c_stem.rs"
+        done
+    done
+done
+printf 'mod a0_big;\n' >> "$_s11c_root/crates/syn_a/tests/harness_a0/main.rs"
+_s11_lines 10001 > "$_s11c_root/crates/syn_a/tests/harness_a0/a0_big.rs"
+mkdir -p "$_s11c_root/crates/syn_b/tests/common"
+printf '#[path = "../common/mod.rs"]\nmod common;\n' >> "$_s11c_root/crates/syn_b/tests/harness_b0/main.rs"
+printf 'pub fn helper() {}\n' > "$_s11c_root/crates/syn_b/tests/common/mod.rs"
+mkdir -p "$_s11c_root/cfg"
+printf "filter = 'package(syn_a) & binary(harness_a0)'\n" > "$_s11c_root/cfg/nextest.toml"
+
+_s11c_old_shape="$(compgen -G "$_s11c_root/crates/*/tests/harness_*.rs" || true)"
+assert "11c: fixture self-check — tree B holds no old-shape harness_*.rs root" \
+    test -z "$_s11c_old_shape"
+
+# _s11c_in_tree_b <path> — exit 0 iff <path> is non-empty and lies in tree B,
+# so a witness found by scanning the live tree can never satisfy the assert.
+_s11c_in_tree_b() {
+    case "$1" in
+        "$_s11c_root"/*) return 0 ;;
+    esac
+    return 1
+}
+
+# --- Section 5: rules (a)/(b) over tree B's two crates. A synthetic cap puts
+# harness_a0 (10068 lines) past its warn line (9900) and every other unit under
+# it, so warnings=1 proves the scan measured a main.rs unit: a scan that visited
+# no root would print the same green SUMMARY with warnings=0. ---
+_s11c_baseline="$(mktemp)"; _TMPDIRS+=("$_s11c_baseline")
+: > "$_s11c_baseline"   # empty fixture baseline (nothing grandfathered)
+_s11c_cap=11000
+_s11c_scan_rc=0
+_s11c_scan_out="$(run_harness_layout_scan "$_s11c_baseline" "$_s11c_cap" \
+    "syn_a:$_s11c_root/crates/syn_a/tests" "syn_b:$_s11c_root/crates/syn_b/tests")" || _s11c_scan_rc=$?
+assert "11c: Section 5 scan of tree B is green (rc 0)" \
+    test "$_s11c_scan_rc" -eq 0
+assert "11c: Section 5 SUMMARY reads crates=2 violations=0 warnings=1" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP SUMMARY crates=2 violations=0 warnings=1$"' _ "$_s11c_scan_out"
+assert "11c: the one WARN names harness_a0/main.rs, its dir charged as module (root_lines=23 module_lines=10045)" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP WARN crate=syn_a file=.*harness_a0/main\.rs reason=approaching-cap lines=10068 cap=11000 warn_at=9900 pct=91 root_lines=23 module_lines=10045 module_files=23 external_lines=0 external_files=0$"' _ "$_s11c_scan_out"
+
+# --- Sections 5b/5c: both witnesses are found in tree B ---
+_s5bc_scan "$_s11c_root" syn_a syn_b
+assert "11c: Section 5b's module witness is a tree-B unit (its module_lines over the threshold)" \
+    _s11c_in_tree_b "$_S5BC_MODULE_WITNESS"
+assert "11c: Section 5c's external witness is a tree-B unit (an out-of-dir include attributed)" \
+    _s11c_in_tree_b "$_S5BC_EXTERNAL_WITNESS"
+
+# --- Sections 6/10: the fused scan over tree B. Sentinels first, so a scan
+# that never set its results reads as a failure. ---
+_s11c_s6_out="$(mktemp)"; _TMPDIRS+=("$_s11c_s6_out")
+_s11c_s10_out="$(mktemp)"; _TMPDIRS+=("$_s11c_s10_out")
+_S6S10_ROOTS=-1; _S6S10_S6_RC=-1; _S6S10_S10_RC=-1
+_s6s10_scan "$_s11c_root" "$_s11c_s6_out" "$_s11c_s10_out" || true
+assert "11c: Section 6 passes tree B (rc 0)" \
+    test "$_S6S10_S6_RC" -eq 0
+assert "11c: Section 10 passes tree B (rc 0)" \
+    test "$_S6S10_S10_RC" -eq 0
+assert "11c: the fused scan visits at least FLOOR_ROOTS main.rs roots" \
+    test "$_S6S10_ROOTS" -ge "$FLOOR_ROOTS"
+_s11c_members="$(_s10_members_sum "$_s11c_s10_out" 2>/dev/null || true)"
+assert "11c: Section 10 compares at least FLOOR_MEMBERS members" \
+    test "$_s11c_members" -ge "$FLOOR_MEMBERS"
+
+# --- Section 7: the stem floor, and no stale selector (`binary(harness_a0)`
+# names a live unit, not a stem) ---
+_s11c_stems="$(_s7_stem_count "$_s11c_root" 2>/dev/null || true)"
+assert "11c: the stem count reaches FLOOR_STEMS" \
+    test "$_s11c_stems" -ge "$FLOOR_STEMS"
+_s11c_s7_rc=0
+harness_stale_selector_violations "$_s11c_root" "$_s11c_root/cfg" > /dev/null 2>&1 || _s11c_s7_rc=$?
+assert "11c: a selector naming a main.rs unit is not stale (rc 0)" \
+    test "$_s11c_s7_rc" -eq 0
+
+# --- Mutation: a bare `mod common;` in one main.rs root reds Section 6 ---
+_s11c_mut_root="$(mktemp -d)"; _TMPDIRS+=("$_s11c_mut_root")
+cp -R "$_s11c_root/." "$_s11c_mut_root/"
+printf 'mod common;\n' >> "$_s11c_mut_root/crates/syn_b/tests/harness_b1/main.rs"
+_s11c_mut_s6_out="$(mktemp)"; _TMPDIRS+=("$_s11c_mut_s6_out")
+_s11c_mut_s10_out="$(mktemp)"; _TMPDIRS+=("$_s11c_mut_s10_out")
+_S6S10_ROOTS=-1; _S6S10_S6_RC=-1; _S6S10_S10_RC=-1
+_s6s10_scan "$_s11c_mut_root" "$_s11c_mut_s6_out" "$_s11c_mut_s10_out" || true
+assert "11c: a bare \`mod common;\` in a tree-B main.rs root reds the fused scan's Section 6 (rc 1)" \
+    test "$_S6S10_S6_RC" -eq 1
+assert "11c: the mutation is reported as missing-path-attr module=common on harness_b1/main.rs" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=syn_b file=.*harness_b1/main\.rs reason=missing-path-attr module=common ' "$_s11c_mut_s6_out"
 
 test_summary

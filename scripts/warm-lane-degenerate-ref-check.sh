@@ -31,10 +31,22 @@
 #   the only thing distinguishing "degenerate, parked on a foreign ancestor"
 #   from "genuinely landed" is whether the tip commit cites ITS OWN task id.
 #
-# The citation predicate mirrors dark-factory orchestrator/git_ops.py's
-# citation regex byte-for-byte: a merge-commit subject `^Merge <prefix><id>
-# into ` OR a `#<id>` reference, both with digit-boundary safety (task/1 does
-# not match "Merge task/10 into main"; #45 does not match #4588).
+# The citation predicate is NOT defined here. It lives in
+# scripts/lib_task_citation.sh, the single copy of a grammar that is normative
+# across the reify/dark-factory seam, which this script sources: a
+# `Merge <prefix><id> into …` line, a conventional-commit subject citing the id
+# (`impl(<id>): …`, dark-factory's kind list), OR a `#<id>` reference, each
+# boundary-safe (task/1 does not match "Merge task/10 into main"; impl(5) does
+# not match impl(50); #45 does not match #4588). Do not re-inline it here — see
+# that file's header, which also records where it agrees with dark-factory.
+#
+# The conventional-commit arm is what makes `landed` reachable for reify's
+# usual tip: a branch whose last commit reads "fix(<id>): …" and is on main.
+# Without it, 81 of the 427 refs this script reported degenerate over the live
+# pool were such tips (2026-09-17, esc-7244-16: every one of the 81 flipped to
+# landed, and no landed ref flipped back) — and dark-factory treats degenerate
+# as "zero task work", downgrading a MARK_DONE recovery to a
+# revert-and-redispatch.
 #
 # Usage — two mutually exclusive modes:
 #
@@ -72,21 +84,35 @@
 #   Single-ref mode: exactly one line, `<class> <tip_sha>` (or `absent -`).
 #   Audit mode: one `<task_id> <class> <tip_sha> [status]` row per ref,
 #     followed by one `audit: degenerate=.. live=.. landed=.. absent=..
-#     total=.. flagged=..` summary line.
+#     total=.. flagged=..` summary line. An audit that aborts (exit 6) prints
+#     no summary line.
 #   All diagnostics go to stderr. This script NEVER creates, moves, or
 #   deletes a ref (read-only diagnostic).
 #
-# Exit codes (single-ref mode; audit mode always exits 0 on a completed sweep):
+# Exit codes (single-ref mode; audit mode always exits 0 on a completed sweep,
+# and 6 when it aborts):
 #   0  — degenerate  (count==0, tip does not cite N — skip-sweep / prune-safe)
 #   1  — live        (count>0 — own commits ahead of main)
 #   2  — usage error
 #   3  — structural  (not a git work tree, or --main-ref unresolvable)
 #   4  — landed      (count==0, tip DOES cite N — genuinely merged)
 #   5  — absent      (no such ref)
+#   6  — citation verdict unavailable (a grep in scripts/lib_task_citation.sh
+#        failed or could not be fed its input; nothing on stdout in single-ref
+#        mode, no summary line in audit mode)
 #
 # See: docs/design/warm-lane-degenerate-ref-seam.md
 
 set -euo pipefail
+
+# ── the citation grammar (sourced, never re-inlined) ─────────────────────────
+# scripts/lib_task_citation.sh is the SINGLE copy of the "cites task N"
+# grammar; see its header for why that matters across the reify/dark-factory
+# seam. tests/infra/test_lib_task_citation.sh fails if this script grows its
+# own copy of either ERE.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_task_citation.sh
+source "$SCRIPT_DIR/lib_task_citation.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -114,6 +140,7 @@ Usage: $(basename "$0") --task <id> [OPTIONS]
     -h, --help               Print this message and exit 0.
 
   Exit codes: 0=degenerate 1=live 2=usage 3=structural 4=landed 5=absent
+              6=unverdicted
 
   See: docs/design/warm-lane-degenerate-ref-seam.md
 EOF
@@ -192,13 +219,10 @@ fi
 # ── shared classify core (single-ref and audit modes both call this) ─────────
 
 # _regex_escape <string>
-# Escapes ERE metacharacters in <string> (anything outside [a-zA-Z0-9_]) so
-# it can be safely interpolated into a `grep -E` pattern as a literal. Guards
-# _cites_task's merge-subject check against a caller-supplied --branch-prefix
-# containing regex metacharacters (e.g. "." or "+"), which would otherwise be
-# interpreted as regex syntax instead of matched literally.
+# Thin local alias for the library's escape, kept so the call sites below read
+# unchanged. See task_citation_regex_escape for the contract.
 _regex_escape() {
-    printf '%s' "$1" | sed -e 's/[^a-zA-Z0-9_]/\\&/g'
+    task_citation_regex_escape "$1"
 }
 
 # BRANCH_PREFIX pre-escaped for safe interpolation into _cites_task's ERE
@@ -206,25 +230,24 @@ _regex_escape() {
 BRANCH_PREFIX_RE="$(_regex_escape "$BRANCH_PREFIX")"
 
 # _cites_task <commit> <id>
-# True iff <commit>'s message cites task <id>: either a merge-commit subject
-# "Merge <prefix><id> into " or a "#<id>" reference, both with digit-boundary
-# safety (task/1 must not match "Merge task/10 into main"; #45 must not match
-# #4588). Mirrors dark-factory orchestrator/git_ops.py's citation regex so
-# both repos agree on "cites task N" byte-for-byte.
+# The arbiter's status for <commit>'s message and task <id>: 0 cites, 1 does
+# not cite, anything else the verdict is unknown. This function owns only the
+# FETCH — resolving <commit> to its message text; the grammar itself lives in
+# scripts/lib_task_citation.sh, which both this script and
+# task-branch-contamination-sweep.sh consult so the two can never drift.
 _cites_task() {
     local commit="$1" id="$2" msg
     msg="$(git -C "$REPO_DIR" log -1 --format=%B "$commit" 2>/dev/null || true)"
-    printf '%s\n' "$msg" | grep -qE "^Merge ${BRANCH_PREFIX_RE}${id} into " && return 0
-    printf '%s\n' "$msg" | grep -qE "(^|[^0-9])#${id}([^0-9]|\$)" && return 0
-    return 1
+    task_citation_message_cites "$msg" "$id" "$BRANCH_PREFIX_RE"
 }
 
 # _classify_ref <id>
-# Prints "<class> <tip_sha>" to stdout and returns 0 — never exits, so both
-# single-ref and audit mode can call it. Class is one of: absent | live |
-# landed | degenerate. Never invokes a ref-mutating git command.
+# Prints "<class> <tip_sha>" to stdout and returns 0, or returns non-zero,
+# printing nothing, when the tip's citation verdict is unknown. Never exits,
+# so both single-ref and audit mode can call it. Class is one of: absent |
+# live | landed | degenerate. Never invokes a ref-mutating git command.
 _classify_ref() {
-    local id="$1" ref tip count
+    local id="$1" ref tip count cites=0
     ref="refs/heads/${BRANCH_PREFIX}${id}"
     # Capture the resolve RC explicitly (not `set -e`-fatal): an absent ref
     # is a valid classification outcome, not a script error.
@@ -238,11 +261,12 @@ _classify_ref() {
         printf 'live %s\n' "$tip"
         return 0
     fi
-    if _cites_task "$tip" "$id"; then
-        printf 'landed %s\n' "$tip"
-    else
-        printf 'degenerate %s\n' "$tip"
-    fi
+    _cites_task "$tip" "$id" || cites=$?
+    case "$cites" in
+        0) printf 'landed %s\n' "$tip" ;;
+        1) printf 'degenerate %s\n' "$tip" ;;
+        *) return "$cites" ;;
+    esac
     return 0
 }
 
@@ -270,7 +294,10 @@ if [ "$AUDIT_MODE" -eq 1 ]; then
                 warn "audit: skipping non-numeric branch: $_ref"
                 continue ;;
         esac
-        _result="$(_classify_ref "$_id")"
+        _result="$(_classify_ref "$_id")" || {
+            err "audit: citation verdict unavailable for $_ref; aborting the sweep."
+            exit 6
+        }
         _class="${_result%% *}"
         _tip="${_result#* }"
         total_n=$((total_n + 1))
@@ -303,7 +330,10 @@ if [ "$AUDIT_MODE" -eq 1 ]; then
 fi
 
 # ── single-ref classify mode ────────────────────────────────────────────────
-RESULT="$(_classify_ref "$TASK_ID")"
+RESULT="$(_classify_ref "$TASK_ID")" || {
+    err "Citation verdict unavailable for task $TASK_ID: a grep in lib_task_citation.sh failed or could not be fed its input."
+    exit 6
+}
 printf '%s\n' "$RESULT"
 CLASS="${RESULT%% *}"
 case "$CLASS" in

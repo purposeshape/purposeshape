@@ -6,6 +6,8 @@
 # user-observable signal — that the gate actually DETECTS a synthetic unguarded
 # `partial_cmp(...).unwrap_or(Ordering::Equal)` and CLEARS it once annotated
 # with the `// nan-safe:allow` escape. Mirrors test_event_inventory_wired.sh.
+# Gate wiring only: the lexer matrix lives in
+# tests/infra/test_rust_production_view_lib.py.
 
 set -euo pipefail
 
@@ -14,33 +16,54 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 echo "=== check-nan-safe-ordering.sh wiring tests ==="
 
-# The orchestrator runs scripts/verify.sh, so wiring is asserted against the
-# verify.sh lint plan. --include-infra so the lint-side infra leaf appears;
-# --scope all for the full plan; env/comment lines stripped via `grep -v '^#'`.
-LINT_PLAN_SEGS="$(bash "$REPO_ROOT/scripts/verify.sh" lint --scope all --include-infra --print-plan | grep -v '^#')"
-TEST_PLAN_SEGS="$(bash "$REPO_ROOT/scripts/verify.sh" test --profile both --scope all --include-infra --print-plan | grep -v '^#')"
-export LINT_PLAN_SEGS TEST_PLAN_SEGS
+# The orchestrator runs scripts/verify.sh, so wiring is asserted against its
+# --scope all plans (--include-infra for the lint-side infra leaf). Each RAW dump
+# is captured and certified complete by plan_capture_lib.sh's capture_print_plan,
+# then reduced to its command lines; certification needs the comment markers.
+LINT_PLAN_FULL=""
+TEST_PLAN_FULL=""
+capture_print_plan LINT_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" lint --scope all --include-infra --print-plan || true
+capture_print_plan TEST_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" test --profile both --scope all --include-infra --print-plan || true
+LINT_PLAN_SEGS="$(plan_strip_comments "$LINT_PLAN_FULL")"
+TEST_PLAN_SEGS="$(plan_strip_comments "$TEST_PLAN_FULL")"
+
+# -- (a0): the captures are COMPLETE, before any check consumes them -----------
+echo ""
+echo "--- (a0): the verify.sh plan captures are complete ---"
+assert "a0: lint plan capture is complete (structural markers present)" \
+    plan_capture_complete "$LINT_PLAN_FULL"
+assert "a0: test plan capture is complete (structural markers present)" \
+    plan_capture_complete "$TEST_PLAN_FULL"
+# Positive controls: a complete-but-empty plan would satisfy (f)'s negation.
+assert "a0: lint plan carries at least one command line" \
+    test "$(plan_count_noncomment_lines "$LINT_PLAN_FULL")" -gt 0
+assert "a0: test plan carries a 'cargo (test|nextest run)' step" \
+    plan_match "$TEST_PLAN_SEGS" 'cargo (test|nextest run)'
 
 # -- (a): script is referenced in the lint plan --------------------------------
 echo ""
 echo "--- (a): scripts/check-nan-safe-ordering.sh is in the lint plan ---"
 assert "lint plan contains 'scripts/check-nan-safe-ordering.sh'" \
-    bash -c "printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -q 'scripts/check-nan-safe-ordering.sh'"
+    plan_match "$LINT_PLAN_SEGS" 'scripts/check-nan-safe-ordering.sh'
 
 # -- (b): if-test-f guard is used ---------------------------------------------
 echo ""
 echo "--- (b): if test -f guard is used in the lint plan ---"
 assert "lint plan contains 'if test -f scripts/check-nan-safe-ordering.sh'" \
-    bash -c "printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -q 'if test -f scripts/check-nan-safe-ordering.sh'"
+    plan_match "$LINT_PLAN_SEGS" 'if test -f scripts/check-nan-safe-ordering.sh'
 
 # -- (c): WARNING echo is present for guard-skip branch -----------------------
 echo ""
 echo "--- (c): WARNING echo for guard-skip branch in the lint plan ---"
 assert "lint plan has WARNING echo for check-nan-safe-ordering.sh skip" \
-    bash -c "printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -q 'WARNING.*check-nan-safe-ordering'"
+    plan_match "$LINT_PLAN_SEGS" 'WARNING.*check-nan-safe-ordering'
 
 # -- (d): invocation is wrapped with timeout --kill-after=60 ------------------
 echo ""
@@ -50,7 +73,7 @@ echo "--- (d): timeout --kill-after=60 wraps the invocation in the lint plan ---
 # with no greedy '.*'.
 TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+m bash scripts/check-nan-safe-ordering\.sh'
 assert "lint plan wraps check-nan-safe-ordering.sh with 'timeout --kill-after=60'" \
-    bash -c "printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -qE '$TIMEOUT_PATTERN'"
+    plan_match "$LINT_PLAN_SEGS" "$TIMEOUT_PATTERN"
 
 # Synthetic-negative: the tight pattern must reject a 'timeout' on a different
 # clause than the script (a greedy '.*' regex would silently pass this).
@@ -68,8 +91,11 @@ assert "scripts/check-nan-safe-ordering.sh is executable" \
 # -- (f): script is NOT in the test plan (placement in lint only) --------------
 echo ""
 echo "--- (f): scripts/check-nan-safe-ordering.sh is NOT in the test plan ---"
+# Negated in THIS shell: a `bash -c` child lacking plan_match would read
+# command-not-found as a pass.
+_plan_lacks() { ! plan_match "$1" "$2"; }
 assert "test plan does NOT reference scripts/check-nan-safe-ordering.sh" \
-    bash -c "! printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -q 'scripts/check-nan-safe-ordering.sh'"
+    _plan_lacks "$TEST_PLAN_SEGS" 'scripts/check-nan-safe-ordering[.]sh'
 
 # -- (g): script runs clean (exit 0) against the current tree ------------------
 echo ""
@@ -153,46 +179,30 @@ assert "gate does NOT flag a doc-comment mention of the hazard" \
     _exits_with 0 bash "$GATE" --repo-root "$FIX"
 
 # ===========================================================================
-# hD — BRACE-DEPTH DRIFT in the production-code view (task 6031, porting the
-# lexer from task/5076:scripts/check-compute-trampoline-registration.sh).
-#
-# `depth` (which drives the #[cfg(test)] skipper) is counted from raw $0
-# today, never from a comment/string/char-literal-aware view. A brace that
-# exists only inside a comment, a string, a char literal or a raw string
-# therefore silently moves depth:
-#   POSITIVE drift (a stray `{`) over-extends the skipper, so a PRODUCTION
-#   hazard after the #[cfg(test)] module is silently skipped and never
-#   flagged (hD1/hD3a/hD4/hD5a/hD7).
-#   NEGATIVE drift (a stray `}`) releases the skipper EARLY, so a hazard that
-#   is legitimately inside the #[cfg(test)] module becomes visible to the
-#   hazard match and is FALSE-RED (hD2/hD3b/hD5b).
-#
-# What is live in THIS gate's 121-file scan set today (measured), vs. what is
-# defensive: braces inside STRING literals are rampant (173 in
-# compute_targets/elastic_static.rs alone, 26 in fdm_slice.rs, 16 in
-# membrane_load.rs) — hD1/hD2/hD6/hD7 are real shapes. Block comments appear
-# in 1 file — hD5a/hD5b are real shapes. Char literals with an unbalanced
-# brace (hD3a/hD3b) and raw strings (hD4) do NOT occur anywhere in this scan
-# set today (zero of each) — kept anyway because the lexer is a single
-# left-to-right state machine that must handle strings, char literals and raw
-# strings together or not at all, and because the scan set can grow. Do not
-# copy task/5076's live-shape citations: that gate's 562-file scan set is a
-# different tree.
-#
-# Same fixture harness as block (h) above (write_fixture / stage /
-# _exits_with): one file overwritten per case, EXACT exit codes only.
+# hD — production-view wiring smoke. One fixture shows that the hazard rule
+# reads the shared lib's LEXED depth and its test-module skipper: a raw-brace
+# view would hide the production hazard (line 12), and a view with no skipper
+# would flag the in-module one (line 7). The lexer shapes themselves are
+# pinned in tests/infra/test_rust_production_view_lib.py.
 # ===========================================================================
 echo ""
-echo "--- (hD): brace-depth drift from comments, strings and char literals ---"
+echo "--- (hD): the hazard rule reads the shared production view ---"
 
-# hD1 — a stray '{' in a test-assertion STRING over-extends the #[cfg(test)]
-# skipper, silently swallowing the PRODUCTION hazard below the test module.
+# _gate_keeping_stderr <stderr-file> [prefix...] — one gate run over $FIX,
+# optionally under a prefix such as `env PATH=…`, its stderr kept in the file.
+_gate_keeping_stderr() {
+    local err="$1"; shift
+    "$@" bash "$GATE" --repo-root "$FIX" >/dev/null 2>"$err"
+}
+
 write_fixture <<'RS'
 #[cfg(test)]
 mod tests {
     #[test]
     fn renders_an_open_brace() {
         assert_eq!(render(), "{ open brace in a string");
+        let mut v = Vec::<f64>::new();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     }
 }
 
@@ -201,467 +211,36 @@ pub fn sort_all(v: &mut Vec<f64>) {
 }
 RS
 stage
-assert "hD1: a '{' inside a test-assertion STRING does not hide the production hazard below the test module" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
+HD_ERR="$DET_TMP/hD.stderr"
+assert "hD: the gate flags the fixture (exit 1)" \
+    _exits_with 1 _gate_keeping_stderr "$HD_ERR"
+assert "hD: ...at the production hazard below the test module (lib.rs:12)" \
+    grep -qF 'src/lib.rs:12:' "$HD_ERR"
+assert "hD: ...and not at the hazard inside the cfg(test) module (lib.rs:7)" \
+    bash -c "! grep -qF 'src/lib.rs:7:' '$HD_ERR'"
 
-# hD2 — a stray '}' in a test-assertion STRING releases the skipper one line
-# early, so the SECOND test's legitimately-in-module hazard is wrongly seen
-# as production code and FALSE-REDs.
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn reports_an_unclosed_block() {
-        assert!(render_error().contains("expected }"));
-    }
-
-    #[test]
-    fn sorts_with_fallback() {
-        let mut v = Vec::<f64>::new();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hD2: a '}' inside a test-assertion STRING does not release the cfg(test) skipper early" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
-# hD3a — '{' CHAR LITERAL, positive drift: string blanking alone does not
-# cover char literals, so '{' inflates depth exactly like hD1's string brace.
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    const OPEN: char = '{';
-
-    #[test]
-    fn notes_the_delimiter() {
-        assert_eq!(OPEN, '{');
-    }
-}
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hD3a: a '{' CHAR LITERAL does not hide the production hazard below the test module" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-# hD3b — '}' CHAR LITERAL, negative drift, in the `rest.find([',', '}'])`
-# shape: releases the skipper early exactly like hD2's string brace.
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn finds_the_delimiter() {
-        let rest = "a,b";
-        let end = rest.find([',', '}']).unwrap_or(rest.len());
-        assert!(end > 0);
-    }
-
-    #[test]
-    fn sorts_with_fallback() {
-        let mut v = Vec::<f64>::new();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hD3b: a '}' CHAR LITERAL does not release the cfg(test) skipper early" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
-# hD4 — multi-line RAW STRING: r#"..."# spans lines and honours no escapes,
-# so its unbalanced '{' must not hide the production hazard below it.
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn rejects_an_unclosed_structure() {
-        let source = r#"pub structure Bolt {
-    diameter: 5mm
-"#;
-        assert!(parse(source).is_err());
-    }
-}
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hD4: a '{' inside a multi-line RAW STRING does not hide the production hazard below the test module" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-# hD5a — '/* { */' BLOCK COMMENT, positive drift.
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn documents_the_open_brace() {
-        /* { */
-        assert!(true);
-    }
-}
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hD5a: a '{' inside a /* */ BLOCK COMMENT does not hide the production hazard below the test module" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-# hD5b — '/* } */' BLOCK COMMENT, negative drift, as the first statement of
-# the test module; the SECOND test's hazard is legitimately in the same
-# module.
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn documents_the_close_brace() {
-        /* } */
-        assert!(true);
-    }
-
-    #[test]
-    fn sorts_with_fallback() {
-        let mut v = Vec::<f64>::new();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hD5b: a '}' inside a /* */ BLOCK COMMENT does not release the cfg(test) skipper early" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
-# hD6 — MUST STAY GREEN: forbids the naive "strip // comments first, THEN
-# count braces" reorder. A '//' inside a STRING is not a comment; truncating
-# there would lose the '{' that follows it and would release the skipper
-# early, false-REDing the SECOND test's legitimately-in-module hazard.
-write_fixture <<'RS'
-pub fn strip_comments(src: &str) -> String {
-    let mut out = String::new();
-    for line in src.lines() {
-        if line.trim_start().starts_with("//") {
-            continue;
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn skips_comment_lines() {
-        if "// not a comment".trim_start().starts_with("//") {
-            assert!(true);
-        }
-        let mut v = Vec::<f64>::new();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hD6: a '//' inside a STRING does not truncate the '{' after it (no false RED on a legitimate cfg(test) hazard)" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
-# hD7 — '#[cfg(test)]' and 'mod … {' tokens INSIDE STRINGS must not arm the
-# skipper. test_base would be 0, so a wrongly-armed skipper never releases
-# and swallows every production line after it, including the hazard.
-write_fixture <<'RS'
-pub const SCAFFOLD: [&str; 2] = [
-    "#[cfg(test)]",
-    "mod tests {",
-];
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hD7: a '#[cfg(test)] mod … {' pair inside STRINGS does not arm the test-module skipper" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-# hD8 — POSITIVE CONTROL for the whole hD block, so it cannot be satisfied by
-# the gate simply becoming unconditionally RED: every hostile shape above, in
-# ONE test module, with the hazard left legitimately inside it.
-write_fixture <<'RS'
-pub fn nothing() {}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn every_hostile_shape_at_once() {
-        assert_eq!(render(), "{ open brace in a string");
-        let close = '}';
-        let source = r#"pub structure Bolt {
-    diameter: 5mm
-"#;
-        /* } */
-        /* { */
-        if "// not a comment".starts_with("//") {
-            assert!(source.is_empty() || close == '}');
-        }
-        let mut v = Vec::<f64>::new();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hD8: every hostile shape at once, hazard legitimately inside the cfg(test) module — gate stays GREEN" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
-# hD9 — PORTABILITY (a real assertion, not decorative): the lexer must be
-# POSIX awk only (substr/index/length/match, extra params as locals, no
-# gensub), so the ported gate agrees under mawk as well as under the default
-# gawk. Re-runs hD1's and hD4's fixtures with `awk` PATH-shadowed to mawk.
-#
-# GUARD FORM MATTERS (mirrors tests/infra/test_occt_gated_scope.sh:246-254):
-# the skip is expressed OUTSIDE the assert, not as an in-body `exit 0` —
-# test_helpers.sh's assert() counts any zero-exit checker as a PASS, so an
-# in-body guard would still increment PASS while checking nothing. The
-# outside form makes a mawk-less host report an explicit SKIP instead.
+# hD (mawk) — the same fixture with `awk` PATH-shadowed to mawk covers the
+# gate's own appended rule, which the lib test's mawk cases cannot see. The
+# skip sits OUTSIDE the assert: assert counts any zero-exit checker as a PASS.
 if command -v mawk >/dev/null 2>&1; then
     MAWK_SHIM="$DET_TMP/mawk-shim"
     mkdir -p "$MAWK_SHIM"
     ln -s "$(command -v mawk)" "$MAWK_SHIM/awk"
-
-    write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn renders_an_open_brace() {
-        assert_eq!(render(), "{ open brace in a string");
-    }
-}
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-    stage
-    assert "hD9: hD1's fixture agrees under PATH-shadowed mawk (POSIX-awk-only lexer)" \
-        _exits_with 1 env PATH="$MAWK_SHIM:$PATH" bash "$GATE" --repo-root "$FIX"
-
-    write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn rejects_an_unclosed_structure() {
-        let source = r#"pub structure Bolt {
-    diameter: 5mm
-"#;
-        assert!(parse(source).is_err());
-    }
-}
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-    stage
-    assert "hD9: hD4's fixture agrees under PATH-shadowed mawk (POSIX-awk-only lexer)" \
-        _exits_with 1 env PATH="$MAWK_SHIM:$PATH" bash "$GATE" --repo-root "$FIX"
+    HD_MAWK_ERR="$DET_TMP/hD-mawk.stderr"
+    assert "hD (mawk): under PATH-shadowed mawk the gate still flags the fixture (exit 1)" \
+        _exits_with 1 _gate_keeping_stderr "$HD_MAWK_ERR" env PATH="$MAWK_SHIM:$PATH"
+    assert "hD (mawk): ...at the production line (lib.rs:12)" \
+        grep -qF 'src/lib.rs:12:' "$HD_MAWK_ERR"
+    assert "hD (mawk): ...and not at the in-module line (lib.rs:7)" \
+        bash -c "! grep -qF 'src/lib.rs:7:' '$HD_MAWK_ERR'"
 else
-    echo "  SKIP: hD9 (mawk portability) — mawk is not on PATH on this host."
+    echo "  SKIP: hD (mawk portability) — mawk is not on PATH on this host."
 fi
 
-# hD10/hD11/hD12 — the char-literal-vs-lifetime branch is the lexer's most
-# heuristic code (the escape-length cap and the one-char lookahead). The
-# header claims &'static str / <'a, 'b> / '\x41' / '\u{7f}' are all handled,
-# but until now only plain '{' / '}' (hD3a/hD3b) exercised it. None of these
-# three shapes are live in this gate's scan set today; they pin the claim so
-# a future tweak to the cap or the lookahead regresses loudly, not silently
-# (a lifetime misparsed as an unterminated char literal is exactly the
-# state-desync that fails toward GREEN — see hG above).
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    struct P<'a, 'b> {
-        x: &'a str,
-        y: &'b str,
-    }
-
-    fn h<'a>() -> &'static str {
-        "ok"
-    }
-
-    #[test]
-    fn uses_lifetimes() {
-        let _p = P { x: "a", y: "b" };
-        assert_eq!(h(), "ok");
-    }
-}
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hD10: lifetimes (<'a, 'b>, &'static str) are not mistaken for char literals and do not hide the hazard below" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn brace_escape() {
-        let brace = '\u{7b}';
-        assert!(brace.is_ascii());
-    }
-}
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hD11: a '\\u{7b}' UNICODE-ESCAPE char literal's own brace does not hide the hazard below the test module" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn escaped_quote() {
-        let q = '\'';
-        assert_eq!(q, '\'');
-        let mut v = Vec::<f64>::new();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hD12: an escaped self-quote char literal ('\\'') does not desync the lexer; hazard legitimately inside stays exempt" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
 # ===========================================================================
-# hE — the #[cfg(test)] skipper REQUIRES a `mod` (task 6031's second defect,
-# deliberately left unfixed by the lexer-only port above).
-#
-# A bare `#[cfg(test)] use …;` / `#[cfg(test)] fn …` declares no module and
-# opens no brace of its own, so `pending_test` stays armed until the NEXT
-# brace-opening line — which can be an unrelated PRODUCTION item, silently
-# skipped wholesale. Verified live in this gate's own scan set today: exactly
-# three files carry a bare non-`mod` `#[cfg(test)]` item —
-# crates/reify-eval/src/compute_targets/elastic_static.rs:4243
-# (`#[cfg(test)] pub(crate) fn extract_pressure_loads`),
-# crates/reify-solver-elastic/src/elements/degenerate_shell.rs:657
-# (`#[cfg(test)] fn degenerate_assumed_covariant_shear_b`), and
-# crates/reify-solver-elastic/src/shell_assembly.rs:1298
-# (`#[cfg(test)] pub(crate) fn tilted_q_for_shell_tests`).
-#
-# Same fixture harness as blocks (h)/(hD) above.
-# ===========================================================================
-echo ""
-echo "--- (hE): the #[cfg(test)] skipper requires a 'mod' ---"
-
-# hE1 — a bare '#[cfg(test)] use …;' arms the skipper, which then swallows
-# the NEXT brace-opening line wholesale — here an unrelated PRODUCTION fn.
-write_fixture <<'RS'
-#[cfg(test)]
-use std::cmp::Ordering;
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hE1: a bare '#[cfg(test)] use …;' does not swallow the next production item" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-# hE2 — SEMANTIC-NARROWING PIN: after this port only #[cfg(test)] mod BODIES
-# are exempt, so a hazard inside a bare #[cfg(test)] fn (no enclosing mod)
-# becomes visible. This is a DELIBERATE tightening, not a regression: verified
-# safe on the live tree — no such site exists there (the ported gate still
-# flags 0 of 121 files). `// nan-safe:allow — <reason>` is the sanctioned
-# relief valve should one ever appear legitimately. Pinned explicitly so a
-# future reader does not "fix" this back into an over-broad skipper.
-write_fixture <<'RS'
-pub fn nothing() {}
-
-#[cfg(test)]
-fn helper(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hE2: a hazard inside a bare #[cfg(test)] fn (no enclosing mod) is now visible (deliberate narrowing)" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-# hE3 — CONTROL: the identical hazard inside a proper #[cfg(test)] mod stays
-# exempt. Without this, hE1/hE2 would be satisfiable by simply deleting the
-# test-module skipper outright, which would false-RED every legitimate test
-# module in the scan set.
-write_fixture <<'RS'
-pub fn nothing() {}
-
-#[cfg(test)]
-mod tests {
-    fn helper(v: &mut Vec<f64>) {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hE3: the identical hazard inside a proper #[cfg(test)] mod stays exempt" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
-# hE4 — REGRESSION PIN (amendment): `mod tests` with the `{` on the NEXT
-# line, not the same line. Legal Rust, and this repo has no rustfmt gate
-# forcing brace-on-same-line (CLAUDE.md: ~5913 unformatted hunks across 685
-# files). Before this amendment the arming check only ever looked at the
-# CURRENT line's own text for `mod IDENT`, so a brace-only continuation line
-# never re-declared `mod` and was wrongly treated as ordinary production
-# code — a false RED. Verified empirically against the pre-amendment gate:
-# exit 1 (should be 0).
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests
-{
-    #[test]
-    fn sorts_with_fallback() {
-        let mut v = Vec::<f64>::new();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    }
-}
-RS
-stage
-assert "hE4: '#[cfg(test)] / mod tests / {' (brace on its own line) still arms the skipper" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
-
-# hE5 — REGRESSION PIN (amendment): guards the fix above against its own
-# obvious failure mode. `mod tests;` is a COMPLETE, self-terminating
-# declaration (an external module in another file) with no local body to
-# skip. A naive "remember we saw `mod IDENT` and let some later brace arm
-# the skipper" fix — without also recognizing the statement-terminating `;`
-# — would leave that memory dangling and wrongly swallow the NEXT unrelated
-# production brace as if it were the (nonexistent) local body. Verified this
-# fixture would regress to exit 0 (swallowed) under such a naive fix, even
-# though the pre-amendment gate already gets this right (exit 1) since it
-# never remembers `mod` across lines at all.
-write_fixture <<'RS'
-#[cfg(test)]
-mod tests;
-
-pub fn sort_all(v: &mut Vec<f64>) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-}
-RS
-stage
-assert "hE5: a self-terminating 'mod tests;' (external file, no local body) does not swallow the next unrelated production item" \
-    _exits_with 1 bash "$GATE" --repo-root "$FIX"
-
-# ===========================================================================
-# hF — an awk failure mid-scan surfaces as the documented exit 2
-# (usage/internal error), never conflated with exit 1 (violation found).
-#
-# Under `set -euo pipefail`, a plain `out="$(awk ...)"` left unchecked lets
-# `set -e` abort the script with awk's OWN exit status on failure, which for
-# some failure modes (verified: PATH-shadowing awk to a stub that always
-# exits 1) is 1 — silently indistinguishable from "found a violation", with
-# nothing printed and files after the failing one never scanned.
+# hF — an awk failure mid-scan is the documented exit 2 with a diagnostic,
+# never awk's own status: an awk that always exits 1 must not read as
+# "violation found".
 # ===========================================================================
 echo ""
 echo "--- (hF): an awk failure mid-scan is exit 2, not silently conflated with exit 1 ---"
@@ -673,19 +252,16 @@ AWK_FAIL_SHIM="$DET_TMP/awk-fail-shim"
 mkdir -p "$AWK_FAIL_SHIM"
 printf '#!/bin/sh\nexit 1\n' > "$AWK_FAIL_SHIM/awk"
 chmod +x "$AWK_FAIL_SHIM/awk"
+HF_ERR="$DET_TMP/hF.stderr"
 assert "hF1: an awk failure while scanning a CLEAN fixture is surfaced as exit 2, not exit 1" \
-    _exits_with 2 env PATH="$AWK_FAIL_SHIM:$PATH" bash "$GATE" --repo-root "$FIX"
+    _exits_with 2 _gate_keeping_stderr "$HF_ERR" env PATH="$AWK_FAIL_SHIM:$PATH"
 assert "hF1: the awk-failure path prints a diagnostic naming the file being scanned" \
-    bash -c "env PATH='$AWK_FAIL_SHIM:$PATH' bash '$GATE' --repo-root '$FIX' 2>&1 | grep -q 'ERROR: awk failed while scanning'"
+    grep -q 'ERROR: awk failed while scanning' "$HF_ERR"
 
 # ===========================================================================
-# hG — lexer end-of-file self-consistency: an unbalanced state (unterminated
-# string/raw-string/block-comment, or a brace depth that never returns to 0)
-# fails SILENTLY toward GREEN today — every line past a desync lexes to the
-# empty string and is dropped by `carried_in && code == "" next`, so the
-# rest of the file goes unscanned while the gate still exits 0. Surfaced as
-# a WARN on stderr (verdict-neutral: exit code is unaffected either way, so
-# this cannot regress detection or the live tree's exit-0 verdict).
+# hG — the gate passes no quiet_eof, so the lib's EOF lexer-balance WARN
+# reaches its stderr (verdict-neutral: the exit code is unaffected), and the
+# live tree is balanced, so the WARN does not fire there.
 # ===========================================================================
 echo ""
 echo "--- (hG): lexer state left unbalanced at EOF is a loud WARN, not a silent pass ---"
@@ -694,24 +270,19 @@ write_fixture <<'RS'
 pub fn nothing() {
 RS
 stage
+HG_ERR="$DET_TMP/hG.stderr"
 assert "hG1: an unbalanced brace at EOF stays exit 0 (verdict-neutral — no hazard in this fixture)" \
-    _exits_with 0 bash "$GATE" --repo-root "$FIX"
+    _exits_with 0 _gate_keeping_stderr "$HG_ERR"
 assert "hG1: ...and prints a WARN naming the unbalanced state to stderr" \
-    bash -c "bash '$GATE' --repo-root '$FIX' 2>&1 1>/dev/null | grep -q 'WARN:.*lexer state unbalanced at EOF'"
+    grep -q 'WARN:.*lexer state unbalanced at EOF' "$HG_ERR"
 
-# Control: the live tree (all 121 in-scope files) has zero EOF drift
-# (measured in the plan) — the WARN must not fire spuriously there.
 assert "hG2: the WARN does not fire on the live, balanced tree" \
     bash -c "! bash '$GATE' --repo-root '$REPO_ROOT' 2>&1 1>/dev/null | grep -q 'WARN:.*lexer state unbalanced'"
 
 # ===========================================================================
-# hH — the `nan-safe:allow` escape must come from a real `//` comment, not
-# merely APPEAR anywhere on the line. Matching raw $0 (as before this
-# amendment) also matches inside a string or char literal, so a hazard on
-# the same line as an unrelated string containing the token was wrongly
-# suppressed — a false-GREEN vector in a gate whose whole value is that it
-# cannot be talked out of a RED. Verified empirically against the
-# pre-amendment gate: exit 0 (should be 1).
+# hH — the `nan-safe:allow` escape is matched against the dropped `//` comment
+# text (comment_tail), not raw $0: a token inside a string on the hazard's
+# line must not suppress it.
 # ===========================================================================
 echo ""
 echo "--- (hH): the nan-safe:allow escape only counts from a real comment ---"
@@ -723,9 +294,6 @@ stage
 assert "hH1: a 'nan-safe:allow' token inside a STRING literal does not suppress a real hazard on the same line" \
     _exits_with 1 bash "$GATE" --repo-root "$FIX"
 
-# Control: the real, documented `//` comment form must keep working exactly
-# as block (h) above already proves — re-asserted here for locality with
-# the string-literal negative case.
 write_fixture <<'RS'
 fn s(v: &mut Vec<f64>) { v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)); } // nan-safe:allow — guarded upstream
 RS
@@ -823,13 +391,13 @@ assert "hJ2: ...and the sanctioned response is the escape, which clears it" \
 # not to a paraphrase here.
 #
 # EXACTLY WHAT THIS BLOCK PINS — read this before citing it as evidence:
-#   1. hK1-hK5: an UNGUARDED hazard planted at each excluded path is NOT
+#   1. hK1-hK4: an UNGUARDED hazard planted at each excluded path is NOT
 #      flagged. This detects ONE thing — a widening of SCOPE_PATHSPECS that
 #      brings that path in scope. That is the intended tripwire: the gate's
 #      pathspecs, decision 9 and these pins are meant to fail together, and a
 #      reviewer seeing one flip should be sent to decision 9's census table
 #      and its four follow-up tickets before approving.
-#   2. hK1-hK5 (second assert each): the path still EXISTS as a tracked file
+#   2. hK1-hK4 (second assert each): the path still EXISTS as a tracked file
 #      in the REAL repo. Every other assertion here runs against the
 #      synthetic $FIX repo and would keep passing against a path that had
 #      been renamed or deleted — pinning a string, not a site. This leg is
@@ -843,8 +411,8 @@ assert "hJ2: ...and the sanctioned response is the escape, which clears it" \
 # re-measuring is a human/task job. Do not read a green hK as "the census is
 # still accurate".
 #
-# ANTI-VACUITY: hK6 writes the BYTE-IDENTICAL hazard text to a COVERED path
-# and requires exit 1. Without it, a typo in $HK_HAZARD would make all five
+# ANTI-VACUITY: hK5 writes the BYTE-IDENTICAL hazard text to a COVERED path
+# and requires exit 1. Without it, a typo in $HK_HAZARD would make all four
 # exclusion assertions pass for the wrong reason and the pin would be
 # worthless — the same failure mode block (hI) guards at the scan-set level.
 # ===========================================================================
@@ -862,7 +430,7 @@ HK_HAZARD='pub fn s(v: &mut Vec<f64>) { v.sort_by(|a, b| a.partial_cmp(b).unwrap
 # gate would exit 2 per the (hI) contract and every "not flagged" assertion
 # below would be testing the wrong thing — passing because the gate errored
 # out, not because the path is out of scope. When <path> IS the covered file
-# (hK8) it simply overwrites that clean content with the hazard.
+# (hK5) it simply overwrites that clean content with the hazard.
 write_hazard_at() {
     local rel="$1"
     rm -rf "$FIX/crates"
@@ -873,17 +441,17 @@ write_hazard_at() {
     stage
 }
 
-# The deliberately-excluded set, as measured on 2026-08-20 and SHRUNK from
-# seven to five by task #6376, which hardened reify-stdlib's analysis.rs and
-# matrix.rs and brought that crate INTO scope (see block (hL) below).
-# reify-constraints stays excluded — it is still class A pending its own
-# follow-up ticket, so this was a HALF-fired widening trigger, not a
-# discharged one. Line numbers drift (that is the whole point of this block);
-# the FILE-level record is what is authoritative here and in decision 9.
+# The deliberately-excluded set, as measured on 2026-08-20, SHRUNK from
+# seven to five by task #6376 (which hardened reify-stdlib's analysis.rs and
+# matrix.rs — block (hL)) and from five to four by task #6377 (which hardened
+# reify-constraints — block (hM)). Those two tasks are the two halves of
+# decision 9's widening trigger; with #6377 landed the trigger is FULLY
+# FIRED, not half-fired. Only reify-eval and reify-ir remain class A here.
+# Line numbers drift (that is the whole point of this block); the FILE-level
+# record is what is authoritative here and in decision 9.
 HK_EXCLUDED=(
-    'crates/reify-constraints/src/solver.rs'
     'crates/reify-eval/src/engine_build.rs'
-    'crates/reify-eval/src/persistent_cache.rs'
+    'crates/reify-eval/src/persistent_cache/eviction.rs'
     'crates/reify-eval/src/warm_pool.rs'
     'crates/reify-ir/src/value.rs'
 )
@@ -902,17 +470,17 @@ for _hk_rel in "${HK_EXCLUDED[@]}"; do
         git -C "$REPO_ROOT" ls-files --error-unmatch "$_hk_rel"
 done
 
-# hK6 — ANTI-VACUITY CONTROL. Same bytes, covered path, must flag.
+# hK5 — ANTI-VACUITY CONTROL. Same bytes, covered path, must flag.
 write_hazard_at 'crates/reify-fdm/src/lib.rs'
-assert "hK6: CONTROL — the byte-identical hazard IS flagged at a COVERED path (so hK1-hK5 are not passing vacuously)" \
+assert "hK5: CONTROL — the byte-identical hazard IS flagged at a COVERED path (so hK1-hK4 are not passing vacuously)" \
     _exits_with 1 bash "$GATE" --repo-root "$FIX"
 
-# hK7 — the covered scope is still wired end-to-end: covered file, clean, green.
+# hK6 — the covered scope is still wired end-to-end: covered file, clean, green.
 write_fixture <<'RS'
 pub fn covered_but_clean() {}
 RS
 stage
-assert "hK7: CONTROL — a clean covered file alone is exit 0 (scan set non-empty and scanned)" \
+assert "hK6: CONTROL — a clean covered file alone is exit 0 (scan set non-empty and scanned)" \
     _exits_with 0 bash "$GATE" --repo-root "$FIX"
 
 # ===========================================================================
@@ -923,7 +491,7 @@ assert "hK7: CONTROL — a clean covered file alone is exit 0 (scan set non-empt
 # "pinned by nothing" — a silent narrowing later would go unnoticed. This is
 # the other half: the crate is in scope AND the escape still works there.
 #
-# Why the crate moved, the half-fired widening trigger, and what stays
+# Why the crate moved, the widening trigger, and what stays
 # excluded are recorded ONCE, canonically, in
 # docs/prds/compute-fea-hardening.md "Resolved design decision 9" — go there,
 # not to a paraphrase here.
@@ -954,5 +522,103 @@ assert "hL2: ...and // nan-safe:allow still clears a site in the newly covered c
 # hL3 — REAL-TREE leg, mirroring (hK)'s: the covered path still exists.
 assert "hL3: ...and crates/reify-stdlib/src/analysis.rs still exists as a tracked file in the real tree" \
     git -C "$REPO_ROOT" ls-files --error-unmatch 'crates/reify-stdlib/src/analysis.rs'
+
+# ===========================================================================
+# hM — reify-constraints is now COVERED (task #6377), the second positive
+# of (hK) and the OTHER half of decision 9's widening trigger.
+#
+# Same rationale as (hL): (hK) can only ever detect that a path is OUT of
+# scope, so widening the gate without a positive pin would move the crate
+# from "pinned excluded" to "pinned by nothing", and a silent narrowing
+# later would go unnoticed.
+#
+# TWO paths are pinned here, not one. The 2026-08-20 census recorded
+# reify-constraints as ONE gate-visible site (solver.rs) and missed cpsat.rs
+# entirely; re-running the gate with the pathspec inserted reports both.
+# Pinning only solver.rs would re-create exactly the blind spot task #6377
+# found — the same census-staleness failure mode decision 9 already
+# documents for 2026-07-09.
+#
+# Why the crate moved, what the fix was, and what stays excluded are
+# recorded ONCE, canonically, in docs/prds/compute-fea-hardening.md
+# "Resolved design decision 9" — go there, not to a paraphrase here.
+# ===========================================================================
+echo ""
+echo "--- (hM): reify-constraints is now IN the gate's scan set (task #6377) ---"
+
+# hM1 — solver.rs is genuinely in scope: an unguarded hazard there IS flagged.
+write_hazard_at 'crates/reify-constraints/src/solver.rs'
+assert "hM1: crates/reify-constraints/src/solver.rs is COVERED — an UNGUARDED hazard there IS flagged" \
+    _exits_with 1 bash "$GATE" --repo-root "$FIX"
+
+# hM2 — and so is cpsat.rs. Pinned explicitly BECAUSE the census missed it:
+# a future narrowing that dropped cpsat.rs while keeping solver.rs would
+# otherwise be invisible here.
+write_hazard_at 'crates/reify-constraints/src/cpsat.rs'
+assert "hM2: crates/reify-constraints/src/cpsat.rs is COVERED — an UNGUARDED hazard there IS flagged (the 2026-08-20 census missed this site)" \
+    _exits_with 1 bash "$GATE" --repo-root "$FIX"
+
+# hM3 — and the escape still works in the newly covered crate. Same two-file
+# shape as (hL2)/write_hazard_at (clean covered file first, so the scan set is
+# never empty and exit 2 can't fake a pass), with the annotation appended.
+# stage() is called explicitly: the gate is `git ls-files`-hermetic, so an
+# unstaged fixture would pass vacuously.
+rm -rf "$FIX/crates"
+mkdir -p "$FIX/crates/reify-fdm/src"
+printf 'pub fn covered_but_clean() {}\n' > "$FIX/crates/reify-fdm/src/lib.rs"
+mkdir -p "$FIX/crates/reify-constraints/src"
+printf '%s // nan-safe:allow — guarded upstream\n' "$HK_HAZARD" \
+    > "$FIX/crates/reify-constraints/src/solver.rs"
+stage
+assert "hM3: ...and // nan-safe:allow still clears a site in the newly covered crate" \
+    _exits_with 0 bash "$GATE" --repo-root "$FIX"
+
+# hM4/hM5 — REAL-TREE legs, mirroring (hK)'s and (hL3): both covered paths
+# still exist, so a crate split or module move fails loudly here instead of
+# silently hollowing this block out.
+assert "hM4: ...and crates/reify-constraints/src/solver.rs still exists as a tracked file in the real tree" \
+    git -C "$REPO_ROOT" ls-files --error-unmatch 'crates/reify-constraints/src/solver.rs'
+
+assert "hM5: ...and crates/reify-constraints/src/cpsat.rs still exists as a tracked file in the real tree" \
+    git -C "$REPO_ROOT" ls-files --error-unmatch 'crates/reify-constraints/src/cpsat.rs'
+
+# ===========================================================================
+# hN — the gate takes its lexer from the SIBLING scripts/lib_rust_production_view.sh
+# (task 6202), not a stale embedded copy. Proven behaviourally: a gate copy
+# beside a stub lib follows the stub, and a copy with no lib cannot scan.
+# ===========================================================================
+echo ""
+echo "--- (hN): the gate's lexer comes from the sibling shared lib ---"
+rm -rf "$FIX/crates"
+mkdir -p "$DET_TMP/stub-lib-scripts" "$DET_TMP/no-lib-scripts"
+# The historical raw-$0 view: no lexing and no test skipping.
+cat > "$DET_TMP/stub-lib-scripts/lib_rust_production_view.sh" <<'STUB'
+RUST_PRODUCTION_VIEW_AWK='{ code = $0; comment_tail = ""; c = code; n_open = gsub(/[{]/, "x", c); c = code; n_close = gsub(/[}]/, "x", c); depth += n_open - n_close }'
+STUB
+cp "$GATE" "$DET_TMP/stub-lib-scripts/"
+cp "$GATE" "$DET_TMP/no-lib-scripts/"
+HN_STUB_GATE="$DET_TMP/stub-lib-scripts/check-nan-safe-ordering.sh"
+HN_NOLIB_GATE="$DET_TMP/no-lib-scripts/check-nan-safe-ordering.sh"
+
+write_fixture <<'RS'
+/// avoid partial_cmp(...).unwrap_or(Ordering::Equal) here; use total_cmp
+fn s() {}
+RS
+stage
+assert "hN1: positive control — the real gate does not flag a doc-comment mention" \
+    _exits_with 0 bash "$GATE" --repo-root "$FIX"
+assert "hN1: a gate copy beside a raw-\$0 stub lib DOES flag it — the verdict follows the sibling lib" \
+    _exits_with 1 bash "$HN_STUB_GATE" --repo-root "$FIX"
+
+write_fixture <<'RS'
+pub fn nothing() {}
+RS
+stage
+assert "hN2: a gate copy with NO sibling lib exits 2 (could not scan), never 1" \
+    _exits_with 2 bash "$HN_NOLIB_GATE" --repo-root "$FIX"
+assert "hN2: ...and its stderr names lib_rust_production_view.sh" \
+    bash -c "bash '$HN_NOLIB_GATE' --repo-root '$FIX' 2>&1 1>/dev/null | grep -q 'lib_rust_production_view.sh'"
+assert "hN3: the lib resolves relative to the gate script, not the CWD (run from /)" \
+    _exits_with 0 bash -c "cd / && bash '$GATE' --repo-root '$FIX'"
 
 test_summary

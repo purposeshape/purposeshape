@@ -11,12 +11,11 @@
 //!
 //! All types and functions in this module are feature-gated behind
 //! `#[cfg(feature = "mesh-morph")]` (applied at the `pub mod mesh_boundary`
-//! declaration in `lib.rs`). The `#[cfg(has_gmsh)]`-gated orchestrating
-//! function `mesh_surface_to_volume_with_attribution` is additionally gated on
-//! `has_gmsh` because it calls `mesh_surface_to_volume_with_diagnostics` which
-//! only exists in the real FFI build.
+//! declaration in `lib.rs`). The orchestrating function
+//! `mesh_surface_to_volume_with_attribution` calls
+//! `mesh_surface_to_volume_with_diagnostics`, which drives the gmsh FFI.
 
-use reify_ir::{BoundaryAssociation, GeometryError, GeometryHandleId, Mesh, NodeAttachment, VolumeConnectivity, VolumeMesh};
+use reify_ir::{BoundaryAssociation, GeometryError, GeometryHandleId, Mesh, NodeAttachment, VolumeMesh};
 // `MeshInvariant` / `MeshViolationCounts` / `MeshWitness` compose the
 // #4876 watertightness preflight's `GeometryError::MeshContractViolation`.
 // Not re-exported at the `reify_ir` crate root (see
@@ -26,19 +25,16 @@ use reify_ir::{BoundaryAssociation, GeometryError, GeometryHandleId, Mesh, NodeA
 // `crates/reify-eval/tests/result_carried_topology.rs`).
 use reify_ir::geometry::{MeshInvariant, MeshViolationCounts, MeshWitness};
 
-// `ElementOrderTag` is only referenced inside `#[cfg(has_gmsh)]` functions
+// `ElementOrderTag` is referenced by the FFI-driving functions
 // (`mesh_surface_to_volume_with_attribution`, `run_meshing_with_entity_queries`).
-// `VolumeMesh` is moved to the unconditional import above: the struct field
-// `BoundaryAttributedReport::volume: VolumeMesh` must resolve in every build
-// mode (matches the `MeshSurfaceToVolumeReport` precedent in mesh_volume.rs).
-#[cfg(has_gmsh)]
 use reify_ir::ElementOrderTag;
-#[cfg(has_gmsh)]
 use std::borrow::Cow;
-#[cfg(has_gmsh)]
 use crate::{
-    CLASSIFY_CURVE_ANGLE, CLASSIFY_FEATURE_ANGLE,
     auto_size::AutoSizeConfig,
+    meshable_region::{
+        FEATURE_EDGE_CLASSIFY_ANGLES, TetReadback, build_meshable_region, read_back_tet_mesh,
+    },
+    mesh_size_scope::MeshSizeScope,
     mesh_volume::{compute_thickness_warnings, resolve_mesh_size},
     options::MeshingOptions,
     repair::{RepairConfig, repair_surface_mesh_with_correspondence},
@@ -177,7 +173,6 @@ pub struct BoundaryAttributedReport {
     /// Through-thickness under-resolution warnings from the post-stage.
     /// Empty when `thickness_cfg = None` or when no under-resolved regions
     /// were found.
-    #[cfg(has_gmsh)]
     pub through_thickness_warnings: Vec<ThroughThicknessWarning>,
 
     /// Per-node B-rep entity attribution for surface nodes of the volume mesh.
@@ -207,7 +202,7 @@ pub struct BoundaryAttributedReport {
 /// function's `# Stage order`). So in practice this now fails closed in two
 /// distinct scenarios rather than one:
 ///
-/// - The [`Mesh::validate`] check below still catches a GENUINE hole (e.g. a
+/// - The [`Mesh::check_mesh_contract`] check below still catches a GENUINE hole (e.g. a
 ///   face missing from the B-rep) that welding cannot fix — welding only
 ///   merges near-coincident vertex positions, it cannot fabricate a missing
 ///   triangle.
@@ -232,17 +227,17 @@ pub struct BoundaryAttributedReport {
 /// whenever the probe fails, so avoiding it would add API surface (plumbing
 /// the raw census through to the weld call site) for no measurable benefit.
 ///
-/// # Why weldedness, not just `validate`
+/// # Why weldedness, not just `check_mesh_contract`
 ///
 /// OCCT emits per-face vertex blocks (unwelded by design,
 /// `occt_wrapper.cpp:5847`): every corner shared by several faces is
 /// duplicated once per incident face. Such a surface is a fully valid,
 /// closed, consistently-wound 2-manifold on its POSITION-WELDED QUOTIENT
-/// topology, so [`Mesh::validate`] alone happily returns `Ok` on the RAW,
+/// topology, so [`Mesh::check_mesh_contract`] alone happily returns `Ok` on the RAW,
 /// unwelded index buffer — which is genuinely non-watertight (an open edge
 /// at every shared face-perimeter edge) and SIGSEGVs inside gmsh's FFI if
 /// handed in directly, a failure mode the caller's `Result`-based
-/// honest-degradation fallback cannot catch. `validate` alone cannot tell a
+/// honest-degradation fallback cannot catch. `check_mesh_contract` alone cannot tell a
 /// truly closed surface apart from one that is only closed on its welded
 /// quotient, which is exactly why this preflight adds the weldedness check.
 ///
@@ -253,11 +248,11 @@ pub struct BoundaryAttributedReport {
 ///
 /// # Checks (in order)
 ///
-/// 1. [`Mesh::validate`] — the producer obligations (finite coordinates,
+/// 1. [`Mesh::check_mesh_contract`] — the producer obligations (finite coordinates,
 ///    in-bounds indices, non-degenerate triangles, closed + consistently
 ///    wound on the welded quotient), bridged to a
 ///    [`GeometryError::MeshContractViolation`] naming kernel `"gmsh"` via
-///    [`reify_ir::geometry::MeshContractViolation::into_geometry_error`].
+///    [`reify_ir::geometry::GeometryError::from_mesh_violation`].
 /// 2. [`Mesh::weldedness`] — the CONSUMER-CAPABILITY axis: is the raw index
 ///    buffer already welded? If not, a raw (unwelded) directed-edge scan
 ///    ([`raw_open_edge_census`]) computes a truthful open-edge count and a
@@ -266,11 +261,11 @@ pub struct BoundaryAttributedReport {
 ///    dedicated "unwelded" variant; the raw surface genuinely has open
 ///    boundary edges, so `Closed` is the honest obligation to report.
 ///
-/// `tol` is forwarded to both `validate` and `weldedness` unchanged.
+/// `tol` is forwarded to both `check_mesh_contract` and `weldedness` unchanged.
 pub fn preflight_watertight_surface(surface: &Mesh, tol: f64) -> Result<(), GeometryError> {
     surface
-        .validate(tol)
-        .map_err(|violation| violation.into_geometry_error("gmsh"))?;
+        .check_mesh_contract(tol)
+        .map_err(|violation| GeometryError::from_mesh_violation("gmsh", violation))?;
 
     if !surface.weldedness(tol).raw_welded {
         let (open_edges, (u, v)) = raw_open_edge_census(surface);
@@ -343,7 +338,7 @@ pub fn raw_open_edge_census(surface: &Mesh) -> (usize, (u32, u32)) {
 }
 
 // ---------------------------------------------------------------------------
-// cfg(has_gmsh): mesh_surface_to_volume_with_attribution
+// mesh_surface_to_volume_with_attribution
 // ---------------------------------------------------------------------------
 
 /// Mesh a closed triangulated surface to a tetrahedral volume mesh, and
@@ -403,8 +398,7 @@ pub fn raw_open_edge_census(surface: &Mesh) -> (usize, (u32, u32)) {
 /// non-watertight, and stage 2's fail-closed net below would reject it —
 /// indistinguishable, from the caller's `Result` alone, from a genuinely
 /// open surface. Two things guard against this landing silently: the
-/// `has_gmsh`+`has_occt`-gated `occt_box_attributed_volume_preserves_face_attribution`
-/// conformance test
+/// `occt_box_attributed_volume_preserves_face_attribution` conformance test
 /// (`crates/reify-kernel-conformance/tests/occt_gmsh_attributed_conformance.rs`)
 /// exercises a REAL OCCT box tessellation end-to-end and asserts `Ok`, so it
 /// is the CI pin that goes red first if this empirical guarantee ever
@@ -431,7 +425,6 @@ pub fn raw_open_edge_census(surface: &Mesh) -> (usize, (u32, u32)) {
 /// 5. Entity-membership queries (`ffi::get_nodes_at_entity`).
 /// 6. Nearest-anchor matching → builds `BoundaryAssociation`.
 /// 7. `compute_thickness_warnings` post-stage.
-#[cfg(has_gmsh)]
 pub fn mesh_surface_to_volume_with_attribution(
     surface: &Mesh,
     options: &MeshingOptions,
@@ -558,7 +551,6 @@ pub fn mesh_surface_to_volume_with_attribution(
 /// purely topological check that cannot know whether a caller-supplied
 /// config would still change the output, so an explicit config is never
 /// silently dropped.
-#[cfg(has_gmsh)]
 fn surface_needs_weld(surface: &Mesh, repair_cfg: Option<RepairConfig>) -> bool {
     !(repair_cfg.is_none() && preflight_watertight_surface(surface, 0.0).is_ok())
 }
@@ -575,15 +567,15 @@ fn surface_needs_weld(surface: &Mesh, repair_cfg: Option<RepairConfig>) -> bool 
 /// deliberately mirrors the structure of `kernel_real.rs::mesh_to_volume`
 /// (acquiring `GMSH_LOCK`, calling the same FFI sequence) while adding the
 /// entity-membership queries between `mesh_generate(3)` and `ffi::clear()`.
-/// The existing `mesh_to_volume` function is left unchanged.
-#[cfg(has_gmsh)]
+/// It shares `mesh_to_volume`'s region builder and tet readback,
+/// `meshable_region::build_meshable_region` / `meshable_region::read_back_tet_mesh`,
+/// and arms the same [`crate::log_capture::LogCapture`].
 fn run_meshing_with_entity_queries(
     surface: &Mesh,
     options: &MeshingOptions,
     element_order: ElementOrderTag,
     attribution: &EntityAttribution,
 ) -> Result<(VolumeMesh, Vec<(u32, NodeAttachment)>), GeometryError> {
-    use std::collections::HashMap;
     use crate::{ffi, init};
 
     // --- Input validation (mirrors kernel_real.rs checks) ---
@@ -603,12 +595,21 @@ fn run_meshing_with_entity_queries(
         )));
     }
 
-    let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = init::lock()?;
     init::ensure_initialized();
+    // Declared after `_guard` so it drops first (Rust drops locals in reverse
+    // declaration order): its restore writes land while GMSH_LOCK is still
+    // held. Placed above the first `?` so every early return is covered, not
+    // only the success path. See `mesh_size_scope` for both directions.
+    let _size_scope = MeshSizeScope::entered(_guard.size_scope_witness())?;
     ffi::clear()?;
     ffi::option_set_number("General.Terminal", 0.0)?;
+    // gmsh's diagnosis now reaches only the capture; armed and dropped exactly
+    // as at `kernel_real::GmshKernel::mesh_to_volume`'s arm site (`log_capture`).
+    let log_capture = crate::log_capture::LogCapture::armed(&_guard);
 
-    // Mesh-size options
+    // Mesh-size options: this function's own deviation from the size defaults
+    // the scope just established, and dying with it.
     if let Some(s) = options.mesh_size
         && s > 0.0
     {
@@ -620,17 +621,10 @@ fn run_meshing_with_entity_queries(
     ffi::option_set_number("Mesh.Algorithm3D", 10.0)?;
 
     // Thread count
-    let num_threads: f64 = if options.deterministic {
-        1.0
-    } else {
-        match options.threads {
-            Some(t) => t as f64,
-            None => std::thread::available_parallelism()
-                .map(|n| n.get() as f64)
-                .unwrap_or(1.0),
-        }
-    };
-    ffi::option_set_number("General.NumThreads", num_threads)?;
+    ffi::option_set_number(
+        "General.NumThreads",
+        f64::from(options.resolved_num_threads()),
+    )?;
 
     // Element order
     let order_value: f64 = match element_order {
@@ -653,45 +647,44 @@ fn run_meshing_with_entity_queries(
     let tri_node_tags: Vec<u64> = surface.indices.iter().map(|&i| i as u64 + 1).collect();
     ffi::add_elements_2d(surf_tag, 2, &tri_tags, &tri_node_tags)?;
 
-    // Classify surfaces + create geometry.
-    //
-    // NOTE: this producer and `mesh_to_volume` now share ONE definition of the
-    // classify angles — [`CLASSIFY_FEATURE_ANGLE`] / [`CLASSIFY_CURVE_ANGLE`],
-    // defined in `kernel_real.rs` and re-exported from the crate root. Until
-    // #6200 `mesh_to_volume` passed FRAC_PI_2 (90°) here while this path passed
-    // FRAC_PI_4 (45°); consuming the constant removes the second definition, so
-    // the two producers cannot drift apart again.
-    //
-    // WHY the value must stay strictly below 90° (task 3591's finding, and
-    // #6200's root cause): a cube's dihedral angle is exactly 90° and gmsh's
-    // sharp-edge test is strictly-greater-than, so a 90° feature angle
-    // registers none of a box's own edges and fails to separate adjacent
-    // faces. gmsh then falls back to a topological split with no corner
-    // (dim-0) entities, which costs BOTH producers: attribution yields zero
-    // OnVertex attachments, and volume meshing hands HXT a region smaller than
-    // the solid (measured on a box: aabb fill 0.74, B-rep census
-    // dim0/dim1/dim2 = 4/4/2). At 45° the cube's 90° edges are safely above
-    // the threshold and corners, edges and faces are all recovered (census
-    // 8/14/8, fill 1.000000). See `tests/node_attachment_producer.rs` (signal
-    // test), `tests/classify_feature_angle.rs` (B-rep census guard),
-    // `tests/volume_fill_fraction.rs` (fill guard) and
-    // `tests/gmsh_classify_diagnostics.rs` (pinned re-meshing property).
-    ffi::classify_surfaces(CLASSIFY_FEATURE_ANGLE, 1, 1, CLASSIFY_CURVE_ANGLE, 0)?;
-    ffi::create_geometry(&[])?;
+    // Shared with `mesh_to_volume`, at the same angles; the classify-angle
+    // rationale lives with the builder.
+    build_meshable_region(
+        &_guard,
+        "mesh_surface_to_volume_with_attribution",
+        FEATURE_EDGE_CLASSIFY_ANGLES,
+    )
+    .map_err(|e| log_capture.annotate(e))?;
 
-    // Wrap in surface loop + volume
-    let surface_tags = ffi::get_entity_tags(2)?;
-    if surface_tags.is_empty() {
-        let _ = ffi::clear();
-        return Err(GeometryError::OperationFailed(
-            "gmsh produced no dim=2 entities after classify_surfaces+create_geometry".into(),
-        ));
-    }
-    let loop_tag = ffi::geo_add_surface_loop(&surface_tags)?;
-    let _vol_tag = ffi::geo_add_volume(&[loop_tag])?;
-    ffi::geo_synchronize()?;
+    // Via `init::mesh_generate_with_recovery`: the mesher is process-global, so
+    // a failure here must not outlive this call. See that function.
+    //
+    // Driven from `tests/mesher_poison_recovery.rs` by two disjoint closed
+    // cubes, which pass this entry point's watertight preflight and fail HXT
+    // in ~50 ms; those tests cover both the recovery and the single
+    // captured-log annotation. Outside both `log_capture` seams because it
+    // annotates its own failure — a seam over it would append the tail twice.
+    init::mesh_generate_with_recovery(&_guard, 3)?;
 
-    ffi::mesh_generate(3)?;
+    read_back_attributed_volume(&_guard, element_order, attribution)
+        .map_err(|e| log_capture.annotate(e))
+}
+
+/// Query gmsh's entity membership for the mesh just generated, read the volume
+/// mesh back out of the process-global model, and attribute its nodes to the
+/// caller's B-rep handles.
+///
+/// The [`crate::init::GmshGuard`] is an admission ticket only, as in
+/// `meshable_region::build_meshable_region`. Split out of
+/// [`run_meshing_with_entity_queries`] so this span's failures reach the
+/// caller's `LogCapture` at one seam.
+fn read_back_attributed_volume(
+    _guard: &crate::init::GmshGuard,
+    element_order: ElementOrderTag,
+    attribution: &EntityAttribution,
+) -> Result<(VolumeMesh, Vec<(u32, NodeAttachment)>), GeometryError> {
+    use crate::ffi;
+    use std::collections::HashMap;
 
     // -----------------------------------------------------------------------
     // Entity-membership queries (must happen BEFORE ffi::clear)
@@ -742,69 +735,11 @@ fn run_meshing_with_entity_queries(
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Read out the volume mesh (mirrors kernel_real.rs post-mesh readout)
-    // -----------------------------------------------------------------------
-
-    let (all_node_tags, coord_buf) = ffi::get_nodes_all()?;
-    if coord_buf.len() != all_node_tags.len() * 3 {
-        let _ = ffi::clear();
-        return Err(GeometryError::OperationFailed(format!(
-            "gmsh get_nodes_all stride mismatch: node_tags.len()={}, coord_buf.len()={}",
-            all_node_tags.len(),
-            coord_buf.len()
-        )));
-    }
-
-    let elem_type = match element_order {
-        ElementOrderTag::P1 => 4,
-        ElementOrderTag::P2 => 11,
-    };
-    let (_elem_tags, elem_node_tags) = ffi::get_elements_by_type(elem_type)?;
-    let nodes_per_elem: usize = match element_order {
-        ElementOrderTag::P1 => 4,
-        ElementOrderTag::P2 => 10,
-    };
-    if !elem_node_tags.len().is_multiple_of(nodes_per_elem) {
-        let _ = ffi::clear();
-        return Err(GeometryError::OperationFailed(format!(
-            "gmsh element stride mismatch: elem_node_tags.len()={} not multiple of {nodes_per_elem}",
-            elem_node_tags.len()
-        )));
-    }
-
-    // Sort by tag → assign local indices
-    let mut paired: Vec<(u64, [f64; 3])> = all_node_tags
-        .iter()
-        .copied()
-        .zip(coord_buf.chunks_exact(3))
-        .map(|(t, c)| (t, [c[0], c[1], c[2]]))
-        .collect();
-    paired.sort_by_key(|(t, _)| *t);
-
-    let mut tag_to_idx: HashMap<u64, u32> = HashMap::with_capacity(paired.len());
-    let mut vertices: Vec<f32> = Vec::with_capacity(paired.len() * 3);
-    for (idx, (tag, xyz)) in paired.iter().enumerate() {
-        let idx_u32 = u32::try_from(idx).map_err(|_| {
-            GeometryError::OperationFailed(format!(
-                "mesh has {} nodes, exceeding u32 limit",
-                paired.len()
-            ))
-        })?;
-        tag_to_idx.insert(*tag, idx_u32);
-        vertices.extend(xyz.iter().map(|&v| v as f32));
-    }
-
-    // Remap connectivity
-    let mut tet_indices: Vec<u32> = Vec::with_capacity(elem_node_tags.len());
-    for &tag in &elem_node_tags {
-        let idx = *tag_to_idx.get(&tag).ok_or_else(|| {
-            GeometryError::OperationFailed(format!(
-                "element references unknown node tag {tag}"
-            ))
-        })?;
-        tet_indices.push(idx);
-    }
+    let TetReadback { mesh, tag_to_idx } = read_back_tet_mesh(
+        _guard,
+        "mesh_surface_to_volume_with_attribution",
+        element_order,
+    )?;
 
     // Build node_tag → local_idx based attribution list
     let node_attribution: Vec<(u32, NodeAttachment)> = node_tag_to_attachment
@@ -816,18 +751,7 @@ fn run_meshing_with_entity_queries(
 
     let _ = ffi::clear();
 
-    Ok((
-        VolumeMesh {
-            vertices,
-            connectivity: VolumeConnectivity::Tet {
-                indices: tet_indices,
-                order: element_order,
-            },
-            normals: None,
-            boundary: None,
-        },
-        node_attribution,
-    ))
+    Ok((mesh, node_attribution))
 }
 
 // ---------------------------------------------------------------------------
@@ -917,11 +841,6 @@ mod tests {
     /// tie) and (b) emits exactly one WARN at
     /// `reify_kernel_gmsh::mesh_boundary` documenting the exclusion.
     fn assert_non_finite_candidate_excluded_and_warns(coord: f64) {
-        // Prime the callsite cache so per-test with_default subscribers see
-        // events even if a prior test thread hit the callsite with no
-        // subscriber active.
-        reify_test_support::prime_tracing_callsite_cache();
-
         let query = [0.0, 0.0, 0.0];
         let candidates = vec![
             (GeometryHandleId(1), [coord, 0.0, 0.0]),
@@ -972,8 +891,6 @@ mod tests {
     /// the nearer handle.
     #[test]
     fn all_finite_candidates_emit_no_warn() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         let query = [0.0, 0.0, 0.0];
         let candidates = vec![
             (GeometryHandleId(1), [0.1, 0.0, 0.0]),
@@ -1009,8 +926,6 @@ mod tests {
     /// a bad query anchor from a bad candidate anchor.
     #[test]
     fn non_finite_query_anchor_returns_none_and_warns() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         let query = [f64::NAN, 0.0, 0.0];
         let candidates = vec![
             (GeometryHandleId(1), [0.1, 0.0, 0.0]),
@@ -1059,8 +974,6 @@ mod tests {
     /// WARN.
     #[test]
     fn all_candidates_non_finite_returns_none_and_warns() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         let query = [0.0, 0.0, 0.0];
         let candidates = vec![(GeometryHandleId(1), [f64::NAN, 0.0, 0.0])];
         let tol_sq = 1.0;
@@ -1095,8 +1008,6 @@ mod tests {
     /// widespread corruption.
     #[test]
     fn n_excluded_counts_only_non_finite_candidates() {
-        reify_test_support::prime_tracing_callsite_cache();
-
         let query = [0.0, 0.0, 0.0];
         let candidates = vec![
             (GeometryHandleId(1), [f64::NAN, 0.0, 0.0]),
@@ -1137,11 +1048,11 @@ mod tests {
     //    §9 NEAR-TERM preflight leaf; INV-GEO-1) ─────────────────────────────
     //
     // These fixtures hand-rebuild the shapes of the private
-    // `reify_ir::geometry::tests::{tetra_positions,tetra_faces,
+    // `reify_ir::geometry::mesh::tests::{tetra_positions,tetra_faces,
     // welded_tetra_mesh,per_face_block_tetra_mesh}` fixtures (a different
     // crate's private test module, not reusable here) so
     // `preflight_watertight_surface` — a pure fn with no gmsh/OCCT
-    // dependency — can be unit-tested in the fast stub build.
+    // dependency — can be unit-tested without driving gmsh.
 
     /// V0=(0,0,0) V1=(1,0,0) V2=(0,1,0) V3=(0,0,1) — a minimal outward-wound
     /// closed tetrahedron shared by the preflight tests below.
@@ -1176,7 +1087,7 @@ mod tests {
     /// corner duplicated per incident face), mirroring OCCT's per-face
     /// tessellation output (occt_wrapper.cpp:5847), which is unwelded by
     /// design. Closed + consistently wound on the position-welded quotient
-    /// (`Mesh::validate` accepts it) while `weldedness().raw_welded` is
+    /// (`Mesh::check_mesh_contract` accepts it) while `weldedness().raw_welded` is
     /// `false` on the raw index buffer the gmsh attributed producer
     /// actually consumes.
     fn per_face_block_tetra_mesh() -> Mesh {
@@ -1196,7 +1107,7 @@ mod tests {
     }
 
     /// An unwelded-but-quotient-closed surface must be rejected: the raw
-    /// per-face-block tetra passes `Mesh::validate` (closed on the welded
+    /// per-face-block tetra passes `Mesh::check_mesh_contract` (closed on the welded
     /// quotient) but fails `weldedness().raw_welded`, so the preflight must
     /// report a `Closed` violation with a truthful nonzero open-edge count
     /// — the raw watertightness signal the gmsh SIGSEGV actually trips on.
@@ -1240,7 +1151,7 @@ mod tests {
         );
     }
 
-    /// The `Mesh::validate` bridge must run BEFORE the weldedness gate: a
+    /// The `Mesh::check_mesh_contract` bridge must run BEFORE the weldedness gate: a
     /// raw-welded mesh (which the weldedness check alone would accept)
     /// carrying a non-finite vertex coordinate must still be rejected, and
     /// with the `Finite` invariant the weldedness gate itself can never
@@ -1260,7 +1171,7 @@ mod tests {
                 assert_eq!(
                     invariant,
                     MeshInvariant::Finite,
-                    "validate() must be checked first, ahead of weldedness"
+                    "check_mesh_contract() must be checked first, ahead of weldedness"
                 );
             }
             other => panic!("expected GeometryError::MeshContractViolation, got {other:?}"),
@@ -1355,7 +1266,7 @@ mod tests {
     // NON-DEFAULT `RepairConfig` (e.g. a coarser `vertex_merge_epsilon`)
     // through the real gmsh FFI pipeline in
     // `mesh_surface_to_volume_with_attribution` end-to-end — closing that
-    // gap needs a `has_gmsh` integration test in
+    // gap needs an integration test in
     // `crates/reify-kernel-gmsh/tests/mesh_surface_to_volume_attributed.rs`,
     // outside this amendment pass's locked scope (`src/mesh_boundary.rs`,
     // `src/repair.rs` only); left for the next review cycle / a follow-up
@@ -1363,7 +1274,6 @@ mod tests {
 
     /// `repair_cfg = None` on an already-watertight surface: the RAW-surface
     /// probe succeeds, so the weld is skipped.
-    #[cfg(has_gmsh)]
     #[test]
     fn surface_needs_weld_skips_already_watertight_surface_when_cfg_is_none() {
         let mesh = welded_tetra_mesh();
@@ -1378,7 +1288,6 @@ mod tests {
     /// review flagged as untested — pins that an explicit config is never
     /// silently dropped just because the raw surface already happens to be
     /// closed.
-    #[cfg(has_gmsh)]
     #[test]
     fn surface_needs_weld_always_welds_explicit_cfg_even_on_watertight_surface() {
         let mesh = welded_tetra_mesh();
@@ -1393,7 +1302,6 @@ mod tests {
     /// An unwelded (per-face-block) surface must weld regardless of
     /// `repair_cfg` — negative control confirming `None` does not ALSO
     /// short-circuit when the probe genuinely fails.
-    #[cfg(has_gmsh)]
     #[test]
     fn surface_needs_weld_welds_unwelded_surface_regardless_of_cfg() {
         let mesh = per_face_block_tetra_mesh();

@@ -5,14 +5,14 @@ use std::sync::OnceLock;
 
 use reify_core::diagnostics::{DiagnosticCode, SourceSpan};
 use reify_core::dimension::DimensionVector;
+use crate::direction::UnitVec3;
 use crate::expr::CompiledExpr;
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 use crate::persistent::PersistentMap;
-use crate::structure_registry::StructureTypeId;
+use crate::structure_type_id::StructureTypeId;
 use reify_core::ty::SelectorKind;
-use crate::geometry::Role;
-use crate::geometry::FeatureId; // task 4808 / P1 γ: Value::Feature wraps FeatureId
+use crate::geometry_id::{FeatureId, Role};
 
 // ── Float ordering strategy ───────────────────────────────────────────────────
 //
@@ -109,7 +109,9 @@ pub struct SampledField {
     pub axis_grids: Vec<Vec<f64>>,
     /// Interpolation method declared in `interpolation = …` config.
     pub interpolation: InterpolationKind,
-    /// Flat row-major data values (in SI units).  Length must equal the
+    /// Flat data values (in SI units), axis 0 outermost and the last axis
+    /// fastest: for `Regular3D`, node `(i, j, k)` is `data[i*nj*nk + j*nk + k]`
+    /// as [`SampledField::flat_index_3d`] defines.  Length must equal the
     /// product `axis_grids[0].len() * axis_grids[1].len() * …`.
     pub data: Vec<f64>,
     /// Once-per-session OOB warning suppression flag.  Atomic so concurrent
@@ -130,17 +132,8 @@ pub struct SampledField {
 }
 
 impl SampledField {
-    /// Returns `true` if all spatial-geometry fields of `self` and `other` are
-    /// bit-identical, i.e. the two fields sample the same physical grid.
-    ///
-    /// ## Relationship to `PartialEq`
-    ///
-    /// This is a strict subset of `SampledField::PartialEq`: it compares every
-    /// field that `PartialEq` compares **except** `data` (the value payload,
-    /// compared element-wise with tolerance by callers) and `oob_emitted` (a
-    /// runtime-mutability slot deliberately excluded from all equality/ordering
-    /// impls).  When only grid geometry matters — regardless of what data values
-    /// happen to be stored at those coordinates — use this method.
+    /// [`SampledField::same_grid`] plus `name` equality: the two fields carry
+    /// the same name on the same physical grid, whatever data they hold.
     ///
     /// ## `#[doc(hidden)]` rationale
     ///
@@ -148,55 +141,9 @@ impl SampledField {
     /// significance filter, lives in a downstream crate.  It is `#[doc(hidden)]`
     /// because it is an internal contract between the two crates and is not part
     /// of `SampledField`'s stable public API.
-    ///
-    /// ## Bit-equality rationale
-    ///
-    /// Float fields (`bounds_min`, `bounds_max`, `spacing`, `axis_grids`) are
-    /// compared with `to_bits()` to match the behaviour of `PartialEq`.  This
-    /// means `+0.0` and `-0.0` compare as **different** (a grid spec that
-    /// switches sign on a spacing entry is a physically distinct grid even
-    /// though the two values are numerically equal under `f64::PartialEq`).
-    /// Same-bit-pattern NaN values compare as equal.
     #[doc(hidden)]
     pub fn grid_metadata_eq(&self, other: &Self) -> bool {
-        // Destructure `self` so that adding a new field to `SampledField`
-        // without updating this method produces a compile error.  `data` and
-        // `oob_emitted` are bound to `_` because they are intentionally
-        // excluded from the geometry-only comparison.
-        let Self {
-            name,
-            kind,
-            bounds_min,
-            bounds_max,
-            spacing,
-            axis_grids,
-            interpolation,
-            data: _,
-            oob_emitted: _,
-        } = self;
-        if name != &other.name || kind != &other.kind || interpolation != &other.interpolation {
-            return false;
-        }
-        let vecs_bit_eq = |xs: &[f64], ys: &[f64]| -> bool {
-            xs.len() == ys.len()
-                && xs
-                    .iter()
-                    .zip(ys.iter())
-                    .all(|(x, y)| x.to_bits() == y.to_bits())
-        };
-        if !vecs_bit_eq(bounds_min, &other.bounds_min)
-            || !vecs_bit_eq(bounds_max, &other.bounds_max)
-            || !vecs_bit_eq(spacing, &other.spacing)
-        {
-            return false;
-        }
-        if axis_grids.len() != other.axis_grids.len() {
-            return false;
-        }
-        axis_grids
-            .iter()
-            .zip(other.axis_grids.iter())
-            .all(|(ag, bg)| vecs_bit_eq(ag, bg))
+        self.same_grid(other) && self.name == other.name
     }
 }
 
@@ -224,46 +171,16 @@ impl Clone for SampledField {
 }
 
 impl PartialEq for SampledField {
-    /// Compares all semantic content fields. Excludes `oob_emitted` because
-    /// it is a runtime-mutability slot, NOT semantic content.
+    /// [`SampledField::grid_metadata_eq`] plus bit-equal `data`. Excludes
+    /// `oob_emitted` because it is a runtime-mutability slot, NOT semantic
+    /// content.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.kind == other.kind
-            && self.bounds_min.len() == other.bounds_min.len()
-            && self
-                .bounds_min
-                .iter()
-                .zip(other.bounds_min.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            && self.bounds_max.len() == other.bounds_max.len()
-            && self
-                .bounds_max
-                .iter()
-                .zip(other.bounds_max.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            && self.spacing.len() == other.spacing.len()
-            && self
-                .spacing
-                .iter()
-                .zip(other.spacing.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            && self.axis_grids.len() == other.axis_grids.len()
-            && self
-                .axis_grids
-                .iter()
-                .zip(other.axis_grids.iter())
-                .all(|(a, b)| {
-                    a.len() == b.len()
-                        && a.iter()
-                            .zip(b.iter())
-                            .all(|(x, y)| x.to_bits() == y.to_bits())
-                })
-            && self.interpolation == other.interpolation
+        self.grid_metadata_eq(other)
             && self.data.len() == other.data.len()
             && self
                 .data
                 .iter()
-                .zip(other.data.iter())
+                .zip(&other.data)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
     }
 }
@@ -422,7 +339,7 @@ pub struct GeometryHandleRef {
     pub upstream_values_hash: [u8; 32],
     /// `None` = symbolic/unrealized (eval-path mint, task #4652).
     /// `Some(id)` = live session-scoped kernel handle (build/realize path).
-    pub kernel_handle: Option<crate::geometry::GeometryHandleId>,
+    pub kernel_handle: Option<crate::geometry_id::GeometryHandleId>,
 }
 
 impl PartialEq for GeometryHandleRef {
@@ -458,7 +375,8 @@ impl GeometryHandleRef {
 ///
 /// `Named` / `All` accept any [`SelectorKind`].
 /// `ByNormal` / `ByArea` require [`SelectorKind::Face`].
-/// `ByLength` / `ByHeight` / `ByParallel` require [`SelectorKind::Edge`].
+/// `ByLength` / `ByHeight` / `ByParallel` / `BoundaryOfFacesByNormal` /
+/// `ByConvexity` require [`SelectorKind::Edge`].
 /// `ByRole` requires the kind implied by its [`Role`] (MidSurfaceFace → Face,
 /// MidSurfaceEdge → Edge; any other role accepts any kind).
 #[derive(Clone, Debug, PartialEq)]
@@ -477,6 +395,15 @@ pub enum LeafQuery {
     ByHeight { z_m: f64, tol_m: f64 },
     /// Select edges parallel to `axis` within `tol_rad`.
     ByParallel { axis: [f64; 3], tol_rad: f64 },
+    /// Select the edges bounding the region of faces whose outward normal is
+    /// within `tol_rad` of `dir` (task 5202: `top_edges` / `bottom_edges`):
+    /// every edge with an ancestor face in that region, unless it has two or
+    /// more ancestors and all lie in the region (it is then interior to it).
+    BoundaryOfFacesByNormal { dir: [f64; 3], tol_rad: f64 },
+    /// Select the edges of a solid whose dihedral class is `convexity`
+    /// (task 5202: `convex_edges` / `concave_edges`). Edges whose two faces
+    /// meet within `tol_rad` of tangent belong to neither class.
+    ByConvexity { convexity: EdgeConvexity, tol_rad: f64 },
     /// Select elements carrying a derived-geometry [`Role`] attribute in the
     /// realized body's `TopologyAttributeTable` (task 4536). The motivating
     /// case is `mid_surface(body)` → `ByRole(Role::MidSurfaceFace)`, which
@@ -493,10 +420,10 @@ pub enum LeafQuery {
     ByPerpendicular { axis: [f64; 3], tol_rad: f64 },
     /// Select faces whose underlying surface is of the given kind (Plane,
     /// Cylinder, …).  Requires [`SelectorKind::Face`].
-    BySurfaceKind(crate::geometry::FaceSurfaceKind),
+    BySurfaceKind(crate::geometry_id::FaceSurfaceKind),
     /// Select edges whose underlying curve is of the given kind (Line,
     /// Circle, …).  Requires [`SelectorKind::Edge`].
-    ByCurveKind(crate::geometry::EdgeCurveKind),
+    ByCurveKind(crate::geometry_id::EdgeCurveKind),
     /// Select the element(s) extreme along an axis by AABB bound.  Kind-agnostic
     /// (`required_kind() == None`) so a future `edges_extremal_by_*` reuses the
     /// variant: resolution extracts sub-shapes of the selector's kind, then
@@ -525,11 +452,32 @@ pub enum LeafQuery {
     CreatedByFeature(FeatureId),
     /// Select the **faces split by** the feature identified by `FeatureId`
     /// — i.e. `TopologyAttributeTable` entries whose `mod_history` contains a
-    /// [`crate::geometry::ModEntry`] with `splitting_feature_id` equal to the
+    /// [`crate::geometry_id::ModEntry`] with `splitting_feature_id` equal to the
     /// given id (`split_by_feature(solid, f)`, PRD §β/D2). Requires
     /// [`SelectorKind::Face`] — same D2 Face-only discipline and deferred
     /// kind-parametric extension as [`Self::CreatedByFeature`].
     SplitByFeature(FeatureId),
+}
+
+/// Dihedral class of an edge between two faces of a solid (task 5202):
+/// convex where the solid's interior angle at the edge is below π, concave
+/// where it is above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeConvexity {
+    Convex,
+    Concave,
+}
+
+impl EdgeConvexity {
+    /// Frozen content-hash byte — an explicit per-variant discriminant, never
+    /// derived from `Debug` or declaration order, so a rename cannot change a
+    /// cached selector's hash (same contract as `Role::content_hash_bytes`).
+    fn content_hash_byte(self) -> u8 {
+        match self {
+            EdgeConvexity::Convex => 0,
+            EdgeConvexity::Concave => 1,
+        }
+    }
 }
 
 impl LeafQuery {
@@ -543,6 +491,8 @@ impl LeafQuery {
             LeafQuery::ByLength { .. }
             | LeafQuery::ByHeight { .. }
             | LeafQuery::ByParallel { .. }
+            | LeafQuery::BoundaryOfFacesByNormal { .. }
+            | LeafQuery::ByConvexity { .. }
             | LeafQuery::ByCurveKind(_) => Some(SelectorKind::Edge),
             // Attribute-role leaf (task 4536): the role implies the kind so
             // K1 kind-closure rejects e.g. an Edge selector carrying a
@@ -780,8 +730,8 @@ impl SelectorValue {
         // on task 4536), the byte is an explicit frozen mapping — NOT the derived
         // `Debug`/`as`-cast discriminant — so reordering or renaming an enum
         // variant cannot silently change a cached selector's content hash.
-        fn surface_kind_byte(k: crate::geometry::FaceSurfaceKind) -> u8 {
-            use crate::geometry::FaceSurfaceKind as K;
+        fn surface_kind_byte(k: crate::geometry_id::FaceSurfaceKind) -> u8 {
+            use crate::geometry_id::FaceSurfaceKind as K;
             match k {
                 K::Plane => 0,
                 K::Cylinder => 1,
@@ -794,8 +744,8 @@ impl SelectorValue {
                 K::Other => 8,
             }
         }
-        fn curve_kind_byte(k: crate::geometry::EdgeCurveKind) -> u8 {
-            use crate::geometry::EdgeCurveKind as K;
+        fn curve_kind_byte(k: crate::geometry_id::EdgeCurveKind) -> u8 {
+            use crate::geometry_id::EdgeCurveKind as K;
             match k {
                 K::Line => 0,
                 K::Circle => 1,
@@ -905,6 +855,25 @@ impl SelectorValue {
                 }
                 LeafQuery::SplitByFeature(fid) => {
                     ContentHash::of(&[14u8]).combine(ContentHash::of(&fid.content_hash_bytes()))
+                }
+                // Task 5202: fresh tag byte 15 (0–14 taken above). FROZEN —
+                // never renumber. Same payload layout as ByParallel.
+                LeafQuery::BoundaryOfFacesByNormal { dir, tol_rad } => {
+                    let mut buf = [0u8; 33]; // 1 + 4×8
+                    buf[0] = 15;
+                    buf[1..9].copy_from_slice(&nan_bits(dir[0]).to_le_bytes());
+                    buf[9..17].copy_from_slice(&nan_bits(dir[1]).to_le_bytes());
+                    buf[17..25].copy_from_slice(&nan_bits(dir[2]).to_le_bytes());
+                    buf[25..33].copy_from_slice(&nan_bits(*tol_rad).to_le_bytes());
+                    ContentHash::of(&buf)
+                }
+                // Task 5202: fresh tag byte 16. FROZEN — never renumber.
+                LeafQuery::ByConvexity { convexity, tol_rad } => {
+                    let mut buf = [0u8; 10]; // 1 + 1 + 8
+                    buf[0] = 16;
+                    buf[1] = convexity.content_hash_byte();
+                    buf[2..10].copy_from_slice(&nan_bits(*tol_rad).to_le_bytes());
+                    ContentHash::of(&buf)
                 }
             }
         }
@@ -1143,7 +1112,7 @@ pub enum Value {
         body: Box<CompiledExpr>,
         captures: ValueMap,
     },
-    /// Rank-r tensor: recursive nesting of Vec<Value> (innermost elements are scalars).
+    /// Rank-r tensor: recursive nesting of `Vec<Value>` (innermost elements are scalars).
     Tensor(Vec<Value>),
     /// Geometric point with n components (all sharing the same dimension).
     Point(Vec<Value>),
@@ -1162,12 +1131,14 @@ pub enum Value {
         y: f64,
         z: f64,
     },
-    /// Coordinate frame: an origin point and a basis orientation.
+    /// Coordinate frame: an origin point and a basis orientation. The origin is a
+    /// `Point3<Length>` (RULING #6089).
     Frame {
         origin: Box<Value>,
         basis: Box<Value>,
     },
     /// Rigid-body transformation: a rotation (Orientation) and a translation (Vector).
+    /// The translation is a `Vector3<Length>` — a displacement (RULING #6089).
     Transform {
         rotation: Box<Value>,
         translation: Box<Value>,
@@ -1182,12 +1153,11 @@ pub enum Value {
         origin: Box<Value>,
         direction: Box<Value>,
     },
-    /// Dimensionless 3D unit vector; distinct from Vector3<Length> and Orientation.
-    ///
-    /// Stores three inline dimensionless components (assumed unit-normalized),
-    /// mirroring [`Value::Orientation`]'s inline-float layout. Produced by datum
-    /// projections (`axis.dir`, `plane.normal`, `frame.x/.y/.z`).
-    Direction { x: f64, y: f64, z: f64 },
+    /// Finite, dimensionless, unit, signed 3-vector. Unit length is enforced by
+    /// `UnitVec3`'s only constructor (direction-typing C2). Distinct from
+    /// `Vector3<Length>` and Orientation. Produced by datum projections
+    /// (`axis.dir`, `plane.normal`, `frame.x/.y/.z`).
+    Direction(UnitVec3),
     /// 3D axis-aligned bounding box: min and max corner Point3 values.
     BoundingBox {
         min: Box<Value>,
@@ -1215,9 +1185,11 @@ pub enum Value {
     SampledField(SampledField),
     /// Instance of a `structure def` (e.g. `Steel_AISI_1045()`).
     ///
-    /// `type_id` is an opaque per-Engine handle into the
-    /// [`StructureRegistry`](crate::StructureRegistry) side-table (declared
-    /// trait bounds, source span, field layout). `type_name` and `version`
+    /// `type_id` is a placeholder that carries no identity: side-table reads
+    /// (declared trait bounds, source span, field layout) resolve by
+    /// `type_name` through
+    /// [`StructureRegistry::meta_for`](crate::StructureRegistry::meta_for).
+    /// `type_name` and `version`
     /// are carried inline so that [`content_hash`](Value::content_hash) — a
     /// pure function with no registry access — can compose a cache key that
     /// is stable across Engine restarts (PRD §5: key on *name*, never the
@@ -1238,11 +1210,12 @@ pub enum Value {
     GeometryHandle {
         realization_ref: reify_core::identity::RealizationNodeId,
         upstream_values_hash: [u8; 32],
-        kernel_handle: Option<crate::geometry::GeometryHandleId>,
+        kernel_handle: Option<crate::geometry_id::GeometryHandleId>,
     },
     /// General 3D affine map x ↦ linear·x + translation.
     ///
-    /// `linear` is dimensionless row-major 3×3; `translation` carries Length (meters).
+    /// `linear` is dimensionless row-major 3×3; `translation` carries Length (meters),
+    /// per RULING #6089.
     /// Stored inline (no `Box<Value>`) because the shape is fixed at 9+3 f64s.
     AffineMap {
         linear: [[f64; 3]; 3],
@@ -1315,6 +1288,22 @@ impl<'a> MaterializedAnnotation<'a> {
 }
 
 impl StructureInstanceData {
+    /// An instance minted without registry access, at version 1 and carrying
+    /// [`StructureTypeId::REGISTRY_FREE`]. Its id carries no identity: resolve
+    /// the structure by `type_name` through
+    /// [`StructureRegistry::meta_for`](crate::StructureRegistry::meta_for).
+    pub fn registry_free(
+        type_name: impl Into<String>,
+        fields: PersistentMap<String, Value>,
+    ) -> Self {
+        Self {
+            type_id: StructureTypeId::REGISTRY_FREE,
+            type_name: type_name.into(),
+            version: 1,
+            fields,
+        }
+    }
+
     /// Look up the materialized overlay for annotation `name`.
     ///
     /// Returns `None` when no overlay exists for that annotation
@@ -1499,6 +1488,20 @@ fn user_fields(data: &StructureInstanceData) -> impl Iterator<Item = (&String, &
     })
 }
 
+/// ` { name: value, … }` for an enum payload in stored order, or "" for a unit variant.
+/// Stored order is the variant's declaration order, kept on purpose: structure
+/// instances display their fields sorted by name instead.
+fn enum_payload_suffix(payload: &[(String, Value)], render: impl Fn(&Value) -> String) -> String {
+    if payload.is_empty() {
+        return String::new();
+    }
+    let fields: Vec<String> = payload
+        .iter()
+        .map(|(name, value)| format!("{name}: {}", render(value)))
+        .collect();
+    format!(" {{ {} }}", fields.join(", "))
+}
+
 /// Normalize range inclusivity flags: force `inclusive=false` when the
 /// corresponding bound is `None` (unbounded endpoint cannot be inclusive).
 fn normalize_range_flags<T>(
@@ -1663,7 +1666,7 @@ impl Value {
                 .unwrap_or(DimensionVector::DIMENSIONLESS),
             Value::Frame { .. } => DimensionVector::DIMENSIONLESS,
             // Direction is a dimensionless unit vector.
-            Value::Direction { .. } => DimensionVector::DIMENSIONLESS,
+            Value::Direction(_) => DimensionVector::DIMENSIONLESS,
             _ => DimensionVector::DIMENSIONLESS,
         }
     }
@@ -1923,22 +1926,14 @@ impl Value {
                     .combine(origin.content_hash())
                     .combine(direction.content_hash())
             }
-            Value::Direction { x, y, z } => {
-                // tag=30; NaN canonicalization for all 3 components (mirrors
-                // Orientation) → collapses NaN payload differences (see method doc
-                // invariant exception).
-                let canon = |v: &f64| -> u64 {
-                    if v.is_nan() {
-                        f64::NAN.to_bits()
-                    } else {
-                        v.to_bits()
-                    }
-                };
+            Value::Direction(u) => {
+                // tag=30; UnitVec3 holds no NaN, so plain bits suffice.
+                let [x, y, z] = u.components();
                 let mut buf = [0u8; 25];
                 buf[0] = 30;
-                buf[1..9].copy_from_slice(&canon(x).to_le_bytes());
-                buf[9..17].copy_from_slice(&canon(y).to_le_bytes());
-                buf[17..25].copy_from_slice(&canon(z).to_le_bytes());
+                buf[1..9].copy_from_slice(&x.to_bits().to_le_bytes());
+                buf[9..17].copy_from_slice(&y.to_bits().to_le_bytes());
+                buf[17..25].copy_from_slice(&z.to_bits().to_le_bytes());
                 ContentHash::of(&buf)
             }
             Value::BoundingBox { min, max } => {
@@ -2287,7 +2282,7 @@ impl Value {
             Value::Transform { .. } => None,
             Value::Plane { .. } => Some(Type::Plane),
             Value::Axis { .. } => Some(Type::Axis),
-            Value::Direction { .. } => Some(Type::Direction),
+            Value::Direction(_) => Some(Type::Direction),
             Value::BoundingBox { .. } => Some(Type::BoundingBox),
             Value::Range { lower, upper, .. } => {
                 let bound = lower.as_ref().or(upper.as_ref())?;
@@ -2317,6 +2312,72 @@ impl Value {
     /// domain classification (Bool).
     pub fn is_domain_logical_leaf(&self) -> bool {
         matches!(self, Value::Bool(_))
+    }
+
+    /// The bare discriminant name for this value's variant (e.g. `"Scalar"`,
+    /// `"BoundingBox"`), with NO payload interpolated.
+    ///
+    /// This is the single source of truth for `Value`'s variant-name table:
+    /// `ri_literal`'s `.ri`-serializer rejection text and
+    /// `reify_constraints::value_kind_label` both delegate here rather than
+    /// spelling out their own copy of this match (task #6466).
+    ///
+    /// Deliberately a fixed `&'static str` per variant rather than
+    /// `{value:?}`: a `SampledField` or `Matrix` payload could be enormous,
+    /// and this string reaches user-facing surfaces — an MCP rejection error
+    /// from the serializer, a constraint diagnostic from the checker.
+    ///
+    /// **EXHAUSTIVE BY CONSTRUCTION — do not add a `_` arm.** A catch-all is
+    /// not a tidiness question here: it would collapse to one useless name
+    /// exactly the values a caller is most likely to be holding (a
+    /// `Direction`, a `Frame`, a `Range`), and would let a newly added
+    /// variant degrade silently instead of failing to compile. Listing every
+    /// variant makes the compiler the guard — the same shape
+    /// [`Value::format_hover`] already uses.
+    ///
+    /// That compile error fires **here only**. A delegating call site that
+    /// carries its own catch-all — `value_kind_label`'s
+    /// `other => other.kind_name()` — silently inherits a new variant's bare
+    /// name instead. So when a new variant carries a payload worth
+    /// interpolating (the way that function enriches `Scalar<{dimension}>`
+    /// and `Enum<{type_name}>`), review those call sites by hand: nothing
+    /// will prompt you. The name table itself is pinned variant-by-variant
+    /// by `kind_name_is_pinned_for_every_variant` in this file's tests.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Value::Bool(_) => "Bool",
+            Value::Int(_) => "Int",
+            Value::Real(_) => "Real",
+            Value::String(_) => "String",
+            Value::Scalar { .. } => "Scalar",
+            Value::Enum { .. } => "Enum",
+            Value::List(_) => "List",
+            Value::Set(_) => "Set",
+            Value::Map(_) => "Map",
+            Value::Option(_) => "Option",
+            Value::Field { .. } => "Field",
+            Value::Lambda { .. } => "Lambda",
+            Value::Tensor(_) => "Tensor",
+            Value::Point(_) => "Point",
+            Value::Vector(_) => "Vector",
+            Value::Complex { .. } => "Complex",
+            Value::Orientation { .. } => "Orientation",
+            Value::Frame { .. } => "Frame",
+            Value::Transform { .. } => "Transform",
+            Value::Plane { .. } => "Plane",
+            Value::Axis { .. } => "Axis",
+            Value::Direction(_) => "Direction",
+            Value::BoundingBox { .. } => "BoundingBox",
+            Value::Range { .. } => "Range",
+            Value::Matrix(_) => "Matrix",
+            Value::SampledField(_) => "SampledField",
+            Value::StructureInstance(_) => "StructureInstance",
+            Value::GeometryHandle { .. } => "GeometryHandle",
+            Value::AffineMap { .. } => "AffineMap",
+            Value::Selector(_) => "Selector",
+            Value::Feature(_) => "Feature",
+            Value::Undef => "Undef",
+        }
     }
 
     /// Format this value for user-friendly display (e.g., hover tooltips).
@@ -2358,7 +2419,14 @@ impl Value {
                     format!("{si_value} {unit}")
                 }
             }
-            Value::Enum { type_name, variant, .. } => format!("{type_name}::{variant}"),
+            Value::Enum {
+                type_name,
+                variant,
+                payload,
+            } => format!(
+                "{type_name}::{variant}{}",
+                enum_payload_suffix(payload, Value::format_hover)
+            ),
             Value::List(items) => {
                 let inner: Vec<String> = items.iter().map(Value::format_hover).collect();
                 format!("[{}]", inner.join(", "))
@@ -2456,7 +2524,8 @@ impl Value {
                     direction.format_hover()
                 )
             }
-            Value::Direction { x, y, z } => {
+            Value::Direction(u) => {
+                let [x, y, z] = u.components();
                 format!("Direction(x={x}, y={y}, z={z})")
             }
             Value::BoundingBox { min, max } => {
@@ -2536,7 +2605,12 @@ impl Value {
             Value::Real(r) => format_display_number(*r),
             Value::Bool(b) => b.to_string(),
             Value::String(s) => s.clone(),
-            Value::Enum { variant, .. } => variant.clone(),
+            Value::Enum {
+                variant, payload, ..
+            } => format!(
+                "{variant}{}",
+                enum_payload_suffix(payload, Value::format_display)
+            ),
             Value::List(items) => {
                 let strs: Vec<String> = items.iter().map(|v| v.format_display()).collect();
                 format!("[{}]", strs.join(", "))
@@ -2611,8 +2685,9 @@ impl Value {
                     direction.format_display()
                 )
             }
-            Value::Direction { x, y, z } => {
-                format!("direction({}, {}, {})", x, y, z)
+            Value::Direction(u) => {
+                let [x, y, z] = u.components();
+                format!("dir({}, {}, {})", x, y, z)
             }
             Value::BoundingBox { min, max } => {
                 format!("bbox({}, {})", min.format_display(), max.format_display())
@@ -2713,7 +2788,7 @@ impl Value {
     /// Format this value for GUI display, returning `(formatted_value, unit_string)`.
     ///
     /// Unlike [`format_hover`](Value::format_hover) which shows raw SI values,
-    /// this method converts to standard engineering display units (mm, deg, mm², mm³)
+    /// this method converts to standard engineering display units (mm, deg, mm^2, mm^3)
     /// via [`DimensionVector::to_display_units`].
     pub fn format_display_pair(&self) -> (String, String) {
         match self {
@@ -3022,8 +3097,16 @@ fn superscript_exponent(exponent: i32) -> String {
 /// sig-fig/trailing-zero convention as a plain one.
 ///
 /// ASCII `4.2e-3` was considered and declined: §5c's worked example shows the
-/// `×10ⁿ` form, and this crate already emits Unicode in display strings
-/// (`mm²`, `mm³`, `kg/m³`, `kg·m^-3`).
+/// `×10ⁿ` form, and this crate still emits Unicode in display strings — the
+/// composed `Display` fallback keeps its U+00B7 separator (`kg·m^-3`), which
+/// contract C2 accepts because an arbitrary `DimensionVector` has no finite
+/// enumeration to curate.
+///
+/// Task λ (#5788) ASCII-normalized the finite curated LABEL tables (`mm²`,
+/// `mm³`, `kg/m³` are now `mm^2`, `mm^3`, `kg/m^3`) but deliberately left this
+/// formatter alone, per PRD §10: it formats the NUMBER, not the unit, so there
+/// is no `@display(...)` literal for a grammar to accept. See the fence test
+/// `engineering_notation_keeps_its_superscript_digits`.
 ///
 /// An `exponent` of zero short-circuits to the bare mantissa. That is
 /// unreachable from
@@ -3046,9 +3129,9 @@ fn format_engineering(mantissa: f64, exponent: i32) -> String {
 /// here when it is valid *at that raw magnitude*.
 ///
 /// `LENGTH`/`AREA`/`VOLUME`/`ANGLE` keep their own hardcoded raw-SI arms
-/// (`"m"`/`"m²"`/`"m³"`/`"rad"`) rather than the unit-ladder registry's
+/// (`"m"`/`"m^2"`/`"m^3"`/`"rad"`) rather than the unit-ladder registry's
 /// curated name, because their registry default rung is *scaled*
-/// (mm/mm²/mm³/deg) — adopting it here would misrender the raw magnitude
+/// (mm/mm^2/mm^3/deg) — adopting it here would misrender the raw magnitude
 /// (e.g. a raw `0.08` m would read `"0.08 mm"`). `MONEY` and dimensionless
 /// keep their own arms too: Money is not a registry ladder dimension, and
 /// dimensionless has no unit at all.
@@ -3065,13 +3148,39 @@ fn format_engineering(mantissa: f64, exponent: i32) -> String {
 /// rather than a bare placeholder — hence the `Cow` return: known arms
 /// borrow a `'static` string, the composed fallback owns a freshly
 /// formatted one.
-fn dimension_unit_label(dim: &DimensionVector) -> Cow<'static, str> {
+///
+/// # Stability — PROVISIONAL public surface
+///
+/// Widened from a private helper by task λ (#5788, §11 Q2) so task μ can read
+/// the curated raw-SI label across the crate boundary. Task #6674 then added
+/// the first real consumers — the `Value::Scalar` and `Value::Complex` arms of
+/// [`Display`](std::fmt::Display), which source the `reify eval` cell's unit
+/// from here — so the `&DimensionVector -> Cow<'static, str>` shape is now
+/// settled as adequate for a label-only caller. That consumer is IN-CRATE,
+/// though: the CROSS-CRATE `pub` widening λ made for μ still has no non-test
+/// caller outside the crate, so the open question is the visibility, not the
+/// signature, and narrowing back to `pub(crate)` remains on the table.
+/// `crates/reify-ir/tests/api_surface.rs` records this under its explicit
+/// `PROVISIONAL SURFACE` banner, NOT in the pinned contract: it records only
+/// that both the flat and module-path spellings resolve, and that file states
+/// outright that narrowing an item below the banner is a normal edit rather
+/// than an API break. Narrowing therefore means deleting that block, not
+/// arguing a contract change.
+///
+/// #6674 pre-empted only the coherent-SI LABEL half of L4 task #5235's eval
+/// call site; #5235 REPLACES this call rather than extending it, and still
+/// owns the `DisplayPreference` plumbing, the Length→mm / Angle→deg MAGNITUDE
+/// change, and the three other surfaces.
+/// In-crate callers wanting the rendered value should keep using
+/// [`Value::format_hover`] / `format_display_pair` / `resolve_display`, which
+/// remain the stable surface.
+pub fn dimension_unit_label(dim: &DimensionVector) -> Cow<'static, str> {
     if *dim == DimensionVector::LENGTH {
         Cow::Borrowed("m")
     } else if *dim == DimensionVector::AREA {
-        Cow::Borrowed("m\u{00B2}")
+        Cow::Borrowed("m^2")
     } else if *dim == DimensionVector::VOLUME {
-        Cow::Borrowed("m\u{00B3}")
+        Cow::Borrowed("m^3")
     } else if *dim == DimensionVector::ANGLE {
         Cow::Borrowed("rad")
     } else if *dim == DimensionVector::MONEY {
@@ -3505,25 +3614,11 @@ impl PartialEq for Value {
             (Value::Selector(a), Value::Selector(b)) => {
                 a.content_hash() == b.content_hash() // task 4116 / α
             }
-            (
-                Value::Direction {
-                    x: ax,
-                    y: ay,
-                    z: az,
-                },
-                Value::Direction {
-                    x: bx,
-                    y: by,
-                    z: bz,
-                },
-            ) => {
-                // Bit-identity equality (mirrors Orientation): +0.0 != -0.0,
-                // NaN == NaN for identical bit patterns. Agrees with the cmp arm's
-                // total_cmp ordering. MANDATORY: without this arm equal Directions
-                // fall to `_ => false` below and compare UNEQUAL.
-                ax.to_bits() == bx.to_bits()
-                    && ay.to_bits() == by.to_bits()
-                    && az.to_bits() == bz.to_bits()
+            (Value::Direction(a), Value::Direction(b)) => {
+                // Bit-identity equality (mirrors Orientation). Agrees with the cmp
+                // arm's total_cmp ordering. MANDATORY: without this arm equal
+                // Directions fall to `_ => false` below and compare UNEQUAL.
+                a.components().map(f64::to_bits) == b.components().map(f64::to_bits)
             }
             (Value::Undef, Value::Undef) => true,
             // Feature: structural equality (FeatureId derives Eq; no float/NaN concern).
@@ -3590,7 +3685,7 @@ impl Ord for Value {
                 Value::GeometryHandle { .. } => 27,
                 Value::AffineMap { .. } => 28,
                 Value::Selector(_) => 29, // task 4116 / α
-                Value::Direction { .. } => 30, // β / task 4382
+                Value::Direction(_) => 30, // β / task 4382
                 Value::Feature(_) => 31, // task 4808 / P1 γ
             }
         }
@@ -3865,24 +3960,14 @@ impl Ord for Value {
             (Value::Selector(a), Value::Selector(b)) => {
                 a.content_hash().0.cmp(&b.content_hash().0) // task 4116 / α
             }
-            (
-                Value::Direction {
-                    x: ax,
-                    y: ay,
-                    z: az,
-                },
-                Value::Direction {
-                    x: bx,
-                    y: by,
-                    z: bz,
-                },
-            ) => {
+            (Value::Direction(a), Value::Direction(b)) => {
                 // Lexicographic: x → y → z (IEEE 754 total_cmp per component).
                 // Agrees with bit-identity PartialEq. MANDATORY: without this arm
                 // two distinct Directions fall to `_ => unreachable!` below and PANIC.
-                ax.total_cmp(bx)
-                    .then_with(|| ay.total_cmp(by))
-                    .then_with(|| az.total_cmp(bz))
+                let ([ax, ay, az], [bx, by, bz]) = (a.components(), b.components());
+                ax.total_cmp(&bx)
+                    .then_with(|| ay.total_cmp(&by))
+                    .then_with(|| az.total_cmp(&bz))
             }
             // Feature ordering: compare by content_hash_bytes (injective encoding keeps Eq/Ord consistent).
             // FeatureId has no Ord derive; ordering by bytes is the only sound option here.
@@ -3913,9 +3998,30 @@ impl std::fmt::Display for Value {
                 si_value,
                 dimension,
             } => {
-                write!(f, "{} {}", si_value, dimension)
+                // Label only: si_value stays the raw SI magnitude. The empty
+                // label is `dimension_unit_label`'s own way of reporting "this
+                // dimension has no unit", so branch on what it RETURNED rather
+                // than re-derive that condition from the dimension — one
+                // encoding of the contract, shared with `format_hover`, which
+                // binds and tests the label the same way. Without the branch a
+                // dimensionless scalar would render "1.02 " with a trailing
+                // space instead of the composed "1.02 dimensionless".
+                let unit = dimension_unit_label(dimension);
+                if unit.is_empty() {
+                    write!(f, "{} {}", si_value, dimension)
+                } else {
+                    write!(f, "{} {}", si_value, unit)
+                }
             }
-            Value::Enum { type_name, variant, .. } => write!(f, "{}::{}", type_name, variant),
+            Value::Enum {
+                type_name,
+                variant,
+                payload,
+            } => write!(
+                f,
+                "{type_name}::{variant}{}",
+                enum_payload_suffix(payload, |v| v.to_string())
+            ),
             Value::List(items) => {
                 write!(f, "[")?;
                 for (i, item) in items.iter().enumerate() {
@@ -4008,11 +4114,17 @@ impl std::fmt::Display for Value {
                 let re_str = fmt_f64(*re);
                 let im_abs_str = fmt_f64(im.abs());
                 let sign = if im.is_sign_negative() { "-" } else { "+" };
-                if dimension.is_dimensionless() {
+                // Same label source as the Scalar arm above and
+                // `format_hover`, so one dimension renders one way wherever it
+                // surfaces: both arms are reachable from a single `reify eval`
+                // cell dump, and curating only the Scalar one would print
+                // "101325 Pa" beside "(3+4i) kg·m^-1·s^-2".
+                let unit = dimension_unit_label(dimension);
+                if unit.is_empty() {
                     write!(f, "{}{}{}", re_str, sign, im_abs_str)?;
                     write!(f, "i")
                 } else {
-                    write!(f, "({}{}{}i) {}", re_str, sign, im_abs_str, dimension)
+                    write!(f, "({}{}{}i) {}", re_str, sign, im_abs_str, unit)
                 }
             }
             Value::Orientation { w, x, y, z } => {
@@ -4048,16 +4160,12 @@ impl std::fmt::Display for Value {
             Value::Axis { origin, direction } => {
                 write!(f, "axis({}, {})", origin, direction)
             }
-            Value::Direction { x, y, z } => {
-                // Same whole-number convention as Real/Orientation (no trailing ".0").
-                let fmt_f64 = |v: f64| -> String {
-                    if v == v.trunc() && v.is_finite() {
-                        format!("{:.0}", v)
-                    } else {
-                        format!("{}", v)
-                    }
-                };
-                write!(f, "direction({}, {}, {})", fmt_f64(*x), fmt_f64(*y), fmt_f64(*z))
+            Value::Direction(u) => {
+                let [x, y, z] = u.components();
+                // The round-trip spelling (direction-typing C2): raw f64 `{}` is the
+                // shortest repr that parses back to the same bits, and already
+                // prints whole numbers without a trailing ".0".
+                write!(f, "dir({}, {}, {})", x, y, z)
             }
             Value::BoundingBox { min, max } => {
                 write!(f, "bbox({}, {})", min, max)
@@ -4208,7 +4316,7 @@ pub enum UndefCause {
     /// The cell is an unbound required param with no default expression and no
     /// caller-supplied override.  The cell is absent from `EvalResult.values`
     /// but present in `snapshot.values` as `(Undef, Undetermined)` via the
-    /// pre-seed in `Snapshot::from_compiled_module`.
+    /// pre-seed in `Snapshot::from_env`.
     Unbound {
         /// The `ValueCellId` of the unbound param.
         param: ValueCellId,
@@ -4257,6 +4365,10 @@ pub enum UndefCause {
         /// Source span of the `undef` literal in the default expression.
         span: SourceSpan,
     },
+    /// A realization-dependent member (a feature's datum, a selector's
+    /// geometry) was evaluated with no realized world attached, so it has no
+    /// value yet.
+    AwaitingRealization,
 }
 
 /// The satisfaction state of a constraint.
@@ -4580,6 +4692,70 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
+    /// Dimensioning an angle literal does not change the number any `as_f64`
+    /// consumer sees — the premise PRD
+    /// `docs/prds/v0_6/angle-units-surface-convergence.md` decision D2 rests on
+    /// (task 5777, angle-units α).
+    ///
+    /// `as_f64`'s `Scalar` arm returns `si_value` verbatim, and
+    /// `Value::angle(r)` stores `r` as `si_value` with no scaling (`rad` has a
+    /// conversion factor of exactly 1.0). So `Value::angle(x)` and
+    /// `Value::Real(x)` are indistinguishable to every consumer that reads
+    /// through `as_f64` — including `reify-kernel-occt`'s `extract_f64`, which
+    /// is a thin wrapper over it, and which is how the migrated OCCT `Draft`
+    /// fixtures reach the kernel.
+    ///
+    /// This is a CHARACTERIZATION pin, expected green against unchanged
+    /// production code. Its value is prospective: it is what would fail if
+    /// `as_f64` ever started scaling or rejecting dimensioned scalars, which
+    /// would otherwise silently re-dimension the whole migrated corpus.
+    ///
+    /// The inputs are chosen to DISCRIMINATE, not to restate the migration:
+    /// the asserted property is value-independent, so repeating it over α's
+    /// four migrated constants would be the same assertion four times. `TAU` is
+    /// kept as one representative migrated value; the rest are the values that
+    /// would actually catch a future `as_f64` that scales or sanitises —
+    /// `MIN_POSITIVE` (any factor other than exactly 1.0 perturbs or flushes
+    /// it), `INFINITY` (a rejecting `as_f64` returns `None`), and `-0.0` (a
+    /// sanitising one drops the sign). `NAN` is deliberately absent: it is
+    /// never `assert_eq!`-comparable.
+    ///
+    /// Compares are on BIT PATTERNS, never an epsilon and never bare `==` —
+    /// `==` cannot tell `-0.0` from `0.0`, so it would silently defeat the one
+    /// input that tests sign preservation.
+    #[test]
+    fn angle_and_real_agree_bit_exactly_under_as_f64() {
+        for x in [
+            std::f64::consts::TAU,
+            0.0,
+            -0.0,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+        ] {
+            assert_eq!(
+                Value::angle(x).as_f64().map(f64::to_bits),
+                Value::Real(x).as_f64().map(f64::to_bits),
+                "Value::angle({x}) and Value::Real({x}) must be indistinguishable \
+                 through as_f64 (PRD D2 behaviour-preservation premise)"
+            );
+            assert_eq!(
+                Value::angle(x).as_f64().map(f64::to_bits),
+                Some(x.to_bits()),
+                "Value::angle({x}).as_f64() must return the source magnitude \
+                 unscaled, bit for bit — `rad` converts by a factor of exactly 1.0"
+            );
+            // Anti-vacuity: the pin above would also hold if BOTH sides
+            // degenerated to a bare `Real`. Require the dimension to actually
+            // be there.
+            assert_eq!(
+                Value::angle(x).dimension(),
+                DimensionVector::ANGLE,
+                "Value::angle({x}) must genuinely carry ANGLE dimension, else the \
+                 equivalence above passes vacuously"
+            );
+        }
+    }
+
     // Boundary float values used by IEEE 754 totalOrder ordering tests.
     // All 7 values are bit-distinct; insertion order is intentionally scrambled
     // so that tests exercise the sort rather than relying on insertion sequence.
@@ -4629,7 +4805,7 @@ mod tests {
     // ── Value::StructureInstance variant (task 3540 / SIR-α) ─────────────────
     mod structure_instance {
         use super::*;
-        use crate::structure_registry::StructureTypeId;
+        use crate::structure_type_id::StructureTypeId;
 
         /// Build a `Value::StructureInstance` with a fixed `type_id`/`version`
         /// and the given `(name, value)` field pairs.
@@ -4785,7 +4961,7 @@ mod tests {
     mod geometry_handle {
         use super::*;
         use reify_core::identity::RealizationNodeId;
-        use crate::geometry::GeometryHandleId;
+        use crate::geometry_id::GeometryHandleId;
 
         /// Build a `Value::GeometryHandle` with the given realization_ref,
         /// upstream_values_hash, and kernel_handle (realized, Some-wrapped).
@@ -7455,6 +7631,41 @@ mod tests {
         assert_eq!(format!("{}", v), "(3+4i) m");
     }
 
+    /// The Complex arm sources its unit from `dimension_unit_label`, the same
+    /// resolver the Scalar arm and `format_hover` use, so one dimension renders
+    /// one way across a whole `reify eval` cell dump (task #6674 amendment).
+    ///
+    /// `value_complex_display_dimensioned` above cannot witness that: LENGTH's
+    /// curated and composed spellings are both "m", so it passes either way.
+    /// These rows use dimensions whose two spellings DIFFER.
+    #[test]
+    fn value_complex_display_uses_the_curated_unit_label() {
+        let curated = Value::Complex {
+            re: 3.0,
+            im: 4.0,
+            dimension: DimensionVector::PRESSURE,
+        };
+        assert_eq!(
+            format!("{}", curated),
+            "(3+4i) Pa",
+            "a curated dimension must render its registry label, not the composed base-SI form"
+        );
+
+        // The fallback arm, mirroring the Scalar arm's Torque row in
+        // `display_scalar_fallback_and_composite_arms`: an uncurated dimension
+        // keeps the composed base-SI label.
+        let uncurated = Value::Complex {
+            re: 1.0,
+            im: -2.0,
+            dimension: DimensionVector::TORQUE,
+        };
+        assert_eq!(
+            format!("{}", uncurated),
+            "(1-2i) m^2\u{00b7}kg\u{00b7}s^-2\u{00b7}rad^-1",
+            "an uncurated dimension must keep its composed base-SI label"
+        );
+    }
+
     #[test]
     fn value_complex_display_zero_imaginary() {
         let v = Value::Complex {
@@ -9451,7 +9662,7 @@ mod tests {
         let ghandle = Value::GeometryHandle {
             realization_ref: reify_core::identity::RealizationNodeId::new("T", 0),
             upstream_values_hash: [0u8; 32],
-            kernel_handle: Some(crate::geometry::GeometryHandleId(0)),
+            kernel_handle: Some(crate::geometry_id::GeometryHandleId(0)),
         };
         assert!(affine > ghandle);
     }
@@ -9712,32 +9923,30 @@ mod tests {
         assert_eq!(axis.dimension(), DimensionVector::DIMENSIONLESS);
     }
 
-    // ── Value::Direction tests (step-3) ───────────────────────────────────────
+    // ── Value::Direction tests ─────────────────────────────────────────────────
     //
-    // Value::Direction { x, y, z } is a dimensionless 3D unit vector (inline
-    // floats, mirroring Value::Orientation's layout). These tests pin the
-    // construction/round-trip, type inference, dimensionlessness, Display, and —
-    // critically — the same-type `eq` and `cmp` arms. The `eq` impl ends in
+    // Value::Direction(UnitVec3) is a dimensionless unit vector whose unit
+    // length is enforced by UnitVec3's only constructor (direction-typing C2).
+    // These tests pin Value's own arms for it: construction, type inference,
+    // dimensionlessness, the `dir(x, y, z)` round-trip Display, and the
+    // same-type `eq` / `cmp` / `content_hash` arms. The `eq` impl ends in
     // `_ => false` and the same-type `cmp` match ends in
     // `_ => unreachable!("same type tag but different variants")`, so a missing
-    // Direction arm would silently break equality / PANIC on ordering. (e)/(f)
-    // therefore fail at runtime until step-4 adds those explicit arms (and the
-    // whole block fails to compile until the variant exists).
+    // Direction arm would silently break equality / PANIC on ordering.
 
     fn make_direction(x: f64, y: f64, z: f64) -> Value {
-        Value::Direction { x, y, z }
+        Value::Direction(
+            crate::direction::UnitVec3::from_vector([x, y, z])
+                .expect("test direction is non-degenerate"),
+        )
     }
 
     #[test]
     fn value_direction_construction() {
-        // (a) construction + field round-trip
-        let d = make_direction(1.0, 0.0, 0.0);
-        match d {
-            Value::Direction { x, y, z } => {
-                assert_eq!(x, 1.0);
-                assert_eq!(y, 0.0);
-                assert_eq!(z, 0.0);
-            }
+        // (a) construction + component round-trip
+        let u = crate::direction::UnitVec3::from_vector([1.0, 0.0, 0.0]).unwrap();
+        match Value::Direction(u) {
+            Value::Direction(held) => assert_eq!(held.components(), u.components()),
             other => panic!("expected Value::Direction, got {:?}", other),
         }
     }
@@ -9758,19 +9967,57 @@ mod tests {
 
     #[test]
     fn value_direction_display() {
-        // (d) Display is stable and contains the components
+        // (d) Display is the round-trip spelling `dir(x, y, z)` (direction-typing
+        // C2), through BOTH renderers.
         let d = make_direction(1.0, 0.0, 0.0);
-        let s = format!("{}", d);
-        assert!(
-            s.starts_with("direction("),
-            "display should start with 'direction(', got: {}",
-            s
+        assert_eq!(format!("{d}"), "dir(1, 0, 0)");
+        assert_eq!(d.format_display(), "dir(1, 0, 0)");
+    }
+
+    #[test]
+    fn value_direction_display_round_trips_bits() {
+        // C2: the printed text parses back to the identical Direction — the
+        // contract the `dir(..)` literal serialiser relies on.
+        for v in [
+            [1.0, 1.0, 0.0],
+            [0.6, 0.8, 0.0],
+            [1.0, 2.0, 3.0],
+            [-0.3, 0.4, -0.866],
+        ] {
+            let d = make_direction(v[0], v[1], v[2]);
+            let text = format!("{d}");
+            let inner = text
+                .strip_prefix("dir(")
+                .and_then(|t| t.strip_suffix(')'))
+                .unwrap_or_else(|| panic!("not a dir(..) rendering: {text}"));
+            let parts: Vec<f64> = inner
+                .split(", ")
+                .map(|p| p.parse::<f64>().unwrap_or_else(|e| panic!("{p:?} in {text}: {e}")))
+                .collect();
+            let parsed: [f64; 3] = parts
+                .try_into()
+                .unwrap_or_else(|p| panic!("expected 3 components in {text}, got {p:?}"));
+            let back = Value::Direction(
+                crate::direction::UnitVec3::from_vector(parsed).expect("parsed direction"),
+            );
+            assert_eq!(back, d, "{text}");
+            assert_eq!(back.content_hash(), d.content_hash(), "{text}");
+        }
+    }
+
+    #[test]
+    fn value_direction_negation_matches_literal() {
+        // Negating +z yields exactly the `dir(0, 0, -1)` literal: no `-0` slot in
+        // the rendering, `==`, and an equal content hash.
+        let negated = Value::Direction(
+            crate::direction::UnitVec3::from_vector([0.0, 0.0, 1.0])
+                .unwrap()
+                .negated(),
         );
-        assert!(
-            s.contains('1'),
-            "display should contain the x component, got: {}",
-            s
-        );
+        assert_eq!(format!("{negated}"), "dir(0, 0, -1)");
+        let literal = make_direction(0.0, 0.0, -1.0);
+        assert_eq!(negated, literal);
+        assert_eq!(negated.content_hash(), literal.content_hash());
     }
 
     #[test]
@@ -9800,8 +10047,8 @@ mod tests {
         // panic. PINS the same-type `cmp` arm: the same-type match ends in
         // `_ => unreachable!("same type tag but different variants")`, so a missing
         // Direction arm would PANIC on any two distinct Directions. Lexicographic
-        // x→y→z: (0,0,0) < (1,0,0) because x differs first.
-        let a = make_direction(0.0, 0.0, 0.0);
+        // x→y→z: (-1,0,0) < (1,0,0) because x differs first.
+        let a = make_direction(-1.0, 0.0, 0.0);
         let b = make_direction(1.0, 0.0, 0.0);
         assert!(a < b);
         // Sorting must not panic and must be deterministic.
@@ -9822,6 +10069,18 @@ mod tests {
         assert!(dir > plane);
         assert!(dir > axis);
         assert!(dir > orientation);
+    }
+
+    #[test]
+    fn value_direction_content_hash_separates_distinct_directions() {
+        assert_eq!(
+            make_direction(1.0, 0.0, 0.0).content_hash(),
+            make_direction(1.0, 0.0, 0.0).content_hash()
+        );
+        assert_ne!(
+            make_direction(1.0, 0.0, 0.0).content_hash(),
+            make_direction(0.0, 1.0, 0.0).content_hash()
+        );
     }
 
     // ── Value::BoundingBox tests (pre-4) ──────────────────────────────────────
@@ -10265,7 +10524,7 @@ mod tests {
                 Value::GeometryHandle {
                     realization_ref: reify_core::identity::RealizationNodeId::new("T", 0),
                     upstream_values_hash: [0u8; 32],
-                    kernel_handle: Some(crate::geometry::GeometryHandleId(0)),
+                    kernel_handle: Some(crate::geometry_id::GeometryHandleId(0)),
                 },
             ),
             // task 3958 / α: AffineMap tag=29
@@ -10294,6 +10553,186 @@ mod tests {
                 panic!("content_hash collision: Value::{name} collides with {previous_name}");
             }
         }
+    }
+
+    // ── kind_name() name-table pin (task #6466) ────────────────────────────
+
+    /// The expected [`Value::kind_name`] string for `v`, spelled out
+    /// independently of the production table.
+    ///
+    /// Deliberately NOT `v.kind_name()` — a delegating "expectation" would
+    /// assert nothing. Exhaustive with no `_` arm, so a newly added `Value`
+    /// variant fails to compile here as well as in `kind_name` itself.
+    fn expected_kind_name(v: &Value) -> &'static str {
+        match v {
+            Value::Bool(_) => "Bool",
+            Value::Int(_) => "Int",
+            Value::Real(_) => "Real",
+            Value::String(_) => "String",
+            Value::Scalar { .. } => "Scalar",
+            Value::Enum { .. } => "Enum",
+            Value::List(_) => "List",
+            Value::Set(_) => "Set",
+            Value::Map(_) => "Map",
+            Value::Option(_) => "Option",
+            Value::Field { .. } => "Field",
+            Value::Lambda { .. } => "Lambda",
+            Value::Tensor(_) => "Tensor",
+            Value::Point(_) => "Point",
+            Value::Vector(_) => "Vector",
+            Value::Complex { .. } => "Complex",
+            Value::Orientation { .. } => "Orientation",
+            Value::Frame { .. } => "Frame",
+            Value::Transform { .. } => "Transform",
+            Value::Plane { .. } => "Plane",
+            Value::Axis { .. } => "Axis",
+            Value::Direction(_) => "Direction",
+            Value::BoundingBox { .. } => "BoundingBox",
+            Value::Range { .. } => "Range",
+            Value::Matrix(_) => "Matrix",
+            Value::SampledField(_) => "SampledField",
+            Value::StructureInstance(_) => "StructureInstance",
+            Value::GeometryHandle { .. } => "GeometryHandle",
+            Value::AffineMap { .. } => "AffineMap",
+            Value::Selector(_) => "Selector",
+            Value::Feature(_) => "Feature",
+            Value::Undef => "Undef",
+        }
+    }
+
+    /// Every `Value` variant's `kind_name()` string, pinned one variant at a
+    /// time against an independently spelled expectation.
+    ///
+    /// `kind_name` is the single source of truth for the variant-name table
+    /// that `ri_literal`'s `.ri`-serializer rejection text and
+    /// `reify_constraints::value_kind_label` both delegate to (task #6466),
+    /// and neither consumer pins the whole thing: the serializer's test covers
+    /// only the variants it rejects, and `value_kind_label` ends in an
+    /// `other => other.kind_name()` catch-all. Without this test a rename of
+    /// any arm would reach a user-facing diagnostic with nothing red.
+    ///
+    /// Adding a `Value` variant breaks [`expected_kind_name`] to compile; the
+    /// coverage assertion at the end is what then forces a representative
+    /// into `variants` rather than leaving the new arm unexercised.
+    #[test]
+    fn kind_name_is_pinned_for_every_variant() {
+        let dim = DimensionVector::LENGTH;
+        let variants: Vec<Value> = vec![
+            Value::Bool(true),
+            Value::Int(42),
+            Value::Real(1.0),
+            Value::String("x".into()),
+            Value::Scalar {
+                si_value: 1.0,
+                dimension: dim,
+            },
+            Value::Enum {
+                type_name: "T".into(),
+                variant: "V".into(),
+                payload: vec![],
+            },
+            Value::List(vec![]),
+            Value::Set(BTreeSet::new()),
+            Value::Map(BTreeMap::new()),
+            Value::Option(None),
+            Value::Field {
+                domain_type: reify_core::ty::Type::dimensionless_scalar(),
+                codomain_type: reify_core::ty::Type::dimensionless_scalar(),
+                source: FieldSourceKind::Analytical,
+                lambda: Arc::new(Value::Undef),
+            },
+            Value::Lambda {
+                params: vec![],
+                body: Box::new(CompiledExpr {
+                    kind: crate::expr::CompiledExprKind::Literal(Value::Int(0)),
+                    result_type: reify_core::ty::Type::dimensionless_scalar(),
+                    content_hash: ContentHash::of(&[0]),
+                }),
+                captures: ValueMap::new(),
+            },
+            Value::Tensor(vec![]),
+            Value::Point(vec![]),
+            Value::Vector(vec![]),
+            Value::Complex {
+                re: 0.0,
+                im: 0.0,
+                dimension: dim,
+            },
+            orient(1.0, 0.0, 0.0, 0.0),
+            Value::Frame {
+                origin: Box::new(Value::Point(vec![])),
+                basis: Box::new(orient(1.0, 0.0, 0.0, 0.0)),
+            },
+            Value::Transform {
+                rotation: Box::new(orient(1.0, 0.0, 0.0, 0.0)),
+                translation: Box::new(Value::Vector(vec![])),
+            },
+            Value::Plane {
+                origin: Box::new(Value::Point(vec![])),
+                normal: Box::new(Value::Vector(vec![])),
+            },
+            Value::Axis {
+                origin: Box::new(Value::Point(vec![])),
+                direction: Box::new(Value::Vector(vec![])),
+            },
+            make_direction(0.0, 0.0, 1.0),
+            Value::BoundingBox {
+                min: Box::new(Value::Point(vec![])),
+                max: Box::new(Value::Point(vec![])),
+            },
+            Value::range(None, None, false, false),
+            Value::Matrix(vec![]),
+            Value::SampledField(sample_field_1d_fixture()),
+            Value::StructureInstance(Box::new(StructureInstanceData {
+                type_id: crate::StructureTypeId(0),
+                type_name: "S".into(),
+                version: 1,
+                fields: crate::PersistentMap::new(),
+            })),
+            Value::GeometryHandle {
+                realization_ref: reify_core::identity::RealizationNodeId::new("T", 0),
+                upstream_values_hash: [0u8; 32],
+                kernel_handle: Some(crate::geometry_id::GeometryHandleId(0)),
+            },
+            make_affine_identity(),
+            Value::Selector(
+                SelectorValue::leaf(
+                    SelectorKind::Face,
+                    GeometryHandleRef {
+                        realization_ref: reify_core::identity::RealizationNodeId::new("T", 0),
+                        upstream_values_hash: [0u8; 32],
+                        kernel_handle: None,
+                    },
+                    LeafQuery::ByNormal {
+                        dir: [0.0, 0.0, 1.0],
+                        tol_rad: 0.01,
+                    },
+                )
+                .expect("Face + ByNormal is a well-formed leaf selector"),
+            ),
+            Value::Feature(FeatureId::realization("Foo", 3)),
+            Value::Undef,
+        ];
+
+        let mut seen: BTreeSet<&'static str> = BTreeSet::new();
+        for v in &variants {
+            let expected = expected_kind_name(v);
+            assert_eq!(
+                v.kind_name(),
+                expected,
+                "Value::kind_name drifted for a {expected} value"
+            );
+            assert!(
+                seen.insert(expected),
+                "two representatives for {expected} — one per variant, please"
+            );
+        }
+        assert_eq!(
+            seen.len(),
+            32,
+            "every Value variant needs exactly one representative above; \
+             when you add a variant, add one here and bump this count"
+        );
     }
 
     // ── try_infer_type() tests: None for genuinely ambiguous cases ─────────
@@ -10681,8 +11120,8 @@ mod tests {
     fn dimension_unit_label_mass_density_uses_curated_registry_name() {
         assert_eq!(
             dimension_unit_label(&DimensionVector::MASS_DENSITY),
-            "kg/m\u{00B3}",
-            "dimension_unit_label(MASS_DENSITY) should adopt the registry's curated \"kg/m³\", not compose \"kg·m^-3\""
+            "kg/m^3",
+            "dimension_unit_label(MASS_DENSITY) should adopt the registry's curated \"kg/m^3\", not compose \"kg·m^-3\""
         );
     }
 
@@ -10696,8 +11135,8 @@ mod tests {
         };
         assert_eq!(
             v.format_hover(),
-            "1270 kg/m\u{00B3}",
-            "format_hover() on a MASS_DENSITY scalar should render the registry-curated \"kg/m³\""
+            "1270 kg/m^3",
+            "format_hover() on a MASS_DENSITY scalar should render the registry-curated \"kg/m^3\""
         );
     }
 
@@ -10723,6 +11162,25 @@ mod tests {
         assert_eq!(dimension_unit_label(&DimensionVector::FORCE), "N");
         assert_eq!(dimension_unit_label(&DimensionVector::ENERGY), "J");
         assert_eq!(dimension_unit_label(&DimensionVector::POWER), "W");
+    }
+
+    #[test]
+    fn dimension_unit_label_curates_frequency_and_stiffness() {
+        // Task #6674 grows the curated set (PRD display-unit-preference §4,
+        // final bullet) with two more coherent-SI ladders.
+        assert_eq!(dimension_unit_label(&DimensionVector::FREQUENCY), "Hz");
+        assert_eq!(dimension_unit_label(&DimensionVector::STIFFNESS), "N/m");
+        // TRANSLATIONAL_STIFFNESS is the SAME DimensionVector as STIFFNESS
+        // (dimension.rs:625/:633 — the alias row sits after "Stiffness" so
+        // canonical_name() keeps reporting "Stiffness"), so the alias
+        // inherits the curation for free. Stated as behaviour rather than a
+        // name-identity assertion: whichever name the registry is keyed on,
+        // reaching the dimension through the alias must still yield "N/m".
+        assert_eq!(
+            dimension_unit_label(&DimensionVector::TRANSLATIONAL_STIFFNESS),
+            "N/m",
+            "the TranslationalStiffness alias must inherit Stiffness's curated label"
+        );
     }
 
     #[test]
@@ -10761,6 +11219,236 @@ mod tests {
         // Dimensionless is untouched by the registry lookup entirely.
         assert_eq!(dimension_unit_label(&DimensionVector::MASS), "kg");
         assert_eq!(dimension_unit_label(&DimensionVector::DIMENSIONLESS), "");
+    }
+
+    /// S3's curated alphabet, per task λ (#5788) contract C2: the two raw-SI
+    /// arms that carry an exponent spell it ASCII (`m^2`/`m^3`), not with the
+    /// Latin-1 superscripts U+00B2/U+00B3.
+    ///
+    /// This closes a real coverage gap rather than restating an existing pin.
+    /// Every SIBLING arm of `dimension_unit_label` is already pinned — LENGTH
+    /// and ANGLE by `..._scaled_default_rung_dims_stay_on_raw_si_label`, MONEY
+    /// by `..._money_returns_usd`, MASS/dimensionless by
+    /// `..._unaffected_arms_unchanged` — but AREA and VOLUME, the two arms C2
+    /// actually moves, are covered by NO test today. Flipping them without
+    /// this would be an untested production change.
+    ///
+    /// The unchanged neighbours are asserted alongside deliberately: the arms
+    /// are an if-else chain over `DimensionVector` equality, so a future
+    /// reordering could silently reroute a dimension into the composed
+    /// `Display` fallback (`"kg·m^-3"`-style) while the AREA/VOLUME pins alone
+    /// still passed.
+    ///
+    /// The negative sweep is what makes the pin unfalsifiable by relabelling:
+    /// on its own the positive `assert_eq!`s would also be satisfied by some
+    /// third spelling, and on its own the sweep would be satisfied by the arms
+    /// returning `""`. Superscripts are written as `\u{00B2}`/`\u{00B3}`
+    /// escapes (addendum L2) so this test survives a glyph-normalizing tool —
+    /// which would otherwise rewrite the very characters it exists to reject.
+    #[test]
+    fn dimension_unit_label_uses_ascii_exponent_labels() {
+        // The two arms C2 moves.
+        assert_eq!(
+            dimension_unit_label(&DimensionVector::AREA),
+            "m^2",
+            "AREA's raw-SI arm must spell its exponent ASCII"
+        );
+        assert_eq!(
+            dimension_unit_label(&DimensionVector::VOLUME),
+            "m^3",
+            "VOLUME's raw-SI arm must spell its exponent ASCII"
+        );
+
+        // Unchanged neighbours: a reordered if-else chain must not reroute
+        // these into the composed fallback.
+        assert_eq!(dimension_unit_label(&DimensionVector::LENGTH), "m");
+        assert_eq!(dimension_unit_label(&DimensionVector::ANGLE), "rad");
+        assert_eq!(dimension_unit_label(&DimensionVector::MONEY), "USD");
+        assert_eq!(dimension_unit_label(&DimensionVector::MASS), "kg");
+
+        // Negative sweep: no superscript exponent glyph in any curated arm.
+        for dim in [
+            DimensionVector::AREA,
+            DimensionVector::VOLUME,
+            DimensionVector::MASS_DENSITY,
+        ] {
+            let label = dimension_unit_label(&dim);
+            for bad in ['\u{00B2}', '\u{00B3}'] {
+                assert!(
+                    !label.contains(bad),
+                    "dimension_unit_label({dim:?}) returned {label:?}, which contains {bad:?}"
+                );
+            }
+        }
+    }
+
+    // ── `impl Display for Value` Scalar-arm pins (task #6674) ────────────────
+    // The eval-cell render path: `reify eval` reaches this through
+    // `format!("{}", v)`. Before #6674 nothing pinned Display of a
+    // Pressure/Density/Force/dimensionless Scalar at all, so these three tests
+    // are the safety net under the label swap — the first group is the change,
+    // the other two are the fences that prove the swap is LABEL-ONLY.
+
+    /// Curated coherent-SI labels reach the eval cell: every dimension whose
+    /// registry ladder has a scale-1.0 default rung renders that rung's label
+    /// instead of the composed base-SI symbols.
+    #[test]
+    fn display_scalar_renders_curated_unit_labels() {
+        let cases: &[(DimensionVector, f64, &str)] = &[
+            (DimensionVector::FREQUENCY, 50.0, "50 Hz"),
+            (DimensionVector::STIFFNESS, 1000.0, "1000 N/m"),
+            (DimensionVector::PRESSURE, 101_325.0, "101325 Pa"),
+            // The exact magnitude from the tensegrity_t_prism golden, so this
+            // row doubles as a byte-identity witness for that file.
+            (
+                DimensionVector::FORCE,
+                -3.767_734_597_403_026_5,
+                "-3.7677345974030265 N",
+            ),
+            (DimensionVector::MASS_DENSITY, 1050.0, "1050 kg/m^3"),
+            (DimensionVector::ENERGY, 7.0, "7 J"),
+            (DimensionVector::POWER, 9.0, "9 W"),
+        ];
+        for &(dimension, si_value, expected) in cases {
+            let v = Value::Scalar {
+                si_value,
+                dimension,
+            };
+            assert_eq!(
+                format!("{}", v),
+                expected,
+                "Display of a {dimension:?} scalar should render the curated unit label"
+            );
+        }
+    }
+
+    /// The eval cell renders the RAW SI magnitude, full stop. This is the
+    /// acceptance's "no magnitude changes" clause made executable, and the
+    /// standing fence against a later reroute of this arm through
+    /// `resolve_display` / `format_display_number`: a scaled rung, a
+    /// significant-figure rounding, or engineering notation each break a row
+    /// here.
+    #[test]
+    fn display_scalar_never_rescales_or_rounds_the_magnitude() {
+        let cases: &[(DimensionVector, f64, &str)] = &[
+            // Length's registry default rung is SCALED (mm @ 1e-3); adopting
+            // it would render "3 mm" for this value.
+            (DimensionVector::LENGTH, 0.003, "0.003 m"),
+            // Full f64 spelling, byte for byte: a 12-significant-figure
+            // rounding would truncate this.
+            (
+                DimensionVector::LENGTH,
+                0.005_500_000_000_000_000_5,
+                "0.0055000000000000005 m",
+            ),
+            // No engineering notation: this must not become "1×10^-3 mm".
+            (DimensionVector::LENGTH, 0.000_001, "0.000001 m"),
+            // Angle's default rung is deg @ π/180.
+            (DimensionVector::ANGLE, 0.5, "0.5 rad"),
+            // Already byte-identical between the composed and curated forms.
+            (DimensionVector::MASS, 2.0, "2 kg"),
+            (DimensionVector::MONEY, 25.0, "25 USD"),
+        ];
+        for &(dimension, si_value, expected) in cases {
+            let v = Value::Scalar {
+                si_value,
+                dimension,
+            };
+            assert_eq!(
+                format!("{}", v),
+                expected,
+                "Display of a {dimension:?} scalar must render the raw SI magnitude under its raw-SI label"
+            );
+        }
+    }
+
+    /// The arms the curation does NOT reach, and the recursion by which every
+    /// composite value inherits it.
+    #[test]
+    fn display_scalar_fallback_and_composite_arms() {
+        // An UNCURATED dimension keeps the composed base-SI form — middle-dot
+        // separated, ASCII caret exponents, and never a bare "SI" placeholder
+        // (PRD display-unit-preference §4b).
+        let torque = Value::Scalar {
+            si_value: 4.0,
+            dimension: DimensionVector::TORQUE,
+        };
+        assert_eq!(
+            format!("{}", torque),
+            "4 m^2\u{00b7}kg\u{00b7}s^-2\u{00b7}rad^-1",
+            "an uncurated dimension must keep its composed base-SI label"
+        );
+
+        // THE DIMENSIONLESS GUARD. `dimension_unit_label` returns "" here, so
+        // an unguarded swap would emit "1.02 " with a trailing space. A
+        // dimensionless Scalar is reachable in production — the constraint
+        // solver maps non-Type::Scalar auto params onto DIMENSIONLESS and
+        // writes them straight into eval-result cells.
+        let bare = Value::Scalar {
+            si_value: 1.02,
+            dimension: DimensionVector::DIMENSIONLESS,
+        };
+        assert_eq!(
+            format!("{}", bare),
+            "1.02 dimensionless",
+            "a dimensionless scalar must keep the composed \"dimensionless\" word, with no trailing space"
+        );
+
+        // Composite recursion: List/Point/Vector/StructureInstance/Option all
+        // render their elements through this same arm, which is how the eval
+        // goldens inherit the label change.
+        let list = Value::List(vec![Value::Scalar {
+            si_value: 12.0,
+            dimension: DimensionVector::FORCE,
+        }]);
+        assert_eq!(
+            format!("{}", list),
+            "[12 N]",
+            "composite values must inherit the scalar arm's unit label"
+        );
+    }
+
+    /// THE PRD-§10 FENCE, the value.rs twin of dimension.rs's
+    /// `s1_composed_labels_keep_middot_separator`. Green before task λ (#5788)
+    /// and required to STAY green after it: the ENGINEERING-NOTATION formatter
+    /// keeps its superscript digits, and λ must not "finish the job" by
+    /// normalizing them too.
+    ///
+    /// WHY the split is not arbitrary. `×10ⁿ` formats the NUMBER, not the
+    /// unit. C2 normalizes the finite curated LABEL tables because a label is
+    /// something a user types into `@display(...)` and a grammar must accept —
+    /// but `1.27×10³ kg/m^3` is not a literal form in any grammar, so there is
+    /// nothing to accept and nothing to normalize. PRD §10 puts the magnitude
+    /// formatter explicitly out of scope.
+    ///
+    /// WHY this is a test and not a comment: value.rs carries 27 glyph-bearing
+    /// lines, and in three places (`resolve_display_none_renders_engineering_
+    /// notation_when_no_rung_fits`) a `×10ⁿ` MAGNITUDE and a curated LABEL sit
+    /// on ADJACENT LINES — so the site a sweep must skip is one line from the
+    /// site it must hit. A comment saying "do not sweep" is invisible to the
+    /// next agent running a regex over this file; a failing assertion is not.
+    #[test]
+    fn engineering_notation_keeps_its_superscript_digits() {
+        assert_eq!(
+            superscript_exponent(3),
+            "\u{00B3}",
+            "the exponent half of §5c's ×10ⁿ form stays Unicode"
+        );
+
+        let rendered = format_engineering(1.27, 3);
+        assert!(
+            rendered.contains('\u{00D7}'),
+            "engineering notation must keep U+00D7 (×), got {rendered:?}"
+        );
+        assert!(
+            rendered.contains('\u{00B3}'),
+            "engineering notation must keep its superscript digits, got {rendered:?}"
+        );
+        assert!(
+            !rendered.contains("10^3"),
+            "the magnitude formatter must NOT be ASCII-normalized like the \
+             curated labels were — PRD §10 puts it out of scope; got {rendered:?}"
+        );
     }
 
     // ── Value::Complex format_display_pair scaling (task 5198 amend) ─────────
@@ -10822,7 +11510,7 @@ mod tests {
         );
         assert_eq!(
             resolve_display(1270.0, &DimensionVector::MASS_DENSITY, None),
-            ("1270".to_string(), "kg/m\u{00B3}".to_string())
+            ("1270".to_string(), "kg/m^3".to_string())
         );
         assert_eq!(
             resolve_display(250.0, &DimensionVector::FORCE, None),
@@ -10865,7 +11553,7 @@ mod tests {
         );
         assert_eq!(
             resolve_display(0.0045, &DimensionVector::AREA, None),
-            ("45".to_string(), "cm\u{00B2}".to_string())
+            ("45".to_string(), "cm^2".to_string())
         );
         assert_eq!(
             resolve_display(0.007, &DimensionVector::VOLUME, None),
@@ -10937,7 +11625,7 @@ mod tests {
                 DimensionVector::MASS_DENSITY,
                 7850.0,
                 "7850",
-                "kg/m\u{00B3}",
+                "kg/m^3",
             ),
             // Structurally excluded (`auto_scale: None`).
             (DimensionVector::ANGLE, std::f64::consts::PI, "180", "deg"),
@@ -11013,7 +11701,7 @@ mod tests {
             resolve_display(0.5, &DimensionVector::AREA, None),
             (
                 "500\u{00D7}10\u{00B3}".to_string(),
-                "mm\u{00B2}".to_string()
+                "mm^2".to_string()
             ),
             "no Area rung lands in band at 0.5 m²"
         );
@@ -11028,7 +11716,7 @@ mod tests {
             resolve_display(5000.0, &DimensionVector::VOLUME, None),
             (
                 "5\u{00D7}10\u{00B9}\u{00B2}".to_string(),
-                "mm\u{00B3}".to_string()
+                "mm^3".to_string()
             )
         );
 
@@ -11048,7 +11736,7 @@ mod tests {
             resolve_display(0.5678, &DimensionVector::AREA, None),
             (
                 "567.8\u{00D7}10\u{00B3}".to_string(),
-                "mm\u{00B2}".to_string()
+                "mm^2".to_string()
             )
         );
     }
@@ -11248,7 +11936,7 @@ mod tests {
         assert_eq!(
             resolve_display(0.007, &DimensionVector::VOLUME, Some(&liters)),
             ("7".to_string(), "L".to_string()),
-            "explicit preference overrides the registry default rung (mm\u{00B3})"
+            "explicit preference overrides the registry default rung (mm^3)"
         );
 
         let cm = DisplayPreference::new("cm", 1e-2);
@@ -12345,7 +13033,7 @@ mod tests {
         use super::*;
         use reify_core::ty::{SelectorKind, Type};
         use reify_core::identity::RealizationNodeId;
-        use crate::geometry::GeometryHandleId;
+        use crate::geometry_id::GeometryHandleId;
         use crate::value::{GeometryHandleRef, RegionRef, SelectorValue, LeafQuery};
 
         /// Build a GeometryHandleRef with the given fields (realized, Some-wrapped).
@@ -12703,13 +13391,100 @@ mod tests {
             assert!(SelectorValue::leaf(SelectorKind::Edge, t3, LeafQuery::Named("rim".into())).is_ok());
         }
 
+        // ── Task 5202: BoundaryOfFacesByNormal (top_edges / bottom_edges) ─────
+
+        // K1 leaf↔query: BoundaryOfFacesByNormal requires Edge.
+        #[test]
+        fn k1_leaf_boundary_of_faces_by_normal_requires_edge() {
+            let q = LeafQuery::BoundaryOfFacesByNormal { dir: [0., 0., 1.], tol_rad: 0.01 };
+            assert_eq!(q.required_kind(), Some(SelectorKind::Edge));
+            assert_eq!(
+                SelectorValue::leaf(SelectorKind::Face, ghr("B", 0, [0u8; 32], 1), q.clone()),
+                Err(SelectorError::KindMismatch {
+                    expected: SelectorKind::Edge,
+                    found: SelectorKind::Face,
+                })
+            );
+            assert!(SelectorValue::leaf(SelectorKind::Edge, ghr("B", 0, [0u8; 32], 1), q).is_ok());
+        }
+
+        // content_hash: the payload (dir, tol) and the variant tag both count —
+        // ByParallel shares the payload layout, so equal payloads must still
+        // hash apart through the tag byte alone.
+        #[test]
+        fn boundary_of_faces_by_normal_content_hash_distinguishes_payload_and_variant() {
+            let edge_leaf = |q: LeafQuery| {
+                SelectorValue::leaf(SelectorKind::Edge, ghr("B", 0, [0u8; 32], 1), q).unwrap()
+            };
+            let up = edge_leaf(LeafQuery::BoundaryOfFacesByNormal {
+                dir: [0., 0., 1.],
+                tol_rad: 0.01,
+            });
+            let down = edge_leaf(LeafQuery::BoundaryOfFacesByNormal {
+                dir: [0., 0., -1.],
+                tol_rad: 0.01,
+            });
+            let up_wider = edge_leaf(LeafQuery::BoundaryOfFacesByNormal {
+                dir: [0., 0., 1.],
+                tol_rad: 0.02,
+            });
+            let parallel = edge_leaf(LeafQuery::ByParallel { axis: [0., 0., 1.], tol_rad: 0.01 });
+            assert_ne!(up.content_hash(), down.content_hash(), "+Z and -Z must hash apart");
+            assert_ne!(up.content_hash(), up_wider.content_hash(), "tol must enter the hash");
+            assert_ne!(
+                up.content_hash(),
+                parallel.content_hash(),
+                "BoundaryOfFacesByNormal must not hash equal to ByParallel on the same payload"
+            );
+        }
+
+        // ── Task 5202: ByConvexity (concave_edges / convex_edges) ─────────────
+
+        // K1 leaf↔query: ByConvexity requires Edge.
+        #[test]
+        fn k1_leaf_by_convexity_requires_edge() {
+            use crate::value::EdgeConvexity;
+            let q = LeafQuery::ByConvexity { convexity: EdgeConvexity::Concave, tol_rad: 0.01 };
+            assert_eq!(q.required_kind(), Some(SelectorKind::Edge));
+            assert_eq!(
+                SelectorValue::leaf(SelectorKind::Face, ghr("B", 0, [0u8; 32], 1), q.clone()),
+                Err(SelectorError::KindMismatch {
+                    expected: SelectorKind::Edge,
+                    found: SelectorKind::Face,
+                })
+            );
+            assert!(SelectorValue::leaf(SelectorKind::Edge, ghr("B", 0, [0u8; 32], 1), q).is_ok());
+        }
+
+        #[test]
+        fn by_convexity_content_hash_distinguishes_class_tol_and_variant() {
+            use crate::value::EdgeConvexity;
+            let edge_leaf = |q: LeafQuery| {
+                SelectorValue::leaf(SelectorKind::Edge, ghr("B", 0, [0u8; 32], 1), q).unwrap()
+            };
+            let convex =
+                edge_leaf(LeafQuery::ByConvexity { convexity: EdgeConvexity::Convex, tol_rad: 0.01 });
+            let concave =
+                edge_leaf(LeafQuery::ByConvexity { convexity: EdgeConvexity::Concave, tol_rad: 0.01 });
+            let convex_wider =
+                edge_leaf(LeafQuery::ByConvexity { convexity: EdgeConvexity::Convex, tol_rad: 0.02 });
+            let boundary = edge_leaf(LeafQuery::BoundaryOfFacesByNormal {
+                dir: [0., 0., 1.],
+                tol_rad: 0.01,
+            });
+            assert_ne!(convex.content_hash(), concave.content_hash(), "the class must enter the hash");
+            assert_ne!(convex.content_hash(), convex_wider.content_hash(), "tol must enter the hash");
+            assert_ne!(convex.content_hash(), boundary.content_hash());
+            assert_ne!(concave.content_hash(), boundary.content_hash());
+        }
+
         // ── Task 4536: ByRole(Role) attribute-role leaf query (step-5 RED) ─────
         // RED (compile-failure) until step-6 adds the LeafQuery::ByRole variant.
 
         // required_kind: ByRole(MidSurfaceFace) -> Face, ByRole(MidSurfaceEdge) -> Edge.
         #[test]
         fn byrole_required_kind_maps_role_to_kind() {
-            use crate::geometry::Role;
+            use crate::geometry_id::Role;
             assert_eq!(
                 LeafQuery::ByRole(Role::MidSurfaceFace).required_kind(),
                 Some(SelectorKind::Face),
@@ -12725,7 +13500,7 @@ mod tests {
         // K1 leaf↔query: ByRole(MidSurfaceFace) accepts Face, rejects Edge.
         #[test]
         fn k1_leaf_byrole_mid_surface_face_kind_closure() {
-            use crate::geometry::Role;
+            use crate::geometry_id::Role;
             let t_ok = ghr("B", 0, [0u8; 32], 1);
             assert!(
                 SelectorValue::leaf(
@@ -12756,7 +13531,7 @@ mod tests {
         // (vs an All leaf of the same kind) and across role (Face vs Edge leaf).
         #[test]
         fn byrole_content_hash_is_stable_and_distinct() {
-            use crate::geometry::Role;
+            use crate::geometry_id::Role;
             let face_role_a = SelectorValue::leaf(
                 SelectorKind::Face,
                 ghr("B", 0, [0u8; 32], 1),
@@ -12882,7 +13657,7 @@ mod tests {
         // content_hash: determinism + distinctness — never a hardcoded tag byte.
         #[test]
         fn provenance_leaf_content_hash_is_stable_and_distinct() {
-            use crate::geometry::Role;
+            use crate::geometry_id::Role;
 
             let fid_a = FeatureId::realization("Foo", 0);
             let fid_b = FeatureId::realization("Bar", 0);
@@ -13168,7 +13943,7 @@ mod tests {
         // sub-shapes of the selector's kind).
         #[test]
         fn v2_leaf_required_kind_maps_variant_to_kind() {
-            use crate::geometry::{EdgeCurveKind, FaceSurfaceKind};
+            use crate::geometry_id::{EdgeCurveKind, FaceSurfaceKind};
             assert_eq!(
                 LeafQuery::ByPerpendicular { axis: [0., 0., 1.], tol_rad: 0.01 }.required_kind(),
                 None,
@@ -13202,7 +13977,7 @@ mod tests {
         // kind. ByPerpendicular accepts BOTH Face and Edge (kind-agnostic).
         #[test]
         fn v2_leaf_legal_kind_pairings_construct_ok() {
-            use crate::geometry::{EdgeCurveKind, FaceSurfaceKind};
+            use crate::geometry_id::{EdgeCurveKind, FaceSurfaceKind};
             // BySurfaceKind over Face.
             assert!(
                 SelectorValue::leaf(
@@ -13266,7 +14041,7 @@ mod tests {
         // K1 kind-closure: BySurfaceKind on an Edge selector must be rejected.
         #[test]
         fn v2_leaf_by_surface_kind_rejects_edge() {
-            use crate::geometry::FaceSurfaceKind;
+            use crate::geometry_id::FaceSurfaceKind;
             let result = SelectorValue::leaf(
                 SelectorKind::Edge,
                 ghr("B", 0, [0u8; 32], 1),
@@ -13287,7 +14062,7 @@ mod tests {
         // hash unequal.
         #[test]
         fn v2_leaf_content_hash_deterministic_and_field_sensitive() {
-            use crate::geometry::FaceSurfaceKind;
+            use crate::geometry_id::FaceSurfaceKind;
             // Identical extremal leaves hash equal.
             let ext_a = SelectorValue::leaf(
                 SelectorKind::Face,
@@ -13441,6 +14216,25 @@ mod undef_cause_tests {
         // Debug must produce a non-empty string without panicking.
         let debug_str = format!("{:?}", cloned);
         assert!(!debug_str.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod registry_free_constructor_tests {
+    use super::{PersistentMap, StructureInstanceData, StructureTypeId, Value};
+
+    #[test]
+    fn registry_free_mints_the_registry_free_sentinel_at_version_one() {
+        let fields: PersistentMap<String, Value> = [("area".to_string(), Value::Real(2.5))]
+            .into_iter()
+            .collect();
+        let data = StructureInstanceData::registry_free("MidSurfaceMesh", fields.clone());
+
+        assert_eq!(StructureTypeId::REGISTRY_FREE, StructureTypeId(u32::MAX));
+        assert_eq!(data.type_id, StructureTypeId::REGISTRY_FREE);
+        assert_eq!(data.type_name, "MidSurfaceMesh");
+        assert_eq!(data.version, 1);
+        assert_eq!(data.fields, fields);
     }
 }
 
@@ -13626,7 +14420,7 @@ mod feature {
     use super::*;
     use std::cmp::Ordering;
     use reify_core::ty::Type;
-    use crate::geometry::FeatureId;
+    use crate::geometry_id::FeatureId;
 
     #[test]
     fn value_feature_golden_eq_ord_content_hash() {
@@ -13721,3 +14515,6 @@ mod feature {
         }
     }
 }
+
+#[cfg(test)]
+mod enum_display_tests;

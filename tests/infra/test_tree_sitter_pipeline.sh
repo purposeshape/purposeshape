@@ -1,558 +1,484 @@
 #!/usr/bin/env bash
 #
-# Tree-sitter Pipeline Infrastructure Tests
+# Where the tree-sitter pipeline sits in the gate, read from scripts/verify.sh's
+# emitted --print-plan text and from the infra-test routing map:
+#   1. every verify action's plan, and the main-branch hook's `verify.sh all`,
+#      runs ./scripts/tree-sitter-generate.sh;
+#   2. the freshness guard's two leaves bracket the cargo wave (`ensure` before
+#      the first cargo leaf, `check` after the last), are LD-scrubbed tool lines,
+#      and are RUN_RUST-guarded (on a mk_verify_fixture repo);
+#   3. scripts/verify-pipeline-infra-tests.txt routes each tree-sitter artifact
+#      to the members that exercise it.
 #
-# Validates the tree-sitter parser auto-generation pipeline:
-#   1. build.rs auto-generation — deletes parser.c and verifies cargo check
-#      regenerates it via the needs_generate -> run_tree_sitter_generate path.
-#   2. scripts/tree-sitter-generate.sh — positive and negative tests for the
-#      standalone generation script.
-#   3. Infrastructure checks — .gitignore, git tracking, orchestrator config,
-#      hooks, and install guidance.
-#
-# Assert helpers capture full stdout/stderr on failure for diagnostics.
-# File state is managed via backup/restore with trap-based cleanup.
+# Every case reads plans or fixture copies; none touches this lane's tree. The
+# scripts themselves are their own members' subjects:
+# test_tree_sitter_freshness.sh (scripts/tree-sitter-freshness.sh),
+# test_tree_sitter_generate_stamp.sh (scripts/tree-sitter-generate.sh) and
+# test_tree_sitter_build_rs.sh (build.rs, on a fixture crate). The case runner
+# is tree_sitter_test_lib.sh's, pinned by test_tree_sitter_test_lib.sh.
 #
 set -euo pipefail
 
-# Ensure Cargo-installed tools (e.g. tree-sitter-cli) are on PATH.
-# Mirrors the '. ~/.cargo/env' prefix used in dark-factory-orchestrator.yaml verify commands.
-[ -f "${HOME:-~}/.cargo/env" ] && . "${HOME:-~}/.cargo/env" || true
-
-# --- Paths ---
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-
-# plan_capture_lib.sh — retrying, completeness-guarded --print-plan capture
-# (capture_print_plan / plan_capture_complete). Same fork-free, retry-on-truncation
-# pattern already used by test_verify_scope.sh, test_scope_boundary.sh,
-# test_run_all_tiering.sh, test_verify_throughput.sh.
+[ -f "$SCRIPT_DIR/tree_sitter_test_lib.sh" ] || { echo "ERROR: tree_sitter_test_lib.sh not found at $SCRIPT_DIR/tree_sitter_test_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/tree_sitter_test_lib.sh"
+# capture_print_plan / plan_capture_complete: the retrying, completeness-guarded
+# --print-plan capture (task 5260), plus plan_step_index and plan_header_field.
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
-
-TS_DIR="$REPO_ROOT/tree-sitter-reify"
-
-# --- Counters ---
-PASS_COUNT=0
-FAIL_COUNT=0
-
-# --- Colors ---
-if [[ -t 1 ]]; then
-    GREEN='\033[0;32m'
-    RED='\033[0;31m'
-    BOLD='\033[1m'
-    RESET='\033[0m'
-else
-    GREEN=''
-    RED=''
-    BOLD=''
-    RESET=''
-fi
-
-# --- Cleanup ---
-CLEANUP_ACTIONS=()
-
-cleanup() {
-    for action in "${CLEANUP_ACTIONS[@]:-}"; do
-        eval "$action" 2>/dev/null || true
-    done
-    CLEANUP_ACTIONS=()
-}
-
 trap cleanup EXIT
 
-# --- Assert Helpers ---
-# All helpers capture stdout+stderr to a temp file. On assertion failure the
-# full captured output is printed for diagnostics. Nothing is sent to /dev/null.
+VERIFY="$REPO_ROOT/scripts/verify.sh"
 
-assert_cmd_success() {
-    # Usage: assert_cmd_success <description> <cmd> [args...]
-    local desc="$1"; shift
-    local tmpfile
-    tmpfile=$(mktemp)
-    CLEANUP_ACTIONS+=("rm -f '$tmpfile'")
+# The verify actions whose plans carry the freshness leaves (every RUN_RUST plan).
+TS_FRESHNESS_ACTIONS=(
+    "all --profile debug --scope all --include-infra"
+    "test --profile both --scope all --include-infra"
+    "lint --scope all --include-infra"
+    "typecheck --scope all"
+)
 
-    if "$@" >"$tmpfile" 2>&1; then
-        return 0
-    else
-        local rc=$?
-        echo ""
-        echo "  ASSERTION FAILED: expected success for: $desc"
-        echo "  Command: $*"
-        echo "  Exit code: $rc"
-        echo "  --- captured output ---"
-        cat "$tmpfile"
-        echo "  --- end output ---"
-        return 1
-    fi
-}
+# --- Helpers ---
 
-assert_cmd_fails() {
-    # Usage: assert_cmd_fails <description> <cmd> [args...]
-    local desc="$1"; shift
-    local tmpfile
-    tmpfile=$(mktemp)
-    CLEANUP_ACTIONS+=("rm -f '$tmpfile'")
-
-    if "$@" >"$tmpfile" 2>&1; then
-        echo ""
-        echo "  ASSERTION FAILED: expected failure for: $desc"
-        echo "  Command: $*"
-        echo "  Exit code: 0 (success)"
-        echo "  --- captured output ---"
-        cat "$tmpfile"
-        echo "  --- end output ---"
-        return 1
-    else
-        return 0
-    fi
-}
-
-assert_file_exists() {
-    # Usage: assert_file_exists <path>
-    if [[ ! -f "$1" ]]; then
-        echo ""
-        echo "  ASSERTION FAILED: file does not exist: $1"
-        return 1
-    fi
-}
-
-assert_file_nonempty() {
-    # Usage: assert_file_nonempty <path>
-    if [[ ! -s "$1" ]]; then
-        echo ""
-        echo "  ASSERTION FAILED: file is empty or missing: $1"
-        return 1
-    fi
-}
-
-require_tree_sitter_cli() {
-    # Usage: require_tree_sitter_cli || return 0
-    # SKIPs (not fails) when the tree-sitter CLI is not on PATH. The CLI is
-    # an optional dev dependency (cargo install tree-sitter-cli); tests that
-    # need to invoke it directly must degrade gracefully rather than report
-    # a false FAIL for an environment gap. Shared by
-    # test_auto_generation_rebuilds_parser and test_generate_script_succeeds_normally.
-    if ! command -v tree-sitter >/dev/null 2>&1; then
-        echo "  SKIP: tree-sitter CLI not on PATH (install via: cargo install tree-sitter-cli)"
-        return 1
-    fi
-}
-
-# --- Guard Helper ---
-# run_guarded_cargo_check <out_file> <cmd...>
-# Runs <cmd...>, capturing combined stdout+stderr to <out_file>.
-# Returns a tri-state code safe under `set -euo pipefail`:
-#   0 — success     (caller continues to parser.c existence checks)
-#   1 — hard fail   (diagnostic already printed; caller returns 1)
-#   2 — timeout     (SKIP message printed; caller returns 0 to skip asserts)
+# mk_verify_fixture <dir>
 #
-# Uses `|| rc=$?` to capture cmd's GENUINE exit code, shielding it from
-# `set -e` (the established codebase idiom; see test_portable_timeout.sh:212).
-run_guarded_cargo_check() {
-    local out_file="$1"; shift
-    local rc=0
-    "$@" >"$out_file" 2>&1 || rc=$?
-    if [ "$rc" -eq 0 ]; then
-        return 0
-    elif [ "$rc" -eq 124 ]; then
-        echo "  SKIP: cargo check timed out after 300 s (cold/contended-cache environment)"
-        return 2
-    else
-        echo ""
-        echo "  ASSERTION FAILED: cargo check failed (exit $rc)"
-        echo "  --- captured output ---"
-        cat "$out_file"
-        echo "  --- end output ---"
-        return 1
+# Fill the empty <dir>, which the caller created and registered for cleanup,
+# with a throwaway git repo holding a copy of scripts/ and .config/, enough for
+# `verify.sh ... --print-plan` to classify scope from a staged file list without
+# touching the real worktree's index.
+#
+# Copies the WHOLE scripts/ dir (1.8 MB) rather than enumerating verify.sh's
+# source closure the way test_verify_scope.sh's make_fixture does: that file
+# needs the explicit list because it also asserts on it, whereas here a missing
+# lib would only ever produce a confusing failure. Wholesale copy cannot drift.
+mk_verify_fixture() {
+    local dir="$1"
+    cp -r "$REPO_ROOT/scripts" "$dir/scripts" || return 1
+    if [ -d "$REPO_ROOT/.config" ]; then
+        cp -r "$REPO_ROOT/.config" "$dir/.config" || return 1
     fi
+    mkdir -p "$dir/docs"
+    git -C "$dir" init -q || return 1
+    git -C "$dir" config user.email "test@test.com"
+    git -C "$dir" config user.name "Test"
 }
 
-# --- Runner ---
-run_tests() {
-    local tests
-    tests=$(declare -F | awk '/test_/{print $3}')
+_ts_plan_is_complete() {
+    plan_capture_complete "$1" && return 0
+    echo "the capture is still truncated after the retries:"
+    printf '%s\n' "$1"
+    return 1
+}
 
-    for t in $tests; do
-        CLEANUP_ACTIONS=()
-        printf "${BOLD}RUN${RESET}  %s ... " "$t"
-        if "$t"; then
-            printf "${GREEN}PASS${RESET}\n"
-            (( PASS_COUNT++ )) || true
-        else
-            printf "${RED}FAIL${RESET}\n"
-            (( FAIL_COUNT++ )) || true
+# ts_capture_plan <var> <label> <cmd...> || <skip what reads the plan>
+#
+# <cmd...>'s --print-plan output into <var> through capture_print_plan, which
+# retries a truncated capture under load, and asserts the result complete under
+# <label>. Returns 1 for a capture still truncated, which no later step can read.
+ts_capture_plan() {
+    local _var="$1" _label="$2"
+    shift 2
+    capture_print_plan "$_var" "${REIFY_PLAN_CAPTURE_RETRIES:-3}" "$@" || true
+    assert "$_label: the --print-plan capture is complete" _ts_plan_is_complete "${!_var}"
+    plan_capture_complete "${!_var}"
+}
+
+# ts_capture_verify_plan <var> <action> — ts_capture_plan of this lane's
+# `verify.sh <action> --print-plan`. <action> word-splits into flags inside the
+# inner bash -c (its unquoted $2).
+ts_capture_verify_plan() {
+    ts_capture_plan "$1" "verify.sh $2" \
+        bash -c 'exec bash "$1" $2 --print-plan 2>/dev/null' _ "$VERIFY" "$2"
+}
+
+# ts_capture_fixture_plan <var> <label> <fixture> — ts_capture_plan of the
+# fixture's staged-scope `verify.sh all` plan.
+ts_capture_fixture_plan() {
+    ts_capture_plan "$1" "$2" \
+        bash -c 'cd "$1" && exec bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan 2>/dev/null' \
+        _ "$3"
+}
+
+# ts_plan_commands <plan> — the plan's commands block: the environment preamble
+# above the marker carries commented-out lines that are not plan leaves.
+ts_plan_commands() {
+    printf '%s' "${1#*# --- commands}"
+}
+
+# ts_has_step <index> — a plan_step_index result names a step.
+ts_has_step() {
+    [ "$1" -ge 0 ] && return 0
+    echo "no such step (plan_step_index printed $1)"
+    return 1
+}
+
+# ts_step_precedes <a> <b> — plan step <a> exists and comes before step <b>.
+ts_step_precedes() {
+    [ "$1" -ge 0 ] && [ "$1" -lt "$2" ] && return 0
+    echo "step $1 does not come before step $2"
+    return 1
+}
+
+# ts_no_cargo_step_after <plan> <index> — step <index> exists and no cargo step
+# is at or after it.
+ts_no_cargo_step_after() {
+    local after
+    ts_has_step "$2" || return 1
+    after=$(plan_step_index "$1" 'cargo ' "$2")
+    [ "$after" -eq -1 ] && return 0
+    echo "cargo step $after runs after step $2"
+    return 1
+}
+
+# ts_scope_field_is <plan> <field> <value> — the plan's scope decision sets
+# <field> to <value>.
+ts_scope_field_is() {
+    local got
+    got=$(plan_header_field "$1" scope "$2") || got="(absent)"
+    [ "$got" = "$3" ] && return 0
+    echo "scope $2 is $got, expected $3"
+    printf '%s\n' "$1"
+    return 1
+}
+
+# ts_index_holds <repo> <relpath> — <relpath> is staged in <repo>'s index.
+ts_index_holds() {
+    local staged
+    staged=$(git -C "$1" diff --cached --name-only) || return 1
+    [[ $'\n'"$staged"$'\n' == *$'\n'"$2"$'\n'* ]] && return 0
+    echo "the index does not hold $2; staged:"
+    printf '%s\n' "$staged"
+    return 1
+}
+
+# ts_stage_into_fixture <fixture> <relpath> <label> || return 1
+#
+# Stages <relpath> and asserts the index holds it. Returns 1 when it does not: a
+# plan classified from an index without it proves nothing about the guard.
+ts_stage_into_fixture() {
+    assert "$3: git add $2 succeeds in the fixture" git -C "$1" add "$2"
+    assert "$3: the fixture index holds $2" ts_index_holds "$1" "$2"
+    ts_index_holds "$1" "$2" >/dev/null
+}
+
+# ts_lines_with <text> <substring> — how many of <text>'s lines hold <substring>.
+ts_lines_with() {
+    local line n=0
+    while IFS= read -r line; do
+        [[ "$line" == *"$2"* ]] && n=$((n + 1))
+    done <<< "$1"
+    printf '%s' "$n"
+}
+
+# ts_lines_with_begin_with <text> <substring> <prefix> — every line of <text>
+# holding <substring> begins with <prefix>; prints those that do not.
+ts_lines_with_begin_with() {
+    local line bad=""
+    while IFS= read -r line; do
+        [[ "$line" == *"$2"* ]] || continue
+        [[ "$line" == "$3"* ]] || bad+="  |$line"$'\n'
+    done <<< "$1"
+    [ -z "$bad" ] && return 0
+    echo "lines holding '$2' that do not begin with the literal"
+    echo "  |$3"
+    printf '%s' "$bad"
+    return 1
+}
+
+# ts_has_a_line_with <text> <substring> <what> — at least one line holds it.
+ts_has_a_line_with() {
+    [ "$(ts_lines_with "$1" "$2")" -gt 0 ] && return 0
+    echo "no line holds '$2': $3"
+    return 1
+}
+
+# ts_routing_map_has_row <map> <artifact> <member>
+#
+# <map> holds a row routing <artifact> to <member>, parsed with
+# scripts/reify_verify/selection.py::select_infra's OWN shape — the same
+# comment/blank filter and the same two-field split — so a row the selector would
+# not parse (commented out, or with the fields transposed) does not count.
+ts_routing_map_has_row() {
+    local map="$1" artifact="$2" want="$3" _line _a _g
+    while IFS= read -r _line; do
+        read -r _a _g <<< "$_line"
+        [ -n "$_a" ] || continue
+        [ -n "$_g" ] || continue
+        if [ "$_a" = "$artifact" ] && [ "$_g" = "$want" ]; then
+            return 0
         fi
-        cleanup
-    done
-
-    echo ""
-    echo "========================================="
-    printf "Results: ${GREEN}%d passed${RESET}, ${RED}%d failed${RESET}\n" "$PASS_COUNT" "$FAIL_COUNT"
-    echo "========================================="
-
-    [[ "$FAIL_COUNT" -eq 0 ]]
+    done < <(grep -v '^\s*#' "$map" | grep -v '^\s*$')
+    return 1
 }
 
 # --- Test Cases ---
 
-test_auto_generation_rebuilds_parser() {
-    # Validates that build.rs auto-regenerates parser.c when it is missing.
-    # This exercises the needs_generate -> run_tree_sitter_generate path.
-    local parser="$TS_DIR/src/parser.c"
-    local backup="$TS_DIR/src/parser.c.bak"
-
-    # This test deletes parser.c below and relies on `cargo check` to
-    # regenerate it; build.rs's run_tree_sitter_generate() spawns the
-    # 'tree-sitter' binary directly and panics if it's missing, which
-    # run_guarded_cargo_check reports as a hard FAIL rather than a SKIP. That
-    # applies whether or not parser.c happens to exist right now (e.g. left
-    # over from a prior run), so check for the CLI first, unconditionally,
-    # rather than only in the self-provisioning branch below.
-    require_tree_sitter_cli || return 0
-
-    # parser.c is a gitignored generated artifact. In a freshly-seeded warm
-    # lane (tracked-files-only + git clean -xfd) it does not exist until
-    # something generates it — under scripts/verify.sh that's always the
-    # tree-sitter-generate.sh plan leaf running first, but a standalone
-    # invocation of this test file has no such guarantee. Self-provision it
-    # here rather than assume it, so the failure mode (if any) is a legible
-    # assertion instead of a bare `cp: cannot stat`.
-    if [ ! -f "$parser" ]; then
-        local gen_out
-        gen_out=$(mktemp)
-        CLEANUP_ACTIONS+=("rm -f '$gen_out'")
-        "$REPO_ROOT/scripts/tree-sitter-generate.sh" >"$gen_out" 2>&1 || true
-        if [ ! -f "$parser" ]; then
-            echo ""
-            echo "  ASSERTION FAILED: parser.c does not exist and scripts/tree-sitter-generate.sh did not produce it"
-            echo "  --- captured output ---"
-            cat "$gen_out"
-            echo "  --- end output ---"
-            return 1
-        fi
-    fi
-
-    # Backup original parser.c
-    cp "$parser" "$backup"
-    CLEANUP_ACTIONS+=("mv -f '$backup' '$parser'")
-
-    # Delete parser.c to trigger auto-regeneration
-    rm -f "$parser"
-
-    # Remove any stamp files from target dirs so staleness check triggers
-    find "$REPO_ROOT/target" -name "grammar_hash.stamp" -delete 2>/dev/null || true
-
-    # Touch grammar.js to ensure cargo re-runs build.rs (it uses rerun-if-changed=grammar.js).
-    # Without this, cargo may skip build.rs entirely from cache even with parser.c missing.
-    touch "$TS_DIR/grammar.js"
-
-    # Run cargo check — build.rs should detect missing parser.c and regenerate.
-    # Bound to 300 s to avoid consuming the entire 20-min run_all.sh budget on a
-    # cold cache.  parser.c is ~5 MB; C compilation can take several minutes when
-    # sccache is cold.  On a warm cache this completes in seconds.  Skip
-    # gracefully on timeout (exit 124) so the rest of the suite still runs.
-    local cargo_out
-    cargo_out=$(mktemp)
-    CLEANUP_ACTIONS+=("rm -f '$cargo_out'")
-    local guard_rc=0
-    run_guarded_cargo_check "$cargo_out" timeout 300 cargo check -p tree-sitter-reify \
-            --manifest-path "$REPO_ROOT/Cargo.toml" || guard_rc=$?
-    if [ "$guard_rc" -eq 2 ]; then return 0; fi   # timed out — SKIP (message already printed)
-    if [ "$guard_rc" -ne 0 ]; then return 1; fi    # hard fail — message already printed
-
-    # Verify parser.c was recreated
-    assert_file_exists "$parser" || return 1
-    assert_file_nonempty "$parser" || return 1
-}
-
-test_build_rs_no_piped_stdout_deadlock() {
-    # Regression guard for the deadlock_pipe_buffer issue: build.rs must NOT
-    # use Stdio::piped() for child stdout. The run_with_timeout loop drains
-    # the pipe only AFTER try_wait() returns Some(status). If the child writes
-    # more than 64KB to stdout, the OS pipe buffer fills, the child blocks on
-    # write(), and try_wait() never returns Some — hard deadlock until the
-    # 60-second timeout kills the process.
-    #
-    # Fix: use Stdio::null() instead. tree-sitter generate writes diagnostics
-    # to stderr (already inherited), so discarding stdout loses nothing.
-    local build_rs="$TS_DIR/build.rs"
-
-    assert_file_exists "$build_rs" || return 1
-
-    # Grep for lines that set .stdout(... Stdio::piped() ...). If found, FAIL.
-    if grep -E '\.stdout\(.*Stdio::piped\(\)' "$build_rs" >/dev/null 2>&1; then
-        echo ""
-        echo "  ASSERTION FAILED: build.rs uses Stdio::piped() for child stdout"
-        echo ""
-        echo "  This creates a deadlock in run_with_timeout(): the parent only"
-        echo "  drains the stdout pipe AFTER try_wait() returns Some(status), but"
-        echo "  if the child writes >64KB to stdout, the pipe buffer fills, the"
-        echo "  child blocks on write, and try_wait() returns Ok(None) forever."
-        echo "  The deadlock persists until the 60-second timeout kills the process,"
-        echo "  making every build take a full minute."
-        echo ""
-        echo "  Use .stdout(Stdio::null()) instead. tree-sitter generate writes"
-        echo "  useful diagnostics to stderr (already inherited via Stdio::inherit())."
-        return 1
-    else
-        return 0
-    fi
-}
-
-test_build_rs_no_stdout_inheritance() {
-    # Regression guard for the stdio_pollution issue: build.rs must NOT let
-    # child processes inherit stdout, because Cargo parses build-script stdout
-    # line-by-line for "cargo:" directives. If tree-sitter CLI emits anything
-    # to stdout (e.g. structured output), Cargo would misinterpret it.
-    #
-    # The fix: run_with_timeout must explicitly set .stdout(Stdio::piped())
-    # or .stdout(Stdio::null()) so child stdout is NOT inherited.
-    local build_rs="$TS_DIR/build.rs"
-
-    assert_file_exists "$build_rs" || return 1
-
-    # Grep for .stdout(Stdio:: or .stdout(std::process::Stdio:: in the Command
-    # builder within build.rs. This catches accidental removal of the redirect.
-    if grep -qE '\.stdout\(.*Stdio::' "$build_rs"; then
-        return 0
-    else
-        echo ""
-        echo "  ASSERTION FAILED: build.rs does not configure child stdout"
-        echo "  build.rs must use .stdout(Stdio::piped()) or .stdout(Stdio::null())"
-        echo "  on the Command builder in run_with_timeout() to prevent child"
-        echo "  processes from inheriting build-script stdout, which Cargo parses"
-        echo "  for 'cargo:' directives."
-        echo ""
-        echo "  See: https://doc.rust-lang.org/cargo/reference/build-scripts.html"
-        return 1
-    fi
-}
-
-test_generate_script_exists_and_executable() {
-    # Validates the generation script exists and has execute permission.
-    assert_file_exists "$REPO_ROOT/scripts/tree-sitter-generate.sh" || return 1
-    if [[ ! -x "$REPO_ROOT/scripts/tree-sitter-generate.sh" ]]; then
-        echo ""
-        echo "  ASSERTION FAILED: scripts/tree-sitter-generate.sh is not executable"
-        return 1
-    fi
-}
-
-test_generate_script_fails_without_grammar() {
-    # Negative test: tree-sitter-generate.sh must exit non-zero when
-    # grammar.js is missing, with a clear error message.
-    local grammar="$TS_DIR/grammar.js"
-    local backup="$TS_DIR/grammar.js.bak"
-
-    # Move grammar.js away
-    mv "$grammar" "$backup"
-    CLEANUP_ACTIONS+=("mv -f '$backup' '$grammar'")
-
-    # The script should fail
-    assert_cmd_fails "generate script fails without grammar.js" \
-        "$REPO_ROOT/scripts/tree-sitter-generate.sh" || return 1
-}
-
-test_generate_script_succeeds_normally() {
-    # Positive baseline: tree-sitter-generate.sh should succeed when
-    # grammar.js is present, producing all expected output files.
-    # Skip gracefully when tree-sitter CLI is not installed in this environment.
-    require_tree_sitter_cli || return 0
-    assert_cmd_success "generate script succeeds with grammar.js present" \
-        "$REPO_ROOT/scripts/tree-sitter-generate.sh" || return 1
-
-    # Verify expected output files exist
-    assert_file_exists "$TS_DIR/src/parser.c" || return 1
-    assert_file_exists "$TS_DIR/src/grammar.json" || return 1
-    assert_file_exists "$TS_DIR/src/node-types.json" || return 1
-}
-
-test_gitignore_excludes_generated_files() {
-    # .gitignore must list all tree-sitter generated files.
-    local gitignore="$REPO_ROOT/.gitignore"
-    assert_file_exists "$gitignore" || return 1
-
-    for f in "tree-sitter-reify/src/parser.c" "tree-sitter-reify/src/grammar.json" "tree-sitter-reify/src/node-types.json"; do
-        if ! grep -qF "$f" "$gitignore"; then
-            echo ""
-            echo "  ASSERTION FAILED: .gitignore does not contain $f"
-            return 1
-        fi
-    done
-}
-
-test_generated_files_not_tracked() {
-    # Generated files must NOT be tracked by git.
-    for f in "tree-sitter-reify/src/parser.c" "tree-sitter-reify/src/grammar.json" "tree-sitter-reify/src/node-types.json"; do
-        if [ -n "$(cd "$REPO_ROOT" && git ls-files "$f")" ]; then
-            echo ""
-            echo "  ASSERTION FAILED: $f is tracked by git (should be gitignored)"
-            return 1
-        fi
-    done
-}
-
 test_orchestrator_includes_generation() {
     # Since task 3766 the orchestrator runs scripts/verify.sh, so each verify
-    # action's plan (not dark-factory-orchestrator.yaml literals) must include tree-sitter
-    # generation. --scope all forces the full plan; env lines are '# ' comments.
-    local verify="$REPO_ROOT/scripts/verify.sh"
-    assert_file_exists "$verify" || return 1
-
+    # action's plan (not dark-factory-orchestrator.yaml literals) must include
+    # tree-sitter generation. --scope all forces the full plan.
+    assert "orchestrator: scripts/verify.sh exists" test -f "$VERIFY"
     local action plan
     for action in "test --profile both --scope all --include-infra" \
                   "lint --scope all --include-infra" \
                   "typecheck --scope all"; do
-        # Retrying, completeness-guarded capture. A truncated/interrupted --print-plan
-        # capture under concurrent load would silently flip the tree-sitter-generate
-        # check below to a spurious FAIL; capture_print_plan retries to a structurally
-        # complete capture. $action word-splits into flags inside the inner bash -c
-        # (its unquoted $2), so no outer SC2086 exposure.
-        capture_print_plan plan "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
-            bash -c 'exec bash "$1" $2 --print-plan 2>/dev/null' _ "$verify" "$action" || true
-        if ! plan_capture_complete "$plan"; then
-            echo ""
-            echo "  ASSERTION FAILED: verify.sh '$action' --print-plan capture truncated after retries"
-            return 1
-        fi
-        # Match the RAW completeness-guarded capture with fork-free bash-native
-        # substring matching (no pipe-to-grep EINTR surface — esc-4574-42 / esc-4707-64).
-        # tree-sitter-generate is emitted only as a command leaf (verify.sh:1283), never
-        # in a preamble comment, so the raw match cannot false-positive on a marker/env line.
-        if [[ "$plan" != *"tree-sitter-generate"* ]]; then
-            echo ""
-            echo "  ASSERTION FAILED: verify.sh '$action' plan does not include tree-sitter-generate"
-            return 1
-        fi
+        ts_capture_verify_plan plan "$action" || continue
+        # tree-sitter-generate is emitted only as a command leaf, never in a
+        # preamble comment, so the raw capture cannot match a marker or env line.
+        assert "verify.sh $action: the plan runs tree-sitter-generate" \
+            ts_text_has "$plan" "tree-sitter-generate"
     done
 }
 
 test_hooks_include_generation() {
     # The main-branch git hook runs `verify.sh all`; that plan (not the hook
     # file's literals) must include tree-sitter generation.
-    local verify="$REPO_ROOT/scripts/verify.sh"
-    assert_file_exists "$verify" || return 1
-
-    local plan
-    # Retrying, completeness-guarded capture (same rationale/pattern as
-    # test_orchestrator_includes_generation). The fixed action string word-splits
-    # into flags inside the inner bash -c (its unquoted $2).
-    capture_print_plan plan "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
-        bash -c 'exec bash "$1" $2 --print-plan 2>/dev/null' _ "$verify" "all --profile debug --scope all --include-infra" || true
-    if ! plan_capture_complete "$plan"; then
-        echo ""
-        echo "  ASSERTION FAILED: verify.sh 'all' --print-plan capture truncated after retries"
-        return 1
-    fi
-    # Fork-free bash-native match on the RAW completeness-guarded capture (esc-4574-42 /
-    # esc-4707-64); tree-sitter-generate is emitted only as a command leaf (verify.sh:1283).
-    if [[ "$plan" != *"tree-sitter-generate"* ]]; then
-        echo ""
-        echo "  ASSERTION FAILED: verify.sh 'all' plan (the hook's gate) does not include tree-sitter-generate"
-        return 1
-    fi
+    assert "hooks: scripts/verify.sh exists" test -f "$VERIFY"
+    local action="all --profile debug --scope all --include-infra" plan
+    ts_capture_verify_plan plan "$action" || return 1
+    assert "verify.sh $action (the hook's gate): the plan runs tree-sitter-generate" \
+        ts_text_has "$plan" "tree-sitter-generate"
 }
 
-test_print_plan_capture_retries_on_truncation() {
-    # ITEM 1 (task 5260): prove capture_print_plan retries a truncated/SIGPIPE-class
-    # --print-plan capture to completion. A deterministic fake emitter, backed by an
-    # mktemp counter file, returns a TRUNCATED dump (only the '# verify.sh plan'
-    # header, missing the '# --- commands' marker) on invocation #1 and a COMPLETE
-    # dump (both structural markers verify.sh unconditionally emits) on invocation
-    # #2+, so capture_print_plan must retry past the truncated first attempt.
+test_freshness_leaves_are_ld_scrubbed() {
+    # Both freshness leaves must be emitted through verify.sh's SCRUBBED tool
+    # emitter (add_tool), i.e. the plan line itself must literally begin with
+    # `export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; `.
     #
-    # RED before plan_capture_lib.sh is sourced at file-top (capture_print_plan is
-    # undefined, so the capture call fails and this test FAILS); GREEN once step-2
-    # sources the lib.
-    local counter
-    counter=$(mktemp)
-    CLEANUP_ACTIONS+=("rm -f '$counter'")
-    printf '0' > "$counter"
+    # WHY: /opt/reify-deps/lib is a whole conda prefix that shadows hundreds of
+    # system sonames and outranks DT_RUNPATH, so any non-cargo tool inheriting
+    # it gets conda libraries substituted underneath it. verify.sh states the
+    # rule at its add_tool() definition: "If the line reaches cargo at all, use
+    # `add` ... Everything else (shell scripts, npm, git, node) uses `add_tool`".
+    # scripts/tree-sitter-freshness.sh is pure shell (sha256sum/shasum/stat/
+    # find/touch via scripts/lib.sh) — no cargo, no reify binary — so it is a
+    # TOOL line and genuinely wants the scrub, exactly like its neighbour
+    # ./scripts/tree-sitter-generate.sh. A '# ld-ok:' marker does not satisfy
+    # this case: the scrub itself is the property under assertion.
+    #
+    # WHY THIS EXISTS IN ADDITION TO tests/infra/test_verify_ld_library_path_scope.sh:
+    # that guard ENUMERATES plain-`add` call sites in verify.sh SOURCE and accepts
+    # EITHER add_tool() OR a trailing `# ld-ok: <reason>` marker. A future edit
+    # could satisfy it by bolting on a marker while silently dropping the scrub.
+    # This case pins the SCRUB ITSELF, on emitted plan text, and it is routed from
+    # scripts/tree-sitter-freshness.sh (see the routing case below), so it also
+    # fires on a task-scope verify that touches only the freshness script.
+    assert "LD scrub: scripts/verify.sh exists" test -f "$VERIFY"
 
-    # Deterministic fake plan emitter (global once defined; inherited by the
-    # command-substitution subshell capture_print_plan runs it in). The counter
-    # file path is passed as an explicit arg — no reliance on dynamic-scope leak.
-    _fake_plan_emit() {
-        local _cf="$1" _n
-        _n=$(cat "$_cf")
-        _n=$((_n + 1))
-        printf '%s' "$_n" > "$_cf"
-        echo "# verify.sh plan"
-        if [ "$_n" -ge 2 ]; then
-            echo "./scripts/tree-sitter-generate.sh"
-            echo "# --- commands"
-        fi
-    }
+    # The literal head every add_tool() line carries. Spelled out here rather
+    # than sourced from verify.sh so this file is an INDEPENDENT oracle. The
+    # `${VAR-}` form is matched LITERALLY: _LD_SCRUB is single-quoted in
+    # verify.sh precisely so the variable NAME, not a host-specific value, lands
+    # in the plan and --print-plan stays a hermetic, host-independent oracle.
+    local scrub='export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 
-    local out="" rc=0
-    capture_print_plan out 3 _fake_plan_emit "$counter" || rc=$?
-
-    if [ "$rc" -ne 0 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: capture_print_plan returned $rc (expected 0 — retry to a complete capture)"
-        return 1
-    fi
-    if ! plan_capture_complete "$out"; then
-        echo ""
-        echo "  ASSERTION FAILED: capture is not complete after retries: <<<$out>>>"
-        return 1
-    fi
-    if [[ "$out" != *"# verify.sh plan"* ]] || [[ "$out" != *"# --- commands"* ]]; then
-        echo ""
-        echo "  ASSERTION FAILED: capture missing a structural marker: <<<$out>>>"
-        return 1
-    fi
+    local action plan cmds
+    for action in "${TS_FRESHNESS_ACTIONS[@]}"; do
+        ts_capture_verify_plan plan "$action" || continue
+        cmds=$(ts_plan_commands "$plan")
+        # Control: the generate leaf is an ESTABLISHED add_tool() site. A drift in
+        # _LD_SCRUB's spelling then reports here, as "the literal moved", rather
+        # than as a false accusation against the freshness leaves.
+        assert "verify.sh $action: the control leaf ./scripts/tree-sitter-generate.sh is present" \
+            ts_has_a_line_with "$cmds" "./scripts/tree-sitter-generate.sh" \
+            "a drift in _LD_SCRUB would be indistinguishable from an unscrubbed freshness leaf"
+        assert "verify.sh $action: the control leaf carries the scrub literal this case matches" \
+            ts_lines_with_begin_with "$cmds" "./scripts/tree-sitter-generate.sh" "$scrub"
+        assert "verify.sh $action: the freshness ensure leaf is LD-scrubbed (add_tool, not add)" \
+            ts_lines_with_begin_with "$cmds" "./scripts/tree-sitter-freshness.sh ensure" "$scrub"
+        assert "verify.sh $action: the freshness check leaf is LD-scrubbed (add_tool, not add)" \
+            ts_lines_with_begin_with "$cmds" "./scripts/tree-sitter-freshness.sh check" "$scrub"
+        # Non-vacuity: a plan with no freshness leaf passes the two scrub steps
+        # above having asserted nothing.
+        assert "verify.sh $action: the plan has a freshness ensure leaf to assert the scrub on" \
+            ts_has_a_line_with "$cmds" "./scripts/tree-sitter-freshness.sh ensure" \
+            "both leaves are required on every RUN_RUST plan"
+        assert "verify.sh $action: the plan has a freshness check leaf to assert the scrub on" \
+            ts_has_a_line_with "$cmds" "./scripts/tree-sitter-freshness.sh check" \
+            "both leaves are required on every RUN_RUST plan"
+    done
 }
 
-test_timeout_guard_skips_on_exit_124() {
-    # Regression guard: confirms run_guarded_cargo_check returns tri-state 2
-    # (SKIP) when the command exits 124 (timeout kill). Uses `timeout 0.1 sleep 5`
-    # as a deterministic stub for exit 124.
-    local out rc
-    out=$(mktemp)
-    CLEANUP_ACTIONS+=("rm -f '$out'")
-    rc=0
-    run_guarded_cargo_check "$out" timeout 0.1 sleep 5 || rc=$?
-    if [ "$rc" -ne 2 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: expected run_guarded_cargo_check to return 2 (SKIP) on exit 124, got $rc"
-        return 1
-    fi
+# ts_assert_freshness_brackets_the_cargo_wave <action>
+#
+# `ensure` before the first cargo leaf, since a force applied after the compile
+# repairs nothing (cargo has already linked the stale archive); `check` after
+# the last. Ordering is read as plan_step_index step indices, which never count
+# a line above the commands marker or a comment line.
+ts_assert_freshness_brackets_the_cargo_wave() {
+    local action="$1" plan cmds i_gen i_fresh i_cargo i_check
+    ts_capture_verify_plan plan "$action" || return 0
+    cmds=$(ts_plan_commands "$plan")
+
+    # `ensure` (self-healing), not bare and not `check` (hard-fail): the merge
+    # gate must repair a repairable condition rather than refuse to run.
+    assert "verify.sh $action: the plan runs the freshness guard in ensure mode" \
+        ts_text_has "$cmds" "./scripts/tree-sitter-freshness.sh ensure"
+
+    i_gen=$(plan_step_index "$plan" 'tree-sitter-generate')
+    i_fresh=$(plan_step_index "$plan" 'tree-sitter-freshness')
+    i_cargo=$(plan_step_index "$plan" 'cargo ')
+    i_check=$(plan_step_index "$plan" 'tree-sitter-freshness\.sh check')
+    assert "verify.sh $action: the plan has a tree-sitter-generate leaf" ts_has_step "$i_gen"
+    assert "verify.sh $action: the plan has a cargo leaf to order against" ts_has_step "$i_cargo"
+    assert "verify.sh $action: freshness ensure comes before the first cargo leaf" \
+        ts_step_precedes "$i_fresh" "$i_cargo"
+
+    # The POST-CONDITION leaf (#5629 review round 2). `ensure` only ATTEMPTS
+    # the repair: it bumps mtimes and trusts cargo to act on them, and never
+    # fails for a condition it believes it fixed. `check` after the cargo wave
+    # turns the attempt into an assertion. Required on EVERY RUN_RUST plan,
+    # action=test included (#5629 amendment pass): on an action=test plan
+    # add_test_passes emits `cargo nextest run --workspace`, which compiles the
+    # parser.
+    assert "verify.sh $action: the plan has a post-cargo freshness check leaf" \
+        ts_has_step "$i_check"
+    # Against the LAST cargo leaf, not the first (#5629 review round 3): clippy
+    # compiles into a different fingerprint dir than the nextest builds that
+    # follow, so a check right after the clippy wave attests an archive no test
+    # binary links. An assertion placed before the build would also hard-fail
+    # the very staleness `ensure` had just queued a repair for.
+    assert "verify.sh $action: no cargo leaf runs after the freshness check" \
+        ts_no_cargo_step_after "$plan" "$i_check"
+    assert "verify.sh $action: the freshness check comes after the first cargo leaf" \
+        ts_step_precedes "$i_cargo" "$i_check"
+    # ...and it must be a DIFFERENT leaf from the ensure one, not a rename.
+    assert "verify.sh $action: the freshness check is a later leaf than ensure" \
+        ts_step_precedes "$i_fresh" "$i_check"
 }
 
-test_timeout_guard_fails_on_other_exit() {
-    # Regression guard: confirms run_guarded_cargo_check returns tri-state 1
-    # (hard FAIL) when the command exits with a non-zero, non-124 code. Uses
-    # `false` (exit 1) as stub; output suppressed so the helper's diagnostic
-    # chatter does not pollute a passing run.
-    local out rc
-    out=$(mktemp)
-    CLEANUP_ACTIONS+=("rm -f '$out'")
-    rc=0
-    run_guarded_cargo_check "$out" false >/dev/null 2>&1 || rc=$?
-    if [ "$rc" -ne 1 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: expected run_guarded_cargo_check to return 1 (FAIL) on exit 1, got $rc"
-        return 1
-    fi
+# ts_assert_freshness_is_run_rust_guarded
+#
+# A docs-only scope classifies RUN_RUST=0 and must keep ZERO freshness leaves,
+# exactly as the generate leaf is guarded, or every docs-only landing grows a
+# command. Then the positive control on the same fixture: a staged Rust file
+# classifies RUN_RUST=1 and brings both leaves, so the docs-only result is the
+# guard working rather than the classifier idling.
+#
+# The index is inspected before each plan is read (#5629 review round 4):
+# MEASURED with nothing staged, the scope fields all read 0 and the plan has no
+# commands at all, so an EMPTY index satisfies the docs-only arm whatever the
+# guard does.
+ts_assert_freshness_is_run_rust_guarded() {
+    local fix plan cmds
+    fix=$(mktemp -d) || return 1
+    CLEANUP_ACTIONS+=("rm -rf '$fix'")
+    mk_verify_fixture "$fix" || return 1
+
+    printf 'docs\n' > "$fix/docs/note.md" || return 1
+    ts_stage_into_fixture "$fix" docs/note.md "docs-only fixture" || return 1
+    ts_capture_fixture_plan plan "docs-only fixture" "$fix" || return 1
+    assert "docs-only fixture: the scope classifies RUN_RUST=0" \
+        ts_scope_field_is "$plan" RUN_RUST 0
+    cmds=$(ts_plan_commands "$plan")
+    assert "docs-only fixture: the plan has no freshness leaf (RUN_RUST-guarded like tree-sitter-generate)" \
+        ts_text_lacks "$cmds" "tree-sitter-freshness"
+
+    mkdir -p "$fix/crates/probe/src" || return 1
+    printf 'pub fn probe() -> u8 {\n    0\n}\n' > "$fix/crates/probe/src/lib.rs" || return 1
+    ts_stage_into_fixture "$fix" crates/probe/src/lib.rs "Rust-file fixture" || return 1
+    ts_capture_fixture_plan plan "Rust-file fixture" "$fix" || return 1
+    assert "Rust-file fixture: staging a Rust file classifies RUN_RUST=1" \
+        ts_scope_field_is "$plan" RUN_RUST 1
+    cmds=$(ts_plan_commands "$plan")
+    assert "Rust-file fixture: the staged-scope plan has the freshness ensure leaf" \
+        ts_text_has "$cmds" "./scripts/tree-sitter-freshness.sh ensure"
+    assert "Rust-file fixture: the staged-scope plan has the freshness check leaf" \
+        ts_text_has "$cmds" "./scripts/tree-sitter-freshness.sh check"
 }
 
-test_timeout_guard_passes_on_exit_0() {
-    # Regression guard: confirms run_guarded_cargo_check returns tri-state 0
-    # (SUCCESS) when the command exits 0, meaning the caller continues to the
-    # parser.c assertions. Uses `true` (exit 0) as stub.
-    local out rc
-    out=$(mktemp)
-    CLEANUP_ACTIONS+=("rm -f '$out'")
-    rc=0
-    run_guarded_cargo_check "$out" true || rc=$?
-    if [ "$rc" -ne 0 ]; then
-        echo ""
-        echo "  ASSERTION FAILED: expected run_guarded_cargo_check to return 0 (SUCCESS) on exit 0, got $rc"
-        return 1
-    fi
+test_verify_plan_brackets_the_cargo_wave_with_freshness() {
+    # The guard is only worth anything if the gate RUNS it, and runs it in the
+    # right place. The generate leaf must still be present for the
+    # `tree-sitter parse` CLI consumers, but its position relative to freshness
+    # no longer matters: the fingerprint covers tracked files only (#9896).
+    # Asserted on the emitted plan, not on verify.sh source text.
+    assert "cargo wave: scripts/verify.sh exists" test -f "$VERIFY"
+    local action
+    for action in "${TS_FRESHNESS_ACTIONS[@]}"; do
+        ts_assert_freshness_brackets_the_cargo_wave "$action"
+    done
+    ts_assert_freshness_is_run_rust_guarded
+}
+
+test_each_tree_sitter_artifact_routes_to_its_members() {
+    # A guard nothing selects is dead on arrival.
+    # scripts/reify_verify/selection.py::select_infra matches the changed-file
+    # list against the LEFT column of scripts/verify-pipeline-infra-tests.txt by
+    # EXACT path and selects the right column. Without a row per artifact and
+    # member, a task-scope verify of an edit to that artifact never runs the
+    # member that exercises it.
+    local map="$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt"
+    assert "routing: scripts/verify-pipeline-infra-tests.txt exists" test -f "$map"
+
+    # <artifact> <member>: every member with a case that exercises the artifact,
+    # and for tree_sitter_test_lib.sh every member that sources it, by name: a
+    # glob over test_tree_sitter_*.sh would also select the members that do not.
+    # build_support.rs holds the generation and attestation predicates that
+    # build.rs include!s, so an edit to it alone must route too.
+    local routes
+    routes=$(cat <<'ROUTES'
+tree-sitter-reify/build.rs tests/infra/test_tree_sitter_build_rs.sh
+tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_build_rs.sh
+tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_freshness.sh
+scripts/tree-sitter-generate.sh tests/infra/test_tree_sitter_generate_stamp.sh
+scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_pipeline.sh
+scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_freshness.sh
+scripts/tree-sitter-freshness.sh tests/infra/test_tree_sitter_build_rs.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_freshness.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_generate_stamp.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_build_rs.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_pipeline.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_test_lib.sh
+ROUTES
+)
+    # <artifact> <member> pairs that must NOT route: no case of the member
+    # exercises the artifact, so the row would buy a task-scope verify a member
+    # run that proves nothing about the edit.
+    local unrouted
+    unrouted=$(cat <<'ROUTES'
+tree-sitter-reify/build.rs tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/build_support.rs tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/src/scanner.c tests/infra/test_tree_sitter_pipeline.sh
+ROUTES
+)
+    local artifact want
+    while read -r artifact want <&3; do
+        # A row that points at a path which no longer exists is a silently
+        # disabled route: select_infra compares against real changed files, so a
+        # rename orphans the row with no other signal.
+        assert "routing: the routed artifact $artifact exists" test -f "$REPO_ROOT/$artifact"
+        assert "routing: $artifact routes to $want" \
+            ts_routing_map_has_row "$map" "$artifact" "$want"
+    done 3<<< "$routes"
+    while read -r artifact want <&3; do
+        assert "routing: $artifact does not route to $want, no case of which exercises it" \
+            ts_fails ts_routing_map_has_row "$map" "$artifact" "$want"
+    done 3<<< "$unrouted"
+}
+
+test_verify_fixture_helper_allocates_no_temp_of_its_own() {
+    # The same contract as test_tree_sitter_generate_stamp.sh's
+    # test_generate_fixture_helper_allocates_no_temp_of_its_own,
+    # for the verify fixture. Its dir must also come out a git repo with docs/:
+    # the cases that stage files into it need both.
+    local target
+    target=$(mktemp -d) || return 1
+    CLEANUP_ACTIONS+=("rm -rf '$target'")
+
+    ts_assert_fills_only_given_dir "$target" mk_verify_fixture "$target" || return 1
+    assert "mk_verify_fixture copied scripts/verify.sh" test -f "$target/scripts/verify.sh"
+    assert "mk_verify_fixture made a docs/ directory" test -d "$target/docs"
+    assert "mk_verify_fixture made a git repo" git -C "$target" rev-parse --git-dir
 }
 
 # --- Main ---
-run_tests
+ts_run_cases \
+    test_orchestrator_includes_generation \
+    test_hooks_include_generation \
+    test_freshness_leaves_are_ld_scrubbed \
+    test_verify_plan_brackets_the_cargo_wave_with_freshness \
+    test_each_tree_sitter_artifact_routes_to_its_members \
+    test_verify_fixture_helper_allocates_no_temp_of_its_own \
+    -- "$@"
+test_summary

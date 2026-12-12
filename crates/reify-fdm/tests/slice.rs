@@ -21,7 +21,7 @@ use reify_fdm::slice::{
     SliceError, SliceRunOutcome, SliceSettings, compose_slicer_args, discover_slicer,
     infill_pattern_arg, run_slicer, serialize_toolpath_canonical, slice_body,
 };
-use reify_fdm::{BeadRole, InfillPattern, parse_prusaslicer_gcode};
+use reify_fdm::{Bead, BeadRole, InfillPattern, Layer, Toolpath, parse_prusaslicer_gcode};
 
 /// The canonical PrusaSlicer binary names probed on `$PATH`, in priority order.
 const CANDIDATES: &[&str] = &[
@@ -109,6 +109,31 @@ fn non_executable_candidate_is_not_matched() {
         discover_slicer(&path_var, CANDIDATES),
         None,
         "a non-executable file named prusa-slicer must NOT be matched"
+    );
+}
+
+/// A slicer whose execute bits exclude the current user (0o611, owned by it)
+/// is not discovered, because spawning it would fail.
+#[cfg(unix)]
+#[test]
+fn slicer_the_user_cannot_execute_is_not_discovered() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("prusa-slicer");
+    std::fs::write(&path, b"#!/bin/sh\nexit 0\n").expect("write fake exe");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o611))
+        .expect("set perms on fake exe");
+    if std::fs::metadata(&path).expect("stat fake exe").uid() == 0 {
+        eprintln!("skipping: root may execute any file with an execute bit");
+        return;
+    }
+    let path_var = format!("{}", dir.path().display());
+
+    assert_eq!(
+        discover_slicer(&path_var, CANDIDATES),
+        None,
+        "a prusa-slicer the current user may not execute must NOT be matched"
     );
 }
 
@@ -313,6 +338,36 @@ fn read_published_pid(pidfile: &Path) -> i32 {
     panic!("stub never published a parseable pid to {}", pidfile.display());
 }
 
+/// An already-cancelled request returns `Cancelled` after exactly one poll and
+/// never spawns the slicer.
+///
+/// `bin` is a path that does not exist, so any spawn attempt fails synchronously
+/// with `NotFound` and yields `Failed`. `Cancelled` is therefore only reachable
+/// if `run_slicer` checks `cancel_poll` before spawning.
+#[test]
+fn run_slicer_precancelled_returns_cancelled_without_spawning() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let absent = dir.path().join("never-spawned-slicer");
+    let polls = std::cell::Cell::new(0usize);
+    let cancel = || {
+        polls.set(polls.get() + 1);
+        true
+    };
+
+    let outcome = run_slicer(&absent, &[], &cancel, Duration::from_millis(200));
+
+    assert!(
+        matches!(outcome, SliceRunOutcome::Cancelled),
+        "a pre-cancelled run must return Cancelled without spawning (a spawn attempt \
+         on the absent path would have yielded Failed), got {outcome:?}"
+    );
+    assert_eq!(
+        polls.get(),
+        1,
+        "a pre-cancelled run must return after exactly one cancel poll"
+    );
+}
+
 /// (a) A long-running slicer cancelled the instant it is up: `run_slicer` returns
 /// `Cancelled` promptly (≪ the 30 s sleep) and the spawned child is reaped — no
 /// orphan, no zombie.
@@ -320,9 +375,10 @@ fn read_published_pid(pidfile: &Path) -> i32 {
 /// The stub publishes its own pid ($$) atomically (write to `.tmp` then rename),
 /// then `exec`s `sleep 30`. `exec` preserves the pid, so the published pid is
 /// exactly the process `run_slicer` must reap. The cancel poll is gated on the
-/// pidfile existing — this is "pre-cancel" in spirit (cancellation fires as soon
-/// as the child is alive) while the atomic publish removes the write-vs-kill race
-/// a bare `|| true` would introduce.
+/// pidfile existing, which is false until the child is up. That gate is what
+/// carries `run_slicer` past its pre-spawn poll, so it cancels a running child.
+/// A bare `|| true` would return `Cancelled` before spawning and never exercise
+/// SIGTERM→reap.
 #[cfg(unix)]
 #[test]
 fn run_slicer_cancel_reaps_child_promptly() {
@@ -501,5 +557,56 @@ fn toolpath_serialization_is_deterministic_and_golden_locked() {
     assert_eq!(
         s1, golden,
         "canonical serialization must match the committed golden snapshot"
+    );
+}
+
+/// A one-bead, one-layer Toolpath whose only varying field is the bead's
+/// `nominal_temp`.
+fn single_bead_toolpath(nominal_temp: Option<f64>) -> Toolpath {
+    Toolpath {
+        beads: vec![Bead {
+            centerline: vec![[0.0, 0.0, 0.2], [10.0, 0.0, 0.2]],
+            width: 0.45,
+            height: 0.2,
+            role: BeadRole::Perimeter,
+            layer_index: 0,
+            layer_z: 0.2,
+            nominal_temp,
+            speed: 1800.0,
+        }],
+        layers: vec![Layer {
+            index: 0,
+            z: 0.2,
+            bead_indices: vec![0],
+        }],
+        in_layer_adjacency: Vec::new(),
+        inter_layer_adjacency: Vec::new(),
+    }
+}
+
+/// The canonical serialization keeps "no temperature was observed" apart from
+/// an observed 0 °C setpoint instead of rendering both as `0.000000`.
+#[test]
+fn canonical_serialization_distinguishes_unobserved_from_zero_celsius() {
+    let unobserved = serialize_toolpath_canonical(&single_bead_toolpath(None));
+    let zero_celsius = serialize_toolpath_canonical(&single_bead_toolpath(Some(0.0)));
+    let bead_line = |s: &str| {
+        s.lines()
+            .find(|l| l.trim_start().starts_with("bead 0 "))
+            .expect("serialization has a bead 0 line")
+            .to_owned()
+    };
+
+    assert!(
+        bead_line(&unobserved).contains("nominal_temp=none"),
+        "unobserved temperature must render as `none`: {unobserved}"
+    );
+    assert!(
+        bead_line(&zero_celsius).contains("nominal_temp=0.000000"),
+        "observed 0 °C must render as `0.000000`: {zero_celsius}"
+    );
+    assert_ne!(
+        unobserved, zero_celsius,
+        "the two states must not serialize identically"
     );
 }

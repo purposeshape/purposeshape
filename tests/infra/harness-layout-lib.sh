@@ -62,6 +62,13 @@
 #                                          disk. Only needed by a caller that
 #                                          REWRITES a baseline in place at a
 #                                          path it has already queried.
+#   harness_layout_roots <tests_dir>       print every harness root in
+#                                          <tests_dir>, one per line, in both
+#                                          shapes: `harness_*.rs`, then
+#                                          `harness_*/main.rs`. THE one root
+#                                          enumerator; `_harness_layout_root_is_main`
+#                                          and `_harness_layout_root_moddir` are
+#                                          the shape predicate and module dir.
 #   harness_layout_unit_lines <root-harness-rs>
 #                                          print "<total> <root_lines>
 #                                          <module_lines> <module_files>
@@ -71,8 +78,8 @@
 #                                          the root file's own `wc -l` (0 if
 #                                          absent); <module_lines>/<module_files>
 #                                          sum `wc -l`/count over the files in
-#                                          its own harness_<subsystem>/ module
-#                                          directory (0/0 if that dir does not
+#                                          its own module directory, a main.rs
+#                                          root excluded (0/0 if that dir does not
 #                                          exist — the single-file-harness
 #                                          case); <external_lines>/<external_files>
 #                                          sum `wc -l`/count over the files the
@@ -82,6 +89,23 @@
 #                                          <root_lines> + <module_lines> +
 #                                          <external_lines>. See the function's
 #                                          own header for the resolution rules.
+#   harness_layout_declared_members <root-harness-rs>
+#                                          print, one per line, the
+#                                          `_harness_layout_norm_path`-normalized
+#                                          path of every file in the
+#                                          TRANSITIVE `mod`-graph closure
+#                                          reachable from <root-harness-rs>
+#                                          (the same walk harness_layout_unit_lines
+#                                          runs, via the shared private
+#                                          `_harness_layout_walk_unit`) that
+#                                          lands under <root-harness-rs>'s own
+#                                          module dir (`_harness_layout_root_moddir`).
+#                                          "member" means "a file under the
+#                                          root's own module directory other
+#                                          than the root". Consumed by rule (d) in
+#                                          test_harness_kloc_cap.sh to detect a
+#                                          module-dir file with no reachable
+#                                          `mod` declaration.
 #
 # Environment:
 #   REIFY_HARNESS_LAYOUT_BASELINE  Override the baseline manifest path. Defaults
@@ -110,6 +134,76 @@ declare -ga _HL_CRATES=(reify-cli reify-syntax reify-kernel-occt reify-eval reif
 # by file stem (basename without the .rs extension).
 # harness_layout_override_stems (below) prints it verbatim; the MEMO block
 # further down builds _HL_OVERRIDE_STEM_SET from it once at source time.
+#
+# NOT A SANCTIONED CAP-OVERFLOW DESTINATION (decision, task #6461). None of
+# these 7 stems is a place to park a module whose thematic home is a capped
+# `harness_<subsystem>.rs` (rule (a) of docs/contributor/harness-layout-contract.md)
+# in order to relieve that harness's cap pressure.
+#
+# SCOPE — the destination, not growth. Each stem still grows freely with its
+# OWN thematic content (largest today: analytical_validation); what is
+# refused is importing a module FOREIGN to a stem's own focus for cap relief.
+#
+#   VERDICT (task #7004): unbounded own-growth is DELIBERATE, not an
+#   oversight. The cap is a consolidation-SIZING parameter bounding the
+#   PRODUCT of a merge (PRD merge-gate-compile-cost.md §3 W1 / §5 C1,
+#   ~10-20 kLOC); an override is never a merge product (I1) or destination
+#   (above), so it has no subject here — growth here raises only its own
+#   recompile, exactly as before the program.
+#   NOT OVERRIDE-SPECIFIC: rule (a) caps harness units only, so every
+#   non-harness top-level unit is uncapped — these 7 stems AND every
+#   grandfathered baseline row (count them with `bash -c 'source
+#   tests/infra/harness-layout-lib.sh; harness_layout_baseline_rows | wc -l'`),
+#   some of which are LARGER than the largest override. Capping just the 7
+#   would leave bigger files untouched — a new asymmetry, not a fix — so
+#   #7004 rejected extending rule (a) here.
+#   MEASURED on 9bb655c043: largest override (analytical_validation) is
+#   2473 lines = 12.4% of CAP_LINES, none with mod/#[path]; 11 grandfathered
+#   rows were larger, the largest struct_ctor_field_conformance_tests.rs at
+#   4393 — vs. the harness side's live pressure (harness_fea_solver_e2e,
+#   19429 lines).
+#   REVISIT TRIGGER: rests on the 7 staying small/single-focus — if one
+#   nears the cap, reopen the question HERE, treating the grandfathered rows
+#   as part of the same question, never the 7 alone.
+#   Pinned non-vacuously: test_harness_kloc_cap.sh Section 3c.
+#
+# WHY:
+#   - rule (a) already names its remedy — SPLIT into a second
+#     `harness_<subsystem2>.rs`, "never accommodated by raising the cap" —
+#     and spilling into an override stem is that same accommodation reached
+#     by a different route.
+#   - these stems carry NO line limit: rule (a)'s CAP_LINES applies only to
+#     `harness_*.rs` roots, and an override stem is excluded from the
+#     re-accretion predicate — harness_layout_in_scope_standalone below
+#     returns 1 on it, and rule (b) in test_harness_kloc_cap.sh's
+#     harness_layout_violations `continue`s on it. 5 of the 7 stems aren't
+#     even in one of the 5 _HL_CRATES above, so they never reach rule (b) at
+#     all. No rule measures lines parked here, anywhere — that is what makes
+#     the spill an evasion of the C2 accounting, not a neutral placement
+#     choice.
+#   - it contradicts the exemption's own rationale: these 7 are permanently
+#     standalone for "distinct harness/#[should_panic]/single-focus
+#     semantics that a shared harness would break" (invariant I1,
+#     docs/contributor/harness-layout-contract.md). A module admitted for
+#     cap relief is by construction thematically foreign, which destroys that
+#     single-focus property and defeats a reader filtering `<stem>::`.
+#   - precedent: harness_topology_selector came in 7.4% over cap and was
+#     resolved by SPLITTING out harness_selective_demand, not by parking the
+#     overflow in an override stem (test_harness_kloc_cap.sh Section 5b
+#     HEADROOM note).
+#
+# THE STANDING REMEDY: split the harness (#6121) or recover headroom by
+# hoisting duplicated fixtures (#6152). A future exception requires a
+# conscious amendment to THIS clause, at the single source of truth —
+# mirroring the posture rule (b)'s grandfather ratchet already takes
+# ("requires a conscious baseline edit").
+#
+# NO GUARD. "Thematically foreign to this stem's focus" is not mechanically
+# decidable, and the nearest proxy — forbidding inline `mod x { ... }` blocks
+# in these 7 — is both over-inclusive (a normal Rust idiom for grouping a
+# binary's own tests) and trivially evadable (drop the wrapper, paste the
+# fns at top level); `_harness_layout_mod_decls` below deliberately ignores
+# inline `mod` blocks anyway (they declare no out-of-line file).
 declare -ga _HL_OVERRIDE_STEMS=(
     determinism analytical_validation modal_benchmarks
     buckling_smoke fea_diagnostics_e2e
@@ -368,10 +462,13 @@ harness_layout_baseline_cache_reset() {
 # RETURNS VIA A GLOBAL, NOT stdout, deliberately: it is called one-to-two times
 # per module declaration, and `$(…)` would fork a subshell for each of those —
 # pure overhead for a function that is already pure bash and touches no disk.
-# Measured over the 14 live harness units, dropping that fork took ~12% off the
-# transitive walk; batching the awk fork (see `_harness_layout_mod_decls`) took
-# the rest (task #5620 review). Callers read `$_HL_NORM_OUT` immediately after
-# the call.
+# Measured over the 14 harness units live AT THE TIME (task #5620), dropping
+# that fork took ~12% off the transitive walk; batching the awk fork (see
+# `_harness_layout_mod_decls`) took the rest (task #5620 review). The ~12% is a
+# property of the per-declaration fork, so it is unaffected by the unit count
+# having grown since (32 across the 5 consolidatable crates as of task #6121);
+# only the sample the figure was measured over is pinned here. Callers read
+# `$_HL_NORM_OUT` immediately after the call.
 _harness_layout_norm_path() {
     local p="$1" leading="" out="" seg
     case "$p" in /*) leading="/"; p="${p#/}" ;; esac
@@ -395,6 +492,39 @@ _harness_layout_norm_path() {
         esac
     done
     _HL_NORM_OUT="$leading$out"
+}
+
+# harness_layout_roots <tests_dir> — print every harness root in <tests_dir>,
+# one per line: each `harness_*.rs`, then each `harness_*/main.rs` (glob order
+# within a shape). Both shapes are accepted until β₁–β₅ (#9397–#9401) move
+# every unit to main.rs; δ (#9403) ends the old shape by deleting its glob here.
+# A no-match glob is dropped by `[ -f ]`, and the explicit `return 0` keeps a
+# `set -e` caller alive when the last candidate is such a non-match.
+harness_layout_roots() {
+    local tests_dir="$1" f
+    for f in "$tests_dir"/harness_*.rs "$tests_dir"/harness_*/main.rs; do
+        [ -f "$f" ] && printf '%s\n' "$f"
+    done
+    return 0
+}
+
+# _harness_layout_root_is_main <root> — exit 0 iff <root> is a
+# `harness_<x>/main.rs` root. THE one root-shape predicate.
+_harness_layout_root_is_main() {
+    [ "${1##*/}" = "main.rs" ]
+}
+
+# _harness_layout_root_moddir <root> — set the global `_HL_MODDIR_OUT` to the
+# module dir of <root>: a main.rs root's own directory, or the sibling
+# `${root%.rs}` directory of a `harness_<x>.rs` root. String operations only,
+# so `find "$_HL_MODDIR_OUT"` yields `$_HL_MODDIR_OUT/main.rs` byte-equal to the
+# root as passed; returns via a global for `_harness_layout_norm_path`'s reason.
+_harness_layout_root_moddir() {
+    if _harness_layout_root_is_main "$1"; then
+        _HL_MODDIR_OUT="${1%/*}"
+    else
+        _HL_MODDIR_OUT="${1%.rs}"
+    fi
 }
 
 # _harness_layout_row_crate <repo-rel-path> — set the global `_HL_ROW_CRATE` to
@@ -531,8 +661,10 @@ _harness_layout_mod_decls() {
 # (space-separated) for the compile unit rooted at <root-harness-rs>.
 #
 # <root_lines>  = `wc -l` of the root file itself (0 if the root is absent).
-# module dir    = ${root%.rs}, i.e. the harness_<subsystem>/ directory next
-#                 to the root.
+# module dir    = `_harness_layout_root_moddir`: the sibling harness_<x>/ of a
+#                 harness_<x>.rs root, or a harness_<x>/main.rs root's own
+#                 directory. A main.rs root is counted in <root_lines> only,
+#                 never as a module file.
 # <module_lines>/<module_files> = sum of `wc -l` / count over every *.rs
 #                 file at ANY DEPTH under the module dir (0/0 when the dir
 #                 does not exist — the single-file-harness case — or when it
@@ -556,7 +688,7 @@ _harness_layout_mod_decls() {
 #
 # The measure is the TRANSITIVE `mod`-graph closure reachable from the root —
 # transitive because `tests/common/mod.rs` itself declares `pub mod
-# alloc_counter;` / `pub mod as_printed;`, so a one-hop walk would miss them.
+# as_printed;`, so a one-hop walk would miss it.
 # Targets are resolved the way rustc resolves them:
 #
 #   `#[path = "P"] mod X;`  in file F  ->  dirname(F)/P
@@ -606,7 +738,8 @@ harness_layout_unit_lines() {
     local root="$1"
     local root_lines=0 module_lines=0 module_files=0 n f
     local external_lines=0 external_files=0
-    local moddir="${root%.rs}"
+    _harness_layout_root_moddir "$root"
+    local moddir="$_HL_MODDIR_OUT"
 
     if [ -f "$root" ]; then
         root_lines="$(wc -l < "$root")"
@@ -619,6 +752,7 @@ harness_layout_unit_lines() {
     # `set -e`.
     if [ -d "$moddir" ]; then
         while IFS= read -r -d '' f; do
+            [ "$f" = "$root" ] && continue   # a main.rs root is the root, not a module file
             n="$(wc -l < "$f")"
             n="${n//[[:space:]]/}"   # portable: strip any wc padding
             module_lines=$((module_lines + n))
@@ -627,20 +761,88 @@ harness_layout_unit_lines() {
     fi
 
     # Transitive `mod`-graph walk for the EXTERNAL attribution (see the header
-    # block above). BFS a WAVE at a time — every file discovered at depth N is
-    # parsed by ONE `_harness_layout_mod_decls` call — because an awk fork per
-    # file dominated this walk's cost (see that function's header). Each decl
-    # carries its own source file back, so batching costs no fidelity: a decl is
-    # still resolved relative to the file that declared it, not to the wave.
-    local -A _visited=()
+    # block above) — hoisted (task #7042 step 4) into the shared
+    # _harness_layout_walk_unit, which harness_layout_declared_members below
+    # also drives, so the two can never disagree about which files a harness
+    # unit declares. See that function's header for the walk itself (BFS wave
+    # rationale, resolution rules, the esc-5172-1 SIGPIPE-safe drain) — only
+    # the totals are read back here, into the SAME local names the unchanged
+    # printf below already expects.
+    _harness_layout_walk_unit "$root"
+    external_lines="$_HL_WALK_EXT_LINES"
+    external_files="$_HL_WALK_EXT_FILES"
+
+    printf '%s %s %s %s %s %s\n' \
+        "$((root_lines + module_lines + external_lines))" \
+        "$root_lines" "$module_lines" "$module_files" \
+        "$external_lines" "$external_files"
+}
+
+# _harness_layout_walk_unit <root-harness-rs> — the TRANSITIVE `mod`-graph BFS
+# shared by harness_layout_unit_lines above (EXTERNAL attribution) and
+# harness_layout_declared_members below (the declared-member set rule (d) in
+# test_harness_kloc_cap.sh consumes) — hoisted out of harness_layout_unit_lines
+# (task #7042 step 4) so the rustc resolution rules exist in exactly ONE place
+# (G7 no-lockstep-duplication) and the two callers can never disagree about
+# which files a harness unit declares.
+#
+# Sets, and at the top of every call RESETS (a second call must not inherit
+# the first's visited set):
+#   _HL_WALK_VISITED        assoc array, normalized resolved path -> 1, for
+#                            every file reachable from <root>'s transitive
+#                            mod-graph, INCLUDING <root> itself.
+#   _HL_WALK_EXT_LINES       sum of `wc -l` / count over every visited file
+#   _HL_WALK_EXT_FILES       that resolves OUTSIDE <root>'s own module dir
+#                            (the EXTERNAL ATTRIBUTION harness_layout_unit_lines'
+#                            header above documents).
+#   _HL_WALK_MODDIR_PREFIX   the normalized module-dir prefix
+#                            (`_harness_layout_root_moddir` + `/`), so a caller
+#                            can classify a visited path as in-module-dir vs
+#                            external without re-deriving it.
+#
+# Below is the walk exactly as it read inline in harness_layout_unit_lines
+# before this hoist (see that function for the surrounding <total>/<root_lines>
+# contract its own two return values feed).
+#
+# Transitive `mod`-graph walk for the EXTERNAL attribution (see
+# harness_layout_unit_lines' header block above). BFS a WAVE at a time — every
+# file discovered at depth N is parsed by ONE `_harness_layout_mod_decls` call
+# — because an awk fork per file dominated this walk's cost (see that
+# function's header). Each decl carries its own source file back, so batching
+# costs no fidelity: a decl is still resolved relative to the file that
+# declared it, not to the wave.
+#
+# KNOWN LIMITATION (task #7042 amendment; documented, not fixed — no live
+# harness root uses the shape below today, so this is a latent gap, not a
+# current miscount, and closing it would touch `_harness_layout_mod_decls`,
+# which Section 6 and rule (a) in test_harness_kloc_cap.sh also depend on —
+# out of this amendment's scope). Resolution below is purely FILE-based
+# (dirname of the declaring file), with no awareness of inline `mod outer {
+# ... }` block nesting WITHIN that file. A decl that textually appears INSIDE
+# such a block — e.g. `mod outer { #[path = "harness_s/inner.rs"] mod inner;
+# }` in harness_s.rs — is parsed by `_harness_layout_mod_decls` and resolved
+# here exactly as if it were top-level (against dirname(harness_s.rs)), never
+# against the dirname(harness_s.rs)/outer/ rustc would actually require. For
+# `harness_layout_declared_members` (rule (d) in test_harness_kloc_cap.sh)
+# this is a FAIL-OPEN: such a member can read as "declared" — and so pass
+# rule (d) — while rustc never compiles it, which is the exact
+# silent-coverage-loss class rule (d) exists to catch, just not for this one
+# shape.
+_harness_layout_walk_unit() {
+    local root="$1"
+    local n
     local -a _wave=() _next=()
     local _cur _dir _base _kind _ln _val _cand _target
-    local _moddir_prefix
-    _harness_layout_norm_path "$moddir"; _moddir_prefix="$_HL_NORM_OUT/"
+
+    declare -gA _HL_WALK_VISITED=()
+    _HL_WALK_EXT_LINES=0
+    _HL_WALK_EXT_FILES=0
+    _harness_layout_root_moddir "$root"
+    _harness_layout_norm_path "$_HL_MODDIR_OUT"; _HL_WALK_MODDIR_PREFIX="$_HL_NORM_OUT/"
 
     if [ -f "$root" ]; then
         _harness_layout_norm_path "$root"
-        _visited["$_HL_NORM_OUT"]=1
+        _HL_WALK_VISITED["$_HL_NORM_OUT"]=1
         _wave=("$root")
     fi
 
@@ -688,24 +890,55 @@ harness_layout_unit_lines() {
             # Unresolvable target: contributes 0, and never aborts a `set -e`
             # caller (it would not compile; Section 6 flags that class).
             [ -n "$_target" ] || continue
-            [ -z "${_visited[$_target]:-}" ] || continue
-            _visited["$_target"]=1
+            [ -z "${_HL_WALK_VISITED[$_target]:-}" ] || continue
+            _HL_WALK_VISITED["$_target"]=1
             _next+=("$_target")
             # Under the module dir => already counted by the find walk above.
             # Still queued, so its OWN escaping includes are attributed.
             case "$_target" in
-                "$_moddir_prefix"*) continue ;;
+                "$_HL_WALK_MODDIR_PREFIX"*) continue ;;
             esac
             n="$(wc -l < "$_target")"
             n="${n//[[:space:]]/}"   # portable: strip any wc padding
-            external_lines=$((external_lines + n))
-            external_files=$((external_files + 1))
+            _HL_WALK_EXT_LINES=$((_HL_WALK_EXT_LINES + n))
+            _HL_WALK_EXT_FILES=$((_HL_WALK_EXT_FILES + 1))
         done < <(_harness_layout_mod_decls "${_wave[@]}")
         _wave=("${_next[@]}")
     done
+}
 
-    printf '%s %s %s %s %s %s\n' \
-        "$((root_lines + module_lines + external_lines))" \
-        "$root_lines" "$module_lines" "$module_files" \
-        "$external_lines" "$external_files"
+# harness_layout_declared_members <root-harness-rs> — print, one per line, the
+# `_harness_layout_norm_path`-normalized path of every file in the TRANSITIVE
+# `mod`-graph closure reachable from <root-harness-rs> that lands under its
+# own module dir (`_harness_layout_root_moddir`), the root itself excluded: a
+# main.rs root lies inside that dir but is the root, never a member. See the
+# header block above for the full contract.
+#
+# Driven by the shared _harness_layout_walk_unit BFS immediately above (task
+# #7042 step 4 hoisted it out of harness_layout_unit_lines, this function's
+# other consumer) — see that function's header for the resolution rules
+# (rustc's `#[path]` / bare-`mod` semantics) and the SIGPIPE-safe walk itself.
+# One walk, two consumers: harness_layout_unit_lines and this function can
+# never disagree about which files a harness unit declares — in particular,
+# this correctly sees a member declared TRANSITIVELY, e.g. from a nested
+# `mod.rs` inside the module dir rather than from <root-harness-rs> itself.
+#
+# "member" means "a file under the root's own harness_<subsystem>/ module
+# directory" — a bare `mod common;` resolving to a retained `tests/` sibling
+# (Section 6's principled exception in test_harness_kloc_cap.sh) is correctly
+# NOT a member, since it resolves OUTSIDE the module dir: the walk still
+# visits it (for harness_layout_unit_lines' external attribution) but this
+# function filters it out via `_HL_WALK_MODDIR_PREFIX`.
+harness_layout_declared_members() {
+    local root="$1"
+    local _p _root_norm
+
+    _harness_layout_norm_path "$root"; _root_norm="$_HL_NORM_OUT"
+    _harness_layout_walk_unit "$root"
+    for _p in "${!_HL_WALK_VISITED[@]}"; do
+        [ "$_p" = "$_root_norm" ] && continue
+        case "$_p" in
+            "$_HL_WALK_MODDIR_PREFIX"*) printf '%s\n' "$_p" ;;
+        esac
+    done
 }

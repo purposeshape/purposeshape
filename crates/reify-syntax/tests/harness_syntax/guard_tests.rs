@@ -374,6 +374,7 @@ fn bracket_backward_compat_no_guards() {
             MemberDecl::Let(l) => l.content_hash,
             MemberDecl::Constraint(c) => c.content_hash,
             MemberDecl::ConstraintInst(ci) => ci.content_hash,
+            MemberDecl::PurposeApplication(pa) => pa.content_hash,
             MemberDecl::Sub(s) => s.content_hash,
             MemberDecl::Minimize(m) => m.content_hash,
             MemberDecl::Maximize(m) => m.content_hash,
@@ -388,6 +389,7 @@ fn bracket_backward_compat_no_guards() {
             // Not produced by the tree-sitter parser yet (task 2372).
             MemberDecl::MatchArmDeclGroup(g) => g.content_hash,
             MemberDecl::Relate(r) => r.content_hash,
+            MemberDecl::Sketch(sk) => sk.content_hash,
             // Produced by lower_function (task 3937); fn members have a content_hash.
             MemberDecl::Fn(f) => f.content_hash,
         };
@@ -396,6 +398,7 @@ fn bracket_backward_compat_no_guards() {
             MemberDecl::Let(l) => l.content_hash,
             MemberDecl::Constraint(c) => c.content_hash,
             MemberDecl::ConstraintInst(ci) => ci.content_hash,
+            MemberDecl::PurposeApplication(pa) => pa.content_hash,
             MemberDecl::Sub(s) => s.content_hash,
             MemberDecl::Minimize(m) => m.content_hash,
             MemberDecl::Maximize(m) => m.content_hash,
@@ -410,6 +413,7 @@ fn bracket_backward_compat_no_guards() {
             // Not produced by the tree-sitter parser yet (task 2372).
             MemberDecl::MatchArmDeclGroup(g) => g.content_hash,
             MemberDecl::Relate(r) => r.content_hash,
+            MemberDecl::Sketch(sk) => sk.content_hash,
             // Produced by lower_function (task 3937); fn members have a content_hash.
             MemberDecl::Fn(f) => f.content_hash,
         };

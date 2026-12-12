@@ -3,16 +3,18 @@
 Binds each leaf signal's asserted capabilities to evidence (G3+G6 mechanized). Probes
 run 2026-07-24 against `target/debug/reify` (built Jul 22, embedded stdlib current;
 no stdlib file newer than the binary; compiler/eval commits since = diagnostics-cache
-work only). Fixtures committed at `docs/prds/v0_6/fixtures/` (thread_/hole_/fit_
-prefixes). Machine twin: `thread-hole-features.capability-manifest.yaml` (task_ids
+work only). Fixtures committed at `tests/prd-gate/fixtures/` (moved there by #6431;
+thread_/hole_/fit_ prefixes). Machine twin: `thread-hole-features.capability-manifest.yaml` (task_ids
 stamped by commit_planning).
 
 ## α — thread_solid builtin (boundary rows 1–3)
 
 - `helix-geometry-op-exists` — **PASS** (wired) — `GeometryOp::Helix` +
-  `make_helix_wire` in production paths: `crates/reify-ir/src/geometry.rs:365-366,
-  917-918`; `crates/reify-kernel-occt/src/ffi.rs:760`; eval ctor
-  `crates/reify-eval/src/geometry_ops.rs:3147-3172`.
+  `make_helix_wire` in production paths: `reify_ir::geometry::GeometryOp::Helix`;
+  `crates/reify-kernel-occt/src/ffi.rs:760`;
+  eval ctor `crates/reify-eval/src/geometry_ops.rs:3147-3172`. Check: none. #11674
+  (esc-11674-1) dropped the `Helix` grep as a vacuous live gate, because the
+  substrate was already on main and the check could only pass.
 - `helix-wire-sweepable` — **PASS** (producer:task-5342, upstream dep) — #5342 fixes
   `BRepLib::BuildCurves3d` absence in `make_helix_wire`; its acceptance is verbatim
   "sweep(posed circle profile, helix(24,7,63)) → non-Undef Solid, volume ≈ closed
@@ -25,14 +27,15 @@ stamped by commit_planning).
   tessellation/boolean tolerance ≪ band (torus precedent: `assert_volume_near(…,0.02)`).
 - `loud-envelope-rejection` — **producer: this leaf** — `E_ThreadSolidOutOfEnvelope` +
   recorded UndefCause are α's own deliverable; house pattern proven at
-  `crates/reify-stdlib/src/tolerancing.rs:197-214` (`diagnose`, re-exported to
-  reify-expr `lib.rs:1960,1989`). Eval-exit-nonzero substrate: cmd_eval Severity::Error
-  gate (task 4458).
+  `crates/reify-stdlib/src/tolerancing.rs` (`pub fn diagnose`, re-exported as
+  reify-stdlib `tolerancing_diagnose`, consumed by reify-expr
+  `emit_undef_builtin_diagnostics`). Eval-exit-nonzero substrate: cmd_eval
+  Severity::Error gate (task 4458).
 
 ## β — #thread_repr pragma + ambient constant (rows 4–6)
 
 - `pragma-grammar` — **PASS** (grammar-fixture) —
-  `fixtures/thread_repr_pragma.ri` parses (`tree-sitter parse --quiet` exit 0).
+  `tests/prd-gate/fixtures/thread_repr_pragma.ri` parses (`tree-sitter parse --quiet` exit 0).
 - `unknown-pragma-warns-today` — **PASS** (probe) — `reify check` on the same fixture
   emits `warning: unknown pragma #thread_repr` and exits 0 (captured 2026-07-24);
   β's registration removes the warning for this key; bogus-arg error is β's deliverable.
@@ -47,32 +50,33 @@ stamped by commit_planning).
 ## γ — std.features.holes module (rows 8–10)
 
 - `stdlib-structure-ctor-derived-lets` — **PASS** (probe + fixture) —
-  `fixtures/thread_spec_ctor_derived_lets.ri`: `reify eval` prints
+  `tests/prd-gate/fixtures/thread_spec_ctor_derived_lets.ri`: `reify eval` prints
   `Test.spec = ThreadSpec{…}` and `Test.td = 0.0042 m` (M5×0.8 tap drill) — let-path
   ctor, named args, derived lets, no stdlib re-declaration.
-- `match-enum-in-let` — **PASS** (probe) — `fixtures/fit_match_enum_let.ri` evals
+- `match-enum-in-let` — **PASS** (probe) — `tests/prd-gate/fixtures/fit_match_enum_let.ri` evals
   (`Test.extra = 0.0005 m` for Fit.Medium); `if…then…else` twin
-  `fixtures/fit_if_then_else_let.ri`. (ports_mechanical.ri:58-62 comment stale; γ
+  `tests/prd-gate/fixtures/fit_if_then_else_let.ri`. (ports_mechanical.ri:58-62 comment stale; γ
   updates it.)
 - `constraint-in-structure-checked` — **PASS** (wired) — grammar.js:685+531;
   behavioural test `crates/reify-eval/tests/ports_mechanical_thread_eval.rs:191-272`;
   `examples/bracket.ri:10-12`.
 - `iso-it-tolerance-wired` — **PASS** (wired) —
-  `crates/reify-stdlib/src/tolerancing.rs:112-128`, dispatcher arm `:15-22`, reached
-  from `eval_builtin` (`crates/reify-stdlib/src/lib.rs:225,286`); value pin precedent
+  `crates/reify-stdlib/src/tolerancing.rs` (`fn iso_it_tolerance`), dispatcher arm in
+  `fn eval_tolerancing`, reached from `eval_builtin`
+  (`crates/reify-stdlib/src/lib.rs:225,286`); value pin precedent
   24.969 µm (`crates/reify-compiler/tests/tolerancing_tests.rs:1177-1262`).
 - `string-param-type` — **PASS** (wired) — `examples/cost_aggregation.ri:22`
   (`param supplier : String`); FitDesignation.letter PTODO(#5391) per C3/INV-SF-5.
 - `option-geometry-fill` — **producer: this leaf** (row 10 closes the untested cell) —
   generic machinery PASS (`OptionSome` expr.rs:2196, `some(310MPa)` materials_fea.ri:161,
-  `fixtures/thread_form_some_geometry.ri` checks); Geometry payload end-to-end is γ's
+  `tests/prd-gate/fixtures/thread_form_some_geometry.ri` checks); Geometry payload end-to-end is γ's
   test deliverable.
 - `stdlib-enum-ctor-binding` — **PASS** (probe) — stdlib-path enums bind
   (thread_spec_ctor fixture); the user-module wart
-  (`fixtures/fit_enum_user_module_wart.ri`, "Enum(Fit)" vs "structure type") is NOT on
+  (`tests/prd-gate/fixtures/fit_enum_user_module_wart.ri`, "Enum(Fit)" vs "structure type") is NOT on
   γ's path (all enums stdlib); fix tracked as uniform-member-access ζ = 5429 (no edge).
 - `same-structure-cutter-composition` — **PASS** (probe) —
-  `fixtures/hole_same_struct_cutter.ri` checks clean (γ's own tests run pre-5426).
+  `tests/prd-gate/fixtures/hole_same_struct_cutter.ri` checks clean (γ's own tests run pre-5426).
 
 ## δ — capstan groove (row 11)
 
@@ -85,7 +89,12 @@ stamped by commit_planning).
   **#5580** (the rope seat is a half-round with its arc centre on the land surface, so
   only the radially **inner** half of the swept tube is ever stock — the outer half
   sweeps through air above the land, except where it emerges into the flanges at the
-  band ends); band width and L_helix formula unchanged.
+  band ends); band width and L_helix formula unchanged. Symbols re-anchored onto
+  the DIN 15061 oversize seat arc by **#5683** — `r` is the seat **arc** radius
+  `0.53·rope_dia`, not the rope radius, and `R` is the arc-centre radius
+  `seat_c = pitch_r + r − rope_dia/2`, not `pitch_r`; the arc centre still lies ON
+  the land surface (`land_r = seat_c`), so the inner-half reasoning above holds
+  verbatim, and the formula shape and the ±15% band width are both unchanged.
 - `target-file-caveat` — **PASS** (wired) — the "HELICAL GROOVE itself is not
   modelled" caveat this row tracked was retired from `dev_capstan.ri`'s
   MODELLING CAVEATS header by this leaf (`b47aff5eed`): the rope channel is
@@ -100,7 +109,7 @@ stamped by commit_planning).
 - `instance-cutter-consumption` — **PASS** (producer:task-5426, upstream dep) —
   uniform-member-access γ delivers `difference(plate, h.cutter)` on let-instances
   (its fixtures `member_geom_let_instance.ri`/`member_geom_alias.ri`); today's
-  rejection captured in `fixtures/hole_cutter_member_gap.ri` ("argument 2 must be a
+  rejection captured in `tests/prd-gate/fixtures/hole_cutter_member_gap.ri` ("argument 2 must be a
   geometry expression").
 - `feature-structures` — **producer: task γ** (intra-batch, upstream).
 - `retrofit-volume-invariance` — **PASS** (floor stated) — same-dims bore swap; < 0.1%
@@ -160,7 +169,7 @@ The D3 workflow (Enumerator → Prover ‖ Adversary → Synthesize, 32 agents) 
   sweep/sweep_guided docs must state real arg-type constraints (adversary falsified
   "any 3 geometry args pass").
 - **Substrate premise verified during disposition**: examples-CI runner exists
-  (`crates/reify-compiler/tests/examples_smoke.rs`) — ζ's "examples run in CI" is real.
+  (`crates/reify-compiler/tests/harness_compilation_surface/examples_smoke.rs`) — ζ's "examples run in CI" is real.
 - No finding falsified a premise about EXISTING substrate; no numeric bound was at or
   below a method floor.
 

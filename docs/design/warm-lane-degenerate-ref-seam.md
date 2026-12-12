@@ -124,21 +124,45 @@ live        ⟺  rev-list --count <main>..task/N  > 0
 absent      ⟺  refs/heads/<prefix>N does not exist
 ```
 
-### 4b. Citation predicate — byte-for-byte agreement with dark-factory
+### 4b. Citation predicate — shared grammar, measured agreement with dark-factory
 
-`_cites_task <commit> <id>` mirrors (does **not** import — separate repo)
-dark-factory's `orchestrator/git_ops.py` citation regex (~line 145-154, with the
-task/1-vs-task/10 substring-safety note ~line 3696):
+`_cites_task <commit> <id>` fetches the tip's message and delegates the verdict to
+`scripts/lib_task_citation.sh`, reify's single copy of the "cites task N" grammar
+(shared with `scripts/task-branch-contamination-sweep.sh`). A message cites `<id>` iff:
 
-- a merge-commit subject matching `^Merge <prefix><id> into `, OR
-- a `#<id>` reference,
+- a line of it matches `^Merge <prefix><id> into `, OR
+- its **subject** — git's `%s`, the first paragraph joined into one line — is a
+  conventional-commit head citing `<id>`: `impl(<id>): …`, `fix(<id>: …`, or (for a
+  non-empty prefix) a kind followed later in the subject by `<prefix><id>`, using
+  dark-factory's closed kind list, OR
+- it carries a `#<id>` reference,
 
-both with **digit-boundary safety**: no adjacent digit before/after the id, so
-`task/1` does not match `Merge task/10 into main`, and `#45` does not match
-`#4588`. Keeping this predicate byte-for-byte identical to DF's own citation
-regex is what lets reify's `degenerate` classification and DF's citation-missing
-sweep agree on every ref — if they diverged, the sweep could still re-fire on a
-ref reify calls safe to skip.
+each **boundary-safe**: `task/1` does not match `Merge task/10 into main`, `impl(5)`
+does not match `impl(50)`, and `#45` does not match `#4588`.
+
+Agreement with dark-factory is **per arm, not byte-for-byte** — the earlier claim of
+byte-for-byte parity was false by the time it was measured (esc-7244-16, 2026-09-17).
+DF's normative pattern is `orchestrator/git_ops.py` `DEFAULT_COMMIT_CITATION_PATTERN`,
+applied to the subject only. The merge-subject and conventional-commit arms mirror it;
+the `#<id>` arm is reify-only; DF's unanchored `(#?<id>)` / `(task <id>)` alternatives
+are deliberately not mirrored. The library header records the reason for each.
+
+The conventional-commit arm matters here more than anywhere: it is how reify's
+commonest **landed** tip cites its task (`fix(<id>): …`). Without it, 81 of the 427 refs
+the audit reported `degenerate` over the live pool were landed tips of that shape.
+Adding the arm flipped all 81 to `landed` and flipped nothing back. DF's
+citation-missing sweep already recognised that form, so the two sides now agree on
+those refs instead of disagreeing.
+
+**What the verdict does and does not prove.** `landed` means *the tip cites task N*,
+not *the tip is task N's own work*. A foreign tip whose subject names the task —
+`fix(4812): rebase onto task/51`, or a sanctioned docs-only commit made directly on
+`main` such as `docs(7305): …` — also reads `landed` for a zero-commit ref parked on
+it (pinned by K6). The `#<id>` arm always carried the same exposure. Dark-factory's
+consumer tolerates it because the verdict is never its only guard: its stranded-task
+recovery also treats a tip equal to the recorded `branch_base_sha` as degenerate
+(`harness.py`, `_branch_is_degenerate`), and its lane-abort path only ever *retains*
+a branch it cannot prove degenerate.
 
 `--branch-prefix` is regex-escaped (`_regex_escape`) before it is interpolated
 into the merge-subject pattern, so a caller-supplied prefix containing ERE
@@ -153,7 +177,8 @@ scripts/warm-lane-degenerate-ref-check.sh --task <id> \
     [--main-ref <ref>] [--branch-prefix <pfx>] [--repo <dir>|-C <dir>]
 ```
 
-Stdout: exactly one line, `<class> <tip_sha>` (or `absent -`).
+Stdout: exactly one line, `<class> <tip_sha>` (or `absent -`), or nothing on
+exit 6.
 
 | Exit | Class | Meaning |
 |---|---|---|
@@ -163,10 +188,16 @@ Stdout: exactly one line, `<class> <tip_sha>` (or `absent -`).
 | 3 | — | structural (not a git work tree, or `--main-ref` unresolvable) |
 | 4 | `landed` | count==0, tip DOES cite N — genuinely merged |
 | 5 | `absent` | no such ref |
+| 6 | — | citation verdict unavailable (a grep in `scripts/lib_task_citation.sh` failed or could not be fed its input); stdout is empty |
 
 Exit 0 is deliberately the "degenerate" signal (not the conventional
 success-with-no-findings 0) so DF can wire the shell idiom directly:
 `if warm-lane-degenerate-ref-check.sh --task N; then skip_sweep; fi`.
+
+Exit 6 needs no dark-factory change: `GitOps.warm_lane_ref_is_degenerate`
+returns True only on exit 0 and reads every other exit as not-degenerate. Before
+exit 6 existed, a failed citation grep read as "does not cite", so a landed ref
+exited 0 and became prune-eligible.
 
 ### 4d. Contract — fleet-audit mode
 
@@ -186,7 +217,9 @@ audit: degenerate=.. live=.. landed=.. absent=.. total=.. flagged=..
 
 Non-numeric branch names under the prefix (e.g. `task/foo`) are skipped with a
 stderr warning; the sweep never aborts on a single bad ref. Exit is always 0 on
-a completed sweep — this is a diagnostic, not a gate.
+a completed sweep — this is a diagnostic, not a gate. A failed citation grep is
+not a bad ref but a host fault that would recur on the next one, so it aborts
+the sweep with exit 6 and no summary line.
 
 **Optional status oracle** (`--status-cmd <cmd>` / `REIFY_DEGENERATE_REF_STATUS_CMD`):
 invoked as `<cmd> <task_id>`, output trimmed of whitespace; empty output or a

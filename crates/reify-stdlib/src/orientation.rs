@@ -1,11 +1,34 @@
 use std::collections::BTreeMap;
 
 use reify_core::DimensionVector;
-use reify_ir::{Value, quaternion_is_finite};
+use reify_ir::{DecodeDirectionError, UnitVec3, Value, decode_direction, quaternion_is_finite};
 
 use crate::helpers::{sanitize_value, tensor_components_f64, trig_input};
 
+/// The exact set of names `eval_orientation` evaluates: the dispatcher declines
+/// any name not listed here, so an arm without an entry is dead. reify-eval's
+/// `registry_drift_tests` pins this list against the compiler's orientation
+/// families.
+pub const ORIENTATION_DISPATCH_NAMES: &[&str] = &[
+    "orient_identity",
+    "orient_quaternion",
+    "orient_euler",
+    "orient_basis",
+    "orient_look_at",
+    "orient_log",
+    "orient_inverse",
+    "orient_compose",
+    "orient_to_euler",
+    "orient_to_axis_angle",
+    "orient_slerp",
+    "orient_exp",
+    "orient_axis_angle",
+];
+
 pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
+    if !ORIENTATION_DISPATCH_NAMES.contains(&name) {
+        return None;
+    }
     Some(match name {
         "orient_identity" => {
             if args.is_empty() {
@@ -47,15 +70,24 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             if args.len() != 4 {
                 return Some(Value::Undef);
             }
-            // Accept either a lowercase string or a qualified EulerConvention enum value.
-            // The string path is case-sensitive (String "XYZ" → Undef).
-            // Enum variants are uppercased in source; we lowercase them to feed the dispatch table.
-            let convention_owned: String;
-            let convention: &str = match &args[0] {
-                Value::String(s) => s.as_str(),
+            // A qualified `EulerConvention` enum value is the SOLE accepted
+            // convention form (task #6082, item-4 ruling). The raw lowercase
+            // string path was removed outright, taking its case-sensitivity
+            // trap ("xyz" worked, "XYZ" silently gave Undef) with it; a String
+            // convention is now rejected here and, before eval is ever reached,
+            // diagnosed statically as an ArgTypeMismatch.
+            //
+            // The dispatch table below is keyed on the variant spelling
+            // EXACTLY as declared in `stdlib/geometry_traits.ri` — uppercase —
+            // so the variant is matched directly. It used to be lowercased
+            // first, which was residue of the removed raw-string path: once
+            // that path was gone the conversion existed only to bridge two
+            // spellings of one concept, at the cost of a heap allocation on
+            // every call (this constructor runs per iteration inside the
+            // kinematic loop-closure solver).
+            let convention = match &args[0] {
                 Value::Enum { type_name, variant, .. } if type_name == "EulerConvention" => {
-                    convention_owned = variant.to_lowercase();
-                    &convention_owned
+                    variant.as_str()
                 }
                 _ => return Some(Value::Undef),
             };
@@ -72,18 +104,18 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                 None => return Some(Value::Undef),
             };
             let axes: [usize; 3] = match convention {
-                "xyz" => [0, 1, 2],
-                "xzy" => [0, 2, 1],
-                "yxz" => [1, 0, 2],
-                "yzx" => [1, 2, 0],
-                "zxy" => [2, 0, 1],
-                "zyx" => [2, 1, 0],
-                "xyx" => [0, 1, 0],
-                "xzx" => [0, 2, 0],
-                "yxy" => [1, 0, 1],
-                "yzy" => [1, 2, 1],
-                "zxz" => [2, 0, 2],
-                "zyz" => [2, 1, 2],
+                "XYZ" => [0, 1, 2],
+                "XZY" => [0, 2, 1],
+                "YXZ" => [1, 0, 2],
+                "YZX" => [1, 2, 0],
+                "ZXY" => [2, 0, 1],
+                "ZYX" => [2, 1, 0],
+                "XYX" => [0, 1, 0],
+                "XZX" => [0, 2, 0],
+                "YXY" => [1, 0, 1],
+                "YZY" => [1, 2, 1],
+                "ZXZ" => [2, 0, 2],
+                "ZYZ" => [2, 1, 2],
                 _ => return Some(Value::Undef),
             };
             // Compose q = q_a * q_b * q_c (intrinsic: multiply left-to-right)
@@ -95,110 +127,23 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             normalize_quaternion(q.0, q.1, q.2, q.3).unwrap_or(Value::Undef)
         }
         "orient_basis" => {
-            if args.len() != 3 {
+            let Ok([x, y, z]) = classify_direction_args(args, &ORIENT_BASIS_PARAMS) else {
                 return Some(Value::Undef);
-            }
-            let (xc, _) = match tensor_components_f64(&args[0]) {
-                Some(c) if c.0.len() == 3 => c,
-                _ => return Some(Value::Undef),
             };
-            let (yc, _) = match tensor_components_f64(&args[1]) {
-                Some(c) if c.0.len() == 3 => c,
-                _ => return Some(Value::Undef),
-            };
-            let (zc, _) = match tensor_components_f64(&args[2]) {
-                Some(c) if c.0.len() == 3 => c,
-                _ => return Some(Value::Undef),
-            };
-            // Defense-in-depth: reject NaN/Inf early
-            if xc
-                .iter()
-                .chain(yc.iter())
-                .chain(zc.iter())
-                .any(|v| !v.is_finite())
-            {
-                return Some(Value::Undef);
-            }
-            // Verify approximate orthonormality
-            let tol = 1e-6;
-            let mag_x = vec3_norm(xc[0], xc[1], xc[2]);
-            let mag_y = vec3_norm(yc[0], yc[1], yc[2]);
-            let mag_z = vec3_norm(zc[0], zc[1], zc[2]);
-            if (mag_x - 1.0).abs() > tol || (mag_y - 1.0).abs() > tol || (mag_z - 1.0).abs() > tol {
-                return Some(Value::Undef);
-            }
-            let dot_xy = xc[0] * yc[0] + xc[1] * yc[1] + xc[2] * yc[2];
-            let dot_xz = xc[0] * zc[0] + xc[1] * zc[1] + xc[2] * zc[2];
-            let dot_yz = yc[0] * zc[0] + yc[1] * zc[1] + yc[2] * zc[2];
-            if dot_xy.abs() > tol || dot_xz.abs() > tol || dot_yz.abs() > tol {
-                return Some(Value::Undef);
-            }
-            // Verify right-handedness via scalar triple product (determinant).
-            let det = xc[0] * (yc[1] * zc[2] - yc[2] * zc[1])
-                + xc[1] * (yc[2] * zc[0] - yc[0] * zc[2])
-                + xc[2] * (yc[0] * zc[1] - yc[1] * zc[0]);
-            if (det - 1.0).abs() > tol {
-                return Some(Value::Undef);
-            }
-            // Rotation matrix from basis vectors
-            let r00 = xc[0];
-            let r01 = yc[0];
-            let r02 = zc[0];
-            let r10 = xc[1];
-            let r11 = yc[1];
-            let r12 = zc[1];
-            let r20 = xc[2];
-            let r21 = yc[2];
-            let r22 = zc[2];
-            // Shepperd's method
-            let trace = r00 + r11 + r22;
-            let (w, x, y, z) = if trace > 0.0 {
-                let s = (trace + 1.0).sqrt() * 2.0;
-                (0.25 * s, (r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s)
-            } else if r00 > r11 && r00 > r22 {
-                let s = (1.0 + r00 - r11 - r22).sqrt() * 2.0;
-                ((r21 - r12) / s, 0.25 * s, (r01 + r10) / s, (r02 + r20) / s)
-            } else if r11 > r22 {
-                let s = (1.0 - r00 + r11 - r22).sqrt() * 2.0;
-                ((r02 - r20) / s, (r01 + r10) / s, 0.25 * s, (r12 + r21) / s)
-            } else {
-                let s = (1.0 - r00 - r11 + r22).sqrt() * 2.0;
-                ((r10 - r01) / s, (r02 + r20) / s, (r12 + r21) / s, 0.25 * s)
-            };
-            normalize_quaternion(w, x, y, z).unwrap_or(Value::Undef)
+            orientation_from_basis(x, y, z).unwrap_or(Value::Undef)
         }
         "orient_look_at" => {
-            if args.len() != 2 {
+            let Ok([forward, up]) = classify_direction_args(args, &ORIENT_LOOK_AT_PARAMS) else {
                 return Some(Value::Undef);
-            }
-            let (fc, _) = match tensor_components_f64(&args[0]) {
-                Some(c) if c.0.len() == 3 => c,
-                _ => return Some(Value::Undef),
             };
-            let (uc, _) = match tensor_components_f64(&args[1]) {
-                Some(c) if c.0.len() == 3 => c,
-                _ => return Some(Value::Undef),
-            };
-            // Gram-Schmidt: z = normalize(forward), x = normalize(cross(up, z)), y = cross(z, x)
-            let z = match normalize_vec3(fc[0], fc[1], fc[2]) {
+            // Gram-Schmidt: z = forward (already unit), x = normalize(cross(up, z)), y = cross(z, x)
+            let z = forward;
+            let x = match normalize_vec3_arr(cross3(up, z)) {
                 Some(v) => v,
-                None => return Some(Value::Undef),
-            };
-            let x = match normalize_vec3_arr(cross3([uc[0], uc[1], uc[2]], z)) {
-                Some(v) => v,
-                None => return Some(Value::Undef), // forward ∥ up or zero up
+                None => return Some(Value::Undef), // forward ∥ up
             };
             let y = cross3(z, x);
-            // Delegate to the orient_basis arm (reuses Shepperd's method + all guards).
-            eval_orientation(
-                "orient_basis",
-                &[
-                    Value::Vector(vec![Value::Real(x[0]), Value::Real(x[1]), Value::Real(x[2])]),
-                    Value::Vector(vec![Value::Real(y[0]), Value::Real(y[1]), Value::Real(y[2])]),
-                    Value::Vector(vec![Value::Real(z[0]), Value::Real(z[1]), Value::Real(z[2])]),
-                ],
-            )
-            .unwrap_or(Value::Undef)
+            orientation_from_basis(x, y, z).unwrap_or(Value::Undef)
         }
         "orient_log" => {
             if args.len() != 1 {
@@ -213,6 +158,13 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             }
             // log(q) = (axis * angle) where angle = 2*atan2(|v|, w), axis = v/|v|.
             // Near identity (|v| ≈ 0), use leading-order Taylor: log ≈ 2*(x,y,z).
+            //
+            // The emitted components carry ANGLE (slot 7, `rad`) — #6080. The axis
+            // is a unit dimensionless direction and the magnitude is the angle, so
+            // under reify's dimensional algebra the product is ANGLE. This is the
+            // same dimension `orient_to_axis_angle` already gives its `angle` field
+            // (`Value::angle`, below); the two spellings of the same rotation must
+            // agree.
             let v_norm = (x * x + y * y + z * z).sqrt();
             const EPS: f64 = 1e-12;
             let (lx, ly, lz) = if v_norm < EPS {
@@ -225,7 +177,11 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             if !lx.is_finite() || !ly.is_finite() || !lz.is_finite() {
                 return Some(Value::Undef);
             }
-            Value::Vector(vec![Value::Real(lx), Value::Real(ly), Value::Real(lz)])
+            Value::Vector(vec![
+                Value::angle(lx),
+                Value::angle(ly),
+                Value::angle(lz),
+            ])
         }
         "orient_inverse" => {
             if args.len() != 1 {
@@ -265,20 +221,25 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             if args.len() != 2 {
                 return Some(Value::Undef);
             }
-            // Accept either a lowercase string or a qualified EulerConvention enum value.
-            // The string path is case-sensitive (String "XYZ" → Undef).
-            // Enum variants are uppercased in source; we lowercase them to feed the dispatch table.
-            let convention_owned: String;
-            let convention: &str = match &args[0] {
-                Value::String(s) => s.as_str(),
-                Value::Enum { type_name, variant, .. } if type_name == "EulerConvention" => {
-                    convention_owned = variant.to_lowercase();
-                    &convention_owned
-                }
+            // SUBJECT-FIRST (task #6082, F3): args are (q, convention).
+            // This decomposer matches its siblings orient_log(q) /
+            // orient_to_axis_angle(q) / orient_inverse(q) / transform_log(t),
+            // all of which take the subject at argument 0. The sibling
+            // CONSTRUCTOR `orient_euler` stays convention-FIRST on purpose: its
+            // convention selects the meaning of the three angle arguments that
+            // follow, matching R_xyz(a, b, c) notation.
+            let (w, x, y, z) = match &args[0] {
+                Value::Orientation { w, x, y, z } => (*w, *x, *y, *z),
                 _ => return Some(Value::Undef),
             };
-            let (w, x, y, z) = match &args[1] {
-                Value::Orientation { w, x, y, z } => (*w, *x, *y, *z),
+            // A qualified `EulerConvention` enum value is the SOLE accepted
+            // convention form (task #6082, item-4 ruling) — see the matching
+            // note on `orient_euler` above, including why the arm table below
+            // is keyed on the uppercase variant spelling directly.
+            let convention = match &args[1] {
+                Value::Enum { type_name, variant, .. } if type_name == "EulerConvention" => {
+                    variant.as_str()
+                }
                 _ => return Some(Value::Undef),
             };
             if !quaternion_is_finite(w, x, y, z) {
@@ -301,7 +262,7 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
             let clamp = |v: f64| v.clamp(-1.0, 1.0);
             let (a, b, c) = match convention {
                 // ── Tait-Bryan ───────────────────────────────────────────────
-                "xyz" => {
+                "XYZ" => {
                     let s = clamp(r02);
                     let bb = s.asin();
                     if (s.abs() - 1.0).abs() < EPS_SING {
@@ -311,7 +272,7 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                         ((-r12).atan2(r22), bb, (-r01).atan2(r00))
                     }
                 }
-                "xzy" => {
+                "XZY" => {
                     let s = clamp(-r01);
                     let bb = s.asin();
                     if (s.abs() - 1.0).abs() < EPS_SING {
@@ -320,7 +281,7 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                         (r21.atan2(r11), bb, r02.atan2(r00))
                     }
                 }
-                "yxz" => {
+                "YXZ" => {
                     let s = clamp(-r12);
                     let bb = s.asin();
                     if (s.abs() - 1.0).abs() < EPS_SING {
@@ -329,7 +290,7 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                         (r02.atan2(r22), bb, r10.atan2(r11))
                     }
                 }
-                "yzx" => {
+                "YZX" => {
                     let s = clamp(r10);
                     let bb = s.asin();
                     if (s.abs() - 1.0).abs() < EPS_SING {
@@ -338,7 +299,7 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                         ((-r20).atan2(r00), bb, (-r12).atan2(r11))
                     }
                 }
-                "zxy" => {
+                "ZXY" => {
                     let s = clamp(r21);
                     let bb = s.asin();
                     if (s.abs() - 1.0).abs() < EPS_SING {
@@ -347,7 +308,7 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                         ((-r01).atan2(r11), bb, (-r20).atan2(r22))
                     }
                 }
-                "zyx" => {
+                "ZYX" => {
                     let s = clamp(-r20);
                     let bb = s.asin();
                     if (s.abs() - 1.0).abs() < EPS_SING {
@@ -357,7 +318,7 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                     }
                 }
                 // ── Proper Euler ─────────────────────────────────────────────
-                "xyx" => {
+                "XYX" => {
                     let bb = clamp(r00).acos();
                     if bb.sin().abs() < EPS_SING {
                         // β ≈ 0 or π → singularity. Set α = 0.
@@ -370,19 +331,19 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                         (r10.atan2(-r20), bb, r01.atan2(r02))
                     }
                 }
-                "xzx" => {
+                "XZX" => {
                     let bb = clamp(r00).acos();
                     if bb.sin().abs() < EPS_SING {
                         if r00 > 0.0 {
                             (0.0, bb, (-r12).atan2(r11))
                         } else {
-                            (0.0, bb, r12.atan2(r11))
+                            (0.0, bb, r12.atan2(-r11))
                         }
                     } else {
                         (r20.atan2(r10), bb, r02.atan2(-r01))
                     }
                 }
-                "yxy" => {
+                "YXY" => {
                     let bb = clamp(r11).acos();
                     if bb.sin().abs() < EPS_SING {
                         if r11 > 0.0 {
@@ -394,37 +355,37 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                         (r01.atan2(r21), bb, r10.atan2(-r12))
                     }
                 }
-                "yzy" => {
+                "YZY" => {
                     let bb = clamp(r11).acos();
                     if bb.sin().abs() < EPS_SING {
                         if r11 > 0.0 {
-                            (0.0, bb, r20.atan2(r00))
-                        } else {
                             (0.0, bb, (-r20).atan2(r00))
+                        } else {
+                            (0.0, bb, (-r20).atan2(-r00))
                         }
                     } else {
                         (r21.atan2(-r01), bb, r12.atan2(r10))
                     }
                 }
-                "zxz" => {
+                "ZXZ" => {
                     let bb = clamp(r22).acos();
                     if bb.sin().abs() < EPS_SING {
                         if r22 > 0.0 {
                             (0.0, bb, r10.atan2(r11))
                         } else {
-                            (0.0, bb, (-r10).atan2(r11))
+                            (0.0, bb, (-r10).atan2(-r11))
                         }
                     } else {
                         (r02.atan2(-r12), bb, r20.atan2(r21))
                     }
                 }
-                "zyz" => {
+                "ZYZ" => {
                     let bb = clamp(r22).acos();
                     if bb.sin().abs() < EPS_SING {
                         if r22 > 0.0 {
                             (0.0, bb, r10.atan2(r00))
                         } else {
-                            (0.0, bb, (-r10).atan2(r00))
+                            (0.0, bb, r10.atan2(-r00))
                         }
                     } else {
                         (r12.atan2(r02), bb, r21.atan2(-r20))
@@ -457,16 +418,12 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                 let a = 2.0 * v_norm.atan2(w);
                 ([x / v_norm, y / v_norm, z / v_norm], a)
             };
+            let Ok(axis) = UnitVec3::from_vector(axis) else {
+                return Some(Value::Undef);
+            };
             let mut m = BTreeMap::new();
             m.insert(Value::String("angle".to_string()), Value::angle(angle));
-            m.insert(
-                Value::String("axis".to_string()),
-                Value::Vector(vec![
-                    Value::Real(axis[0]),
-                    Value::Real(axis[1]),
-                    Value::Real(axis[2]),
-                ]),
-            );
+            m.insert(Value::String("axis".to_string()), Value::Direction(axis));
             Value::Map(m)
         }
         "orient_slerp" => {
@@ -532,9 +489,22 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                 Some(c) if c.0.len() == 3 => c,
                 _ => return Some(Value::Undef),
             };
-            if dim != DimensionVector::DIMENSIONLESS {
+            // The rotation vector is axis * angle, so it carries ANGLE (#6080) —
+            // the exact dimension `orient_log` emits, which is what keeps
+            // exp(log(q)) == q well-typed.
+            //
+            // DIMENSIONLESS is NOT accepted as a tolerant alias: it is a
+            // SPECIFIC dimension (the zero exponent vector), not a wildcard, so
+            // admitting it would re-open the hole PRD #5747 decision D11 closed
+            // for this family. A bare radian rotation vector is spelled
+            // `1.5708rad` / `90deg`, not `1.5708`.
+            if dim != DimensionVector::ANGLE {
                 return Some(Value::Undef);
             }
+            // Below this gate the arithmetic is unchanged: `Value::angle`'s SI
+            // contract is radians, which is exactly what the sqrt / sin / cos
+            // of the half-angle already assume. This is a type gate, not a
+            // numerics change.
             let vx = comps[0];
             let vy = comps[1];
             let vz = comps[2];
@@ -560,37 +530,152 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                 normalize_quaternion(half.cos(), s * vx, s * vy, s * vz).unwrap_or(Value::Undef),
             )
         }
-        "orient_axis_angle" => {
-            if args.len() != 2 {
-                return Some(Value::Undef);
-            }
-            let (comps, _dim) = match tensor_components_f64(&args[0]) {
-                Some(c) if c.0.len() == 3 => c,
-                _ => return Some(Value::Undef),
-            };
-            let theta = match trig_input(&args[1]) {
-                Some(t) => t,
-                None => return Some(Value::Undef),
-            };
-            // Normalize axis
-            let ax = comps[0];
-            let ay = comps[1];
-            let az = comps[2];
-            let axis_norm = vec3_norm(ax, ay, az);
-            if axis_norm == 0.0 || !axis_norm.is_finite() {
-                return Some(Value::Undef);
-            }
-            let nax = ax / axis_norm;
-            let nay = ay / axis_norm;
-            let naz = az / axis_norm;
-            let half = theta / 2.0;
-            let c = half.cos();
-            let s = half.sin();
-            normalize_quaternion(c, s * nax, s * nay, s * naz).unwrap_or(Value::Undef)
-        }
+        "orient_axis_angle" => axis_angle_orientation(args),
 
         _ => return None,
     })
+}
+
+/// The unit quaternion turning by `args[1]` about the Direction `args[0]`:
+/// `orient_axis_angle`'s whole evaluation, shared with `rotation_about` /
+/// `c2_about` so their rotation part is that builtin's exactly. `Value::Undef`
+/// for anything [`ORIENT_AXIS_ANGLE_PARAMS`] or the angle read rejects.
+pub(crate) fn axis_angle_orientation(args: &[Value]) -> Value {
+    let Ok([[ax, ay, az]]) = classify_direction_args(args, &ORIENT_AXIS_ANGLE_PARAMS) else {
+        return Value::Undef;
+    };
+    let theta = match trig_input(&args[1]) {
+        Some(t) => t,
+        None => return Value::Undef,
+    };
+    let half = theta / 2.0;
+    let c = half.cos();
+    let s = half.sin();
+    normalize_quaternion(c, s * ax, s * ay, s * az).unwrap_or(Value::Undef)
+}
+
+/// The call shape of a Direction-typed orientation constructor: its arity and
+/// the names of its leading Direction parameters, in argument order. The eval
+/// arms and [`diagnose`] read the same constant, so the gate and the diagnostic
+/// cannot disagree; the names are the compiler's slot names for the same
+/// builtins.
+struct DirectionParams<const N: usize> {
+    arity: usize,
+    names: [&'static str; N],
+}
+
+impl<const N: usize> DirectionParams<N> {
+    /// Fails const evaluation unless every named Direction parameter fits in
+    /// the arity, so [`classify_direction_args`] reads all `N` of them.
+    const fn new(arity: usize, names: [&'static str; N]) -> Self {
+        assert!(
+            N <= arity,
+            "DirectionParams: more Direction parameter names than the arity"
+        );
+        Self { arity, names }
+    }
+}
+
+const ORIENT_AXIS_ANGLE_PARAMS: DirectionParams<1> = DirectionParams::new(2, ["axis"]);
+
+const ORIENT_LOOK_AT_PARAMS: DirectionParams<2> = DirectionParams::new(2, ["forward", "up"]);
+
+const ORIENT_BASIS_PARAMS: DirectionParams<3> =
+    DirectionParams::new(3, ["x_axis", "y_axis", "z_axis"]);
+
+/// Why a Direction-typed orientation constructor could not read its
+/// Direction arguments.
+enum DirectionArgFault {
+    /// The argument count is not the builtin's arity. Nothing diagnoses it, so
+    /// the call is a silent `Undef`, as `orient_exp`'s shape errors are.
+    WrongArity,
+    /// An argument at a Direction position is already `Undef`; its cause was
+    /// diagnosed where it arose (direction-typing PRD C11), e.g. `dir(0, 0, 0)`.
+    UndefArgument,
+    NotADirection {
+        param: &'static str,
+        error: DecodeDirectionError,
+    },
+}
+
+/// The components of the call's leading Direction arguments, or the first
+/// fault in argument order.
+fn classify_direction_args<const N: usize>(
+    args: &[Value],
+    params: &DirectionParams<N>,
+) -> Result<[[f64; 3]; N], DirectionArgFault> {
+    if args.len() != params.arity {
+        return Err(DirectionArgFault::WrongArity);
+    }
+    let mut components = [[0.0; 3]; N];
+    for ((slot, arg), param) in components.iter_mut().zip(args).zip(params.names) {
+        if matches!(arg, Value::Undef) {
+            return Err(DirectionArgFault::UndefArgument);
+        }
+        let direction = decode_direction(arg)
+            .map_err(|error| DirectionArgFault::NotADirection { param, error })?;
+        *slot = direction.components();
+    }
+    Ok(components)
+}
+
+/// The unit quaternion of the rotation whose matrix columns are `xc`, `yc`
+/// and `zc` (Shepperd's method). `None` unless all three are finite, unit,
+/// mutually orthogonal and right-handed, each to 1e-6: some callers pass
+/// computed triples rather than Directions, so every guard stays here.
+pub(crate) fn orientation_from_basis(xc: [f64; 3], yc: [f64; 3], zc: [f64; 3]) -> Option<Value> {
+    if xc
+        .iter()
+        .chain(yc.iter())
+        .chain(zc.iter())
+        .any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    let tol = 1e-6;
+    let mag_x = vec3_norm(xc[0], xc[1], xc[2]);
+    let mag_y = vec3_norm(yc[0], yc[1], yc[2]);
+    let mag_z = vec3_norm(zc[0], zc[1], zc[2]);
+    if (mag_x - 1.0).abs() > tol || (mag_y - 1.0).abs() > tol || (mag_z - 1.0).abs() > tol {
+        return None;
+    }
+    let dot_xy = xc[0] * yc[0] + xc[1] * yc[1] + xc[2] * yc[2];
+    let dot_xz = xc[0] * zc[0] + xc[1] * zc[1] + xc[2] * zc[2];
+    let dot_yz = yc[0] * zc[0] + yc[1] * zc[1] + yc[2] * zc[2];
+    if dot_xy.abs() > tol || dot_xz.abs() > tol || dot_yz.abs() > tol {
+        return None;
+    }
+    // Right-handedness via the scalar triple product (determinant).
+    let det = xc[0] * (yc[1] * zc[2] - yc[2] * zc[1])
+        + xc[1] * (yc[2] * zc[0] - yc[0] * zc[2])
+        + xc[2] * (yc[0] * zc[1] - yc[1] * zc[0]);
+    if (det - 1.0).abs() > tol {
+        return None;
+    }
+    let r00 = xc[0];
+    let r01 = yc[0];
+    let r02 = zc[0];
+    let r10 = xc[1];
+    let r11 = yc[1];
+    let r12 = zc[1];
+    let r20 = xc[2];
+    let r21 = yc[2];
+    let r22 = zc[2];
+    let trace = r00 + r11 + r22;
+    let (w, x, y, z) = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        (0.25 * s, (r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s)
+    } else if r00 > r11 && r00 > r22 {
+        let s = (1.0 + r00 - r11 - r22).sqrt() * 2.0;
+        ((r21 - r12) / s, 0.25 * s, (r01 + r10) / s, (r02 + r20) / s)
+    } else if r11 > r22 {
+        let s = (1.0 - r00 + r11 - r22).sqrt() * 2.0;
+        ((r02 - r20) / s, (r01 + r10) / s, 0.25 * s, (r12 + r21) / s)
+    } else {
+        let s = (1.0 - r00 - r11 + r22).sqrt() * 2.0;
+        ((r10 - r01) / s, (r02 + r20) / s, (r12 + r21) / s, 0.25 * s)
+    };
+    normalize_quaternion(w, x, y, z)
 }
 
 /// Normalize a quaternion (w, x, y, z) to unit length.
@@ -685,12 +770,186 @@ fn normalize_vec3_arr(v: [f64; 3]) -> Option<[f64; 3]> {
     normalize_vec3(v[0], v[1], v[2])
 }
 
+/// Shared constructor for the `E_RotationVectorDimension` diagnostic.
+///
+/// The token, the severity and the migration advice are stated ONCE here and
+/// reused by BOTH arms that reject a wrong-dimension rotation vector —
+/// `orientation::diagnose`'s `orient_exp` arm and `geometry::diagnose`'s
+/// `transform_exp` arm. They previously carried independently written string
+/// literals whose only cross-module pin was the CLI tests' bare
+/// `contains("E_RotationVectorDimension")`, which would have stayed green while
+/// the two drifted apart in wording or recommended fix.
+///
+/// `field` selects the noun phrase: `None` for a bare rotation-vector argument
+/// (`orient_exp`), `Some("angular")` for a `Twist` half (`transform_exp`).
+///
+/// The advice deliberately shows a WHOLE rotation vector with EVERY component
+/// dimensioned, rather than a lone `1.5708rad`. Following the lone-component
+/// form literally yields the half-migrated `vec3(0, 0, 1.5708rad)` — a
+/// MIXED-dimension container that `construct::eval_vec` collapses to
+/// `Value::Undef` *before* `orient_exp` / `transform_exp` is ever called, so
+/// this classifier never sees it and the call fails the old silent way (bare
+/// `undef`, `reify eval` exit 0). That is the exact failure mode this
+/// diagnostic exists to remove, so the advice must not steer users into it.
+/// Pinned end-to-end by `cli_orientation_rotvec_dimension`'s
+/// `eval_recommended_migration_spelling_succeeds`.
+pub(crate) fn rotation_vector_dimension_error(
+    builtin: &str,
+    field: Option<&str>,
+    got: DimensionVector,
+) -> reify_core::Diagnostic {
+    let subject = match field {
+        Some(f) => format!("a Twist whose `{f}` half carries"),
+        None => "a rotation vector with".to_string(),
+    };
+    reify_core::Diagnostic::error(format!(
+        "E_RotationVectorDimension: {builtin} expects {subject} ANGLE dimension \
+         (rad); got {got}. A rotation vector is axis * angle, so spell every \
+         component as a dimensioned literal: `vec3(0rad, 0rad, 1.5708rad)` / \
+         `vec3(0deg, 0deg, 90deg)`"
+    ))
+    .with_code(reify_core::DiagnosticCode::DimensionedArgRejected)
+}
+
+/// Pure classifier (post-`Value::Undef` hook) for orientation-builtin calls,
+/// mirroring `tolerancing::diagnose` / `geometry::diagnose` / `stackup::diagnose`.
+/// `reify-expr`'s `FunctionCall` arm calls this (re-exported as
+/// `orientation_diagnose`) when a stdlib builtin returns `Value::Undef`, and
+/// pushes any returned `Diagnostic` into the `EvalContext` runtime sink so
+/// `reify eval` can print it and exit non-zero.
+///
+/// Two families are diagnosed.
+///
+/// `orient_axis_angle`, `orient_look_at` and `orient_basis` report an argument
+/// at a Direction position that is not a Direction, through the same
+/// [`classify_direction_args`] and `DirectionParams` consts their eval arms
+/// read, so the gate and the diagnostic cannot drift. The static Direction slot
+/// already rejects every vector it can see; this arm covers what reaches eval
+/// anyway. The fault is an `Error` with
+/// [`reify_core::DiagnosticCode::ArgTypeMismatch`], the code the static slot
+/// gives the same rejection reason (ruling A7). An `Undef` argument, the wrong
+/// arity, and valid Directions whose geometry fails (forward ∥ up, a
+/// non-orthogonal or left-handed basis) stay silent, so none is misattributed
+/// to a type fault.
+///
+/// `orient_exp` is diagnosed for its one user-correctable failure cause: a
+/// rotation vector whose components carry the wrong dimension.
+/// A rotation vector is `axis * angle`, so it carries ANGLE (#6080) — the exact
+/// dimension `orient_log` emits, which is what keeps `exp(log(q)) == q`
+/// well-typed. `DIMENSIONLESS` used to be the accepted spelling and is now
+/// rejected like any other wrong dimension, so this diagnostic is the migration
+/// mechanism for that breaking change: it names the offending dimension instead
+/// of leaving a bare `undef` behind.
+///
+/// Severity is `Error` (so `reify eval` exits 1), per #6126's 2026-08-19
+/// amendment via esc-6080-6, and the diagnostic carries
+/// [`reify_core::DiagnosticCode::DimensionedArgRejected`] — the shipped code
+/// for a `Severity::Error` runtime dimension rejection of a positional
+/// argument, REUSED rather than joined by a new variant. BINDING ruling A7
+/// (Leo, 2026-08-30, esc-5791-3) settles that one rejection REASON gets one
+/// code, so this arm joins `geometry::diagnose`'s three converged DIMENSION
+/// arms rather than standing outside them. The `E_RotationVectorDimension`
+/// token still rides in the message text: it names the specific fault within
+/// that reason, which is finer-grained than the code.
+///
+/// The message itself is built by `rotation_vector_dimension_error`, shared
+/// with `geometry::diagnose`'s `transform_exp` arm so the token, the severity
+/// and the recommended fix cannot drift between the two.
+///
+/// For `orient_exp` it returns `None` for a shape error (wrong arity,
+/// non-container argument, non-3d vector, mixed component dimensions), which
+/// keeps its existing silent-`Undef` behaviour so a shape error is never
+/// misattributed as a dimension error — the same restraint `geometry::diagnose`
+/// documents. Any other name returns `None`.
+pub fn diagnose(name: &str, args: &[Value]) -> Option<reify_core::Diagnostic> {
+    match name {
+        "orient_exp" => {
+            if args.len() != 1 {
+                return None;
+            }
+            // `tensor_components_f64` returns `None` for every shape error —
+            // including a MIXED-dimension container, and including the
+            // already-collapsed `Value::Undef` a half-migrated
+            // `vec3(0, 0, 1.5708rad)` arrives as. Those stay silent on purpose:
+            // an arbitrary upstream `Undef` must never be misattributed to a
+            // rotation-vector dimension error. See
+            // `rotation_vector_dimension_error`'s note on why the advice text
+            // steers users away from producing one.
+            let (comps, dim) = tensor_components_f64(&args[0])?;
+            if comps.len() != 3 || dim == DimensionVector::ANGLE {
+                return None;
+            }
+            Some(rotation_vector_dimension_error("orient_exp", None, dim))
+        }
+        "orient_axis_angle" => direction_arg_diagnostic(
+            name,
+            classify_direction_args(args, &ORIENT_AXIS_ANGLE_PARAMS),
+        ),
+        "orient_look_at" => {
+            direction_arg_diagnostic(name, classify_direction_args(args, &ORIENT_LOOK_AT_PARAMS))
+        }
+        "orient_basis" => {
+            direction_arg_diagnostic(name, classify_direction_args(args, &ORIENT_BASIS_PARAMS))
+        }
+        _ => None,
+    }
+}
+
+/// The diagnostic for `builtin`'s Direction-argument classification: `None`
+/// unless it found a non-Direction.
+fn direction_arg_diagnostic<const N: usize>(
+    builtin: &str,
+    classified: Result<[[f64; 3]; N], DirectionArgFault>,
+) -> Option<reify_core::Diagnostic> {
+    match classified {
+        Err(DirectionArgFault::NotADirection { param, error }) => {
+            Some(non_direction_diagnostic(builtin, param, error))
+        }
+        Ok(_) | Err(DirectionArgFault::WrongArity | DirectionArgFault::UndefArgument) => None,
+    }
+}
+
+/// The Error `ArgTypeMismatch` for a non-Direction at `builtin`'s `param`. The
+/// message reuses [`DecodeDirectionError`]'s Display, so the wording and the
+/// shared `dir(x, y, z)` hint have one home for every Direction-taking
+/// builtin's eval-time check.
+pub(crate) fn non_direction_diagnostic(
+    builtin: &str,
+    param: &str,
+    error: DecodeDirectionError,
+) -> reify_core::Diagnostic {
+    reify_core::Diagnostic::error(format!("{builtin}: {param}: {error}"))
+        .with_code(reify_core::DiagnosticCode::ArgTypeMismatch)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{elementary_rotation_quat, normalize_quaternion};
+    use super::{
+        ORIENTATION_DISPATCH_NAMES, elementary_rotation_quat, eval_orientation,
+        normalize_quaternion, orientation_from_basis, quat_mul,
+    };
     use crate::eval_builtin;
     use reify_core::DimensionVector;
     use reify_ir::Value;
+    use reify_test_support::direction_val;
+
+    /// Build a qualified `EulerConvention` enum value, exactly as the compiler
+    /// lowers `EulerConvention.<VARIANT>` (`Value::enum_unit`, uppercase
+    /// variant). Since task #6082 this is the SOLE convention form the two
+    /// Euler builtins accept — the raw lowercase-string path was removed.
+    fn conv(variant: &str) -> Value {
+        Value::Enum {
+            type_name: "EulerConvention".to_string(),
+            variant: variant.to_string(),
+            payload: vec![],
+        }
+    }
+
+    /// The twelve declared conventions: six Tait-Bryan (three distinct axes)
+    /// followed by six proper/classic Euler (first axis repeated as third).
+    const ALL_CONVENTIONS: [&str; 12] = [
+        "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX", "XYX", "XZX", "YXY", "YZY", "ZXZ", "ZYZ",
+    ];
 
     // ── assert_orientation_approx diagnostic tests ──────────────────────────
 
@@ -762,17 +1021,15 @@ mod tests {
         let mut failures: Vec<String> = Vec::new();
         for (label, case) in cases {
             match std::panic::catch_unwind(case) {
-                Err(err) => {
-                    // Non-string payload falls back to the shared helper's sentinel
-                    // "<non-string panic payload>" (this test-local idiom previously
-                    // returned "" for that case). Unobservable here: `assert!`
-                    // panics always carry a String payload, so `msg` never actually
-                    // takes the fallback branch — noted for future readers only.
-                    let msg = reify_core::panic_payload_to_string(err.as_ref());
-                    if !msg.contains(label) {
+                Err(err) => match reify_core::panic_payload_str(err.as_ref()) {
+                    None => {
+                        failures.push(format!("label {label:?}: panic payload is not a string"));
+                    }
+                    Some(msg) if !msg.contains(label) => {
                         failures.push(format!("label {label:?}: panic message was {msg:?}"));
                     }
-                }
+                    Some(_) => {}
+                },
                 Ok(_) => failures.push(format!("label {label:?}: case did not panic")),
             }
         }
@@ -806,7 +1063,7 @@ mod tests {
     #[test]
     fn explicit_tolerance_tight_panics() {
         // tol=1e-6 is tighter than the x offset of 1e-5 — macro must panic with "x:" in message.
-        let result = std::panic::catch_unwind(|| {
+        let msg = reify_test_support::panic_message_of(|| {
             assert_orientation_approx!(
                 Value::Orientation {
                     w: 1.0,
@@ -821,8 +1078,6 @@ mod tests {
                 tol = 1e-6
             );
         });
-        let err = result.expect_err("expected assert_orientation_approx with tight tol to panic");
-        let msg = reify_core::panic_payload_to_string(err.as_ref());
         assert!(
             msg.contains("x:"),
             "expected panic message to contain 'x:', got: {msg:?}"
@@ -942,7 +1197,7 @@ mod tests {
     #[test]
     fn sign_insensitive_macro_rejects_wrong_value() {
         // w=0.5,x=0.5,y=0.5,z=0.5 does not match ±(1,0,0,0) — macro should panic.
-        let result = std::panic::catch_unwind(|| {
+        let msg = reify_test_support::panic_message_of(|| {
             assert_orientation_approx!(
                 Value::Orientation {
                     w: 0.5,
@@ -957,10 +1212,6 @@ mod tests {
                 sign_insensitive = 1e-10
             );
         });
-        let err = result.expect_err(
-            "expected assert_orientation_approx sign_insensitive to panic for wrong value",
-        );
-        let msg = reify_core::panic_payload_to_string(err.as_ref());
         assert!(
             msg.contains("expected Orientation(\u{b1}"),
             "expected panic message to contain 'expected Orientation(\u{b1}', got: {msg:?}"
@@ -1103,7 +1354,7 @@ mod tests {
     #[test]
     fn orient_axis_angle_90deg_around_z() {
         // 90° around Z: q = (cos(π/4), 0, 0, sin(π/4))
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let axis = direction_val(0.0, 0.0, 1.0);
         let angle = Value::Real(std::f64::consts::FRAC_PI_2);
         let cos_pi_4 = std::f64::consts::FRAC_PI_4.cos();
         let sin_pi_4 = std::f64::consts::FRAC_PI_4.sin();
@@ -1119,7 +1370,7 @@ mod tests {
     #[test]
     fn orient_axis_angle_180deg_around_x() {
         // 180° around X: q = (cos(π/2), sin(π/2), 0, 0) = (0, 1, 0, 0)
-        let axis = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
+        let axis = direction_val(1.0, 0.0, 0.0);
         let angle = Value::Real(std::f64::consts::PI);
         assert_orientation_approx!(
             eval_builtin("orient_axis_angle", &[axis, angle]),
@@ -1133,7 +1384,7 @@ mod tests {
     #[test]
     fn orient_axis_angle_accepts_angle_scalar() {
         // Same as 90° around Z but angle is an Angle Scalar
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let axis = direction_val(0.0, 0.0, 1.0);
         let angle = Value::Scalar {
             si_value: std::f64::consts::FRAC_PI_2,
             dimension: DimensionVector::ANGLE,
@@ -1150,24 +1401,10 @@ mod tests {
     }
 
     #[test]
-    fn orient_axis_angle_zero_axis_returns_undef() {
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(0.0)]);
-        let angle = Value::Real(1.0);
-        assert!(eval_builtin("orient_axis_angle", &[axis, angle]).is_undef());
-    }
-
-    #[test]
-    fn orient_axis_angle_non_3d_axis_returns_undef() {
-        let axis = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0)]);
-        let angle = Value::Real(1.0);
-        assert!(eval_builtin("orient_axis_angle", &[axis, angle]).is_undef());
-    }
-
-    #[test]
     fn orient_axis_angle_wrong_arg_count_returns_undef() {
         assert!(eval_builtin("orient_axis_angle", &[]).is_undef());
         assert!(eval_builtin("orient_axis_angle", &[Value::Real(1.0)]).is_undef());
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let axis = direction_val(0.0, 0.0, 1.0);
         assert!(
             eval_builtin(
                 "orient_axis_angle",
@@ -1189,7 +1426,7 @@ mod tests {
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("xyz".into()),
+                    conv("XYZ"),
                     Value::Real(std::f64::consts::FRAC_PI_2),
                     Value::Real(0.0),
                     Value::Real(0.0),
@@ -1212,7 +1449,7 @@ mod tests {
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("zyx".into()),
+                    conv("ZYX"),
                     Value::Real(std::f64::consts::FRAC_PI_2),
                     Value::Real(0.0),
                     Value::Real(0.0),
@@ -1231,7 +1468,7 @@ mod tests {
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("xyz".into()),
+                    conv("XYZ"),
                     Value::Real(0.0),
                     Value::Real(0.0),
                     Value::Real(0.0),
@@ -1250,7 +1487,7 @@ mod tests {
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("abc".into()),
+                    conv("ABC"),
                     Value::Real(0.0),
                     Value::Real(0.0),
                     Value::Real(0.0),
@@ -1260,8 +1497,10 @@ mod tests {
         );
     }
 
+    /// A convention that is neither an `EulerConvention` enum value nor
+    /// anything else the arm accepts (there is nothing else) falls to Undef.
     #[test]
-    fn orient_euler_non_string_convention_returns_undef() {
+    fn orient_euler_non_enum_convention_returns_undef() {
         assert!(
             eval_builtin(
                 "orient_euler",
@@ -1285,7 +1524,7 @@ mod tests {
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("xyz".into()),
+                    conv("XYZ"),
                     Value::Scalar {
                         si_value: std::f64::consts::FRAC_PI_2,
                         dimension: DimensionVector::ANGLE,
@@ -1307,7 +1546,7 @@ mod tests {
         assert!(
             eval_builtin(
                 "orient_euler",
-                &[Value::String("xyz".into()), Value::Real(0.0),]
+                &[conv("XYZ"), Value::Real(0.0),]
             )
             .is_undef()
         );
@@ -1317,14 +1556,14 @@ mod tests {
 
     #[test]
     fn orient_euler_xyz_two_nonzero_angles() {
-        // orient_euler('xyz', π/2, π/2, 0): q_x(π/2) * q_y(π/2) * q_z(0)
+        // orient_euler(EulerConvention.XYZ, π/2, π/2, 0): q_x(π/2) * q_y(π/2) * q_z(0)
         // Two non-zero angles exercise quat_mul with non-identity operands.
         // Expected: (0.5, 0.5, 0.5, 0.5)
         assert_orientation_approx!(
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("xyz".into()),
+                    conv("XYZ"),
                     Value::Real(std::f64::consts::FRAC_PI_2),
                     Value::Real(std::f64::consts::FRAC_PI_2),
                     Value::Real(0.0),
@@ -1339,14 +1578,14 @@ mod tests {
 
     #[test]
     fn orient_euler_zyx_three_nonzero_angles() {
-        // orient_euler('zyx', π/3, π/4, π/6): q_z(π/3) * q_y(π/4) * q_x(π/6)
+        // orient_euler(EulerConvention.ZYX, π/3, π/4, π/6): q_z(π/3) * q_y(π/4) * q_x(π/6)
         // Three non-zero angles exercise full three-way quat_mul composition.
         // Analytically computed via Hamilton product of elementary rotations.
         assert_orientation_approx!(
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("zyx".into()),
+                    conv("ZYX"),
                     Value::Real(std::f64::consts::FRAC_PI_3),
                     Value::Real(std::f64::consts::FRAC_PI_4),
                     Value::Real(std::f64::consts::FRAC_PI_6),
@@ -1361,14 +1600,14 @@ mod tests {
 
     #[test]
     fn orient_euler_xzx_proper_euler_compound() {
-        // orient_euler('xzx', π/2, π/2, 0): q_x(π/2) * q_z(π/2) * q_x(0)
+        // orient_euler(EulerConvention.XZX, π/2, π/2, 0): q_x(π/2) * q_z(π/2) * q_x(0)
         // Proper Euler convention with compound rotation.
         // Expected: (0.5, 0.5, -0.5, 0.5)
         assert_orientation_approx!(
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("xzx".into()),
+                    conv("XZX"),
                     Value::Real(std::f64::consts::FRAC_PI_2),
                     Value::Real(std::f64::consts::FRAC_PI_2),
                     Value::Real(0.0),
@@ -1386,9 +1625,9 @@ mod tests {
     #[test]
     fn orient_basis_identity_basis() {
         // Standard basis = identity rotation
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let x = direction_val(1.0, 0.0, 0.0);
+        let y = direction_val(0.0, 1.0, 0.0);
+        let z = direction_val(0.0, 0.0, 1.0);
         assert_orientation_approx!(eval_builtin("orient_basis", &[x, y, z]), 1.0, 0.0, 0.0, 0.0);
     }
 
@@ -1396,9 +1635,9 @@ mod tests {
     fn orient_basis_90deg_rotated() {
         // 90° rotation around Z: X→Y, Y→-X, Z→Z
         // = quaternion (cos(π/4), 0, 0, sin(π/4))
-        let x = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(-1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let x = direction_val(0.0, 1.0, 0.0);
+        let y = direction_val(-1.0, 0.0, 0.0);
+        let z = direction_val(0.0, 0.0, 1.0);
         let cos_pi_4 = std::f64::consts::FRAC_PI_4.cos();
         let sin_pi_4 = std::f64::consts::FRAC_PI_4.sin();
         assert_orientation_approx!(
@@ -1412,32 +1651,16 @@ mod tests {
 
     #[test]
     fn orient_basis_non_orthogonal_returns_undef() {
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(1.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
-        assert!(eval_builtin("orient_basis", &[x, y, z]).is_undef());
-    }
-
-    #[test]
-    fn orient_basis_non_3d_returns_undef() {
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0)]);
-        assert!(eval_builtin("orient_basis", &[x, y, z]).is_undef());
-    }
-
-    #[test]
-    fn orient_basis_zero_length_returns_undef() {
-        let x = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let x = direction_val(1.0, 0.0, 0.0);
+        let y = direction_val(1.0, 1.0, 0.0);
+        let z = direction_val(0.0, 0.0, 1.0);
         assert!(eval_builtin("orient_basis", &[x, y, z]).is_undef());
     }
 
     #[test]
     fn orient_basis_wrong_arg_count_returns_undef() {
         assert!(eval_builtin("orient_basis", &[]).is_undef());
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
+        let x = direction_val(1.0, 0.0, 0.0);
         assert!(eval_builtin("orient_basis", &[x]).is_undef());
     }
 
@@ -1447,9 +1670,9 @@ mod tests {
     fn orient_basis_left_handed_reflection_xy_plane_returns_undef() {
         // x=(1,0,0), y=(0,1,0), z=(0,0,-1): reflection through XY plane, det=-1
         // Orthonormal but left-handed — must return Undef (not in SO(3)).
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(-1.0)]);
+        let x = direction_val(1.0, 0.0, 0.0);
+        let y = direction_val(0.0, 1.0, 0.0);
+        let z = direction_val(0.0, 0.0, -1.0);
         assert!(
             eval_builtin("orient_basis", &[x, y, z]).is_undef(),
             "left-handed basis (z-reflection) should be rejected"
@@ -1460,79 +1683,58 @@ mod tests {
     fn orient_basis_left_handed_swapped_yz_returns_undef() {
         // x=(1,0,0), y=(0,0,1), z=(0,1,0): another left-handed basis, det=-1
         // Y and Z swapped relative to right-handed standard.
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
+        let x = direction_val(1.0, 0.0, 0.0);
+        let y = direction_val(0.0, 0.0, 1.0);
+        let z = direction_val(0.0, 1.0, 0.0);
         assert!(
             eval_builtin("orient_basis", &[x, y, z]).is_undef(),
             "left-handed basis (y-z swap) should be rejected"
         );
     }
 
+    // ── orientation_from_basis guards ────────────────────────────────────
+    //
+    // A Direction is always finite and unit, so orient_basis can no longer
+    // hand these inputs to the helper. orient_look_at and frame_at still pass
+    // it computed triples, so its guards are exercised directly.
+
     #[test]
-    fn orient_basis_right_handed_near_tolerance_passes() {
+    fn orientation_from_basis_right_handed_near_tolerance_passes() {
         // A valid right-handed basis that's slightly off from exact (within tolerance).
         // Should still produce a valid orientation.
         let eps = 1e-8; // well within the 1e-6 tolerance
-        let x = Value::Tensor(vec![
-            Value::Real(1.0 - eps),
-            Value::Real(eps),
-            Value::Real(0.0),
-        ]);
-        let y = Value::Tensor(vec![
-            Value::Real(-eps),
-            Value::Real(1.0 - eps),
-            Value::Real(0.0),
-        ]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
-        let result = eval_builtin("orient_basis", &[x, y, z]);
+        let x = [1.0 - eps, eps, 0.0];
+        let y = [-eps, 1.0 - eps, 0.0];
+        let z = [0.0, 0.0, 1.0];
+        let result = orientation_from_basis(x, y, z);
         assert!(
-            !result.is_undef(),
-            "right-handed basis near tolerance should produce valid orientation, got {:?}",
-            result
+            matches!(result, Some(Value::Orientation { .. })),
+            "right-handed basis near tolerance should produce valid orientation, got {result:?}"
         );
     }
 
     // ── orient NaN/Inf/edge-case tests (task-359) ─────────────────────────
 
-    #[test]
-    fn orient_euler_uppercase_convention_returns_undef() {
-        // Convention matching is case-sensitive: 'XYZ' is not recognized, only 'xyz'.
-        assert!(
-            eval_builtin(
-                "orient_euler",
-                &[
-                    Value::String("XYZ".into()),
-                    Value::Real(0.0),
-                    Value::Real(0.0),
-                    Value::Real(0.0),
-                ]
-            )
-            .is_undef(),
-            "uppercase convention 'XYZ' should be rejected"
-        );
-    }
+    // (`orient_euler_uppercase_convention_returns_undef` lived here. It pinned
+    // the removed String path's case-sensitivity — 'XYZ' rejected, 'xyz'
+    // accepted. Task #6082 removed that path outright, so the guard is now
+    // `no_string_convention_is_accepted_on_either_builtin`, which subsumes it:
+    // BOTH spellings are rejected, on both builtins, for all twelve.)
 
     #[test]
-    fn orient_basis_nan_component_returns_undef() {
+    fn orientation_from_basis_nan_component_returns_none() {
         // NaN in a basis vector must be rejected — NaN bypasses IEEE 754 comparisons.
-        let x = Value::Tensor(vec![
-            Value::Real(f64::NAN),
-            Value::Real(0.0),
-            Value::Real(0.0),
-        ]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let result = orientation_from_basis([f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
         assert!(
-            eval_builtin("orient_basis", &[x, y, z]).is_undef(),
-            "NaN component should be rejected"
+            result.is_none(),
+            "NaN component should be rejected, got {result:?}"
         );
     }
 
     #[test]
     fn orient_axis_angle_nan_angle_returns_undef() {
         // NaN angle must be rejected — trig_input should guard against non-finite values.
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let axis = direction_val(0.0, 0.0, 1.0);
         let angle = Value::Real(f64::NAN);
         assert!(
             eval_builtin("orient_axis_angle", &[axis, angle]).is_undef(),
@@ -1543,7 +1745,7 @@ mod tests {
     #[test]
     fn orient_axis_angle_inf_angle_returns_undef() {
         // Inf angle must be rejected — cos/sin of Inf produce NaN.
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let axis = direction_val(0.0, 0.0, 1.0);
         let angle = Value::Real(f64::INFINITY);
         assert!(
             eval_builtin("orient_axis_angle", &[axis, angle]).is_undef(),
@@ -1558,7 +1760,7 @@ mod tests {
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("xyz".into()),
+                    conv("XYZ"),
                     Value::Real(f64::NAN),
                     Value::Real(0.0),
                     Value::Real(0.0),
@@ -1566,31 +1768,6 @@ mod tests {
             )
             .is_undef(),
             "NaN euler angle should be rejected"
-        );
-    }
-
-    #[test]
-    fn orient_axis_angle_non_unit_axis_normalizes() {
-        // orient_axis_angle normalizes the axis vector — [2,0,0] with π/2 should
-        // produce the same rotation as [1,0,0] with π/2: q = (cos(π/4), sin(π/4), 0, 0)
-        let axis_scaled = Value::Tensor(vec![Value::Real(2.0), Value::Real(0.0), Value::Real(0.0)]);
-        let axis_unit = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let angle = Value::Real(std::f64::consts::FRAC_PI_2);
-        let cos_pi_4 = std::f64::consts::FRAC_PI_4.cos();
-        let sin_pi_4 = std::f64::consts::FRAC_PI_4.sin();
-        assert_orientation_approx!(
-            eval_builtin("orient_axis_angle", &[axis_scaled, angle.clone()]),
-            cos_pi_4,
-            sin_pi_4,
-            0.0,
-            0.0
-        );
-        assert_orientation_approx!(
-            eval_builtin("orient_axis_angle", &[axis_unit, angle]),
-            cos_pi_4,
-            sin_pi_4,
-            0.0,
-            0.0
         );
     }
 
@@ -1675,7 +1852,7 @@ mod tests {
             eval_builtin(
                 "orient_euler",
                 &[
-                    Value::String("xyz".into()),
+                    conv("XYZ"),
                     Value::Real(f64::INFINITY),
                     Value::Real(0.0),
                     Value::Real(0.0),
@@ -1687,95 +1864,39 @@ mod tests {
     }
 
     #[test]
-    fn orient_basis_inf_component_returns_undef() {
+    fn orientation_from_basis_inf_component_returns_none() {
         // Inf in a basis vector must be rejected — magnitude would be Inf, not ≈1.
-        let x = Value::Tensor(vec![
-            Value::Real(f64::INFINITY),
-            Value::Real(0.0),
-            Value::Real(0.0),
-        ]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let result =
+            orientation_from_basis([f64::INFINITY, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
         assert!(
-            eval_builtin("orient_basis", &[x, y, z]).is_undef(),
-            "Inf component should be rejected"
+            result.is_none(),
+            "Inf component should be rejected, got {result:?}"
         );
     }
 
+    /// Orthogonal but non-unit columns must be rejected — each case isolates one
+    /// branch of the unit-length guard (|v|=2.0, |2.0-1.0|=1.0 > 1e-6) from the
+    /// orthogonality check.
     #[test]
-    fn orient_axis_angle_nan_axis_returns_undef() {
-        // NaN in axis must be rejected — vec3_norm(NaN, 0, 0) = sqrt(NaN) = NaN, not finite.
-        let axis = Value::Tensor(vec![
-            Value::Real(f64::NAN),
-            Value::Real(0.0),
-            Value::Real(0.0),
-        ]);
-        let angle = Value::Real(std::f64::consts::FRAC_PI_2);
-        assert!(
-            eval_builtin("orient_axis_angle", &[axis, angle]).is_undef(),
-            "NaN axis component should be rejected"
-        );
-    }
-
-    #[test]
-    fn orient_axis_angle_inf_axis_returns_undef() {
-        // Inf in axis must be rejected — vec3_norm(Inf, 0, 0) = sqrt(Inf) = Inf, not finite.
-        let axis = Value::Tensor(vec![
-            Value::Real(f64::INFINITY),
-            Value::Real(0.0),
-            Value::Real(0.0),
-        ]);
-        let angle = Value::Real(std::f64::consts::FRAC_PI_2);
-        assert!(
-            eval_builtin("orient_axis_angle", &[axis, angle]).is_undef(),
-            "Inf axis component should be rejected"
-        );
-    }
-
-    #[test]
-    fn orient_basis_non_unit_vector_returns_undef() {
-        // Orthogonal but non-unit x=[2,0,0] must be rejected — isolates the magnitude
-        // check (|x|=2.0, |2.0-1.0|=1.0 > 1e-6) from the orthogonality check.
-        let x = Value::Tensor(vec![Value::Real(2.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
-        assert!(
-            eval_builtin("orient_basis", &[x, y, z]).is_undef(),
-            "Non-unit basis vector should be rejected"
-        );
-    }
-
-    #[test]
-    fn orient_basis_non_unit_y_returns_undef() {
-        // Orthogonal but non-unit y=[0,2,0] must be rejected — isolates the mag_y
-        // branch of the unit-length guard (|y|=2.0, |2.0-1.0|=1.0 > 1e-6).
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(2.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
-        assert!(
-            eval_builtin("orient_basis", &[x, y, z]).is_undef(),
-            "Non-unit y basis vector should be rejected"
-        );
-    }
-
-    #[test]
-    fn orient_basis_non_unit_z_returns_undef() {
-        // Orthogonal but non-unit z=[0,0,2] must be rejected — isolates the mag_z
-        // branch of the unit-length guard (|z|=2.0, |2.0-1.0|=1.0 > 1e-6).
-        let x = Value::Tensor(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-        let y = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
-        let z = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(2.0)]);
-        assert!(
-            eval_builtin("orient_basis", &[x, y, z]).is_undef(),
-            "Non-unit z basis vector should be rejected"
-        );
+    fn orientation_from_basis_non_unit_column_returns_none() {
+        let unit = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for column in 0..3 {
+            let mut basis = unit;
+            basis[column][column] = 2.0;
+            let [x, y, z] = basis;
+            let result = orientation_from_basis(x, y, z);
+            assert!(
+                result.is_none(),
+                "a non-unit column {column} should be rejected, got {result:?}"
+            );
+        }
     }
 
     #[test]
     fn orient_axis_angle_integer_angle_accepted() {
         // Value::Int(1) = 1 radian, exercises the Value::Int(i) => Some(*i as f64) arm
         // in trig_input. Expected: half=0.5, q=(cos(0.5), 0, 0, sin(0.5)).
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let axis = direction_val(0.0, 0.0, 1.0);
         let angle = Value::Int(1);
         let half = 0.5_f64;
         assert_orientation_approx!(
@@ -1791,7 +1912,7 @@ mod tests {
     fn orient_axis_angle_integer_angle_zero_is_identity() {
         // Value::Int(0) = 0 radians, exercises the zero-angle boundary of
         // half-angle trig: cos(0)=1, sin(0)=0 → identity quaternion (1,0,0,0).
-        let axis = Value::Tensor(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        let axis = direction_val(0.0, 0.0, 1.0);
         let angle = Value::Int(0);
         assert_orientation_approx!(
             eval_builtin("orient_axis_angle", &[axis, angle]),
@@ -2099,22 +2220,101 @@ mod tests {
         assert!(eval_builtin("orient_log", &[Value::Real(1.0)]).is_undef());
     }
 
+    // ── orient_log rotation-vector DIMENSION tests (#6080) ─────────────────
+    //
+    // The `orient_log_*` tests above assert only magnitudes: they read
+    // components through `assert_vector3_approx!`, which extracts via
+    // `as_f64()` (test_macros.rs) and is therefore dimension-blind — it
+    // passes identically whether a component is `Real` or `Scalar{ANGLE}`.
+    // The tests below destructure the returned `Value::Vector` and assert the
+    // per-component dimension with `assert_scalar_approx!`, which is what
+    // actually pins the `#6080` ruling: log(q) = axis * angle, so the emitted
+    // rotation vector carries ANGLE (slot 7, `rad`), exactly as
+    // `orient_to_axis_angle`'s `angle` field already does.
+
+    /// Destructure a `Value::Vector` of exactly 3 components, panicking otherwise.
+    fn vector3_components(v: Value) -> Vec<Value> {
+        match v {
+            Value::Vector(items) if items.len() == 3 => items,
+            other => panic!("expected Vector(3), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn orient_log_identity_emits_angle_dimensioned_zeros() {
+        let id = Value::Orientation {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let items = vector3_components(eval_builtin("orient_log", &[id]));
+        for comp in items {
+            assert_scalar_approx!(comp, 0.0, DimensionVector::ANGLE);
+        }
+    }
+
+    #[test]
+    fn orient_log_90deg_z_emits_angle_dimensioned_components() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let q90z = Value::Orientation {
+            w: s,
+            x: 0.0,
+            y: 0.0,
+            z: s,
+        };
+        let items = vector3_components(eval_builtin("orient_log", &[q90z]));
+        assert_scalar_approx!(items[0].clone(), 0.0, DimensionVector::ANGLE);
+        assert_scalar_approx!(items[1].clone(), 0.0, DimensionVector::ANGLE);
+        assert_scalar_approx!(
+            items[2].clone(),
+            std::f64::consts::FRAC_PI_2,
+            DimensionVector::ANGLE
+        );
+    }
+
+    /// The near-identity Taylor branch (|v| < 1e-12, `orient_log`'s `EPS`
+    /// short-circuit) computes its components separately from the general
+    /// branch; pin that this early path is not left dimensionless either.
+    /// `x = 1e-13` puts |v| strictly below `EPS`, so `log ≈ 2*(x,y,z)`.
+    #[test]
+    fn orient_log_near_identity_emits_angle_dimensioned_components() {
+        let q = Value::Orientation {
+            w: 1.0,
+            x: 1e-13,
+            y: 0.0,
+            z: 0.0,
+        };
+        let items = vector3_components(eval_builtin("orient_log", &[q]));
+        assert_scalar_approx!(items[0].clone(), 2e-13, DimensionVector::ANGLE);
+        assert_scalar_approx!(items[1].clone(), 0.0, DimensionVector::ANGLE);
+        assert_scalar_approx!(items[2].clone(), 0.0, DimensionVector::ANGLE);
+    }
+
     // ── orient_exp tests (step-7) ──────────────────────────────────────────
+    //
+    // Every `orient_exp` input below is spelled with `Value::angle(..)`: a
+    // rotation vector carries ANGLE (#6080), so a dimensionless triple is no
+    // longer an accepted spelling. The guard tests in particular MUST use
+    // ANGLE inputs — given a dimensionless one they would still return Undef,
+    // but for the dimension reason rather than the arity / shape / non-finite
+    // reason they are named for, and would silently stop testing anything.
+
+    /// Build a `Value::Vector` rotation vector with ANGLE components (radians).
+    fn rot_vec(x: f64, y: f64, z: f64) -> Value {
+        Value::Vector(vec![Value::angle(x), Value::angle(y), Value::angle(z)])
+    }
 
     #[test]
     fn orient_exp_zero_vector_is_identity() {
-        let zero = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(0.0)]);
+        let zero = rot_vec(0.0, 0.0, 0.0);
         assert_orientation_approx!(eval_builtin("orient_exp", &[zero]), 1.0, 0.0, 0.0, 0.0);
     }
 
     /// exp([0,0,π/2]) = (cos(π/4), 0, 0, sin(π/4)) — 90°z rotation.
     #[test]
     fn orient_exp_z_pi_half_is_90deg_z_quaternion() {
-        let v = Value::Vector(vec![
-            Value::Real(0.0),
-            Value::Real(0.0),
-            Value::Real(std::f64::consts::FRAC_PI_2),
-        ]);
+        let v = rot_vec(0.0, 0.0, std::f64::consts::FRAC_PI_2);
         let cos_pi_4 = std::f64::consts::FRAC_PI_4.cos();
         let sin_pi_4 = std::f64::consts::FRAC_PI_4.sin();
         assert_orientation_approx!(
@@ -2136,11 +2336,7 @@ mod tests {
             [-0.5, 0.7, -0.3],
         ];
         for case in cases.iter() {
-            let v = Value::Vector(vec![
-                Value::Real(case[0]),
-                Value::Real(case[1]),
-                Value::Real(case[2]),
-            ]);
+            let v = rot_vec(case[0], case[1], case[2]);
             let q = eval_builtin("orient_exp", std::slice::from_ref(&v));
             let v_back = eval_builtin("orient_log", &[q]);
             match v_back {
@@ -2188,7 +2384,7 @@ mod tests {
 
     #[test]
     fn orient_exp_wrong_arg_count_returns_undef() {
-        let v = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(0.0)]);
+        let v = rot_vec(0.0, 0.0, 0.0);
         assert!(eval_builtin("orient_exp", &[]).is_undef());
         assert!(eval_builtin("orient_exp", &[v.clone(), v]).is_undef());
     }
@@ -2200,28 +2396,105 @@ mod tests {
 
     #[test]
     fn orient_exp_non_3d_vector_returns_undef() {
-        let v2 = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0)]);
+        let v2 = Value::Vector(vec![Value::angle(1.0), Value::angle(0.0)]);
         assert!(eval_builtin("orient_exp", &[v2]).is_undef());
     }
 
     #[test]
     fn orient_exp_nan_component_returns_undef() {
-        let nan_v = Value::Vector(vec![
-            Value::Real(f64::NAN),
-            Value::Real(0.0),
-            Value::Real(0.0),
-        ]);
+        let nan_v = rot_vec(f64::NAN, 0.0, 0.0);
         assert!(eval_builtin("orient_exp", &[nan_v]).is_undef());
     }
 
     #[test]
     fn orient_exp_inf_component_returns_undef() {
-        let inf_v = Value::Vector(vec![
-            Value::Real(0.0),
-            Value::Real(f64::INFINITY),
-            Value::Real(0.0),
-        ]);
+        let inf_v = rot_vec(0.0, f64::INFINITY, 0.0);
         assert!(eval_builtin("orient_exp", &[inf_v]).is_undef());
+    }
+
+    // ── orient_exp rotation-vector DIMENSION gate (#6080) ──────────────────
+
+    #[test]
+    fn orient_exp_accepts_angle_dimensioned_rotation_vector() {
+        let v = rot_vec(0.0, 0.0, std::f64::consts::FRAC_PI_2);
+        let cos_pi_4 = std::f64::consts::FRAC_PI_4.cos();
+        let sin_pi_4 = std::f64::consts::FRAC_PI_4.sin();
+        assert_orientation_approx!(
+            eval_builtin("orient_exp", &[v]),
+            cos_pi_4,
+            0.0,
+            0.0,
+            sin_pi_4
+        );
+    }
+
+    /// DIMENSIONLESS is a SPECIFIC dimension (the zero vector), not a wildcard,
+    /// so it is rejected like any other wrong dimension. This is the narrowing
+    /// half of #6080 — a bare `vec3(0, 0, 1.5708)` used to be accepted.
+    #[test]
+    fn orient_exp_rejects_dimensionless_rotation_vector() {
+        let v = Value::Vector(vec![
+            Value::Real(0.0),
+            Value::Real(0.0),
+            Value::Real(std::f64::consts::FRAC_PI_2),
+        ]);
+        assert!(eval_builtin("orient_exp", &[v]).is_undef());
+    }
+
+    /// Regression pin: widening the gate to ANGLE must not make it permissive.
+    #[test]
+    fn orient_exp_rejects_length_rotation_vector() {
+        let v = Value::Vector(vec![
+            Value::length(0.001),
+            Value::length(0.0),
+            Value::length(0.0),
+        ]);
+        assert!(eval_builtin("orient_exp", &[v]).is_undef());
+    }
+
+    /// Coupled-change guard: `orient_exp(orient_log(q)) ≈ q` holds only if the
+    /// emission and the gate agree on ANGLE. Also asserts the INTERMEDIATE is
+    /// ANGLE-dimensioned, so the round-trip cannot be satisfied by reverting
+    /// both ends to dimensionless.
+    #[test]
+    fn orient_log_then_exp_round_trip_preserves_angle() {
+        let cases: [[f64; 4]; 3] = [
+            [0.5, 0.5, 0.5, 0.5],
+            [std::f64::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2],
+            [std::f64::consts::FRAC_1_SQRT_2, 0.5, 0.5, 0.0],
+        ];
+        for case in cases.iter() {
+            let n = (case[0] * case[0] + case[1] * case[1] + case[2] * case[2] + case[3] * case[3])
+                .sqrt();
+            let q = Value::Orientation {
+                w: case[0] / n,
+                x: case[1] / n,
+                y: case[2] / n,
+                z: case[3] / n,
+            };
+            let v = eval_builtin("orient_log", std::slice::from_ref(&q));
+            for comp in vector3_components(v.clone()) {
+                match comp {
+                    Value::Scalar { dimension, .. } => {
+                        assert_eq!(
+                            dimension,
+                            DimensionVector::ANGLE,
+                            "round-trip intermediate must be ANGLE-dimensioned"
+                        );
+                    }
+                    other => panic!("expected Scalar{{ANGLE}} component, got {other:?}"),
+                }
+            }
+            let q_back = eval_builtin("orient_exp", &[v]);
+            assert_orientation_approx!(
+                q_back,
+                case[0] / n,
+                case[1] / n,
+                case[2] / n,
+                case[3] / n,
+                sign_insensitive = 1e-12
+            );
+        }
     }
 
     // ── orient_slerp tests (step-9) ────────────────────────────────────────
@@ -2474,11 +2747,7 @@ mod tests {
         let axis_v = m.get(&Value::String("axis".to_string()))?;
         let angle_v = m.get(&Value::String("angle".to_string()))?;
         let comps = match axis_v {
-            Value::Vector(items) | Value::Tensor(items) | Value::Point(items)
-                if items.len() == 3 =>
-            {
-                [items[0].as_f64()?, items[1].as_f64()?, items[2].as_f64()?]
-            }
+            Value::Direction(u) => u.components(),
             _ => return None,
         };
         // angle should be Angle Scalar
@@ -2563,11 +2832,7 @@ mod tests {
             ),
         ];
         for (axis_in, angle_in) in cases.iter() {
-            let axis_v = Value::Tensor(vec![
-                Value::Real(axis_in[0]),
-                Value::Real(axis_in[1]),
-                Value::Real(axis_in[2]),
-            ]);
+            let axis_v = direction_val(axis_in[0], axis_in[1], axis_in[2]);
             let q = eval_builtin("orient_axis_angle", &[axis_v, Value::Real(*angle_in)]);
             let result = eval_builtin("orient_to_axis_angle", &[q]);
             let (axis_out, angle_out) = axis_angle_extract(&result)
@@ -2637,7 +2902,7 @@ mod tests {
             y: 0.0,
             z: 0.0,
         };
-        let result = eval_builtin("orient_to_euler", &[Value::String("xyz".to_string()), id]);
+        let result = eval_builtin("orient_to_euler", &[id, conv("XYZ")]);
         let angles = euler_extract(&result)
             .unwrap_or_else(|| panic!("expected List<Angle> of 3, got {:?}", result));
         assert!(angles[0].abs() < 1e-12);
@@ -2653,13 +2918,13 @@ mod tests {
         let q = eval_builtin(
             "orient_euler",
             &[
-                Value::String("xyz".to_string()),
+                conv("XYZ"),
                 Value::Real(a),
                 Value::Real(b),
                 Value::Real(c),
             ],
         );
-        let result = eval_builtin("orient_to_euler", &[Value::String("xyz".to_string()), q]);
+        let result = eval_builtin("orient_to_euler", &[q, conv("XYZ")]);
         let angles = euler_extract(&result)
             .unwrap_or_else(|| panic!("expected List<Angle> of 3, got {:?}", result));
         assert!(
@@ -2690,13 +2955,13 @@ mod tests {
         let q = eval_builtin(
             "orient_euler",
             &[
-                Value::String("zyx".to_string()),
+                conv("ZYX"),
                 Value::Real(a),
                 Value::Real(b),
                 Value::Real(c),
             ],
         );
-        let result = eval_builtin("orient_to_euler", &[Value::String("zyx".to_string()), q]);
+        let result = eval_builtin("orient_to_euler", &[q, conv("ZYX")]);
         let angles = euler_extract(&result)
             .unwrap_or_else(|| panic!("expected List<Angle> of 3, got {:?}", result));
         assert!((angles[0] - a).abs() < 1e-10);
@@ -2712,7 +2977,7 @@ mod tests {
             y: 0.0,
             z: 0.0,
         };
-        assert!(eval_builtin("orient_to_euler", &[Value::String("abc".to_string()), q]).is_undef());
+        assert!(eval_builtin("orient_to_euler", &[q, conv("ABC")]).is_undef());
     }
 
     #[test]
@@ -2724,28 +2989,44 @@ mod tests {
             z: 0.0,
         };
         assert!(eval_builtin("orient_to_euler", &[]).is_undef());
-        assert!(eval_builtin("orient_to_euler", &[Value::String("xyz".to_string())]).is_undef());
+        // Subject only, convention missing.
+        assert!(eval_builtin("orient_to_euler", std::slice::from_ref(&q)).is_undef());
         assert!(
             eval_builtin(
                 "orient_to_euler",
-                &[Value::String("xyz".to_string()), q.clone(), q]
+                &[q.clone(), conv("XYZ"), q]
             )
             .is_undef()
         );
     }
 
+    /// Arg-order-sensitive negative: the convention now lives at arg 1, so a
+    /// non-`EulerConvention` value THERE is what must fall through to Undef.
     #[test]
-    fn orient_to_euler_non_string_convention_returns_undef() {
+    fn orient_to_euler_non_enum_convention_returns_undef() {
         let q = Value::Orientation {
             w: 1.0,
             x: 0.0,
             y: 0.0,
             z: 0.0,
         };
-        assert!(eval_builtin("orient_to_euler", &[Value::Real(1.0), q]).is_undef());
+        assert!(eval_builtin("orient_to_euler", &[q, Value::Real(1.0)]).is_undef());
     }
 
-    /// Gimbal-lock case for "xyz" Tait-Bryan: middle angle b = π/2.
+    /// The mirror of the above, and the direct regression guard for the F3
+    /// flip: the OLD (convention, q) order must no longer be accepted.
+    #[test]
+    fn orient_to_euler_legacy_convention_first_order_returns_undef() {
+        let q = Value::Orientation {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        assert!(eval_builtin("orient_to_euler", &[conv("XYZ"), q]).is_undef());
+    }
+
+    /// Gimbal-lock case for XYZ Tait-Bryan: middle angle b = π/2.
     /// At this singularity the decomposition is non-unique; the implementation
     /// must return a deterministic triple whose recomposition equals the
     /// original quaternion (sign-insensitive).
@@ -2755,7 +3036,7 @@ mod tests {
         let q = eval_builtin(
             "orient_euler",
             &[
-                Value::String("xyz".to_string()),
+                conv("XYZ"),
                 Value::Real(0.3),
                 Value::Real(pi_2),
                 Value::Real(0.7),
@@ -2766,14 +3047,14 @@ mod tests {
             Value::Orientation { w, x, y, z } => (w, x, y, z),
             other => panic!("expected Orientation, got {:?}", other),
         };
-        let result = eval_builtin("orient_to_euler", &[Value::String("xyz".to_string()), q]);
+        let result = eval_builtin("orient_to_euler", &[q, conv("XYZ")]);
         let angles = euler_extract(&result)
             .unwrap_or_else(|| panic!("expected List<Angle> of 3, got {:?}", result));
         // Recompose and verify equivalence to the original quaternion.
         let q_back = eval_builtin(
             "orient_euler",
             &[
-                Value::String("xyz".to_string()),
+                conv("XYZ"),
                 Value::Real(angles[0]),
                 Value::Real(angles[1]),
                 Value::Real(angles[2]),
@@ -2809,11 +3090,9 @@ mod tests {
     /// This ensures the previously-silent catch-all is now an unreachable!() guard.
     #[test]
     fn elementary_rotation_quat_invalid_axis_panics_loudly() {
-        let result = std::panic::catch_unwind(|| {
+        let msg = reify_test_support::panic_message_of(|| {
             elementary_rotation_quat(3, 0.0);
         });
-        let err = result.expect_err("expected elementary_rotation_quat(3, ...) to panic");
-        let msg = reify_core::panic_payload_to_string(err.as_ref());
         assert!(
             msg.contains("elementary_rotation_quat called with axis > 2"),
             "expected panic message to contain 'elementary_rotation_quat called with axis > 2', got: {msg:?}"
@@ -2822,17 +3101,12 @@ mod tests {
 
     // ── orient_look_at tests (step-1 RED) ────────────────────────────────────
 
-    /// Helper: build a 3-component Tensor value.
-    fn t3(x: f64, y: f64, z: f64) -> Value {
-        Value::Tensor(vec![Value::Real(x), Value::Real(y), Value::Real(z)])
-    }
-
     #[test]
     fn orient_look_at_forward_z_up_y_is_identity() {
         // forward=(0,0,1), up=(0,1,0):
         // z=(0,0,1), x=cross((0,1,0),(0,0,1))=(1,0,0), y=(0,1,0) → identity → (1,0,0,0)
-        let fwd = t3(0.0, 0.0, 1.0);
-        let up = t3(0.0, 1.0, 0.0);
+        let fwd = direction_val(0.0, 0.0, 1.0);
+        let up = direction_val(0.0, 1.0, 0.0);
         assert_orientation_approx!(
             eval_builtin("orient_look_at", &[fwd, up]),
             1.0, 0.0, 0.0, 0.0
@@ -2845,8 +3119,8 @@ mod tests {
         // z=(1,0,0), x=cross((0,0,1),(1,0,0))=(0,1,0), y=cross((1,0,0),(0,1,0))=(0,0,1)
         // basis cols [(0,1,0),(0,0,1),(1,0,0)]: trace=0, r00=r11=r22=0
         // → Shepperd final-else (z-dominant) branch → (0.5,0.5,0.5,0.5)
-        let fwd = t3(1.0, 0.0, 0.0);
-        let up = t3(0.0, 0.0, 1.0);
+        let fwd = direction_val(1.0, 0.0, 0.0);
+        let up = direction_val(0.0, 0.0, 1.0);
         assert_orientation_approx!(
             eval_builtin("orient_look_at", &[fwd, up]),
             0.5, 0.5, 0.5, 0.5
@@ -2854,21 +3128,10 @@ mod tests {
     }
 
     #[test]
-    fn orient_look_at_non_unit_up_gives_same_result() {
-        // Non-unit up=(0,5,0) should give same result as unit up=(0,1,0)
-        let fwd = t3(0.0, 0.0, 1.0);
-        let up = t3(0.0, 5.0, 0.0);
-        assert_orientation_approx!(
-            eval_builtin("orient_look_at", &[fwd, up]),
-            1.0, 0.0, 0.0, 0.0
-        );
-    }
-
-    #[test]
     fn orient_look_at_parallel_forward_up_returns_undef() {
         // forward=(0,0,1), up=(0,0,1): parallel → cross product = 0 → Undef
-        let fwd = t3(0.0, 0.0, 1.0);
-        let up = t3(0.0, 0.0, 1.0);
+        let fwd = direction_val(0.0, 0.0, 1.0);
+        let up = direction_val(0.0, 0.0, 1.0);
         assert!(
             eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
             "parallel forward and up should return Undef"
@@ -2876,99 +3139,13 @@ mod tests {
     }
 
     #[test]
-    fn orient_look_at_parallel_scaled_forward_up_returns_undef() {
-        // forward=(0,0,2), up=(0,0,5): same direction, scaled → Undef
-        let fwd = t3(0.0, 0.0, 2.0);
-        let up = t3(0.0, 0.0, 5.0);
+    fn orient_look_at_antiparallel_forward_up_returns_undef() {
+        // forward=(0,0,1), up=(0,0,-1): opposite directions → cross product = 0 → Undef
+        let fwd = direction_val(0.0, 0.0, 1.0);
+        let up = direction_val(0.0, 0.0, -1.0);
         assert!(
             eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "parallel scaled forward and up should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_zero_forward_returns_undef() {
-        let fwd = t3(0.0, 0.0, 0.0);
-        let up = t3(0.0, 1.0, 0.0);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "zero forward should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_zero_up_returns_undef() {
-        let fwd = t3(0.0, 0.0, 1.0);
-        let up = t3(0.0, 0.0, 0.0);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "zero up should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_non_3d_forward_returns_undef() {
-        // 2-component vector for forward → Undef
-        let fwd = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0)]);
-        let up = t3(0.0, 1.0, 0.0);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "non-3D forward should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_non_3d_up_returns_undef() {
-        // 2-component vector for up → Undef
-        let fwd = t3(0.0, 0.0, 1.0);
-        let up = Value::Tensor(vec![Value::Real(0.0), Value::Real(1.0)]);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "non-3D up should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_nan_component_returns_undef() {
-        let fwd = t3(0.0, 0.0, f64::NAN);
-        let up = t3(0.0, 1.0, 0.0);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "NaN in forward should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_inf_component_returns_undef() {
-        let fwd = t3(0.0, 0.0, f64::INFINITY);
-        let up = t3(0.0, 1.0, 0.0);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "Inf in forward should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_nan_component_in_up_returns_undef() {
-        // NaN in up propagates through cross3(up, z), making the cross product
-        // non-finite → normalize_vec3_arr returns None → Undef.
-        let fwd = t3(0.0, 0.0, 1.0);
-        let up = t3(0.0, f64::NAN, 0.0);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "NaN in up should return Undef"
-        );
-    }
-
-    #[test]
-    fn orient_look_at_inf_component_in_up_returns_undef() {
-        // Inf in up propagates through cross3(up, z), making the cross product
-        // non-finite → normalize_vec3_arr returns None → Undef.
-        let fwd = t3(0.0, 0.0, 1.0);
-        let up = t3(f64::INFINITY, 0.0, 0.0);
-        assert!(
-            eval_builtin("orient_look_at", &[fwd, up]).is_undef(),
-            "Inf in up should return Undef"
+            "antiparallel forward and up should return Undef"
         );
     }
 
@@ -2978,7 +3155,7 @@ mod tests {
             eval_builtin("orient_look_at", &[]).is_undef(),
             "0 args should return Undef"
         );
-        let v = t3(0.0, 0.0, 1.0);
+        let v = direction_val(0.0, 0.0, 1.0);
         assert!(
             eval_builtin("orient_look_at", std::slice::from_ref(&v)).is_undef(),
             "1 arg should return Undef"
@@ -2989,97 +3166,103 @@ mod tests {
         );
     }
 
-    // ── orient_euler EulerConvention enum-value tests (step-3 RED) ──────────
+    // ── EulerConvention enum-value tests ────────────────────────────────────
+    //
+    // These formerly asserted enum-vs-lowercase-string parity, one test per
+    // Tait-Bryan variant. Task #6082 removed the string path, which would make
+    // that comparison vacuous, so each now pins the enum result against an
+    // INDEPENDENTLY derived expectation: the axis triple is parsed out of the
+    // variant NAME (X→0, Y→1, Z→2) rather than read from the impl's dispatch
+    // table, so a mis-routed variant still fails. Coverage also widens from the
+    // six Tait-Bryan variants to all twelve — the six proper-Euler variants had
+    // no enum test before the declaration was widened to match eval.
 
-    /// For each Tait-Bryan variant, assert enum path matches lowercase-string path.
-    #[test]
-    fn orient_euler_enum_xyz_matches_string_xyz() {
-        let a = 0.1_f64;
-        let b = 0.2_f64;
-        let c = 0.3_f64;
-        let by_enum = eval_builtin(
-            "orient_euler",
-            &[
-                Value::Enum { type_name: "EulerConvention".to_string(), variant: "XYZ".to_string(), payload: vec![] },
-                Value::Real(a), Value::Real(b), Value::Real(c),
-            ],
-        );
-        let by_str = eval_builtin(
-            "orient_euler",
-            &[Value::String("xyz".to_string()), Value::Real(a), Value::Real(b), Value::Real(c)],
-        );
-        assert!(!by_enum.is_undef(), "EulerConvention.XYZ should not return Undef");
-        assert_eq!(by_enum, by_str, "EulerConvention.XYZ should equal string 'xyz'");
+    /// Axis indices for a convention, derived from its NAME — deliberately not
+    /// from the impl's dispatch table, so the two can disagree and be caught.
+    fn axes_of(variant: &str) -> [usize; 3] {
+        let mut out = [0usize; 3];
+        assert_eq!(variant.len(), 3, "a convention names exactly three axes");
+        for (i, ch) in variant.chars().enumerate() {
+            out[i] = match ch {
+                'X' => 0,
+                'Y' => 1,
+                'Z' => 2,
+                other => panic!("bad axis letter {other:?} in convention {variant:?}"),
+            };
+        }
+        out
     }
 
-    #[test]
-    fn orient_euler_enum_xzy_matches_string_xzy() {
-        let a = 0.1_f64; let b = 0.2_f64; let c = 0.3_f64;
-        let by_enum = eval_builtin("orient_euler", &[
-            Value::Enum { type_name: "EulerConvention".to_string(), variant: "XZY".to_string(), payload: vec![] },
-            Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        let by_str = eval_builtin("orient_euler", &[
-            Value::String("xzy".to_string()), Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        assert!(!by_enum.is_undef(), "EulerConvention.XZY should not return Undef");
-        assert_eq!(by_enum, by_str);
+    /// The quaternion `variant` at angles (a, b, c) must produce: the intrinsic
+    /// composition q = q_a · q_b · q_c about the axes the name spells.
+    fn expected_euler_quat(variant: &str, a: f64, b: f64, c: f64) -> (f64, f64, f64, f64) {
+        let axes = axes_of(variant);
+        let q1 = elementary_rotation_quat(axes[0], a);
+        let q2 = elementary_rotation_quat(axes[1], b);
+        let q3 = elementary_rotation_quat(axes[2], c);
+        quat_mul(quat_mul(q1, q2), q3)
     }
 
+    /// All twelve conventions must route to the axes their name spells.
     #[test]
-    fn orient_euler_enum_yxz_matches_string_yxz() {
-        let a = 0.1_f64; let b = 0.2_f64; let c = 0.3_f64;
-        let by_enum = eval_builtin("orient_euler", &[
-            Value::Enum { type_name: "EulerConvention".to_string(), variant: "YXZ".to_string(), payload: vec![] },
-            Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        let by_str = eval_builtin("orient_euler", &[
-            Value::String("yxz".to_string()), Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        assert!(!by_enum.is_undef(), "EulerConvention.YXZ should not return Undef");
-        assert_eq!(by_enum, by_str);
+    fn orient_euler_enum_routes_every_convention_to_its_named_axes() {
+        let (a, b, c) = (0.1_f64, 0.2_f64, 0.3_f64);
+        for variant in ALL_CONVENTIONS {
+            let got = eval_builtin(
+                "orient_euler",
+                &[conv(variant), Value::Real(a), Value::Real(b), Value::Real(c)],
+            );
+            assert!(
+                !got.is_undef(),
+                "EulerConvention.{variant} should not return Undef"
+            );
+            let (ew, ex, ey, ez) = expected_euler_quat(variant, a, b, c);
+            let want = normalize_quaternion(ew, ex, ey, ez)
+                .unwrap_or_else(|| panic!("expected quaternion for {variant} should normalize"));
+            match (&got, &want) {
+                (
+                    Value::Orientation { w: gw, x: gx, y: gy, z: gz },
+                    Value::Orientation { w: ww, x: wx, y: wy, z: wz },
+                ) => assert!(
+                    (gw - ww).abs() < 1e-12
+                        && (gx - wx).abs() < 1e-12
+                        && (gy - wy).abs() < 1e-12
+                        && (gz - wz).abs() < 1e-12,
+                    "EulerConvention.{variant} routed to the wrong axes: expected \
+                     ({ww}, {wx}, {wy}, {wz}), got ({gw}, {gx}, {gy}, {gz})"
+                ),
+                _ => panic!("EulerConvention.{variant}: expected an Orientation, got {got:?}"),
+            }
+        }
     }
 
+    /// No two conventions may collapse onto the same rotation at these angles —
+    /// the guard that keeps the routing test above from passing on a table that
+    /// maps several variants to one axis triple.
     #[test]
-    fn orient_euler_enum_yzx_matches_string_yzx() {
-        let a = 0.1_f64; let b = 0.2_f64; let c = 0.3_f64;
-        let by_enum = eval_builtin("orient_euler", &[
-            Value::Enum { type_name: "EulerConvention".to_string(), variant: "YZX".to_string(), payload: vec![] },
-            Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        let by_str = eval_builtin("orient_euler", &[
-            Value::String("yzx".to_string()), Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        assert!(!by_enum.is_undef(), "EulerConvention.YZX should not return Undef");
-        assert_eq!(by_enum, by_str);
-    }
-
-    #[test]
-    fn orient_euler_enum_zxy_matches_string_zxy() {
-        let a = 0.1_f64; let b = 0.2_f64; let c = 0.3_f64;
-        let by_enum = eval_builtin("orient_euler", &[
-            Value::Enum { type_name: "EulerConvention".to_string(), variant: "ZXY".to_string(), payload: vec![] },
-            Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        let by_str = eval_builtin("orient_euler", &[
-            Value::String("zxy".to_string()), Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        assert!(!by_enum.is_undef(), "EulerConvention.ZXY should not return Undef");
-        assert_eq!(by_enum, by_str);
-    }
-
-    #[test]
-    fn orient_euler_enum_zyx_matches_string_zyx() {
-        let a = 0.1_f64; let b = 0.2_f64; let c = 0.3_f64;
-        let by_enum = eval_builtin("orient_euler", &[
-            Value::Enum { type_name: "EulerConvention".to_string(), variant: "ZYX".to_string(), payload: vec![] },
-            Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        let by_str = eval_builtin("orient_euler", &[
-            Value::String("zyx".to_string()), Value::Real(a), Value::Real(b), Value::Real(c),
-        ]);
-        assert!(!by_enum.is_undef(), "EulerConvention.ZYX should not return Undef");
-        assert_eq!(by_enum, by_str);
+    fn orient_euler_enum_twelve_conventions_are_pairwise_distinct() {
+        let (a, b, c) = (0.1_f64, 0.2_f64, 0.3_f64);
+        let built: Vec<(&str, Value)> = ALL_CONVENTIONS
+            .iter()
+            .map(|v| {
+                (
+                    *v,
+                    eval_builtin(
+                        "orient_euler",
+                        &[conv(v), Value::Real(a), Value::Real(b), Value::Real(c)],
+                    ),
+                )
+            })
+            .collect();
+        for (i, (vi, qi)) in built.iter().enumerate() {
+            for (vj, qj) in built.iter().skip(i + 1) {
+                assert_ne!(
+                    qi, qj,
+                    "EulerConvention.{vi} and EulerConvention.{vj} produced the same \
+                     quaternion — one of them is mis-routed"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3094,88 +3277,71 @@ mod tests {
         );
     }
 
+    /// No String is a convention any more, on either builtin, in either case
+    /// spelling. Formerly two tests pinning the removed path's case-sensitivity
+    /// ("xyz" worked, "XYZ" did not); the whole path is gone, so the guard is
+    /// now that BOTH spellings are rejected — which also closes that trap.
     #[test]
-    fn orient_euler_enum_unknown_variant_returns_undef() {
-        // Unknown variant should fall through to Undef.
-        assert!(
-            eval_builtin("orient_euler", &[
-                Value::Enum { type_name: "EulerConvention".to_string(), variant: "ABC".to_string(), payload: vec![] },
-                Value::Real(0.1), Value::Real(0.2), Value::Real(0.3),
-            ]).is_undef(),
-            "Unknown EulerConvention variant should return Undef"
-        );
+    fn no_string_convention_is_accepted_on_either_builtin() {
+        let q = Value::Orientation { w: 1.0, x: 0.0, y: 0.0, z: 0.0 };
+        for variant in ALL_CONVENTIONS {
+            for spelling in [variant.to_lowercase(), variant.to_string()] {
+                assert!(
+                    eval_builtin(
+                        "orient_euler",
+                        &[
+                            Value::String(spelling.clone()),
+                            Value::Real(0.1),
+                            Value::Real(0.2),
+                            Value::Real(0.3),
+                        ]
+                    )
+                    .is_undef(),
+                    "orient_euler(String {spelling:?}, …) must return Undef — the String \
+                     convention path is removed"
+                );
+                assert!(
+                    eval_builtin(
+                        "orient_to_euler",
+                        &[q.clone(), Value::String(spelling.clone())]
+                    )
+                    .is_undef(),
+                    "orient_to_euler(q, String {spelling:?}) must return Undef — the String \
+                     convention path is removed"
+                );
+            }
+        }
     }
 
-    #[test]
-    fn orient_euler_uppercase_string_still_returns_undef() {
-        // Regression: String "XYZ" (not enum) must still be rejected (case-sensitive).
-        // This test mirrors orient_euler_uppercase_convention_returns_undef at line 1426.
-        assert!(
-            eval_builtin("orient_euler", &[
-                Value::String("XYZ".to_string()),
-                Value::Real(0.1), Value::Real(0.2), Value::Real(0.3),
-            ]).is_undef(),
-            "Uppercase String 'XYZ' must still return Undef (enum path only case-folds)"
-        );
-    }
+    // ── orient_to_euler EulerConvention enum-value tests ─────────────────────
 
-    // ── orient_to_euler EulerConvention enum-value tests (step-5 RED) ────────
-
+    /// Every convention decomposes back to the angles it was built from, via
+    /// the subject-first enum-only surface. Formerly two enum-vs-string parity
+    /// tests (ZYX and XYZ); now an enum-vs-expected-angles round trip over all
+    /// twelve. Middle angle 0.2 rad clears BOTH singular loci — Tait-Bryan's at
+    /// ±90°, and proper Euler's at 0 and π.
     #[test]
-    fn orient_to_euler_enum_zyx_matches_string_zyx() {
-        // Build a known quaternion with ZYX convention, then decode with enum and string paths.
-        let q = eval_builtin(
-            "orient_euler",
-            &[
-                Value::String("zyx".to_string()),
-                Value::Real(0.3), Value::Real(0.5), Value::Real(-0.7),
-            ],
-        );
-        let by_enum = eval_builtin(
-            "orient_to_euler",
-            &[
-                Value::Enum { type_name: "EulerConvention".to_string(), variant: "ZYX".to_string(), payload: vec![] },
-                q.clone(),
-            ],
-        );
-        let by_str = eval_builtin(
-            "orient_to_euler",
-            &[Value::String("zyx".to_string()), q.clone()],
-        );
-        assert!(
-            euler_extract(&by_enum).is_some(),
-            "EulerConvention.ZYX orient_to_euler should return a 3-element Angle list, got {:?}",
-            by_enum
-        );
-        assert_eq!(by_enum, by_str, "EulerConvention.ZYX should equal string 'zyx'");
-    }
-
-    #[test]
-    fn orient_to_euler_enum_xyz_matches_string_xyz() {
-        let q = eval_builtin(
-            "orient_euler",
-            &[
-                Value::String("xyz".to_string()),
-                Value::Real(0.1), Value::Real(0.2), Value::Real(0.3),
-            ],
-        );
-        let by_enum = eval_builtin(
-            "orient_to_euler",
-            &[
-                Value::Enum { type_name: "EulerConvention".to_string(), variant: "XYZ".to_string(), payload: vec![] },
-                q.clone(),
-            ],
-        );
-        let by_str = eval_builtin(
-            "orient_to_euler",
-            &[Value::String("xyz".to_string()), q.clone()],
-        );
-        assert!(
-            euler_extract(&by_enum).is_some(),
-            "EulerConvention.XYZ orient_to_euler should return a 3-element Angle list, got {:?}",
-            by_enum
-        );
-        assert_eq!(by_enum, by_str, "EulerConvention.XYZ should equal string 'xyz'");
+    fn orient_to_euler_enum_roundtrips_every_convention() {
+        let (a, b, c) = (0.1_f64, 0.2_f64, 0.3_f64);
+        for variant in ALL_CONVENTIONS {
+            let q = eval_builtin(
+                "orient_euler",
+                &[conv(variant), Value::Real(a), Value::Real(b), Value::Real(c)],
+            );
+            let back = eval_builtin("orient_to_euler", &[q, conv(variant)]);
+            let angles = euler_extract(&back).unwrap_or_else(|| {
+                panic!(
+                    "orient_to_euler(q, EulerConvention.{variant}) should return a 3-element \
+                     Angle list, got {back:?}"
+                )
+            });
+            for (i, (got, want)) in angles.iter().zip([a, b, c].iter()).enumerate() {
+                assert!(
+                    (got - want).abs() < 1e-12,
+                    "EulerConvention.{variant} round-trip angle[{i}]: expected {want}, got {got}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3183,22 +3349,279 @@ mod tests {
         let q = Value::Orientation { w: 1.0, x: 0.0, y: 0.0, z: 0.0 };
         assert!(
             eval_builtin("orient_to_euler", &[
-                Value::Enum { type_name: "OutputFormat".to_string(), variant: "STEP".to_string(), payload: vec![] },
                 q,
+                Value::Enum { type_name: "OutputFormat".to_string(), variant: "STEP".to_string(), payload: vec![] },
             ]).is_undef(),
             "Enum with wrong type_name should return Undef"
         );
     }
 
     #[test]
-    fn orient_to_euler_enum_unknown_variant_returns_undef() {
-        let q = Value::Orientation { w: 1.0, x: 0.0, y: 0.0, z: 0.0 };
-        assert!(
-            eval_builtin("orient_to_euler", &[
-                Value::Enum { type_name: "EulerConvention".to_string(), variant: "ABC".to_string(), payload: vec![] },
-                q,
-            ]).is_undef(),
-            "Unknown EulerConvention variant should return Undef"
+    fn diagnose_orient_exp_dimensionless_arg_errors() {
+        let d = super::diagnose(
+            "orient_exp",
+            &[Value::Vector(vec![
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(std::f64::consts::FRAC_PI_2),
+            ])],
+        )
+        .expect("a dimensionless rotation vector must produce a diagnostic");
+        assert_eq!(
+            d.severity,
+            reify_core::Severity::Error,
+            "the wrong-dimension diagnostic must be an Error (exit 1), not a Warning"
         );
+        assert!(
+            d.message.contains("orient_exp"),
+            "message must name the builtin; got: {}",
+            d.message
+        );
+        assert!(
+            d.message
+                .contains(&DimensionVector::DIMENSIONLESS.to_string()),
+            "message must render the offending dimension ({}); got: {}",
+            DimensionVector::DIMENSIONLESS,
+            d.message
+        );
+    }
+
+    /// A LENGTH rotation vector was never accepted, but used to fail silently.
+    #[test]
+    fn diagnose_orient_exp_length_arg_errors() {
+        let d = super::diagnose(
+            "orient_exp",
+            &[Value::Vector(vec![
+                Value::length(0.001),
+                Value::length(0.0),
+                Value::length(0.0),
+            ])],
+        )
+        .expect("a LENGTH rotation vector must produce a diagnostic");
+        assert_eq!(
+            d.severity,
+            reify_core::Severity::Error,
+            "the wrong-dimension diagnostic must be an Error (exit 1), not a Warning"
+        );
+        assert!(
+            d.message.contains(&DimensionVector::LENGTH.to_string()),
+            "message must render the offending dimension ({}); got: {}",
+            DimensionVector::LENGTH,
+            d.message
+        );
+    }
+
+    /// A well-typed ANGLE rotation vector never reaches the hook (it does not
+    /// return `Undef`), and must not be diagnosed even if asked directly.
+    #[test]
+    fn diagnose_orient_exp_angle_arg_returns_none() {
+        assert!(
+            super::diagnose(
+                "orient_exp",
+                &[Value::Vector(vec![
+                    Value::angle(0.0),
+                    Value::angle(0.0),
+                    Value::angle(std::f64::consts::FRAC_PI_2),
+                ])],
+            )
+            .is_none(),
+            "a valid ANGLE rotation vector must not produce a diagnostic"
+        );
+    }
+
+    /// Shape errors (wrong arity, non-vector, non-3d) keep their existing
+    /// silent-`Undef` behaviour so the message never misattributes a shape
+    /// error as a dimension error — the same restraint `geometry::diagnose`
+    /// documents.
+    #[test]
+    fn diagnose_orient_exp_shape_errors_return_none() {
+        assert!(
+            super::diagnose("orient_exp", &[]).is_none(),
+            "wrong arity must stay silent"
+        );
+        assert!(
+            super::diagnose("orient_exp", &[Value::Real(1.0)]).is_none(),
+            "a non-container argument must stay silent"
+        );
+        assert!(
+            super::diagnose(
+                "orient_exp",
+                &[Value::Vector(vec![Value::Real(0.0), Value::Real(0.0)])],
+            )
+            .is_none(),
+            "a non-3d vector must stay silent"
+        );
+    }
+
+    /// `emit_undef_builtin_diagnostics` relies on the name families being
+    /// disjoint, so this classifier must decline every other family's names —
+    /// including its own sibling `orient_log`, which is an emitter, not a gate.
+    #[test]
+    fn diagnose_non_orientation_name_returns_none() {
+        let arg = Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)]);
+        assert!(
+            super::diagnose("orient_log", std::slice::from_ref(&arg)).is_none(),
+            "orient_log is not gated by this classifier"
+        );
+        assert!(
+            super::diagnose(
+                "affine_scale",
+                &[Value::Real(0.0), Value::Real(1.0), Value::Real(1.0)],
+            )
+            .is_none(),
+            "affine_scale belongs to geometry::diagnose, not orientation::diagnose"
+        );
+        assert!(
+            super::diagnose("transform_exp", std::slice::from_ref(&arg)).is_none(),
+            "transform_exp belongs to geometry::diagnose, not orientation::diagnose"
+        );
+    }
+
+    // ── shared-message guards (#6080 amendment) ───────────────────────────────
+
+    /// The migration advice names a WHOLE rotation vector, every component
+    /// dimensioned — never a lone `1.5708rad`.
+    ///
+    /// A lone component is what a user actually types into ONE slot, leaving
+    /// `vec3(0, 0, 1.5708rad)`: a MIXED-dimension container that collapses to
+    /// `Value::Undef` at its own construction site, before `orient_exp` runs.
+    /// The classifier then never sees it and the call fails silently (exit 0) —
+    /// the exact failure mode this diagnostic exists to remove. The advice must
+    /// therefore not steer users into it. Pinned end-to-end by
+    /// `cli_orientation_rotvec_dimension`'s
+    /// `eval_recommended_migration_spelling_succeeds` /
+    /// `eval_partially_migrated_rotation_vector_stays_silently_undef`.
+    #[test]
+    fn diagnose_advice_recommends_a_fully_dimensioned_vector() {
+        let d = super::rotation_vector_dimension_error(
+            "orient_exp",
+            None,
+            DimensionVector::DIMENSIONLESS,
+        );
+        assert!(
+            d.message.contains("vec3(0rad, 0rad, 1.5708rad)")
+                && d.message.contains("vec3(0deg, 0deg, 90deg)"),
+            "advice must show a whole rotation vector with every component \
+             dimensioned; got: {}",
+            d.message
+        );
+    }
+
+    /// `orient_exp` and `transform_exp` state the token, the severity and the
+    /// recommended fix ONCE, via the shared constructor.
+    ///
+    /// Before the amendment these were independently written string literals in
+    /// two different modules, and the only cross-module pin was the CLI tests'
+    /// bare `contains("E_RotationVectorDimension")` — which would have stayed
+    /// green while the two drifted apart in wording or recommended fix.
+    #[test]
+    fn diagnose_shares_one_message_with_the_transform_exp_arm() {
+        let bare = Value::Vector(vec![
+            Value::Real(0.0),
+            Value::Real(0.0),
+            Value::Real(std::f64::consts::FRAC_PI_2),
+        ]);
+        let mut twist = std::collections::BTreeMap::new();
+        twist.insert(Value::String("angular".to_string()), bare.clone());
+        twist.insert(
+            Value::String("linear".to_string()),
+            Value::Vector(vec![Value::length(0.0); 3]),
+        );
+
+        let here = super::diagnose("orient_exp", &[bare])
+            .expect("a dimensionless rotation vector must produce a diagnostic");
+        let there = crate::geometry::diagnose("transform_exp", &[Value::Map(twist)])
+            .expect("a dimensionless angular half must produce a diagnostic");
+
+        assert_eq!(
+            here.severity, there.severity,
+            "both arms must carry the same severity"
+        );
+        // The shared TAIL — everything from the offending dimension onward — is
+        // byte-identical; only the leading noun phrase differs by builtin.
+        let tail = |m: &str| {
+            m.split_once("; got ")
+                .map(|(_, rest)| rest.to_string())
+                .unwrap_or_else(|| panic!("message must carry a `; got <dim>` clause; got: {m}"))
+        };
+        assert_eq!(
+            tail(&here.message),
+            tail(&there.message),
+            "both arms must state the same token, dimension clause and fix advice"
+        );
+    }
+
+    /// BOTH carriers of `rotation_vector_dimension_error` carry
+    /// [`reify_core::DiagnosticCode::DimensionedArgRejected`], which makes the
+    /// converged set FOUR arms sharing one code rather than three plus an
+    /// outlier: `transform_log`, `transform_exp`'s `linear` half and `bbox`
+    /// already carry it (task 5791 / task 6081), and the rotation-vector arms
+    /// here are the fourth member.
+    ///
+    /// Grounds: BINDING ruling A7 (Leo, 2026-08-30, esc-5791-3) — one rejection
+    /// REASON gets one code, and a `Severity::Error` runtime dimension
+    /// rejection of a positional argument is exactly the reason
+    /// `DimensionedArgRejected` already names. No
+    /// `DiagnosticCode::ArgDimensionMismatch` is minted; see
+    /// `docs/prds/v0_6/dimension-checked-readers.md` §6 decision 1's
+    /// RECONCILIATION block.
+    ///
+    /// Modelled on `geometry::tests::ruling_6126_dimension_arms_carry_dimensioned_arg_rejected`,
+    /// and asserted on BOTH carriers rather than one, because the code is
+    /// attached in the shared constructor: a regression there would silently
+    /// drop it from two arms at once.
+    #[test]
+    fn ruling_a7_rotation_vector_arms_carry_dimensioned_arg_rejected() {
+        let bare = Value::Vector(vec![
+            Value::Real(0.0),
+            Value::Real(0.0),
+            Value::Real(std::f64::consts::FRAC_PI_2),
+        ]);
+        let mut twist = std::collections::BTreeMap::new();
+        twist.insert(Value::String("angular".to_string()), bare.clone());
+        twist.insert(
+            Value::String("linear".to_string()),
+            Value::Vector(vec![Value::length(0.0); 3]),
+        );
+
+        let here = super::diagnose("orient_exp", &[bare])
+            .expect("a dimensionless rotation vector must produce a diagnostic");
+        assert_eq!(
+            here.severity,
+            reify_core::Severity::Error,
+            "the orient_exp dimension arm stays Error (exit 1), per Leo's \
+             severity amendment 2026-08-19 via esc-6080-6"
+        );
+        assert_eq!(
+            here.code,
+            Some(reify_core::DiagnosticCode::DimensionedArgRejected),
+            "the orient_exp dimension arm must carry the canonical runtime \
+             dimension-rejection code (ruling A7)"
+        );
+
+        let there = crate::geometry::diagnose("transform_exp", &[Value::Map(twist)])
+            .expect("a dimensionless angular half must produce a diagnostic");
+        assert_eq!(
+            there.severity,
+            reify_core::Severity::Error,
+            "the transform_exp angular arm stays Error"
+        );
+        assert_eq!(
+            there.code,
+            Some(reify_core::DiagnosticCode::DimensionedArgRejected),
+            "the transform_exp ANGULAR arm must carry the same code as its \
+             already-converged linear sibling"
+        );
+    }
+
+    #[test]
+    fn every_listed_name_is_claimed_by_eval_orientation() {
+        for &name in ORIENTATION_DISPATCH_NAMES {
+            assert!(
+                eval_orientation(name, &[]).is_some(),
+                "ORIENTATION_DISPATCH_NAMES carries {name:?} but eval_orientation \
+                 has no arm for it"
+            );
+        }
     }
 }
