@@ -2025,4 +2025,129 @@ mod tests {
             false
         ));
     }
+
+    /// THE TIER-1 SCREENING COUNTEREXAMPLE — why tier 1 is defined as
+    /// [`super::eq_modulo_placeholders`] screened through tier 3, and never as
+    /// the equality alone.
+    ///
+    /// While tier 1 was plain `==` it was a subset of tier 3 for free (tier 3
+    /// has a `param_ty == arg_ty` disjunct). The R1 placeholder rule breaks
+    /// that: a BARE placeholder arg equals any param, but tier 3 gives a bare
+    /// placeholder no arg-side admission (PRD C-4 case 3), so at a concrete
+    /// param it is rejected for both genericities.
+    #[test]
+    fn eq_modulo_placeholders_is_not_a_subset_of_the_wildcard_tier() {
+        let headed_concrete = res(Type::length(), Type::String);
+        for (param, shape) in [
+            (Type::Bool, "concrete"),
+            (headed_concrete, "headed concrete"),
+        ] {
+            let arg = ph("E");
+            assert!(
+                super::eq_modulo_placeholders(&param, &arg),
+                "a bare placeholder arg equals a {shape} param modulo placeholders"
+            );
+            for is_generic in [false, true] {
+                assert!(
+                    !super::slot_matches_wildcard_tier(&param, &arg, is_generic),
+                    "...but tier 3 rejects it at a {shape} param (is_generic = \
+                     {is_generic}): equality is NOT a subset of tier 3, so tier \
+                     1 must be screened through tier 3"
+                );
+            }
+        }
+    }
+
+    /// `(param, arg, is_generic, expected, label)` for tier 1 as the ladder
+    /// consumes it. Every verdict is `eq_modulo_placeholders(param, arg) &&
+    /// slot_matches_wildcard_tier(param, arg, is_generic)`, and the bare
+    /// placeholder rows agree with the parity harness in
+    /// `overload_resolution_compile_eval_parity.rs`.
+    #[test]
+    fn slot_matches_exact_tier_matches_pinned_corpus_verdicts() {
+        let force = || Type::Scalar {
+            dimension: crate::DimensionVector::FORCE,
+        };
+        let trait_a = || Type::TraitObject("A".to_string());
+        let rows = [
+            (
+                Type::length(),
+                Type::length(),
+                false,
+                true,
+                "identical concrete",
+            ),
+            (
+                res(Type::length(), Type::String),
+                res(Type::length(), ph("E")),
+                false,
+                true,
+                "nested placeholder slot passes both layers",
+            ),
+            (
+                res(Type::length(), Type::String),
+                res(force(), ph("E")),
+                false,
+                false,
+                "nested placeholder slot, other slot disagrees",
+            ),
+            (
+                Type::Bool,
+                ph("E"),
+                false,
+                false,
+                "bare placeholder at a concrete param, non-generic",
+            ),
+            (
+                Type::Bool,
+                ph("E"),
+                true,
+                false,
+                "bare placeholder at a concrete param, generic",
+            ),
+            (
+                tp("T"),
+                ph("E"),
+                true,
+                true,
+                "bare placeholder at a generic candidate's type-param slot",
+            ),
+            (
+                tp("T"),
+                ph("E"),
+                false,
+                false,
+                "bare placeholder at a type-param slot of a non-generic candidate",
+            ),
+            (
+                trait_a(),
+                ph("E"),
+                false,
+                true,
+                "bare placeholder at a trait-object slot",
+            ),
+            (
+                trait_a(),
+                Type::length(),
+                false,
+                false,
+                "a trait-object wildcard is not equality",
+            ),
+            (
+                tp("T"),
+                Type::length(),
+                true,
+                false,
+                "a user type param equals only itself",
+            ),
+        ];
+        for (param, arg, is_generic, expected, label) in &rows {
+            assert_eq!(
+                super::slot_matches_exact_tier(param, arg, *is_generic),
+                *expected,
+                "slot_matches_exact_tier on `{label}`: param={param:?}, \
+                 arg={arg:?}, is_generic={is_generic}"
+            );
+        }
+    }
 }
