@@ -40,6 +40,7 @@ pub(crate) mod single_view_reads;
 mod solve_draws;
 mod taken_in;
 mod three_level_draws;
+mod trial_tree;
 mod trials_rested_on;
 mod under_probe;
 pub(crate) mod under_r;

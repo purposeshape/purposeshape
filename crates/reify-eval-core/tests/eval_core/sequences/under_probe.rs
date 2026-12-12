@@ -161,6 +161,11 @@ pub fn m() -> ModelPath {
     element().child(step("m"))
 }
 
+/// The solve of the group's scope d, which reads nothing of n2.
+pub fn d_solve() -> ModelPath {
+    group().child(step("d")).child(step("inner"))
+}
+
 /// d's solve's unknown, k.
 pub fn k() -> ModelPath {
     group().child(step("d")).child(step("k"))
