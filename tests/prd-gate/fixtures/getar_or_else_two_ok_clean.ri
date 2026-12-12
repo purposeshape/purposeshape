@@ -1,0 +1,20 @@
+module getar_or_else_two_ok_clean
+
+import std.option_recovery
+import std.result
+
+// PRD `docs/prds/v0_6/generic-enum-type-arg-retention.md` §7 B14 — leaves γ
+// and δ REGRESSION GUARD (must stay clean). MEASURED 2026-12-12 with
+// target/debug/reify built at main acb08cdd6b (before γ):
+//   `reify check` EXIT 0, "All constraints satisfied.";
+//   `reify eval`  EXIT 0, prints `W.v = Result::Ok { value: 0.001 m }`.
+// Once δ types each construction `Result<Length, ?E>` (the R1 placeholder for
+// the unbound E), both arguments of `or_else<T, E>` bind E to a placeholder.
+// `unify`'s placeholder rule (crates/reify-compiler/src/type_unification.rs,
+// PRD §4 step 3) lets a placeholder unify with anything, another placeholder
+// included, so this call must not become a type-argument conflict.
+// EXPECTED after γ and δ: unchanged, `reify check` EXIT 0.
+
+structure def W {
+    let v = or_else(Ok { value: 1mm }, Ok { value: 2mm })
+}

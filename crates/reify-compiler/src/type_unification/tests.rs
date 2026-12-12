@@ -425,3 +425,102 @@ fn unify_applied_vs_structure_ref_conservative_beta_binds_nothing() {
         "Applied-vs-StructureRef must bind nothing in β (see unify doc β note)"
     );
 }
+
+// ── R1 unbound placeholders (PRD generic-enum-type-arg-retention §6 R1(c)) ──
+//
+// A placeholder unifies with anything, another placeholder included, and never
+// conflicts. User type params keep the conflict rule
+// (`unify_two_distinct_erased_params_still_conflict`).
+
+fn placeholder(param: &str) -> Type {
+    Type::unbound_placeholder(param)
+}
+
+#[test]
+fn unify_placeholder_vs_different_placeholder_never_conflicts() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &placeholder("E"), &mut subst).is_ok(),
+        "two distinct placeholders bound to one param must not conflict"
+    );
+    assert_eq!(subst.get("T"), Some(&placeholder("T")));
+}
+
+#[test]
+fn unify_existing_placeholder_yields_to_user_type_param() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &tp("U"), &mut subst).is_ok(),
+        "a user type param must displace a placeholder binding, not conflict with it"
+    );
+    assert_eq!(subst.get("T"), Some(&tp("U")));
+}
+
+#[test]
+fn unify_existing_user_type_param_absorbs_incoming_placeholder() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &tp("U"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &placeholder("E"), &mut subst).is_ok(),
+        "an incoming placeholder must not conflict with a user type param binding"
+    );
+    assert_eq!(subst.get("T"), Some(&tp("U")));
+}
+
+#[test]
+fn unify_placeholder_then_concrete_upgrades() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(unify(&tp("T"), &Type::length(), &mut subst).is_ok());
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+}
+
+#[test]
+fn unify_concrete_then_placeholder_keeps_concrete() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &Type::length(), &mut subst).is_ok());
+    assert!(unify(&tp("T"), &placeholder("E"), &mut subst).is_ok());
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+}
+
+#[test]
+fn unify_declared_placeholder_binds_nothing() {
+    let mut subst = HashMap::new();
+    assert!(unify(&placeholder("E"), &Type::String, &mut subst).is_ok());
+    assert!(
+        subst.is_empty(),
+        "a declared-side placeholder is no parameter of the generic and must bind nothing; \
+         got {subst:?}"
+    );
+}
+
+#[test]
+fn unify_or_else_shape_with_placeholder_args() {
+    let result_of = |value: Type, error: Type| Type::Applied {
+        name: "Result".to_string(),
+        args: vec![value, error],
+    };
+    let declared = result_of(tp("T"), tp("E"));
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &declared,
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &declared,
+            &result_of(placeholder("T"), Type::String),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+    assert_eq!(subst.get("E"), Some(&Type::String));
+    assert_eq!(subst.len(), 2);
+}
