@@ -166,15 +166,15 @@ class InfraVerdictTest(LibTestCase):
 
     def test_the_guard_still_runs_on_a_case_with_no_verdict(self):
         rc, out, _ = self.run_snippet(
-            "case_moves_then_no_verdict() {\n"
+            "case_touches_then_no_verdict() {\n"
             '    touch "$TS_DIR/grammar.js"\n'
             '    return "$TS_INFRA_RC"\n'
             "}\n"
-            "ts_run_cases case_moves_then_no_verdict\n"
+            "ts_run_cases case_touches_then_no_verdict\n"
             "test_summary\n"
         )
         self.assertEqual(rc, 1, out)
-        self.assertFailNames(out, "case_moves_then_no_verdict")
+        self.assertFailNames(out, "case_touches_then_no_verdict")
         self.assertEqual(INFRA_LINE.findall(out), [], out)
 
 
@@ -182,17 +182,17 @@ class BuildInputGuardTest(LibTestCase):
     """A case that leaves a build input moved, rewritten or replaced FAILs by
     name, even with its mtime restored (#10144, #11181)."""
 
-    def test_only_the_case_that_moved_a_build_input_fails(self):
+    def test_only_the_case_that_touched_a_build_input_fails(self):
         rc, out, _ = self.run_snippet(
-            'case_moves_a_build_input() { touch "$TS_DIR/grammar.js"; }\n'
+            'case_touches_a_build_input() { touch "$TS_DIR/grammar.js"; }\n'
             "case_passes() { return 0; }\n"
-            "ts_run_cases case_moves_a_build_input case_passes\n"
+            "ts_run_cases case_touches_a_build_input case_passes\n"
             "test_summary\n"
         )
         self.assertEqual(rc, 1, out)
         fails = FAIL_LINE.findall(out)
         self.assertEqual(len(fails), 1, out)
-        self.assertIn("case_moves_a_build_input", fails[0])
+        self.assertIn("case_touches_a_build_input", fails[0])
         self.assertIn(f"{self.ts}/grammar.js", out)
         self.assertTrue((self.ts / "grammar.js").is_file(), out)
 
