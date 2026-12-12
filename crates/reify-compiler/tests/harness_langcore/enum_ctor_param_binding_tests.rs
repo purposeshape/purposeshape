@@ -48,6 +48,13 @@
 //!   `phase_aliases` newly inside the scope, alias-position lowering must still
 //!   agree with direct-param lowering on both sides of the local-structure
 //!   subtraction.
+//! * **Type-parameter default coherence (#6399)** — the
+//!   `Type-parameter default coherence` section. A `<T = Fit>` default naming a
+//!   module-local enum must lower to `Type::Enum`, the same answer as every other
+//!   declared-type position, in every declaration kind that carries type
+//!   parameters, so a bare use filled from that default binds like the explicit
+//!   spelling. Its conservation guards keep `StructureRef` where the shadow set
+//!   does not apply (a same-module structure, no local enum).
 //!
 //! A failure in the last four groups is a BEHAVIOUR CHANGE, not an unimplemented
 //! feature.
@@ -60,7 +67,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_ir::{Value, VariantPayload};
+use reify_ir::{TypeParam, Value, VariantPayload};
 use reify_test_support::{
     cell_value, check_source_with_stdlib, compile_source_with_stdlib, errors_only, make_engine,
     parse_and_compile_with_stdlib,
@@ -683,4 +690,283 @@ structure def Consumer {
         Type::Enum("Fit".to_string()),
         "Consumer.f must still lower to the shadowing local enum; got {f:?}"
     );
+}
+
+// ── Type-parameter default coherence (#6399) ─────────────────────────────────
+//
+// A type-parameter default (`<T = Fit>`) is a declared-type position like any
+// other: when it names a module-local enum it must lower to `Type::Enum`, so a
+// bare use filled from the default (`param a : Picked`) agrees with the explicit
+// spelling (`param a : Picked<Fit>`). Same `module test.<name>` prologue
+// convention as the guard groups above.
+
+/// The declaration kinds whose compiled IR carries a `type_params` list.
+#[derive(Debug, Clone, Copy)]
+enum DeclKind {
+    Structure,
+    Trait,
+    Function,
+    ConstraintDef,
+    TypeAlias,
+}
+
+/// The lowered `type_params` of the `kind` declaration called `name`, or a panic
+/// naming the declarations of that kind that WERE available (mirrors
+/// [`param_cell_type`]'s idiom).
+fn type_params_of(module: &CompiledModule, kind: DeclKind, name: &str) -> Vec<TypeParam> {
+    fn find<T>(
+        items: &[T],
+        name_of: impl Fn(&T) -> &str,
+        type_params_of: impl Fn(&T) -> &[TypeParam],
+        kind: DeclKind,
+        name: &str,
+    ) -> Vec<TypeParam> {
+        let item = items
+            .iter()
+            .find(|item| name_of(item) == name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{kind:?} {name:?} not found; available: {:?}",
+                    items.iter().map(&name_of).collect::<Vec<_>>()
+                )
+            });
+        type_params_of(item).to_vec()
+    }
+    match kind {
+        DeclKind::Structure => find(
+            &module.templates,
+            |t| &t.name,
+            |t| &t.type_params,
+            kind,
+            name,
+        ),
+        DeclKind::Trait => find(
+            &module.trait_defs,
+            |t| &t.name,
+            |t| &t.type_params,
+            kind,
+            name,
+        ),
+        DeclKind::Function => find(
+            &module.functions,
+            |f| &f.name,
+            |f| &f.type_params,
+            kind,
+            name,
+        ),
+        DeclKind::ConstraintDef => find(
+            &module.constraint_defs,
+            |c| &c.name,
+            |c| &c.type_params,
+            kind,
+            name,
+        ),
+        DeclKind::TypeAlias => find(
+            &module.type_aliases,
+            |a| &a.name,
+            |a| &a.type_params,
+            kind,
+            name,
+        ),
+    }
+}
+
+/// One row of a type-param-default table: the declaration's source, which kind
+/// it is and its name.
+struct DefaultRow {
+    kind: DeclKind,
+    name: &'static str,
+    decl: &'static str,
+}
+
+/// Compiles `prologue` + each row's `decl` and returns one line per row whose
+/// first type parameter's default is not `expected`.
+fn default_mismatches(
+    module_name: &str,
+    prologue: &str,
+    rows: &[DefaultRow],
+    expected: &Type,
+) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| {
+            let source = format!("module test.{module_name}\n\n{prologue}\n\n{}\n", row.decl);
+            let module = compile_source_with_stdlib(&source);
+            let params = type_params_of(&module, row.kind, row.name);
+            let default = params.first().and_then(|p| p.default.clone());
+            (default.as_ref() != Some(expected)).then(|| {
+                format!(
+                    "{:?} `{}`: expected default Some({expected:?}), got {default:?}",
+                    row.kind, row.name
+                )
+            })
+        })
+        .collect()
+}
+
+/// Every non-enum declaration kind that carries type parameters, with a
+/// `<T = Fit>` default.
+fn non_enum_fit_default_rows() -> Vec<DefaultRow> {
+    vec![
+        DefaultRow {
+            kind: DeclKind::Structure,
+            name: "Foo",
+            decl: "structure def Foo<T = Fit> { param x : Length = 1mm }",
+        },
+        DefaultRow {
+            kind: DeclKind::Trait,
+            name: "HasT",
+            decl: "trait HasT<T = Fit> { param w : Length }",
+        },
+        DefaultRow {
+            kind: DeclKind::Function,
+            name: "pick",
+            decl: "fn pick<T = Fit>(x: Length) -> Length { x }",
+        },
+        DefaultRow {
+            kind: DeclKind::ConstraintDef,
+            name: "K",
+            decl: "constraint def K<T = Fit> {\n    param x : Length\n    x > 0mm\n}",
+        },
+        DefaultRow {
+            kind: DeclKind::TypeAlias,
+            name: "Picked",
+            decl: "type Picked<T = Fit> = T",
+        },
+    ]
+}
+
+/// A `<T = Fit>` default naming the module's own `enum Fit`, which shadows the
+/// prelude's `structure def Fit`, lowers to `Type::Enum("Fit")` in every
+/// declaration kind, as `param f : Fit` does.
+#[test]
+fn type_param_default_naming_shadowed_enum_lowers_to_enum_in_every_declaration_kind() {
+    let failures = default_mismatches(
+        "type_param_default_shadowed_enum",
+        "enum Fit { Loose, Tight }",
+        &non_enum_fit_default_rows(),
+        &Type::Enum("Fit".to_string()),
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Asserts `source` compiles with no Error diagnostics and that no diagnostic of
+/// ANY severity contains one of `needles`: a downgrade to a Warning must not
+/// green the check without fixing anything.
+fn assert_binds_cleanly(module: &CompiledModule, needles: &[&str]) {
+    let errors = errors_only(module);
+    assert!(
+        errors.is_empty(),
+        "expected no errors; got: {:?}",
+        errors.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let hits: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| needles.iter().any(|n| d.message.contains(n)))
+        .map(|d| &d.message)
+        .collect();
+    assert!(
+        hits.is_empty(),
+        "no diagnostic of any severity may contain {needles:?}; got: {hits:?}"
+    );
+}
+
+/// The leaf signal: `param a : Picked` filled from `<T = Fit>` binds exactly
+/// like `param a : Picked<Fit>`, so `take(a)` resolves against `fn take(f: Fit)`.
+#[test]
+fn alias_default_naming_shadowed_enum_binds_like_the_direct_spelling() {
+    const SOURCE: &str = r#"
+module test.alias_default_shadowed_enum
+
+enum Fit { Loose, Tight }
+
+type Picked<T = Fit> = T
+
+fn take(f: Fit) -> Length { 1mm }
+
+structure def S {
+    param a : Picked = Fit.Loose
+    let d = take(a)
+}
+"#;
+    let module = compile_source_with_stdlib(SOURCE);
+    assert_binds_cleanly(
+        &module,
+        &["no matching overload", "requires structure type"],
+    );
+    let a = param_cell_type(&module, "S", "a");
+    assert_eq!(
+        a,
+        Type::Enum("Fit".to_string()),
+        "S.a, filled from `Picked`'s `<T = Fit>` default, must lower to the local enum; got {a:?}"
+    );
+}
+
+/// A local enum that shadows NOTHING in the prelude takes the same route: the
+/// shadow set holds every local enum that is not also a local template.
+#[test]
+fn alias_default_naming_unshadowing_local_enum_lowers_to_enum() {
+    const SOURCE: &str = r#"
+module test.alias_default_unshadowing_enum
+
+enum Mode { Loose, Tight }
+
+type Picked<T = Mode> = T
+
+fn take(m: Mode) -> Length { 1mm }
+
+structure def S {
+    param a : Picked = Mode.Loose
+    let d = take(a)
+}
+"#;
+    let module = compile_source_with_stdlib(SOURCE);
+    assert_binds_cleanly(
+        &module,
+        &["no matching overload", "requires structure type"],
+    );
+    let a = param_cell_type(&module, "S", "a");
+    assert_eq!(
+        a,
+        Type::Enum("Mode".to_string()),
+        "S.a, filled from `Picked`'s `<T = Mode>` default, must lower to the local enum; got {a:?}"
+    );
+}
+
+/// The rows the conservation guards below run: each names `Fit` in a default
+/// where the shadow set does not apply.
+fn conservation_fit_default_rows() -> Vec<DefaultRow> {
+    vec![DefaultRow {
+        kind: DeclKind::TypeAlias,
+        name: "Picked",
+        decl: "type Picked<T = Fit> = T",
+    }]
+}
+
+/// A same-module `structure def Fit` still beats a same-module `enum Fit` in a
+/// default, as it does in a param (`local_structure_wins_over_same_named_local_enum`).
+#[test]
+fn type_param_default_keeps_structure_ref_for_same_module_structure() {
+    let failures = default_mismatches(
+        "type_param_default_local_structure",
+        "enum Fit { A }\n\nstructure def Fit { param x : Length = 1mm }",
+        &conservation_fit_default_rows(),
+        &Type::StructureRef("Fit".to_string()),
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// With no local enum, a `<T = Fit>` default keeps naming the prelude structure.
+///
+/// Asserts on the IR only: under the CLI this module also draws an unrelated
+/// "'Fit' is defined in std.tolerancing, which this module does not import" error.
+#[test]
+fn type_param_default_names_prelude_structure_without_local_enum() {
+    let failures = default_mismatches(
+        "type_param_default_prelude_structure",
+        "",
+        &conservation_fit_default_rows(),
+        &Type::StructureRef("Fit".to_string()),
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
