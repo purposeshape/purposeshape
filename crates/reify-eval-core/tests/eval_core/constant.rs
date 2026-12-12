@@ -144,7 +144,9 @@ mod tests {
     };
 
     use super::{constant_absent, constant_failure, constant_of, with_constants};
-    use crate::toy::{self, Elements, answer_alone, cell_over, failed, member, sibling, value_of};
+    use crate::toy::{
+        self, Elements, Part, answer_alone, cell_over, failed, member, sibling, value_of,
+    };
 
     /// A core with every toy kind and the constant kinds.
     fn core() -> Core {
@@ -254,6 +256,25 @@ mod tests {
             answer(inputs, &element(2)),
             Answer::Final(Outcome::Absent)
         ));
+    }
+
+    #[test]
+    fn a_constant_solution_answers_it_and_its_solved_parts_take_their_parts() {
+        let held = toy::Solution(vec![Part::Int(4), Part::Flag(true)]);
+        let inputs = under_root(
+            [
+                ("s", constant_of(held.clone())),
+                ("n", toy::solved_int(sibling(&["s"]), 0)),
+                ("f", toy::solved_flag(sibling(&["s"]), 1)),
+            ],
+            [],
+        );
+        assert_eq!(
+            value_of::<toy::Solution>(answer(inputs.clone(), &member("s"))),
+            held
+        );
+        assert_eq!(value_of::<i64>(answer(inputs.clone(), &member("n"))), 4);
+        assert!(value_of::<bool>(answer(inputs, &member("f"))));
     }
 
     #[test]
