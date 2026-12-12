@@ -67,7 +67,10 @@ fn a_typed_connect_declares_its_connector_sub_at_connect_k() {
             ("Asm/connect[1]", HostAnswer::Absent),
         ],
     );
-    for asked in [&["Asm/summary"][..], &["Asm/connect[0].len", "Asm/summary"][..]] {
+    for asked in [
+        &["Asm/summary"][..],
+        &["Asm/connect[0].len", "Asm/summary"][..],
+    ] {
         let answered = answers(&source, "Asm", &MemberKinds::built(), None, asked);
         let totals = summary_totals(answered.last().expect("the summary is asked"));
         assert_eq!(totals.violated, 0, "asked {asked:?}: {totals:?}");
@@ -103,7 +106,10 @@ fn a_connector_parameter_written_auto_is_an_unknown_of_the_declarer() {
     };
     let unknown_at = vec![PathStep::Auto(connector_site(0, "len"))];
     assert!(
-        problem.unknowns.iter().any(|unknown| unknown.at == unknown_at),
+        problem
+            .unknowns
+            .iter()
+            .any(|unknown| unknown.at == unknown_at),
         "the connector's `len` is Asm's unknown: {:?}",
         problem.unknowns
     );

@@ -926,7 +926,10 @@ mod tests {
             let step = at(&n);
             assert_eq!(step.space(), Space::Named("at"), "{n:?}");
             assert_eq!(at_name(&step), Some(n.clone()), "{n:?}");
-            assert_eq!(core_steps(&[PathStep::At(n.clone())]), Ok(vec![step.clone()]));
+            assert_eq!(
+                core_steps(&[PathStep::At(n.clone())]),
+                Ok(vec![step.clone()])
+            );
             assert_eq!(typed(&step), [PathStep::At(n.clone())], "{n:?}");
             for other in [member(&n), count(&n), constrained(&n), braces_member(&n)] {
                 assert_ne!(other, step, "{other:?}");
