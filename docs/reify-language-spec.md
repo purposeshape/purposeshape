@@ -1278,7 +1278,8 @@ structure def Fixture {
 | `Tensor<0, N, Q>` | a scalar | legal when its quantity matches `Q`, since a rank-0 tensor is a single scalar value (§3.3.1 "Tensor conversion"): `5m` at `Tensor<0, 3, Length>` is legal and `5kg` is illegal; a bare number is legal only at a dimensionless `Q`; a dimension-generic `Scalar<Q>` is legal, since its dimension is decided only at instantiation |
 | `Field<D, C>` | a field value or a one-parameter lambda | legal when its domain is legal at `D` and its codomain at `C`: a field declared `Length -> Real` at `Field<Point3<Length>, Real>` is illegal (see Known limitations) |
 | `Field<D, C>` | a value that is neither a field nor a lambda | illegal |
-| enum `E` | a value of `E` (generic arguments are not compared) | legal |
+| enum `E` | a value of `E` whose generic arguments agree argument by argument wherever both the field and the argument spell them. An argument not known at compile time, such as a generic `T`, is not compared. A value of `E` whose type carries no arguments is accepted by name; today that includes every variant construction such as `Ok { value: 5mm }` | legal |
+| enum `E` | a value of `E` whose spelled arguments disagree: a `Result<Length, String>` value at a `Result<Force, String>` field or parameter default | illegal |
 | enum `E` | a value of another enum, or a non-enum | illegal |
 | `Selector` (kind-agnostic, §8.12) | a `FaceSelector`, `EdgeSelector`, `VertexSelector` or `BodySelector` | legal (one-way) |
 | `FaceSelector` (or any single-kind selector) | a selector of another kind, or a kind-agnostic `Selector` value | illegal |
@@ -1297,6 +1298,8 @@ structure def Fixture {
 | `String` / `Int` / `Bool` | any type not compatible with it | illegal |
 | `Direction` / `Axis` / `Plane` / `Frame` | any other type, a `Vector3` and another datum type included | illegal: only the same datum type is accepted; a `Vector3` at a `Direction` field is written `dir(x, y, z)` |
 | any field | an argument whose type is unknown at compile time: the result of an earlier error, an unresolved generic `T`, a geometry value, or a trait-typed value | **skipped**, never rejected. The collection-shape check still applies: such a value at a `List`/`Set`/`Map` field is illegal |
+
+The table governs constructor arguments and parameter defaults only. A `let` annotation does not compare an enum's generic arguments: `let b : Result<Force, String> = a`, with `a` a `Result<Length, String>`, is accepted.
 
 The bare-trait row in practice:
 
