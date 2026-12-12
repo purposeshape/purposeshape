@@ -1371,6 +1371,34 @@ fn param_dimensions_come_from_the_resolved_type() {
     );
 }
 
+const WRAPPED_QUANTITY_SOURCE: &str = r#"structure def Inertial {
+    param inertia : Matrix<3, 3, MomentOfInertia>
+    param ex : Option<Pressure> = none
+    param centerline : List<Point3<Length>> = []
+}
+"#;
+
+#[test]
+fn wrapped_quantity_param_dimensions_come_from_the_quantity() {
+    let compiled = compile_clean(WRAPPED_QUANTITY_SOURCE);
+    let model = build_doc_model(&compiled, WRAPPED_QUANTITY_SOURCE);
+    let inertial = template_body(find_item(&model.modules[0], "Inertial"));
+
+    let dimensions: Vec<(&str, Option<&str>)> = inertial
+        .params
+        .iter()
+        .map(|p| (p.name.as_str(), p.dimension.as_deref()))
+        .collect();
+    assert_eq!(
+        dimensions,
+        vec![
+            ("inertia", Some("length^2 · mass / angle^2")),
+            ("ex", Some("mass / length · time^2")),
+            ("centerline", Some("length")),
+        ]
+    );
+}
+
 #[test]
 fn port_kinds_come_from_the_std_ports_domain_traits() {
     let compiled = compile_clean(DIMENSION_KIND_SOURCE);

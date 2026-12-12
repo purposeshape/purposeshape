@@ -148,10 +148,38 @@ mod tests {
                 quantity: length(),
             },
             Type::Complex(length()),
+            Type::Matrix {
+                m: 3,
+                n: 2,
+                quantity: length(),
+            },
         ];
         for ty in &wrapped {
             assert_eq!(rendered(ty).as_deref(), Some("length"), "{ty:?}");
         }
+    }
+
+    #[test]
+    fn a_single_element_container_renders_its_element_dimension() {
+        let length = || Box::new(scalar(DimensionVector::LENGTH));
+        let containers = [
+            Type::Option(length()),
+            Type::List(length()),
+            Type::Set(length()),
+            Type::Range(length()),
+            Type::List(Box::new(Type::Point {
+                n: 3,
+                quantity: length(),
+            })),
+        ];
+        for ty in &containers {
+            assert_eq!(rendered(ty).as_deref(), Some("length"), "{ty:?}");
+        }
+        assert_eq!(
+            rendered(&Type::Option(Box::new(scalar(DimensionVector::PRESSURE)))).as_deref(),
+            Some("mass / length · time^2")
+        );
+        assert_eq!(rendered(&Type::Option(Box::new(Type::Bool))), None);
     }
 
     #[test]
@@ -164,6 +192,28 @@ mod tests {
             Type::StructureRef("Bolt".into()),
             Type::Geometry,
             Type::TypeParam("T".into()),
+            Type::Map(
+                Box::new(scalar(DimensionVector::LENGTH)),
+                Box::new(scalar(DimensionVector::LENGTH)),
+            ),
+            Type::Field {
+                domain: Box::new(Type::Point {
+                    n: 3,
+                    quantity: Box::new(scalar(DimensionVector::LENGTH)),
+                }),
+                codomain: Box::new(scalar(DimensionVector::LENGTH)),
+            },
+            Type::Frame(3),
+            Type::Transform(3),
+            Type::AffineMap(3),
+            Type::Plane,
+            Type::Axis,
+            Type::Direction,
+            Type::Orientation(3),
+            Type::BoundingBox,
+            Type::ScalarParam("Q".into()),
+            Type::TraitObject("Material".into()),
+            Type::Error,
         ];
         for ty in &quantity_free {
             assert_eq!(rendered(ty), None, "{ty:?}");
