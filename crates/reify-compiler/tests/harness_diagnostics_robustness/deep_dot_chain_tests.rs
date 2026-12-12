@@ -387,6 +387,59 @@ structure S {
     assert_deep_chain_warning_count(source, 1, "Sub.args");
 }
 
+/// Position 37: `MemberDecl::Sub.spec_param_overrides[*].1` — a param override
+/// value in a specialization body.
+#[test]
+fn walker_visits_sub_specialization_param_override_value() {
+    let source = r#"
+structure def Plate { param t : Real = 0 }
+structure S { sub p : Plate { t = a.b.c.d.e } }
+"#;
+    assert!(
+        matches!(
+            structure_s_members(source).as_slice(),
+            [MemberDecl::Sub(s)] if matches!(
+                s.spec_param_overrides.as_slice(),
+                [(name, value)] if name == "t"
+                    && matches!(value.kind, ExprKind::MemberAccess { .. })
+            )
+        ),
+        "fixture must lower to exactly one Sub whose only spec param override is \
+         `t = a.b.c.d.e`"
+    );
+    assert_deep_chain_warning_count(source, 1, "Sub.spec_param_overrides[*].1");
+}
+
+/// Position 38: `MemberDecl::Sub.keyed_members[].param_overrides[*].1` — a param
+/// override value in a keyed entry.
+#[test]
+fn walker_visits_keyed_entry_param_override_value() {
+    let source = r#"
+structure def Vent { param area : Real = 0 }
+structure S { sub vents : Keyed<Vent> { "intake" => { area = a.b.c.d.e } } }
+"#;
+    assert!(
+        matches!(
+            structure_s_members(source).as_slice(),
+            [MemberDecl::Sub(s)] if matches!(
+                s.keyed_members.as_slice(),
+                [entry] if matches!(
+                    entry.param_overrides.as_slice(),
+                    [(name, value)] if name == "area"
+                        && matches!(value.kind, ExprKind::MemberAccess { .. })
+                )
+            )
+        ),
+        "fixture must lower to exactly one Sub whose single keyed entry's only param \
+         override is `area = a.b.c.d.e`"
+    );
+    assert_deep_chain_warning_count(
+        source,
+        1,
+        "Sub.keyed_members[].param_overrides[*].1",
+    );
+}
+
 /// Position 5: `MemberDecl::Minimize.expr`.
 #[test]
 fn walker_visits_minimize_expr() {
