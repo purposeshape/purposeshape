@@ -15,17 +15,20 @@
 //! (`is_forward_compatible`, and the operator dispatch of
 //! `directions_compatible`), which that crate keeps `pub(crate)`; PRD
 //! section 16 records the copy and the task that removes it. A direction
-//! this output cannot see counts as compatible, as it does there.
+//! counts as compatible only where a sub's target does not resolve here or
+//! the definitions a sub is written with (a `match`'s arms, a group's
+//! branches) disagree on it, as the existing compile's arm intersection
+//! does. An end whose targets all resolve and lack the port is refused.
 
 use reify_ast::{ConnectDecl, ConnectOp, Expr, ExprKind};
-use reify_compiler::TopologyTemplate;
+use reify_compiler::{CompiledPort, SubComponentDecl, TopologyTemplate};
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, PathElement, PathKey, PathName,
     PortDirection, SourceSpan, Type,
 };
 
-use crate::definition_scope::template_cell_type;
-use crate::module_context::{ModuleContext, identifier};
+use crate::definition_scope::{declares, template_cell_type};
+use crate::module_context::{ModuleContext, SubTarget, identifier};
 use crate::unit::{self, Argument, Reader, UnitScope, UnitSink};
 use crate::unit_id::UnitId;
 
@@ -204,13 +207,15 @@ fn connector(
 
 /// What one end of a connect names.
 enum Resolution<'e> {
-    /// A port, with its declared direction where this output sees it.
+    /// A port, with its declared direction where this output sees it: an own
+    /// port's always, and a sub's where every definition the sub is written
+    /// with resolves and declares the port with one direction.
     Port {
         end: ConnectEnd,
         direction: Option<PortDirection>,
     },
-    /// An end whose shape this output does not read, or that it cannot
-    /// resolve: checked by nothing here.
+    /// An ad-hoc selector, or a shape this output does not read (such as
+    /// `s.t.p`, or an element of an own port): checked by nothing here.
     Unread,
     /// A value held in a cell, named `root`.
     InCell { root: &'e str, span: SourceSpan },
@@ -219,6 +224,32 @@ enum Resolution<'e> {
     /// An end of a braces connect reached through the writer, at its
     /// member `root`.
     ThroughWriter { root: &'e str, span: SourceSpan },
+    /// A place, or a member of one, that is not a port.
+    NotAPort {
+        end: EndShape<'e>,
+        is: NonPort<'e>,
+        span: SourceSpan,
+    },
+    /// An end `s.m` whose member `m` none of the definitions the sub `s` is
+    /// written with, all resolved, declares.
+    Undeclared {
+        end: EndShape<'e>,
+        definitions: Vec<DefinitionName>,
+        span: SourceSpan,
+    },
+}
+
+/// What an end that is no port names instead.
+enum NonPort<'e> {
+    /// A sub, or an element of one, written without its port.
+    Place,
+    /// A member of the instance's own port `port`.
+    PortMember { port: &'e str },
+    /// A member of a sub's definition `definition` that is not a port.
+    DefinitionMember { definition: DefinitionName },
+    /// A member of the instance that is neither port, sub nor cell: a
+    /// realization, or a match group of no cell.
+    OwnMember,
 }
 
 impl Resolution<'_> {
@@ -237,42 +268,58 @@ impl Resolution<'_> {
     }
 }
 
-/// An end's written shape: `p`, `self.p`, `s.p`, `s[i].p` or `s["k"].p`,
-/// each also through `self`.
+/// An end's written shape: `p`, `s`, `s[i]`, `s["k"]`, or any of those
+/// followed by `.p`, each also through `self`.
 struct EndShape<'e> {
     through_self: bool,
     root: &'e str,
     element: Option<PathElement>,
-    /// The port of the sub or element `root` names; `None` where `root` is
-    /// the port itself.
+    /// The member written after the place `root` names; `None` where the
+    /// end is `root`, or its element, itself.
     port: Option<&'e str>,
 }
 
-fn shape(expr: &Expr) -> Option<EndShape<'_>> {
-    match &expr.kind {
-        ExprKind::Ident(name) if name != SELF => Some(EndShape {
-            through_self: false,
-            root: name,
-            element: None,
-            port: None,
-        }),
-        ExprKind::MemberAccess { object, member } if is_self(object) => Some(EndShape {
-            through_self: true,
-            root: member,
-            element: None,
-            port: None,
-        }),
-        ExprKind::MemberAccess { object, member } => {
-            let (through_self, root, element) = place_shape(object)?;
-            Some(EndShape {
-                through_self,
-                root,
-                element,
-                port: Some(member),
-            })
+impl EndShape<'_> {
+    fn at(&self) -> EndAt {
+        match &self.element {
+            None => EndAt::Sub(identifier(self.root)),
+            Some(element) => EndAt::Element(identifier(self.root), element.clone()),
         }
-        _ => None,
     }
+}
+
+impl std::fmt::Display for EndShape<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.through_self {
+            write!(f, "{SELF}.")?;
+        }
+        f.write_str(self.root)?;
+        match &self.element {
+            None => {}
+            Some(PathElement::Index(index)) => write!(f, "[{index}]")?,
+            Some(PathElement::Key(key)) => write!(f, "[{:?}]", key.as_str())?,
+        }
+        match self.port {
+            None => Ok(()),
+            Some(port) => write!(f, ".{port}"),
+        }
+    }
+}
+
+fn shape(expr: &Expr) -> Option<EndShape<'_>> {
+    let (place, port) = match &expr.kind {
+        ExprKind::MemberAccess { object, member } if !is_self(object) => {
+            (&**object, Some(member.as_str()))
+        }
+        _ => (expr, None),
+    };
+    let (through_self, root, element) = place_shape(place)?;
+    Some(EndShape {
+        through_self,
+        root,
+        element,
+        port,
+    })
 }
 
 /// `s`, `self.s`, `s[i]` or `self.s[i]`: whether it is reached through
@@ -311,59 +358,138 @@ fn is_selector(expr: &Expr) -> bool {
 /// What the end `expr`, written in the table about `place`'s instance, a
 /// sub's braces when `in_braces`, names.
 fn resolved<'e>(expr: &'e Expr, place: &Place<'_, '_>, in_braces: bool) -> Resolution<'e> {
-    let Some(shape) = shape(expr) else {
+    let Some(end) = shape(expr) else {
         return Resolution::Unread;
     };
-    if shape.through_self && in_braces {
-        return Resolution::ThroughWriter {
-            root: shape.root,
-            span: expr.span,
-        };
-    }
+    let span = expr.span;
     let template = place.template;
-    let sub = template
+    let root = end.root;
+    if end.through_self && in_braces {
+        return Resolution::ThroughWriter { root, span };
+    }
+    if let Some(port) = template.ports.iter().find(|port| port.name == root) {
+        return own_port_end(end, port, span);
+    }
+    let subs: Vec<&SubComponentDecl> = template
         .sub_components
         .iter()
-        .find(|sub| sub.name == shape.root);
-    let own_port = template.ports.iter().find(|port| port.name == shape.root);
-    match (shape.port, own_port, sub) {
-        (None, Some(port), _) => Resolution::Port {
+        .filter(|sub| sub.name == root)
+        .collect();
+    if !subs.is_empty() {
+        return sub_end(end, &subs, place, span);
+    }
+    if template_cell_type(template, root).is_some() {
+        return Resolution::InCell { root, span };
+    }
+    if declares(template, root) {
+        return Resolution::NotAPort {
+            end,
+            is: NonPort::OwnMember,
+            span,
+        };
+    }
+    Resolution::NamesNothing { root, span }
+}
+
+/// The end `end`, rooted at the instance's own port `port`: the port when
+/// written bare, refused when it names a member of the port.
+fn own_port_end<'e>(end: EndShape<'e>, port: &CompiledPort, span: SourceSpan) -> Resolution<'e> {
+    match (&end.element, end.port) {
+        (Some(_), _) => Resolution::Unread,
+        (None, None) => Resolution::Port {
             end: ConnectEnd {
                 at: EndAt::Own,
                 port: identifier(&port.name),
             },
             direction: Some(port.direction),
         },
-        (Some(port), _, Some(sub)) => Resolution::Port {
-            direction: sub_target(place, sub).and_then(|target| port_direction(target, port)),
-            end: ConnectEnd {
-                at: match shape.element {
-                    None => EndAt::Sub(identifier(shape.root)),
-                    Some(element) => EndAt::Element(identifier(shape.root), element),
-                },
-                port: identifier(port),
-            },
-        },
-        (_, Some(_), _) | (None, None, Some(_)) => Resolution::Unread,
-        (_, None, None) if template_cell_type(template, shape.root).is_some() => {
-            Resolution::InCell {
-                root: shape.root,
-                span: expr.span,
-            }
-        }
-        (_, None, None) => Resolution::NamesNothing {
-            root: shape.root,
-            span: expr.span,
+        (None, Some(_)) => Resolution::NotAPort {
+            is: NonPort::PortMember { port: end.root },
+            end,
+            span,
         },
     }
 }
 
-/// The template of the definition `sub` instantiates, or a keyed sub's
-/// element, resolved in `place`'s module.
-fn sub_target<'m>(
-    place: &Place<'_, 'm>,
-    sub: &reify_compiler::SubComponentDecl,
-) -> Option<&'m TopologyTemplate> {
+/// The end `end`, rooted at a sub written once for each of `subs`: a port
+/// when any of their definitions declares it, unchecked when one does not
+/// resolve, and otherwise refused.
+fn sub_end<'e>(
+    end: EndShape<'e>,
+    subs: &[&SubComponentDecl],
+    place: &Place<'_, '_>,
+    span: SourceSpan,
+) -> Resolution<'e> {
+    let Some(port) = end.port else {
+        return Resolution::NotAPort {
+            end,
+            is: NonPort::Place,
+            span,
+        };
+    };
+    let targets: Vec<Option<SubTarget<'_>>> =
+        subs.iter().map(|sub| sub_target(place, sub)).collect();
+    let directions: Vec<Option<PortDirection>> = targets
+        .iter()
+        .map(|target| {
+            target
+                .as_ref()
+                .and_then(|target| port_direction(target.template, port))
+        })
+        .collect();
+    let unresolved = targets.iter().any(Option::is_none);
+    if directions.iter().any(Option::is_some) || unresolved {
+        return Resolution::Port {
+            direction: agreed(&directions),
+            end: ConnectEnd {
+                at: end.at(),
+                port: identifier(port),
+            },
+        };
+    }
+    let resolved: Vec<SubTarget<'_>> = targets.into_iter().flatten().collect();
+    match resolved
+        .iter()
+        .find(|target| declares(target.template, port))
+    {
+        Some(target) => Resolution::NotAPort {
+            end,
+            is: NonPort::DefinitionMember {
+                definition: target.name.clone(),
+            },
+            span,
+        },
+        None => Resolution::Undeclared {
+            end,
+            definitions: distinct_names(resolved),
+            span,
+        },
+    }
+}
+
+/// The one direction every entry of `directions` declares; `None` when any
+/// is unseen or two differ.
+fn agreed(directions: &[Option<PortDirection>]) -> Option<PortDirection> {
+    let (first, rest) = directions.split_first()?;
+    rest.iter()
+        .all(|direction| direction == first)
+        .then_some(*first)
+        .flatten()
+}
+
+fn distinct_names(targets: Vec<SubTarget<'_>>) -> Vec<DefinitionName> {
+    let mut names: Vec<DefinitionName> = Vec::new();
+    for target in targets {
+        if !names.contains(&target.name) {
+            names.push(target.name);
+        }
+    }
+    names
+}
+
+/// The definition `sub` instantiates, or a keyed sub's element, resolved in
+/// `place`'s module.
+fn sub_target<'m>(place: &Place<'_, 'm>, sub: &SubComponentDecl) -> Option<SubTarget<'m>> {
     let written = match sub.type_args.first() {
         Some(Type::StructureRef(element)) => element.as_str(),
         _ => sub.structure_name.as_str(),
@@ -372,7 +498,6 @@ fn sub_target<'m>(
         .module
         .sub_target(written)
         .or_else(|| place.module.sub_target(&sub.structure_name))
-        .map(|target| target.template)
 }
 
 fn port_direction(template: &TopologyTemplate, port: &str) -> Option<PortDirection> {
@@ -384,8 +509,8 @@ fn port_direction(template: &TopologyTemplate, port: &str) -> Option<PortDirecti
 }
 
 /// The errors `ends` give, as `written` places them: the ends held in cells
-/// in one diagnostic, then one per end that names nothing or is reached
-/// through the writer.
+/// in one diagnostic, then one per end that names nothing, is reached
+/// through the writer, or is no port.
 fn refusals(ends: &[Resolution<'_>; 2], written: &ConnectWritten<'_, '_>) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     let in_cells: Vec<(&str, SourceSpan)> = ends
@@ -398,33 +523,92 @@ fn refusals(ends: &[Resolution<'_>; 2], written: &ConnectWritten<'_, '_>) -> Vec
     if !in_cells.is_empty() {
         found.push(held_in_cells(&in_cells));
     }
-    for end in ends {
-        match end {
-            Resolution::NamesNothing { root, span } => found.push(
-                Diagnostic::error(format!(
-                    "in `{}`: a connect end names `{root}`, which is no member",
-                    written.declarer.name().as_str()
-                ))
-                .with_code(DiagnosticCode::StructureMemberNotFound)
-                .with_label(DiagnosticLabel::new(*span, "this end")),
-            ),
-            Resolution::ThroughWriter { root, span } => {
-                let sub = written.braces_of.unwrap_or_default();
-                found.push(
-                    Diagnostic::error(format!(
-                        "a connect written in the braces of `{sub}` must join ports of `{sub}` \
-                         or of its subs or elements; `self.{root}` is reached through `self`; \
-                         write the connect in `{}`",
-                        written.declarer.name().as_str()
-                    ))
-                    .with_code(DiagnosticCode::ConnectEndOutsideDeclarer)
-                    .with_label(DiagnosticLabel::new(*span, "this end")),
-                );
-            }
-            Resolution::Port { .. } | Resolution::Unread | Resolution::InCell { .. } => {}
-        }
-    }
+    found.extend(ends.iter().filter_map(|end| refusal(end, written)));
     found
+}
+
+/// The error the one end `end` gives on its own, if any.
+fn refusal(end: &Resolution<'_>, written: &ConnectWritten<'_, '_>) -> Option<Diagnostic> {
+    let declarer = written.declarer.name().as_str();
+    let (message, code, span) = match end {
+        Resolution::NamesNothing { root, span } => (
+            format!("in `{declarer}`: a connect end names `{root}`, which is no member"),
+            DiagnosticCode::StructureMemberNotFound,
+            *span,
+        ),
+        Resolution::ThroughWriter { root, span } => {
+            let sub = written.braces_of.unwrap_or_default();
+            (
+                format!(
+                    "a connect written in the braces of `{sub}` must join ports of `{sub}` or of \
+                     its subs or elements; `self.{root}` is reached through `self`; write the \
+                     connect in `{declarer}`"
+                ),
+                DiagnosticCode::ConnectEndOutsideDeclarer,
+                *span,
+            )
+        }
+        Resolution::NotAPort { end, is, span } => (
+            format!(
+                "a connect end must be a port of this instance or of one of its subs or \
+                 elements; `{end}` is {}, not a port",
+                what_it_is(end, is)
+            ),
+            DiagnosticCode::ConnectEndNotAPort,
+            *span,
+        ),
+        Resolution::Undeclared {
+            end,
+            definitions,
+            span,
+        } => (
+            undeclared_message(declarer, end, definitions),
+            DiagnosticCode::StructureMemberNotFound,
+            *span,
+        ),
+        Resolution::Port { .. } | Resolution::Unread | Resolution::InCell { .. } => return None,
+    };
+    Some(
+        Diagnostic::error(message)
+            .with_code(code)
+            .with_label(DiagnosticLabel::new(span, "this end")),
+    )
+}
+
+/// What the end `end`, which `is` no port, names, in words.
+fn what_it_is(end: &EndShape<'_>, is: &NonPort<'_>) -> String {
+    match (is, &end.element) {
+        (NonPort::Place, None) => "a sub".to_owned(),
+        (NonPort::Place, Some(_)) => format!("an element of `{}`", end.root),
+        (NonPort::PortMember { port }, _) => format!("a member of the port `{port}`"),
+        (NonPort::DefinitionMember { definition }, _) => {
+            format!("a member of `{}`", definition.name().as_str())
+        }
+        (NonPort::OwnMember, _) => "a member of this instance".to_owned(),
+    }
+}
+
+/// The message for the end `end`, written in `declarer`, whose member none
+/// of its sub's `definitions` declares.
+fn undeclared_message(
+    declarer: &str,
+    end: &EndShape<'_>,
+    definitions: &[DefinitionName],
+) -> String {
+    let member = end.port.unwrap_or_default();
+    let sub = end.root;
+    let named: Vec<String> = definitions
+        .iter()
+        .map(|definition| format!("`{}`", definition.name().as_str()))
+        .collect();
+    let which = match named.as_slice() {
+        [one] => format!("which {one}, the definition of the sub `{sub}`, does not declare"),
+        several => format!(
+            "which none of {}, the definitions of the sub `{sub}`, declares",
+            several.join(", ")
+        ),
+    };
+    format!("in `{declarer}`: the connect end `{end}` names `{member}`, {which}")
 }
 
 /// The one error for a connect whose ends `in_cells`, each a root and where

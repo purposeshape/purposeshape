@@ -5769,6 +5769,20 @@ pub enum DiagnosticCode {
     /// Severity: Error.
     ConnectEndOutsideDeclarer,
     /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; design decision 9).
+    ///
+    /// Emitted when an end of a `connect` names a place, or a member of one,
+    /// that is not a port: a sub or element written without its port, a
+    /// member of a port, or a member of a sub's definition that is not a
+    /// port. An end rooted at a value held in a cell is
+    /// `ConnectEndNotAPlace`.
+    ///
+    /// Canonical message: ``"a connect end must be a port of this instance or of
+    /// one of its subs or elements; `<end>` is <what it is>, not a port"``.
+    ///
+    /// Severity: Error.
+    ConnectEndNotAPort,
+    /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
     /// Emitted when a guard's condition reads the very member it guards. A
