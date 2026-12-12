@@ -1,10 +1,11 @@
 //! The constant kind: a node that answers a value, a failure or absent
 //! held in its own declaration, and declares children as that value does.
 //! The edited snapshots of `sequences::edited_snapshot` hold each place a
-//! trial supposes as one, with the supposed outcome. It is a kind of its
-//! own, as the probe is (PRD 5.4): no generated design holds one, so it is
-//! in no list of toy kinds and the reference interpreter has no meaning
-//! for it.
+//! trial supposes as one, with the supposed outcome, and the answer of a
+//! view-opener an enclosing opener took in, which stays under its trials
+//! (the answer that stays). It is a kind of its own, as the probe is (PRD
+//! 5.4): no generated design holds one, so it is in no list of toy kinds
+//! and the reference interpreter has no meaning for it.
 
 use std::marker::PhantomData;
 
@@ -13,7 +14,7 @@ use reify_eval_core::{
     Step, Value,
 };
 
-use crate::toy::{self, Collection, Contented, Elements, Members, Scope};
+use crate::toy::{self, Collection, Contented, Elements, Members, Scope, Solution};
 
 /// A value a constant can hold, with the id of the constant kind that
 /// holds it and the children it declares as a node's value.
@@ -37,6 +38,11 @@ impl ConstantValue for i64 {
 
 impl ConstantValue for bool {
     const KIND: KindId = KindId("toy.constant.flag");
+}
+
+/// A toy solve's answer, which declares no children.
+impl ConstantValue for Solution {
+    const KIND: KindId = KindId("toy.constant.solution");
 }
 
 /// Members, declaring as a scope's value does.
@@ -125,13 +131,14 @@ pub fn constant_failure(failure: Failure) -> Declaration {
         .bind("failure", Binding::Constant(toy::input_of(failure)))
 }
 
-/// `builder` with the four constant kinds.
+/// `builder` with the five constant kinds.
 pub fn with_constants(builder: Builder) -> Builder {
     builder
         .kind::<Constant<i64>>()
         .and_then(|builder| builder.kind::<Constant<bool>>())
         .and_then(|builder| builder.kind::<Constant<Members>>())
         .and_then(|builder| builder.kind::<Constant<Elements>>())
+        .and_then(|builder| builder.kind::<Constant<Solution>>())
         .expect("the constant kinds' ids are distinct from every other kind's")
 }
 
