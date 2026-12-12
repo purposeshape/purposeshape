@@ -38,6 +38,7 @@ pub(crate) mod session;
 mod shrink;
 pub(crate) mod single_view_reads;
 mod solve_draws;
+mod three_level_draws;
 mod trials_rested_on;
 pub(crate) mod under_r;
 mod unfinished_shapes;
