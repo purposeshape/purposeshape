@@ -2,15 +2,19 @@
 """
 test_lane_lock_probe.py — stdlib unittest for scripts/lib_lane_lock.sh.
 
-The lib is the SINGLE tri-state warm-lane lock probe shared by
-scripts/warm-lane-audit.sh (`_probe_live`) and scripts/warm-lane-lock-guard.sh
-(`_probe`). It answers one question — does an exclusive holder occupy this
-lane's lock inode — in three states, IDLE / BUSY / UNMEASURABLE, and carries
-NO fail direction: each caller maps UNMEASURABLE its own way (the guard fails
-OPEN, the audit fails CLOSED). The reasoning lives in
-docs/design/merge-verify-lane-dispatch-seam.md §3.
+The lib owns the per-lane warm-lane mutex, `<lane_dir>.lock`: the path
+derivation (lane_lock_path), the exclusive acquire/release on one fixed FD
+(lane_lock_acquire / lane_lock_release, LANE_LOCK_FD), the shared read-only
+probe (lane_lock_probe), and the held-assertion built on it
+(lane_lock_assert_held). Each function has its own TestCase below.
 
-This file therefore asserts the MEASUREMENT and the two invariants both callers
+The probe is shared by scripts/warm-lane-audit.sh (`_probe_live`) and
+scripts/warm-lane-lock-guard.sh (`_probe`). It answers one question — does an
+exclusive holder occupy this lane's lock inode — in three states,
+IDLE / BUSY / UNMEASURABLE, and carries NO fail direction: each caller maps
+UNMEASURABLE its own way (the guard fails OPEN, the audit fails CLOSED). The
+reasoning lives in docs/design/merge-verify-lane-dispatch-seam.md §3. The probe
+cases therefore assert the MEASUREMENT and the two invariants both callers
 share — A1 non-mutating, A2 shared/non-blocking/released-at-once — plus the
 tri-state discrimination itself. The per-caller fail directions are asserted in
 the callers' own suites (test_warm_lane_lock_guard.sh Block D,
@@ -61,31 +65,25 @@ class ProbeResult:
         self.detail = detail
 
 
-class LaneLockProbeTestCase(unittest.TestCase):
+def run_lib(script, *args, bash="bash", env=None):
+    """Run `script` in a fresh bash that has sourced the lib under errexit.
+
+    `$1` is the lib; `args` follow as `$2`, `$3`, ...
+    """
+    return subprocess.run(
+        [bash, "-c", f"{_PREAMBLE} {script}", "_", str(LIB_PATH),
+         *(str(a) for a in args)],
+        capture_output=True, text=True, check=False, env=env,
+    )
+
+
+class LaneLockFixtures(unittest.TestCase):
+    """Shared fixtures; defines no tests of its own."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmpdir = Path(tmp.name)
-
-    # ── fixture helpers ──────────────────────────────────────────────────
-    def probe(self, lock_path, flock_bin="flock"):
-        """Drive lane_lock_probe in a fresh bash, returning a ProbeResult.
-
-        flock_bin=None omits the second argument entirely, exercising the
-        documented default.
-        """
-        if flock_bin is None:
-            script = f'{_PREAMBLE} lane_lock_probe "$2"; {_EPILOGUE}'
-            argv = ["bash", "-c", script, "_", str(LIB_PATH), str(lock_path)]
-        else:
-            script = f'{_PREAMBLE} lane_lock_probe "$2" "$3"; {_EPILOGUE}'
-            argv = [
-                "bash", "-c", script, "_",
-                str(LIB_PATH), str(lock_path), str(flock_bin),
-            ]
-        return ProbeResult(
-            subprocess.run(argv, capture_output=True, text=True, check=False)
-        )
 
     def make_lock(self, name="lane.lock", content="") -> Path:
         lock = self.tmpdir / name
@@ -118,6 +116,28 @@ class LaneLockProbeTestCase(unittest.TestCase):
         stub.write_text(f"#!/usr/bin/env bash\nexit {exit_code}\n")
         stub.chmod(0o755)
         return stub
+
+
+class LaneLockProbeTestCase(LaneLockFixtures):
+    # ── fixture helpers ──────────────────────────────────────────────────
+    def probe(self, lock_path, flock_bin="flock"):
+        """Drive lane_lock_probe in a fresh bash, returning a ProbeResult.
+
+        flock_bin=None omits the second argument entirely, exercising the
+        documented default.
+        """
+        if flock_bin is None:
+            script = f'{_PREAMBLE} lane_lock_probe "$2"; {_EPILOGUE}'
+            argv = ["bash", "-c", script, "_", str(LIB_PATH), str(lock_path)]
+        else:
+            script = f'{_PREAMBLE} lane_lock_probe "$2" "$3"; {_EPILOGUE}'
+            argv = [
+                "bash", "-c", script, "_",
+                str(LIB_PATH), str(lock_path), str(flock_bin),
+            ]
+        return ProbeResult(
+            subprocess.run(argv, capture_output=True, text=True, check=False)
+        )
 
     def assertProbe(self, result: ProbeResult, expected_state: str):
         self.assertEqual(
@@ -281,6 +301,43 @@ class LaneLockProbeTestCase(unittest.TestCase):
         )
         self.assertEqual(0, out.returncode, out.stderr)
         self.assertEqual(IDLE, out.stdout.partition("\n")[0])
+
+
+class LaneLockPathTestCase(LaneLockFixtures):
+    """lane_lock_path, the one reify-side derivation of a lane's lock path,
+    and LANE_LOCK_FD, the one FD every acquirer holds it on."""
+
+    def lock_path_of(self, lane_dir):
+        result = run_lib('lane_lock_path "$2"', lane_dir)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_l1_lock_is_the_lanes_sibling(self):
+        self.assertEqual("/x/y/_lane-3.lock\n", self.lock_path_of("/x/y/_lane-3"))
+
+    def test_l2_a_trailing_slash_still_names_the_sibling(self):
+        # Never a path INSIDE the lane: `<lane>/.lock` would be wiped by the
+        # very reseed the lock exists to serialise.
+        self.assertEqual("/x/y/_lane-3.lock\n", self.lock_path_of("/x/y/_lane-3/"))
+
+    def test_l3_byte_parity_with_dark_factory_lane_lock_path(self):
+        # dark-factory verify_cancel.py::lane_lock_path is
+        # `lane_dir.with_name(lane_dir.name + '.lock')`; both sides must name
+        # the same inode or the mutex is two mutexes.
+        for lane_dir in (
+            "/home/u/src/warm-lanes/worktrees/_lane-37",
+            "/srv/pool/_merge-verify",
+            "/srv/pool/lane.v2",
+            "rel/worktrees/_lane-9",
+        ):
+            with self.subTest(lane_dir=lane_dir):
+                reference = str(Path(lane_dir).with_name(Path(lane_dir).name + ".lock"))
+                self.assertEqual(reference + "\n", self.lock_path_of(lane_dir))
+
+    def test_l4_lane_lock_fd_is_8(self):
+        result = run_lib('printf "%s" "$LANE_LOCK_FD"')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("8", result.stdout)
 
 
 if __name__ == "__main__":
