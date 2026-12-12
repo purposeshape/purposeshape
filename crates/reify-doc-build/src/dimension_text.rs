@@ -67,7 +67,9 @@ pub(crate) fn dimension_of(ty: &Type) -> Option<String> {
 }
 
 /// Positive-exponent bases, then ` / ` and the negative-exponent bases, each
-/// group joined by ` · ` in [`BASE_DIMENSION_WORDS`] order.
+/// group joined by ` · ` in [`BASE_DIMENSION_WORDS`] order.  A denominator of
+/// more than one factor, and a fractional exponent, are parenthesised (e.g.
+/// `"mass / (length^(1/2) · time^2)"`), as ISO 80000-1 requires of a solidus.
 fn in_words(dimension: &DimensionVector) -> String {
     let mut numerator = Vec::new();
     let mut denominator = Vec::new();
@@ -90,10 +92,10 @@ fn in_words(dimension: &DimensionVector) -> String {
     } else {
         numerator.join(" · ")
     };
-    if denominator.is_empty() {
-        above
-    } else {
-        format!("{above} / {}", denominator.join(" · "))
+    match denominator.as_slice() {
+        [] => above,
+        [single] => format!("{above} / {single}"),
+        several => format!("{above} / ({})", several.join(" · ")),
     }
 }
 
@@ -109,8 +111,10 @@ fn exponent_on(dimension: &DimensionVector, basis: &DimensionVector) -> Rational
 fn power(word: &str, exponent: Rational) -> String {
     if exponent == Rational::ONE {
         word.to_string()
-    } else {
+    } else if exponent.is_integer() {
         format!("{word}^{exponent}")
+    } else {
+        format!("{word}^({exponent})")
     }
 }
 
@@ -156,11 +160,19 @@ mod tests {
     }
 
     #[test]
-    fn a_rational_exponent_renders_through_rational_display() {
+    fn a_multi_factor_denominator_is_parenthesised() {
+        assert_eq!(
+            rendered(&scalar(DimensionVector::PRESSURE)).as_deref(),
+            Some("mass / (length · time^2)")
+        );
+    }
+
+    #[test]
+    fn a_rational_exponent_is_parenthesised() {
         let half = Rational::new(1, 2);
         assert_eq!(
             rendered(&scalar(DimensionVector::FRACTURE_TOUGHNESS)),
-            Some(format!("mass / length^{half} · time^2"))
+            Some(format!("mass / (length^({half}) · time^2)"))
         );
         assert_eq!(half.to_string(), "1/2");
     }
@@ -212,7 +224,7 @@ mod tests {
         }
         assert_eq!(
             rendered(&Type::Option(Box::new(scalar(DimensionVector::PRESSURE)))).as_deref(),
-            Some("mass / length · time^2")
+            Some("mass / (length · time^2)")
         );
         assert_eq!(rendered(&Type::Option(Box::new(Type::Bool))), None);
     }

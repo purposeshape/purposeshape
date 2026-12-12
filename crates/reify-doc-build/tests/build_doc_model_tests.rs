@@ -1393,7 +1393,7 @@ fn wrapped_quantity_param_dimensions_come_from_the_quantity() {
         dimensions,
         vec![
             ("inertia", Some("length^2 · mass / angle^2")),
-            ("ex", Some("mass / length · time^2")),
+            ("ex", Some("mass / (length · time^2)")),
             ("centerline", Some("length")),
         ]
     );
