@@ -82,6 +82,7 @@ pub mod stdlib_loader;
 pub(crate) mod stdlib_topo;
 mod template_substitution;
 mod termination;
+mod trait_bounds;
 mod trait_contracts;
 mod trait_requirements;
 mod traits;
