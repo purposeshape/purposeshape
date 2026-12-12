@@ -5,21 +5,30 @@
 //! answers shares no view rule with the core, nor with the reference
 //! interpreter, which decides trials by the core's rule.
 //!
+//! A trial nested inside others is edited as its chain (`trial_tree`): each
+//! place any trial of the chain supposes, the innermost trial's outcome
+//! where several suppose one place, and each held opener, a view-opener an
+//! opener of the chain took in before opening its view, holding the answer
+//! it had where that opener ran (the answer that stays, `stayed`).
+//!
 //! The edit is made in place: a supposed place's declaration is replaced in
 //! the members input its parent scope or guard binds, or a root's in its
-//! root input. A place whose declaration has another source, as an element
-//! of a collection has, declines the edit, as do two supposed places whose
-//! parents bind one members input at one step. Whatever else reads an edited
-//! members input sees the edit too, so `single_view_reads` decides which
-//! reads of the trial the edited snapshot speaks for.
+//! root input; a held opener's likewise. A place whose declaration has
+//! another source, as an element of a collection has, declines the edit, as
+//! do two places whose parents bind one members input at one step. Whatever
+//! else reads an edited members input sees the edit too, so
+//! `single_view_reads` decides which reads of the trial the edited snapshot
+//! speaks for.
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_eval_core::{Core, Declaration, Input, InputKey, Step};
+use reify_eval_core::{Answer, Core, Declaration, Erased, Input, InputKey, Outcome, Step};
 
-use super::design::{Bind, Decl, Inputs, Key, ToyKind, Val, core_members, to_core};
+use super::design::{Bind, Decl, Inputs, Key, ModelPath, ToyKind, Val, core_members, to_core};
 use super::expected::{Expect, Out};
-use super::reference::Trial;
+use super::reference::{Reference, Trial};
+use super::trial_tree::Chain;
 use crate::constant::{constant_absent, constant_failure, constant_of, with_constants};
 use crate::probe::Probe;
 use crate::toy;
@@ -29,6 +38,15 @@ use crate::toy;
 pub struct EditedSnapshot {
     inputs: Vec<(InputKey, Input)>,
     replaced: BTreeMap<String, BTreeSet<Step>>,
+}
+
+/// One place an edited snapshot holds: the declaration its parent has as a
+/// trace worked it out, none where no read declared the parent, and the
+/// constant it holds.
+struct Edit<'a> {
+    place: &'a ModelPath,
+    parent: Option<&'a Decl>,
+    held: Declaration,
 }
 
 impl EditedSnapshot {
@@ -41,18 +59,76 @@ impl EditedSnapshot {
     /// its parent's members do not hold: no read of the trial reached a
     /// node there.
     pub fn of(snapshot: &Inputs, trial: &Trial) -> Option<Self> {
+        let edits = trial.supposing().map(|(place, outcome)| Edit {
+            place,
+            parent: parent_in(place, trial.reference()),
+            held: holding(outcome),
+        });
+        Self::in_place(snapshot, edits)
+    }
+
+    /// The edited snapshot of the innermost trial of `chain`, opened in the
+    /// snapshot of `snapshot`: each place a trial of the chain supposes,
+    /// its parent as that trial's reference declared it, the innermost
+    /// trial's outcome where several suppose one place; and each opener
+    /// `held`, at the declaration given, its parent as the nearest
+    /// reference of the chain outward from the innermost trial declared it.
+    /// Declines as `of` does.
+    pub fn of_chain(
+        snapshot: &Inputs,
+        chain: &Chain,
+        held: &[(ModelPath, Declaration)],
+    ) -> Option<Self> {
+        let outward: Vec<&Reference> = chain
+            .links()
+            .iter()
+            .rev()
+            .map(|link| link.trial.reference())
+            .chain([chain.ran_in(0)])
+            .collect();
+        let mut edits = BTreeMap::new();
+        for (opener, answer) in held {
+            let parent = outward
+                .iter()
+                .find_map(|reference| parent_in(opener, reference));
+            let edit = Edit {
+                place: opener,
+                parent,
+                held: answer.clone(),
+            };
+            edits.insert(opener, edit);
+        }
+        for link in chain.links() {
+            for (place, outcome) in link.trial.supposing() {
+                let edit = Edit {
+                    place,
+                    parent: parent_in(place, link.trial.reference()),
+                    held: holding(outcome),
+                };
+                edits.insert(place, edit);
+            }
+        }
+        Self::in_place(snapshot, edits.into_values())
+    }
+
+    /// `snapshot` with each of `edits` made in place, one place each.
+    fn in_place<'a>(snapshot: &Inputs, edits: impl IntoIterator<Item = Edit<'a>>) -> Option<Self> {
         let mut roots = BTreeMap::new();
-        let mut edits: BTreeMap<&String, BTreeMap<Step, Declaration>> = BTreeMap::new();
-        for (place, outcome) in trial.supposing() {
-            let held = holding(outcome);
-            let Some((parent, step)) = place.parent() else {
+        let mut steps: BTreeMap<&String, BTreeMap<Step, Declaration>> = BTreeMap::new();
+        for Edit {
+            place,
+            parent,
+            held,
+        } in edits
+        {
+            let Some((_, step)) = place.parent() else {
                 let key = Key::Root(place.root.clone());
                 if matches!(snapshot.get(&key), Some(Val::Decl(_))) {
                     roots.insert(key, held);
                 }
                 continue;
             };
-            let Some(parent) = trial.reference().declared(&parent) else {
+            let Some(parent) = parent else {
                 continue;
             };
             let name = members_input(parent)?;
@@ -62,19 +138,19 @@ impl EditedSnapshot {
             if !members.contains_key(step) {
                 continue;
             }
-            let shared = edits.entry(name).or_default().insert(step.clone(), held);
+            let shared = steps.entry(name).or_default().insert(step.clone(), held);
             if shared.is_some() {
                 return None;
             }
         }
-        let replaced = edits
+        let replaced = steps
             .iter()
             .map(|(name, held)| (String::clone(name), held.keys().cloned().collect()))
             .collect();
         let edited = |key: &Key, value: &Val| match (key, value) {
             (Key::Root(_), _) => roots.get(key).cloned().map(toy::input_of),
             (Key::Named(name), Val::Members(members)) => {
-                let held = edits.get(name)?;
+                let held = steps.get(name)?;
                 let mut members = core_members(members);
                 members.extend(held.iter().map(|(step, held)| (step.clone(), held.clone())));
                 Some(toy::input_of(toy::Members(members)))
@@ -100,6 +176,32 @@ impl EditedSnapshot {
     /// replaced.
     pub fn replaced(&self) -> &BTreeMap<String, BTreeSet<Step>> {
         &self.replaced
+    }
+}
+
+/// The declaration of the parent of `place`, as `reference` worked it out;
+/// none for a root, or where no read there declared a node at the parent.
+fn parent_in<'a>(place: &ModelPath, reference: &'a Reference) -> Option<&'a Decl> {
+    let (parent, _) = place.parent()?;
+    reference.declared(&parent)
+}
+
+/// What an edited snapshot holds of a view-opener's `answer` where an
+/// enclosing opener took it in: a solution, absent or a failure, as a
+/// constant. None for any other value: a probe's log stays nowhere, since
+/// no generated design takes one in.
+pub fn stayed(answer: Answer<Erased>) -> Option<Declaration> {
+    match answer {
+        Answer::Final(Outcome::Value(value)) => {
+            let value: &dyn Any = &*value;
+            value
+                .downcast_ref::<toy::Solution>()
+                .cloned()
+                .map(constant_of)
+        }
+        Answer::Final(Outcome::Absent) => Some(constant_absent()),
+        Answer::Final(Outcome::Failure(failure)) => Some(constant_failure(failure)),
+        Answer::Pending(_) => None,
     }
 }
 
@@ -395,7 +497,11 @@ mod tests {
             let [n, n2] = answers(&edited, &[at(&["n"]), n2()])
                 .try_into()
                 .expect("two paths asked");
-            assert_eq!(toy::value_of::<i64>(n), 1, "the probe's trial supposes n = 1");
+            assert_eq!(
+                toy::value_of::<i64>(n),
+                1,
+                "the probe's trial supposes n = 1"
+            );
             assert_eq!(toy::value_of::<i64>(n2), n2_supposed);
         }
     }
@@ -444,8 +550,8 @@ mod tests {
         let under_s = chains_of(&reference, &[at(&["p"]), at(&["g", "s"])]);
         assert_eq!(under_s.len(), 2, "s tries y = 1, then 3, which holds");
         for (chain, y_supposed) in under_s.iter().zip([1, 3]) {
-            let edited = EditedSnapshot::of_chain(&design, chain, &[])
-                .expect("f and g/y are members");
+            let edited =
+                EditedSnapshot::of_chain(&design, chain, &[]).expect("f and g/y are members");
             assert_eq!(
                 *edited.replaced(),
                 replaced([("g.m", &["y"]), ("r.m", &["f"])])
@@ -496,7 +602,10 @@ mod tests {
             [
                 ("n", cell([input("n0")])),
                 ("list", collection(read(&["n"]), input("elem"))),
-                ("p", probe(input("problem"), [read(&["n"])], [declarer(element)])),
+                (
+                    "p",
+                    probe(input("problem"), [read(&["n"])], [declarer(element)]),
+                ),
             ],
             [
                 (named("n0"), int(2)),
