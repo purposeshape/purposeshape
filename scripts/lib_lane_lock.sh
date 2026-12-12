@@ -50,6 +50,16 @@
 #       Never aborts a `set -e` caller. Each caller maps the rc onto its OWN
 #       exit contract (seed's 75/77 refusal, thin's 75, gc's preserve).
 #
+#   lane_lock_release
+#       Drops the lock lane_lock_acquire took IN THIS SHELL: `flock -u 8`,
+#       which unlocks the whole open file description (so every dup a forked
+#       child still holds lets go too), then closes FD 8. A no-op when this
+#       shell ($BASHPID) did not acquire through the lib: nothing held, already
+#       released, a subshell of the acquirer, or a lock inherited from a
+#       caller. Keys ONLY on the lib-private owner record, never on FD 8's
+#       state or the lock's. Always returns 0, so it is safe inside an EXIT
+#       trap under `set -e`. Why it exists: LANE-LOCK RELEASE CONTRACT below.
+#
 #   lane_lock_probe <lock_path> [<flock_bin>]
 #       Takes a non-blocking SHARED flock on an EXISTING lock file and reports
 #       whether an exclusive holder occupies it. flock_bin defaults to `flock`.
@@ -103,6 +113,85 @@
 # sites acquire this inode family is seam doc §1's to state, and it has already
 # moved once (four -> five); nothing here tracks it, so there is no number in
 # this probe that CAN drift from a consumer's header.
+#
+# ══ LANE-LOCK RELEASE CONTRACT (task #5705) ══════════════════════════════════
+#
+# THIS BLOCK IS THE SINGLE SOURCE OF TRUTH for the mechanism and for the
+# measured rates. Every other site that touches the lane lock's release (the
+# callers' headers and help text, seed's detached background jobs,
+# tests/infra/test_seed_lane_lock_release_soak.sh, tests/infra/README.md)
+# carries a ONE-LINE POINTER here, never a copy of the argument or of the
+# numbers, so re-measuring (which the soak harness exists to make easy) edits
+# one place (the house G7 no-lockstep-duplication rule).
+#
+# WHY AN EXPLICIT LOCK_UN AND NOT JUST PROCESS EXIT / `exec 8>&-`: a flock is
+# attached to the OPEN FILE DESCRIPTION, not to the descriptor. seed's
+# detached background jobs (the orphan sweep and the reseed-trash rm) close
+# every inherited descriptor, INCLUDING the lane lock's, via seed-warm-lane.sh's
+# `_close_inherited_fds` in the forked CHILD, AFTER the fork, so between fork()
+# and that close the child holds a dup of this very OFD and the exclusive lock
+# is STILL HELD, even once the acquiring process has exited. A consumer probing
+# the instant seed exits then sees a held lock, and acquire_lane's default is a
+# non-blocking `flock -n` (refusing with seed's LANE_LOCK_REFUSAL_RC: 75
+# EX_TEMPFAIL by default, 77 under --distinct-lock-refusal-rc), so it is
+# spuriously refused. The refusal is spurious EITHER WAY: #5568's rc only makes
+# a real refusal legible, it does not make this window benign. `flock -u` on
+# any descriptor referring to the OFD drops the lock for every process holding
+# a dup, which closes the window; closing our own descriptor provably does not.
+# Measured on a 32-core host under 24 busy-spin workers, when seed still held
+# the lock on FD 9 (the FD number does not enter the mechanism), held-after-exit
+# over 200 trials: the child's close alone 16/200, plus the parent's close
+# 14/200, plus the parent's `flock -u` 0/200.
+#
+# WHY AN EXIT TRAP AND NOT A STATEMENT AT THE SUCCESS TAIL: a tail statement is
+# unreachable the moment the caller aborts after acquiring. In seed, the hard
+# reflink error, the same-FS check, and every `set -euo pipefail` abort in the
+# mid-run find walks / the _assert_delta_newer_than_build_outputs
+# post-condition are all DOWNSTREAM of the orphan sweep that has already forked
+# a detached child, so they carry the identical race.
+# (test_seed_warm_lane.sh Q4e pins that failure-path coverage.)
+#
+# SIGNAL COVERAGE, i.e. what "every exit path" does and does not include: an
+# EXIT trap covers signal death too, for TERM/INT/HUP. That is bash's
+# documented termsig_handler behaviour: on a terminating signal bash runs the
+# EXIT trap FIRST and only then re-raises the signal against itself, so the
+# exit status stays signal-accurate. Measured directly against this release
+# shape (parent holds the lock, a live child holds a dup of the OFD and never
+# closes it, probe fires after the parent is gone), for both a
+# foreground-child and a builtin-loop victim: TERM -> trap ran, rc 143, lock
+# FREE; INT -> trap ran, rc 130, lock FREE; HUP -> trap ran, rc 129, lock FREE;
+# KILL -> trap did NOT run, lock HELD. So SIGKILL is the ONE uncovered case,
+# and it is uncoverable in principle: no userspace release can run. Its
+# residual exposure is the same fork window described above and no wider: the
+# kernel closes FD 8, and only a detached child forked microseconds earlier can
+# still be holding a dup; in the dominant real shapes (systemd stop, an
+# orchestrator tearing down a cgroup, Ctrl-C on a pipeline) the signal reaches
+# the whole process group, so that child dies with us.
+# REJECTED ALTERNATIVE: `trap <release> EXIT INT TERM HUP` explicitly. It is
+# redundant given the above, and it would be actively harmful. Installing a
+# handler for a terminating signal switches bash from "die now" to its
+# DEFERRED-trap semantics (a trapped signal received while a foreground
+# command runs is not delivered until that command completes), so a SIGTERM
+# arriving during seed's multi-GB `cp -a` clone or a whole-tree `find` walk
+# would be ignored for the duration, blowing through an orchestrator stop
+# window that today kills seed promptly.
+#
+# WHY THE TRAP IS INSTALLED ONLY ON THE ACQUIRE PATH, AND WHY RELEASE KEYS
+# ONLY ON THE OWNER RECORD (R7 M1): a caller that lets the lib acquire installs
+# its EXIT trap ONLY in the branch where lane_lock_acquire returned 0, never
+# under --assume-lane-lock-held. On that path FD 8 is INHERITED from the caller
+# (thin --reseed, warm-lane-gc.sh reclaim): an unguarded `flock -u 8` would
+# release the CALLER's lock, strictly worse than the bug being fixed. The
+# acquire-path-only trap makes that structurally impossible (on the
+# inheritance path the trap does not exist at all; test_seed_warm_lane.sh Q7b
+# pins it), and lane_lock_release's owner check is the redundant second guard:
+# it keys on the lib-private, non-exported $BASHPID record, never on FD 8 being
+# open or locked, because an inherited FD 8 is both.
+#
+# Ordering note: lane_lock_acquire closes FD 8 itself on every failure, and a
+# refusing caller exits before installing its trap, so a refusal never reaches
+# the trap and nothing is closed twice.
+# ═════════════════════════════════════════════════════════════════════════════
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_LIB_LANE_LOCK_SH_SOURCED:-}" = "1" ]; then
@@ -194,6 +283,22 @@ lane_lock_acquire() {
 
     _REIFY_LANE_LOCK_OWNER_PID="$BASHPID"
     _REIFY_LANE_LOCK_HELD_PATH="$lock"
+    return 0
+}
+
+lane_lock_release() {
+    if [ -z "$_REIFY_LANE_LOCK_OWNER_PID" ] ||
+       [ "$_REIFY_LANE_LOCK_OWNER_PID" != "$BASHPID" ]; then
+        return 0
+    fi
+    # Every command is `|| true`-guarded: a failing command inside a caller's
+    # EXIT trap would abort the trap mid-way and lose the exit status. The
+    # close is deliberately NOT `exec 8>&- 2>/dev/null || true`: an `exec`
+    # carrying redirections and NO command applies them PERMANENTLY.
+    flock -u 8 2>/dev/null || true
+    exec 8>&- || true
+    _REIFY_LANE_LOCK_OWNER_PID=''
+    _REIFY_LANE_LOCK_HELD_PATH=''
     return 0
 }
 
