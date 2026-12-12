@@ -40,6 +40,7 @@ mod nested_views;
 mod outside;
 mod outside_kinds;
 mod previous;
+mod previous_questions;
 mod probe;
 mod reading;
 mod rested_on;
