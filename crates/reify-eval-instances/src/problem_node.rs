@@ -9,7 +9,9 @@
 //! unknown the member table marks unlisted (an `auto` written as an
 //! unanchored constructor call's, an applied constraint's or a purpose
 //! application's argument, or as a port's cell, the port's own unknown)
-//! answers `Unbuilt::Unknown`, and an unknown,
+//! answers `Unbuilt::Unknown`; a constraint a port's body writes, which no
+//! kind evaluates yet (#11763), answers what it answers itself,
+//! `no-kind-supplied`; and an unknown,
 //! constraint, objective or child at or below an alternative, which θ₂
 //! (#10648) builds, answers `no-kind-supplied` under a guard. A sub's
 //! `at auto` and a connector's `auto` arguments are listed, as the
@@ -49,6 +51,7 @@ use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::placement::{Placement, each_member};
+use crate::port;
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
     ProblemObjective, ProblemUnknown, UnknownAt,
@@ -63,7 +66,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -176,6 +179,13 @@ impl Listing<'_> {
             || child
             || connector.is_some()
             || !written.is_empty();
+        if let Some(failure) = member
+            .port
+            .as_ref()
+            .and_then(|body| port::unlisted_verdict(&body.cells))
+        {
+            return Err(failure);
+        }
         if listed && placement.in_alternative {
             return Err(InstanceFailure::NoKindSupplied {
                 member: member.kind,

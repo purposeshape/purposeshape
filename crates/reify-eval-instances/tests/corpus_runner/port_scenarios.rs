@@ -101,6 +101,27 @@ fn a_port_form_not_built_answers_no_kind_supplied_and_is_counted() {
     }
 }
 
+/// A verdict a port's body writes, with no unknown beside it, still
+/// refuses its declarer's problem, with what the verdict itself answers,
+/// rather than leaving it out of the list.
+#[test]
+fn a_verdict_in_a_port_body_refuses_its_declarers_problem() {
+    let source = vent_with_port("param d : Length = 1mm  constraint d > 0mm");
+    assert_in_both_orders(
+        &source,
+        "Asm",
+        &MemberKinds::built(),
+        None,
+        &[
+            (
+                "Asm.x.inlet/constraint[0]",
+                no_kind_supplied(MemberKind::Constraint),
+            ),
+            ("Asm.x/problem", no_kind_supplied(MemberKind::Constraint)),
+        ],
+    );
+}
+
 /// A port is no parameter, so its declarer's value has no field for it,
 /// and no sub, so its declarer's children list leaves it out.
 #[test]

@@ -158,6 +158,20 @@ impl PortGroup {
     }
 }
 
+/// What the first member giving a verdict in the port body `cells`
+/// answers, which no kind evaluates yet (#11763); `None` where the body
+/// writes none. Its declarer's problem is refused with it rather than
+/// listed without the verdict.
+pub(crate) fn unlisted_verdict(cells: &MemberTable) -> Option<InstanceFailure> {
+    let mut found = None;
+    each_written(cells, false, &mut |member, under_guard| {
+        if found.is_none() && member.kind.gives_verdict() {
+            found = Some(no_kind_supplied(member, under_guard));
+        }
+    });
+    found
+}
+
 /// Visits each member of `table`, in table order, with whether it is
 /// written under a guard: its own, or that of a group whose branch holds
 /// it, or `under_guard` for the whole table.
