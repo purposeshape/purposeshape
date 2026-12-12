@@ -1069,6 +1069,81 @@ fn type_param_default_names_prelude_structure_without_local_enum() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The rows the generic-enum guards below run: each names the GENERIC local
+/// `enum Opt` in a default.
+fn generic_opt_default_rows() -> Vec<DefaultRow> {
+    vec![
+        DefaultRow {
+            kind: DeclKind::TypeAlias,
+            name: "Picked",
+            decl: "type Picked<T = Opt> = T",
+        },
+        DefaultRow {
+            kind: DeclKind::Enum,
+            name: "Holder",
+            decl: "enum Holder<T = Opt> { H { v: T }, Empty }",
+        },
+    ]
+}
+
+/// A default naming a GENERIC local enum keeps the `StructureRef` fallback,
+/// whether or not the enum's own parameters have defaults. A bare `Type::Enum`
+/// would fill nothing and check no arity, so a declaration the direct spelling
+/// rejects would pass silently; filling the default at its use site is #5994's.
+#[test]
+fn type_param_default_naming_generic_local_enum_keeps_structure_ref() {
+    let prologues = [
+        (
+            "type_param_default_generic_enum",
+            "enum Opt<U> { Some1 { v: U }, None1 }",
+        ),
+        (
+            "type_param_default_defaulted_generic_enum",
+            "enum Opt<U = Length> { Some1 { v: U }, None1 }",
+        ),
+    ];
+    let failures: Vec<String> = prologues
+        .iter()
+        .flat_map(|(module_name, prologue)| {
+            default_mismatches(
+                module_name,
+                prologue,
+                &generic_opt_default_rows(),
+                &Type::StructureRef("Opt".to_string()),
+            )
+            .into_iter()
+            .map(move |failure| format!("`{prologue}`: {failure}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The leaf signal for a generic local enum: `param a : Picked`, filled from
+/// `<T = Opt>` where `enum Opt<U>` needs a type argument, is rejected, as the
+/// direct spelling `param a : Opt` is.
+#[test]
+fn alias_default_naming_generic_local_enum_is_rejected_like_the_direct_spelling() {
+    const PROLOGUE: &str = "enum Opt<U> { Some1 { v: U }, None1 }\n\ntype Picked<T = Opt> = T";
+    let spellings = [("via the alias default", "Picked"), ("directly", "Opt")];
+    let silent: Vec<String> = spellings
+        .iter()
+        .filter_map(|(label, annotation)| {
+            let source = format!(
+                "module test.generic_enum_default_rejected\n\n{PROLOGUE}\n\n\
+                 structure def S {{\n    param a : {annotation} = Some1 {{ v: 1mm }}\n}}\n"
+            );
+            let module = compile_source_with_stdlib(&source);
+            errors_only(&module).is_empty().then(|| {
+                format!(
+                    "`param a : {annotation}` ({label}) must draw an Error; got diagnostics {:?}",
+                    module.diagnostics
+                )
+            })
+        })
+        .collect();
+    assert!(silent.is_empty(), "{}", silent.join("\n"));
+}
+
 /// A sibling type parameter outranks a same-named local enum in a default, as a
 /// type parameter outranks the shadow in the resolver: `B = A` names the
 /// parameter `A`, so a bare `Pair` fills both from `A = Length`.

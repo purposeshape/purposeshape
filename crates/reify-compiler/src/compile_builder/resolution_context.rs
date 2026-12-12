@@ -57,7 +57,9 @@ pub(crate) fn resolution_context<'a>(
     // `Type::StructureRef(N)` (#6394; PRD docs/prds/v0_6/enum-shadow-coherence.md §2 R4,
     // §3 D1). It also covers the enum type-parameter heads, which `collect_decl_refs`
     // seeded without it and `relower_enum_type_params` lowers again under it (#6399).
-    // Interim policy: stdlib-namespace α #5493 folds this install into its
+    // The same guard installs the module's generic enums, which a type-parameter
+    // default does not lower to the shadowing enum (#6399; see
+    // `type_resolution::RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`). Interim policy: stdlib-namespace α #5493 folds this install into its
     // shared policy point (same PRD §3 D8, §5 C4).
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
@@ -68,8 +70,9 @@ pub(crate) fn resolution_context<'a>(
     // install: that set is a LAST-RESORT fallback consulted only after the
     // structure-name arm fails, whereas this one OVERRIDES that arm's result — they
     // are separate thread-locals and compose without interfering.
-    let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::new(
+    let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::with_generic_enums(
         crate::compile_builder::enums_phase::build_local_enum_shadow_set(&compile_ctx),
+        crate::compile_builder::enums_phase::build_generic_local_enum_set(&compile_ctx),
     );
     crate::compile_builder::enums_phase::relower_enum_type_params(
         &mut compile_ctx,

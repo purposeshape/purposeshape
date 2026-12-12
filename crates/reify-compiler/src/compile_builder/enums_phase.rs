@@ -368,6 +368,19 @@ pub(crate) fn build_local_enum_shadow_set(ctx: &CompilationCtx) -> HashSet<Strin
         .collect()
 }
 
+/// The names of the module-local enums that declare type parameters, installed
+/// beside the shadow set by
+/// [`crate::type_resolution::LocalEnumShadowScope::with_generic_enums`]. Final from
+/// `pre_pass::collect_decl_refs` onward, like the shadow set's inputs:
+/// [`relower_enum_type_params`] re-lowers a head's defaults, never its arity.
+pub(crate) fn build_generic_local_enum_set(ctx: &CompilationCtx) -> HashSet<String> {
+    ctx.enum_defs
+        .iter()
+        .filter(|e| !e.type_params.is_empty())
+        .map(|e| e.name.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::{ModulePath, Severity};
