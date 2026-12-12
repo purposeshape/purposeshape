@@ -143,19 +143,57 @@ enum Finding {
 }
 
 impl fmt::Display for Finding {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Finding::StaleRow { id, owner } => write!(
+                f,
+                "cell {id} now meets its expectation: delete the row \
+                 `\"{id}\" = {{ owner = \"{owner}\" }}` from {BASELINE_PATH}"
+            ),
+            Finding::Regression { id, misses, report } => write!(
+                f,
+                "cell {id} misses its expectation and has no row in known_failures.toml \
+                 (a cell outside the baseline must keep meeting it): {}\n{report}",
+                misses.join("; ")
+            ),
+        }
     }
 }
 
+const BASELINE_PATH: &str = "crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml";
+
 fn reconcile(baseline: &Baseline, outcomes: &BTreeMap<String, Outcome>) -> Vec<Finding> {
-    let _ = (baseline, outcomes);
-    Vec::new()
+    let finding = |(id, outcome): (&String, &Outcome)| match baseline.get(id) {
+        Some(row) if outcome.misses.is_empty() => Some(Finding::StaleRow {
+            id: id.clone(),
+            owner: row.owner.clone(),
+        }),
+        None if !outcome.misses.is_empty() => Some(Finding::Regression {
+            id: id.clone(),
+            misses: outcome.misses.clone(),
+            report: outcome.report.clone(),
+        }),
+        _ => None,
+    };
+    outcomes.iter().filter_map(finding).collect()
 }
 
 fn baseline_problems(cells: &BTreeMap<String, Cell>, baseline: &Baseline) -> Vec<String> {
-    let _ = (cells, baseline);
-    Vec::new()
+    let mut problems = Vec::new();
+    for (id, row) in baseline {
+        match cells.get(id) {
+            None => problems.push(format!("row {id:?}: no such cell in cells.toml")),
+            Some(cell) if cell.control => problems.push(format!(
+                "row {id:?}: a control never takes a baseline row; a failing control is a base regression"
+            )),
+            Some(_) => {}
+        }
+        let digits = row.owner.strip_prefix('#').unwrap_or_default();
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            problems.push(format!("row {id:?}: owner {:?} is not `#` and a task number", row.owner));
+        }
+    }
+    problems
 }
 
 fn expectation(text: &str) -> Expectation {
