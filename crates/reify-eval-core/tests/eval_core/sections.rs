@@ -466,10 +466,10 @@ impl Kind for HandleOnAbacus {
 }
 
 /// A box is held in the toy kernel, and a handle means something only in
-/// a resource of its type, so a section on another resource of the same
-/// core reads it as any code does.
+/// a resource of its type, so a section on a resource of another type is
+/// not refused it, whatever reach that resource is in.
 #[test]
-fn a_thing_held_in_one_resource_is_read_as_today_in_a_section_on_another_resource_of_the_core() {
+fn a_thing_held_in_the_toy_kernel_is_not_refused_in_a_section_on_another_resource_type() {
     let builder = toy::with_every_kind()
         .kind::<HandleOnAbacus>()
         .expect("distinct kinds");
