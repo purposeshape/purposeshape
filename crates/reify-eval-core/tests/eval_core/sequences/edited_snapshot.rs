@@ -144,8 +144,11 @@ mod tests {
 
     use super::super::design::*;
     use super::super::reference::{Reference, Trial};
+    use super::super::trial_tree::{Chain, chains};
+    use super::super::under_probe::{m, n2, p, s2, s3, three_views};
     use super::super::under_r::{at, probed, r, read};
-    use super::{EditedSnapshot, fresh_core};
+    use super::{EditedSnapshot, fresh_core, stayed};
+    use crate::constant::{constant_absent, constant_failure, constant_of};
     use crate::toy;
 
     /// The probe of the problem at "problem" over `unknowns`, reading
@@ -365,5 +368,216 @@ mod tests {
             .expect("two paths asked");
         assert!(absent(&none), "{none:?}");
         assert_eq!(toy::value_of::<i64>(over_n), 1);
+    }
+
+    /// The chains under the probe r/p whose openers are `openers`,
+    /// outermost first.
+    fn chains_of<'r>(reference: &'r Reference, openers: &[ModelPath]) -> Vec<Chain<'r>> {
+        chains(reference, &at(&["p"]))
+            .into_iter()
+            .filter(|chain| chain.links().iter().map(|link| link.opener).eq(openers))
+            .collect()
+    }
+
+    #[test]
+    fn a_chain_of_two_holds_what_each_of_its_trials_supposes() {
+        let design = three_views(false);
+        let reference = probed(&design, &p());
+        let under_s2 = chains_of(&reference, &[p(), s2()]);
+        assert_eq!(under_s2.len(), 3, "S2 tries n2 = 3, 2, 1");
+        for (chain, n2_supposed) in under_s2.iter().zip([3, 2, 1]) {
+            let edited = EditedSnapshot::of_chain(&design, chain, &[])
+                .expect("n and elems/[0]/n are members of scopes");
+            assert_eq!(
+                *edited.replaced(),
+                replaced([("group.m", &["n"]), ("r.m", &["n"])])
+            );
+            let [n, n2] = answers(&edited, &[at(&["n"]), n2()])
+                .try_into()
+                .expect("two paths asked");
+            assert_eq!(toy::value_of::<i64>(n), 1, "the probe's trial supposes n = 1");
+            assert_eq!(toy::value_of::<i64>(n2), n2_supposed);
+        }
+    }
+
+    /// Root scope r: f, a cell over "f0" = 0, and the guard g on f over
+    /// "g.m", whose members are y, a cell over the constant 9, the solve s
+    /// over y trying 1 then 3, and c = y - 2, its constraint; the probe p
+    /// over f and g/y, trying (true, 7), reads g/s, whose trials open
+    /// inside the probe's since the guard reads f.
+    fn solve_in_guard() -> Inputs {
+        r(
+            [
+                ("f", cell([input("f0")])),
+                ("g", guard(read(&["f"]), "g.m")),
+                ("p", probe_of(&[&["f"], &["g", "y"]], &[&["g", "s"]])),
+            ],
+            [
+                (named("f0"), int(0)),
+                (
+                    named("g.m"),
+                    members([
+                        (step("y"), cell([constant(int(9))])),
+                        (
+                            step("s"),
+                            solve(input("s.problem"), [read(&["y"])], [read(&["c"])]),
+                        ),
+                        (step("c"), cell([read(&["y"]), constant(int(-2))])),
+                    ]),
+                ),
+                (
+                    named("problem"),
+                    problem([vec![Part::Flag(true), Part::Int(7)]], 1),
+                ),
+                (
+                    named("s.problem"),
+                    problem([vec![Part::Int(1)], vec![Part::Int(3)]], 1),
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn where_two_links_suppose_one_place_the_inner_link_s_outcome_is_held() {
+        let design = solve_in_guard();
+        let reference = probed(&design, &at(&["p"]));
+        let under_s = chains_of(&reference, &[at(&["p"]), at(&["g", "s"])]);
+        assert_eq!(under_s.len(), 2, "s tries y = 1, then 3, which holds");
+        for (chain, y_supposed) in under_s.iter().zip([1, 3]) {
+            let edited = EditedSnapshot::of_chain(&design, chain, &[])
+                .expect("f and g/y are members");
+            assert_eq!(
+                *edited.replaced(),
+                replaced([("g.m", &["y"]), ("r.m", &["f"])])
+            );
+            let [y] = answers(&edited, &[at(&["g", "y"])])
+                .try_into()
+                .expect("one path asked");
+            assert_eq!(
+                toy::value_of::<i64>(y),
+                y_supposed,
+                "s's trial supposes g/y inside the probe's, which supposes 7"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_opener_holds_its_answer_and_its_solved_part_takes_its_part() {
+        let design = three_views(false);
+        let reference = probed(&design, &p());
+        let under_s3 = chains_of(&reference, &[p(), s3()]);
+        assert_eq!(under_s3.len(), 4, "S3, counting 1, tries m = 0 to 3");
+        let solution = toy::Solution(vec![toy::Part::Int(3)]);
+        let held = [(s2(), constant_of(solution.clone()))];
+        for (chain, m_supposed) in under_s3.iter().zip(0..) {
+            let edited =
+                EditedSnapshot::of_chain(&design, chain, &held).expect("S2 is a member of group");
+            assert_eq!(
+                *edited.replaced(),
+                replaced([
+                    ("group.m", &["solve"]),
+                    ("inner.m", &["m"]),
+                    ("r.m", &["n"])
+                ])
+            );
+            let [s2, n2, m] = answers(&edited, &[s2(), n2(), m()])
+                .try_into()
+                .expect("three paths asked");
+            assert_eq!(toy::value_of::<toy::Solution>(s2), solution);
+            assert_eq!(toy::value_of::<i64>(n2), 3, "n2 takes S2's held part");
+            assert_eq!(toy::value_of::<i64>(m), m_supposed);
+        }
+    }
+
+    #[test]
+    fn a_held_opener_whose_parent_is_a_collection_declines_the_edit() {
+        let element = [step("list"), index(0)];
+        let design = r(
+            [
+                ("n", cell([input("n0")])),
+                ("list", collection(read(&["n"]), input("elem"))),
+                ("p", probe(input("problem"), [read(&["n"])], [declarer(element)])),
+            ],
+            [
+                (named("n0"), int(2)),
+                (named("elem"), declaration(cell([constant(int(1))]))),
+                (named("problem"), problem([vec![Part::Int(5)]], 1)),
+            ],
+        );
+        let reference = probed(&design, &at(&["p"]));
+        let [chain] = chains_of(&reference, &[at(&["p"])])
+            .try_into()
+            .unwrap_or_else(|_| panic!("the probe tries one candidate"));
+        let held = [(at(&["list"]).child(index(0)), constant_of(9_i64))];
+        assert!(
+            EditedSnapshot::of_chain(&design, &chain, &held).is_none(),
+            "an element's declaration is the collection's, shared by every element"
+        );
+    }
+
+    #[test]
+    fn a_chain_of_one_with_nothing_held_is_the_edited_snapshot_of_its_trial() {
+        for (design, probe) in [
+            (guard_on_f(), at(&["p"])),
+            (three_views(false), p()),
+            (three_views(true), p()),
+        ] {
+            let reference = probed(&design, &probe);
+            let depth_one = chains(&reference, &probe)
+                .into_iter()
+                .filter(|chain| chain.depth() == 1);
+            let mut seen = 0;
+            for chain in depth_one {
+                seen += 1;
+                let by_chain = EditedSnapshot::of_chain(&design, &chain, &[]);
+                let by_trial = EditedSnapshot::of(&design, chain.innermost().trial);
+                let (by_chain, by_trial) = (
+                    by_chain.expect("the trial's places are members"),
+                    by_trial.expect("the trial's places are members"),
+                );
+                assert_eq!(by_chain.inputs(), by_trial.inputs());
+                assert_eq!(by_chain.replaced(), by_trial.replaced());
+            }
+            assert_eq!(seen, reference.trials(&probe).len());
+        }
+    }
+
+    #[test]
+    fn what_stays_of_an_answer_is_a_solution_absent_or_a_failure_held_as_a_constant() {
+        let design = r(
+            [
+                (
+                    "s",
+                    solve(input("s.problem"), [read(&["x"])], [read(&["c"])]),
+                ),
+                ("x", solved_int(read(&["s"]), 0)),
+                ("c", cell([read(&["x"]), constant(int(-2))])),
+                (
+                    "none_holds",
+                    solve(input("t.problem"), [read(&["y"])], [read(&["y"])]),
+                ),
+                ("y", solved_int(read(&["none_holds"]), 0)),
+            ],
+            [
+                (
+                    named("s.problem"),
+                    problem([vec![Part::Int(1)], vec![Part::Int(2)]], 1),
+                ),
+                (named("t.problem"), problem([vec![Part::Int(-1)]], 1)),
+            ],
+        );
+        let mut core = fresh_core();
+        let snapshot = core.snapshot(to_core(&design));
+        let paths = ["s", "none", "none_holds", "c"].map(|name| at(&[name]).to_core());
+        let demanded: Vec<&Path> = paths.iter().collect();
+        let [solution, none, failure, int] = toy::answers_to(&mut core, &snapshot, &demanded)
+            .try_into()
+            .expect("four paths asked");
+        let held = toy::Solution(vec![toy::Part::Int(2)]);
+        assert_eq!(stayed(solution), Some(constant_of(held)));
+        assert_eq!(stayed(none), Some(constant_absent()));
+        let failed = toy::failed(failure.clone());
+        assert_eq!(stayed(failure), Some(constant_failure(failed)));
+        assert_eq!(stayed(int), None, "only a view-opener's answer stays");
     }
 }
