@@ -68,7 +68,6 @@ crates/reify-compiler/src/compile_builder/enums_phase.rs :: stdlib/ports_mechani
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:196
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:283
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:379
-crates/reify-compiler/src/compile_builder/specialization_scope_check.rs :: shadow_lint.rs:39
 crates/reify-compiler/src/conformance/checker.rs :: conformance/mod.rs:53
 crates/reify-compiler/src/conformance/checker.rs :: expr.rs:388
 crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:3
