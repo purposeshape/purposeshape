@@ -182,8 +182,11 @@ assert "happy path creates a merge commit (2 parents)" \
 assert "land.sh does not mark: the gate saw no sentinel at its start (pre-merge-commit's post-gate mark is the only sanction)" \
     bash -c "! test -e '$R/.git/gate-saw-sentinel'"
 # Item 4 (esc-6485-3 option B, Leo 2026-08-31): the sanctioned manual-land path
-# excludes the heavy-filter members from its merge gate, exactly as
-# dark-factory-orchestrator.yaml already does for every orchestrator-spawned role.
+# exports REIFY_GATE_EXCLUDE_HEAVY=1 beside DF_VERIFY_ROLE=merge. The knob takes
+# effect only on the roles verify scopes it to, and merge is one of them
+# (docs/prds/offline-deep-test-lane.md DA6; `scripts/verify.sh --print-role-policy`).
+# So both exports reaching the gate child is what excludes the heavy-filter members
+# here, which is why the two assertions below check both.
 # Asserted BEHAVIOURALLY, not by grepping land.sh's text: the property that matters
 # is that the `export` actually reaches the pre-merge-commit child spawned by
 # `git merge`. A static grep cannot observe that, and would still pass if the
