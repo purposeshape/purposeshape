@@ -98,11 +98,7 @@ pub fn group_inputs(pair: bool) -> Vec<(Key, Val)> {
 /// and elems, a collection counting n whose element is a scope over the
 /// group's members.
 pub fn three_views(pair: bool) -> Inputs {
-    let mut constraints = vec![
-        in_group(&n2()),
-        in_group(&m()),
-        in_group(&k()),
-    ];
+    let mut constraints = vec![in_group(&n2()), in_group(&m()), in_group(&k())];
     if pair {
         constraints.push(in_group(&au()));
     }
@@ -135,11 +131,6 @@ pub fn p() -> ModelPath {
     at(&["p"])
 }
 
-/// The probe's unknown.
-pub fn n() -> ModelPath {
-    at(&["n"])
-}
-
 /// The group of the probe's first element.
 fn group() -> ModelPath {
     at(&["elems"]).child(index(0))
@@ -170,29 +161,9 @@ pub fn m() -> ModelPath {
     element().child(step("m"))
 }
 
-/// S3's constraint, q.
-pub fn q() -> ModelPath {
-    element().child(step("q"))
-}
-
-/// The solve of the group's scope d, which reads nothing of n2.
-pub fn d_solve() -> ModelPath {
-    group().child(step("d")).child(step("inner"))
-}
-
 /// d's solve's unknown, k.
 pub fn k() -> ModelPath {
     group().child(step("d")).child(step("k"))
-}
-
-/// S2's first constraint, follow.
-pub fn follow() -> ModelPath {
-    group().child(step("follow"))
-}
-
-/// S2's second constraint, defer.
-pub fn defer() -> ModelPath {
-    group().child(step("defer"))
 }
 
 /// The pair's member `name`: a, b, au, bu, ka or kb.
@@ -213,11 +184,7 @@ fn in_group(place: &ModelPath) -> Bind {
 /// The members of a scope holding the solve "inner" of the int unknown
 /// `unknown`, whose problem is at "inner.problem.<unknown>", constrained by
 /// the cell `constraint` over the unknown and `more`.
-fn held_solve<const N: usize>(
-    unknown: &str,
-    constraint: &str,
-    more: [Bind; N],
-) -> Val {
+fn held_solve<const N: usize>(unknown: &str, constraint: &str, more: [Bind; N]) -> Val {
     let mut terms = vec![read(&[unknown])];
     terms.extend(more);
     let problem = format!("inner.problem.{unknown}");

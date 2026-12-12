@@ -8,6 +8,82 @@
 //! An opener's reads through its views are filed in its trials, so what
 //! its own work reached here is what it read before its view.
 
+use std::collections::BTreeSet;
+
+use super::dependence::Trace;
+use super::design::{ModelPath, ToyKind};
+use super::reference::Reference;
+
+/// The view-openers (solves and probes) whose answers the view-opener at
+/// `opener`, which ran in `reference`, took in before its first view.
+pub fn taken_in(reference: &Reference, opener: &ModelPath) -> BTreeSet<ModelPath> {
+    let mut walk = Walk {
+        reference,
+        seen: BTreeSet::from([opener.clone()]),
+        met: BTreeSet::new(),
+    };
+    walk.work(opener);
+    walk.met
+}
+
+/// A backward walk over the trace of `reference`: the nodes it has seen,
+/// and the view-openers it met.
+struct Walk<'r> {
+    reference: &'r Reference,
+    seen: BTreeSet<ModelPath>,
+    met: BTreeSet<ModelPath>,
+}
+
+impl<'r> Walk<'r> {
+    /// Walks back from the node at `path`: a view-opener is met there and
+    /// the walk goes no further; any other node, back over its work.
+    fn node(&mut self, path: &ModelPath) {
+        if !self.seen.insert(path.clone()) {
+            return;
+        }
+        let declared = self.reference.declared(path).map(|decl| decl.kind);
+        if matches!(declared, Some(ToyKind::Solve | ToyKind::Probe)) {
+            self.met.insert(path.clone());
+            return;
+        }
+        self.work(path);
+    }
+
+    /// Walks back over what the node at `path` worked from: its
+    /// declaration, the places its work reached, and the declarations of
+    /// the declarers its passed bindings were read through.
+    fn work(&mut self, path: &ModelPath) {
+        let reference: &'r Reference = self.reference;
+        self.declaration(path);
+        for place in reference.places_reached(path) {
+            self.node(place);
+        }
+        for declarer in reference.read_through(path) {
+            self.declaration(declarer);
+        }
+    }
+
+    /// Walks back over what declared the node at `path`: the run of the
+    /// call that declared it, up to that declaration, or else its parent,
+    /// whose answer declared it.
+    fn declaration(&mut self, path: &ModelPath) {
+        let reference: &'r Reference = self.reference;
+        match reference.declaring_run(path) {
+            Some((call, reached_before)) => {
+                self.declaration(call);
+                for place in reference.places_reached(call).take(reached_before) {
+                    self.node(place);
+                }
+            }
+            None => {
+                if let Some((parent, _)) = path.parent() {
+                    self.node(&parent);
+                }
+            }
+        }
+    }
+}
+
 mod tests {
     use std::collections::BTreeSet;
 
@@ -38,10 +114,7 @@ mod tests {
         let reference = probed(&three_views(false), &p());
         let trials = reference.trials(&p());
         let first = trials.first().expect("the probe ran a trial");
-        assert_eq!(
-            taken_in(first.reference(), &s3()),
-            BTreeSet::from([s2()])
-        );
+        assert_eq!(taken_in(first.reference(), &s3()), BTreeSet::from([s2()]));
         assert_eq!(taken_in(&reference, &p()), BTreeSet::new());
     }
 }
