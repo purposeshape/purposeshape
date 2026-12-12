@@ -799,6 +799,18 @@ bool unify_history_preserves_volume(const TopoDS_Shape& before, const TopoDS_Sha
     return std::abs(v_after - v_before) <= kVolumeRelTol * scale;
 }
 
+namespace {
+
+// A one-shape argument list: a binary boolean's sole argument or sole tool, or
+// the sole argument of a topology copy.
+TopTools_ListOfShape single_shape_list(const TopoDS_Shape& shape) {
+    TopTools_ListOfShape list;
+    list.Append(shape);
+    return list;
+}
+
+} // anonymous namespace
+
 // The single normalization entry point shared by `boolean_fuse`,
 // `boolean_cut`, `boolean_common` and `fuse_shape_list`.
 //
@@ -815,11 +827,12 @@ bool unify_history_preserves_volume(const TopoDS_Shape& before, const TopoDS_Sha
 // invalidated — there is no version counter, no guard and no assert, so
 // assigning `shape` after a map has been built silently stales it.
 // History-returning overload. `out_unify_history` receives the
-// `BRepTools_History` describing what the unification pass did to the
-// unwrapped shape's sub-shapes, so a caller tracking per-sub-shape provenance
-// (`extract_boolean_history`) can CHAIN boolean-child -> unified-survivor.
-// Left as a NULL handle when no unification pass ran, which callers must treat
-// as "every child survived unchanged".
+// `BRepTools_History` taking the unwrapped shape's sub-shapes to the returned
+// shape's: the private topology copy's history merged with the unification
+// pass's. A caller tracking per-sub-shape provenance (`extract_boolean_history`)
+// can therefore CHAIN boolean-child -> unified-survivor. Left as a NULL handle
+// when no unification was applied, which callers must treat as "every child
+// survived unchanged".
 TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
                                       const TopTools_ListOfShape& operands,
                                       Handle(BRepTools_History)& out_unify_history) {
@@ -896,18 +909,22 @@ TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
     // selector picks up every phantom seam edge, and a curated fillet over
     // that selection either explodes the face count or fails outright.
     //
-    // SetSafeInputMode is deliberately left at its OCCT default of TRUE
-    // (documented at ShapeUpgrade_UnifySameDomain.hxx). With safe-input mode
-    // OFF, OCCT is permitted to modify the INPUT shape in place — and this
-    // kernel shares and caches operand `OcctShape`s across handles under
-    // occt_wrapper.h's IMMUTABLE POST-CONSTRUCTION INVARIANT, where the three
-    // lazy topology-map caches are populated once and never invalidated (no
-    // version counter, no guard, no assert). An in-place operand mutation
-    // would silently stale caches other handles are already reading, yielding
-    // wrong face/edge indices with no error anywhere. Do not turn it off as
-    // an optimisation.
+    // The unifier runs on a PRIVATE TOPOLOGY COPY, never on `unwrapped`: OCCT
+    // 7.8 edits its input in place even with SetSafeInputMode at its default
+    // TRUE (it can strip a degenerate edge's pcurve). A boolean result shares
+    // its untouched sub-shapes with its operands, so such an edit would also
+    // corrupt the operands, cached store shapes other handles reuse under
+    // occt_wrapper.h's IMMUTABLE POST-CONSTRUCTION INVARIANT, and the
+    // fail-soft fallback below would hand back an already-edited `unwrapped`.
+    // tests/harness_occt_boolean/boolean_normalization_operand_isolation.rs
+    // pins it.
+    BRepBuilderAPI_Copy copier(unwrapped, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False);
+    if (!copier.IsDone()) {
+        out_unify_history = Handle(BRepTools_History)();
+        return unwrapped;
+    }
     ShapeUpgrade_UnifySameDomain unifier(
-        unwrapped,
+        copier.Shape(),
         /*UnifyEdges=*/Standard_True,
         /*UnifyFaces=*/Standard_True,
         /*ConcatBSplines=*/Standard_False);
@@ -916,10 +933,11 @@ TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
     try {
         unifier.Build();
         unified = unifier.Shape();
+        unify_history = new BRepTools_History(single_shape_list(unwrapped), copier);
         // ShapeUpgrade_UnifySameDomain provides a history place holder and
         // collects into it BY DEFAULT (documented at
-        // ShapeUpgrade_UnifySameDomain.hxx), so this is non-null after Build().
-        unify_history = unifier.History();
+        // ShapeUpgrade_UnifySameDomain.hxx), so it is non-null after Build().
+        unify_history->Merge(unifier.History());
     } catch (const Standard_Failure&) {
         // Fall through to the fail-soft check below with a null `unified`.
         unified = TopoDS_Shape();
@@ -979,13 +997,6 @@ TopTools_ListOfShape operand_pair(const TopoDS_Shape& left, const TopoDS_Shape& 
 }
 
 namespace {
-
-// A binary boolean's sole argument or sole tool.
-TopTools_ListOfShape single_shape_list(const TopoDS_Shape& shape) {
-    TopTools_ListOfShape list;
-    list.Append(shape);
-    return list;
-}
 
 // The policy point: every BOP algorithm in this file (booleans, fuse_shape_list,
 // Splitter) is Build()-ed here, in the calling thread's parallelism mode.
