@@ -35,6 +35,7 @@ use crate::objective::Sense;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
+use crate::repeated_names::{Context, Namespace, RepeatedNames};
 use crate::specialisation::Substitution;
 use crate::subject_path::InstanceOf;
 use crate::subject_reads::SubjectCheck;
@@ -354,6 +355,9 @@ pub(crate) struct LoweredTable {
     /// The subjects typed `Structure` or a trait of the purposes it
     /// applies, which are checked once every unit is typed.
     pub(crate) subject_checks: Vec<SubjectCheck>,
+    /// Its own named members' declarations, which rule E checks once every
+    /// unit has its content.
+    pub(crate) repeated_names: RepeatedNames,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -411,6 +415,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         sub_edges: Vec::new(),
         specialisations: Vec::new(),
         subject_checks: Vec::new(),
+        repeated_names: RepeatedNames::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -423,6 +428,7 @@ pub(crate) fn lower_definition<'p, 'm>(
                 names: member.declared_in,
                 trait_declaration: Some(member.declared_by),
                 guards: Vec::new(),
+                namespace: Namespace::OWN,
                 braces: None,
                 held_by_rejected: false,
             };
@@ -487,6 +493,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         sub_edges: Vec::new(),
         specialisations: Vec::new(),
         subject_checks: Vec::new(),
+        repeated_names: RepeatedNames::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -537,7 +544,10 @@ struct WrittenIn<'l, 'm> {
     /// The groups the members are written in, outermost first: each one's
     /// guard's unit (`None` where it has none) and what the branch holding
     /// the members is written under. Empty for members written in no group.
-    guards: Vec<(Option<UnitId>, BranchCondition)>,
+    guards: Context,
+    /// The text whose names the members declare: the table's own, or the
+    /// braces'.
+    namespace: Namespace,
     /// The braces the members are written in, a sub's or a keyed entry's;
     /// `None` for a definition's own members.
     braces: Option<&'l BracesIn<'l, 'm>>,
@@ -555,6 +565,7 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             names: module,
             trait_declaration: None,
             guards: Vec::new(),
+            namespace: Namespace::OWN,
             braces: None,
             held_by_rejected: false,
         }
@@ -570,6 +581,7 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             names: self.names,
             trait_declaration: self.trait_declaration,
             guards,
+            namespace: self.namespace,
             braces: self.braces,
             held_by_rejected: self.held_by_rejected,
         }
@@ -581,6 +593,14 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
         !self.guards.is_empty()
     }
 
+    /// The guards a member written here with `guard` of its own is under:
+    /// those of the groups it is written in, then its own, read true.
+    fn context(&self, guard: Option<Guard>) -> Context {
+        let mut context = self.guards.clone();
+        context.extend(guard.map(|guard| (guard.unit, BranchCondition::GuardTrue)));
+        context
+    }
+
     /// Where the members held by a member the braces reject, written here,
     /// are written.
     fn in_rejected_member(&self) -> Self {
@@ -589,14 +609,15 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             names: self.names,
             trait_declaration: self.trait_declaration,
             guards: self.guards.clone(),
+            namespace: self.namespace,
             braces: self.braces,
             held_by_rejected: true,
         }
     }
 
     /// Where the members of the braces `braces`, of a sub or a keyed entry
-    /// written here, are written.
-    fn in_braces<'b>(&self, braces: &'b BracesIn<'b, 'm>) -> WrittenIn<'b, 'm>
+    /// written here, are written: names of their own, `namespace`.
+    fn in_braces<'b>(&self, braces: &'b BracesIn<'b, 'm>, namespace: Namespace) -> WrittenIn<'b, 'm>
     where
         'l: 'b,
     {
@@ -605,6 +626,7 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             names: self.names,
             trait_declaration: self.trait_declaration,
             guards: self.guards.clone(),
+            namespace,
             braces: Some(braces),
             held_by_rejected: false,
         }
@@ -705,6 +727,7 @@ struct Lowering<'l> {
     sub_edges: Vec<SubEdge>,
     specialisations: Vec<DefinitionName>,
     subject_checks: Vec<SubjectCheck>,
+    repeated_names: RepeatedNames,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -744,6 +767,7 @@ impl<'l> Lowering<'l> {
             sub_edges: self.sub_edges,
             specialisations: self.specialisations,
             subject_checks: self.subject_checks,
+            repeated_names: self.repeated_names,
         }
     }
 
@@ -809,6 +833,11 @@ impl<'l> Lowering<'l> {
             (None, Some(_)) => MemberKind::AppliedConstraintDefinition,
             (None, None) => member_kind::kind(decl, table_type.into_iter().chain(existing_type)),
         };
+        if let Some(name) = name.filter(|_| !rejected && written.origin == MemberOrigin::Own) {
+            let context = written.context(guard);
+            self.repeated_names
+                .record(written.namespace, name, decl, kind, context);
+        }
         let expected_type = match decl {
             MemberDecl::Let(binding) if binding.type_expr.is_none() => None,
             _ => table_type.filter(|ty| **ty != Type::Error).cloned(),
@@ -1220,9 +1249,10 @@ impl<'l> Lowering<'l> {
                 guards: &guards,
                 lets,
             };
+            let namespace = self.repeated_names.open();
             MemberTable {
                 unlisted_in_syntax: unlisted_unknowns::in_syntax(members),
-                ..self.table(members, &written.in_braces(&braces))
+                ..self.table(members, &written.in_braces(&braces, namespace))
             }
         });
         (arguments, braces)

@@ -582,7 +582,9 @@ fn braces_source(before: &str, braces: &str) -> String {
 }
 
 /// Each braces `let` is declared with its own type, as each compiles: of
-/// two `let`s of one name, the earlier is not given the later's type.
+/// two `let`s of one name, the earlier is not given the later's type. Two
+/// written with no guard are in one context, which is a compile error (rule
+/// E, esc-10648-3); each is still declared with its own type.
 #[test]
 fn each_braces_let_is_declared_with_its_own_type() {
     let declared = |definitions: &DefinitionList, name: &str| -> Vec<DeclaredType> {
@@ -591,10 +593,13 @@ fn each_braces_let_is_declared_with_its_own_type() {
             .map(|member| member.declared_type.clone())
             .collect()
     };
-    let twice = compiled(&braces_source(
-        "",
-        "let a : Length = 1mm  let a : Bool = true  constraint a",
-    ));
+    let twice = compiled_with(
+        &braces_source(
+            "",
+            "let a : Length = 1mm  let a : Bool = true  constraint a",
+        ),
+        &[DiagnosticCode::OneNameDeclaredTwiceInOneContext],
+    );
     assert_eq!(
         declared(&twice, "a"),
         [

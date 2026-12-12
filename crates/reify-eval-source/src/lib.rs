@@ -41,6 +41,7 @@ mod reached_functions;
 mod recursion;
 mod reference_table;
 mod refusal;
+mod repeated_names;
 mod specialisation;
 mod specialisation_reports;
 mod stdlib_modules;
