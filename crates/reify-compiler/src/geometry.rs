@@ -782,13 +782,57 @@ fn check_profile_arg(
         args,
     ) && (slot.violates)(&traits)
     {
-        crate::conformance::emit_geometry_profile_required(
+        emit_geometry_profile_required(
             slot.role,
             slot.requirement,
             ast_arg.span,
             diagnostics,
         );
     }
+}
+
+/// Emit `DiagnosticCode::GeometryProfileRequired` for a geometry-typed argument
+/// at a profile-consuming op (`extrude`/`extrude_symmetric`/`revolve`/`loft`/
+/// `loft_guided`/`sweep`/`sweep_guided`/`pipe`) whose statically-known operand
+/// violates the op's dimensionality precondition.
+///
+/// Pushes exactly one `Diagnostic::error(...)` with code
+/// [`reify_core::DiagnosticCode::GeometryProfileRequired`] and a single label at
+/// `span`. The `requirement` is parameterized so the one helper serves both the
+/// Surface profile consumers
+/// (`requirement` e.g. `"a 2D Surface profile (Closed, Planar)"`) and the Curve
+/// path consumers (`requirement` e.g. `"a 1D Curve path"`). The canonical
+/// message wording is documented on the variant declaration in
+/// `crates/reify-core/src/diagnostics.rs` — keep the two in sync.
+///
+/// `arg_name` is the **consumer's parameter-slot label** (e.g. `"profile"` or
+/// `"path"`), shown to the user as the offending argument's name — callers pass
+/// the slot role, NOT the operand's own producer function name, so the message
+/// points at the role that is wrong (`geometry argument 'profile' must be …`).
+/// Callers should pass `span` as the offending operand's own span so the label
+/// pinpoints that argument.
+///
+/// Sibling of `emit_geometry_unbounded` in `conformance/trait_leaf.rs`: same
+/// shape (one Error diagnostic, one label at `span`) and the same non-fatal
+/// contract — the caller still lowers the op. See PRD
+/// `docs/prds/geometry-primitive-constructors.md` task α.
+fn emit_geometry_profile_required(
+    arg_name: &str,
+    requirement: &str,
+    span: reify_core::SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    diagnostics.push(
+        Diagnostic::error(format!(
+            "geometry argument '{}' must be {}",
+            arg_name, requirement
+        ))
+        .with_code(reify_core::DiagnosticCode::GeometryProfileRequired)
+        .with_label(DiagnosticLabel::new(
+            span,
+            format!("'{}' is not {}", arg_name, requirement),
+        )),
+    );
 }
 
 /// Profile-precondition check for the ten profile-consuming geometry ops
@@ -806,7 +850,7 @@ fn check_profile_arg(
 /// sweep/sweep_guided → arg0 profile + arg1 Curve path; pipe → arg0 Curve path.
 ///
 /// The check is **non-fatal**: it pushes diagnostics but the op is still lowered
-/// (mirrors [`crate::conformance::emit_geometry_unbounded`]). Dispatch-by-name
+/// (mirrors `emit_geometry_unbounded` in `conformance/trait_leaf.rs`). Dispatch-by-name
 /// with a `_ => {}` arm makes it a negligible-overhead no-op for non-consumers.
 ///
 /// `revolve_full` is intentionally NOT wired — it is omitted from the task's
@@ -6807,5 +6851,51 @@ mod tests {
             !diagnostics.is_empty(),
             "isosurface() with 0 args must emit at least one diagnostic"
         );
+    }
+
+    /// `emit_geometry_profile_required` pushes exactly one `Diagnostic` with
+    /// severity `Error`, code `Some(DiagnosticCode::GeometryProfileRequired)`, a
+    /// message naming both the arg and the `requirement`, and a single
+    /// `DiagnosticLabel` at the supplied span. Pins the diagnostic-shape contract
+    /// independent of `check_profile_arg`'s wiring (which is exercised
+    /// end-to-end in `geometry_profile_precondition_tests.rs`). Mirrors
+    /// `emit_geometry_unbounded_helper_produces_error_with_code_and_label` in
+    /// `conformance/trait_leaf.rs`; the `requirement` is parameterized so the one
+    /// helper serves both the Surface profile and Curve path consumers.
+    #[test]
+    fn emit_geometry_profile_required_helper_produces_error_with_code_and_label() {
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let span = reify_core::SourceSpan::new(7, 19);
+        emit_geometry_profile_required(
+            "g",
+            "a 2D Surface profile (Closed, Planar)",
+            span,
+            &mut diagnostics,
+        );
+
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "emit_geometry_profile_required should push exactly one diagnostic"
+        );
+        let d = &diagnostics[0];
+        assert_eq!(d.severity, reify_core::Severity::Error);
+        assert_eq!(d.code, Some(DiagnosticCode::GeometryProfileRequired));
+        assert!(
+            d.message.contains("Surface"),
+            "message should mention the requirement text, got: {}",
+            d.message
+        );
+        assert!(
+            d.message.contains("'g'"),
+            "message should mention the arg name 'g', got: {}",
+            d.message
+        );
+        assert_eq!(
+            d.labels.len(),
+            1,
+            "expected exactly one label attached at the supplied span"
+        );
+        assert_eq!(d.labels[0].span, span);
     }
 }

@@ -315,7 +315,7 @@ pub(crate) enum ExpectedArg {
         /// [`ExpectedArg::Direction`] slot is hinted only for a `Vector3` (see
         /// [`direction_mismatch_hint`]).
         ///
-        /// NOT [`crate::conformance::dimensioned_scalar_migration_hint`], and
+        /// NOT [`crate::conformance::walker::dimensioned_scalar_migration_hint`], and
         /// deliberately so. That generator serves the DIMENSIONED struct-ctor /
         /// fn-param slots (task 5627, decisions D4-6) and is COMPUTED from the
         /// dimension: for LENGTH it renders "pass a dimensioned Length literal
