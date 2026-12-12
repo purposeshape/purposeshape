@@ -30,9 +30,13 @@ impl Builder {
     /// The store the core starts with, holding results another core
     /// filed; empty unless given. Nothing is seeded into a core after it is
     /// built. A result that holds a thing inside a resource is good only
-    /// where a resource can reach that thing: a host that hands such a
-    /// store to this core gives it such a resource. The core does not
-    /// check this (Leo's ruling of esc-10571-3, contract Part C).
+    /// where a resource can reach that thing: the thing names the core and
+    /// the reach of the resource that made it, so a host that hands such a
+    /// store to this core adds this core's resource of that type in the
+    /// same reach (`Core::add_resource_in`). A section that uses the thing
+    /// on a resource of its type outside that reach panics, naming both
+    /// cores, and that resource is dead from then on (Leo's ruling of
+    /// esc-10571-3, contract 5.5).
     pub fn on_store(mut self, store: Store) -> Self {
         self.store = store;
         self

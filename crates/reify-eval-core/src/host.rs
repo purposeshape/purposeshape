@@ -120,7 +120,8 @@ impl Core {
     }
 
     /// Adds resource `R` on a thread of its own; `make` runs there, so `R`
-    /// need not be `Send`.
+    /// need not be `Send`. The resource is in a reach of its own, so it
+    /// reaches only the things it made (see `add_resource_in`).
     ///
     /// # Panics
     ///
@@ -151,7 +152,11 @@ impl Core {
     /// The core's results, as a store another core can be built on
     /// (`Builder::on_store`); the core is gone. A result that holds a thing
     /// inside a resource stays good only beside this core's resource, which
-    /// goes with it.
+    /// goes with it, or a resource of the same type in the same reach
+    /// (`add_resource_in`): a section that uses the thing on a resource of
+    /// its type outside that reach panics, naming both cores, and that
+    /// resource is dead from then on (Leo's ruling of esc-10571-3,
+    /// contract 5.5).
     pub fn into_store(self) -> Store {
         self.executor.into_store()
     }
@@ -165,9 +170,13 @@ impl Core {
     /// that is not deterministic is not deterministic, whatever its body
     /// claims, so it is among them. A result that holds a thing inside a
     /// resource stays good only where a resource can reach that thing, as
-    /// with `into_store`: a host that hands such a result to another core
-    /// gives that core such a resource, or leaves the result out. The core
-    /// does not check this (Leo's ruling of esc-10571-3, contract Part C).
+    /// with `into_store`: the thing names the core and the reach of the
+    /// resource that made it, so a host that hands such a result to another
+    /// core adds that core's resource of the same type in the same reach
+    /// (`add_resource_in`), or leaves the result out. A section that uses
+    /// the thing on a resource of its type outside that reach panics,
+    /// naming both cores, and that resource is dead from then on (Leo's
+    /// ruling of esc-10571-3, contract 5.5).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }
