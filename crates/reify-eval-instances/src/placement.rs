@@ -2,7 +2,7 @@
 //! outermost first, and whether that is at or below an alternative.
 
 use reify_eval_core::Step;
-use reify_eval_source::{Guard, Member, MemberTable};
+use reify_eval_source::{BranchCondition, Guard, Member, MemberTable};
 
 use crate::table_site::TableSite;
 
@@ -29,10 +29,11 @@ impl Placement {
     }
 
     /// Where the members of the branch `branch` of the group `member`,
-    /// written here at `site`, are written: in an alternative where the
-    /// member table says the branch is one, else under the group's guard.
+    /// written here at `site`, are written: under the group's guard where the
+    /// member table says the branch is written under it true, else in an
+    /// alternative.
     pub(crate) fn inside(&self, site: TableSite<'_>, member: &Member, branch: usize) -> Placement {
-        if member.branch_is_alternative(branch) {
+        if member.branch_condition(branch) != BranchCondition::GuardTrue {
             Placement {
                 guards: self.guards.clone(),
                 in_alternative: true,

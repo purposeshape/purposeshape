@@ -68,6 +68,7 @@ pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionForm, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
+pub use group::BranchCondition;
 pub use guard::Guard;
 pub use member_kind::MemberKind;
 pub use member_table::{
