@@ -76,10 +76,7 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
     let Value::StructureInstance(data) = value else {
         panic!("key_set_parity needs a StructureInstance, got {value:?}");
     };
-    let meta = registry
-        .meta_for(data)
-        .unwrap_or_else(|| panic!("structure {:?} is not registered", data.type_name));
-    let declared_names = declared_field_names(meta);
+    let declared_names = declared_field_names(registered_meta(registry, &data.type_name));
     let declared: BTreeSet<&str> = declared_names.iter().copied().collect();
     let written: BTreeSet<&str> = data
         .fields
@@ -125,7 +122,9 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
 }
 
 /// C1′ invariant 1 for `decl`: its populated, degraded and allowlisted sets
-/// partition the fields its structure declares in `registry`.
+/// partition the fields its structure declares in `registry`, and its
+/// degraded reasons keep the declaration form
+/// ([`FieldDispositionDeclaration::check_partition`]).
 ///
 /// # Panics
 ///
@@ -135,11 +134,20 @@ pub fn disposition_partition(
     registry: &StructureRegistry,
     decl: &FieldDispositionDeclaration,
 ) -> Result<(), FieldDispositionPartitionError> {
-    let meta = registry
-        .id_for(decl.structure)
-        .and_then(|id| registry.meta(id))
-        .unwrap_or_else(|| panic!("structure {:?} is not registered", decl.structure));
+    let meta = registered_meta(registry, decl.structure);
     decl.check_partition(&declared_field_names(meta))
+}
+
+/// `structure`'s metadata in `registry`.
+///
+/// # Panics
+///
+/// When `registry` does not register `structure`, naming it.
+fn registered_meta<'r>(registry: &'r StructureRegistry, structure: &str) -> &'r StructureMeta {
+    registry
+        .id_for(structure)
+        .and_then(|id| registry.meta(id))
+        .unwrap_or_else(|| panic!("structure {structure:?} is not registered"))
 }
 
 /// The fields `meta`'s structure declares, in layout order.
@@ -162,11 +170,7 @@ pub fn registry_with_layout(
     structure: &str,
     edit: impl FnOnce(&mut Vec<(String, Type)>),
 ) -> StructureRegistry {
-    let mut meta = source
-        .id_for(structure)
-        .and_then(|id| source.meta(id))
-        .unwrap_or_else(|| panic!("structure {structure:?} is not registered"))
-        .clone();
+    let mut meta = registered_meta(source, structure).clone();
     edit(&mut meta.field_layout);
     let mut seeded = StructureRegistry::new();
     seeded.intern(structure, meta);
