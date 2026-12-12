@@ -6,7 +6,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
 
-use crate::entity::trait_satisfies;
+use crate::trait_bounds::trait_satisfies;
 use crate::expr::{compile_expr, extract_auto_free};
 use crate::port_path::PortPath;
 use crate::scope::CompilationScope;

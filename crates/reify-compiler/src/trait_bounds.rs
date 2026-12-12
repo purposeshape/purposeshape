@@ -1,3 +1,52 @@
+//! Trait-bound predicates: does a structure's declared bound set reach a required trait
+//! through the refinement graph.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::types::CompiledTrait;
+
+/// Check whether a structure's declared trait bounds satisfy a required trait,
+/// walking refinement chains transitively.
+///
+/// Returns true if any of the `structure_trait_bounds` equals `required_trait`
+/// or refines it (directly or transitively) through the `trait_registry`.
+pub fn satisfies_trait_bound(
+    structure_trait_bounds: &[String],
+    required_trait: &str,
+    trait_registry: &HashMap<String, &CompiledTrait>,
+) -> bool {
+    for bound in structure_trait_bounds {
+        let mut visited = HashSet::new();
+        if trait_satisfies(bound, required_trait, trait_registry, &mut visited) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Recursively check if `trait_name` equals or refines `required_trait`.
+pub(crate) fn trait_satisfies(
+    trait_name: &str,
+    required_trait: &str,
+    trait_registry: &HashMap<String, &CompiledTrait>,
+    visited: &mut HashSet<String>,
+) -> bool {
+    if trait_name == required_trait {
+        return true;
+    }
+    if !visited.insert(trait_name.to_string()) {
+        return false; // cycle detected
+    }
+    if let Some(compiled_trait) = trait_registry.get(trait_name) {
+        for refinement in &compiled_trait.refinements {
+            if trait_satisfies(refinement, required_trait, trait_registry, visited) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

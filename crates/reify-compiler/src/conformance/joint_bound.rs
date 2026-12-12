@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 
-use crate::entity::satisfies_trait_bound;
+use crate::trait_bounds::satisfies_trait_bound;
 use crate::types::{CompiledTrait, TopologyTemplate};
 
 // ── Mechanism DrivingJoint bound check (task 4310 — mechanism γ) ─────────────

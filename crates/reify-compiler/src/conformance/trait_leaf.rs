@@ -10,7 +10,7 @@ use crate::conformance::call_promotion::{
 };
 use crate::conformance::realization_let_env::RealizationLetEnv;
 use crate::conformance::walk_ctx::{WalkCtx, diag_at};
-use crate::entity::{satisfies_trait_bound, trait_satisfies};
+use crate::trait_bounds::{satisfies_trait_bound, trait_satisfies};
 use crate::geometry_traits_inference::{GeometryTrait, infer_traits_for_expr_in_env};
 use crate::units::is_geometry_function;
 
