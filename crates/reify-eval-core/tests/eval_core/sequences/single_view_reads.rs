@@ -37,6 +37,7 @@ use super::reach::Shape;
 use super::reference::Trial;
 use crate::probe::Probe;
 use crate::toy;
+use crate::warm;
 
 /// A read the opener made through the view: which constraint, and the
 /// place it named.
@@ -234,6 +235,7 @@ fn out_type_name(kind: ToyKind) -> &'static str {
         ToyKind::Solved(PartType::Int) => out::<toy::Solved<i64>>(),
         ToyKind::Solved(PartType::Flag) => out::<toy::Solved<bool>>(),
         ToyKind::Probe => out::<Probe>(),
+        ToyKind::Warm => out::<warm::Warm>(),
     }
 }
 

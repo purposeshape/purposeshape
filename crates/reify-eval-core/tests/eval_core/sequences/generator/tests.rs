@@ -112,6 +112,7 @@ fn the_gate_runs_every_feature() {
         on_trial: true,
         demand_changes: true,
         limit_changes: true,
+        warm: true,
     };
     assert_eq!(Features::every(), every);
     assert!(!Features::structure().cycles);
@@ -126,6 +127,7 @@ fn the_gate_runs_every_feature() {
     assert!(!Features::structure().on_trial);
     assert!(!Features::structure().demand_changes);
     assert!(!Features::structure().limit_changes);
+    assert!(!Features::structure().warm);
     for seed in GATE_SEEDS {
         let case = generate(seed, every, GATE_EVENTS);
         assert_eq!(gate_case(seed), case, "seed {seed}");
@@ -147,6 +149,7 @@ fn allows(features: Features, kind: ToyKind) -> bool {
         ToyKind::Call => features.call || features.toggled_child,
         ToyKind::Solve | ToyKind::Solved(_) => features.solve,
         ToyKind::Probe => features.probe || features.on_trial,
+        ToyKind::Warm => features.warm,
     }
 }
 
@@ -172,6 +175,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         on_trial: false,
         demand_changes: false,
         limit_changes: false,
+        warm: false,
     };
     let every = Features::every();
     let some_off = [
@@ -209,6 +213,10 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         },
         Features {
             on_trial: false,
+            ..every
+        },
+        Features {
+            warm: false,
             ..every
         },
     ];
@@ -879,6 +887,7 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
         ToyKind::Solved(PartType::Int),
         ToyKind::Solved(PartType::Flag),
         ToyKind::Probe,
+        ToyKind::Warm,
     ];
     assert_eq!(kinds, BTreeSet::from(all));
     let counts = [

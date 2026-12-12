@@ -158,6 +158,16 @@ pub enum Mismatch {
         snapshot: usize,
         contradiction: Box<Contradiction>,
     },
+    /// The core told at the warm node at `path` an answer outside the
+    /// node's tolerance of its cold value, as the reference works it out
+    /// (contract 5.6; PRD 5.5 check 1).
+    OutsideTolerance {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+        cold: Box<Seen>,
+        told: Box<Seen>,
+    },
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -179,6 +189,7 @@ pub enum MismatchKind {
     Disagreed,
     ClaimFailed,
     EditedSnapshot,
+    OutsideTolerance,
 }
 
 impl Mismatch {
@@ -199,6 +210,7 @@ impl Mismatch {
             Mismatch::Disagreed { .. } => MismatchKind::Disagreed,
             Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
             Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
+            Mismatch::OutsideTolerance { .. } => MismatchKind::OutsideTolerance,
         }
     }
 }
@@ -351,6 +363,17 @@ impl fmt::Display for Mismatch {
             } => write!(
                 f,
                 "after event {event}, on snapshot {snapshot}: {contradiction}"
+            ),
+            Mismatch::OutsideTolerance {
+                event,
+                snapshot,
+                path,
+                cold,
+                told,
+            } => write!(
+                f,
+                "after event {event}, at {path:?} on snapshot {snapshot}: the core told the \
+                 warm node {told:?}, outside its tolerance of its cold value {cold:?}"
             ),
         }
     }

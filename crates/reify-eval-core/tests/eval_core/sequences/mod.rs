@@ -40,3 +40,5 @@ mod solve_draws;
 mod trials_rested_on;
 pub(crate) mod under_r;
 mod unfinished_shapes;
+mod warm_draws;
+mod warm_told;

@@ -14,6 +14,7 @@ use reify_eval_core::{
 use crate::probe::Probe;
 use crate::toy;
 pub use crate::toy::call_step;
+use crate::warm;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ToyKind {
@@ -27,6 +28,7 @@ pub enum ToyKind {
     Solve,
     Solved(PartType),
     Probe,
+    Warm,
 }
 
 /// What a shape claims of its result: the toy shape claims it
@@ -198,6 +200,7 @@ impl ToyKind {
             ToyKind::Solved(PartType::Int) => toy::Solved::<i64>::ID,
             ToyKind::Solved(PartType::Flag) => toy::Solved::<bool>::ID,
             ToyKind::Probe => Probe::ID,
+            ToyKind::Warm => warm::Warm::ID,
         }
     }
 }
@@ -371,6 +374,15 @@ pub fn shape(side: Bind) -> Decl {
 /// claimed deterministic.
 pub fn nondet_shape(side: Bind) -> Decl {
     decl(ToyKind::Shape(Claim::NotDeterministic), [("side", side)])
+}
+
+/// A warm node whose target is what `target` names, with the constant
+/// tolerance `tolerance` (`warm::Warm`).
+pub fn warm(target: Bind, tolerance: i64) -> Decl {
+    decl(
+        ToyKind::Warm,
+        [("target", target), ("tolerance", constant(int(tolerance)))],
+    )
 }
 
 /// A measure of the box `shape` names.

@@ -36,6 +36,13 @@
 //! runs in: the trial halts, and that solve answers the path there, gives
 //! the trial that answer and reads again. A path that is the solve of its
 //! trial or of an enclosing one halts as that solve's ring.
+//!
+//! A warm node answers its cold value, its target, unless the session has
+//! handed the snapshot's reference what the core told there: a result that
+//! is not deterministic, whose value depends on what was there last time
+//! (contract 5.7). `hand` takes it only within the node's tolerance of its
+//! cold value, and every answer is then worked out again from it, so a
+//! reader of the node answers what the core's reader read.
 
 use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +62,7 @@ use super::expected::{
 };
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;
+use crate::warm;
 
 /// How deep the deepest supposition an answer depended on: none (0) is an
 /// answer of the snapshot, and a trial opened in a reference of level k is
@@ -369,6 +377,23 @@ pub struct Reference {
     suppositions: Vec<Rc<Supposition>>,
     /// The trials each view-opener ran, in order.
     trials: BTreeMap<ModelPath, Vec<Trial>>,
+    /// What the core told at each warm node of the snapshot, handed to it
+    /// within the node's tolerance of its cold value: the node answers
+    /// that here (PRD 5.5 check 1).
+    handed: BTreeMap<ModelPath, Expect>,
+    /// Each warm node worked out here with nothing handed, so at its cold
+    /// value.
+    unhanded_warm: BTreeSet<ModelPath>,
+}
+
+/// What handing a told warm answer to a reference found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handing {
+    /// The node's cold value.
+    pub cold: Expect,
+    /// Whether the told answer is within the node's tolerance of it, and
+    /// so was handed.
+    pub within: bool,
 }
 
 impl Reference {
@@ -396,7 +421,57 @@ impl Reference {
             on_rings: BTreeMap::new(),
             suppositions,
             trials: BTreeMap::new(),
+            handed: BTreeMap::new(),
+            unhanded_warm: BTreeSet::new(),
         }
+    }
+
+    /// Hands the snapshot's reference `told`, what the core told at the
+    /// warm node at `path`: where it is within the node's tolerance of the
+    /// node's cold value, the node answers it from now on, and every answer
+    /// is worked out again from it. Hand each warm node once, before
+    /// anything depending on its handed value is compared.
+    ///
+    /// # Panics
+    ///
+    /// If this reference is a trial, or no warm node is declared at
+    /// `path`.
+    pub fn hand(&mut self, path: &ModelPath, told: Expect) -> Result<Handing, Invalid> {
+        assert!(self.suppositions.is_empty(), "only a snapshot is handed");
+        let declared = self.declaration_at(path)?;
+        assert!(
+            declared.is_some_and(|decl| decl.kind == ToyKind::Warm),
+            "no warm node is declared at {path:?}"
+        );
+        let cold = self.answer(path)?.outcome;
+        let tolerance = match typed_int(self.read_at(path, &bare("tolerance"))?) {
+            Typed::Value(tolerance) => tolerance,
+            Typed::Absent | Typed::Failure(_) => 0,
+        };
+        let within = within_tolerance(&cold, &told, tolerance);
+        if within {
+            let mut handed = std::mem::take(&mut self.handed);
+            handed.insert(path.clone(), told);
+            *self = Reference::supposing(Rc::clone(&self.inputs), Vec::new());
+            self.handed = handed;
+        }
+        Ok(Handing { cold, within })
+    }
+
+    /// Whether a warm node at `path` was worked out here with nothing
+    /// handed, at its cold value.
+    pub fn is_unhanded_warm(&self, path: &ModelPath) -> bool {
+        self.unhanded_warm.contains(path)
+    }
+
+    /// Whether any warm node was worked out here, handed or not.
+    pub fn any_warm(&self) -> bool {
+        !self.handed.is_empty() || !self.unhanded_warm.is_empty()
+    }
+
+    /// Whether the warm node at `path` was handed what the core told.
+    pub fn is_handed(&self, path: &ModelPath) -> bool {
+        self.handed.contains_key(path)
     }
 
     pub fn answer(&mut self, path: &ModelPath) -> Result<Expected, Invalid> {
@@ -716,6 +791,7 @@ impl Reference {
             ToyKind::Solve => self.solve(path, &decl)?,
             ToyKind::Solved(part_type) => self.solved(path, &decl, part_type)?,
             ToyKind::Probe => self.probe(path, &decl)?,
+            ToyKind::Warm => self.warm(path, &decl)?,
         };
         let outcome = self.within_children(path, decl.kind, outcome);
         Ok(self.answered(Some(decl.kind), outcome))
@@ -1036,6 +1112,45 @@ impl Reference {
             }
             Typed::Absent => Expect::Absent,
             Typed::Failure(failure) => Expect::Failure(failure),
+        })
+    }
+
+    /// A warm node: what the core told there, where it was handed, else
+    /// its cold value. Its cold value is the i64 at "target", x: absent is
+    /// its answer, and any failure blocks it by "target". Then the i64 at
+    /// "tolerance", t: absent counts 0, a negative t is the warm kind's own
+    /// failure, and any other failure blocks it by "tolerance". Its
+    /// tolerance: any y with |y - x| <= t (PRD 5.5 check 1), which `hand`
+    /// checks a told value against. Its reads are the same either way.
+    fn warm(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
+        let cold = self.warm_cold(at, decl)?;
+        Ok(match self.handed.get(at) {
+            Some(told) => told.clone(),
+            None => {
+                self.unhanded_warm.insert(at.clone());
+                cold
+            }
+        })
+    }
+
+    fn warm_cold(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
+        let blocked = |binding: &str| {
+            Expect::Failure(Failure::BlockedBy {
+                at: bare(binding).to_core(),
+            })
+        };
+        let target = match typed_int(self.read_binding(at, decl, "target")?) {
+            Typed::Value(target) => target,
+            Typed::Absent => return Ok(Expect::Absent),
+            Typed::Failure(_) => return Ok(blocked("target")),
+        };
+        Ok(match typed_int(self.read_binding(at, decl, "tolerance")?) {
+            Typed::Value(tolerance) if tolerance < 0 => Expect::Failure(Failure::OfKind {
+                kind: warm::Warm::ID,
+                code: warm::NEGATIVE_TOLERANCE,
+            }),
+            Typed::Failure(_) => blocked("tolerance"),
+            Typed::Value(_) | Typed::Absent => Expect::Value(Out::Int(target)),
         })
     }
 
@@ -1518,6 +1633,18 @@ fn sight(outcome: Expect) -> Sight {
 }
 
 /// A ref to the binding `name`, with no steps below it.
+/// Whether `told` is within a warm node's tolerance `tolerance` of its
+/// cold value `cold`: an i64 within `tolerance` of a cold i64, or else the
+/// cold outcome itself, since a warm node's class of outcome never moves.
+fn within_tolerance(cold: &Expect, told: &Expect, tolerance: i64) -> bool {
+    match (cold, told) {
+        (Expect::Value(Out::Int(cold)), Expect::Value(Out::Int(told))) => {
+            told.abs_diff(*cold) <= tolerance.unsigned_abs()
+        }
+        _ => cold == told,
+    }
+}
+
 fn bare(name: &str) -> ModelRef {
     ModelRef {
         binding: name.to_owned(),

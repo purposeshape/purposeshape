@@ -66,7 +66,11 @@
 //! the limit chain (`limit_chain`) follows last, drawn after every other
 //! event, so that a snapshot inherits across a changed limit setting that
 //! moves a place its source's live request keeps across it, and inherits
-//! again across the change back (contract 7.6, leaf ξ₃).
+//! again across the change back (contract 7.6, leaf ξ₃). With warm on, a
+//! scope's members at times hold a warm node and a cell reading it
+//! (`warm_draws`, leaf π), drawn from a stream of their own at steps apart
+//! from the ordinals, and every evaluation, Drive and Replace demands every
+//! such node and reader drawn before it, with no draw.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -90,6 +94,7 @@ use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
 use super::rng::XorShift64Star;
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
+use super::warm_draws::{WarmDraws, is_warm_step};
 
 /// The seed of the stream the nondeterministic shapes feature draws each
 /// shape's mode from, mixed with the case's, so switching it on leaves
@@ -173,6 +178,9 @@ pub struct Features {
     /// setting lowered so that a place a live request keeps fails it, then
     /// raised again, each edit inherited across.
     pub limit_changes: bool,
+    /// At times, a warm node and a cell reading it among a scope's members
+    /// (`warm_draws`, leaf π), demanded by every evaluation.
+    pub warm: bool,
 }
 
 impl Features {
@@ -198,6 +206,7 @@ impl Features {
             on_trial: false,
             demand_changes: false,
             limit_changes: false,
+            warm: false,
         }
     }
 
@@ -220,6 +229,7 @@ impl Features {
             on_trial: true,
             demand_changes: true,
             limit_changes: true,
+            warm: true,
             ..Self::structure()
         }
     }
@@ -261,6 +271,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
             },
         ),
         on_trial: OnTrialDraws::new(seed),
+        warm: WarmDraws::new(seed),
     };
     let inputs = generator.design();
     let events = generator.events(&inputs, events);
@@ -308,7 +319,7 @@ impl Level {
     /// # Panics
     ///
     /// If `held` holds a member at a step no ordinal of the level gives,
-    /// outside its solve group.
+    /// outside its solve group and its warm pair.
     fn siblings(&self, held: &BTreeMap<Step, Decl>) -> Vec<Sibling> {
         let present: Vec<Sibling> = (0..self.ordinals)
             .filter_map(|ordinal| {
@@ -316,7 +327,9 @@ impl Level {
                 Some((ordinal, decl.kind))
             })
             .collect();
-        let drawn = held.keys().filter(|at| !is_group_step(at));
+        let drawn = held
+            .keys()
+            .filter(|at| !is_group_step(at) && !is_warm_step(at));
         assert_eq!(
             present.len(),
             drawn.count(),
@@ -377,6 +390,8 @@ struct Generator {
     modes: XorShift64Star,
     /// The on-trial feature's draws, from a stream of their own.
     on_trial: OnTrialDraws,
+    /// The warm feature's draws, from a stream of their own.
+    warm: WarmDraws,
 }
 
 impl Generator {
@@ -472,6 +487,7 @@ impl Generator {
             ToyKind::Call => unreachable!("no call is drawn here"),
             ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
+            ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
         }
     }
 
@@ -513,6 +529,7 @@ impl Generator {
             ToyKind::Shape(_) | ToyKind::Measure => unreachable!("the kernel takes a cell's place"),
             ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
+            ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
         }
     }
 
@@ -801,6 +818,13 @@ impl Generator {
         if self.features.divide {
             self.blocked_pair(&mut level, &mut held, needed);
         }
+        if self.features.warm && kind == ToyKind::Scope {
+            let cells: Vec<Step> = of_kind(&earlier, ToyKind::Cell)
+                .into_iter()
+                .map(member_step)
+                .collect();
+            held.extend(self.warm.pair(&level.at, &cells, &self.ints));
+        }
         if self.features.solve && !self.solve.drawn() {
             let (at, group) = self.solve.group(&level.at, needed);
             held.insert(at, group);
@@ -938,13 +962,13 @@ impl Generator {
                     }
                 },
             };
-            push(&mut snapshots, &mut events, event);
+            self.push(&mut snapshots, &mut events, event);
         }
         if self.features.inherit {
             self.owed_edit(&mut snapshots, &mut events);
             let (live, triple) = self.inheriting(&snapshots);
             for event in triple {
-                push(&mut snapshots, &mut events, event);
+                self.push(&mut snapshots, &mut events, event);
             }
             if self.features.unfinished {
                 self.unfinished(live, &mut snapshots, &mut events);
@@ -959,6 +983,17 @@ impl Generator {
         events
     }
 
+    /// Pushes `event`, with the warm feature on demanding every warm node
+    /// and reader drawn so far if it demands anything, and the snapshot it
+    /// makes if it is an Edit.
+    fn push(&self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>, event: HostEvent) {
+        let event = match self.features.warm {
+            true => self.warm.demanding(event),
+            false => event,
+        };
+        push(snapshots, events, event);
+    }
+
     /// The limit chain (`limit_chain::draw`), after every other event and
     /// the edit a trailing Drive is owed, on the latest snapshot: its
     /// evaluations demand drawn paths, among whose reach it cuts, and the
@@ -971,7 +1006,7 @@ impl Generator {
         let inputs = &snapshots[latest];
         let chain = limit_chain::draw(&mut self.rng, latest, inputs, drawn, instance_solve);
         for event in chain {
-            push(snapshots, events, event);
+            self.push(snapshots, events, event);
         }
     }
 
@@ -979,7 +1014,7 @@ impl Generator {
     fn owed_edit(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
         if let Some(&HostEvent::Drive { on, .. }) = events.last() {
             let owed = self.edit(on, &snapshots[on]);
-            push(snapshots, events, owed);
+            self.push(snapshots, events, owed);
         }
     }
 
@@ -1076,7 +1111,7 @@ impl Generator {
     ) {
         self.owed_edit(snapshots, events);
         let changes = self.read_changes(&snapshots[x], &mut unlimited(&snapshots[x]), &paths);
-        push(snapshots, events, HostEvent::Edit { from: x, changes });
+        self.push(snapshots, events, HostEvent::Edit { from: x, changes });
         let z = snapshots.len() - 1;
         if !self.kernel_paths.is_empty() {
             paths.push(self.rng.choose(&self.kernel_paths).clone());
@@ -1087,13 +1122,13 @@ impl Generator {
             turns: self.rng.below(3) as u8,
             then: Then::Leave,
         };
-        push(snapshots, events, drive);
+        self.push(snapshots, events, drive);
         if self.rng.chance(1, 2) {
             let drawn = self.edit(z, &snapshots[z]);
-            push(snapshots, events, drawn);
+            self.push(snapshots, events, drawn);
         }
         let changes = self.read_changes(&snapshots[z], &mut unlimited(&snapshots[z]), &paths);
-        push(snapshots, events, HostEvent::Edit { from: z, changes });
+        self.push(snapshots, events, HostEvent::Edit { from: z, changes });
         if self.rng.chance(1, 2) {
             paths.extend(self.demand());
         }
@@ -1104,7 +1139,7 @@ impl Generator {
             budget: None,
             then: *self.rng.choose(&[Then::Leave, Then::End]),
         };
-        push(snapshots, events, evaluate);
+        self.push(snapshots, events, evaluate);
     }
 
     /// The demand chain, after every other event and the edit a trailing
@@ -1134,7 +1169,7 @@ impl Generator {
             then: Then::Leave,
         };
         let of = events.len();
-        push(snapshots, events, opened);
+        self.push(snapshots, events, opened);
         if self.rng.chance(1, 2) {
             let more = self.rng.choose(&self.paths).clone();
             replaced.extend(Some(more).filter(not_dropped));
@@ -1143,7 +1178,7 @@ impl Generator {
             of,
             paths: replaced.clone(),
         };
-        push(snapshots, events, replace);
+        self.push(snapshots, events, replace);
         let changes = self.read_changes(
             &snapshots[latest],
             &mut reference,
@@ -1168,7 +1203,7 @@ impl Generator {
             budget: None,
             then: Then::Leave,
         };
-        push(snapshots, events, again);
+        self.push(snapshots, events, again);
     }
 
     /// A path of the design whose answer in `reference`, of `current`,

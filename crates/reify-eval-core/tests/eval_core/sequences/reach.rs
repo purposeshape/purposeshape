@@ -242,6 +242,21 @@ shapes! {
     /// took a result not claimed deterministic, which the fresh core was
     /// handed (contract 5.6; Leo's ruling of esc-10571-3).
     SeededNondeterministicSolve,
+    /// A warm answer the core told that differs from the node's cold value:
+    /// its run was given last time's answer and started from it (contract
+    /// 5.7), within the node's tolerance (PRD 5.5 check 1).
+    WarmVaried,
+    /// A warm answer the core told equal to the one told last at its path,
+    /// though the node's cold value changed: last time's result returned
+    /// again (contract 5.6, last bullet).
+    WarmReturnedAgain,
+    /// An answer check 1 compared whose reads reach, directly or through
+    /// what they read, a warm node handed the answer the core told there.
+    HandedWarmRead,
+    /// A path check 2 compared where the session core's selection held a
+    /// warm result not claimed deterministic, which the fresh core was
+    /// handed (PRD 5.5 check 2).
+    SeededWarm,
     /// A read through a probe's view of a declared node that did not depend
     /// on the view's own substitution.
     ViewReadDidNotDepend,
