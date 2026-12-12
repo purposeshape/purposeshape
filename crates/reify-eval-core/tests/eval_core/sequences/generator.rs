@@ -57,8 +57,14 @@
 //! of its own, a probe whose unknowns read it and whose reads through one
 //! view reach what the edited-snapshot comparison speaks for
 //! (`on_trial_draws`); demands and edits may reach it, and it too draws
-//! from a stream of its own and names its inputs apart. With demand changes
-//! on, every other event is followed
+//! from a stream of its own and names its inputs apart. With three levels
+//! on, and solve and nested with it, every case also declares, under a
+//! root of its own, a probe over a count whose element is a nested group
+//! of solves, so that views open three deep under its trials, a solve is
+//! deferred from inside two views and, with cycles on, at times a pair
+//! loops under one trial (`three_level_draws`); demands and edits may reach
+//! it, and it draws from streams of its own and names its inputs apart.
+//! With demand changes on, every other event is followed
 //! by the demand chain (`demand_chain`), drawn after it, so that a request
 //! has a path it was told dropped from its demand, an edit changes what
 //! that path read, and the first request on the edit demands it again
@@ -90,6 +96,7 @@ use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
 use super::rng::XorShift64Star;
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
+use super::three_level_draws::ThreeLevelDraws;
 
 /// The seed of the stream the nondeterministic shapes feature draws each
 /// shape's mode from, mixed with the case's, so switching it on leaves
@@ -166,6 +173,9 @@ pub struct Features {
     /// The on-trial root, whose probe's reads through one view reach what
     /// an edited snapshot speaks for.
     pub on_trial: bool,
+    /// With solve and nested on, the three-level root, whose probe's trials
+    /// hold views inside views.
+    pub three_levels: bool,
     /// The demand chain after every other event: a request's demand
     /// replaced, dropping a path an edit then changes the reads of.
     pub demand_changes: bool,
@@ -196,6 +206,7 @@ impl Features {
             unfinished: false,
             probe: false,
             on_trial: false,
+            three_levels: false,
             demand_changes: false,
             limit_changes: false,
         }
@@ -218,6 +229,7 @@ impl Features {
             unfinished: true,
             probe: true,
             on_trial: true,
+            three_levels: true,
             demand_changes: true,
             limit_changes: true,
             ..Self::structure()
@@ -261,6 +273,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
             },
         ),
         on_trial: OnTrialDraws::new(seed),
+        three_levels: ThreeLevelDraws::new(seed, features.cycles),
     };
     let inputs = generator.design();
     let events = generator.events(&inputs, events);
@@ -377,6 +390,8 @@ struct Generator {
     modes: XorShift64Star,
     /// The on-trial feature's draws, from a stream of their own.
     on_trial: OnTrialDraws,
+    /// The three-level feature's draws, from streams of their own.
+    three_levels: ThreeLevelDraws,
 }
 
 impl Generator {
@@ -424,6 +439,9 @@ impl Generator {
         }
         if self.features.on_trial {
             self.on_trial.root(&mut needed);
+        }
+        if self.features.solve && self.features.nested && self.features.three_levels {
+            self.three_levels.root(&mut needed);
         }
         self.paths.push(path("nowhere", []));
         if self.features.limits {
@@ -1019,6 +1037,7 @@ impl Generator {
         kept.extend(self.nested.demand());
         kept.extend(self.probe.demand());
         kept.extend(self.on_trial.demand());
+        kept.extend(self.three_levels.demand());
         kept.extend(self.solve.instance_demand());
         kept.extend(self.child.demand());
         let mut changes = self.read_changes(&snapshots[on], &mut reference, &edited_through);
@@ -1028,6 +1047,7 @@ impl Generator {
         changes.extend(self.child.flip(&snapshots[on]));
         changes.extend(self.probe.edit(&snapshots[on]));
         changes.extend(self.on_trial.edit());
+        changes.extend(self.three_levels.edit(&snapshots[on]));
         let mut paths = kept.clone();
         if self.rng.chance(1, 2) {
             paths.extend(self.demand());
@@ -1206,14 +1226,15 @@ impl Generator {
         Some(((*self.rng.choose(&own)).clone(), None))
     }
 
-    /// Whether the solve, the nested, the toggled child, the probe or the
-    /// on-trial feature made the input `name`.
+    /// Whether the solve, the nested, the toggled child, the probe, the
+    /// on-trial or the three-level feature made the input `name`.
     fn feature_owns(&self, name: &str) -> bool {
         self.solve.owns(name)
             || self.nested.owns(name)
             || ChildDraws::owns(name)
             || self.probe.owns(name)
             || self.on_trial.owns(name)
+            || self.three_levels.owns(name)
     }
 
     /// One or two changes to int or flag inputs of `current` that the
@@ -1299,6 +1320,7 @@ impl Generator {
         paths.extend(self.nested.demand());
         paths.extend(self.probe.demand());
         paths.extend(self.on_trial.demand());
+        paths.extend(self.three_levels.demand());
         paths
     }
 
@@ -1322,6 +1344,7 @@ impl Generator {
         changes.extend(self.child.edit(current));
         changes.extend(self.probe.edit(current));
         changes.extend(self.on_trial.edit());
+        changes.extend(self.three_levels.edit(current));
         HostEvent::Edit { from, changes }
     }
 
