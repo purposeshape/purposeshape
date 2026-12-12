@@ -29,6 +29,7 @@ mod sweep_direction_forms_e2e;
 mod symbolic_geometry_eval;
 mod symbolic_selector_composition_eval;
 mod symbolic_selector_eval;
+mod thicken_asymmetric_e2e;
 mod transform_translation_length_units_e2e;
 mod trait_assoc_fn_cylinder;
 mod trait_assoc_fn_static_e2e;
