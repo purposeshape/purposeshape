@@ -3,9 +3,13 @@
 //! the instance's constraints, the connector sub a typed connect declares at
 //! `/connect[k]`, that connector's `auto` parameters as unknowns of the
 //! declarer, a connect written in a sub's braces, and the ends a compile
-//! refuses.
+//! refuses: one that names nothing, one reached through the writer, and one
+//! that names a place, or a member of one, that is no port. A sub written in
+//! several arms is an end through any arm that declares the port.
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, DiagnosticCode, PathName, PathStep};
+use reify_core::{
+    AutoAnchor, AutoSite, AutoSiteSegment, Diagnostic, DiagnosticCode, PathName, PathStep,
+};
 use reify_eval_instances::{HostAnswer, MemberKinds};
 
 use crate::ordered_answers::{
@@ -178,16 +182,134 @@ fn a_connect_in_braces_joins_ports_of_the_sub_or_its_subs() {
     );
 }
 
-/// An end whose root names no member of the declarer is reported.
+fn error_codes(errors: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
+    errors.iter().map(|error| error.code).collect()
+}
+
+/// An end whose root names no member of the declarer, or whose port the
+/// sub's definition lacks, is reported; the second names the sub's
+/// definition and the missing member.
 #[test]
 fn a_connect_end_naming_nothing_is_reported() {
-    let source =
-        format!("{PART}structure def Asm {{\n    sub b : Part\n    connect nothere.p -> b.i\n}}\n");
-    let (_, errors) = compiled_with_errors(&source);
-    let codes: Vec<Option<DiagnosticCode>> = errors.iter().map(|error| error.code).collect();
-    assert_eq!(
-        codes,
-        [Some(DiagnosticCode::StructureMemberNotFound)],
-        "{errors:?}"
+    let cases = [
+        (
+            "a root that names no member",
+            format!(
+                "{PART}structure def Asm {{\n    sub b : Part\n    connect nothere.p -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "a port the sub's definition lacks",
+            format!(
+                "{PART}structure def Asm {{\n    sub a : Part\n    sub b : Part\n    connect \
+                 a.nope -> b.i\n}}\n"
+            ),
+        ),
+    ];
+    for (label, source) in &cases {
+        let (_, errors) = compiled_with_errors(source);
+        assert_eq!(
+            error_codes(&errors),
+            [Some(DiagnosticCode::StructureMemberNotFound)],
+            "{label}: {errors:?}"
+        );
+    }
+
+    let (_, errors) = compiled_with_errors(&cases[1].1);
+    let message = &errors[0].message;
+    assert!(
+        message.contains("Part") && message.contains("nope"),
+        "the message names the sub's definition and the missing port: {message}"
+    );
+}
+
+/// An end that names a place, or a member of one, that is no port is
+/// refused: a sub or element written without its port, a member of an own
+/// port, and a sub or cell of a sub's definition.
+#[test]
+fn a_connect_end_that_names_no_port_is_refused() {
+    let cases = [
+        (
+            "a bare sub",
+            format!(
+                "{PART}structure def Asm {{\n    sub a : Part\n    sub b : Part\n    connect a -> \
+                 b.i\n}}\n"
+            ),
+        ),
+        (
+            "a bare sub through self",
+            format!(
+                "{PART}structure def Asm {{\n    sub a : Part\n    sub b : Part\n    connect \
+                 self.a -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "an element written with no port",
+            format!(
+                "{PART}structure def Asm {{\n    sub ps : List<Part>\n    constraint ps.count == \
+                 2\n    sub b : Part\n    connect ps[0] -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "a member of an own port",
+            format!(
+                "{PART}structure def Asm {{\n    port mine : in T {{ param x : Length = 1mm }}\n    \
+                 sub b : Part\n    connect mine.x -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "a sub of a sub's definition",
+            format!(
+                "{MOTOR}structure def Asm {{\n    sub m : Motor\n    sub o : Other\n    connect \
+                 m.g -> o.p\n}}\n"
+            ),
+        ),
+        (
+            "a cell of a sub's definition",
+            format!(
+                "{MOTOR}structure def Asm {{\n    sub c : Coupler\n    sub o : Other\n    connect \
+                 c.k -> o.p\n}}\n"
+            ),
+        ),
+        (
+            "in a sub's braces, a sub of the sub's definition",
+            format!(
+                "{MOTOR}structure def Asm {{\n    sub m : Motor {{ connect g -> shaft }}\n}}\n"
+            ),
+        ),
+    ];
+    for (label, source) in &cases {
+        let (_, errors) = compiled_with_errors(source);
+        assert_eq!(
+            error_codes(&errors),
+            [Some(DiagnosticCode::ConnectEndNotAPort)],
+            "{label}: {errors:?}"
+        );
+    }
+}
+
+/// A sub written in several arms is an end through any arm whose definition
+/// declares the port: the arm that lacks it, written first, does not make
+/// the end a refusal.
+#[test]
+fn a_port_one_arm_of_a_sub_declares_is_an_end() {
+    let source = "trait T {}\n\
+                  enum Mode { A, B }\n\
+                  structure def WithP { port p : in T {} }\n\
+                  structure def WithoutP { param w : Length = 1mm }\n\
+                  structure def Feed { port o : out T {} }\n\
+                  structure def Asm {\n    param mode : Mode = Mode.A\n    match mode { A => sub \
+                  q : WithoutP, B => sub q : WithP }\n    sub f : Feed\n    connect f.o -> q.p\n}\n";
+    let (_, errors) = compiled_with_errors(source);
+    let refused = [
+        DiagnosticCode::ConnectEndNotAPort,
+        DiagnosticCode::ConnectEndNotAPlace,
+        DiagnosticCode::StructureMemberNotFound,
+    ];
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.code.is_none_or(|code| !refused.contains(&code))),
+        "the end `q.p` is a port of the arm `B`: {errors:?}"
     );
 }
