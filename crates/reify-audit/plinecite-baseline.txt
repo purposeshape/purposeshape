@@ -218,9 +218,7 @@ crates/reify-core/src/field_calculus.rs :: calculus.rs:1591
 crates/reify-core/src/field_calculus.rs :: calculus.rs:2102
 crates/reify-core/src/ty.rs :: conformance.rs:521
 crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:337
-crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:610
 crates/reify-doc/src/fmt_markdown.rs :: tests/fmt_html_tests.rs:1101
-crates/reify-doc/src/fmt_markdown.rs :: tests/fmt_html_tests.rs:543
 crates/reify-eval/src/cache.rs :: cache.rs:1080
 crates/reify-eval/src/compute_cache_key.rs :: hash.rs:32
 crates/reify-eval/src/compute_cache_key.rs :: identity.rs:119
@@ -468,7 +466,6 @@ crates/reify-kernel-fidget/src/iso_mesh_options.rs :: crates/reify-types/src/has
 crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-eval/src/geometry_ops.rs:482
 crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-kernel-occt/src/lib.rs:140
 crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-kernel-occt/src/lib.rs:224
-crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-kernel-occt/src/lib.rs:6344
 crates/reify-kernel-gmsh/src/ffi.rs :: crates/reify-constraints/src/slvs_sys.rs:197
 crates/reify-kernel-gmsh/src/fill_metrics.rs :: crates/reify-kernel-manifold/src/queries.rs:606
 crates/reify-kernel-gmsh/src/init.rs :: crates/reify-kernel-openvdb/src/init.rs:22
