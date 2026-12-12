@@ -821,6 +821,11 @@ std::unique_ptr<OcctShape> zone_slab_shape(const OcctShape& face, double width);
 /// and volume = face_area·(above+below) (GProp-analytic), mirroring
 /// `zone_slab_shape`'s planar-exactness guarantee. Both `above` and `below`
 /// must be finite and positive.
+///
+/// Precondition: `face` is exactly one face, and that face is planar (a
+/// geometrically planar B-spline or offset surface counts). Anything else
+/// throws (surfaced as `Err`) naming the face count or the surface kind,
+/// since the prism is the two-sided offset of a planar face only.
 std::unique_ptr<OcctShape> make_thicken_asymmetric(const OcctShape& face, double above, double below);
 
 std::unique_ptr<OcctShape> shell_shape(const OcctShape& shape, double thickness,
