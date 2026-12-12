@@ -7,6 +7,7 @@
 mod ambient_defaults;
 mod annotations;
 mod arg_check;
+mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
