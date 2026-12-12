@@ -127,7 +127,7 @@ pub(crate) fn placeholder_part() -> Value {
 // G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
 pub(crate) const FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::free_vibration",
-    structure: MODAL_RESULT,
+    structure: "ModalResult",
     populated: &[
         "modes",
         "boundary_conditions",
@@ -149,7 +149,7 @@ pub(crate) const FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS: FieldDispositionDecla
 // G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
 pub(crate) const FREE_VIBRATION_MODE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::free_vibration",
-    structure: MODE,
+    structure: "Mode",
     populated: &[
         "frequency",
         "shape",
@@ -169,7 +169,7 @@ pub(crate) const FREE_VIBRATION_MODE_DISPOSITIONS: FieldDispositionDeclaration =
 // G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
 pub(crate) const MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::mechanism_modal",
-    structure: MODAL_RESULT,
+    structure: "ModalResult",
     populated: &[
         "modes",
         "damping",
@@ -190,7 +190,7 @@ pub(crate) const MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS: FieldDispositionDecl
 // G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
 pub(crate) const MECHANISM_MODAL_MODE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::mechanism_modal",
-    structure: MODE,
+    structure: "Mode",
     populated: &[
         "frequency",
         "damping_ratio",
