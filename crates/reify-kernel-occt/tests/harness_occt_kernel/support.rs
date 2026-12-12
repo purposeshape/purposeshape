@@ -61,7 +61,7 @@ pub(crate) fn assert_volume_near(
     let rel_err = (vol - expected).abs() / expected;
     assert!(
         rel_err < tolerance,
-        "{label}: expected volume \u{2248} {expected:.2}, got {vol:.2} (rel_err={rel_err:.4})"
+        "{label}: expected volume \u{2248} {expected:.4e}, got {vol:.4e} (rel_err={rel_err:.4})"
     );
 }
 

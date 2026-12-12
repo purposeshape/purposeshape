@@ -2,7 +2,10 @@
 //! offset curve, zone slab (planar and curved faces), and draft (whole-shape and curated
 //! faces).
 
-use crate::support::{assert_ungated_fields_are_bare, parse_bbox_field, parse_centroid_json};
+use crate::support::{
+    assert_operation_fails_with, assert_ungated_fields_are_bare, assert_volume_near,
+    parse_bbox_field, parse_centroid_json,
+};
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
@@ -815,16 +818,12 @@ fn thicken_asymmetric_execute_produces_asymmetric_slab() {
         "ThickenAsymmetric result must be registered as a Solid"
     );
 
-    let vol = kernel
-        .query(&GeometryQuery::Volume(solid_h.id))
-        .expect("Volume query should succeed")
-        .as_f64()
-        .expect("Volume should be numeric");
-    let expected_vol = 0.020_f64 * 0.010 * (0.001 + 0.002);
-    let rel_err = (vol - expected_vol).abs() / expected_vol;
-    assert!(
-        rel_err < 0.03,
-        "ThickenAsymmetric volume: expected ≈ {expected_vol:.3e}, got {vol:.3e} (rel_err={rel_err:.4})"
+    assert_volume_near(
+        &mut kernel,
+        solid_h.id,
+        0.020_f64 * 0.010 * (0.001 + 0.002),
+        0.03,
+        "ThickenAsymmetric",
     );
 
     let bbox = match kernel
@@ -864,10 +863,9 @@ fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
         above: Value::Real(0.0),
         below: Value::Real(0.002),
     });
-    assert!(
-        matches!(zero_above, Err(GeometryError::OperationFailed(_))),
-        "above=0 should return GeometryError::OperationFailed, got {:?}",
-        zero_above
+    assert_operation_fails_with(
+        zero_above,
+        "asymmetric thicken offsets must be finite positive",
     );
 
     let non_finite_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
@@ -875,9 +873,8 @@ fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
         above: Value::Real(0.001),
         below: Value::Real(f64::NAN),
     });
-    assert!(
-        matches!(non_finite_below, Err(GeometryError::OperationFailed(_))),
-        "below=NaN should return GeometryError::OperationFailed, got {:?}",
-        non_finite_below
+    assert_operation_fails_with(
+        non_finite_below,
+        "asymmetric thicken offsets must be finite positive",
     );
 }
