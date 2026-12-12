@@ -241,6 +241,10 @@ scripts/drop-canon-invocation-files.py  tests/infra/test_target_per_lane_indepen
 scripts/drop-canon-invocation-files.py  tests/infra/test_tree_sitter_stale_run_eviction.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_verify_ledger_lane_seed.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_hooks_armed_guard.sh
+# Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
+# race), pinned by a .py suite behind a thin .sh wrapper.
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_cache_fixture.sh
+tests/infra/test_canon_cache_fixture.py  tests/infra/test_canon_cache_fixture.sh
 # Task 10168: tree-sitter-freshness.sh evict-stale, the promote-time removal of
 # tree-sitter-reify build-script runs whose input stamp disagrees with the
 # promoted tree, pinned by a .py suite behind a thin .sh wrapper.
