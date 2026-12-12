@@ -594,5 +594,80 @@ class LaneLockReleaseTestCase(LaneFixtures):
         self.assertEqual("held", kv["probe"])
 
 
+class LaneLockAssertHeldTestCase(LaneFixtures):
+    """lane_lock_assert_held <lane_dir>: 0 iff SOME process holds the lane
+    lock exclusively, else 1 with LANE_LOCK_ASSERT_DETAIL saying why. It is
+    the probe on lane_lock_path's output, so it inherits A1: it never creates
+    or changes the lock or its parent."""
+
+    _ASSERT = ('rc=0; lane_lock_assert_held "$4" || rc=$?; '
+               'echo "rc=$rc"; echo "detail=$LANE_LOCK_ASSERT_DETAIL"')
+
+    def assert_held(self, lane=None, prefix=""):
+        return self.drive(prefix + self._ASSERT, lane or self.lane)
+
+    def test_h1_an_exclusive_holder_elsewhere_is_held(self):
+        self.lock.write_text("")
+        self.hold(self.lock, fcntl.LOCK_EX)
+        kv, _ = self.assert_held()
+        self.assertEqual("0", kv["rc"])
+        self.assertEqual("", kv["detail"])
+
+    def test_h2_the_asserting_shells_own_inherited_fd_8_is_held(self):
+        # The seed-inherits-caller shape: the lock arrives on FD 8 and the
+        # probe's fresh OFD contends with it even inside one process.
+        kv, _ = self.assert_held(prefix='exec 8>"$3"; flock -x 8; ')
+        self.assertEqual("0", kv["rc"])
+        self.assertEqual("", kv["detail"])
+
+    def test_h3_an_unheld_existing_lock_is_not_held(self):
+        self.lock.write_text("")
+        kv, _ = self.assert_held()
+        self.assertEqual("1", kv["rc"])
+        self.assertIn(str(self.lock), kv["detail"])
+
+    def test_h4_a_shared_holder_is_not_held(self):
+        # Every real consumer holds the lock EXCLUSIVELY; a reader is not one.
+        self.lock.write_text("")
+        self.hold(self.lock, fcntl.LOCK_SH)
+        kv, _ = self.assert_held()
+        self.assertEqual("1", kv["rc"])
+        self.assertNotEqual("", kv["detail"])
+
+    def test_h5_an_absent_lock_is_not_held_and_is_never_created(self):
+        parent = self.tmpdir / "no-such-mount"
+        lane = parent / "_lane-3"
+        kv, _ = self.assert_held(lane=lane)
+        self.assertEqual("1", kv["rc"])
+        self.assertIn(str(parent / "_lane-3.lock"), kv["detail"])
+        self.assertFalse((parent / "_lane-3.lock").exists())
+        self.assertFalse(parent.exists(), "the assertion created the lock's parent")
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses file permissions")
+    def test_h6_an_unreadable_lock_is_not_held_with_the_probes_reason(self):
+        self.lock.write_text("")
+        self.addCleanup(self.lock.chmod, 0o644)
+        self.lock.chmod(0o000)
+        kv, _ = self.assert_held()
+        self.assertEqual("1", kv["rc"])
+        self.assertIn("cannot open the lock file for reading", kv["detail"])
+
+    def test_h7_the_assertion_does_not_mutate_the_lock_file(self):
+        self.lock.write_text("seeded\n")
+        before = os.stat(str(self.lock))
+        self.assert_held()
+        after = os.stat(str(self.lock))
+        self.assertEqual(before.st_mode, after.st_mode)
+        self.assertEqual(before.st_ino, after.st_ino)
+        self.assertEqual(before.st_size, after.st_size)
+        self.assertEqual("seeded\n", self.lock.read_text())
+
+    def test_h8_the_source_time_detail_is_the_loud_value(self):
+        # A caller that reads the detail without asserting must not see the
+        # empty, held-looking value.
+        kv, _ = self.drive('echo "detail=$LANE_LOCK_ASSERT_DETAIL"')
+        self.assertNotEqual("", kv["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()
