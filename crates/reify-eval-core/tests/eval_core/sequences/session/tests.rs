@@ -526,6 +526,40 @@ fn a_warm_started_solve_varied_and_found_again_after_a_revert_is_checked_and_cou
     }
 }
 
+/// Shrunk from seed 38 of G0 with warm-started solves (leaf π, step-12):
+/// the outer solve of a nested group, warm-started, runs cold on snapshot
+/// 0, given nothing, and claims its result deterministic; on snapshot 1,
+/// where the inner solve answers otherwise, it starts from snapshot 0's
+/// solution. A core asked latest first, handed only the warm results not
+/// claimed deterministic, warm-started snapshot 0 from snapshot 1's answer
+/// and answered n otherwise: the order check is handed every result of
+/// the warm kinds, the cold first one included. The fault was the test
+/// bed's, not the core's.
+#[rustfmt::skip]
+#[test]
+fn a_warm_solve_that_ran_cold_first_is_handed_to_the_order_check() {
+    let case = Case {
+        inputs: inputs([
+            (root("r0"), declaration(scope("s7"))),
+            (named("f6"), flag(true)),
+            (named("nest.held7"), members([(step("c"), cell([declarer([step("k")]), input("nest.offset5")])), (step("inner"), solve(input("nest.problem6"), [declarer([step("k")])], [declarer([step("c")])])), (step("k"), solved_int(declarer([step("inner")]), 0))])),
+            (named("nest.members11"), members([(step("d"), scope("nest.held7")), (step("defer"), cell([declarer([step("n")]), declarer([step("d"), step("k")]), input("nest.offset9")])), (step("n"), solved_int(declarer([step("solve")]), 0)), (step("solve"), warm_solve(input("nest.problem10"), [declarer([step("n")])], [declarer([step("defer")])]))])),
+            (named("nest.offset5"), int(-2)),
+            (named("nest.offset9"), int(-4)),
+            (named("nest.problem10"), problem([vec![Part::Int(2)], vec![Part::Int(4)]], 1)),
+            (named("nest.problem6"), problem([vec![Part::Int(1)], vec![Part::Int(2)]], 1)),
+            (named("s7"), members([(step("m1"), guard(input("f6"), "s9"))])),
+            (named("s9"), members([(reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("nest".into())), scope("nest.members11"))])),
+        ]),
+        events: vec![
+            HostEvent::Evaluate { on: 0, paths: vec![path("r0", [step("m1"), reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("nest".into())), step("n")])], budget: None, then: Then::End },
+            HostEvent::Edit { from: 0, changes: vec![(named("nest.offset5"), Some(int(0)))] },
+            HostEvent::Evaluate { on: 1, paths: vec![path("r0", [step("m1"), reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("nest".into())), step("solve")])], budget: None, then: Then::End },
+        ],
+    };
+    if let Err(mismatch) = check(&case, &toy_core) { panic!("{mismatch}") }
+}
+
 /// With "w" at 0, k reads another content for the input w, which its
 /// trials rested on: the solve runs again, and is n = 1.
 #[test]

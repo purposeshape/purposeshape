@@ -193,8 +193,8 @@ pub type MakeCore = dyn Fn(Store, &toy::World) -> Core;
 enum FreshCheck {
     /// Check 2: on the session core's selection, in the session's order.
     Selection,
-    /// The order check: on the session core's warm results not claimed
-    /// deterministic, latest first.
+    /// The order check: on the session core's results of the warm kinds,
+    /// latest first.
     Order,
 }
 
@@ -474,10 +474,13 @@ impl Session {
     /// not claimed deterministic (PRD 5.5 check 2) and asks in the
     /// session's order, so its answers are those of an evaluation handed
     /// the results the session's run gave. The order check asks latest
-    /// first, on a core handed only the session's warm results, warm nodes'
-    /// and warm-started solves', not claimed deterministic: a warm result
-    /// depends on what was there before it, so a core asked in another
-    /// order would make others by design (contract 5.7). It is handed no
+    /// first, on a core handed only the session's results of the kinds that
+    /// start from what was there last time, warm nodes' and warm-started
+    /// solves', claimed deterministic or not: such a result depends on what
+    /// was there before it, so a core asked in another order would make
+    /// others by design (contract 5.7), even where the session's run was
+    /// given nothing and ran cold, the first at its path, which a core
+    /// asked latest first would start from a later answer. It is handed no
     /// other result, and no shape, which would hold a box in a kernel world
     /// its own never issued.
     fn fresh_check(
@@ -500,8 +503,7 @@ impl Session {
             }
             FreshCheck::Order => {
                 let warm_results = self.core.selected_store(|result| {
-                    let warm = [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind());
-                    !result.deterministic() && warm
+                    [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
                 });
                 (make_core(warm_results, world), Order::Reverse)
             }
