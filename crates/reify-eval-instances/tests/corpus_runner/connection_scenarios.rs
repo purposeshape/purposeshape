@@ -277,6 +277,37 @@ fn a_connect_end_that_names_no_port_is_refused() {
                 "{MOTOR}structure def Asm {{\n    sub m : Motor {{ connect g -> shaft }}\n}}\n"
             ),
         ),
+        (
+            "a port of a sub's sub",
+            format!(
+                "{MOTOR}structure def Asm {{\n    sub m : Motor\n    sub o : Other\n    connect \
+                 m.g.input -> o.p\n}}\n"
+            ),
+        ),
+        (
+            "a call",
+            format!(
+                "{PART}structure def Asm {{\n    sub b : Part\n    connect f(1mm) -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "a literal",
+            format!("{PART}structure def Asm {{\n    sub b : Part\n    connect 3 -> b.i\n}}\n"),
+        ),
+        (
+            "an element whose index is no literal",
+            format!(
+                "{PART}structure def Asm {{\n    sub ps : List<Part>\n    constraint ps.count == \
+                 2\n    sub b : Part\n    connect ps[1 - 1].o -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "an element of an own port",
+            format!(
+                "{PART}structure def Asm {{\n    port mine : in T {{}}\n    sub b : Part\n    \
+                 connect mine[0] -> b.i\n}}\n"
+            ),
+        ),
     ];
     for (label, source) in &cases {
         let (_, errors) = compiled_with_errors(source);

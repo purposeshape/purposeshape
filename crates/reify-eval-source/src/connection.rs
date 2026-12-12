@@ -15,10 +15,13 @@
 //! (`is_forward_compatible`, and the operator dispatch of
 //! `directions_compatible`), which that crate keeps `pub(crate)`; PRD
 //! section 16 records the copy and the task that removes it. A direction
-//! counts as compatible only where a sub's target does not resolve here or
-//! the definitions a sub is written with (a `match`'s arms, a group's
-//! branches) disagree on it, as the existing compile's arm intersection
-//! does. An end whose targets all resolve and lack the port is refused.
+//! counts as compatible only where an end is an ad-hoc selector, where a
+//! sub's target does not resolve here, or where the definitions a sub is
+//! written with (a `match`'s arms, a group's branches) disagree on it, as
+//! the existing compile's arm intersection does. Every other end that is
+//! no port is refused: one whose targets all resolve and lack the port,
+//! and one of no shape a port's path has (`s.t.p`, a call, a literal, an
+//! element with no literal index, an element of an own port).
 
 use reify_ast::{ConnectDecl, ConnectOp, Expr, ExprKind};
 use reify_compiler::{CompiledPort, SubComponentDecl, TopologyTemplate};
@@ -43,8 +46,8 @@ pub struct Connection {
     /// their own.
     pub index: u64,
     /// The end left of the operator; `None` for an end that is no port of a
-    /// place: an ad-hoc selector, or an end this output reported or does not
-    /// read.
+    /// place: an ad-hoc selector, an end this output reported, or any end of
+    /// a connect lowered with no place to resolve it in.
     pub left: Option<ConnectEnd>,
     pub operator: ConnectOp,
     pub right: Option<ConnectEnd>,
@@ -214,9 +217,13 @@ enum Resolution<'e> {
         end: ConnectEnd,
         direction: Option<PortDirection>,
     },
-    /// An ad-hoc selector, or a shape this output does not read (such as
-    /// `s.t.p`, or an element of an own port): checked by nothing here.
+    /// An ad-hoc selector, or any end of a connect lowered with no place to
+    /// resolve it in: checked by nothing here.
     Unread,
+    /// An end of no shape a port's path has: a port of a sub's sub
+    /// (`s.t.p`, design decision 9), a call or a literal, or an element
+    /// whose index is no literal.
+    NoPortPath { span: SourceSpan },
     /// A value held in a cell, named `root`.
     InCell { root: &'e str, span: SourceSpan },
     /// A root that names no member.
@@ -245,6 +252,8 @@ enum NonPort<'e> {
     Place,
     /// A member of the instance's own port `port`.
     PortMember { port: &'e str },
+    /// An element of the instance's own port `port`.
+    PortElement { port: &'e str },
     /// A member of a sub's definition `definition` that is not a port.
     DefinitionMember { definition: DefinitionName },
     /// A member of the instance that is neither port, sub nor cell: a
@@ -358,10 +367,10 @@ fn is_selector(expr: &Expr) -> bool {
 /// What the end `expr`, written in the table about `place`'s instance, a
 /// sub's braces when `in_braces`, names.
 fn resolved<'e>(expr: &'e Expr, place: &Place<'_, '_>, in_braces: bool) -> Resolution<'e> {
-    let Some(end) = shape(expr) else {
-        return Resolution::Unread;
-    };
     let span = expr.span;
+    let Some(end) = shape(expr) else {
+        return Resolution::NoPortPath { span };
+    };
     let template = place.template;
     let root = end.root;
     if end.through_self && in_braces {
@@ -392,10 +401,14 @@ fn resolved<'e>(expr: &'e Expr, place: &Place<'_, '_>, in_braces: bool) -> Resol
 }
 
 /// The end `end`, rooted at the instance's own port `port`: the port when
-/// written bare, refused when it names a member of the port.
+/// written bare, refused when it names an element or a member of the port.
 fn own_port_end<'e>(end: EndShape<'e>, port: &CompiledPort, span: SourceSpan) -> Resolution<'e> {
     match (&end.element, end.port) {
-        (Some(_), _) => Resolution::Unread,
+        (Some(_), _) => Resolution::NotAPort {
+            is: NonPort::PortElement { port: end.root },
+            end,
+            span,
+        },
         (None, None) => Resolution::Port {
             end: ConnectEnd {
                 at: EndAt::Own,
@@ -548,6 +561,13 @@ fn refusal(end: &Resolution<'_>, written: &ConnectWritten<'_, '_>) -> Option<Dia
                 *span,
             )
         }
+        Resolution::NoPortPath { span } => (
+            "a connect end must be a port of this instance or of one of its subs or \
+             elements; this end is no path to such a port"
+                .to_owned(),
+            DiagnosticCode::ConnectEndNotAPort,
+            *span,
+        ),
         Resolution::NotAPort { end, is, span } => (
             format!(
                 "a connect end must be a port of this instance or of one of its subs or \
@@ -581,6 +601,7 @@ fn what_it_is(end: &EndShape<'_>, is: &NonPort<'_>) -> String {
         (NonPort::Place, None) => "a sub".to_owned(),
         (NonPort::Place, Some(_)) => format!("an element of `{}`", end.root),
         (NonPort::PortMember { port }, _) => format!("a member of the port `{port}`"),
+        (NonPort::PortElement { port }, _) => format!("an element of the port `{port}`"),
         (NonPort::DefinitionMember { definition }, _) => {
             format!("a member of `{}`", definition.name().as_str())
         }
