@@ -62,7 +62,9 @@ use std::sync::Arc;
 
 use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, FIELD_ENTITY_PREFIX, Rational, SourceSpan, Type, ValueCellId};
-use reify_core::overload::{slot_matches_head_tier, slot_matches_wildcard_tier};
+use reify_core::overload::{
+    eq_modulo_placeholders, slot_matches_head_tier, slot_matches_wildcard_tier,
+};
 use reify_core::scalar_tolerance::scalars_equal;
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
@@ -1790,13 +1792,15 @@ fn eval_ad_hoc_selector(
 /// their normative home (#5689) — this function and compile-side
 /// `resolve_function_overload` call the SAME
 /// [`slot_matches_wildcard_tier`] / [`slot_matches_head_tier`], so the two
-/// cannot disagree about whether a param slot accepts an arg. See that
+/// cannot disagree about whether a param slot accepts an arg; tier 1 is the
+/// shared [`eq_modulo_placeholders`] too. See that
 /// module's doc for the disjunct lists, their `is_generic` gating and the
 /// caller contract; do not restate them here.
 ///
 /// What is EVAL-SIDE policy, and therefore lives here:
 ///
-/// 1. **exact** — every param equal to its arg's `result_type`.
+/// 1. **exact** — every param equal to its arg's `result_type` under
+///    [`eq_modulo_placeholders`] (an R1 placeholder slot is an unknown).
 /// 2. **head-narrowed** — among the wildcard-eligible candidates of tier 3,
 ///    those that also pass [`slot_matches_head_tier`].
 /// 3. **wildcard** — those that pass [`slot_matches_wildcard_tier`].
@@ -1848,7 +1852,9 @@ pub fn find_matching_compiled_function<'a>(
     args: &[CompiledExpr],
 ) -> Option<&'a CompiledFunction> {
     let arity_match = |f: &&CompiledFunction| f.name == name && f.params.len() == args.len();
-    let exact = |((_, param_ty), arg): (&(String, Type), &CompiledExpr)| *param_ty == arg.result_type;
+    let exact = |((_, param_ty), arg): (&(String, Type), &CompiledExpr)| {
+        eq_modulo_placeholders(param_ty, &arg.result_type)
+    };
 
     // Tier 3's predicate — the SAME function compile-side
     // `resolve_function_overload` applies. Disjuncts and their `is_generic`
@@ -1915,8 +1921,11 @@ pub fn find_matching_compiled_function<'a>(
     let mut first_head = None;
     let mut first_wildcard = None;
     for f in fns.iter().filter(arity_match) {
-        // Tier 1 wins wherever it appears in table order.
-        if f.params.iter().zip(args.iter()).all(exact) {
+        // Tier 1 wins wherever it appears in table order. It too is a filter
+        // over tier 3: an R1 placeholder slot makes `exact` hold where tier 3
+        // rejects (a bare placeholder arg at a concrete param), so `exact` alone
+        // would accept a call compile-side rejects.
+        if f.params.iter().zip(args.iter()).all(exact) && wildcard(&f) {
             return Some(f);
         }
         if first_head.is_none() && wildcard(&f) {

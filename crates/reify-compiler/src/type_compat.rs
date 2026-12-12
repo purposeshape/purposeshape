@@ -1,7 +1,10 @@
 //! Implicit-conversion predicates deciding whether a type is accepted where another is declared.
 
 use reify_core::Type;
-use reify_core::overload::{type_carries_trait_object, type_carries_type_param};
+use reify_core::overload::{
+    eq_modulo_placeholders, slot_matches_wildcard_tier, type_carries_trait_object,
+    type_carries_type_param,
+};
 use reify_ir::EnumDef;
 
 use crate::operator_typing::is_orderable_scalar;
@@ -79,8 +82,10 @@ pub fn implicitly_converts_to(from: &Type, to: &Type) -> bool {
         return true;
     }
 
-    // Identity: same type always converts to itself.
-    if from == to {
+    // Identity: same type always converts to itself. An R1 placeholder slot
+    // is an unknown, so it matches any type there (tier 1 of the overload
+    // ladder, `eq_modulo_placeholders`).
+    if eq_modulo_placeholders(from, to) {
         return true;
     }
 
@@ -380,19 +385,25 @@ pub(crate) fn base_enum_name<'t>(ty: &'t Type, enum_defs: &[EnumDef]) -> Option<
 /// Check that a function-param default expression's type is compatible with the
 /// declared parameter type.
 ///
-/// **Policy: strict equality, not bidirectional `type_compatible`.**
+/// **Policy: the call-site exact tier, not bidirectional `type_compatible`.**
 ///
 /// The definition-site default-expression check must be at least as strict as
 /// the call-site check so that a default cannot synthesize an argument that an
-/// explicit call would refuse, creating a type-system inconsistency.  Strict
-/// equality is correct here because a struct-ctor default (e.g. `ElasticOptions()`)
-/// already produces exactly the param's `StructureRef` type — so the check
-/// passes without any relaxation.
+/// explicit call would refuse, creating a type-system inconsistency. It is the
+/// call-site exact check as both resolvers apply it: tier 1 of the overload
+/// ladder, `eq_modulo_placeholders` (equality in which an R1 placeholder slot
+/// matches any type), screened through tier 3, `slot_matches_wildcard_tier`,
+/// which rejects a bare placeholder at a concrete param. The screen is applied
+/// as for a non-generic candidate, so at a generic function's type-param params
+/// the check is stricter than the call site, never looser. That is correct here
+/// because a struct-ctor default (e.g. `ElasticOptions()`) already produces
+/// exactly the param's `StructureRef` type — so the check passes without any
+/// relaxation.
 ///
 /// Note: `try_default_padding`'s PREFIX check (whether the provided args match
 /// the leading params) uses the same trait/type-param wildcard predicate as
-/// `resolve_function_overload` — it is NOT strict equality.  Only this
-/// definition-site default-expression-vs-param-type check is strict.
+/// `resolve_function_overload` — it is NOT the exact tier.  Only this
+/// definition-site default-expression-vs-param-type check is.
 ///
 /// **Anti-cascade guard.** If either type is `Type::Error` (poison sentinel from
 /// a failed `compile_expr`), silently accept — the root-cause diagnostic was
@@ -407,7 +418,8 @@ pub(crate) fn fn_param_default_compatible(param_ty: &Type, default_ty: &Type) ->
     if param_ty.is_error() || default_ty.is_error() {
         return true;
     }
-    param_ty == default_ty
+    eq_modulo_placeholders(param_ty, default_ty)
+        && slot_matches_wildcard_tier(param_ty, default_ty, false)
 }
 
 // --- Constraint-instantiation arg type conformance ---

@@ -641,4 +641,9 @@ fn fn_param_default_compatible_treats_an_r1_placeholder_slot_as_unknown() {
         ),
         "a Result<Force, ?E> default must be rejected at a Result<Length, String> param"
     );
+    assert!(
+        !fn_param_default_compatible(&Type::Int, &Type::unbound_placeholder("T")),
+        "a bare placeholder default must be rejected at a concrete Int param: an explicit \
+         call with that argument is rejected at tier 3"
+    );
 }

@@ -455,15 +455,16 @@ fn selection_rows() -> Vec<SelectionRow> {
             compile_verdict: Resolved { index: 1 }, parity: Agree,
         },
 
-        // ── Head tier drops a NON-generic candidate whose heads unify only
-        //    through an R1 placeholder slot: both candidates pass tier 3, only
-        //    the generic passes tier 2. Declaration order is LOAD-BEARING: the
-        //    concrete candidate is listed FIRST, so index 1 is reachable only
-        //    through tier 2. ─────────────────────────────────────────────────
+        // ── Tier 1 treats an R1 placeholder slot as unknown, so a NON-generic
+        //    candidate that equals the arg up to that slot is an EXACT match and
+        //    beats the generic, which only passes tier 2. Declaration order is
+        //    LOAD-BEARING: the generic is listed FIRST, so index 1 is reachable
+        //    only through the tier-1 placeholder rule (tier 2 would keep the
+        //    generic and drop the concrete one). ──────────────────────────────
         SelectionRow {
-            label: "head tier drops a non-generic placeholder-unified candidate: [f(Result<Length,String>), f<T,E>(Result<T,E>)] <- Result<Length,?E>",
-            fns: vec![make_fn("f", vec![("r", result_of(vec![Type::length(), Type::String]))], vec![]),
-                      make_fn("f", vec![("r", result_of(vec![tp("T"), tp("E")]))], vec!["T", "E"])],
+            label: "exact tier prefers a non-generic placeholder-unified candidate: [f<T,E>(Result<T,E>), f(Result<Length,String>)] <- Result<Length,?E>",
+            fns: vec![make_fn("f", vec![("r", result_of(vec![tp("T"), tp("E")]))], vec!["T", "E"]),
+                      make_fn("f", vec![("r", result_of(vec![Type::length(), Type::String]))], vec![])],
             call_name: "f",
             arg_types: vec![result_of(vec![Type::length(), ph("E")])],
             compile_verdict: Resolved { index: 1 }, parity: Agree,

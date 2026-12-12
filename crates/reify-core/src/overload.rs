@@ -16,7 +16,7 @@
 //!
 //! | Tier | Name     | Predicate                                       |
 //! |------|----------|-------------------------------------------------|
-//! | 1    | EXACT    | `param_ty == arg_ty`                            |
+//! | 1    | EXACT    | [`eq_modulo_placeholders`]                      |
 //! | 2    | HEAD     | [`slot_matches_head_tier`]                      |
 //! | 3    | WILDCARD | [`slot_matches_wildcard_tier`]                  |
 //!
@@ -26,8 +26,12 @@
 //! constructor-headed generic param over-selects a mismatched-head arg so the
 //! call site can emit `E_FN_TYPE_ARG_CONFLICT` rather than an opaque no-match.
 //!
-//! Tier 1 deliberately has NO helper here. It is one operator, it cannot
-//! drift, and a wrapper would be pure indirection.
+//! Tier 1 is equality in which an R1 unbound placeholder matches any type in
+//! its slot (PRD `generic-enum-type-arg-retention.md` §4 step 5). That is a
+//! walk, not one operator, so it lives here like the other two tiers: both
+//! resolvers and the `TraitMethodCall` exact tie-break must call this one
+//! definition, or compile and eval could pick different overloads for the
+//! same placeholder-typed call.
 //!
 //! # Caller contract: tier 2 is a FILTER, not a pass
 //!
@@ -104,8 +108,8 @@
 //!
 //! Plus one tier-3-only consumer: reify-compiler's compile-time
 //! trait-assoc-fn dispatch (`obj.(Trait::fn)(args)`, the `TraitMethodCall` arm
-//! in `crates/reify-compiler/src/expr.rs`). It applies tier 3 plus an exact
-//! tie-break with no tier 2, so the tier-2 filter contract is trivially
+//! in `crates/reify-compiler/src/expr.rs`). It applies tier 3 plus a tier-1
+//! exact tie-break with no tier 2, so the tier-2 filter contract is trivially
 //! honoured. Each candidate's `is_generic` is recorded on its dispatch
 //! candidate: whether its sig was resolved against a non-empty type-param scope.
 //!
@@ -498,6 +502,123 @@ pub(crate) fn heads_unifiable(param: &Type, arg: &Type) -> bool {
         // `Ok(())` fallthrough, a head mismatch here is `false`.
         _ => param == arg,
     }
+}
+
+/// Tier 1 of the ladder (EXACT): structural equality in which an R1 placeholder
+/// ([`Type::unbound_placeholder`]) on either side matches any type in its slot
+/// (PRD docs/prds/v0_6/generic-enum-type-arg-retention.md §4 step 5). A
+/// placeholder records an unknown type argument, so it never makes two
+/// otherwise-equal types unequal.
+///
+/// Contrast `heads_unifiable`, the head tier's walk: it also treats a user
+/// type-param PARAM and a `ScalarParam` as wildcards and matches an `Applied`
+/// param against an erased `Enum` arg of the same name. None of that applies
+/// here: apart from placeholder slots this is plain equality, so a user
+/// `TypeParam` equals only itself and `Applied` never equals `Enum`.
+#[inline]
+pub fn eq_modulo_placeholders(a: &Type, b: &Type) -> bool {
+    if a == b || a.is_unbound_placeholder() || b.is_unbound_placeholder() {
+        return true;
+    }
+    match (a, b) {
+        (Type::List(x), Type::List(y))
+        | (Type::Set(x), Type::Set(y))
+        | (Type::Keyed(x), Type::Keyed(y))
+        | (Type::Option(x), Type::Option(y))
+        | (Type::Complex(x), Type::Complex(y))
+        | (Type::Range(x), Type::Range(y)) => eq_modulo_placeholders(x, y),
+        (Type::Map(xk, xv), Type::Map(yk, yv)) => {
+            eq_modulo_placeholders(xk, yk) && eq_modulo_placeholders(xv, yv)
+        }
+        (
+            Type::Field {
+                domain: xd,
+                codomain: xc,
+            },
+            Type::Field {
+                domain: yd,
+                codomain: yc,
+            },
+        ) => eq_modulo_placeholders(xd, yd) && eq_modulo_placeholders(xc, yc),
+        (
+            Type::Function {
+                params: xp,
+                return_type: xr,
+            },
+            Type::Function {
+                params: yp,
+                return_type: yr,
+            },
+        ) if xp.len() == yp.len() => {
+            all_eq_modulo_placeholders(xp, yp) && eq_modulo_placeholders(xr, yr)
+        }
+        (
+            Type::Point {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Point {
+                n: yn,
+                quantity: yq,
+            },
+        )
+        | (
+            Type::Vector {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Vector {
+                n: yn,
+                quantity: yq,
+            },
+        ) if xn == yn => eq_modulo_placeholders(xq, yq),
+        (
+            Type::Tensor {
+                rank: xr,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Tensor {
+                rank: yr,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xr == yr && xn == yn => eq_modulo_placeholders(xq, yq),
+        (
+            Type::Matrix {
+                m: xm,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Matrix {
+                m: ym,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xm == ym && xn == yn => eq_modulo_placeholders(xq, yq),
+        (Type::Union(x), Type::Union(y)) if x.len() == y.len() => all_eq_modulo_placeholders(x, y),
+        (Type::Applied { name: xn, args: x }, Type::Applied { name: yn, args: y })
+            if xn == yn && x.len() == y.len() =>
+        {
+            all_eq_modulo_placeholders(x, y)
+        }
+        (
+            Type::Projection {
+                base: xb,
+                member: xm,
+            },
+            Type::Projection {
+                base: yb,
+                member: ym,
+            },
+        ) if xm == ym => eq_modulo_placeholders(xb, yb),
+        _ => false,
+    }
+}
+
+/// [`eq_modulo_placeholders`] pairwise over two equal-length type lists.
+fn all_eq_modulo_placeholders(xs: &[Type], ys: &[Type]) -> bool {
+    xs.iter().zip(ys).all(|(x, y)| eq_modulo_placeholders(x, y))
 }
 
 /// D4's subject: a BARE user-declared type parameter — never an R1 placeholder.
