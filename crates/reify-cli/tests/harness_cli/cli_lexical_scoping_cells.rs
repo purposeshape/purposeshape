@@ -67,7 +67,9 @@ impl Expectation {
     fn misses(&self, exit: Option<i32>, output: &str) -> Vec<String> {
         let mut misses = Vec::new();
         if exit != Some(self.exit) {
-            let got = exit.map_or("none (killed by a signal)".to_owned(), |code| code.to_string());
+            let got = exit.map_or("none (killed by a signal)".to_owned(), |code| {
+                code.to_string()
+            });
             misses.push(format!("exit {got}, expected {}", self.exit));
         }
         let output_lines: Vec<&str> = output.lines().map(str::trim).collect();
@@ -128,6 +130,8 @@ struct BaselineRow {
 
 type Baseline = BTreeMap<String, BaselineRow>;
 
+const BASELINE_PATH: &str = "crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml";
+
 fn load_baseline() -> Baseline {
     load_toml(&fixture_root().join("known_failures.toml"))
 }
@@ -139,8 +143,15 @@ struct Outcome {
 }
 
 enum Finding {
-    StaleRow { id: String, owner: String },
-    Regression { id: String, misses: Vec<String>, report: String },
+    StaleRow {
+        id: String,
+        owner: String,
+    },
+    Regression {
+        id: String,
+        misses: Vec<String>,
+        report: String,
+    },
 }
 
 impl fmt::Display for Finding {
@@ -160,8 +171,6 @@ impl fmt::Display for Finding {
         }
     }
 }
-
-const BASELINE_PATH: &str = "crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml";
 
 fn reconcile(baseline: &Baseline, outcomes: &BTreeMap<String, Outcome>) -> Vec<Finding> {
     let finding = |(id, outcome): (&String, &Outcome)| match baseline.get(id) {
@@ -191,7 +200,10 @@ fn baseline_problems(cells: &BTreeMap<String, Cell>, baseline: &Baseline) -> Vec
         }
         let digits = row.owner.strip_prefix('#').unwrap_or_default();
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            problems.push(format!("row {id:?}: owner {:?} is not `#` and a task number", row.owner));
+            problems.push(format!(
+                "row {id:?}: owner {:?} is not `#` and a task number",
+                row.owner
+            ));
         }
     }
     problems
@@ -204,7 +216,9 @@ fn run_cell(root: &Path, cell: &Cell) -> Outcome {
     let dir = cell_dir(root, cell);
     let args: Vec<&str> = cell.args.iter().map(String::as_str).collect();
     let (status, stdout, stderr) = common::run_with_args_in(&dir, &args);
-    let misses = cell.expect.misses(status.code(), &combined_output(&stdout, &stderr));
+    let misses = cell
+        .expect
+        .misses(status.code(), &combined_output(&stdout, &stderr));
     let report = format!(
         "`reify {}` in {}: exit {:?}\n--- stdout\n{stdout}--- stderr\n{stderr}",
         args.join(" "),
@@ -217,7 +231,9 @@ fn run_cell(root: &Path, cell: &Cell) -> Outcome {
 fn run_cells(root: &Path, cells: &BTreeMap<String, Cell>) -> BTreeMap<String, Outcome> {
     let queue = Mutex::new(cells.iter().collect::<Vec<_>>());
     let next = || queue.lock().expect("cell queue poisoned").pop();
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_WORKERS);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_WORKERS);
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
@@ -232,7 +248,10 @@ fn run_cells(root: &Path, cells: &BTreeMap<String, Cell>) -> BTreeMap<String, Ou
             .collect();
         handles
             .into_iter()
-            .flat_map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .flat_map(|h| {
+                h.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
             .collect()
     })
 }
@@ -245,7 +264,11 @@ fn expectation(text: &str) -> Expectation {
 fn expectation_matches_whole_lines_and_substrings() {
     let value = expectation("exit = 0\nlines = [\"Entry.a = 10\"]");
     let misses = value.misses(Some(0), "Entry.a = 1000\n");
-    assert_eq!(misses.len(), 1, "a value line must match a whole line: {misses:?}");
+    assert_eq!(
+        misses.len(),
+        1,
+        "a value line must match a whole line: {misses:?}"
+    );
     assert!(misses[0].contains("`Entry.a = 10`"), "{misses:?}");
     assert!(value.misses(Some(0), "S.v = 1\nEntry.a = 10\n").is_empty());
 
@@ -261,14 +284,22 @@ fn expectation_matches_whole_lines_and_substrings() {
 
     let clean = expectation("exit = 0\nforbid = [\"has no member\"]");
     let misses = clean.misses(Some(0), "error: Plate has no member 'u'\n");
-    assert_eq!(misses.len(), 1, "a forbidden substring present is a miss: {misses:?}");
+    assert_eq!(
+        misses.len(),
+        1,
+        "a forbidden substring present is a miss: {misses:?}"
+    );
     assert!(misses[0].contains("has no member"), "{misses:?}");
 
     let misses = clean.misses(Some(1), "");
     assert_eq!(misses.len(), 1, "a wrong exit code is a miss: {misses:?}");
     assert!(misses[0].contains("exit 1, expected 0"), "{misses:?}");
     let misses = clean.misses(None, "");
-    assert_eq!(misses.len(), 1, "a run with no exit code is a miss: {misses:?}");
+    assert_eq!(
+        misses.len(),
+        1,
+        "a run with no exit code is a miss: {misses:?}"
+    );
     assert!(misses[0].contains("killed by a signal"), "{misses:?}");
 }
 
@@ -287,7 +318,10 @@ fn cells_manifest_is_well_formed() {
             }
         }
         if cell.expect.exit != 0 && cell.expect.contains.is_empty() {
-            problems.push(format!("{id}: exit {} needs a `contains` naming its Error", cell.expect.exit));
+            problems.push(format!(
+                "{id}: exit {} needs a `contains` naming its Error",
+                cell.expect.exit
+            ));
         }
         match &cell.observed {
             None => problems.push(format!("{id}: no `observed` record")),
@@ -306,20 +340,35 @@ fn cells_manifest_is_well_formed() {
 fn catalogue_observations_discriminate_expectations() {
     let mut problems = Vec::new();
     for (id, cell) in &load_cells() {
-        let Some(observed) = &cell.observed else { continue };
-        let met = cell.expect.misses(Some(observed.exit), &observed.output).is_empty();
+        let Some(observed) = &cell.observed else {
+            continue;
+        };
+        let met = cell
+            .expect
+            .misses(Some(observed.exit), &observed.output)
+            .is_empty();
         if met && !observed.passed {
-            problems.push(format!("{id}: vacuous, the catalogue's failing observation meets it"));
+            problems.push(format!(
+                "{id}: vacuous, the catalogue's failing observation meets it"
+            ));
         } else if !met && observed.passed {
             problems.push(format!("{id}: contradicts the catalogue's recorded pass"));
         }
     }
-    assert!(problems.is_empty(), "expectations in cells.toml:\n{}", problems.join("\n"));
+    assert!(
+        problems.is_empty(),
+        "expectations in cells.toml:\n{}",
+        problems.join("\n")
+    );
 }
 
 fn baseline_of(rows: &[(&str, &str)]) -> Baseline {
-    let row = |owner: &str| BaselineRow { owner: owner.to_owned() };
-    rows.iter().map(|(id, owner)| (id.to_string(), row(owner))).collect()
+    let row = |owner: &str| BaselineRow {
+        owner: owner.to_owned(),
+    };
+    rows.iter()
+        .map(|(id, owner)| (id.to_string(), row(owner)))
+        .collect()
 }
 
 #[test]
@@ -332,16 +381,28 @@ fn reconcile_names_the_row_to_delete_and_each_regression() {
     let outcomes = BTreeMap::from([
         ("X-01".to_owned(), outcome(&[])),
         ("X-02".to_owned(), outcome(&["exit 1, expected 0"])),
-        ("X-03".to_owned(), outcome(&["no output line equal to `S.v = 10`"])),
+        (
+            "X-03".to_owned(),
+            outcome(&["no output line equal to `S.v = 10`"]),
+        ),
         ("X-04".to_owned(), outcome(&[])),
     ]);
-    let findings: Vec<String> = reconcile(&baseline, &outcomes).iter().map(ToString::to_string).collect();
+    let findings: Vec<String> = reconcile(&baseline, &outcomes)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     assert_eq!(findings.len(), 2, "{findings:#?}");
     let stale = &findings[0];
-    assert!(stale.contains(r##""X-01" = { owner = "#1234" }"##), "{stale}");
+    assert!(
+        stale.contains(r##""X-01" = { owner = "#1234" }"##),
+        "{stale}"
+    );
     assert!(stale.contains("known_failures.toml"), "{stale}");
     let regression = &findings[1];
-    assert!(regression.contains("X-03") && regression.contains("`S.v = 10`"), "{regression}");
+    assert!(
+        regression.contains("X-03") && regression.contains("`S.v = 10`"),
+        "{regression}"
+    );
     assert!(regression.contains("`reify eval main.ri`"), "{regression}");
 }
 
@@ -354,15 +415,23 @@ fn baseline_problems_reject_unknown_control_and_malformed_rows() {
         expect: expectation("exit = 0"),
         observed: None,
     };
-    let cells = BTreeMap::from([("X-01".to_owned(), cell(false)), ("X-02".to_owned(), cell(true))]);
-    let problems_with = |id: &str, owner: &str| baseline_problems(&cells, &baseline_of(&[(id, owner)]));
+    let cells = BTreeMap::from([
+        ("X-01".to_owned(), cell(false)),
+        ("X-02".to_owned(), cell(true)),
+    ]);
+    let problems_with =
+        |id: &str, owner: &str| baseline_problems(&cells, &baseline_of(&[(id, owner)]));
     assert!(problems_with("X-01", "#11484").is_empty());
     for (id, owner) in [("X-09", "#11484"), ("X-02", "#11484")]
         .into_iter()
         .chain(["11484", "#", "#12a", "-", "#11484 "].map(|owner| ("X-01", owner)))
     {
         let problems = problems_with(id, owner);
-        assert_eq!(problems.len(), 1, "row {id:?} owner {owner:?}: {problems:?}");
+        assert_eq!(
+            problems.len(),
+            1,
+            "row {id:?} owner {owner:?}: {problems:?}"
+        );
         assert!(problems[0].contains(id), "{problems:?}");
     }
 }
@@ -372,8 +441,17 @@ fn every_cell_meets_its_expectation_or_has_a_baseline_row() {
     let cells = load_cells();
     let baseline = load_baseline();
     let problems = baseline_problems(&cells, &baseline);
-    assert!(problems.is_empty(), "{BASELINE_PATH}:\n{}", problems.join("\n"));
+    assert!(
+        problems.is_empty(),
+        "{BASELINE_PATH}:\n{}",
+        problems.join("\n")
+    );
     let findings = reconcile(&baseline, &run_cells(&fixture_root(), &cells));
     let rendered: Vec<String> = findings.iter().map(ToString::to_string).collect();
-    assert!(findings.is_empty(), "{} finding(s):\n\n{}", findings.len(), rendered.join("\n\n"));
+    assert!(
+        findings.is_empty(),
+        "{} finding(s):\n\n{}",
+        findings.len(),
+        rendered.join("\n\n")
+    );
 }
