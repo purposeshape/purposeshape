@@ -1455,8 +1455,8 @@ structure S {
 /// Statement-form `forall ... : connect ...` whose bound variable matches an
 /// entity-scope `param` MUST emit one Shadowing warning. Mirrors the
 /// expression-form `quantifier_variable_shadows_entity_param_emits_w_shadow`
-/// case but exercises the `MemberDecl::ForallConnect` arm in
-/// `walk_members_depth` (shadow_lint.rs:472-499) — the statement-form binder
+/// case but exercises the `MemberDecl::ForallConnect` path through
+/// shadow_lint's `walk_forall_binder` — the statement-form binder
 /// must produce the same shadow diagnostic as the expression-form binder for
 /// behavioral consistency between the two `forall` surfaces.
 #[test]
@@ -1635,8 +1635,8 @@ structure S {
 /// Statement-form `forall ... : constraint ...` whose bound variable matches
 /// an entity-scope `param` MUST emit one Shadowing warning. Mirrors the
 /// expression-form `quantifier_variable_shadows_entity_param_emits_w_shadow`
-/// case but exercises the `MemberDecl::ForallConstraint` arm in
-/// `walk_members_depth` (shadow_lint.rs:500-527) — the statement-form binder
+/// case but exercises the `MemberDecl::ForallConstraint` path through
+/// shadow_lint's `walk_forall_binder` — the statement-form binder
 /// must produce the same shadow diagnostic as the expression-form binder for
 /// behavioral consistency between the two `forall` surfaces.
 #[test]
@@ -1783,4 +1783,203 @@ trait Shadowy {
         lambda_factor,
         l0.span
     );
+}
+
+/// The one Shadowing warning `module` carries, after asserting there is exactly
+/// one and that it is about `name`.
+fn single_shadow_warning<'m>(
+    module: &'m reify_compiler::CompiledModule,
+    name: &str,
+) -> &'m reify_core::Diagnostic {
+    let shadow_warnings: Vec<_> = warnings_only(module)
+        .into_iter()
+        .filter(|d| d.code == Some(DiagnosticCode::Shadowing))
+        .collect();
+    assert_eq!(
+        shadow_warnings.len(),
+        1,
+        "expected exactly 1 Shadowing warning about '{name}', got {}: {:?}",
+        shadow_warnings.len(),
+        shadow_warnings
+            .iter()
+            .map(|d| (&d.message, &d.labels))
+            .collect::<Vec<_>>()
+    );
+    let warning = shadow_warnings[0];
+    assert!(
+        warning.message.contains(&format!("'{name}'")),
+        "expected the warning to be about `{name}`, got message: {:?}",
+        warning.message
+    );
+    assert_eq!(warning.labels.len(), 2, "labels: {:?}", warning.labels);
+    warning
+}
+
+/// Asserts that `warning`'s original-decl label (labels[1]) starts inside the
+/// first occurrence of `original` at or after byte `original_from`, and its
+/// child-site label (labels[0]) inside the occurrence of `child` at or after
+/// byte `child_from`.
+fn assert_shadow_label_sites(
+    source: &str,
+    warning: &reify_core::Diagnostic,
+    (original, original_from): (&str, usize),
+    (child, child_from): (&str, usize),
+) {
+    let site = |needle: &str, from: usize| {
+        let start = from
+            + source[from..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("source must contain `{needle}` after byte {from}"));
+        start..start + needle.len()
+    };
+    let original_site = site(original, original_from);
+    let child_site = site(child, child_from);
+    let original_label = warning.labels[1].span.start as usize;
+    let child_label = warning.labels[0].span.start as usize;
+    assert!(
+        original_site.contains(&original_label),
+        "original-decl label must start inside `{original}` at bytes {original_site:?}, \
+         got {:?}",
+        warning.labels[1].span
+    );
+    assert!(
+        child_site.contains(&child_label),
+        "child-site label must start inside `{child}` at bytes {child_site:?}, got {:?}",
+        warning.labels[0].span
+    );
+}
+
+/// A sub's specialization body is a child scope of the enclosing structure
+/// (spec §8.7): a lambda param inside it that reuses an enclosing param name
+/// shadows that param.
+#[test]
+fn lambda_in_sub_specialization_body_shadows_enclosing_param() {
+    let source = r#"
+structure Motor { param k : Real = 1 }
+structure S {
+    param x : Real = 1
+    sub m : Motor { let f = |x| x * 2 }
+}
+"#;
+    let module = compile_source(source);
+    let warning = single_shadow_warning(&module, "x");
+    assert_shadow_label_sites(source, warning, ("param x", 0), ("|x|", 0));
+}
+
+/// Each keyed sub entry is a child scope of the enclosing structure: a
+/// quantifier variable inside an entry that reuses an enclosing param name
+/// shadows that param.
+#[test]
+fn quantifier_in_keyed_sub_entry_shadows_enclosing_param() {
+    let source = r#"
+structure def Vent { param area : Length = 1mm }
+structure def Manifold {
+    param x : Real = 1
+    sub vents : Keyed<Vent> {
+        "intake" => {
+            area = 5mm
+            constraint forall x in [1, 2, 3]: x > 0
+        }
+    }
+}
+"#;
+    let module = compile_source_with_stdlib(source);
+    let warning = single_shadow_warning(&module, "x");
+    assert_shadow_label_sites(source, warning, ("param x", 0), ("x in", 0));
+}
+
+/// A declaration in a sub's specialization body is resolved before the
+/// enclosing scope (spec §8.6/§8.7), so a `let` there that reuses an enclosing
+/// param name shadows it (PRD docs/prds/shadowing-warning.md AC #1).
+#[test]
+fn sub_specialization_body_let_shadows_enclosing_param() {
+    let source = r#"
+structure Motor { param k : Real = 1 }
+structure S {
+    param x : Real = 1
+    sub m : Motor { let x = 2 }
+}
+"#;
+    let module = compile_source(source);
+    let warning = single_shadow_warning(&module, "x");
+    assert_shadow_label_sites(source, warning, ("param x", 0), ("let x", 0));
+}
+
+/// A structure nested in a purpose is linted like a top-level structure: a
+/// lambda param inside it that reuses the structure's own param name shadows
+/// that param.
+#[test]
+fn lambda_in_purpose_nested_structure_shadows_its_param() {
+    let source = r#"
+purpose my_purpose(subject : Structure) {
+    structure Inner {
+        param x : Real = 1
+        let f = |x| x * 2
+    }
+}
+"#;
+    let module = compile_source_with_stdlib(source);
+    let warning = single_shadow_warning(&module, "x");
+    assert_shadow_label_sites(source, warning, ("param x", 0), ("|x|", 0));
+}
+
+/// A structure nested in a purpose is compiled like a top-level structure, so
+/// the purpose's params are not visible inside it and a lambda param reusing a
+/// purpose param name shadows nothing.
+#[test]
+fn purpose_param_is_not_visible_in_purpose_nested_structure() {
+    let source = r#"
+purpose my_purpose(subject : Structure) {
+    structure Inner {
+        param y : Real = 1
+        let f = |subject| subject
+    }
+}
+"#;
+    let module = compile_source_with_stdlib(source);
+    let shadow_warnings: Vec<_> = warnings_only(&module)
+        .into_iter()
+        .filter(|d| d.code == Some(DiagnosticCode::Shadowing))
+        .collect();
+    assert!(
+        shadow_warnings.is_empty(),
+        "a purpose param must not be visible inside a purpose-nested structure; got: {:?}",
+        shadow_warnings
+            .iter()
+            .map(|d| (&d.message, &d.labels))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Match arms desugar to same-name guarded decls (spec §6.4), so their subs
+/// are siblings in the enclosing scope: the arms do not shadow each other, and
+/// a lambda param reusing the arms' sub name shadows the FIRST arm's sub.
+#[test]
+fn lambda_shadows_match_arm_sub_name() {
+    let source = r#"
+structure S {
+    match kind { Hex => sub head : HexHead, Socket => sub head : SocketHead }
+    let f = |head| head
+}
+"#;
+    let module = compile_source(source);
+    let warning = single_shadow_warning(&module, "head");
+    assert_shadow_label_sites(source, warning, ("sub head", 0), ("|head|", 0));
+}
+
+/// A port body is a child scope of the enclosing structure: a port-internal
+/// param that reuses an enclosing param name shadows it (PRD
+/// docs/prds/shadowing-warning.md AC #2).
+#[test]
+fn port_member_shadows_enclosing_param() {
+    let source = r#"
+structure S {
+    param q : Real = 1
+    port p : MechPort { param q : Real = 2 }
+}
+"#;
+    let module = compile_source(source);
+    let warning = single_shadow_warning(&module, "q");
+    let port_body = source.find("port p").expect("source must contain `port p`");
+    assert_shadow_label_sites(source, warning, ("param q", 0), ("param q", port_body));
 }
