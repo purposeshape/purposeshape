@@ -2112,6 +2112,13 @@ pub(crate) fn resolve_type_expr_with_aliases(
     )
 }
 
+/// Whether `name<type_args>` is a bare name in the module's local-enum shadow
+/// set: the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
+/// whose doc says why each conjunct exists.
+fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
+    type_args.is_empty() && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+}
+
 /// Resolve a type NAME against all four entity namespaces, applying the
 /// local-enum shadowing precedence.
 ///
@@ -2221,13 +2228,6 @@ pub(crate) fn resolve_type_expr_with_aliases(
 /// alias-body caller does NOT have; see the parity note above for which of the
 /// two absences is deliberate and which is a known gap. Both callers emit their
 /// own `unresolved type` diagnostic.
-/// Whether `name<type_args>` is a bare name in the module's local-enum shadow
-/// set: the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
-/// whose doc says why each conjunct exists.
-fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
-    type_args.is_empty() && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn resolve_entity_name_with_shadowing(
     name: &str,
