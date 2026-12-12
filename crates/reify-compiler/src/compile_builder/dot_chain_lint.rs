@@ -229,8 +229,8 @@ fn walk_annotations(annotations: &[reify_ast::Annotation], diagnostics: &mut Vec
 /// remains `MemberAccess` to count the chain length, then recurse into the
 /// chain's leaf root for any nested chains.
 ///
-/// For non-`MemberAccess` expressions, recurse into every `Box<Expr>` /
-/// `Vec<Expr>` child.
+/// For non-`MemberAccess` expressions, recurse into every child
+/// [`Expr::for_each_child`] enumerates.
 ///
 /// Recursion into expression children is bounded by
 /// [`MAX_COMPILE_RECURSION_DEPTH`] for stack safety on pathological input.
@@ -281,126 +281,13 @@ fn walk_expr_depth(expr: &Expr, diagnostics: &mut Vec<Diagnostic>, depth: usize)
             // depth bound here only applies to the structural descent below.
             walk_expr_depth(cursor, diagnostics, next);
         }
-        ExprKind::BinOp { left, right, .. } => {
-            walk_expr_depth(left, diagnostics, next);
-            walk_expr_depth(right, diagnostics, next);
-        }
-        ExprKind::UnOp { operand, .. } => walk_expr_depth(operand, diagnostics, next),
-        ExprKind::FunctionCall { args, .. } => {
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            walk_expr_depth(condition, diagnostics, next);
-            walk_expr_depth(then_branch, diagnostics, next);
-            walk_expr_depth(else_branch, diagnostics, next);
-        }
-        ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => {
-            for e in elems {
-                walk_expr_depth(e, diagnostics, next);
-            }
-        }
-        ExprKind::MapLiteral(entries) => {
-            for (k, v) in entries {
-                walk_expr_depth(k, diagnostics, next);
-                walk_expr_depth(v, diagnostics, next);
-            }
-        }
-        ExprKind::IndexAccess { object, index } => {
-            // IndexAccess (and FunctionCall, EnumAccess, BinOp, etc.) are
-            // chain-roots: a chain stops at any non-MemberAccess node. We must
-            // still recurse into BOTH children so deep chains nested inside
-            // (e.g. a long chain inside `index`) are detected.
-            // Verified end-to-end by `index_access_resets_chain_root_emits_one_warning_post_index`.
-            walk_expr_depth(object, diagnostics, next);
-            walk_expr_depth(index, diagnostics, next);
-        }
-        ExprKind::Match { discriminant, arms } => {
-            walk_expr_depth(discriminant, diagnostics, next);
-            for arm in arms {
-                walk_expr_depth(&arm.body, diagnostics, next);
-            }
-        }
-        ExprKind::Lambda { body, .. } => walk_expr_depth(body, diagnostics, next),
-        ExprKind::Quantifier {
-            collection,
-            predicate,
-            ..
-        } => {
-            walk_expr_depth(collection, diagnostics, next);
-            walk_expr_depth(predicate, diagnostics, next);
-        }
-        ExprKind::AdHocSelector { base, args, .. } => {
-            walk_expr_depth(base, diagnostics, next);
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        ExprKind::QualifiedAccess { qualifier, .. } => {
-            walk_expr_depth(qualifier, diagnostics, next)
-        }
-        ExprKind::InstanceQualifiedAccess { object, qualified } => {
-            walk_expr_depth(object, diagnostics, next);
-            walk_expr_depth(qualified, diagnostics, next);
-        }
-        ExprKind::Range { lower, upper, .. } => {
-            if let Some(l) = lower {
-                walk_expr_depth(l, diagnostics, next);
-            }
-            if let Some(u) = upper {
-                walk_expr_depth(u, diagnostics, next);
-            }
-        }
-        ExprKind::TraitMethodCall { object, args, .. } => {
-            walk_expr_depth(object, diagnostics, next);
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        ExprKind::TraitStaticCall { args, .. } => {
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        // VariantConstruct — recurse into field value exprs.
-        ExprKind::VariantConstruct { fields, .. } => {
-            for (_, v) in fields {
-                walk_expr_depth(v, diagnostics, next);
-            }
-        }
-        // InterpolatedString — recurse into each Hole expr; Literal parts are leaves.
-        ExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                if let reify_ast::StringPart::Hole(e) = part {
-                    walk_expr_depth(e, diagnostics, next);
-                }
-            }
-        }
-        // `auto(seed = a.b.c.d, …)` params carry arbitrary value expressions, so
-        // recurse into each so deep dot-chains nested inside them are still
-        // linted (geometric-relations δ, 4384).
-        ExprKind::Auto { params, .. } => {
-            for (_, v) in params {
-                walk_expr_depth(v, diagnostics, next);
-            }
-        }
-        // Leaf expressions — no children. `EnumAccess`, like `IndexAccess` and
-        // `FunctionCall`, acts as a chain root simply by virtue of not being
-        // `ExprKind::MemberAccess` — chain detection in the MemberAccess arm
-        // stops as soon as `cursor.kind` is no longer `MemberAccess`. Pinned
-        // by `enum_access_root_within_threshold_does_not_warn`.
-        ExprKind::NumberLiteral { .. }
-        | ExprKind::QuantityLiteral { .. }
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Ident(_)
-        | ExprKind::EnumAccess { .. }
-        | ExprKind::Undef => {}
+        // Every other node is a chain root: a chain stops at any
+        // non-`MemberAccess` node (`IndexAccess`, `FunctionCall`, `EnumAccess`,
+        // …), and its children are walked so chains nested inside it, e.g. in
+        // an `IndexAccess` index, are detected too. Pinned by
+        // `index_access_resets_chain_root_emits_one_warning_post_index` and
+        // `enum_access_root_within_threshold_does_not_warn`.
+        _ => expr.for_each_child(&mut |child| walk_expr_depth(child, diagnostics, next)),
     }
 }
 
