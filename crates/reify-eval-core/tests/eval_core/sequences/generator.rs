@@ -70,7 +70,10 @@
 //! scope's members at times hold a warm node and a cell reading it
 //! (`warm_draws`, leaf π), drawn from a stream of their own at steps apart
 //! from the ordinals, and every evaluation, Drive and Replace demands every
-//! such node and reader drawn before it, with no draw.
+//! such node and reader drawn before it, with no draw. With warm solves on,
+//! each solve met inside no trial starts cold or from last time's solution
+//! (`warm_solve_draws`, leaf π), every Evaluate demands each warm-started
+//! one drawn before it, and the revert tail follows every other event.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -95,6 +98,7 @@ use super::reference::Reference;
 use super::rng::XorShift64Star;
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
 use super::warm_draws::{WarmDraws, is_warm_step};
+use super::warm_solve_draws::Starts;
 
 /// The seed of the stream the nondeterministic shapes feature draws each
 /// shape's mode from, mixed with the case's, so switching it on leaves
@@ -181,6 +185,10 @@ pub struct Features {
     /// At times, a warm node and a cell reading it among a scope's members
     /// (`warm_draws`, leaf π), demanded by every evaluation.
     pub warm: bool,
+    /// With solve on, each solve met inside no trial started cold or from
+    /// last time's solution, demanded by every Evaluate, and the revert
+    /// tail after every other event (`warm_solve_draws`, leaf π).
+    pub warm_solve: bool,
 }
 
 impl Features {
@@ -207,6 +215,7 @@ impl Features {
             demand_changes: false,
             limit_changes: false,
             warm: false,
+            warm_solve: false,
         }
     }
 
@@ -230,6 +239,7 @@ impl Features {
             demand_changes: true,
             limit_changes: true,
             warm: true,
+            warm_solve: true,
             ..Self::structure()
         }
     }
@@ -237,8 +247,8 @@ impl Features {
 
 /// The case `seed` gives: a design using `features` and `events` drawn
 /// host events on it, then, with inherit on, the inheriting triple, with
-/// demand changes on, the demand chain, and with limits and limit changes
-/// on, the limit chain.
+/// demand changes on, the demand chain, with limits and limit changes on,
+/// the limit chain, and with warm solves on, the revert tail.
 pub fn generate(seed: u64, features: Features, events: usize) -> Case {
     let mut generator = Generator {
         rng: XorShift64Star::new(seed),
@@ -272,6 +282,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         ),
         on_trial: OnTrialDraws::new(seed),
         warm: WarmDraws::new(seed),
+        starts: Starts::new(seed, features.solve && features.warm_solve),
     };
     let inputs = generator.design();
     let events = generator.events(&inputs, events);
@@ -392,6 +403,8 @@ struct Generator {
     on_trial: OnTrialDraws,
     /// The warm feature's draws, from a stream of their own.
     warm: WarmDraws,
+    /// The warm-solve feature's draws, from a stream of their own.
+    starts: Starts,
 }
 
 impl Generator {
@@ -429,7 +442,7 @@ impl Generator {
             self.roots.push(name);
         }
         if self.features.solve {
-            self.solve.sibling_instances(&mut needed);
+            self.solve.sibling_instances(&mut needed, &mut self.starts);
         }
         if self.features.toggled_child {
             self.child.declare(&mut needed);
@@ -485,7 +498,7 @@ impl Generator {
             ToyKind::Collection => self.collection_at(&at, &[], needed),
             ToyKind::Shape(_) | ToyKind::Measure => unreachable!("a root is never on the kernel"),
             ToyKind::Call => unreachable!("no call is drawn here"),
-            ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
+            ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
             ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
         }
@@ -527,7 +540,7 @@ impl Generator {
             ToyKind::Collection => self.collection_at(&at, earlier, needed),
             ToyKind::Call => self.member_call(&at, level, earlier, needed),
             ToyKind::Shape(_) | ToyKind::Measure => unreachable!("the kernel takes a cell's place"),
-            ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
+            ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
             ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
         }
@@ -826,11 +839,11 @@ impl Generator {
             held.extend(self.warm.pair(&level.at, &cells, &self.ints));
         }
         if self.features.solve && !self.solve.drawn() {
-            let (at, group) = self.solve.group(&level.at, needed);
+            let (at, group) = self.solve.group(&level.at, needed, &mut self.starts);
             held.insert(at, group);
         }
         if self.features.solve && self.features.nested && !self.nested.drawn() {
-            let (at, group) = self.nested.group(&level.at, needed);
+            let (at, group) = self.nested.group(&level.at, needed, &mut self.starts);
             held.insert(at, group);
         }
         needed.push((named(&level.input), members(held)));
@@ -980,18 +993,23 @@ impl Generator {
         if self.features.limits && self.features.limit_changes {
             self.limit_chain(&mut snapshots, &mut events);
         }
+        let latest = snapshots.len() - 1;
+        for event in self.starts.revert_tail(latest, &snapshots[latest]) {
+            self.push(&mut snapshots, &mut events, event);
+        }
         events
     }
 
     /// Pushes `event`, with the warm feature on demanding every warm node
-    /// and reader drawn so far if it demands anything, and the snapshot it
-    /// makes if it is an Edit.
+    /// and reader drawn so far if it demands anything, demanding every
+    /// warm-started solve drawn so far if it is an Evaluate, and the
+    /// snapshot it makes if it is an Edit.
     fn push(&self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>, event: HostEvent) {
         let event = match self.features.warm {
             true => self.warm.demanding(event),
             false => event,
         };
-        push(snapshots, events, event);
+        push(snapshots, events, self.starts.demanding(event));
     }
 
     /// The limit chain (`limit_chain::draw`), after every other event and

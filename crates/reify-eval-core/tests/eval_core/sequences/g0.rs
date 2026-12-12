@@ -19,7 +19,10 @@
 //! reach a count and a guard on trial and a supposed place below an absent
 //! parent or of another type, drawn by `on_trial_draws`, and warm nodes,
 //! which start from what was there last time and may return last time's
-//! result again, with cells reading them, drawn by `warm_draws`) in
+//! result again, with cells reading them, drawn by `warm_draws`, and
+//! solves met inside no trial started from last time's solution, edited
+//! and edited back so that the earlier result is found again beside one a
+//! warm run filed, drawn by `warm_solve_draws`) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
@@ -32,9 +35,10 @@
 //! settings lowered and raised again across an inheritance, so that a
 //! node a live request keeps comes to fail a setting and to pass it again
 //! (leaf ξ₃), at the gate's fixed seeds,
-//! pass check 1 (each warm answer the core told handed to the reference
-//! within its node's tolerance of the cold value, and an answer reading a
-//! warm node told nothing in its snapshot not compared), check 2, check 3
+//! pass check 1 (each warm answer the core told, a warm node's or a
+//! warm-started solve's, handed to the reference within its node's
+//! tolerance, and an answer reading such a node told nothing in its
+//! snapshot not compared), check 2, check 3
 //! (the debug mode re-derives every final
 //! answer told from its snapshot's index and agrees), the order check and
 //! the budget check, and the edited-snapshot comparison, run on every

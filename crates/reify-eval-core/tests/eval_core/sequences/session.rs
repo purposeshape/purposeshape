@@ -11,10 +11,11 @@
 //! finds false (contract 5.6). A request whose demand is replaced is
 //! owed an answer at each path it then demands, and is told nothing more
 //! at a path it dropped; a path dropped and demanded again is told, and
-//! checked, again. A warm result depends on what was there last time
-//! (contract 5.7), so the session hands each snapshot's reference the warm
-//! answers the core told there before comparing (`warm_told`). What the
-//! run reached is counted, so a test can show it is not vacuous.
+//! checked, again. A warm result, a warm node's or a warm-started
+//! solve's, depends on what was there last time (contract 5.7), so the
+//! session hands each snapshot's reference the warm answers the core told
+//! there before comparing (`warm_told`). What the run reached is counted,
+//! so a test can show it is not vacuous.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -43,7 +44,7 @@ use super::trials_rested_on::{
     Member, RestedOn, SolveAt, at_sibling_instances, before_view, declared_otherwise, edit_shapes,
 };
 use super::unfinished_shapes::{self, LiveThere};
-use super::warm_told::{WarmTold, warm_reads};
+use super::warm_told::{Reverted, WarmTold, warm_reads};
 use crate::probe::{Log, Probe};
 use crate::toy;
 use crate::warm;
@@ -228,8 +229,8 @@ struct Opened {
     budget: Option<u64>,
     /// Whether it was the first request opened on its core snapshot.
     first_on_snapshot: bool,
-    /// How many Solve bodies the core had started when a request was
-    /// first opened on its core snapshot.
+    /// How many solve bodies, cold or warm-started, the core had started
+    /// when a request was first opened on its core snapshot.
     solve_runs_at_first_open: u64,
     /// Whether the core ended it when its budget ran out.
     ended_by_budget: bool,
@@ -308,7 +309,7 @@ struct Session {
     /// and then dropped from a demand is still named by it.
     demanded: BTreeMap<Path, ModelPath>,
     /// Every core snapshot a request has been opened on, with how many
-    /// Solve bodies the core had started when the first was. Model
+    /// solve bodies the core had started when the first was. Model
     /// snapshots with equal inputs are one core snapshot, with one index.
     opened_on: BTreeMap<SnapshotId, u64>,
     /// The first final answer at each path of each snapshot, in order.
@@ -443,9 +444,10 @@ impl Session {
         demanded
     }
 
-    /// How many Solve bodies the core has started.
+    /// How many solve bodies, cold or warm-started, the core has started.
     fn solve_runs(&self) -> u64 {
-        self.core.counters().body_runs(toy::Solve::ID)
+        let counters = self.core.counters();
+        counters.body_runs(toy::Solve::ID) + counters.body_runs(warm::WarmSolve::ID)
     }
 
     /// After the last event: runs what is left, checks it, and ends every
@@ -472,11 +474,12 @@ impl Session {
     /// not claimed deterministic (PRD 5.5 check 2) and asks in the
     /// session's order, so its answers are those of an evaluation handed
     /// the results the session's run gave. The order check asks latest
-    /// first, on a core handed only the session's warm results not claimed
-    /// deterministic: a warm result depends on what was there before it,
-    /// so a core asked in another order would make others by design
-    /// (contract 5.7). It is handed no other result, and no shape, which
-    /// would hold a box in a kernel world its own never issued.
+    /// first, on a core handed only the session's warm results, warm nodes'
+    /// and warm-started solves', not claimed deterministic: a warm result
+    /// depends on what was there before it, so a core asked in another
+    /// order would make others by design (contract 5.7). It is handed no
+    /// other result, and no shape, which would hold a box in a kernel world
+    /// its own never issued.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
@@ -497,7 +500,8 @@ impl Session {
             }
             FreshCheck::Order => {
                 let warm_results = self.core.selected_store(|result| {
-                    !result.deterministic() && result.kind() == warm::Warm::ID
+                    let warm = [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind());
+                    !result.deterministic() && warm
                 });
                 (make_core(warm_results, world), Order::Reverse)
             }
@@ -780,11 +784,13 @@ impl Session {
             let Some(model_path) = opened.demanded.get(path).cloned() else {
                 continue;
             };
+            let reverted = self.reverted(snapshot);
             let model = &self.models[snapshot];
             let reference =
                 self.references[snapshot].get_or_insert_with(|| Reference::new(model.clone()));
+            let at_snapshot = (snapshot, reverted);
             self.warm_told
-                .hand(reference, snapshot, &model_path, answer, &mut self.reach)
+                .hand(reference, at_snapshot, &model_path, answer, &mut self.reach)
                 .map_err(|outside| Mismatch::OutsideTolerance {
                     event: at,
                     snapshot,
@@ -794,6 +800,21 @@ impl Session {
                 })?;
         }
         Ok(())
+    }
+
+    /// Where the edit that made `snapshot` set every input the edit before
+    /// it changed back to its value before, and changed something else, so
+    /// that `snapshot` is not the one before both: those two edits.
+    fn reverted(&self, snapshot: usize) -> Option<Reverted> {
+        let between = self.edited_from[snapshot]?;
+        let before = self.edited_from[between]?;
+        let (models, earlier) = (&self.models, &self.models[before]);
+        let moved = changed_keys(earlier, &models[between]);
+        let back = moved
+            .iter()
+            .all(|key| models[snapshot].get(key) == earlier.get(key));
+        let new = models[snapshot] != *earlier && models[snapshot] != models[between];
+        (back && new && !moved.is_empty()).then_some(Reverted { before, between })
     }
 
     /// Accepts the core's end of `request` after event `at` only as the end
@@ -949,6 +970,9 @@ impl Session {
             if warm.handed {
                 self.reach.reached(Shape::HandedWarmRead);
             }
+            if warm.handed_solve {
+                self.reach.reached(Shape::HandedWarmSolveRead);
+            }
             self.census(snapshot, &model_path, &expected);
         }
         if late_for_left_live {
@@ -966,7 +990,7 @@ impl Session {
                 seen: core,
             });
         }
-        if expected.node == Some(ToyKind::Solve) {
+        if matches!(expected.node, Some(ToyKind::Solve(_))) {
             self.opened(request).told_solve = true;
             if first {
                 self.rested_on_census(snapshot, &model_path);
@@ -1166,7 +1190,7 @@ impl Session {
             (Some(ToyKind::Shape(_)), Expect::Value(_)) => reached.push(Shape::BoxValue),
             (Some(ToyKind::Measure), Expect::Value(_)) => reached.push(Shape::MeasureValue),
             (Some(ToyKind::Call), Expect::Value(_)) => reached.push(Shape::CallValue),
-            (Some(ToyKind::Solve), Expect::Value(_)) => reached.push(Shape::SolveValue),
+            (Some(ToyKind::Solve(_)), Expect::Value(_)) => reached.push(Shape::SolveValue),
             (Some(ToyKind::Solved(_)), Expect::Value(_)) => reached.push(Shape::SolvedPart),
             (_, Expect::Failure(Failure::WrongType { .. })) => reached.push(Shape::WrongType),
             (Some(ToyKind::Cell), Expect::Failure(Failure::OfKind { kind, code }))
@@ -1174,8 +1198,8 @@ impl Session {
             {
                 reached.push(Shape::DivisionByZero)
             }
-            (Some(ToyKind::Solve), Expect::Failure(Failure::OfKind { kind, code }))
-                if *kind == toy::Solve::ID && *code == toy::NO_CANDIDATE_HOLDS =>
+            (Some(ToyKind::Solve(start)), Expect::Failure(Failure::OfKind { kind, code }))
+                if *kind == ToyKind::Solve(start).id() && *code == toy::NO_CANDIDATE_HOLDS =>
             {
                 reached.push(Shape::SolveFoundNoCandidate)
             }
@@ -1219,7 +1243,7 @@ impl Session {
                 reached.extend(below_call(reference, &parent, path, &expected.outcome));
             }
         }
-        if expected.node == Some(ToyKind::Solve) {
+        if matches!(expected.node, Some(ToyKind::Solve(_))) {
             reached.extend(trial_shapes(reference, path));
             reached.extend(nested_shapes::shapes(reference, path));
         }

@@ -158,9 +158,9 @@ pub enum Mismatch {
         snapshot: usize,
         contradiction: Box<Contradiction>,
     },
-    /// The core told at the warm node at `path` an answer outside the
-    /// node's tolerance of its cold value, as the reference works it out
-    /// (contract 5.6; PRD 5.5 check 1).
+    /// The core told at the warm node or warm-started solve at `path` an
+    /// answer outside the node's tolerance of its cold value, as the
+    /// reference works it out (contract 5.6; PRD 5.5 check 1).
     OutsideTolerance {
         event: usize,
         snapshot: usize,
@@ -373,7 +373,8 @@ impl fmt::Display for Mismatch {
             } => write!(
                 f,
                 "after event {event}, at {path:?} on snapshot {snapshot}: the core told the \
-                 warm node {told:?}, outside its tolerance of its cold value {cold:?}"
+                 warm node or warm-started solve {told:?}, outside its tolerance of its cold \
+                 value {cold:?}"
             ),
         }
     }

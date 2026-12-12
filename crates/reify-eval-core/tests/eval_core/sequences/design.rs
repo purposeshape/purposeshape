@@ -25,7 +25,7 @@ pub enum ToyKind {
     Shape(Claim),
     Measure,
     Call,
-    Solve,
+    Solve(Start),
     Solved(PartType),
     Probe,
     Warm,
@@ -37,6 +37,15 @@ pub enum ToyKind {
 pub enum Claim {
     Deterministic,
     NotDeterministic,
+}
+
+/// Where a solve starts: the toy solve tries its candidates in the
+/// problem's order, and its warm-started form tries last time's solution
+/// first (`warm::WarmSolve`, leaf π).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Start {
+    Cold,
+    Warm,
 }
 
 /// The type a solved node reads its part of a solution as.
@@ -196,7 +205,8 @@ impl ToyKind {
             ToyKind::Shape(Claim::NotDeterministic) => toy::NondetShape::ID,
             ToyKind::Measure => toy::Measure::ID,
             ToyKind::Call => toy::Call::ID,
-            ToyKind::Solve => toy::Solve::ID,
+            ToyKind::Solve(Start::Cold) => toy::Solve::ID,
+            ToyKind::Solve(Start::Warm) => warm::WarmSolve::ID,
             ToyKind::Solved(PartType::Int) => toy::Solved::<i64>::ID,
             ToyKind::Solved(PartType::Flag) => toy::Solved::<bool>::ID,
             ToyKind::Probe => Probe::ID,
@@ -436,7 +446,26 @@ pub fn solve(
     unknowns: impl IntoIterator<Item = Bind>,
     constraints: impl IntoIterator<Item = Bind>,
 ) -> Decl {
-    solve_shaped(ToyKind::Solve, problem, unknowns, constraints)
+    started_solve(Start::Cold, problem, unknowns, constraints)
+}
+
+/// `solve`, started from last time's solution (`warm::WarmSolve`).
+pub fn warm_solve(
+    problem: Bind,
+    unknowns: impl IntoIterator<Item = Bind>,
+    constraints: impl IntoIterator<Item = Bind>,
+) -> Decl {
+    started_solve(Start::Warm, problem, unknowns, constraints)
+}
+
+/// `solve` or `warm_solve`, as `start` says.
+pub fn started_solve(
+    start: Start,
+    problem: Bind,
+    unknowns: impl IntoIterator<Item = Bind>,
+    constraints: impl IntoIterator<Item = Bind>,
+) -> Decl {
+    solve_shaped(ToyKind::Solve(start), problem, unknowns, constraints)
 }
 
 /// A probe of the problem `problem` names, bound as a solve is.

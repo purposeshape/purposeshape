@@ -257,6 +257,20 @@ shapes! {
     /// warm result not claimed deterministic, which the fresh core was
     /// handed (PRD 5.5 check 2).
     SeededWarm,
+    /// A warm-started solve's answer the core told that differs from the
+    /// cold solve's: its run tried last time's solution first, and it held
+    /// (contract 5.6, 5.7).
+    WarmSolveVaried,
+    /// A warm-started solve's answer told on a snapshot whose edit moved
+    /// back the inputs the edit before it moved, equal to the answer told
+    /// there on the snapshot before both: the earlier result found again
+    /// though a warm run between filed one beside it (contract 6; PRD 13.1
+    /// point 7).
+    WarmSolveFoundAgain,
+    /// An answer check 1 compared whose reads reach, directly or through
+    /// what they read, a warm-started solve handed the answer the core told
+    /// there.
+    HandedWarmSolveRead,
     /// A read through a probe's view of a declared node that did not depend
     /// on the view's own substitution.
     ViewReadDidNotDepend,

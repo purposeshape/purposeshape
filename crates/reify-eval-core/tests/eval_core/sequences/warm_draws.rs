@@ -85,20 +85,26 @@ impl WarmDraws {
     /// `event`, where it is an Evaluate, a Drive or a Replace, demanding
     /// also each warm node and reader drawn so far that it does not
     /// already demand.
-    pub fn demanding(&self, mut event: HostEvent) -> HostEvent {
-        let paths = match &mut event {
-            HostEvent::Evaluate { paths, .. }
-            | HostEvent::Drive { paths, .. }
-            | HostEvent::Replace { paths, .. } => paths,
-            HostEvent::Edit { .. } => return event,
-        };
-        for path in &self.demand {
-            if !paths.contains(path) {
-                paths.push(path.clone());
-            }
-        }
-        event
+    pub fn demanding(&self, event: HostEvent) -> HostEvent {
+        demanding_also(event, &self.demand)
     }
+}
+
+/// `event`, where it is an Evaluate, a Drive or a Replace, demanding also
+/// each of `more` that it does not already demand, in order.
+pub fn demanding_also(mut event: HostEvent, more: &[ModelPath]) -> HostEvent {
+    let paths = match &mut event {
+        HostEvent::Evaluate { paths, .. }
+        | HostEvent::Drive { paths, .. }
+        | HostEvent::Replace { paths, .. } => paths,
+        HostEvent::Edit { .. } => return event,
+    };
+    for path in more {
+        if !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    event
 }
 
 #[cfg(test)]
