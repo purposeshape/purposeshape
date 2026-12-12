@@ -153,10 +153,10 @@ impl Core {
     /// (`Builder::on_store`); the core is gone. A result that holds a thing
     /// inside a resource stays good only beside this core's resource, which
     /// goes with it, or a resource of the same type in the same reach
-    /// (`add_resource_in`): a section that uses the thing on a resource of
-    /// its type outside that reach panics, naming both cores, and that
-    /// resource is dead from then on (Leo's ruling of esc-10571-3,
-    /// contract 5.5).
+    /// (`add_resource_in`): a section that reads the thing through its
+    /// `Held` on a resource of its type outside that reach panics, naming
+    /// both cores, and that resource is dead from then on (Leo's ruling of
+    /// esc-10571-3, contract 5.5).
     pub fn into_store(self) -> Store {
         self.executor.into_store()
     }
@@ -173,10 +173,10 @@ impl Core {
     /// with `into_store`: the thing names the core and the reach of the
     /// resource that made it, so a host that hands such a result to another
     /// core adds that core's resource of the same type in the same reach
-    /// (`add_resource_in`), or leaves the result out. A section that uses
-    /// the thing on a resource of its type outside that reach panics,
-    /// naming both cores, and that resource is dead from then on (Leo's
-    /// ruling of esc-10571-3, contract 5.5).
+    /// (`add_resource_in`), or leaves the result out. A section that reads
+    /// the thing through its `Held` on a resource of its type outside that
+    /// reach panics, naming both cores, and that resource is dead from then
+    /// on (Leo's ruling of esc-10571-3, contract 5.5).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }

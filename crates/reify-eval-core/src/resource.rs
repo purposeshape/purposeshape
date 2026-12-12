@@ -67,8 +67,8 @@ impl Resources {
     /// `Send`. One thread serves `R` for the core's whole life, so whatever
     /// a section made in `R` goes back to the thread that made it. The
     /// thread is marked with this core and `reach`, and so is each thing a
-    /// section holds in `R`, so that a thing used on a resource of type `R`
-    /// outside `reach` is refused there.
+    /// section holds in `R`, so that a held thing read on a resource of
+    /// type `R` outside `reach` is refused there.
     ///
     /// # Panics
     ///

@@ -43,6 +43,9 @@ impl ReleaseHome {
 /// A thing that lives inside resource `R`. It names the core and the reach
 /// of the resource that made it (`ResourceReach`): a section that reads it
 /// on a resource of type `R` outside that reach panics, naming both cores.
+/// Only a read through the `Held` inside a section is checked, so a kind
+/// reads the thing through it there, not through a copy taken outside
+/// (contract 5.5).
 pub struct Held<R: 'static, P: Release<R>> {
     thing: Option<P>,
     home: ReleaseHome,
