@@ -1,0 +1,10 @@
+module main_cap
+import lib
+
+trait Base { let k = 2.0 }
+
+structure def S : Derived { }
+structure def Entry {
+    sub s = S()
+    let fk = s.k
+}

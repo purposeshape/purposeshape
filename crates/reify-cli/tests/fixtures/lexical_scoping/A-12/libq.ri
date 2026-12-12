@@ -1,0 +1,6 @@
+module libq
+
+enum Zq { Alpha, Beta }
+pub type Fq = Zq
+pub fn make() -> Fq { Zq.Beta }
+pub structure def Holder { param g : Zq = Zq.Alpha }

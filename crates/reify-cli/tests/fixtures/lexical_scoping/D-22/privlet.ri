@@ -1,0 +1,9 @@
+module privlet
+pub trait Reader {
+    let doubled = secret * 2.0
+}
+structure def Pad : Reader {
+    let secret = 21.0
+}
+structure def Entry { sub p : Pad
+  let d = p.doubled }

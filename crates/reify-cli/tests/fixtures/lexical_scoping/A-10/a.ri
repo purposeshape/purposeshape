@@ -1,0 +1,8 @@
+module a
+import libq
+structure def S {
+    param g : Fq = make()
+    let k = match g { Alpha => 1.0, Beta => 2.0 }
+    sub h = Holder()
+    let hk = match h.g { Alpha => 1.0, Beta => 2.0 }
+}

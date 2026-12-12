@@ -1,0 +1,6 @@
+module lib
+fn helper(x: Real) -> Real { x * 10.0 }
+pub trait Maker {
+    fn make(x: Real) -> Real { helper(x) }
+}
+structure def LocalEntry { let a = Maker::make(3.0) }

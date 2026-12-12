@@ -1,0 +1,4 @@
+module libq
+
+enum Zq { Alpha, Beta }
+pub type Fq = Zq

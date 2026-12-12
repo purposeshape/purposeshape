@@ -1,0 +1,4 @@
+module libp
+
+structure def Plate { param t : Length = 3mm }
+pub type Gs<T> = List<Plate>
