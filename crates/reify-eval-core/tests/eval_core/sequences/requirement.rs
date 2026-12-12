@@ -8,6 +8,61 @@
 //! REPORT finding 3's third bullet: a place that reaches its opener only
 //! through another node does not obey it.
 
+use super::design::{Bind, ModelPath};
+use super::reference::{Reference, Trial};
+
+/// Whether each place `trial`'s own view supposes, where the trial's
+/// reference declares a node, holds a binding that names the path of
+/// `opener`, the view-opener that ran the trial, directly.
+pub fn obeys(trial: &Trial, opener: &ModelPath) -> bool {
+    let reference = trial.reference();
+    trial.supposed().all(|place| {
+        reference.declared(place).is_none_or(|decl| {
+            let mut bindings = decl.bindings.values();
+            bindings.any(|bind| names(reference, place, bind, opener))
+        })
+    })
+}
+
+/// Whether `bind`, a binding of the node at `node`, names `opener`: a ref
+/// relative to the node's declarer that resolves to it, or a passed
+/// binding whose walk through the declarations `reference` memoised for
+/// its declarers ends at such a ref, the steps still to take carried along
+/// as the reference's own resolution carries them.
+fn names<'r>(
+    reference: &'r Reference,
+    node: &ModelPath,
+    bind: &'r Bind,
+    opener: &ModelPath,
+) -> bool {
+    let (mut node, mut bind, mut steps) = (node.clone(), bind, Vec::new());
+    loop {
+        let Some((declarer, _)) = node.parent() else {
+            return false;
+        };
+        match bind {
+            Bind::Declarer(place) => {
+                let named = place
+                    .iter()
+                    .chain(&steps)
+                    .fold(declarer, |at, step| at.child(step.clone()));
+                return named == *opener;
+            }
+            Bind::Passed(passed) => {
+                let declared = reference.declared(&declarer);
+                let Some(next) = declared.and_then(|decl| decl.bindings.get(&passed.binding))
+                else {
+                    return false;
+                };
+                steps = passed.steps.iter().chain(&steps).cloned().collect();
+                bind = next;
+                node = declarer;
+            }
+            Bind::Input(_) | Bind::Constant(_) => return false,
+        }
+    }
+}
+
 mod tests {
     use super::super::design::*;
     use super::super::under_r::{at, probed, r, read};
@@ -55,7 +110,13 @@ mod tests {
                 ),
                 (
                     named("problem"),
-                    problem([vec![Part::Int(2), Part::Int(3)], vec![Part::Int(1), Part::Int(5)]], 2),
+                    problem(
+                        [
+                            vec![Part::Int(2), Part::Int(3)],
+                            vec![Part::Int(1), Part::Int(5)],
+                        ],
+                        2,
+                    ),
                 ),
             ],
         );
@@ -105,7 +166,10 @@ mod tests {
                 trying(&[0, 1, 2], 1),
             ],
         );
-        assert_eq!(obeyed_per_trial(&design, &at(&["s"])), [false, false, false]);
+        assert_eq!(
+            obeyed_per_trial(&design, &at(&["s"])),
+            [false, false, false]
+        );
     }
 
     #[test]
